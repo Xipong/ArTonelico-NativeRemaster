@@ -708,6 +708,7 @@ struct Gpu {
     At1VkPipelineLayout local_color_pl{},covered_field_pl{};
     At1VkShaderModule covered_field_module{};
     At1VkShaderModule local_color_module{},local_screen_module{};
+    At1VkShaderModule map_local_module{};
     At1VkDescriptorSetLayout fork_alpha_layout = nullptr;
     At1VkPipelineLayout fork_alpha_pl = nullptr;
     At1VkDescriptorSetLayout world_layout = nullptr;
@@ -1143,16 +1144,10 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     auto color=AT1_VK_COLOR_TARGET_STATE_INIT;
     color.format=At1VkTextureFormat_RGBA8Unorm;
     color.writeMask=pass.color_mask;
-    // With alpha masked off, unit source coverage gives RGB replacement
-    // using the same attachment equation as an ordinary source-over draw.
-    const bool opaque_repeat=repeat_modulate && !material.blended() && pass.color_mask==7 &&
-        !pass.alpha_only && !pass.dual_source;
-    if (opaque_repeat || paired_depth) {
-        blend.color.operation=At1VkBlendOperation_Add;
-        blend.color.srcFactor=At1VkBlendFactor_One;
-        blend.color.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
-    }
-    color.blend=(opaque_repeat || paired_depth || material.blended()) &&
+    // Opaque replacements and signed composition already supply the final
+    // RGB value. Only source-over asks the attachment to mix the old color.
+    const bool ordered_paired=paired_depth && paired!=PairedMaterial::ordinary;
+    color.blend=paired!=PairedMaterial::signed_over && material.blended() &&
         !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
     // Depth independence is a material-pass property, not a geometric
     // specialization. Keep the same batch key for every compatible object.
@@ -1169,11 +1164,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     parameters[11]=unsigned(pass.gate);
     parameters[12]=material.exact_texel_filter;
     parameters[13]=pass.alpha_only ? 0u : unsigned(material.premultiply);
-    parameters[14]=opaque_repeat ? 2u : material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
-    if(paired_depth) {
-        parameters[0]=pass.depth_write ? 1u : 0u;
-        parameters[1]=static_cast<unsigned>(paired)-1; // ordinary, coverage or signed source-over
-        parameters[14]=material.blended() ? 1u : 2u;
+    parameters[14]=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
+    if(ordered_paired) {
+        parameters[1]=static_cast<unsigned>(paired)-1; // coverage or signed source-over
         // Both attachments hold the same exact Z16. Read-only fragments emit
         // min(source, previous), allowing D32 to reject a source behind it.
         depth.depthWriteEnabled=AT1_VK_TRUE;
@@ -1189,7 +1182,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         covered_targets[0]=color;
         covered_targets[1]=AT1_VK_COLOR_TARGET_STATE_INIT;
         covered_targets[1].format=At1VkTextureFormat_R32Uint;
-        covered_targets[1].writeMask=1u;
+        // The ordinary shader compares against D32 without sampling R32.
+        // Only a writer may replace either depth plane.
+        covered_targets[1].writeMask=ordered_paired || pass.depth_write ? 1u : 0u;
         fragment.targets=covered_targets.data();fragment.targetCount=2;
     }
     if (covered_field) {
@@ -1208,7 +1203,11 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const char *entry=stock_fragment(fragment.entryPoint.data);
         if (path==WorldPath::unlit_model) {
             if (covered_field) entry=covered_repeat ? "fs_covered_unlit_repeat" : "fs_covered_unlit_stock";
-            else if (repeat_modulate) entry=paired_depth ? "fs_pc_repeat_paired" : "fs_pc_repeat_modulate";
+            else if (repeat_modulate) {
+                if (ordered_paired) fragment.module=g_gpu.map_local_module;
+                entry=ordered_paired ? "fs_pc_repeat_paired" :
+                    paired_depth ? "fs_pc_repeat_attachment" : "fs_pc_repeat_modulate";
+            }
             else if (!color_only && g_gpu.pc_dual_source) entry="fs_pc_unlit_dual_stock";
         }
         fragment.entryPoint=sv(entry);
@@ -1506,7 +1505,8 @@ bool build_layouts(Context &c) {
     }
     if (G.covered_field_pl) {
         G.covered_field_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterCoveredField);
-        if (!G.covered_field_module) return false;
+        G.map_local_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapLocal);
+        if (!G.covered_field_module || !G.map_local_module) return false;
     }
     return true;
 }
@@ -5087,12 +5087,18 @@ static void prepare_native_scene_pipelines() {
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             if (path==WorldPath::unlit_model && indirect && stock && g_gpu.pc_dual_source) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,true);
-                if (g_gpu.paired_roster_layout)
+                if (g_gpu.paired_roster_layout) {
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
                         true,false,PairedMaterial::ordinary);
-                if (g_gpu.paired_vertex_layout)
+                    pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
+                        true,false,PairedMaterial::coverage);
+                }
+                if (g_gpu.paired_vertex_layout) {
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
                         true,false,PairedMaterial::ordinary,true);
+                    pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
+                        true,false,PairedMaterial::coverage,true);
+                }
             }
             if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
@@ -5200,8 +5206,8 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     const auto layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
     const auto label=sv("native HiP ordered feedback");
     const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
-    const auto program=local ? At1VkShaderProgram_RasterMapLocal : At1VkShaderProgram_RasterMapOrdered;
-    const auto module=layout ? at1VkLoadShaderProgram(ctx.device,program) : nullptr;
+    const auto module=layout ? (local ? g_gpu.map_local_module :
+        at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterMapOrdered)) : nullptr;
     if (module) {
         auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
         attribute.format=At1VkTextureFormat_R32Uint;
@@ -5267,7 +5273,7 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
             g_gpu.field_ordered_read_only=raster_material(desc,parameters,PipelineUse::Program);
             at1VkShaderModuleRelease(field_module);
         }
-        at1VkShaderModuleRelease(module);
+        if (!local) at1VkShaderModuleRelease(module);
     }
     if (layout) at1VkPipelineLayoutRelease(layout);
     if (!g_gpu.map_ordered_pipeline) {
@@ -16786,6 +16792,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_inputs_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.covered_field_module,at1VkShaderModuleRelease);
+    release(g_gpu.map_local_module,at1VkShaderModuleRelease);
     release(g_gpu.covered_field_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);

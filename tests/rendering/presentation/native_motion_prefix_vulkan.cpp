@@ -32,6 +32,9 @@ unsigned stock_unlit_draws{},repeat_modulate_draws{},covered_repeat_draws{};
 std::unordered_set<At1VkRenderPipeline> covered_repeat_pipelines;
 std::unordered_set<At1VkRenderPipeline> repeat_modulate_pipelines,paired_repeat_programs;
 std::unordered_map<At1VkRenderPipeline,unsigned> paired_repeat_modes;
+std::unordered_set<At1VkRenderPipeline> repeat_attachment_programs;
+std::unordered_map<At1VkRenderPipeline,unsigned> opaque_repeat_attachment_masks;
+std::array<unsigned,4> opaque_repeat_attachment_draws{};
 std::array<unsigned,3> paired_repeat_draws{},prepared_vertex_draws{};
 std::vector<unsigned> *captured_prepared_sizes{};
 std::unordered_set<At1VkRenderPipeline> prepared_vertex_programs,prepared_vertex_materials;
@@ -362,6 +365,8 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
         world_stock_feedback_draws+=mode==2;
         world_repeat_over_draws+=mode==2;
     }
+    if (const auto opaque=opaque_repeat_attachment_masks.find(state->pipeline);opaque!=opaque_repeat_attachment_masks.end())
+        ++opaque_repeat_attachment_draws.at(opaque->second);
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
     drew_local_field_feedback|=state->pipeline==gpu.field_ordered_read_only;
     drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
@@ -497,11 +502,14 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
             desc->vertex.buffers[0].attributes[3].format==At1VkTextureFormat_RGBA32Uint;
         if (prepared_vertex) prepared_vertex_programs.insert(pipeline);
         else prepared_vertex_programs.erase(pipeline);
-        if (name=="fs_pc_repeat_paired" && (prepared_vertex || entry_name(desc->vertex.entryPoint)=="vs_world_indirect_unlit_model") &&
+        if ((name=="fs_pc_repeat_paired" || name=="fs_pc_repeat_attachment") &&
+            (prepared_vertex || entry_name(desc->vertex.entryPoint)=="vs_world_indirect_unlit_model") &&
             desc->fragment->targetCount==2 && desc->fragment->targets[0].format==At1VkTextureFormat_RGBA8Unorm &&
             desc->fragment->targets[1].format==At1VkTextureFormat_R32Uint)
             paired_repeat_programs.insert(pipeline);
         else paired_repeat_programs.erase(pipeline);
+        if (name=="fs_pc_repeat_attachment") repeat_attachment_programs.insert(pipeline);
+        else repeat_attachment_programs.erase(pipeline);
         if (name=="fs_pc_repeat_modulate") repeat_modulate_pipelines.insert(pipeline);
         else repeat_modulate_pipelines.erase(pipeline);
         if (name=="fs_covered_unlit_repeat") covered_repeat_pipelines.insert(pipeline);
@@ -524,6 +532,12 @@ extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipel
     const auto material=__real_at1VkCreateRasterMaterial(program,state);
     if (material && state && paired_repeat_programs.contains(program)) paired_repeat_modes[material]=state->parameters[1];
     else paired_repeat_modes.erase(material);
+    if (material && state && repeat_attachment_programs.contains(program) && state->colorCount==2 &&
+        !state->colors[0].blend) {
+        const auto writes=unsigned(state->depthWriteEnabled!=0) |
+            (unsigned(state->colors[1].writeMask!=0)<<1);
+        opaque_repeat_attachment_masks[material]=writes;
+    } else opaque_repeat_attachment_masks.erase(material);
     if (material && prepared_vertex_programs.contains(program)) prepared_vertex_materials.insert(material);
     else prepared_vertex_materials.erase(material);
     if (covered_repeat_pipelines.contains(program)) covered_repeat_pipelines.insert(material);

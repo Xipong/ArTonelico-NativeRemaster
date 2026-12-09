@@ -1020,6 +1020,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             }
             item.source.program=m;item.source.instance=0x524500+id;
             const auto before=repeat_modulate_draws,shared_before=paired_repeat_draws[0],prepared_before=prepared_vertex_draws[0];
+            const auto masks_before=opaque_repeat_attachment_draws;
             const auto node=queue(item);measure_world=true;
             const auto encoder=encode();
             measure_world=false;
@@ -1039,9 +1040,19 @@ void repeat_modulate_pixels(unsigned depth_format) {
             // The original rigid chart also selects the device model path when
             // this recording thread uses a different rounding direction.
             const bool rigid=std::fegetround()==FE_TONEAREST;
-            if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
-                need((paired_repeat_draws[0]!=shared_before)==(rigid && id!=8 && depth_format==PSMZ16),
+            if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local) {
+                const bool paired=rigid && id!=8 && depth_format==PSMZ16;
+                need((paired_repeat_draws[0]!=shared_before)==paired,
                      "shared paired pipeline is limited to the certified ordinary Z16 domain");
+                if (paired && blend==Blend::replace) {
+                    const bool writes_depth=!(item.state.ctx[0].zbuf&(1ull<<32));
+                    const auto expected=writes_depth ? 3u : 0u;
+                    need(opaque_repeat_attachment_draws[expected]>masks_before[expected] &&
+                         opaque_repeat_attachment_draws[writes_depth ? 0u : 3u]==masks_before[writes_depth ? 0u : 3u] &&
+                         opaque_repeat_attachment_draws[1]==masks_before[1] && opaque_repeat_attachment_draws[2]==masks_before[2],
+                         "ordinary repeat replaces RGB directly and only writes the configured depth planes");
+                }
+            }
             if (g_gpu.paired_vertex_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
                 need((prepared_vertex_draws[0]!=prepared_before)==(rigid && !expect_fallback && !ambiguous_color && id!=8 && depth_format==PSMZ16),
                      "the prepared vertex buffer executes the admitted material mode");
@@ -1056,6 +1067,16 @@ void repeat_modulate_pixels(unsigned depth_format) {
              std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(ref.depth))) &&
              std::ranges::count(actual.color,background)<int(width*height-16),
              "repeated 128x128 indexed model and untextured tint match general RGBA8/R32/D32");
+        if (depth_format==PSMZ16 && texture==Texture::mixed && blend==Blend::replace) {
+            item.state.ctx[0].zbuf|=1ull<<32;
+            const auto readonly_ref=draw(8),readonly_repeat=draw(6);
+            item.state.ctx[0].zbuf&=~(1ull<<32);
+            need(readonly_ref.color==readonly_repeat.color && readonly_ref.exact==readonly_repeat.exact &&
+                 readonly_ref.depth==readonly_repeat.depth && readonly_repeat.color==actual.color &&
+                 std::ranges::all_of(readonly_repeat.exact,[](auto z){return z==0;}) &&
+                 std::ranges::all_of(readonly_repeat.depth,[](auto z){return z==0;}),
+                 "paired read-only repeat preserves both depth planes while comparing and painting the same samples");
+        }
         if (g_gpu.paired_vertex_layout && depth_format==PSMZ16 && texture==Texture::mixed && blend==Blend::replace) {
             const auto group_program=item.source.program; // program 6 on both device routes
             for (unsigned id:{7u,9u,10u}) {

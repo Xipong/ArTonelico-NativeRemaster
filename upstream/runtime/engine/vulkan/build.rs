@@ -137,7 +137,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_pc_color_only_stock", stage: "Fragment", file: "raster_pc_color_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_dual", stage: "Fragment", file: "raster_pc_dual_d32.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_repeat_modulate", stage: "Fragment", file: "raster_pc_repeat_modulate.frag", bindings: &[(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
-        Entry { name: "fs_pc_repeat_paired", stage: "Fragment", file: "raster_pc_repeat_paired.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
+        Entry { name: "fs_pc_repeat_attachment", stage: "Fragment", file: "raster_pc_repeat_attachment.frag", bindings: &[(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
         Entry { name: "fs_pc_unlit_dual_stock", stage: "Fragment", file: "raster_pc_unlit_dual_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER")] },
         Entry { name: "fs_pc_dual_stock", stage: "Fragment", file: "raster_pc_dual_d32_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
         Entry { name: "fs_pc_dual_color_only", stage: "Fragment", file: "raster_pc_dual_color.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE")] },
@@ -165,6 +165,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_map_ordered", stage: "Fragment", file: "raster_map_ordered.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,0,"STORAGE_IMAGE"),(2,1,"STORAGE_IMAGE")] },
     ]),
     ("RasterMapLocal", &[
+        Entry { name: "fs_pc_repeat_paired", stage: "Fragment", file: "raster_pc_repeat_paired.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_map_local", stage: "Fragment", file: "raster_map_local.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_map_local_stock", stage: "Fragment", file: "raster_map_local_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
         Entry { name: "fs_map_local_repeat_over", stage: "Fragment", file: "raster_map_local_repeat_over.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,4,"SAMPLED_IMAGE"),(2,0,"INPUT_ATTACHMENT"),(2,1,"INPUT_ATTACHMENT")] },
