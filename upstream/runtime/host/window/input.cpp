@@ -648,5 +648,3 @@ void initialize_input() {
         });
     });
 }
-
-void poll_input() { poll(); }

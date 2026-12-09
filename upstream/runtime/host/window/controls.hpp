@@ -8,5 +8,6 @@ int key_card_state();
 int configured_present_fps();
 void release_window_cursor();
 void set_speed_title(const std::string &title);
+// Read pending SDL events and publish controller input for the next game tick.
 void poll();
 }

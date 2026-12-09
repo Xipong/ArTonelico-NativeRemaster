@@ -90,8 +90,6 @@ bool handle_hotkey(SDL_Scancode key);
 bool is_help_key(SDL_Scancode key);
 void show_key_card(const char *why);
 void take_key_card_answer();
-int key_card_state();
-bool menu_holding();
 void show_notice();
 bool admit_card_shutdown();
 bool set_player_video(const host_settings::Video &target, std::string &error);
@@ -102,5 +100,4 @@ void service_system_settings();
 ps2::at1_system_menu::HostView system_settings_view();
 bool system_controls_event(const SDL_Event &event);
 void toggle_fullscreen();
-void poll();
 }

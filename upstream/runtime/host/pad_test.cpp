@@ -34,7 +34,7 @@ int g_checks = 0, g_failed = 0;
 // One pass of the window's input code, then the frame boundary the emulation would reach: the host's pad state only goes on to the
 // console's ports when the emulation takes it over once per frame (latch_pads in runtime/src/system.cpp, since 2026-10-25).
 void pump() {
-    poll_input();
+    host_window::poll();
     ps2::latch_pads_now();
 }
 
@@ -127,7 +127,7 @@ void button(int n, SDL_GameControllerButton b, bool down) {
     SDL_JoystickSetVirtualButton(g_virtual[n].joystick, b, down ? SDL_PRESSED : SDL_RELEASED);
     pump();
     if (wait_for_guide) {
-        // SDL delays Guide-up after a short tap. Observe its real release while production poll_input consumes the queue.
+        // SDL delays Guide-up after a short tap. Observe its real release while production host_window::poll consumes the queue.
         const Uint32 started = SDL_GetTicks();
         while (!release.seen && SDL_GetTicks() - started < 1000) {
             SDL_Delay(1);
