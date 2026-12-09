@@ -189,20 +189,20 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
     return true;
 }
 
-// These endpoints only satisfy registrations made by renderer::init.
+// These endpoints only satisfy registrations made by init_graphics.
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
 bool check_pending_backdrop{};
 unsigned pending_bands{},pending_surfaces{};
-void publish_image(const at1_tim2_transfer::Upload &upload){
+void publish_image(const at1_tim2_transfer::Upload &upload,std::vector<std::uint32_t> *words){
+    assert(!words);
     using namespace ::at1::backdrop;
     assert(check_pending_backdrop && upload.source.object==descriptor && upload.width==band_view_width &&
            upload.height==band_height && upload.pixels.size()==band_view_width*band_height*pixel_bytes);
     assert(upload.pixels[0]==3 && upload.pixels[16*pixel_bytes]==4);
     ++pending_bands;
 }
-void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}
 void upload_surface_pixels(std::uint64_t,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> words,bool,
                            ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid){
@@ -2612,7 +2612,7 @@ void check_inline_screen_and_numbers();
 void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
-    ps2::renderer::init();
+    ps2::init_graphics();
 #ifdef AT1_RETAIL_EFFECT_LEAF
     if(std::string_view(argv[1])=="retail-effect") {retail_effect_batch();return 0;}
 #endif

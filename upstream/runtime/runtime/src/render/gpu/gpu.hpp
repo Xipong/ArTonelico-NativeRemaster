@@ -73,8 +73,7 @@ bool prepend_authored_hud(const at1::window_ui::Canvas &);
 namespace hw::native_image { class Publication; }
 bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words,
                         hw::native_image::Publication &,std::vector<std::uint8_t> *owned_bytes=nullptr);
-void publish_image(const at1_tim2_transfer::Upload &);
-void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words);
+void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words=nullptr);
 // Full logical surface update; the native owner preserves its alpha and depth.
 void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                           std::span<const std::uint8_t> rgb,bool surround=false,

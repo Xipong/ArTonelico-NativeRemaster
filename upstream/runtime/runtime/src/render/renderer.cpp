@@ -37,12 +37,9 @@ static void init_for_window(const WindowTarget *target) {
     built = true;
 }
 
-// Headless and lazy callers retain the original no-window initialization API.
-void init() { init_for_window(nullptr); }
-
 void render_reset() {
 
-    init();
+    init_for_window(nullptr);
     g_state={};
     reset_render_rooms();
     g_world_material_bindings={};g_second_material_context=false;
@@ -374,6 +371,8 @@ std::uint64_t geometry_source() noexcept { return g_render_frame; }
 } // namespace ps2::renderer
 
 namespace ps2 {
+
+void init_graphics() { renderer::init_for_window(nullptr); }
 
 bool attach_window(const WindowTarget &target) {
     renderer::init_for_window(&target);

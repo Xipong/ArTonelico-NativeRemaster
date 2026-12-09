@@ -192,8 +192,6 @@ void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height
     hw::scene_surface_rgb24(resource,width,height,std::move(pixels),surround,std::move(raster),grid);
 }
 
-void publish_image(const at1_tim2_transfer::Upload &source) {publish_image(source,nullptr);}
-
 void publish_image(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words) {
     owned_image::Publication cursor;
     while(!publish_image_step(source,owned_words,cursor)) {}

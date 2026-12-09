@@ -51,7 +51,6 @@ struct State : MaterialState {
 extern MaterialState g_state;
 extern std::uint32_t g_setup_generation;
 
-void init();
 // Render-owner admission for ordered, GIF-free field side metadata.
 void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts=nullptr);
 void reset();
@@ -76,7 +75,6 @@ struct DisplayPicture {
 };
 DisplayPicture display_picture();
 
-bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 void flush_and_wait();
 void profile_frame_boundary(std::uint64_t first,std::uint64_t frame);

@@ -1162,8 +1162,6 @@ int run(SessionEnd end) {
     return quick_files_ok ? 0 : 2;
 }
 
-bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return renderer::display(rgba, width, height); }
-void init_graphics() { renderer::init(); }
 void publish_render_work() { renderer::queue::render().flush(); }
 
 void enter_render_thread() {
