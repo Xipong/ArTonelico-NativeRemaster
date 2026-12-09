@@ -283,33 +283,21 @@ class SourceEdit:
     def __init__(self, inputs):
         self.inputs = MappingProxyType(dict(inputs))
 
-    def output_hashes(self, files, input_hashes):
-        # Unchanged immutable bytes retain their independently checked digest.
-        return {name: input_hashes[name] if self.inputs.get(name) is data else sha(data)
-                for name, data in files.items()}
-
     def publish_native(self, files, *, format_name, elf_sha256, producer, module_sources):
-        before = file_hashes(self.inputs)
         return self.publish(files, {
             'format': format_name,
-            'input': {'elf_sha256': elf_sha256, 'files': before},
+            'input': {'elf_sha256': elf_sha256},
             'instrumenter_sha256': sha(Path(producer).read_bytes()),
             'module_sources': module_sources,
-            'files': self.output_hashes(files, before),
         })
 
     def publish(self, files, record):
-        # Inventories and producer identity belong to the compilation. Stage
-        # metadata retains only semantic information used by product checks.
-        record = {key: value for key, value in record.items() if key not in ('files', 'output')}
-        if isinstance(record.get('input'), dict):
-            inputs = record['input']
-            if inputs and all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
-                              for value in inputs.values()):
-                del record['input']
-            else:
-                record['input'] = {key: value for key, value in inputs.items() if key != 'files'}
-        return MappingProxyType(dict(files)), record
+        """Return immutable source edits and semantic metadata to the compiler.
+
+        Raw/final inventories and source provenance belong to Compilation;
+        transform metadata describes hooks, profiles and native consumers.
+        """
+        return MappingProxyType(dict(files)), dict(record)
 
 
 def load_binding(path):

@@ -34,7 +34,7 @@ from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
 from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
 from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
 from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
-from aot_stage import ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
+from aot_stage import ELF_SHA256, plain_path, require_retail_elf, sha
 
 AUTHORS = (boot, frame_finish, texture_lifecycle, construction, capture, material, screen_record,
            ribbon, callback_screen, geometry_record, animated_strip, projected, font, primitive,
@@ -120,7 +120,6 @@ def transform(stage, elf):
     files = stage.inputs
     from aot_stage import previous_stage
     previous_stage('texture_label')
-    before = file_hashes(files)
     results=dict(files)
     for name,value in files.items():
         if not name.startswith('unit_') or not name.endswith('.cpp'):continue
@@ -135,8 +134,7 @@ def transform(stage, elf):
     validate_retired_calls(results)
     project=Path(__file__).resolve().parents[1]
     record={'format':'at1-screen-unit-output-v1',
-            'input':{'elf_sha256':ELF_SHA256,'files':before},
+            'input':{'elf_sha256':ELF_SHA256},
             'instrumenter_sha256':sha(Path(__file__).read_bytes()),
-            'module_sources':module_sources(project),
-            'files':stage.output_hashes(results, before)}
+            'module_sources':module_sources(project)}
     return stage.publish(results, record)

@@ -9,7 +9,7 @@ lifetimes. Parent owns boot binding, modal arbitration and actual presentation.
 from __future__ import annotations
 import re
 from pathlib import Path
-from aot_stage import ELF_SHA256, file_hashes, plain_path, retail_elf_binding, sha
+from aot_stage import ELF_SHA256, plain_path, retail_elf_binding, sha
 
 UNIT_SHA256 = {
     'unit_000F.cpp': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
@@ -115,10 +115,7 @@ def transform(stage, elf):
     changed = {n: transform_unit(n, files[n].decode()).encode() for n in UNIT_SHA256}
     transformed = dict(files, **changed)
     project = Path(__file__).resolve().parents[1]
-    before = file_hashes(files)
     receipt = {'format': 'at1-dialogue-pointer-output-v2', 'elf': binding,
-               'input': before,
-               'output': stage.output_hashes(transformed, before),
                'hooks': ['PRE 001401E0', 'PRE 001401EC (original draw returned)', 'READ 0013EBCC',
                          'PRE 0013E4C0 pool reset', 'PRE 0013EFF8 message birth/reuse']+
                         [f'PRE STORE {pc:08X} message retire' for pc,*_ in LIFETIME],

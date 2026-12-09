@@ -11,7 +11,7 @@ import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
 from instrument_text_units import instrument_hymmnos_packets
 from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
-from aot_stage import file_hashes, load_sibling, read_inputs, sha
+from aot_stage import load_sibling, read_inputs, sha
 
 
 UNIT = 'unit_0006.cpp'
@@ -44,10 +44,9 @@ def validate_aot(sources, p, elf):
 
 
 def input_binding(inputs, raw, p, digest):
-    files = file_hashes(inputs)
     sources = {n: data.decode() for n, data in inputs.items() if n.endswith('.cpp')}
     validate_aot(sources, p, raw)
-    return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest, 'files': files}
+    return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest}
 
 def initializer(raw):
     return '{' + ','.join(str(n) for n in raw) + '}'
@@ -103,8 +102,7 @@ def transform(stage, elf, binding_path=PROFILE):
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
         'module_sources': {name: sha((root / name).read_bytes())
                            for name in (*TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')},
-        'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
-        'files': stage.output_hashes(files, current['files'])}
+        'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']]}
     if Path(elf).read_bytes() != raw or sha(Path(binding_path).read_bytes()) != digest:
         raise ValueError('native label ELF or profile changed during instrumentation')
     return stage.publish(files, receipt)

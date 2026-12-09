@@ -109,7 +109,7 @@ def sites(files):
 
 def input_binding(files, elf):
     return {'format': 'at1-fastboot-unit-input-v1', 'elf': elf_binding(elf),
-            'files': {n: sha(b) for n, b in files.items()}, 'hooks': sites(files)}
+            'hooks': sites(files)}
 
 
 def call(pc):
@@ -131,5 +131,5 @@ def transform(stage, elf):
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {n: sha((project / n).read_bytes()) for n in
                                    ('native/at1_fastboot.hpp', 'native/at1_fastboot.cpp')},
-               'hooks': actual['hooks'], 'files': stage.output_hashes(transformed, actual['files'])}
+               'hooks': actual['hooks']}
     return stage.publish(transformed, receipt)

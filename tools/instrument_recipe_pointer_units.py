@@ -6,7 +6,7 @@ desktop pointer and dialogue stages and adds Items, Shop and quantity hooks.
 """
 from __future__ import annotations
 from pathlib import Path
-from aot_stage import ELF_SHA256, file_hashes, load_sibling, plain_path, replace_once, retail_elf_binding, sha, source_block
+from aot_stage import ELF_SHA256, load_sibling, plain_path, replace_once, retail_elf_binding, sha, source_block
 import instrument_pointer_units as pointer
 
 
@@ -108,10 +108,7 @@ def transform(stage, elf, *, desktop_modal=False):
         transformed[name] = transform_unit(name, files[name].decode(), desktop_modal=desktop_modal).encode()
     project = Path(__file__).resolve().parents[1]
     adapter_sources = {n: sha((project/n).read_bytes()) for n in RECIPE_DESKTOP_SOURCES}
-    before = file_hashes(files)
     receipt = {'format': 'at1-recipe-pointer-output-v1', 'elf': binding,
-               'input': before,
-               'output': stage.output_hashes(transformed, before),
                'module': {n: sha((project/'native'/n).read_bytes()) for n in RECIPE_MODULE},
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'default_inert': False, 'desktop_modal': desktop_modal,

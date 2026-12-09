@@ -8,7 +8,7 @@ reviewed complete name-consumer unit; fresh disjoint output only.
 from __future__ import annotations
 from pathlib import Path
 import re
-from aot_stage import ELF_SHA256, require_retail_elf, file_hashes, load_sibling, read_inputs, sha
+from aot_stage import ELF_SHA256, require_retail_elf, load_sibling, read_inputs, sha
 
 
 HOOKS = {0x116588: ('set32(c.r[29], c.r[29].w[0] - 2224u);', 0x27bdf750)}
@@ -40,8 +40,7 @@ def consumer(source):
 def input_binding(inputs, elf):
     require_retail_elf(Path(elf).read_bytes())
     reviewed_original(inputs['unit_0005.cpp'].decode())
-    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': ELF_SHA256,
-            'files': file_hashes(inputs)}
+    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': ELF_SHA256}
 
 def transform(stage, elf):
     actual = input_binding(stage.inputs, elf)
@@ -79,6 +78,5 @@ def transform(stage, elf):
              'campaign_name_candidate_ids':[ident for ident,_ in campaign_rows],
              'campaign_fill_rgb555':[fill for _,fill in campaign_rows],
              'outline':{'radius_pixels':1,'native_canvas_density':4,'speaker_em_px':24,'speaker_max_ink_width_px':114,
-                        'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
-             'files':stage.output_hashes(transformed, binding['files'])}
+                        'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]}}
     return stage.publish(transformed, receipt)

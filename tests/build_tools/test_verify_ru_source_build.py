@@ -94,14 +94,13 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         runner.module(source / 'tools/aot_stage.py', '_fixture_raw_' + name).write_raw_translation_receipt(
             raw, {'elf': runner.sha(elf), 'fixture': True})
         script = textwrap.dedent('''\
-            from aot_stage import file_hashes, sha
+            from aot_stage import sha
             def transform(stage, elf, **options):
-                before = file_hashes(stage.inputs)
+                before = sha(stage.inputs['unit_0000.cpp'])
                 data = stage.inputs['unit_0000.cpp'] + ('// '+MODE+'\\n').encode()
                 files = {**stage.inputs, 'unit_0000.cpp':data}
                 record = {'format':'invented-producer-v1', 'mode':MODE, 'elf_sha256':sha(elf.read_bytes()),
-                          'input':{'files':before}, 'files':file_hashes(files),
-                          'units':{'unit_0000.cpp':{'before':before['unit_0000.cpp'], 'after':sha(data)}}}
+                          'units':{'unit_0000.cpp':{'before':before, 'after':sha(data)}}}
                 return stage.publish(files, record)
             ''')
         for mode in stages:

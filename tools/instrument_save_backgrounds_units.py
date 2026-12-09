@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 
 import instrument_menu_keyboard_units as menu
-from aot_stage import ELF_SHA256, ELF_SIZE, file_hashes, plain_path, retail_elf_binding, sha
+from aot_stage import ELF_SHA256, ELF_SIZE, plain_path, retail_elf_binding, sha
 
 UNIT = 'unit_000D.cpp'
 HEADER = 'native/at1_save_phase_art.hpp'
@@ -73,10 +73,7 @@ def transform(stage, elf):
     previous = authenticate_predecessor(files)
     result = {**files, UNIT: bind_unit(files[UNIT])}
     project = Path(__file__).resolve().parents[1]
-    before = file_hashes(files)
     receipt = {'format': 'at1-save-backgrounds-instrumentation-v1', 'elf': source,
-               'input': before,
-               'output': stage.output_hashes(result, before),
                'predecessor': previous, 'owned_span_sha256': SPAN_SHA,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'module_sources': {HEADER: sha(plain_path(project/HEADER).read_bytes())},

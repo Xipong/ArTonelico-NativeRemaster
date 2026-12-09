@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import struct
-from aot_stage import ELF_SHA256, file_hashes, plain_path, sha
+from aot_stage import ELF_SHA256, plain_path, sha
 
 UNIT_SHA256 = {
     'unit_000D.cpp':'014759f42a844b1411b339f67d662afd51b8edc9cee649ff7a67ae793d24497e',
@@ -144,10 +144,7 @@ def transform(stage, elf):
     result['unit_000D.cpp'] = native_capture(result['unit_000D.cpp'].decode(), data).encode()
     project=Path(__file__).resolve().parents[1]
     from instrument_pointer_units import DESKTOP_SOURCES
-    before = file_hashes(files)
     receipt = {'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES}, 'format': 'at1-menu-keyboard-v1', 'elf_sha256': ELF_SHA256,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
-               'input': before,
-               'output': stage.output_hashes(result, before),
                'desktop_modal': True, 'keyboard_only': True, 'native_actions_replaced': False}
     return stage.publish(result, receipt)

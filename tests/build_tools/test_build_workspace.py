@@ -161,7 +161,7 @@ def native_chain(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     import build_windows as build
     import aot_stage as stage_api
-    from aot_stage import Compilation, SourceEdit, RAW_RECEIPT, file_hashes, read_inputs, sha
+    from aot_stage import Compilation, SourceEdit, RAW_RECEIPT, read_inputs, sha
 
     project, runtime, raw, cache = (tmp_path / name for name in ('project', 'runtime', 'raw', 'cache'))
     for path in (project, runtime, raw):
@@ -190,9 +190,7 @@ def native_chain(tmp_path, monkeypatch):
             if fault.get('raw') == mode:
                 (raw / 'edited.cpp').write_bytes(b'racing edit')
             return stage.publish(files, {
-                'input': {'files': file_hashes(stage.inputs)},
                 'module_sources': {'native/' + mode + '.hpp': sha(content)},
-                'files': file_hashes(files),
             })
         return transform
     (project / 'tools').mkdir()

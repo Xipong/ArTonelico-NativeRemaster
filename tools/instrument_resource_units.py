@@ -26,7 +26,7 @@ import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
 import instrument_field_movement as field_movement
-from aot_stage import load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
+from aot_stage import file_hashes, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
@@ -541,7 +541,10 @@ def instrument_scene_fade(source, image=None):
 
 def validate(files, elf):
     data = plain_path(elf).read_bytes()
-    return input_binding(files, data, profiles.validate_elf(data, PROFILE))
+    # Portable raw-translation qualification owns its full inventory. The native
+    # compiler already binds that inventory once before composing source edits.
+    return {**input_binding(files, data, profiles.validate_elf(data, PROFILE)),
+            'files': file_hashes(files)}
 
 
 def input_binding(files, data, image):
@@ -636,7 +639,7 @@ def input_binding(files, data, image):
     if any(len(sites[labels[pc]]) != 1 for pc in loader_labels):
         raise ValueError('duplicate resource label across units')
     return dict(format='at1-resource-aot-input-v1',elf_sha256=PROFILE['elf_sha256'],
-        files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
+        loader_sha256=LOADER_SHA256,
         allocator_sha256=ALLOCATOR_SHA256,
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
@@ -936,7 +939,6 @@ def transform(stage, elf, *, runtime=None):
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
-        files=stage.output_hashes(transformed, actual['files']),
         hooks=RESOURCE_HOOKS,
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},

@@ -8,7 +8,7 @@ No ELF/runtime/source input edits, no private generated code in public sources.
 from __future__ import annotations
 from pathlib import Path
 import re
-from aot_stage import ELF_SHA256, file_hashes, load_sibling, plain_path, retail_elf_binding, sha
+from aot_stage import ELF_SHA256, load_sibling, plain_path, retail_elf_binding, sha
 
 
 _INPUT_SOURCE_PROFILES = load_sibling(__file__, 'input_source_profiles')
@@ -128,10 +128,7 @@ def transform(stage, elf):
     for name in UNIT_SHA256:
         transformed[name] = transform_unit(name, files[name].decode()).encode()
     project = Path(__file__).resolve().parents[1]
-    before = file_hashes(files)
     receipt = {'format': 'at1-battle-pointer-output-v1', 'elf': binding,
-               'input': before,
-               'output': stage.output_hashes(transformed, before),
                'module': {n: sha((project/'native'/n).read_bytes()) for n in BATTLE_MODULE},
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'default_inert': True, 'native_setter_required': '002BAA74(W, ordinal)',

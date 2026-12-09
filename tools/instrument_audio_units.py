@@ -6,7 +6,7 @@ import re
 import struct
 from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
-from aot_stage import ELF_SHA256, file_hashes, read_inputs, require_retail_elf, retire_dispatch_entries, sha, skip_probe, source_sites
+from aot_stage import ELF_SHA256, read_inputs, require_retail_elf, retire_dispatch_entries, sha, skip_probe, source_sites
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
 
@@ -237,7 +237,7 @@ def input_binding(inputs, elf):
     validate_mono(inputs[MONO_OWNER].decode('utf-8'), data)
     for name, spans in SEQUENCE_SPANS.items():
         authenticate_sequences(inputs[name].decode('utf-8'), spans, data)
-    return {'format': 'at1-audio-input-v1', 'elf_sha256': ELF_SHA256, 'files': file_hashes(inputs)}
+    return {'format': 'at1-audio-input-v1', 'elf_sha256': ELF_SHA256}
 
 
 ADX_PAIRS = {
@@ -325,6 +325,5 @@ def transform(stage, elf):
     project = Path(__file__).resolve().parents[1]
     result = {'format': 'at1-audio-native-v9', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
-              'adapter_sources': {name: sha((project/name).read_bytes()) for name in AUDIO_ADAPTERS},
-              'files': stage.output_hashes(files, binding['files'])}
+              'adapter_sources': {name: sha((project/name).read_bytes()) for name in AUDIO_ADAPTERS}}
     return stage.publish(files, result)

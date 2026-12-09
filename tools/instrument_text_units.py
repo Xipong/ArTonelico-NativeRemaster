@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 from compile_native_text_overlay import exact_keys
-from aot_stage import ELF_SHA256, file_hashes, read_inputs, require_retail_elf, retail_elf_binding, sha, skip_probe, source_sites
+from aot_stage import ELF_SHA256, read_inputs, require_retail_elf, retail_elf_binding, sha, skip_probe, source_sites
 
 HOOKS = {
     0x195D74: ('set32(c.r[29], c.r[29].w[0] - 304u);', 0x27bdfed0),
@@ -65,7 +65,7 @@ def instrument_hymmnos_packets(source, elf):
 
 def input_binding(inputs, elf):
     require_retail_elf(Path(elf).read_bytes())
-    return {'format': 'at1-text-unit-input-v1', 'elf_sha256': ELF_SHA256, 'files': file_hashes(inputs)}
+    return {'format': 'at1-text-unit-input-v1', 'elf_sha256': ELF_SHA256}
 
 
 def transform(stage, elf):
@@ -106,6 +106,5 @@ def transform(stage, elf):
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                    ('native/at1_text_overlay.hpp', 'native/at1_text_overlay.cpp', 'native/at1_text_flow.hpp')},
-               'hooks': {f'{pc:08X}': name for pc, name in sorted(targets.items())},
-               'files': stage.output_hashes(transformed, binding['files'])}
+               'hooks': {f'{pc:08X}': name for pc, name in sorted(targets.items())}}
     return stage.publish(transformed, receipt)

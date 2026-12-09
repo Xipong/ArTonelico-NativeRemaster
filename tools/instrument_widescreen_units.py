@@ -732,7 +732,7 @@ def composition_transform(files, apply):
 
 def input_binding(files, elf):
     return {'format': 'at1-widescreen-unit-input-v1', 'elf': elf_binding(elf),
-            'files': {name: sha(data) for name, data in files.items()}, 'hooks': sites(files)}
+            'hooks': sites(files)}
 
 
 def transform(stage, elf):
@@ -762,5 +762,5 @@ def transform(stage, elf):
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {name: sha((project / name).read_bytes()) for name in ADAPTER_SOURCES},
-               'hooks': binding['hooks'], 'files': stage.output_hashes(transformed, binding['files'])}
+               'hooks': binding['hooks']}
     return stage.publish(transformed, receipt)

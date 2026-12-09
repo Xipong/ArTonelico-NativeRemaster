@@ -2,7 +2,7 @@
 """Replace the retail movie upload author with owned native image publications."""
 from pathlib import Path
 
-from aot_stage import file_hashes, plain_path, read_inputs, retail_elf_binding, retired_labels, sha, source_block_with_newline as _body
+from aot_stage import plain_path, read_inputs, retail_elf_binding, retired_labels, sha, source_block_with_newline as _body
 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
@@ -84,8 +84,7 @@ def _compose(files, elf):
         raise ValueError('FMV input already contains producer hooks/receipt')
     hooks = {f'{pc:08X}': {'unit': UNIT, 'label': f'L_{pc:08X}', 'hook': hook}
              for pc, (hook, _) in SITES.items()}
-    return ({'format': 'at1-fmv-unit-input-v1', 'elf': retail, 'hooks': hooks,
-             'files': file_hashes(files)}, transformed)
+    return ({'format': 'at1-fmv-unit-input-v1', 'elf': retail, 'hooks': hooks}, transformed)
 
 
 def transform(stage, elf):
@@ -95,8 +94,7 @@ def transform(stage, elf):
     actual, unit = _compose(files, data)
     transformed = {**files, UNIT: unit}
     receipt = {'format': 'at1-fmv-unit-output-v1', 'input': actual,
-               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
-               'files': stage.output_hashes(transformed, actual['files'])}
+               'instrumenter_sha256': sha(Path(__file__).read_bytes())}
     if data != elf.read_bytes():
         raise ValueError('FMV input changed during bound copy')
     return stage.publish(transformed, receipt)

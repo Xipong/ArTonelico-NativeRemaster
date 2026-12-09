@@ -155,7 +155,7 @@ def sites(files):
 
 def input_binding(files, elf):
     return {'format': 'at1-pointer-unit-input-v1', 'elf': elf_binding(elf),
-            'files': {n: sha(b) for n, b in files.items()}, 'hooks': sites(files)}
+            'hooks': sites(files)}
 
 
 def call(pc):
@@ -218,5 +218,5 @@ def transform(stage, elf, *, desktop_modal=False):
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES},
                'desktop_modal': desktop_modal,
-               'hooks': dict(actual['hooks'], **desktop_hooks), 'files': stage.output_hashes(transformed, actual['files'])}
+               'hooks': dict(actual['hooks'], **desktop_hooks)}
     return stage.publish(transformed, receipt)

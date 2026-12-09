@@ -14,7 +14,7 @@ import struct
 from compile_native_text_overlay import BINDING, exact_keys
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
-from aot_stage import file_hashes, load_sibling, read_inputs, sha, skip_probe, source_sites
+from aot_stage import load_sibling, read_inputs, sha, skip_probe, source_sites
 
 
 PROFILE = load_profile()
@@ -1056,8 +1056,7 @@ def input_binding(inputs, elf, *, profile=None):
     menu_draw_prefix(profile, image, system)
     system_page_binding(profile, image)
     return {'format': 'at1-ui-unit-input-v2', 'elf_sha256': sha(data),
-            'profile_id': profile.name, 'profile_sha256': profile.profile_sha256,
-            'files': file_hashes(inputs)}
+            'profile_id': profile.name, 'profile_sha256': profile.profile_sha256}
 
 
 def transform(stage, elf, *, profile=None):
@@ -1222,8 +1221,7 @@ def transform(stage, elf, *, profile=None):
                'hooks': {f'{pc:08X}': n for pc, n in sorted(targets.items()) if pc in hooks},
                'prompt_hooks': {f'{pc:08X}': n for pc, n in sorted(targets.items()) if pc in prompt_hooks},
                'delegated_metrics': [f'{pc:08X}' for pc in metrics],
-               'delegated_copies': [f'{pc:08X}' for pc in copies],
-               'files': stage.output_hashes(transformed, binding['files'])}
+               'delegated_copies': [f'{pc:08X}' for pc in copies]}
     if check_profile_file and load_profile().profile_sha256 != profile.profile_sha256:
         raise ValueError('UI source profile changed during instrumentation')
     return stage.publish(transformed, receipt)
