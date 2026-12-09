@@ -16,9 +16,9 @@ import instrument_screen_backdrop_units as backdrop
 
 def test_retail_backdrop_source(raw_aot,tmp_path):
     elf=Path(os.environ['AT1_ELF'])
-    raw={n:(raw_aot/f'unit_{n}.cpp').read_text() for n in ('000C','000D')}
-    menu.original_unit('unit_000D.cpp',raw['000D'])
-    assert hashlib.sha256(raw['000C'].encode()).hexdigest()=='0cdb320001361f4c284a4b169fb4998122697429742410763670cd10bacae09f'
+    from native_compilation_fixture import compilation
+    admitted = compilation('text', raw=raw_aot, elf=elf)
+    raw = {n: admitted.original[f'unit_{n}.cpp'].decode() for n in ('000C', '000D')}
     def body(unit,spans,extra='',text=None):
         text=raw[unit] if text is None else text
         chunks = []

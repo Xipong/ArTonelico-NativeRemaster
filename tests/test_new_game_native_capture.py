@@ -49,12 +49,9 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
         return (f'void unit_{name}(Cpu &c, unsigned entry, unsigned depth) {{\n{edges}'
                 f'switch(entry) {{ {" ".join(cases)} {peripheral} default: check(false,"unexpected entry in {name}"); }}\n{body}\n}}\n')
 
-    all_units = {n:(raw_dir / f'unit_{n}.cpp').read_text() for n in ('0074', '0073', '000D', '008F', '0024', '006F')}
-    for n in ('0074', '0073', '000D'):
-        menu.original_unit(f'unit_{n}.cpp', all_units[n])
-    assert menu.sha(all_units['008F'].encode()) == '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53'
-    assert menu.sha(all_units['0024'].encode()) == 'c7acfe2f57b3e97e305aac15b1fa7e17bd2880e81c068264f8cdbcdda51aa5d7'
-    assert menu.sha(all_units['006F'].encode()) == '5e76b8bcfd347ef916f0d7d109cac5f134508285d05dc43959caa5068d33d58e'
+    from native_compilation_fixture import compilation
+    admitted = compilation('text', raw=raw_dir, elf=elf_path)
+    all_units = {n: admitted.original[f'unit_{n}.cpp'].decode() for n in ('0074', '0073', '000D', '008F', '0024', '006F')}
     elf = elf_path.read_bytes()
     assert menu.sha(elf) == menu.ELF_SHA256
     assert int.from_bytes(elf[0xa63f64-0xff000:0xa63f68-0xff000], 'little') == 0x33e594
@@ -114,8 +111,9 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
     changed_code = run(marked, 1, 'drift')
     assert changed_code.returncode == 0, changed_code.stderr
 
-    with pytest.raises(ValueError, match='capture AOT source drift'):
-        native_capture.instrument_unit(all_units['000D'].replace('L_00134538:', 'L_00134538: // changed'), elf)
+    from native_compilation_fixture import assert_raw_mutations_rejected
+    assert_raw_mutations_rejected(tmp_path, [('unit_000D.cpp', all_units['000D'].replace(
+        'L_00134538:', 'L_00134538: // changed').encode())], raw=raw_dir, elf=elf_path)
     changed = bytearray(elf)
     changed[0x1344ac-0xff000] ^= 1
     with pytest.raises(ValueError, match='capture ELF source drift'):

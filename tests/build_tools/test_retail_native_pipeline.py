@@ -8,15 +8,19 @@ ROOT=Path(__file__).resolve().parents[2]
 
 def test_retail_native_pipeline(raw_aot,tmp_path,monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT/'tools'))
-    from build_windows import NATIVE_TRANSFORMS, generate_native_sources
+    from build_windows import compile_native_sources
+    from aot_stage import COMPILATION_RECEIPT, NATIVE_STAGES
 
     elf=Path(os.environ['AT1_ELF'])
     final=tmp_path/'generated'
 
-    list(generate_native_sources(raw_aot, final, elf, ROOT/'upstream/runtime'))
+    product = compile_native_sources(raw_aot, elf, ROOT / 'upstream/runtime')
+    product.write(final)
 
     assert (final/'units.hpp').is_file()
-    assert all((final/receipt).is_file() for _,receipt in NATIVE_TRANSFORMS)
+    assert list(product.stages) == list(NATIVE_STAGES)
+    assert (final / COMPILATION_RECEIPT).is_file()
+    assert {path.name for path in final.iterdir()} == {*product.files, COMPILATION_RECEIPT}
 
     # A whole-RAM borrow in any generated hook joins unrelated pending captures.
     broad_borrows = [unit.name for unit in final.glob('unit_*.cpp')
