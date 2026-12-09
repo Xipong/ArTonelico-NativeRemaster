@@ -120,6 +120,7 @@ AT1_SOURCE_HASH(CODE, effect_mesh, 0x1cc874, 0x75c, 0xf7c9e630)
 AT1_SOURCE_HASH(CODE, effect_mesh, 0x1df3ac, 0x664, 0x2ec97153)
 AT1_SOURCE_HASH(DATA, effect_mesh, 0xa78c40, 0x20, 0x4382406e)
 AT1_SOURCE_HASH(DATA, effect_mesh, 0xa23d80, 0x8, 0x94742dc9)
+AT1_SOURCE_WATCH(DATA, effect_mesh, 0x88e1c0, 0x3a8) // DepthMesh face indices
 
 AT1_SOURCE_HASH(CODE, resource_lifecycle, 0x107b5c, 0x8, 0xcfed3a3e)
 AT1_SOURCE_HASH(CODE, resource_lifecycle, 0x1527d0, 0x8, 0x55c05b34)

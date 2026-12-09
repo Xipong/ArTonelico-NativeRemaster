@@ -8,6 +8,11 @@ using namespace ps2;
 namespace proofs = source_memory_revision;
 namespace witnesses = source_witness;
 
+// The depth effect reads live face indices beyond the immutable admission
+// witnesses. Its independent data subscription must survive catalogue edits.
+constexpr unsigned effect_faces = 0x88e1c0, effect_face_bytes = 156 * 6;
+static_assert(proofs::covers_data(proofs::Proof::effect_mesh, effect_faces, effect_face_bytes));
+
 template<unsigned index = 0>
 unsigned verify() {
     if constexpr (index == unsigned(proofs::Proof::count)) return 0;
@@ -57,5 +62,11 @@ int main(int argc, char **argv) {
     proofs::replace_ram(g_ram);
     for (unsigned page = 0; page < ram_write_pages::count; ++page)
         assert(bool(ram_write_pages::load(page) & ram_write_pages::source) == proofs::watches_page(page));
+    auto face_revision = proofs::revision(g_ram, proofs::Proof::effect_mesh);
+    for (unsigned offset = 0; offset < effect_face_bytes; ++offset) {
+        const auto address = effect_faces + offset;
+        store_ram(address, g_ram[address]);
+        assert(proofs::revision(g_ram, proofs::Proof::effect_mesh) == ++face_revision);
+    }
     std::cout << "source witnesses: " << verify() << " independently mutated bytes\n";
 }
