@@ -1,0 +1,67 @@
+"""Compile the native screen writers and System handlers for pointer interaction tests."""
+import sys
+from pathlib import Path
+import os
+import shlex
+import subprocess
+import pytest
+ROOT=Path(__file__).resolve().parents[1]
+@pytest.fixture(scope="session")
+def system_sprite_player(tmp_path_factory):
+    elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
+    generated=os.environ.get('AT1_SYSTEM_MENU_GENERATED')
+    if not generated or not elf.is_file():pytest.skip('exact private ELF/AOT required')
+    sys.path.insert(0,str(ROOT/'tools'))
+    import instrument_ui_text_units as ui
+    import instrument_screen_ui_units as screen
+    import instrument_texture_residency_units as residency
+    from test_native_system_page import consumer_unit
+    from native_input_link_profiles import PC_MOUSE_LINK_MODULES
+
+    data=elf.read_bytes()
+    profile=ui.load_profile();image=profile.validate(data)
+    page=ui.system_page_binding(profile,image)
+    sources={f'unit_{x}.cpp':(Path(generated)/f'unit_{x}.cpp').read_text() for x in ('0001','0004','0005','0006','0007','0008','000C','0073','00B5')}
+    ui.validate_page_aot(profile,sources)
+    header=('#include "ps2/generated.hpp"\n#include "at1_ui_screen.hpp"\n'
+            '#include "at1_text_overlay.hpp"\n#include "at1_texture_labels.hpp"\n')+ui.system_page_prefix(page)
+    header+='\nnamespace gen { using namespace ps2;\n'
+    header+='constexpr at1_texture_labels::Binding at1_texture_label_binding{};\n'
+    header+='void fixture_external(Cpu&,unsigned,unsigned,unsigned);\n'
+    for u in ('0001','0003','0004','0005','0006','0007','0008','000E','0073'):
+        header+=f'void unit_{u}(Cpu&,std::uint32_t,std::uint32_t);\n'
+    for u in ('0001','0003','000E'):
+        header+=f'void unit_{u}(Cpu &c,std::uint32_t e,std::uint32_t d){{fixture_external(c,0x{u}u,e,d);}}\n'
+    units = {
+        '0004': [(0x113e98,0x113f54)],
+        '0005': [(0x11449c,0x114a90),(0x114ccc,0x114f44),(0x1158f0,0x115948),
+                 (0x116d20,0x116dec),(0x117154,0x117164)],
+        '0006': [(0x118fe4,0x119060)],
+        '0007': [(0x11fbf0,0x11fc64),(0x11fdd0,0x11ff10)],
+        '0008': [(0x120cec,0x120f24)],
+    }
+    for unit, ranges in units.items():
+        name=f'unit_{unit}.cpp'
+        source=sources[name]
+        if unit in ('0004','0005'):
+            source=screen.instrument_unit(name,source,data)
+            source=residency.instrument_unit(name,source,data)
+        header+=consumer_unit(source,unit,ranges,instrument_list=False)
+    header+=consumer_unit(ui.instrument_page(sources['unit_0073.cpp'],profile),'0073',[(0x2cd43c,0x2cd860)])
+    header+='}\n'
+    folder=tmp_path_factory.mktemp('system-controls')
+    (folder/'system_mouse_consumers.hpp').write_text(header)
+    binary=folder/'original-system-mouse'
+    runtime=ROOT/'upstream/runtime'
+    command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
+        *['-I'+str(p) for p in (folder,ROOT/'tests',ROOT/'native',runtime/'runtime/include',runtime/'engine/include',runtime/'host')],
+        str(ROOT/'tests/input/native_system_original_mouse.cpp')]
+    command += [str(ROOT/'native'/(n+'.cpp')) for n in (*PC_MOUSE_LINK_MODULES,'at1_widescreen','at1_text_overlay','at1_texture_labels')]
+    if os.environ.get('AT1_SYSTEM_KEYBOARD_SDL')=='1':command += ['-DAT1_SYSTEM_KEYBOARD_SDL', '-I'+os.environ['SDL2_INCLUDE_DIR'], str(ROOT/'upstream/runtime/host/keymap.cpp'), os.environ.get('SDL2_LIBRARY','-lSDL2')]
+    if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1':command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
+    subprocess.run([*command,'-o',str(binary)],check=True,timeout=180)
+
+    def run(scenario):
+        subprocess.run([binary, elf, scenario], check=True, timeout=30)
+
+    return run

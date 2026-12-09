@@ -54,7 +54,10 @@ void fixture_external(Cpu &c,unsigned unit,unsigned entry,unsigned){
 }
 }
 int main(int argc,char **argv){try{
-    check(argc==2);std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
+    check(argc==3);
+    const std::string_view scenario=argv[2];
+    const bool volume=scenario=="volume", arrows=scenario=="arrows";
+    check(volume || arrows || scenario=="mouse");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
     check(elf.size()>0x1000+9938616);std::memcpy(ps2::g_ram+0x100000,elf.data()+0x1000,9938616);
     ps2::source_memory_revision::replace_ram(ps2::g_ram);
     namespace page=ps2::at1_system_menu;namespace ui=at1::native_ui;
@@ -73,15 +76,19 @@ int main(int argc,char **argv){try{
     page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(stack+32,b.native_list_caller);
     page::write<std::uint64_t>(0xa80000-22664,0x80808080);page::write(0xa80000-22632,0u);
     auto published_widgets=std::vector<unsigned>(b.root_label_indices.begin(),b.root_label_indices.end());
-    published_widgets.push_back(b.root_meter_indices[0]); // original nine-slice atlas
+    published_widgets.insert(published_widgets.end(),b.root_arrow_indices.begin(),b.root_arrow_indices.end());
+    published_widgets.insert(published_widgets.end(),b.root_meter_indices.begin(),b.root_meter_indices.end());
     for (unsigned index : published_widgets) {
         const auto sprite=page::read<std::uint32_t>(root+index*48);
-        const auto image=ps2::at1_texture_manager::indexed_descriptor(page::read<std::uint16_t>(sprite));
-        page::write<std::uint16_t>(image+16,1);
-        page::write<std::uint16_t>(image+304,7);page::write<std::uint16_t>(image+306,7);
-        page::write<std::uint64_t>(image+32,0x1001ull);
-        native_image_fixture::publish(image,0);
-        native_image_fixture::publish(image,1,7);
+        const bool meter=std::find(b.root_meter_indices.begin(),b.root_meter_indices.end(),index)!=b.root_meter_indices.end();
+        for(unsigned part=0;part<(meter?9u:1u);++part) {
+            const auto image=ps2::at1_texture_manager::indexed_descriptor(page::read<std::uint16_t>(sprite+20*part));
+            page::write<std::uint16_t>(image+16,1);
+            page::write<std::uint16_t>(image+304,7);page::write<std::uint16_t>(image+306,7);
+            page::write<std::uint64_t>(image+32,0x1001ull);
+            native_image_fixture::publish(image,0);
+            native_image_fixture::publish(image,1,7);
+        }
     }
     page::HostView host;host.available=true;page::host_publish(host);ui::install(submit,raster);
     ps2::screen_source::submit=submit_screen;
@@ -117,7 +124,7 @@ int main(int argc,char **argv){try{
             check(page::root_draw.snapshot.original[row].shown==alpha);
         }
         check(screen_draws.size()==(labels?6u:0u));
-        if(labels)for(unsigned n=0;n<4;++n) {
+        if(labels && !arrows && !volume)for(unsigned n=0;n<4;++n) {
             const unsigned row=n==3?5:n,widget=root+(b.root_label_indices[row]+1)*48;
             c.r[16].d[0]=widget;check(page::draw_native_list(c,b)==0);
             const auto sprite=page::read<std::uint32_t>(widget);
@@ -133,6 +140,34 @@ int main(int argc,char **argv){try{
             packet.r[9].d[0]=16*(page::read<std::uint32_t>(widget+20)-border_y-page::read<std::uint16_t>(sprite+132));
             gen::unit_0005(packet,gen::entries_0005[(0x114ccc-0x114000)/4],0);
             check(packet.pc==0x115928 && screen_draws.size()==7+n && page::root_draw.snapshot.original[20+n].shown==alpha);
+        }
+        if(labels && (volume || arrows))for(unsigned row=6;row<18;++row){
+            const auto index=b.root_arrow_indices[row-6];
+            page::write<std::uint16_t>(root+index*48+8,(row-6)/2==page::read<std::uint16_t>(owner+b.selected_offset)?0:65535);
+            c.r[16].d[0]=root+index*48;check(page::draw_native_list(c,b)==0);
+            const auto widget=c.r[16].w[0],sprite=page::read<std::uint32_t>(widget);
+            if(page::read<std::int16_t>(widget+8)<0){check(page::root_draw.slot<0);continue;}
+            ps2::Cpu p{};p.budget=100000;p.r[29].d[0]=stack-2256;p.r[28].d[0]=b.global_pointer;
+            p.r[31].d[0]=0x114a70;p.r[4].d[0]=context;p.r[5].d[0]=sprite;
+            p.r[6].d[0]=c.r[18].d[0]+16*(page::read<std::int16_t>(widget+4)+page::read<std::int16_t>(sprite+16));
+            p.r[7].d[0]=c.r[17].d[0]+16*(page::read<std::int16_t>(widget+6)+page::read<std::int16_t>(sprite+18));
+            if(row%2){
+                p.r[29].d[0]=stack-2224;p.r[31].d[0]=0x1167ec;p.r[6].d[0]=0;
+                p.r[7].d[0]=179+shift+page::read<std::int16_t>(widget+4);p.r[8].d[0]=52+page::read<std::int16_t>(widget+6);
+                page::write(0xa80000-22652,1u);page::write(0xa80000-22644,0u);
+                page::write(0x570000-7544,0x3f800000u);page::write(0x570000-7540,0x3f800000u);
+                gen::unit_0005(p,gen::entries_0005[(0x114788-0x114000)/4],0);check(p.pc==0x1167ec);
+            }else{gen::unit_0005(p,gen::entries_0005[(0x1147e8-0x114000)/4],0);check(p.pc==0x114a70);}check(page::root_draw.snapshot.original[row].shown==alpha);
+        }
+        if(labels && volume)for(unsigned meter=0;meter<2;++meter) {
+            const auto widget=root+b.root_meter_indices[meter]*48;
+            c.r[16].d[0]=widget;check(page::draw_native_list(c,b)==0);
+            page::write(0x570000-7544,0x3f800000u);page::write(0x570000-7540,0x3f800000u);
+            ps2::Cpu m{};m.budget=100000;m.r[29].d[0]=stack-2224;m.r[28].d[0]=b.global_pointer;
+            m.r[21].d[0]=widget;m.r[22].d[0]=c.r[18].d[0];m.r[30].d[0]=c.r[17].d[0];m.r[23].d[0]=context;
+            page::write<std::uint64_t>(stack-8,0x1167ec);
+            gen::unit_0005(m,gen::entries_0005[(0x116d20-0x114000)/4],0);check(m.pc==0x1167ec);
+            check(page::root_draw.snapshot.original[18+meter].shown==alpha);
         }
         const auto before=submissions;
         c.r[16].d[0]=entry;check(page::draw_native_list(c,b)==2 && submissions==before+1);
@@ -150,66 +185,151 @@ int main(int argc,char **argv){try{
     constexpr unsigned settings=0xa80000-22616;
     const std::array<unsigned,6> offsets{0,1,2,4,3,5};
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    // A software renderer can show an immutable settings page long after
-    // the per-frame queue has filled. Scanout displays the preceding bank.
-    const auto before_lag=ps2::pc_frame;
-    for (unsigned i=0;i<30;++i) draw(true,0,true,false);
-    const auto visible=before_lag+6;
-    transport.shown_scene(0,visible);
-    check(co.on_frame_presented(visible+1,true));
-    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    check(page::pointer_shown.frame==visible && page::pointer_surface);
-    const auto rect=page::pointer_shown.original[2].bounds64;
-    const auto px=(rect[0]+rect[2])*65536ll/(128*640);
-    const auto py=(rect[1]+rect[3])*65536ll/(128*448);
-    transport.hover_window(ps2::pc_frame,int(px),int(py),{0,0,65536,65536},1);
-    update(5);
-    check(page::read<std::uint16_t>(owner+b.selected_offset)==2);
-    draw(true,0,true,false);
-    page::PointerSnapshot retired;
-    check(page::recover_pointer_source(visible+1,visible,1,retired) && retired.original[2].shown);
-    for (unsigned i=6;i<18;++i) check(!retired.original[i].shown);
-    page::write<std::uint16_t>(owner+b.selected_offset,1);
-    draw(true,0,true,false);
-    check(!page::recover_pointer_source(visible+1,visible,1,retired));
-    transport.reset_scene_timeline(0);
-    unsigned actions=0;
-    for(bool wide:{false,true}) {
-    host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,wide,wide?2u:1u});
-    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    for(unsigned row=0;row<6;++row)for(int step:{-1,0,1})for(unsigned edge:{0u,1u,2u}){
-        std::memset(ps2::g_ram+b.input,0,40);
-        const unsigned value=row<3?edge%2:row<5?(edge==2?100:edge):edge;
-        page::write<std::uint8_t>(settings+offsets[row],std::uint8_t(value));
-        page::write<std::uint16_t>(owner+b.selected_offset,std::uint16_t(row));
-        page::write(b.input+8,step<0?128u:step>0?32u:0u);
-        const auto f0=gen::feedback;update();const auto expected=page::read<std::uint8_t>(settings+offsets[row]);
-        const auto feedback=gen::feedback-f0;
-        page::write<std::uint8_t>(settings+offsets[row],std::uint8_t(value));page::write(b.input+8,0u);
-        page::write<std::uint16_t>(owner+b.selected_offset,std::uint16_t((row+1)%6));
-        draw();check(desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-        // Hit the value itself with the arrows still on a different row.
-        const unsigned target=row<3?20+row:row==5?23:row;
-        const auto &r=page::pointer_shown.original[target].bounds64;
-        const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640));
-        const int y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
-        // Also exercise a direct click while the previous row still owns the arrows.
-        if(!step && edge!=1){
-            transport.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},transport.environment().viewport_revision);
-            const auto before_hover=gen::feedback;
-            update();
+    unsigned actions=0,positions=0;
+    if (!arrows && !volume) {
+        // A software renderer can show an immutable settings page long after
+        // the per-frame queue has filled. Scanout displays the preceding bank.
+        const auto before_lag=ps2::pc_frame;
+        for (unsigned i=0;i<30;++i) draw(true,0,true,false);
+        const auto visible=before_lag+6;
+        transport.shown_scene(0,visible);
+        check(co.on_frame_presented(visible+1,true));
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+        check(page::pointer_shown.frame==visible && page::pointer_surface);
+        const auto rect=page::pointer_shown.original[2].bounds64;
+        const auto px=(rect[0]+rect[2])*65536ll/(128*640);
+        const auto py=(rect[1]+rect[3])*65536ll/(128*448);
+        transport.hover_window(ps2::pc_frame,int(px),int(py),{0,0,65536,65536},1);
+        update(5);
+        check(page::read<std::uint16_t>(owner+b.selected_offset)==2);
+        draw(true,0,true,false);
+        page::PointerSnapshot retired;
+        check(page::recover_pointer_source(visible+1,visible,1,retired) && retired.original[2].shown);
+        for (unsigned i=6;i<18;++i) check(!retired.original[i].shown);
+        page::write<std::uint16_t>(owner+b.selected_offset,1);
+        draw(true,0,true,false);
+        check(!page::recover_pointer_source(visible+1,visible,1,retired));
+        transport.reset_scene_timeline(0);
+        for(bool wide:{false,true}) {
+        host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,wide,wide?2u:1u});
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+        for(unsigned row=0;row<6;++row)for(int step:{-1,0,1})for(unsigned edge:{0u,1u,2u}){
+            std::memset(ps2::g_ram+b.input,0,40);
+            const unsigned value=row<3?edge%2:row<5?(edge==2?100:edge):edge;
+            page::write<std::uint8_t>(settings+offsets[row],std::uint8_t(value));
+            page::write<std::uint16_t>(owner+b.selected_offset,std::uint16_t(row));
+            page::write(b.input+8,step<0?128u:step>0?32u:0u);
+            const auto f0=gen::feedback;update();const auto expected=page::read<std::uint8_t>(settings+offsets[row]);
+            const auto feedback=gen::feedback-f0;
+            page::write<std::uint8_t>(settings+offsets[row],std::uint8_t(value));page::write(b.input+8,0u);
+            page::write<std::uint16_t>(owner+b.selected_offset,std::uint16_t((row+1)%6));
+            draw();check(desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+            // Hit the value itself with the arrows still on a different row.
+            const unsigned target=row<3?20+row:row==5?23:row;
+            const auto &r=page::pointer_shown.original[target].bounds64;
+            const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640));
+            const int y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
+            // Also exercise a direct click while the previous row still owns the arrows.
+            if(!step && edge!=1){
+                transport.hover_window(ps2::pc_frame,x,y,{0,0,65536,65536},transport.environment().viewport_revision);
+                const auto before_hover=gen::feedback;
+                update();
+                check(page::read<std::uint16_t>(owner+b.selected_offset)==row);
+                check(page::read<std::uint8_t>(settings+offsets[row])==value && gen::feedback==before_hover);
+                draw();
+            }
+            if(step)check(transport.wheel(ps2::pc_frame,x,y,step).owned);
+            else check(transport.click(ps2::pc_frame,x,y,false).owned);
+            const auto f1=gen::feedback;update();
             check(page::read<std::uint16_t>(owner+b.selected_offset)==row);
-            check(page::read<std::uint8_t>(settings+offsets[row])==value && gen::feedback==before_hover);
-            draw();
+            check(page::read<std::uint8_t>(settings+offsets[row])==expected);check(gen::feedback-f1==feedback);
+            check(desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+            update();check(page::read<std::uint8_t>(settings+offsets[row])==expected);++actions;
         }
-        if(step)check(transport.wheel(ps2::pc_frame,x,y,step).owned);
-        else check(transport.click(ps2::pc_frame,x,y,false).owned);
-        const auto f1=gen::feedback;update();
-        check(page::read<std::uint16_t>(owner+b.selected_offset)==row);
-        check(page::read<std::uint8_t>(settings+offsets[row])==expected);check(gen::feedback-f1==feedback);
-        check(desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-        update();check(page::read<std::uint8_t>(settings+offsets[row])==expected);++actions;
-    }
+        }
+    } else {
+        for(bool wide:{false,true}) {
+            host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,wide,wide?2u:1u});
+            co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+            for(unsigned row=0;row<6;++row)for(int step:{-1,1})for(unsigned edge:{0u,1u,2u}) {
+                std::memset(ps2::g_ram+b.input,0,40);
+                const unsigned value=row<3?edge%2:row<5?(edge==2?100:edge):edge;
+                page::write<std::uint8_t>(settings+offsets[row],std::uint8_t(value));
+                page::write<std::uint16_t>(owner+b.selected_offset,std::uint16_t(row));
+                page::write(b.input+8,step<0?128u:32u);const auto f0=gen::feedback;
+                update();const auto expected=page::read<std::uint8_t>(settings+offsets[row]);const auto feedback=gen::feedback-f0;
+                page::write<std::uint8_t>(settings+offsets[row],std::uint8_t(value));page::write(b.input+8,0u);
+                draw();const auto target=6+2*row+(step>0);const auto &r=page::pointer_shown.original[target].bounds64;
+                check(page::pointer_shown.original[target].shown);
+                for(unsigned i=6;i<18;++i)check(page::pointer_shown.original[i].shown==((i-6)/2==row));
+                const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640)),y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
+                check(transport.click(ps2::pc_frame,x,y,false).owned);const auto f1=gen::feedback;update();
+                check(page::read<std::uint8_t>(settings+offsets[row])==expected && gen::feedback-f1==feedback);
+                update();check(page::read<std::uint8_t>(settings+offsets[row])==expected);++actions;
+            }
+        }
+        if(volume) {
+            for(bool wide:{false,true})for(unsigned meter=0;meter<2;++meter)for(unsigned value:{0u,1u,37u,50u,99u,100u}) {
+                host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,wide,wide?4u:3u});
+                co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+                const auto offset=offsets[3+meter];
+                // Expected state/feedback from the actual original one-step pad path.
+                page::write<std::uint16_t>(owner+b.selected_offset,3+meter);
+                page::write<std::uint8_t>(settings+offset,value?value-1:1);
+                page::write(b.input+8,value?32u:128u);const auto original_feedback=gen::feedback;
+                update();check(page::read<std::uint8_t>(settings+offset)==value);
+                const auto feedback_count=gen::feedback-original_feedback;page::write(b.input+8,0u);
+                page::write<std::uint16_t>(owner+b.selected_offset,5);
+                page::write<std::uint8_t>(settings+offset,51);draw();
+                const auto r=page::pointer_shown.original[18+meter].bounds64;
+                const int y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
+                const auto px=[&](unsigned percent){return int((std::int64_t(r[0])*100+std::int64_t(r[2]-r[0])*percent)*65536/(100*640*64));};
+                // Start within the middle; held motion, not another button DOWN, sets requested value.
+                check(transport.click(ps2::pc_frame,px(50),y,false).owned);update();
+                check(page::read<std::uint8_t>(settings+offset)==50);
+                draw();check(transport.drag(ps2::pc_frame,px(value),y,true).owned);const auto feedback=gen::feedback;
+                update();check(page::read<std::uint8_t>(settings+offset)==value);check(gen::feedback==feedback+feedback_count);
+                update();check(page::read<std::uint8_t>(settings+offset)==value);check(!transport.drag(ps2::pc_frame,px(1),y).owned);
+                ++positions;
+            }
+            // Capture keeps the source target across rows; clamp at viewport extremes.
+            draw();{
+                const auto r=page::pointer_shown.original[18].bounds64;
+                const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640)),y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
+                const auto other=page::read<std::uint8_t>(settings+3);
+                check(transport.click(ps2::pc_frame,x,y,false).owned);update();draw();
+                check(transport.drag(ps2::pc_frame,65535,y+7000).owned);update();check(page::read<std::uint8_t>(settings+4)==100);check(page::read<std::uint8_t>(settings+3)==other);
+                draw();check(transport.drag(ps2::pc_frame,0,y).owned);update();check(page::read<std::uint8_t>(settings+4)==0);
+                draw();check(transport.drag(ps2::pc_frame,x,y).owned);
+                const auto sprite=page::read<std::uint32_t>(root+b.root_meter_indices[0]*48);
+                const auto saved=page::read<std::uint16_t>(sprite+80+2);page::write<std::uint16_t>(sprite+80+2,saved+1);
+                update();check(page::read<std::uint8_t>(settings+4)==0);page::write<std::uint16_t>(sprite+82,saved);
+                draw();check(!transport.drag(ps2::pc_frame,x,y).owned);update();check(page::read<std::uint8_t>(settings+4)==0);
+                check(transport.click(ps2::pc_frame,x,y,false).owned);update();draw();
+                check(transport.drag(ps2::pc_frame,0,y).owned);page::write(b.input+8,32u);update();
+                check(page::read<std::uint8_t>(settings+4)==51);page::write(b.input+8,0u);draw();
+                check(!transport.drag(ps2::pc_frame,x,y).owned); // native keyboard/pad wins and cancels capture
+                check(transport.click(ps2::pc_frame,x,y,false).owned);update();
+                // Release between take and new ACK must be retained rather than lost.
+                check(transport.drag(ps2::pc_frame,0,y,true).owned);draw();update();check(page::read<std::uint8_t>(settings+4)==0);
+            }
+        }
+        // A visible arrow becoming hidden after ACK invalidates its queued click.
+        // Restoring visibility must not resurrect the old input.
+        draw();
+        {
+            const auto row=page::read<std::uint16_t>(owner+b.selected_offset);
+            const auto slot=6+2*row+1;
+            const auto &r=page::pointer_shown.original[slot].bounds64;
+            const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640)),y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
+            check(transport.click(ps2::pc_frame,x,y,false).owned);
+            const auto address=root+b.root_arrow_indices[slot-6]*48+8;
+            const auto before=page::read<std::uint8_t>(settings+offsets[row]);
+            page::write<std::uint16_t>(address,65535);update();
+            check(page::read<std::uint8_t>(settings+offsets[row])==before);
+            page::write<std::uint16_t>(address,0);update();
+            check(page::read<std::uint8_t>(settings+offsets[row])==before);
+        }
     }
     draw(false);for(const auto &t:page::pointer_shown.original)check(!t.shown);
     draw(true,0,false);for(const auto &t:page::pointer_shown.original)check(!t.shown);
@@ -271,6 +391,39 @@ int main(int argc,char **argv){try{
 #endif
     co.cancel();check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     update();check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    std::cout<<"PASS native System sprite draw -> presentation ACK -> label/wheel -> original six handlers; actions="<<actions<<" checks="<<checks<<"; NO GAME\n";
+    // Exercise both original sprite leaves against the actual child widget
+    // descriptors. Aspect projection scales the full glyph with the original UVs.
+    if(arrows) {
+        host.section=page::Section::display;
+        host.fullscreen=false;
+        page::create_child(h,b);
+        std::array<std::array<unsigned,4>,2> classic_uv{};
+        for(bool wide:{false,true})for(unsigned right:{0u,1u}) {
+            host.widescreen=wide;page::decorate_child_chrome(h,b,host,0,false);
+            const auto w=h+page::child_offset+(page::arrow_slot+right)*48;
+            check(page::read<std::uint16_t>(w+8)==0);
+            const auto s=page::read<std::uint32_t>(w);
+            page::write(context,ps2::kScratchpadBase);page::write(context+48,0u);
+            page::write<std::uint64_t>(0xa80000-22664,0x80808080);
+            const auto x=179+page::read<std::uint16_t>(w+4),y=52+page::read<std::uint16_t>(w+6);
+            ps2::Cpu p{};p.budget=100000;p.r[29].d[0]=stack;p.r[28].d[0]=b.global_pointer;
+            p.r[31].d[0]=0x180000;p.r[4].d[0]=context;p.r[5].d[0]=s;
+            p.r[6].d[0]=0;
+            p.r[7].d[0]=right?x:(1728+x)*16;
+            p.r[8].d[0]=right?y:(1824+y)*16;
+            screen_draws.clear();
+            gen::unit_0005(p,gen::entries_0005[((right?0x114788:0x114a28)-0x114000)/4],0);
+            check(p.pc==0x180000 && screen_draws.size()==1 && screen_draws[0].count==2);
+            const auto &v0=screen_draws[0].vertices[0], &v1=screen_draws[0].vertices[1];
+            const auto uv=std::array{v0.u,v0.v,v1.u,v1.v};
+            check(v0.x==unsigned(1728+x)*16 && v1.x==unsigned(1728+x+16)*16);
+            const auto edge0=page::presented_x24(24*(int(v0.x)/16-1728),wide);
+            const auto edge1=page::presented_x24(24*(int(v1.x)/16-1728),wide);
+            check(edge1-edge0==(wide?12:16)*page::pointer_units);
+            check(v0.y==unsigned(1824+y)*16 && v1.y==unsigned(1824+y+20)*16);
+            if(wide)check(uv==classic_uv[right]);else classic_uv[right]=uv;
+        }
+    }
+    std::cout<<"PASS native System sprite draw -> presentation ACK -> label/wheel -> original six handlers; actions="<<actions<<" positions="<<positions<<" checks="<<checks<<"; NO GAME\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 
