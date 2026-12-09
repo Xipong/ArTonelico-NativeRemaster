@@ -2938,8 +2938,9 @@ int main(int argc,char **argv) try {
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="native-screen-damage") {
-        hw::pc_material_test::canvas_damage_pixels();
-        hw::pc_material_test::canvas_damage_pixels(true);
+        namespace pc=hw::pc_material_test;
+        for (auto fixture:{pc::DamageFixture::Canvas,pc::DamageFixture::Screen,pc::DamageFixture::DistantScreen})
+            pc::canvas_damage_pixels(fixture);
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
