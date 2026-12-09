@@ -1,14 +1,7 @@
 #include "ct24_input.glsl"
 layout(set=0,binding=4) uniform texture2D decoded_tex;
 layout(set=0,binding=5) uniform sampler decoded_sampler;
-int wrap_coord(int v,int size,uint m,uint mn,uint mx) {
-    switch (m) {
-    case 0u: return v & (size-1);
-    case 1u: return clamp(v,0,size-1);
-    case 2u: return clamp(v,int(mn),int(mx));
-    default: return int((uint(v)&mn)|mx);
-    }
-}
+#include "texture_address.glsl"
 ivec2 indexed_composite_cell(vec2 pos,uint b) {
     // Undo projection and placement at integer sample centres, before reflection.
     ivec2 p=2*ivec2(pos)+ivec2(1);

@@ -47,22 +47,7 @@ struct SceneTexture {
 struct Footprint { uint count; vec2 step; };
 struct NativeMip { uint level; float fraction; bool linear; };
 
-int wrap_coord(int v, int size, uint m, uint mn, uint mx) {
-    switch (m) {
-        case 0u: {
-            return v & (size - 1);
-         break; }
-        case 1u: {
-            return clamp(v, 0, size - 1);
-         break; }
-        case 2u: {
-            return clamp(v, int(mn), int(mx));
-         break; }
-        default: {
-            return int((uint(v) & mn) | mx);
-         break; }
-    }
-}
+#include "texture_address.glsl"
 
 ivec2 indexed_composite_cell(vec2 pos, uint setup) {
     // Recover the integer GS cell at the host sample centre, including the
@@ -132,34 +117,29 @@ uint expand16(uint c, Tex t) {
 
 uint convert(Tex t, uint raw) {
     switch (t.tpsm) {
-        case 0x00u: case 0x30u: {
-            return raw;
-         break; }
-        case 0x01u: case 0x31u: {
-            uint a = t.ta0;
-            if (t.aem && (raw & 0xFFFFFFu) == 0u) {
-                a = 0u;
-            }
-            return (raw & 0xFFFFFFu) | (a << 24u);
-         break; }
-        case 0x02u: case 0x0Au: case 0x32u: case 0x3Au: {
-            return expand16(raw, t);
-         break; }
-        default: {
-            return raw;
-         break; }
+    case 0x00u: case 0x30u:
+        return raw;
+    case 0x01u: case 0x31u: {
+        uint a = t.ta0;
+        if (t.aem && (raw & 0xFFFFFFu) == 0u) a = 0u;
+        return (raw & 0xFFFFFFu) | (a << 24u);
+    }
+    case 0x02u: case 0x0Au: case 0x32u: case 0x3Au:
+        return expand16(raw, t);
+    default:
+        return raw;
     }
 }
 
 int pc_hd_wrap(int p, int scale, int size, uint m, uint mn, uint mx) {
     switch (m) {
-        case 0u: { return ((p % (size * scale)) + size * scale) % (size * scale);  break; }
-        case 1u: { return clamp(p, 0, size * scale - 1);  break; }
-        case 2u: { return clamp(p, int(mn) * scale, max(int(mn) * scale, (int(mx) + 1) * scale - 1));  break; }
+        case 0u: return ((p % (size * scale)) + size * scale) % (size * scale);
+        case 1u: return clamp(p, 0, size * scale - 1);
+        case 2u: return clamp(p, int(mn) * scale, max(int(mn) * scale, (int(mx) + 1) * scale - 1));
         default: {
             int t = ((p < 0)?((p - scale + 1) / scale):(p / scale));
             return int((uint(t) & mn) | mx) * scale + p - t * scale;
-         break; }
+        }
     }
 }
 
