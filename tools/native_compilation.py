@@ -30,6 +30,8 @@ def compile_native_sources(raw, elf, runtime, *, through=None, project=None, cac
                                source_inventory, validate_compilation_record, sha)
         raw = plain_path(raw).resolve()
         original = read_inputs(raw)
+        if RAW_RECEIPT not in original:
+            raise ValueError('raw translation producer receipt missing')
         provenance = load_binding(raw / RAW_RECEIPT)
         raw_proof = original.pop(RAW_RECEIPT)
         require_retail_elf(plain_path(elf).read_bytes())

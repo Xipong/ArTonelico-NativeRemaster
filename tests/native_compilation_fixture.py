@@ -41,9 +41,29 @@ def transform_stage(module, files, elf, *, original=None, **options):
 
 
 def write_stage_fixture(module, source, output, elf, **options):
-    from aot_stage import RAW_RECEIPT, read_inputs, publish
+    from aot_stage import COMPILATION_RECEIPT, RAW_RECEIPT, read_inputs, publish
     files = read_inputs(source)
     files.pop(RAW_RECEIPT, None)
+    files.pop(COMPILATION_RECEIPT, None)
     result, metadata = transform_stage(module, files, elf, **options)
     publish(Path(output), result)
     return metadata
+
+
+def assert_raw_mutations_rejected(tmp_path, mutations, *, raw=None, elf=None):
+    """Keep source corruption cases at the one admission boundary."""
+    import shutil
+    from native_compilation import compile_native_sources
+    raw = Path(raw or os.environ['AT1_GENERATED'])
+    elf = Path(elf or os.environ['AT1_ELF'])
+    source = Path(tmp_path) / 'raw-mutations'
+    shutil.copytree(raw, source)
+    for name, body in mutations:
+        path = source / name
+        before = path.read_bytes()
+        try:
+            path.write_bytes(body)
+            with pytest.raises(ValueError, match='raw translation producer/inventory'):
+                compile_native_sources(source, elf, ROOT / 'upstream/runtime')
+        finally:
+            path.write_bytes(before)
