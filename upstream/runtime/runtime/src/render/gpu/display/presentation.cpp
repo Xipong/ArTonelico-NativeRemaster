@@ -260,17 +260,25 @@ PictureAdmission present_scheduled_picture(bool allow_record) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::pending;
     }
-    if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
+    if (g_present_inflight.load(std::memory_order_acquire)) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::pending;
+    }
     surface_worker->acquire(g_surface);
     if (!host_presentation::boundary.ready()) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::deferred;
     }
-    if (surface_worker->busy() || !can_record(SubmissionTurns::Work::visual))
-        return PictureAdmission::pending;
     const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
     auto &output=*visual::output;
-    if (output.needs_sample() && !visual::clock.available())return PictureAdmission::pending;
+    // Do not reserve the last recording credit while waiting for an unrelated
+    // WSI or clock event. Source work can use it in the meantime.
+    if (surface_worker->busy() || !surface_worker->acquired_status() ||
+        (output.needs_sample() && !visual::clock.available())) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::pending;
+    }
+    if (!can_record(SubmissionTurns::Work::visual)) return PictureAdmission::pending;
     auto reservation=output.reserve(visual::completed(),make_blit_group);
     if (!reservation) {
         const auto submitted=post::try_idle() ? g_live_submissions.last :

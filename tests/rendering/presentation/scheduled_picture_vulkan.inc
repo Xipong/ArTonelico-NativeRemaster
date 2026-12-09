@@ -193,6 +193,23 @@ void scheduled_picture_pixels() {
     request_surface_recovery(SurfaceRecovery::surface);
     present();check(96,72,0xff0000);
     need(scheduled_surfaces==2,"replace the retired native surface");
+    // Suppressing optional visual recording must not suppress completion
+    // collection or leave a stale claim on the last source recording credit.
+    present();
+    surface_worker->wait();
+    need(present_scheduled_picture(false)==PictureAdmission::pending &&
+         !g_present_inflight.load(std::memory_order_acquire),
+         "deferred visual turn still collects the submitted picture");
+    picture(0x8000ff00,66'666'668);
+    submission_turns.cancel(SubmissionTurns::Work::source);
+    submission_turns.cancel(SubmissionTurns::Work::visual);
+    need(!submission_turns.admit(SubmissionTurns::Work::visual,0),"register denied visual waiter");
+    need(present_scheduled_picture(false)==PictureAdmission::pending &&
+         submission_turns.admit(SubmissionTurns::Work::source,1),
+         "deferred visual turn releases the last recording credit");
+    picture(0x800000ff,83'333'335);
+    need(present_scheduled_picture(false)==PictureAdmission::pending,"defer another optional sample");
+    present();check(96,72,0xff);
     stop_presentation();
     at1VkTextureRelease(std::exchange(scheduled_drawable,nullptr));
     std::puts("PASS scheduled source-to-drawable pixels across hold, resize, suspend, reset and surface replacement.");
