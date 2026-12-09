@@ -25,7 +25,7 @@
 #include <utility>
 #include <variant>
 
-namespace desktop_input { struct Surface; }
+namespace desktop_input { struct PointerCommand; struct Surface; }
 
 namespace ps2::at1_desktop_pointer {
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
@@ -176,6 +176,10 @@ private:
     bool recover_system(std::uint64_t source,bool viewport_matches);
     void present_system(const at1_system_menu::PointerSnapshot &,bool viewport_matches,std::uint64_t equivalent_through);
     bool image_fresh(std::uint64_t) const;
+    bool input_fresh(std::uint64_t) const;
+    bool take_modal_input(SourceRam, int &pending, bool presented, std::uint64_t picture,
+                          desktop_input::PointerCommand &);
+    std::uint32_t commit_modal_input(int pending, bool valid, std::uint32_t original);
     desktop_input::GeometryReceipt visible_geometry_;
     std::uint64_t pending_input_frame_{};
     at1_shop_pointer::Binding shop_live_binding(KeyboardMenuBinding) const;
@@ -227,7 +231,7 @@ private:
     void begin_collection(std::uint64_t token);
     void refresh(SourceRam ram, bool start_collection = true);
     void handoff(Owner next);
-    void revoke_presented();
+    void revoke_presented(bool end_collection = false);
     void revoke();
     void flush(SourceRam ram);
     void menu_lifetime(Cpu &, std::uint32_t pc, SourceRam ram);
@@ -363,13 +367,3 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
-
-
-
-
-
-
-
-
-
-
