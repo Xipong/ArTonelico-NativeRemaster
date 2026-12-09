@@ -41,9 +41,23 @@ def run_items_kernel(source, elf, *, optimization='-O0', case_args=((),),
 
 def selector_fixture(name: str) -> tuple[str, str]:
     tests = _ROOT / "tests"
-    host = (tests / "items_kernel_host.hpp").read_text()
     support = (tests / "items_selector_support.hpp").read_text()
-    return host, support + (tests / f"items_{name}_kernel_fixture.cpp").read_text()
+    return '#include "items_kernel_host.hpp"\n', support + (tests / f"items_{name}_kernel_fixture.cpp").read_text()
+
+
+def shop_coordinator_source(source, declarations):
+    head, host_boundary, source = source.partition('namespace ps2 {')
+    _, guest_boundary, body = source.partition('using namespace ps2;')
+    assert host_boundary and guest_boundary, 'Shop fixture host boundary drift'
+    row_draw = 'capture_ok=bridge.row_draw(ram(),{0x11715c,c.r[29].w[0],c.r[21].w[0]});'
+    assert body.count(row_draw) == 1, 'Shop fixture draw seam drift'
+    body = body.replace(row_draw, row_draw + 'co.items_target_observe(c,0x11715c,ram());')
+    return head + '''#include "items_kernel_host.hpp"
+using namespace ps2;
+namespace dp=ps2::at1_desktop_pointer;
+auto &co=dp::session();
+auto &transport=desktop_input::pointer_bridge();
+''' + declarations + '\n' + body
 
 
 def desktop_list_bodies(elf, raw, *, cancel=False):
