@@ -467,13 +467,6 @@ At1VkDescriptorSetLayout g_layout = nullptr;
 At1VkDescriptorSet g_group = nullptr;
 
 
-// PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
-enum Why { kWhyKey, kWhySize, kWhyFlush, kWhys };
-const char *const kWhyName[kWhys] = {"target", "size", "other"};
-Why g_why = kWhyFlush;
-std::uint32_t g_why_runs[kWhys] = {}, g_why_prims[kWhys] = {};
-const bool g_batch_log = std::getenv("PS2_BATCH_LOG") != nullptr;
-const unsigned long long g_batch_log_frame = std::getenv("PS2_BATCH_LOG") ? std::strtoull(std::getenv("PS2_BATCH_LOG"), nullptr, 10) : 0;  // >1: print every "drawn-under" end of that frame
 // AT1_VULKAN_CPU_TRACE_FRAMES=<frames>: the drawing thread's time inside each kind of vulkan call (wall clock, so the waits show as waits), and the
 // calls, per frame, printed every <frames> vblanks (default 300). Off: one predictable branch per call site.
 namespace wt {
@@ -602,15 +595,6 @@ std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 std::vector<std::uint32_t> g_arena;
 
 std::uint32_t g_setup_serials = 0;  // numbers the rebuilds of g_setup_cache
-
-struct Range {
-    std::uint64_t lo = ~0ull, hi = 0;
-    bool overlaps(std::uint64_t a, std::uint64_t b) const { return lo < b && a < hi; }
-    void add(std::uint64_t a, std::uint64_t b) {
-        lo = std::min(lo, a);
-        hi = std::max(hi, b);
-    }
-};
 
 namespace owned_image=hw::native_image;
 owned_image::Registry g_native_images;
@@ -797,79 +781,71 @@ std::uint32_t push_params(const std::initializer_list<std::uint32_t> values) {
     return static_cast<std::uint32_t>(g_param_records.size() - 1);
 }
 
-constexpr std::uint32_t kCacheWords = 4u << 20;
+// A retained outline tile always has the same packed alpha4 layout. A slot in
+// use by this source serial cannot be overwritten before its reads are queued.
+class OutlineAtlas {
+    using Tile = at1::native_ui::HighGlyph;
+    static constexpr unsigned words = sizeof(Tile)/sizeof(std::uint32_t);
+    static_assert(sizeof(Tile)%sizeof(std::uint32_t)==0);
+    static constexpr unsigned capacity = (16u<<20)/sizeof(Tile);
+    struct Slot {
+        const Tile *key{};
+        std::weak_ptr<const Tile> owner;
+        std::uint64_t used{};
+    };
+    std::array<Slot,capacity> slots_{};
+    std::array<Tile,capacity> staged_;
+    std::unordered_map<const Tile *,unsigned> index_;
+    std::uint64_t first_dirty_{}, next_{};
 
-struct CacheEntry {
-    std::uint64_t key;
-    std::uint32_t offset, words;
-    std::size_t bytes;
-    std::uint64_t used;
-    std::weak_ptr<const at1::native_ui::HighGlyph> ink_owner{};
-};
+public:
+    static constexpr std::size_t bytes = capacity*sizeof(Tile);
+
+    bool resolve(const std::shared_ptr<const Tile> &tile,std::uint64_t serial,unsigned &offset) {
+        const auto key=tile.get();
+        if (const auto found=index_.find(key); found!=index_.end()) {
+            auto &slot=slots_[found->second];
+            if (slot.owner.lock()==tile) {
+                slot.used=serial;
+                offset=found->second*words;
+                return true;
+            }
+        }
+        const unsigned at=next_%capacity;
+        auto &slot=slots_[at];
+        if (slot.used==serial) return false;
+        index_.insert_or_assign(key,at);
+        if (slot.key!=key) {
+            const auto prior=index_.find(slot.key);
+            if (prior!=index_.end() && prior->second==at) index_.erase(prior);
+        }
+        slot={key,tile,serial};
+        staged_[at]=*tile;
+        offset=at*words;
+        ++next_;
+        return true;
+    }
+
+    void upload(At1VkDevice device,At1VkBuffer buffer) {
+        // Dirty slots advance in order and can wrap once. The upload owner
+        // takes immutable copies before the next source can reuse the slots.
+        while (first_dirty_!=next_) {
+            const unsigned at=first_dirty_%capacity;
+            const auto count=std::min<std::uint64_t>(next_-first_dirty_,capacity-at);
+            wt::write(device,buffer,at*sizeof(Tile),staged_.data()+at,count*sizeof(Tile));
+            first_dirty_+=count;
+        }
+    }
+
+    void reset() {
+        index_.clear();
+        slots_.fill({});
+        first_dirty_=next_=0;
+    }
+} g_outline_atlas;
 
 At1VkBuffer g_cache = nullptr;
-std::vector<std::uint32_t> g_cache_copy;
-std::deque<CacheEntry> g_cache_ring;
-std::unordered_multimap<std::uint64_t, CacheEntry *> g_cache_index;
-std::uint32_t g_cache_head = 0;
 std::uint64_t g_serial = 1;
-CacheEntry *g_cache_entry = nullptr;
-// Inserts advance through the ring contiguously. Entries used by this submit
-// cannot be evicted, so at most one wrap (two dirty spans) fits before submit.
-// Retain bytes in the existing CPU mirror, not a second per-image staging arena.
-Range g_cache_dirty[2];
-
-// The caller has drained the previous submit job. Its reads precede these writes;
-// this submit's reads follow them, including the profile/capture/readback routes.
-void cache_flush_writes() {
-    for (Range &r : g_cache_dirty) {
-        if (r.lo < r.hi) {
-            wt::write(g_device, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
-        }
-        r = Range{};
-    }
-}
-
-bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std::uint32_t &offset) {
-    const auto words = static_cast<std::uint32_t>((n + 3) / 4 + 1);
-    if (words > kCacheWords / 4) return false;
-    const auto evict_front = [] {
-        CacheEntry &front = g_cache_ring.front();
-        if (front.used == g_serial) return false;
-        const auto [first, last] = g_cache_index.equal_range(front.key);
-        for (auto it = first; it != last; ++it)
-            if (it->second == &front) {
-                g_cache_index.erase(it);
-                break;
-            }
-        g_cache_ring.pop_front();
-        return true;
-    };
-    if (g_cache_head + words > kCacheWords) {
-        while (!g_cache_ring.empty() && g_cache_ring.front().offset >= g_cache_head)
-            if (!evict_front()) return false;
-        g_cache_head = 0;
-    }
-    // Retire only an actual intersection. Before the first wrap the oldest
-    // entries lie BEHIND the head: evicting them here falsely hit the current-
-    // submit pin and forced a submit after almost every small image.
-    while (!g_cache_ring.empty() && g_cache_ring.front().offset < g_cache_head + words &&
-           g_cache_ring.front().offset + g_cache_ring.front().words > g_cache_head)
-        if (!evict_front()) return false;
-    offset = g_cache_head;
-    std::uint32_t *to = g_cache_copy.data() + offset;
-    to[words - 1] = 0;
-    to[words - 2] = 0;
-    std::memcpy(to, bytes, n);
-    const std::uint64_t lo = static_cast<std::uint64_t>(offset) * 4, hi = static_cast<std::uint64_t>(offset + words) * 4;
-    Range &dirty = g_cache_dirty[0].lo == ~0ull || g_cache_dirty[0].hi == lo ? g_cache_dirty[0] : g_cache_dirty[1];
-    dirty.add(lo, hi);
-    g_cache_ring.push_back({key, offset, words, n, g_serial});
-    g_cache_entry = &g_cache_ring.back();
-    g_cache_index.emplace(key, &g_cache_ring.back());
-    g_cache_head += words;
-    return true;
-}
 
 #include "at1_hd_gpu.inc"
 
@@ -953,12 +929,6 @@ void flush_all() {
             lb.actor_tip_slot=b.actor_tip.slot;
         }
         record_scene_input(b,lb);
-    }
-    if (g_batch_log) {
-        if (g_batch_log_frame > 1 && render_source_frame() == g_batch_log_frame) std::fprintf(stderr, "[break] %s %u\n", kWhyName[g_why], prims);
-        ++g_why_runs[g_why];
-        g_why_prims[g_why] += prims;
-        g_why = kWhyFlush;
     }
     // Retain the command frontier used by the ordered native scene and diagnostics.
     g_commands.add(kSceneDraw);
@@ -1853,7 +1823,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     if(source_work && source_stage!=SourceStage::uploaded) {
         const auto last=post::try_idle() ? g_live_submissions.last : post::g_state->previous_fence.load(std::memory_order_relaxed);
         hw::memlog_tick(g_device,last,render_source_frame());
-        cache_flush_writes();
+        g_outline_atlas.upload(g_device,g_cache);
         ensure_capacity();
         upload_data();
         // Bank changes and clear-only source turns have no party parameters.
@@ -2025,67 +1995,6 @@ std::uint32_t make_mip(const MaterialState &st, std::uint64_t attr, std::uint32_
     if (mmag == (min_linear ? 1u : 0u) && !levels) return 0;
     m[0] = 0x80000000u | lcm | (mxl << 1) | (mmag << 4) | (mmin << 5) | (l << 8) | (kraw << 16);
     return mip_top_of(m);
-}
-
-// The smallest and largest texel position (u0, v0, u1, v1, in texels, before any wrap mode) that the corners of a shape name; false when they cannot be said.
-bool texel_extent(const std::uint32_t *setup, const Vertex *v, int count, std::uint32_t prim, bool fst, float &u0, float &v0, float &u1, float &v1) {
-    const int tw = 1 << (setup[15] & 0xFFu), th = 1 << (setup[15] >> 8);
-    u0 = v0 = 1e30f;
-    u1 = v1 = -1e30f;
-    for (int i = 0; i < count; ++i) {
-        float u, t;
-        if (fst) {
-            u = static_cast<float>(v[i].u) / 16.0f;
-            t = static_cast<float>(v[i].v) / 16.0f;
-        } else {
-            const float q = prim == 6 ? v[count - 1].q : v[i].q;
-            if (!(q > 0.0f) || !(v[0].q > 0.0f) || !(v[count - 1].q > 0.0f)) return false;
-            u = v[i].s / q * static_cast<float>(tw);
-            t = v[i].t / q * static_cast<float>(th);
-        }
-        if (!std::isfinite(u) || !std::isfinite(t)) return false;
-        u0 = std::min(u0, u);
-        u1 = std::max(u1, u);
-        v0 = std::min(v0, t);
-        v1 = std::max(v1, t);
-    }
-    return true;
-}
-
-bool texel_rect(const std::uint32_t *setup, const Vertex *v, int count, std::uint32_t prim, bool fst, int rect[4]) {
-    const int tw = 1 << (setup[15] & 0xFFu), th = 1 << (setup[15] >> 8);
-    float u0, v0, u1, v1;
-    if (!texel_extent(setup, v, count, prim, fst, u0, v0, u1, v1)) return false;
-    const auto axis = [](std::uint32_t mode, float lo, float hi, int size, std::uint32_t clamp, int &a, int &b) {
-        a = static_cast<int>(std::floor(lo)) - 1;
-        b = static_cast<int>(std::ceil(hi)) + 1;
-        switch (mode) {
-        case 0:
-            if (a < 0 || b >= size) {
-                a = 0;
-                b = size - 1;
-            }
-            return true;
-        case 1:
-            a = std::clamp(a, 0, size - 1);
-            b = std::clamp(b, 0, size - 1);
-            return true;
-        case 2: {
-            const int minv = static_cast<int>(clamp & 0x3FFu), maxv = static_cast<int>(clamp >> 16);
-            a = std::clamp(a, minv, std::max(minv, maxv));
-            b = std::clamp(b, minv, std::max(minv, maxv));
-            return true;
-        }
-        default: return false;
-        }
-    };
-    int ua, ub, va, vb;
-    if (!axis((setup[7] >> 24) & 3u, u0, u1, tw, setup[18], ua, ub) || !axis((setup[7] >> 26) & 3u, v0, v1, th, setup[19], va, vb)) return false;
-    rect[0] = std::max(ua, 0);
-    rect[1] = std::max(va, 0);
-    rect[2] = std::max(ub, 0);
-    rect[3] = std::max(vb, 0);
-    return true;
 }
 
 void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *color) {
@@ -2270,8 +2179,7 @@ bool init(const WindowTarget *target) {
     const auto hd_loading = target ? at1::hd::Consumer::UserHdLoading::background :
                                                            at1::hd::Consumer::UserHdLoading::immediate;
     if (!early_locale) configure_hd(hd_loading);
-    g_cache=make_buffer(std::uint64_t(kCacheWords)*4,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
-    g_cache_copy.assign(kCacheWords,0);
+    g_cache=make_buffer(OutlineAtlas::bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
 
     At1VkDescriptorSetLayoutEntry le[3]{AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     constexpr unsigned binding[]{2,3,6};
@@ -2330,17 +2238,7 @@ bool draw_hud_caption(const at1::native_ui::CanvasTarget &,const at1::native_ui:
 // through the command serial and queues dirty writes after the preceding job.
 bool resident_ink_stream(const at1::native_ui::Canvas &canvas,std::vector<std::uint32_t> &words) {
     const auto resolve=[](const std::shared_ptr<const at1::native_ui::HighGlyph> &tile,unsigned &offset) {
-        const auto key=std::uint64_t(reinterpret_cast<std::uintptr_t>(tile.get()))^0xC19A54FBD56239C1ull;
-        const auto [first,last]=g_cache_index.equal_range(key);
-        for(auto it=first;it!=last;++it) {
-            auto &entry=*it->second;
-            if(entry.ink_owner.lock()==tile) {
-                entry.used=g_serial;offset=entry.offset;return true;
-            }
-        }
-        if(!cache_insert(key,tile->data(),tile->size(),offset))return false;
-        g_cache_entry->ink_owner=tile;
-        return true;
+        return g_outline_atlas.resolve(tile,g_serial,offset);
     };
     if(at1::native_ui::make_ink_stream(canvas,resolve,words))return true;
     // Ring pressure can only retire older GPU reads at a submit boundary.
@@ -2918,18 +2816,10 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
         return admitted;
     }
 
-    if (g_batch_log_frame > 1 && render_source_frame() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
-        int r[4] = {0, 0, 0, 0};
-        const bool ok = (flags & 2u) && texel_rect(setup, v, count, prim, fst, r);
-        std::fprintf(stderr, "[shape] box %d %d %d %d tex %d ok %d rect %d %d %d %d image_format %u color %llu depth %llu size %ux%u color_format %u zte %d zmsk %d key %llu\n", minx, miny, maxx, maxy, (flags & 2u) ? 1 : 0, ok, r[0], r[1], r[2], r[3], setup[14],static_cast<unsigned long long>(c.native_color),static_cast<unsigned long long>(c.native_depth),
-                     c.native_width,c.native_height,setup[3], (flags & 512u) ? 1 : 0, (flags & 32u) ? 1 : 0, static_cast<unsigned long long>(cache.key));
-    }
-
     Batch &b = g_batch;
     const bool zte = flags & 512u;
     const std::uint64_t key = cache.key;
     if (b.key != ~0ull && (b.key != key || b.color_resource!=c.native_color || b.depth_resource!=c.native_depth)) {
-        g_why = kWhyKey;
         flush_all();
     }
 
@@ -3004,7 +2894,6 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
     b.maxx = std::max(b.maxx, maxx);
     b.maxy = std::max(b.maxy, maxy);
     if (b.prims.size() >= kPrimWords * 65536) {
-        g_why = kWhySize;
         flush_all();
     }
     return true; // the ordered batch owns this primitive
@@ -3360,17 +3249,6 @@ SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t 
 
     if (g_hd.enabled() && render_source_frame() % 300 == 0) g_hd.report();
 
-    if (g_batch_log) {
-        std::uint32_t runs = 0, prims = 0;
-        for (int w = 0; w < kWhys; ++w) runs += g_why_runs[w], prims += g_why_prims[w];
-        if (runs) {
-            std::fprintf(stderr, "[batch] frame %llu: %u runs, %u shapes, ended by:", static_cast<unsigned long long>(render_source_frame()), runs, prims);
-            for (int w = 0; w < kWhys; ++w)
-                if (g_why_runs[w]) std::fprintf(stderr, " %s %u (%u shapes)", kWhyName[w], g_why_runs[w], g_why_prims[w]);
-            std::fprintf(stderr, "\n");
-        }
-        for (int w = 0; w < kWhys; ++w) g_why_runs[w] = g_why_prims[w] = 0;
-    }
     return SourceProgress::complete;
 }
 
@@ -4374,6 +4252,12 @@ static void shutdown_native(bool process_exit) noexcept {
     release(g_group,at1VkDescriptorSetRelease);
     release(g_layout,at1VkDescriptorSetLayoutRelease);
     for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1VkBufferRelease);
+    g_params_size=g_data_size=0;
+    g_outline_atlas.reset();
+    g_param_records.clear();
+    g_arena.clear();
+    g_commands={};
+    source_stage=SourceStage::unprepared;
     if (g_surface) at1VkSurfaceUnconfigure(g_surface);
     release(g_surface,at1VkSurfaceRelease);
     at1VkFinishQueueTiming(g_device);
