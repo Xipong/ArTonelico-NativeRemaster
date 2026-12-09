@@ -2188,20 +2188,21 @@ void wait_until(std::uint64_t target) {
 struct TimedSourcePost {
     using Clock = std::chrono::steady_clock;
     std::uint64_t source;
+    bool measure;
     Clock::time_point &begin, &end;
 
-    void post(std::uint64_t target = 0, std::uint64_t frequency = 0, [[maybe_unused]] bool clock_only_wait = false) const {
+    void post(std::uint64_t target = 0, std::uint64_t frequency = 0) const {
         const auto natural = frequency ? host_simulation::observe_deadline(target, frequency,
             SDL_GetPerformanceCounter, Clock::now) : Clock::now();
         const auto nominal = std::chrono::ceil<Clock::duration>(std::chrono::seconds(1)) /
                              host_simulation::Clock::source_hz(ps2::g_options.pal);
         host_presentation::source_stamp = {source,natural,nominal};
-        begin = Clock::now();
+        if (measure) begin = Clock::now();
         {
             const ps2::hitch_history::Scope post("source-post", "ee", source);
             ps2::post_present();
         }
-        end = Clock::now();
+        if (measure) end = Clock::now();
     }
 };
 
@@ -3069,20 +3070,10 @@ void on_stack_request(int) {
 void report_threads(std::uint64_t frame, int stalled_seconds) {
     std::fprintf(stderr, "[watchdog] no new frame for %d s (stuck at frame %llu); the stack of every thread, as addresses in ps2run (addr2line -f -C -e ps2run <address>):\n", stalled_seconds,
                  static_cast<unsigned long long>(frame));
-    {
-        const ps2::hitch::PresentStage &stage = ps2::hitch::present_stage();
-        const char *where = stage.name.load(std::memory_order_acquire);
-        if (where)
-            std::fprintf(stderr, "[watchdog] the window thread has been in \"%s\" for %.1f s\n", where,
-                         static_cast<double>(ps2::hitch::now_ns() - stage.since_ns.load(std::memory_order_relaxed)) / 1e9);
-        else
-            std::fprintf(stderr, "[watchdog] the window thread is not in the hand-over of a picture to the screen\n");
-        const char *loop = g_window_stage.load(std::memory_order_acquire);
-        if (loop)
-            std::fprintf(stderr, "[watchdog] the window thread's loop has been in \"%s\" for %.1f s\n", loop,
-                         static_cast<double>(ps2::hitch::now_ns() - g_window_stage_since_ns.load(std::memory_order_relaxed)) / 1e9);
-        if (g_card.state.load() == 1) std::fprintf(stderr, "[watchdog] the key card is open (its box runs on a thread of its own)\n");
-    }
+    if (const char *loop = g_window_stage.load(std::memory_order_acquire))
+        std::fprintf(stderr, "[watchdog] the window thread's loop has been in \"%s\" for %.1f s\n", loop,
+                     static_cast<double>(ps2::hitch::now_ns() - g_window_stage_since_ns.load(std::memory_order_relaxed)) / 1e9);
+    if (g_card.state.load() == 1) std::fprintf(stderr, "[watchdog] the key card is open (its box runs on a thread of its own)\n");
     std::fflush(stderr);
     const pid_t self = getpid();
     std::error_code error;
@@ -3182,33 +3173,36 @@ int run_window(const std::function<int()> &emulate) {
     // frequency never decides which EE tick may execute next.
     ps2::g_options.on_vblank = [] {
         host_presentation::boundary.ee_vblank();
-        const auto pace_begin = WaitLog::Clock::now();
         const auto source = ps2::frames_run();
-        auto t0 = pace_begin, t1 = t0;
-        const TimedSourcePost post{source,t0,t1};
+        const bool tracing = ps2::tail_trace::includes(source);
+        const bool hitch = ps2::hitch::on();
+        const bool logging = hitch || g_frame_log.file || g_waits.on;
+        const auto pace_begin = logging ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
+        WaitLog::Clock::time_point t0{}, t1{};
+        const TimedSourcePost post{source,tracing || logging,t0,t1};
         pace(post);
-        const double sound_ms = std::max(0.0,WaitLog::ms(pace_begin) -
-            std::chrono::duration<double,std::milli>(t1-t0).count());
+        const double post_ms = std::chrono::duration<double,std::milli>(t1-t0).count();
+        const double sound_ms = logging ? std::max(0.0,WaitLog::ms(pace_begin) - post_ms) : 0.0;
         ps2::wake_render_thread();
-        if (ps2::tail_trace::includes(source))
+        if (tracing)
             ps2::tail_trace::event("ee-vblank",source,0,0,t0,t1);
         ps2::hitch_history::observe(ps2::hitch_history::Counter::ee,source);
         hold_for_menu();
-        if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
+        if (hitch) {
             static auto last = WaitLog::Clock::now();
             static double last_cpu = ps2::hitch::thread_cpu_ms();
             const auto now = WaitLog::Clock::now();
             const double frame_ms = std::chrono::duration<double, std::milli>(now - last).count(), cpu = ps2::hitch::thread_cpu_ms();
             if (frame_ms > ps2::hitch::threshold_ms())
                 std::fprintf(stderr, "[hitch] frame %llu took %.1f ms: source publication %.1f ms, sound pacing %.1f ms; the emulation thread itself used %.1f ms of CPU; sound queued %.0f ms\n",
-                             static_cast<unsigned long long>(ps2::frames_run()), frame_ms, std::chrono::duration<double, std::milli>(t1 - t0).count(), sound_ms, cpu - last_cpu, queued_ms());
+                             static_cast<unsigned long long>(source), frame_ms, post_ms, sound_ms, cpu - last_cpu, queued_ms());
             last = now;
             last_cpu = cpu;
         }
         if (g_frame_log.file)
-            g_frame_log.frame(std::chrono::duration<double, std::milli>(t1 - t0).count(), sound_ms, queued_ms());
+            g_frame_log.frame(post_ms, sound_ms, queued_ms());
         if (g_waits.on) {
-            g_waits.post += std::chrono::duration<double, std::milli>(t1 - t0).count();
+            g_waits.post += post_ms;
             g_waits.sound += sound_ms;
             g_waits.emulation_frame();
         }
@@ -3236,7 +3230,7 @@ int run_window(const std::function<int()> &emulate) {
     },ps2::render_wake_ticket,[&](std::uint32_t observed_wake) {
         const auto prior_marker=trace_window || hitch_history ? ps2::picture_frame() : 0;
         const bool trace_prior=trace_window && ps2::tail_trace::includes(prior_marker);
-        const auto t0=WaitLog::Clock::now();
+        const auto t0=g_waits.on ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr);
         const auto budget=host_presentation::boundary.work_budget_ms(1.0);
         const bool capture_held=ps2::renderer::gpu::capture_source_pending();
@@ -3256,7 +3250,7 @@ int run_window(const std::function<int()> &emulate) {
                 now - render_begin >= std::chrono::milliseconds(trace_marker ? 1 : 6))
                 present_trace->record("window-render",marker,prior_marker,static_cast<unsigned>(rendered),render_begin,now);
         }
-        const auto t1 = WaitLog::Clock::now();
+        const auto t1=g_waits.on ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         if (idle) {
             const ps2::hitch_history::Scope wait("window-wait", "graphics", marker, observed_wake, 0,
                                                 std::chrono::milliseconds(1));

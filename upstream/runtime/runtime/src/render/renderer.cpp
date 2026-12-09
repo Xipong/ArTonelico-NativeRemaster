@@ -2944,20 +2944,19 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
                 static std::FILE *const table = [] {  // PS2_HITCH_PICTURES=<file>: one line per picture
                     const std::string path = os::env("PS2_HITCH_PICTURES");
                     std::FILE *f = path.empty() ? nullptr : os::open(path.c_str(), "w");
-                    if (f) std::fprintf(f, "frame gap_ms native_msgs native_ms other_ms flush_ms acquire_ms submit_ms present_ms\n");
+                    if (f) std::fprintf(f, "frame gap_ms native_msgs native_ms other_ms source_seal_ms\n");
                     return f;
                 }();
                 if (table) {
                     static hitch::Clock::time_point last_picture = hitch::Clock::now();
                     const auto now = hitch::Clock::now();
-                    const hitch::PictureTimes &pt = hitch::picture_times();
                     const auto native_messages=messages[queue::kWorldScene]+messages[queue::kScreenPrimitive]+
                         messages[queue::kImageRetire]+messages[queue::kRestoreDisplay];
                     const auto native_ms=busy[queue::kWorldScene]+busy[queue::kScreenPrimitive]+
                         busy[queue::kImageRetire]+busy[queue::kRestoreDisplay];
-                    std::fprintf(table, "%u %.2f %u %.2f %.2f %.2f %.2f %.2f %.2f\n", last_frame,
+                    std::fprintf(table, "%u %.2f %u %.2f %.2f %.2f\n", h.arg0,
                                  std::chrono::duration<double, std::milli>(now-last_picture).count(), native_messages,
-                                 native_ms, total-native_ms-busy[queue::kPresent], pt.flush, pt.acquire, pt.submit, pt.present);
+                                 native_ms, total-native_ms-busy[queue::kPresent], busy[queue::kPresent]);
                     last_picture = now;
                 }
                 if (total > hitch::threshold_ms()) {
