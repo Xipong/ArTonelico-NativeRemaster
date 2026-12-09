@@ -33,7 +33,15 @@ Notices получают из закреплённых SDK, Cargo и exact upstr
 
 ## Проверка правок CI
 
+Публичный [Windows source compile](../../.github/workflows/windows-source-compile.yml) собирает production-модули рендера и меню без retail-данных и исполняет тест времени жизни RPK-дескрипторов. Для локального повторения на Windows укажите один каталог SDK.
+
+```powershell
+python -B tools/check_windows_source.py --sdk "$env:TEMP/at1-source-compiler"
+python -B tests/resources/test_installed_rpk_mount.py "$env:TEMP/at1-source-compiler"
+```
+
 ```sh
+python -B tools/native_sources.py --check
 python -m unittest discover -s tests/build_tools -p test_ci_windows_runtime.py
 ```
 
