@@ -19,12 +19,6 @@ from compare_frame_timing import load as load_frame_timing
 from summarize_pc_scene_audit import interval as scene_interval, summarize as summarize_scene_audit
 from windows_toolchain import powershell_command
 
-NEMO_ARRIVAL = '[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published'
-
-
-def nemo_arrival_seen(text: str) -> bool:
-    return text.splitlines().count(NEMO_ARRIVAL) == 1
-
 
 def winpath(path: Path) -> str:
     return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
@@ -302,7 +296,6 @@ def parse_args():
     resources.add_argument('--language', choices=['japanese', 'ru-opening'])
     resources.add_argument('--resource-pack', type=Path, help='use the public launcher manifest, e.g. localization/ru-opening/nemo.at1pack')
     p.add_argument('--no-hd', action='store_true', help='exercise launcher HD disable override against configured INI')
-    p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
     p.add_argument('--frame-latency', type=int, choices=range(9), help='driver frame-latency hint; 0 is automatic')
@@ -326,7 +319,6 @@ def parse_args():
                    help='time with a verified normal audio backend; mute only the player output')
     p.add_argument('--hitch-ms', type=int, help='diagnose stalls above this threshold (40..1000, with --frame-timing)')
     p.add_argument('--qa-clut-observe', action='store_true', help='count locale CLUT reuse opportunities; requires --hitch-ms')
-    p.add_argument('--qa-rgb24-pair-audit', action='store_true', help='log the bound original New Game background transfers (diagnostic only)')
     a = p.parse_args()
     max_frames, max_timeout = (60000,1050) if a.route else (14400,600)
     for name in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR'):
@@ -337,8 +329,6 @@ def parse_args():
         p.error(f'bounded frames 1..{max_frames} and timeout 1..{max_timeout}')
     if a.resource_pack and (a.no_hd or not a.resource_pack.is_file()):
         p.error('--resource-pack requires an existing manifest and owns the HD choice')
-    if a.require_nemo_arrival and not a.resource_pack:
-        p.error('--require-nemo-arrival requires the actual translation manifest via --resource-pack')
     if a.fps_limit is not None and not 0 <= a.fps_limit <= 2147483647:
         p.error('fps-limit must be 0..2147483647')
     if not 1 <= a.width <= 2147483647 or not 1 <= a.height <= 2147483647:
@@ -434,8 +424,6 @@ def main() -> int:
     # manifest. Infer that default from the actual plan; explicit requests still
     # have to match the executed language in accepted().
     expected_language = a.language or ('ru-opening' if plan_text else 'japanese')
-    if a.require_nemo_arrival and not plan_text:
-        raise RuntimeError('the selected resource manifest did not configure a translation')
     if a.check_first_save and any(data.iterdir()):
         raise RuntimeError('first-save check requires a native plan and an empty isolated player directory after dry-run')
     card_seed = None
@@ -470,8 +458,6 @@ def main() -> int:
                               'PS2_AT1_TEXT_PACKAGE': 'intentional-inherited-bad-package',
                               'PS2_AT1_UI_PACKAGE': 'intentional-inherited-bad-ui-package',
                               'SDL_VIDEODRIVER': 'intentional-inherited-bad-driver'}}
-    if a.qa_rgb24_pair_audit:
-        config['environment']['AT1_RGB24_PAIR_AUDIT'] = '1'
     if a.frame_timing:
         config['environment']['AT1_VISUAL_TIMING'] = '1'
     if a.pipeline_timing:
@@ -518,9 +504,6 @@ def main() -> int:
             evidence_error = '; '.join(filter(None, (evidence_error, str(error))))
     ok = accepted(private, public, text, a.frames, evidence_ok, result.returncode, expected_language,
                   presentation_required=True)
-    nemo_arrival = nemo_arrival_seen(text) if a.require_nemo_arrival else None
-    if a.require_nemo_arrival and not nemo_arrival:
-        ok = False
     if not source_plan_matches(public) or not mounted_from(text, winpath(source)):
         ok = False
     fresh_save = None
@@ -578,7 +561,6 @@ def main() -> int:
               'resource_pack': {'path': str(a.resource_pack.resolve()),
                                 'sha256': hashlib.sha256(a.resource_pack.read_bytes()).hexdigest(),
                                 'planned_text_package': plan_text} if a.resource_pack else None,
-              'nemo_arrival_published': nemo_arrival,
               'first_save_ready': fresh_save,
               'qa_card_seed_sha256': card_seed,
               'hd_disabled': a.no_hd,

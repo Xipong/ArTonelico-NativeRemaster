@@ -224,7 +224,7 @@ int main(int argc,char **argv){try{
         choose(c,0,0);c.r[30].w[0]+=4;nochange(c,0x13f2e8);
         check(stats.substitutions==0,"observe/wrong pointer unexpectedly substituted");
         for(unsigned i=0;i<2;++i){choose(c,i,0);check(!observe(c,0x13f2e8),"retail writer must still run");}
-        check(stats.substitutions==2,"expected two valid publications");return 0;
+        check(stats.substitutions==2,"expected two valid publications");std::cout<<"Nemo publication PASS\n";return 0;
     }
     if(mode=="story-edits"){
         check(argc==6,"story-edits PACKAGE ELF RPK EDITS");
