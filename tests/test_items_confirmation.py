@@ -2,7 +2,7 @@
 import os,sys,subprocess,tempfile,shlex,hashlib
 from pathlib import Path
 import test_items_categories as cats
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def source_parts():
  prefix,endpoints,bodies=cats.source_parts()

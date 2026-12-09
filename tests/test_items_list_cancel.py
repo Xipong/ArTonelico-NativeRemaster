@@ -1,23 +1,14 @@
 """Source draw/ACK -> original list selector, active-state update and Items exit branch."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
-import os, shlex, subprocess, tempfile, hashlib
-import test_native_items_pointer as src
+from items_kernel_sources import desktop_items_source, desktop_list_bodies, run_items_kernel
+import os, hashlib
+import items_list_sources as src
 ROOT=Path(__file__).resolve().parents[1]
 def main():
- case=src.Items('test_original_list_consumers');case.source_only=True;bodies=case.test_original_list_consumers()
- prefix=(ROOT/'tests/items_pointer_fixture.cpp').read_text();prefix=prefix[prefix.index('using namespace ps2;'):prefix.index('int main(')]
- common='ps2::at1_desktop_pointer::session().recipe_observe(c,ps2::at1_recipe_pointer::Seam::'
- bodies=bodies.replace(' check(bridge.row_draw(ram(),{0x117e68,c.r[29].w[0],c.r[21].w[0]}),"post-render row capture");',common+'row_rendered,ram());')
- bodies=bodies.replace(' check(bridge.finish_draw(ram(),{0x142704,c.r[17].w[0],c.r[29].w[0]},snapshot),"finish original list render");',common+'list_rendered,ram());')
- bodies=bodies.replace('L_00142338:\n','L_00142338:\n'+common+'list_begin,ram());\n',1)
- bodies=bodies.replace('L_002C4CA8:\n','L_002C4CA8:\nps2::at1_desktop_pointer::session().items_observe(c,0x2c4ca8,ram());\n',1)
- co='ps2::at1_desktop_pointer::session()'
- bodies=bodies.replace('set32(c.r[15],fixture_operand);',f'set32(c.r[15],{co}.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
- cancel='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
- assert bodies.count(cancel)==1
- bodies=bodies.replace(cancel,cancel.replace('ld32((c.r[15].w[0] - 5584u))',f'{co}.selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
- raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']); u10=(raw/'unit_0010.cpp').read_text();u71=(raw/'unit_0071.cpp').read_text();u86=(raw/'unit_0086.cpp').read_text()
+ elf=Path(os.environ['AT1_ELF'])
+ raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
+ bodies=desktop_list_bodies(elf, raw, cancel=True)
+ u10=(raw/'unit_0010.cpp').read_text();u71=(raw/'unit_0071.cpp').read_text();u86=(raw/'unit_0086.cpp').read_text()
  assert hashlib.sha256(u86.encode()).hexdigest()=='025e5298d85a08606cf6e3f0328bbfc9ef2f48b95f00904ab1bab966055b3006', 'original unit0086 source drift'
  u7=(raw/'unit_0007.cpp').read_text()
  for name,text,a,b in [('empty_show',u10,0x1427a8,0x142870),('selector_dimensions',u7,0x11f3fc,0x11f420),('selector_fill',u7,0x11f420,0x11f540),('selector_clear',u7,0x11f3d0,0x11f3fc),('scroll_setup',u10,0x142c4c,0x142ca8),('scroll_init',u10,0x142058,0x1420e0),('scroll_position',u10,0x1420e0,0x1420e8),('list_input',u10,0x142294,0x142338),('list_enable',u10,0x14302c,0x14305c),('items_list_input',u86,0x31add8,0x31adf4),('items_tick',u71,0x2c48ec,0x2c492c)]:bodies+=src.wrap(name,src.part(text,a,b))
@@ -32,7 +23,8 @@ def main():
  endpoints=endpoints.replace('if(e!=73&&e!=76)', 'if(e==114){c.pc=c.r[31].w[0];return;}if(e!=73&&e!=76)')
  endpoints+='namespace ps2 {void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected breakpoint");}}\n'
  endpoints+='\nvoid unit_0086(Cpu&c,unsigned e,unsigned d){check(e==319,"list input wrapper");items_list_input(c,0,d);}\nvoid unit_0071(Cpu&c,unsigned e,unsigned){check(e==54||e==236,"category/preview animation boundary");c.pc=c.r[31].w[0];}\n'
- f=(ROOT/'tests/items_desktop_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE');support=f[1].split('int main(')[0]
+ f=(ROOT/'tests/items_desktop_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
+ support=f[1].split('int main(')[0]
  support+='''
 unsigned consume(){g_cpu={};g_cpu.budget=100000;g_cpu.r[4].w[0]=R;g_cpu.r[29].w[0]=R-48;g_cpu.r[31].w[0]=0x13ccf8;items_tick(g_cpu,0,0);check(g_cpu.pc==0x13ccf8,"tick return");return ld32(R+29428);}
 void request(){auto p=transport.click(tick,20000,20000,true);check(p.buttons==0,"cancel global buttons");run_mapping();}
@@ -50,11 +42,7 @@ int main(int argc,char**argv){try{
  std::cout<<"Items populated and empty selector cancel/exit PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- with tempfile.TemporaryDirectory() as d:
-  p=Path(d);cpp=p/'test.cpp';exe=p/'test';cpp.write_text(controlled_geometry('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+support))
-
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(cpp),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
-  subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
+ run_items_kernel(desktop_items_source(f[0], support, bodies, endpoints=endpoints), elf)
 
 def test_items_list_cancel(raw_aot):
     main()

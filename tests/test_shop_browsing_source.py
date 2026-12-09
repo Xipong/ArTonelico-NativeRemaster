@@ -1,7 +1,7 @@
 """Original Shop list selection and stage transition, isolated RAM only."""
 import hashlib,os,re,shlex,subprocess,tempfile
 from pathlib import Path
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 SPECS=[('0077', 2998768, 2998928), ('0077', 3001500, 3001660), ('0079', 3039920, 3039956), ('0010', 1319572, 1319736), ('0010', 1322752, 1322884), ('0010', 1323052, 1323100), ('0007', 1173552, 1175484), ('0007', 1176348, 1176528)]
 PINS={'0077': 'd70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288', '0079': 'e53e46665e2bb88e108adc6843139661d6957027c71cee98f68e763286fd5605', '0010': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7', '0007': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6'}

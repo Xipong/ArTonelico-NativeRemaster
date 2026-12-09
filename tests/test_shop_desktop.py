@@ -1,9 +1,9 @@
 """Production Shop capture/ACK/checked setter/original browse consumer."""
 import os
 from pathlib import Path
-from items_kernel_sources import run_shop_desktop
+from items_kernel_sources import run_items_kernel
 import test_shop_pointer as base
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def main():
  elf,cpp=base.build_cpp();raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
@@ -30,7 +30,7 @@ def main():
  cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
  assert cpp.count(cancel_read)==1
  cpp=cpp.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
- run_shop_desktop(cpp, elf, optimization='-O1')
+ run_items_kernel(cpp, elf, optimization='-O1')
 
 
 def test_shop_desktop(raw_aot):

@@ -8,7 +8,7 @@ def main():
  prefix,endpoints,bodies=source.source_parts()
  prefix=prefix[prefix.index('using namespace ps2;'):]
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
- import test_native_items_pointer as old
+ import items_list_sources as old
  bodies+=old.wrap('category_move_native',old.part((raw/'unit_0007.cpp').read_text(),0x11efbc,0x11f238))
  bodies=bodies.replace('check(tabs.row(ram(),c.r[29].w[0],record),"actual category packet chain");','ps2::at1_desktop_pointer::session().recipe_observe(c,ps2::at1_recipe_pointer::Seam::row_rendered,ram());')
  bodies=bodies.replace('check(tabs.finish(ram(),c.r[29].w[0],c.r[19].w[0],captured),"category finished actual draw");','ps2::at1_desktop_pointer::session().items_observe(c,0x2c479c,ram());')

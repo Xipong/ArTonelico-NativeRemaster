@@ -2,14 +2,11 @@
 import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 import sys
-import tempfile
 
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import controlled_geometry, run_items_kernel
 import test_items_target as source
-import test_native_items_pointer as old
+import items_list_sources as old
 
 TESTS = Path(__file__).parent
 ROOT = TESTS.parent
@@ -94,14 +91,6 @@ def run_target(*, all_party, widescreen):
     includes += '#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'
     kernel = (TESTS / 'items_kernel_host.hpp').read_text()
     case = (TESTS / (name + '_case.inc')).read_text()
-    with tempfile.TemporaryDirectory() as work:
-        cpp = Path(work) / 'desktop.cpp'
-        binary = Path(work) / 'desktop'
-        cpp.write_text(controlled_geometry(includes + kernel + prefix + bodies + setup + case,
-                                          wide_geometry='true' if widescreen else 'false'))
-        subprocess.run([*shlex.split(os.environ.get('CXX', 'g++ -mavx2')), '-std=c++20', '-O0', '-g',
-                        '-Wno-attributes', '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
-                        '-fno-sanitize-recover=all', '-no-pie', '-pthread', *ITEMS_KERNEL_INCLUDES,
-                        f'-DAT1_KERNEL_CPP="{ROOT}/upstream/runtime/runtime/src/kernel.cpp"', cpp,
-                        *ITEMS_KERNEL_SOURCES, '-Wl,--gc-sections', '-o', binary], check=True, timeout=240)
-        subprocess.run([binary, os.environ['AT1_ELF']], check=True, timeout=30)
+    source = controlled_geometry(includes + kernel + prefix + bodies + setup + case,
+                                 wide_geometry='true' if widescreen else 'false')
+    run_items_kernel(source, os.environ['AT1_ELF'])

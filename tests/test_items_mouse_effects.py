@@ -1,9 +1,9 @@
 """Actual target draw -> presented ACK -> checked mover -> original selector/actor consumer."""
-import os,shlex,subprocess,sys,tempfile
+import os
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import controlled_geometry, run_items_kernel
 import test_items_target as source
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def main():
  prefix,bodies,_=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
@@ -51,11 +51,7 @@ int main(int argc,char**argv){try{
  std::cout<<"production mouse ACK -> original selector -> original effect/HP/inventory PASS; isolated RAM\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'desktop.cpp';p.write_text(controlled_geometry('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support));exe=d/'desktop'
-
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
-  subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
+ run_items_kernel(controlled_geometry('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support), os.environ['AT1_ELF'], optimization='-O1')
 
 def test_items_mouse_effects(raw_aot):
     main()

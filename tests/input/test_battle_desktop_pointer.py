@@ -748,7 +748,7 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
                       constants+decls+'\nint native_stage=-1,draw_x=-1,draw_y=-1;\nauto ram(){return std::span<const std::uint8_t>(g_ram,kRamSize);}\n'+definitions+headers+bodies+harness)
     binary = tmp_path/'battle-desktop'
     inc = ['-I'+str(RUNTIME/path) for path in ('runtime/include', 'engine/include', 'host')]
-    inc.append('-I'+str(ROOT/'native'))
+    inc.extend('-I' + str(ROOT / directory) for directory in ('native', 'tests'))
     flags, libs = sdl if sdl else ([], [])
     sdl_sources = [RUNTIME/'host/keymap.cpp'] if sdl else []
     # GCC diagnoses Clang's AOT tail attribute and the fixture's byte snapshot

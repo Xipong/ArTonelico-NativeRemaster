@@ -1,9 +1,9 @@
 """Original Shop quantity draw/ACK and original numeric input. No transactions."""
 import os, sys, hashlib
 from pathlib import Path
-from items_kernel_sources import run_shop_desktop
+from items_kernel_sources import run_items_kernel
 import test_shop_pointer as base
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_recipe_pointer_units as recipe
@@ -34,7 +34,7 @@ def main():
  cpp+=''.join(old.wrap(n,old.part(src[u],a,b)) for u,n,a,b in specs)
  support=(ROOT/'tests/shop_quantity_desktop.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
- run_shop_desktop(cpp, elf)
+ run_items_kernel(cpp, elf)
 
 
 def test_shop_quantity_desktop(raw_aot):

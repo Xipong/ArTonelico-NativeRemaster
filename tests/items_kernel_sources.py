@@ -2,6 +2,10 @@
 import os
 from pathlib import Path
 import shlex
+import subprocess
+from tempfile import TemporaryDirectory
+
+from items_list_sources import original_list_bodies, part, wrap
 
 from native_fixture_build import build_fixture
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
@@ -15,34 +19,24 @@ ITEMS_KERNEL_INCLUDES = tuple(
 ITEMS_KERNEL_SOURCES = tuple(_NATIVE / f'{name}.cpp' for name in PC_DESKTOP_LINK_MODULES)
 
 
-def build_kernel_fixture(source, binary, owners, flags, *, sanitize=False, compiler=None):
+def build_kernel_fixture(source, binary, owners, flags, *, sanitize=False, compiler=None, jobs=2):
     sanitizer = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if sanitize else []
     common = ['-std=c++20', '-ffunction-sections', '-fdata-sections', '-pthread', '-I', _ROOT / 'tests',
               *ITEMS_KERNEL_INCLUDES, f'-DAT1_KERNEL_CPP="{_ROOT}/upstream/runtime/runtime/src/kernel.cpp"']
     return build_fixture(binary, [source, *owners], compiler or shlex.split(os.environ.get('CXX', 'g++ -mavx2')),
-                         [*common, *flags, *sanitizer], ['-Wl,--gc-sections', '-pthread', *sanitizer])
+                         [*common, *flags, *sanitizer], ['-Wl,--gc-sections', '-pthread', *sanitizer], jobs=jobs)
 
 
-def run_shop_desktop(source, elf, *, optimization='-O0', case_args=((),)):
-    """Compile the complete pointer coordinator once, then start each case with fresh guest RAM."""
-    import os
-    import shlex
-    import subprocess
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as temporary:
+def run_items_kernel(source, elf, *, optimization='-O0', case_args=((),),
+                     owners=ITEMS_KERNEL_SOURCES, sanitize=True, flags=()):
+    with TemporaryDirectory() as temporary:
         directory = Path(temporary)
-        cpp, exe = directory / 'shop.cpp', directory / 'shop'
+        cpp, exe = directory / 'items.cpp', directory / 'items'
         cpp.write_text(source)
-        subprocess.run([
-            *shlex.split(os.environ.get('CXX', 'g++ -mavx2')), '-std=c++20', optimization, '-g',
-            '-Wno-attributes', '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
-            '-fno-sanitize-recover=all', '-no-pie', '-pthread', *ITEMS_KERNEL_INCLUDES, '-I', _ROOT / 'tests',
-            f'-DAT1_KERNEL_CPP="{_ROOT / "upstream/runtime/runtime/src/kernel.cpp"}"',
-            cpp, *ITEMS_KERNEL_SOURCES, '-Wl,--gc-sections', '-o', exe,
-        ], check=True, timeout=240)
+        build_kernel_fixture(cpp, exe, owners, [optimization, '-g', '-Wno-attributes', *flags],
+                             sanitize=sanitize, jobs=1)
         for args in case_args:
-            subprocess.run([exe, elf, *args], check=True, timeout=30)
+            subprocess.run([exe, elf, *args], check=True, timeout=60)
 
 
 def selector_fixture(name: str) -> tuple[str, str]:
@@ -50,6 +44,62 @@ def selector_fixture(name: str) -> tuple[str, str]:
     host = (tests / "items_kernel_host.hpp").read_text()
     support = (tests / "items_selector_support.hpp").read_text()
     return host, support + (tests / f"items_{name}_kernel_fixture.cpp").read_text()
+
+
+def desktop_list_bodies(elf, raw, *, cancel=False):
+    bodies = original_list_bodies(elf, raw)
+    coordinator = 'ps2::at1_desktop_pointer::session()'
+    observe = coordinator + '.recipe_observe(c,ps2::at1_recipe_pointer::Seam::'
+    read = ',std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'
+    patches = {
+        ' check(bridge.row_draw(ram(),{0x117e68,c.r[29].w[0],c.r[21].w[0]}),"post-render row capture");':
+            observe + 'row_rendered,ram());',
+        ' check(bridge.finish_draw(ram(),{0x142704,c.r[17].w[0],c.r[29].w[0]},snapshot),"finish original list render");':
+            observe + 'list_rendered,ram());',
+        'L_00142338:\n': 'L_00142338:\n' + observe + 'list_begin,ram());\n',
+        'L_002C4CA8:\n': 'L_002C4CA8:\n' + coordinator + '.items_observe(c,0x2c4ca8,ram());\n',
+        'set32(c.r[15],fixture_operand);': f'set32(c.r[15],{coordinator}.selector_pressed(c{read});',
+    }
+    if cancel:
+        original_cancel = 'ld32((c.r[15].w[0] - 5584u))'
+        cancel_read = f'    set32(c.r[15], {original_cancel});\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
+        patches[cancel_read] = cancel_read.replace(original_cancel, f'{coordinator}.selector_cancel_pressed(c{read}')
+    for before, after in patches.items():
+        assert bodies.count(before) == 1, f'Items fixture seam drift: {before}'
+        bodies = bodies.replace(before, after)
+    return bodies
+
+
+def desktop_items_source(head, tail, bodies, *, endpoints=None, wide=False):
+    tests = _ROOT / 'tests'
+    if endpoints is None:
+        endpoints = (tests / 'items_source_endpoints.hpp').read_text()
+    support = (tests / 'items_pointer_fixture.cpp').read_text()
+    support = support[support.index('using namespace ps2;'):support.index('int main(')]
+    includes = '''#include "desktop_pointer.hpp"
+#include "at1_desktop_pointer.hpp"
+#include AT1_KERNEL_CPP
+#include "ps2/generated.hpp"
+#include <fstream>
+#include <iostream>
+#include <cstring>
+#include <vector>
+#include <thread>
+'''
+    if wide:
+        includes = '#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n' + includes
+    return controlled_geometry(includes + head + support + endpoints + bodies + tail,
+                               wide_geometry='true' if wide else 'false')
+
+
+def run_items_selector(name):
+    elf, raw = (Path(os.environ[key]) for key in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
+    bodies = desktop_list_bodies(elf, raw)
+    mover = (raw / 'unit_0007.cpp').read_text()
+    bodies += wrap('category_move_native', part(mover, 0x11efbc, 0x11f238))
+    head, tail = selector_fixture(name)
+    run_items_kernel(desktop_items_source(head, tail, bodies), elf, optimization='-O1',
+                     sanitize=os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1')
 
 
 def controlled_geometry(source: str, *, wide_geometry: str = "false") -> str:

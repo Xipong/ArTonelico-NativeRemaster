@@ -3,7 +3,7 @@ from pathlib import Path
 from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry, selector_fixture
 import os,shlex,tempfile,subprocess
 import test_items_confirmation as source
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def main():
  prefix,endpoints,bodies=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]

@@ -1,9 +1,9 @@
 """Original Buy/Sell root and Yes/No confirmation draw, acknowledgement and input."""
 from pathlib import Path
-from items_kernel_sources import run_shop_desktop
+from items_kernel_sources import run_items_kernel
 import os, hashlib
 import test_items_confirmation as source
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def main():
  prefix,endpoints,bodies=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
@@ -32,7 +32,7 @@ def main():
  f=(ROOT/'tests/items_kernel_host.hpp').read_text()
  support=(ROOT/'tests/shop_choice_desktop.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+endpoints+bodies+support
- run_shop_desktop(cpp, os.environ['AT1_ELF'], case_args=(('root',), ('confirmation',)))
+ run_items_kernel(cpp, os.environ['AT1_ELF'], case_args=(('root',), ('confirmation',)))
 
 
 def test_shop_choice_desktop(raw_aot):

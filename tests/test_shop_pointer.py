@@ -2,7 +2,7 @@
 import os,hashlib,shlex,subprocess,tempfile
 from pathlib import Path
 import test_shop_browsing_source as source
-import test_native_items_pointer as old
+import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def build_cpp():
  elf,prefix,decl,fixture,bodies=source.source_parts()
