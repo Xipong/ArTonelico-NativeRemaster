@@ -86,17 +86,16 @@ owned_image::TextureLease seal_texture_source(std::uint64_t object,unsigned rgba
 std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool floating=false) {
     const auto source=hw::scene_read_surface(resource);need(bool(source),"read native exact depth");
     const auto row=(source.color.width*4+255u)&~255u,bytes=row*source.color.height;
-    auto output=make_buffer(bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback output(g_device,bytes);
     const auto encoder=at1VkBeginEncoding(g_device);
     if (!floating) hw::scene_export_depth(encoder,resource);
     const auto texture=floating ? source.depth : hw::scene_read_surface(resource).integer;
     const At1VkExtent3D size{source.color.width,source.color.height,1};
-    copy_to_buffer(encoder,texture,output,size,{0,row,source.color.height},
+    copy_to_buffer(encoder,texture,output.get(),size,{0,row,source.color.height},
         floating ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
-    submit_replay(encoder,"copy native exact depth");
+    const auto producing=submit_replay(encoder,"copy native exact depth");
     std::vector<unsigned> padded(bytes/4),result(std::size_t(size.width)*size.height);
-    need(read_replay_buffer(output,bytes,padded.data()),"read native exact depth");
-    at1VkBufferRelease(output);
+    need(output.read(bytes,padded.data(),producing),"read native exact depth");
     for(unsigned y=0;y<size.height;++y)std::copy_n(padded.data()+y*row/4,size.width,result.data()+y*size.width);
     return result;
 }
@@ -141,13 +140,13 @@ void seal_submit() {
 std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
     const auto row=(image.width*4+255)&~255u;
     const auto bytes=std::uint64_t(row)*image.height;
-    auto output=make_buffer(bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback output(g_device,bytes);
     auto encoder=at1VkBeginEncoding(g_device);
-    copy_to_buffer(encoder,image.color,output,{image.width,image.height,1},{0,row,image.height});
-    submit_replay(encoder);
+    copy_to_buffer(encoder,image.color,output.get(),{image.width,image.height,1},{0,row,image.height});
+    const auto producing=submit_replay(encoder);
     std::vector<unsigned> result(std::size_t(row/4)*image.height);
-    need(read_replay_buffer(output,bytes,result.data()),"pinned image readback");
-    at1VkBufferRelease(output); return result;
+    need(output.read(bytes,result.data(),producing),"pinned image readback");
+    return result;
 }
 void seal_expect(const hw::SceneTexture &image,unsigned expected) {
     const auto actual=seal_read(image); const auto stride=(image.width+63)&~63u;

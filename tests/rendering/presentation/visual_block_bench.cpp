@@ -342,7 +342,7 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     const auto w=target.layout().width,h=target.layout().height;
     const std::uint64_t bytes=std::uint64_t(w)*h*4;
     const auto display_bytes=drawable ? std::uint64_t(g_surface_width)*g_surface_height*4 : 0;
-    auto buffer=make_buffer(bytes*3+display_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback buffer(g_device,bytes*3+display_bytes);
     auto enc=at1VkBeginEncoding(g_device);
     const auto floating=target.views().depth;
     // The baseline window depth supports sampling. Export at identical
@@ -350,15 +350,14 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     auto copy=make_gen(w,h,w,h);
     surface_resampler.draw(g_device,enc,{target.color(),depth.integer,floating},{w,h,1.f},
                            {copy->color,copy->depth_owner->integer,copy->depth},{w,h,1.f});
-    copy_planes(enc,buffer,std::array{copy->color,copy->depth_owner->integer,copy->depth},w,h,2);
+    copy_planes(enc,buffer.get(),std::array{copy->color,copy->depth_owner->integer,copy->depth},w,h,2);
     if (drawable) {
-        copy_to_buffer(enc,drawable,buffer,
+        copy_to_buffer(enc,drawable,buffer.get(),
             {g_surface_width,g_surface_height,1},{bytes*3,g_surface_width*4,g_surface_height});
     }
-    finish(enc);
+    const auto producing=finish(enc);
     std::vector<char> pixels(bytes*3+display_bytes);
-    need(read_replay_buffer(buffer,pixels.size(),pixels.data()),"read all mixed-scene planes");
-    at1VkBufferRelease(buffer);
+    need(buffer.read(pixels.size(),pixels.data(),producing),"read all mixed-scene planes");
     if (outlier!=Outlier::none) {
         // Only the distant actor can paint here. Compare to the far corner,
         // not a hardcoded clear: some Field publications change its color.

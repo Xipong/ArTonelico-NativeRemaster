@@ -155,19 +155,17 @@ auto seal_scene_pixels(At1VkBuffer output,unsigned row_pitch) {
     post::drain(); // Submit the producing work before queuing the readback copy.
     const auto encoder=at1VkBeginEncoding(g_device);
     copy_to_buffer(encoder,source.color,output,{source.width,source.height,1},{0,row_pitch,source.height});
-    submit_replay(encoder);
-    return source;
+    return std::pair{source,submit_replay(encoder)};
 }
 std::vector<unsigned> read_scene_pixels(unsigned width, unsigned height, const char *label) {
     const auto pitch=(width*4+255u)&~255u;
     const auto bytes = std::uint64_t(pitch) * height;
-    vulkan_test::Owned<At1VkBuffer, at1VkBufferRelease> buffer(
-        make_buffer(bytes, At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc));
+    const vulkan_test::Readback buffer(g_device,bytes);
     hw::scene_position(static_cast<unsigned>(g_commands.size()));
-    const auto source=seal_scene_pixels(buffer.get(), pitch);
+    const auto [source,producing]=seal_scene_pixels(buffer.get(),pitch);
     need(source.width==width && source.height==height,"readback must match the sealed picture extent");
     std::vector<unsigned> storage(bytes / sizeof(unsigned));
-    need(read_replay_buffer(buffer.get(), bytes, storage.data()), label);
+    need(buffer.read(bytes,storage.data(),producing), label);
     if (pitch==width*sizeof(unsigned)) return storage;
     // Texture copies leave row padding unwritten. Only source pixels belong
     // to the color oracle; expose the same dense shape as the depth probe.
@@ -222,7 +220,7 @@ struct ApronDepthProbe {
 
         submit_replay(encoder);at1VkDescriptorSetRelease(group);
         std::vector<unsigned> result(std::size_t(w)*h);
-        need(read_replay_buffer(output,bytes,result.data()),"native depth readback");
+        need(vulkan_test::capture_buffer(g_device,output,bytes,result.data()),"native depth readback");
         at1VkBufferRelease(output);
         return result;
     }
@@ -242,12 +240,11 @@ void wide_clear_scanout() {
     const auto capture=[&](std::uint64_t bp,unsigned token) {
         const auto scene=hw::scene_picture(source(bp,token),true,true);
         need(scene.width==w && scene.height==h && scene.generation,"wide source not published");
-        auto buffer=make_buffer(std::uint64_t(pitch)*h,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback buffer(g_device,std::uint64_t(pitch)*h);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        seal_scene_pixels(buffer,pitch);
+        const auto producing=seal_scene_pixels(buffer.get(),pitch).second;
         std::vector<unsigned> pixels(std::size_t(pitch/4)*h);
-        need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"native clear readback");
-        at1VkBufferRelease(buffer);
+        need(buffer.read(pixels.size()*4,pixels.data(),producing),"native clear readback");
         return pixels;
     };
     const auto read=[&](std::uint64_t bp,unsigned token,unsigned pixel) {
@@ -356,12 +353,12 @@ void retained_bank_writes() {
         auto select=[&](std::uint64_t bp,unsigned token) {
             const auto pic=hw::scene_picture({bp,640,448,token},true,true);
             need(pic.width==w && pic.height==h,"resumed bank is not a complete native source");
-            const auto buffer=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-            hw::scene_position(static_cast<unsigned>(g_commands.size())); seal_scene_pixels(buffer,w*4);
+            const vulkan_test::Readback buffer(g_device,std::uint64_t(w)*h*4);
+            hw::scene_position(static_cast<unsigned>(g_commands.size()));
+            const auto producing=seal_scene_pixels(buffer.get(),w*4).second;
             submit();
             std::vector<unsigned> pixels(w*h);
-            need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"resumed bank readback");
-            at1VkBufferRelease(buffer);
+            need(buffer.read(pixels.size()*4,pixels.data(),producing),"resumed bank readback");
             hw::scene_extent(w,h,640,448,true);
             return pixels;
         };
@@ -975,13 +972,12 @@ void complete_motion_regression() {
         return visual;
     };
     const auto read_color=[&](At1VkTexture tex) {
-        const auto buffer=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback buffer(g_device,w*h*4);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,tex,buffer,{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
-        submit_replay(encoder);
+        copy_to_buffer(encoder,tex,buffer.get(),{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        const auto producing=submit_replay(encoder);
         std::array<unsigned,w*h> out{};
-        need(read_replay_buffer(buffer,sizeof out,out.data()),"motion color readback");
-        at1VkBufferRelease(buffer);
+        need(buffer.read(sizeof out,out.data(),producing),"motion color readback");
         return out;
     };
     seed(); append(first,12); const auto left=seal(first);
@@ -1545,13 +1541,13 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         return std::tuple{std::move(target),std::move(pose),depth};
     };
     const auto read_color=[&](At1VkTexture t) {
-        const auto buf=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback buf(g_device,w*h*4);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,t,buf,{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
-        submit_replay(encoder);
+        copy_to_buffer(encoder,t,buf.get(),{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        const auto producing=submit_replay(encoder);
         std::vector<unsigned> words(w*h);
-        need(read_replay_buffer(buf,words.size()*sizeof(unsigned),words.data()),"Qmap color readback");
-        at1VkBufferRelease(buf);return words;
+        need(buf.read(words.size()*sizeof(unsigned),words.data(),producing),"Qmap color readback");
+        return words;
     };
     const auto mesh_before=world_mesh_allocations,bytes_before=world_mesh_bytes,texture_before=world_texture_allocations;
     const auto [left,left_pose,left_z]=frame(first,source(0),true);
@@ -1786,13 +1782,12 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         flush_all();submit();
     };
     const auto read_color=[&](At1VkTexture texture) {
-        const auto buf=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback buf(g_device,w*h*4);
         const auto enc=at1VkBeginEncoding(g_device);
-        copy_to_buffer(enc,texture,buf,{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
-        submit_replay(enc);
+        copy_to_buffer(enc,texture,buf.get(),{w,h,1},{0,w*4,AT1_VK_COPY_STRIDE_UNDEFINED});
+        const auto producing=submit_replay(enc);
         std::vector<unsigned> pixels(w*h);
-        need(read_replay_buffer(buf,pixels.size()*4,pixels.data()),"actor cel color readback");
-        at1VkBufferRelease(buf);
+        need(buf.read(pixels.size()*4,pixels.data(),producing),"actor cel color readback");
         return pixels;
     };
     const auto same_pixels=[&](const auto &actual,const auto &expected) {
@@ -2163,11 +2158,11 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
         need(bool(surface),"joined world fixture has no named color/depth surface");
         const auto depth=at1VkTextureAddRef(surface.depth);
         need(depth!=nullptr,"joined world fixture has no readable depth view");
-        auto buffer=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(buffer,w*4);
+        const vulkan_test::Readback buffer(g_device,std::uint64_t(w)*h*4);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        const auto producing=seal_scene_pixels(buffer.get(),w*4).second;
         result.rgba.resize(w*h);
-        need(read_replay_buffer(buffer,result.rgba.size()*4,result.rgba.data()),"joined world color readback");
-        at1VkBufferRelease(buffer);
+        need(buffer.read(result.rgba.size()*4,result.rgba.data(),producing),"joined world color readback");
         ApronDepthProbe probe;
         result.depth=probe.read(depth,w,h);
         at1VkTextureRelease(depth);

@@ -146,14 +146,13 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
         hw::scene_prepare({});
         const auto enc=at1VkBeginEncoding(g_device);
         std::array<unsigned,plane_count*w*h> pixels{};
-        auto buf=make_buffer(sizeof pixels,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+        const vulkan_test::Readback buf(g_device,sizeof pixels);
         hw::scene_encode(enc,~0u);
-        copy_native_planes(enc,buf,0);
+        copy_native_planes(enc,buf.get(),0);
         const auto commands=at1VkEncoderFinish(enc);
-        at1VkSubmit(g_device,1,&commands);hw::scene_submitted();
+        const auto producing=at1VkSubmit(g_device,1,&commands);hw::scene_submitted();
         at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
-        need(read_replay_buffer(buf,sizeof pixels,pixels.data()),"cold World source readback");
-        at1VkBufferRelease(buf);
+        need(buf.read(sizeof pixels,pixels.data(),producing),"cold World source readback");
         unsigned painted=0;
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
             const auto i=y*w+x;
@@ -204,19 +203,18 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     ps2::tail_trace::source_frame=1;
     const auto enc=at1VkBeginEncoding(g_device);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(3*bytes*plane_count,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+    const vulkan_test::Readback buf(g_device,3*bytes*plane_count);
     hw::scene_encode(enc,2);
-    copy_native_planes(enc,buf,0);
+    copy_native_planes(enc,buf.get(),0);
     hw::scene_encode(enc,3);
-    copy_native_planes(enc,buf,bytes*plane_count);
+    copy_native_planes(enc,buf.get(),bytes*plane_count);
     hw::scene_encode(enc,5);
-    copy_native_planes(enc,buf,2*bytes*plane_count);
+    copy_native_planes(enc,buf.get(),2*bytes*plane_count);
     const auto commands=at1VkEncoderFinish(enc);
-    at1VkSubmit(g_device,1,&commands);hw::scene_submitted();
+    const auto producing=at1VkSubmit(g_device,1,&commands);hw::scene_submitted();
     at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
     std::array<unsigned,3*plane_count*w*h> actual{};
-    need(read_replay_buffer(buf,sizeof actual,actual.data()),"paired depth readback");
-    at1VkBufferRelease(buf);
+    need(buf.read(sizeof actual,actual.data(),producing),"paired depth readback");
     for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
         const auto i=y*w+x;
         const auto raw=actual[w*h+i],float_bits=actual[2*w*h+i];
@@ -303,9 +301,9 @@ void run_z(const char *output,std::string_view layout) {
     ps2::tail_trace::source_frame=1;
     auto enc=at1VkBeginEncoding(g_device);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(2*bytes*plane_count,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+    const vulkan_test::Readback buf(g_device,2*bytes*plane_count);
     const auto snapshot=[&](unsigned checkpoint) {
-        copy_native_planes(enc,buf,bytes*checkpoint*plane_count);
+        copy_native_planes(enc,buf.get(),bytes*checkpoint*plane_count);
     };
     for (unsigned i=0;i<sequence.size();++i) {
         if (i==authored_at) snapshot(0);
@@ -313,11 +311,10 @@ void run_z(const char *output,std::string_view layout) {
     }
     snapshot(1);
     auto commands=at1VkEncoderFinish(enc);
-    at1VkSubmit(g_device,1,&commands); hw::scene_submitted();
+    const auto producing=at1VkSubmit(g_device,1,&commands); hw::scene_submitted();
     at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
     std::array<unsigned,2*3*w*h> actual{};
-    need(read_replay_buffer(buf,sizeof actual,actual.data()),"three attachment readback");
-    at1VkBufferRelease(buf);
+    need(buf.read(sizeof actual,actual.data(),producing),"three attachment readback");
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"write three-plane depth oracle evidence");

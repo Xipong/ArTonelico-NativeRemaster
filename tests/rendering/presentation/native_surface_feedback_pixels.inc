@@ -43,16 +43,16 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
             hw::scene_prepare();
             const auto width=unsigned(SC.target().gen->w),height=unsigned(SC.target().gen->h);
             std::vector<unsigned> result(std::size_t(width)*height);
-            const auto buffer=gpu::make_buffer(result.size()*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+            const vulkan_test::Readback buffer(g_device,result.size()*4);
             const auto encoder=at1VkBeginEncoding(g_device);
             hw::scene_encode(encoder,~0u);
             if(plane==1)SC.target().gen->depth_owner->ensure_integer(encoder,width,height);
             const auto texture=plane==1 ? SC.target().gen->depth_owner->integer : plane==2 ? SC.target().gen->depth : SC.target().gen->color;
-            copy_to_buffer(encoder,texture,buffer,{width,height,1},{0,width*4,height},
+            copy_to_buffer(encoder,texture,buffer.get(),{width,height,1},{0,width*4,height},
                 plane==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
-            submit_replay(encoder,"submit native feedback pixels");hw::scene_submitted();
-            need(read_replay_buffer(buffer,result.size()*4,result.data()),"read native feedback pixels");
-            at1VkBufferRelease(buffer);return result;
+            const auto producing=submit_replay(encoder,"submit native feedback pixels");hw::scene_submitted();
+            need(buffer.read(result.size()*4,result.data(),producing),"read native feedback pixels");
+            return result;
         };
         struct Sample {unsigned x,y,w,h,u,v;};
         const auto copy=[&](std::uint64_t source,std::span<const Sample> samples,unsigned sampler=PSMCT24,

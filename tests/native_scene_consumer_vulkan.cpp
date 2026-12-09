@@ -36,20 +36,6 @@ void copy_planes(At1VkEncoder encoder,At1VkBuffer output,std::span<const At1VkTe
     }
 }
 
-bool read_replay_buffer(At1VkBuffer source,std::uint64_t bytes,void *out) {
-    if(!source || !out || !bytes || bytes>at1VkBufferGetSize(source))return false;
-    auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    descriptor.size=bytes;descriptor.usage=At1VkBufferUsage_CopyDst;descriptor.memory=At1VkMemory_Readback;
-    const auto staging=at1VkDeviceCreateBuffer(g_device,&descriptor);if(!staging)return false;
-    const auto encoder=at1VkBeginEncoding(g_device);
-    at1VkEncoderCopyBufferToBuffer(encoder,source,0,staging,0,bytes);
-    const auto producing=submit_replay(encoder);
-    if(producing)at1VkDevicePoll(g_device,true,&producing);
-    const auto *mapped=producing && at1VkBufferInvalidate(staging,0,bytes) ? at1VkBufferHostPointer(staging) : nullptr;
-    if(mapped)std::memcpy(out,mapped,bytes);
-    at1VkBufferRelease(staging);
-    return mapped!=nullptr;
-}
 using Sprite=std::array<Vertex,2>;
 struct Quad {double x,y,w,h,u{},v{},du{},dv{};};
 State state(unsigned fbp,unsigned fsm,unsigned logical_width=width,unsigned logical_height=height) {
@@ -130,17 +116,16 @@ int cold_states() {
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"cold-state scene selection");
-    const auto output=make_buffer(pitch*ph,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+    const vulkan_test::Readback output(g_device,pitch*ph);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
     const auto enc=at1VkBeginEncoding(g_device);
     hw::scene_encode(enc,0);
-    copy_scene_color(enc,output,pitch);
+    copy_scene_color(enc,output.get(),pitch);
     hw::scene_submitted();
-    submit_replay(enc);
+    const auto producing=submit_replay(enc);
     std::array<unsigned,pitch*ph/4> pixels{};
-    need(read_replay_buffer(output,sizeof pixels,pixels.data()),"cold-state readback");
-    at1VkBufferRelease(output);
+    need(output.read(sizeof pixels,pixels.data(),producing),"cold-state readback");
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned area=(2*x+1)*width;
         const auto expected=area<32*pw ? bg : area<64*pw ? green : blue;
@@ -183,7 +168,7 @@ int authored_batch() {
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");
-    const auto output=make_buffer(pitch*ph,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+    const vulkan_test::Readback output(g_device,pitch*ph);
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
@@ -198,12 +183,11 @@ int authored_batch() {
     hw::scene_encode(encoder,4);
 
 
-    copy_scene_color(encoder,output,pitch);
-    submit_replay(encoder);
+    copy_scene_color(encoder,output.get(),pitch);
+    const auto producing=submit_replay(encoder);
     hw::scene_submitted();
     std::array<unsigned,pitch*ph/4> pixels{};
-    need(read_replay_buffer(output,sizeof pixels,pixels.data()),"authored scene readback");
-    at1VkBufferRelease(output);
+    need(output.read(sizeof pixels,pixels.data(),producing),"authored scene readback");
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned u=(2*x+1)*width;
         const auto expected=u<(width/2)*pw ? 0xff0000u : u<width*pw ? 0x00ffffu : 0xff00ffu;
@@ -278,9 +262,7 @@ int authored_capacity() {
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");
-    auto readback=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    readback.size=pitch*ph;readback.usage=At1VkBufferUsage_CopyDst;readback.memory=At1VkMemory_Readback;
-    const auto output=at1VkDeviceCreateBuffer(g_device,&readback);need(output,"authored capacity readback allocation");
+    const vulkan_test::Readback output(g_device,pitch*ph);
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
@@ -295,16 +277,14 @@ int authored_capacity() {
     need(!hw::scene_before(3),"refusal modified the scene tape");
     hw::scene_encode(encoder,4);
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
-    copy_scene_color(encoder,output,pitch);
+    copy_scene_color(encoder,output.get(),pitch);
     const auto commands=at1VkEncoderFinish(encoder);
     const auto producing=at1VkSubmit(g_device,1,&commands);need(producing,"authored capacity submission");
     at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
     hw::scene_submitted();
 
     // Read the sealed buffer directly from its producing receipt.
-    wait_for_readback(producing);
-    need(at1VkBufferInvalidate(output,0,pitch*ph),"authored capacity readback");
-    const auto *pixels=static_cast<const unsigned *>(at1VkBufferHostPointer(output));
+    const auto *pixels=reinterpret_cast<const unsigned *>(output.data(pitch*ph,producing));
     need(pixels && queue_submits==submits+1,"expected one queue submit");
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned u=(2*x+1)*width;
@@ -314,7 +294,6 @@ int authored_capacity() {
             throw std::runtime_error("authored depth/order pixel ("+std::to_string(x)+","+std::to_string(y)+
                 ") expected "+std::to_string(expected)+", read "+std::to_string(actual));
     }
-    at1VkBufferRelease(output);
     hw::authored_scene_device_reset();
     std::cout<<"authored capacity: 64 ordered jobs, stale target refused, exact pixels and one submit\n";
     return 0;

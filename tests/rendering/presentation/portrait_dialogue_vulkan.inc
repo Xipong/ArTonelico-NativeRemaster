@@ -127,7 +127,7 @@ void battle_party_pixels() {
             const auto layout=ps2::renderer::authored_scene::layout.load();
             const auto publication=take_visual_scene(frame,layout,time);
             need(bool(publication)==(color==fixture_color),"only the party bank publishes a visual scene");
-            const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+            const vulkan_test::Readback buffer(g_device,std::uint64_t(pitch)*height);
             const auto encoder=at1VkBeginEncoding(g_device);
             auto source=owned.color;
             std::unique_ptr<live::Gen> output;
@@ -142,12 +142,11 @@ void battle_party_pixels() {
                 need(target && publication->scene->record_at(time,encoder,*target),"render the published party scene");
                 source=target->color();
             }
-            copy_to_buffer(encoder,source,buffer,{width,height,1},{0,pitch,height});
-            submit_replay(encoder,"copy battle party color");
+            copy_to_buffer(encoder,source,buffer.get(),{width,height,1},{0,pitch,height});
+            const auto producing=submit_replay(encoder,"copy battle party color");
             if (publication) publication->scene->recording_submitted(*target);
             std::vector<unsigned> pixels(pitch/4*height);
-            need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
-            at1VkBufferRelease(buffer);
+            need(buffer.read(std::uint64_t(pitch)*height,pixels.data(),producing),"battle party color readback");
             return pixels;
         };
         if (alternate) {
@@ -382,7 +381,7 @@ void qhd_portrait_dialogue_pixels() {
         }
         const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
-        const auto buffer=ps2::renderer::gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+        const vulkan_test::Readback buffer(g_device,std::uint64_t(pitch)*height);
         need(bool(scene_seal_texture()),"seal selected portrait texture");
         const auto painted = scene_dialogue_selected();
         need(fade ? !painted : painted.shown_at(invocation) && painted.dx == shift,
@@ -390,15 +389,15 @@ void qhd_portrait_dialogue_pixels() {
         ps2::renderer::gpu::submit();
         ps2::renderer::gpu::post::drain(); // The independent readback must follow the source encoder.
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_scene_color(encoder,buffer,pitch);
+        copy_scene_color(encoder,buffer.get(),pitch);
         const auto command=at1VkEncoderFinish(encoder);
-        need(command && at1VkSubmit(g_device,1,&command),"copy selected portrait color");
+        const auto producing=command ? at1VkSubmit(g_device,1,&command) : 0;
+        need(producing,"copy selected portrait color");
         scene_submitted();
         at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
 
         std::vector<unsigned> pixels(pitch * height / 4);
-        need(read_replay_buffer(buffer, pitch * height, pixels.data()), "portrait color readback");
-        at1VkBufferRelease(buffer);
+        need(buffer.read(pitch*height,pixels.data(),producing), "portrait color readback");
         const auto rgb = [&](unsigned x, unsigned y) { return pixels[(pitch / 4) * y + x] & 0xffffffu; };
         const unsigned edge = left ? 3u : width - 4u;
         const unsigned portrait_y = 390 * height / 448;
@@ -497,14 +496,15 @@ void retained_pointer_geometry_pixels() {
         ps2::renderer::gpu::post::drain();
         const auto x=unsigned(at1::camera::project_x(200,640,scale)*width/640);
         const auto y=136u*height/448;
-        const auto read=ps2::renderer::gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback read(g_device,256);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,sealed.color,read,{1,1,1},{0,256,1},At1VkTextureAspect_Undefined,{x,y,0});
+        copy_to_buffer(encoder,sealed.color,read.get(),{1,1,1},{0,256,1},At1VkTextureAspect_Undefined,{x,y,0});
         const auto commands=at1VkEncoderFinish(encoder);
-        at1VkEncoderRelease(encoder);at1VkSubmit(g_device,1,&commands);at1VkCommandBufferRelease(commands);
+        at1VkEncoderRelease(encoder);
+        const auto producing=at1VkSubmit(g_device,1,&commands);at1VkCommandBufferRelease(commands);
         std::array<unsigned,64> words{};
-        need(read_replay_buffer(read,sizeof words,words.data()),"read selected pointer color");
-        at1VkBufferRelease(read);return words[0]&0xffffffu;
+        need(read.read(sizeof words,words.data(),producing),"read selected pointer color");
+        return words[0]&0xffffffu;
     };
     const auto first=draw(frame);
     need(first.geometry && first.geometry->identity.source==frame && first.geometry->image==first.generation &&

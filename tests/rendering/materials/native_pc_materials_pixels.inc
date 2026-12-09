@@ -72,13 +72,12 @@ Pixels read(At1VkEncoder encoder,At1VkTexture color,At1VkTexture depth,
             unsigned w=width,unsigned h=height,At1VkTexture exact=nullptr) {
     const auto bytes=std::uint64_t(w)*h*4;
     const unsigned planes=exact ? 3 : 2;
-    const auto buffer=gpu::make_buffer(planes*bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback buffer(g_device,planes*bytes);
     const std::array textures{color,depth,exact};
-    copy_planes(encoder,buffer,std::span(textures).first(planes),w,h,1);
+    copy_planes(encoder,buffer.get(),std::span(textures).first(planes),w,h,1);
     submit(encoder);
     std::vector<unsigned> words(w*h*planes);
-    need(read_replay_buffer(buffer,bytes*planes,words.data()),"read PC RGBA and attachment depth");
-    at1VkBufferRelease(buffer);
+    need(buffer.read(bytes*planes,words.data(),last_submission),"read PC RGBA and attachment depth");
     Pixels pixels;pixels.color.assign(words.begin(),words.begin()+w*h);pixels.depth.resize(w*h);
     for(unsigned i=0;i<w*h;++i)pixels.depth[i]=std::bit_cast<float>(words[w*h+i]);
     if(exact)pixels.exact.assign(words.begin()+2*w*h,words.end());
@@ -326,15 +325,14 @@ IndirectWork verify_indirect_commands(std::span<const IndirectCall> calls,
     constexpr unsigned draw_words=4;
     std::size_t n_words=0;
     for(const auto &call:calls)n_words+=draw_words*call.capacity+bool(call.counts);
-    const auto output=gpu::make_buffer(n_words*sizeof(std::uint32_t),
-        At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback output(g_device,n_words*sizeof(std::uint32_t));
     std::size_t cursor=0;
     for(const auto &call:calls) {
         const auto bytes=draw_words*call.capacity*sizeof(std::uint32_t);
-        at1VkEncoderCopyBufferToBuffer(call.encoder,call.arguments,call.offset,output,cursor,bytes);
+        at1VkEncoderCopyBufferToBuffer(call.encoder,call.arguments,call.offset,output.get(),cursor,bytes);
         cursor+=bytes;
         if(call.counts) {
-            at1VkEncoderCopyBufferToBuffer(call.encoder,call.counts,call.count_offset,output,cursor,sizeof(std::uint32_t));
+            at1VkEncoderCopyBufferToBuffer(call.encoder,call.counts,call.count_offset,output.get(),cursor,sizeof(std::uint32_t));
             cursor+=sizeof(std::uint32_t);
         }
     }
@@ -342,8 +340,7 @@ IndirectWork verify_indirect_commands(std::span<const IndirectCall> calls,
     oracle(read(encoders.back(),color,depth),expected,PSMCT24,
         "indirect textured instances preserve coverage and composition order",3);
     std::vector<std::uint32_t> words(n_words);
-    need(read_replay_buffer(output,words.size()*sizeof(words[0]),words.data()),"read executed GPU arguments");
-    at1VkBufferRelease(output);
+    need(output.read(words.size()*sizeof(words[0]),words.data(),last_submission),"read executed GPU arguments");
     IndirectWork result;
     result.api_calls=calls.size();
     result.direct_calls=world_raster_draws-result.api_calls;
@@ -3716,11 +3713,10 @@ void narrow_depth_pixels() {
         // it must observe the same ordered depth as the D32 attachment.
         target.depth_owner->ensure_integer(encoder,width,height,target.depth);
         std::array<unsigned,width*height> raw{};
-        const auto buffer=gpu::make_buffer(sizeof raw,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        copy_to_buffer(encoder,target.depth_owner->integer,buffer,{width,height,1},{0,width*4,height});
+        const vulkan_test::Readback buffer(g_device,sizeof raw);
+        copy_to_buffer(encoder,target.depth_owner->integer,buffer.get(),{width,height,1},{0,width*4,height});
         oracle(read(encoder,target.color,target.depth),layers,format,"Z16/Z16S native ordered depth and zero alpha");
-        need(read_replay_buffer(buffer,sizeof raw,raw.data()),"read demanded narrow integer depth");
-        at1VkBufferRelease(buffer);
+        need(buffer.read(sizeof raw,raw.data(),last_submission),"read demanded narrow integer depth");
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
             const auto expected=unsigned(reference_pixel(layers,format,x+.5f,y+.5f).z);
             need(raw[y*width+x]==expected,"narrow integer export lost zero-alpha occlusion or strict Z ties");

@@ -19,15 +19,16 @@ void native_display_resource_pixels() {
     const auto finish=[](At1VkEncoder encoder) {
         const auto command=at1VkEncoderFinish(encoder);
         need(command,"finish display surface operations");
-        need(at1VkSubmit(g_device,1,&command)!=0,"submit display surface operations");
+        const auto producing=at1VkSubmit(g_device,1,&command);
+        need(producing,"submit display surface operations");
         at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
         hw::scene_submitted();
+        return producing;
     };
     const auto read=[&](At1VkTexture color,At1VkTexture raw=nullptr,At1VkTexture depth=nullptr,std::uint64_t resource=0) {
         const unsigned planes=raw ? 3 : 1;
         Pixels result(plane*planes);
-        const auto buffer=gpu::make_buffer(result.size()*sizeof(unsigned),
-            At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback buffer(g_device,result.size()*sizeof(unsigned));
         const auto encoder=at1VkBeginEncoding(g_device);
         hw::scene_encode(encoder,~0u);
         if(resource) {
@@ -35,11 +36,10 @@ void native_display_resource_pixels() {
             raw=hw::scene_read_surface(resource).integer;
         }
         const std::array textures{color,raw,depth};
-        copy_planes(encoder,buffer,std::span(textures).first(planes),width,height,2);
-        finish(encoder);
-        need(read_replay_buffer(buffer,result.size()*sizeof(unsigned),result.data()),
+        copy_planes(encoder,buffer.get(),std::span(textures).first(planes),width,height,2);
+        const auto producing=finish(encoder);
+        need(buffer.read(result.size()*sizeof(unsigned),result.data(),producing),
              "read native display surface planes");
-        at1VkBufferRelease(buffer);
         return result;
     };
     const auto current=[&] {

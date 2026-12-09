@@ -81,6 +81,36 @@ inline const std::uint8_t *readback_data(At1VkDevice device, At1VkBuffer buffer,
     return data;
 }
 
+// A diagnostic capture is already host-visible. Its producer receipt is the
+// only completion proof; reading it never records another copy or submission.
+class Readback {
+    At1VkDevice device_;
+    Owned<At1VkBuffer, at1VkBufferRelease> buffer_;
+public:
+    Readback(At1VkDevice device,std::size_t bytes)
+        : device_(device),buffer_(make_buffer(device,bytes,
+            At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc,nullptr,At1VkMemory_Readback)) {}
+    At1VkBuffer get() const noexcept { return buffer_.get(); }
+    const std::uint8_t *data(std::size_t bytes,At1VkSubmissionIndex producing) const {
+        require(bytes && bytes<=at1VkBufferGetSize(get()),"readback byte range");
+        return readback_data(device_,get(),bytes,producing);
+    }
+    bool read(std::size_t bytes,void *output,At1VkSubmissionIndex producing) const {
+        if(!output || !bytes || bytes>at1VkBufferGetSize(get()))return false;
+        std::memcpy(output,data(bytes,producing),bytes);
+        return true;
+    }
+};
+
+inline bool capture_buffer(At1VkDevice device,At1VkBuffer source,std::size_t bytes,void *output) {
+    if(!source || !output || !bytes || bytes>at1VkBufferGetSize(source))return false;
+    Readback capture(device,bytes);
+    Owned<At1VkEncoder,at1VkEncoderRelease> encoder(at1VkBeginEncoding(device));
+    require(bool(encoder),"begin device buffer capture");
+    at1VkEncoderCopyBufferToBuffer(encoder.get(),source,0,capture.get(),0,bytes);
+    return capture.read(bytes,output,submit_commands(device,encoder.get()));
+}
+
 inline void copy_rows(void *output, const std::uint8_t *source, unsigned row, unsigned pitch, unsigned height) {
     auto *bytes = static_cast<std::uint8_t *>(output);
     for (unsigned y = 0; y < height; ++y)
@@ -102,12 +132,12 @@ AttachmentPixels<Pixel> read_attachments(At1VkDevice device, At1VkEncoder encode
     const auto pitch = (width * 4 + 255) & ~255u;
     const auto plane = std::size_t(pitch) * height;
     const auto bytes = depth ? 2 * plane : plane;
-    auto buffer = make_buffer(device, bytes, At1VkBufferUsage_CopyDst, nullptr, At1VkMemory_Readback);
+    const Readback buffer(device, bytes);
     const At1VkExtent3D extent{width, height, 1};
     copy_to_buffer(encoder, color, buffer.get(), extent, {0, pitch, height});
     if (depth)
         copy_to_buffer(encoder, depth, buffer.get(), extent, {plane, pitch, height}, At1VkTextureAspect_DepthOnly);
-    const auto *data = readback_data(device, buffer.get(), bytes, submit_commands(device, encoder));
+    const auto *data = buffer.data(bytes, submit_commands(device, encoder));
     AttachmentPixels<Pixel> pixels;
     pixels.color.resize(std::size_t(width) * height);
     copy_rows(pixels.color.data(), data, row, pitch, height);
@@ -187,10 +217,10 @@ struct Gpu {
         const std::uint32_t row = width * 4;
         const std::uint32_t pitch = (row + 255) & ~255u;
         const std::size_t bytes = std::size_t(pitch) * height;
-        auto readback = buffer(bytes, At1VkBufferUsage_CopyDst, nullptr, At1VkMemory_Readback);
+        const Readback readback(device.get(), bytes);
         copy_to_buffer(encoder, source, readback.get(), {width, height, 1}, {0, pitch, height});
         const auto producing = submit(encoder);
-        const auto *data = readback_data(device.get(), readback.get(), bytes, producing);
+        const auto *data = readback.data(bytes, producing);
         copy_rows(out, data, row, pitch, height);
     }
 };

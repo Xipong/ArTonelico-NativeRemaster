@@ -610,10 +610,7 @@ void native_depth_owner_fixture() {
     auto target=make_gen(width,height,width,height);
     auto scratch=make_gen(width,height,width,height);
     const auto submit=[](At1VkEncoder encoder) {
-        const auto command=at1VkEncoderFinish(encoder);
-        need(command,"finish canonical depth fixture");
-        at1VkSubmit(g_device,1,&command);
-        at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+        return submit_replay(encoder,"submit canonical depth fixture");
     };
     const auto depth_clear=[](At1VkEncoder encoder,At1VkTexture view,float value) {
         auto attachment=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
@@ -627,12 +624,11 @@ void native_depth_owner_fixture() {
     };
     const auto read=[&](At1VkEncoder encoder,SceneDepth &owner,At1VkTexture floating) {
         owner.ensure_integer(encoder,width,height,floating);
-        const auto buffer=gpu::make_buffer(pixels*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        copy_to_buffer(encoder,owner.integer,buffer,{width,height,1},{0,width*4,height});
-        submit(encoder);
+        const vulkan_test::Readback buffer(g_device,pixels*4);
+        copy_to_buffer(encoder,owner.integer,buffer.get(),{width,height,1},{0,width*4,height});
+        const auto producing=submit(encoder);
         std::array<unsigned,pixels> actual{};
-        need(read_replay_buffer(buffer,sizeof actual,actual.data()),"read demanded integer depth export");
-        at1VkBufferRelease(buffer);
+        need(buffer.read(sizeof actual,actual.data(),producing),"read demanded integer depth export");
         return actual;
     };
     std::array<unsigned,pixels> color,raw,floating;
@@ -746,9 +742,9 @@ void native_depth_owner_fixture() {
     target->defer_visual(first);
     sibling->defer_visual(second);
     constexpr unsigned observations=16;
-    const auto out=gpu::make_buffer(observations*pixels*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback out(g_device,observations*pixels*4);
     const auto observe=[&](unsigned slot,At1VkTexture image,bool depth=false) {
-        copy_to_buffer(encoder,image,out,{width,height,1},{slot*pixels*4,width*4,height},
+        copy_to_buffer(encoder,image,out.get(),{width,height,1},{slot*pixels*4,width*4,height},
             depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
     };
     queue_visual_read(*target);
@@ -808,11 +804,10 @@ void native_depth_owner_fixture() {
     observe(13,visual->color());
     observe(14,LV.replay_scratch.planes->depth_owner->integer);
     observe(15,visual->depth(),true);
-    submit(encoder);
+    const auto producing=submit(encoder);
     scene_submitted();
     std::array<std::array<unsigned,pixels>,observations> results{};
-    need(read_replay_buffer(out,sizeof results,results.data()),"read interleaved source bank results");
-    at1VkBufferRelease(out);
+    need(out.read(sizeof results,results.data(),producing),"read interleaved source bank results");
     const std::array expected{first_color,poison_color,second_color,second_raw,
         std::bit_cast<unsigned>(second_float),second_color,0u,
         first_color,second_raw,std::bit_cast<unsigned>(second_float),
@@ -897,18 +892,18 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto &depth=visual_depth ? *visual_depth : *target.depth_owner;
         depth.ensure_integer(encoder,width,height,target.depth);
         std::array<unsigned,plane*3> pixels{};
-        const auto output=gpu::make_buffer(sizeof pixels,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        copy_planes(encoder,output,std::array{target.color,depth.integer,target.depth},width,height,2);
+        const vulkan_test::Readback output(g_device,sizeof pixels);
+        copy_planes(encoder,output.get(),std::array{target.color,depth.integer,target.depth},width,height,2);
         flush_world_parameters();
         const auto commands=at1VkEncoderFinish(encoder);
         need(commands,"finish persistent source pixels");
         const auto prefix_receipt=hw::take_scene_prefix_receipt();
-        need(at1VkSubmit(g_device,1,&commands),"submit persistent source pixels");
+        const auto producing=at1VkSubmit(g_device,1,&commands);
+        need(producing,"submit persistent source pixels");
         if (prefix_receipt)prefix_receipt->store(true,std::memory_order_release);
         at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
         hw::scene_submitted();
-        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read persistent source color and both Z planes");
-        at1VkBufferRelease(output);
+        need(output.read(sizeof pixels,pixels.data(),producing),"read persistent source color and both Z planes");
         return pixels;
     };
     const auto submitted=[&] {
@@ -1332,13 +1327,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
         std::uint64_t paint_serial{};
         const auto paint=[&](VisualSceneOutput::Slot &slot,std::int64_t time,bool reused,bool replace=false) {
-            const auto buffer=gpu::make_buffer(plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+            const vulkan_test::Readback buffer(g_device,plane*4);
             const auto encoder=at1VkBeginEncoding(g_device);
             const auto image=output.sample({&slot},{7,at1VkDeviceGetCompletedSubmissionIndex(g_device)},
                 time,true,encoder,++paint_serial);
             need(image.reused==reused && image.recording.slot==&slot,"sample chooses the exact expected paint and target");
             if (reused && time==150)need(image.sample.camera.has_value(),"cached World pixels supply their sampled camera");
-            copy_to_buffer(encoder,slot.target->color(),buffer,{width,height,1},{0,width*4,height});
+            copy_to_buffer(encoder,slot.target->color(),buffer.get(),{width,height,1},{0,width*4,height});
             const auto &recording=image.recording;
             if (replace) output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
             const auto command=at1VkEncoderFinish(encoder);
@@ -1353,8 +1348,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
             hw::scene_submitted();
             std::array<unsigned,plane> rgba{};
-            need(read_replay_buffer(buffer,sizeof rgba,rgba.data()),"read exact visual RGBA");
-            at1VkBufferRelease(buffer);
+            need(buffer.read(sizeof rgba,rgba.data(),index),"read exact visual RGBA");
             return std::pair{index,rgba};
         };
         const auto reserve=[&](visual::VisualFence completed) {
@@ -1439,21 +1433,21 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         // in this interval is still owned by this encoder.
         const auto green_sample=output.scene()->recorded_sample(*next->target,150);
         constexpr unsigned poses=7;
-        auto pixels=gpu::make_buffer(poses*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback pixels(g_device,poses*plane*4);
         for (unsigned sample=0;sample<poses;++sample) {
             source.tint=sample%2 ? 0x80008000u : 0x80800000u;
             publish(150,true);
             need(output.scene()->record_at(150,unrelated,*offscreen),"record the complete batch of offscreen poses");
-            copy_to_buffer(unrelated,offscreen->color(),pixels,{width,height,1},{sample*plane*4,width*4,height});
+            copy_to_buffer(unrelated,offscreen->color(),pixels.get(),{width,height,1},{sample*plane*4,width*4,height});
         }
         const auto offscreen_command=at1VkEncoderFinish(unrelated);
-        need(offscreen_command && at1VkSubmit(g_device,1,&offscreen_command),"submit offscreen materialization");
+        const auto producing=offscreen_command ? at1VkSubmit(g_device,1,&offscreen_command) : 0;
+        need(producing,"submit offscreen materialization");
         need(!output.scene()->reusable_recording(*offscreen),"a capture needs its own submission receipt");
         output.scene()->recording_submitted(*offscreen);
         at1VkCommandBufferRelease(offscreen_command);at1VkEncoderRelease(unrelated);hw::scene_submitted();
         std::array<std::array<unsigned,plane>,poses> materialized{};
-        need(read_replay_buffer(pixels,sizeof materialized,materialized.data()),"read offscreen pose batch");
-        at1VkBufferRelease(pixels);
+        need(pixels.read(sizeof materialized,materialized.data(),producing),"read offscreen pose batch");
         const auto blue=expected_pose(0x80800000u,shift);
         for (unsigned sample=0;sample<poses;++sample) {
             const auto &values=materialized[sample];
@@ -1823,7 +1817,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
         need(draws<=4,"each observed solid prefix has only one surviving color and one depth writer");
     if(!capture) return;
     std::vector<unsigned> data(6*pixels);
-    need(read_replay_buffer(out,6*plane_bytes,data.data()),"read both ordered feedback checkpoints");
+    need(vulkan_test::capture_buffer(g_device,out,6*plane_bytes,data.data()),"read both ordered feedback checkpoints");
     if(!resident_output) at1VkBufferRelease(out);
     for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
         const auto last=(checkpoint+1)*count/2;
@@ -1950,7 +1944,7 @@ void partial_replay_snapshot_pixels() {
 
         submit_replay(encoder,"submit partial replay and readback");
         Readback pixels{};
-        need(read_replay_buffer(result,sizeof pixels,pixels.data()),"read the replay pixel results");
+        need(vulkan_test::capture_buffer(g_device,result,sizeof pixels,pixels.data()),"read the replay pixel results");
         return pixels;
     };
 
@@ -2072,7 +2066,7 @@ void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snap
                               std::array{rgb2,rgb0,raw_z+2}};
     for (unsigned i=0;i<buffers.size();++i) {
         std::array<unsigned,3> words{};
-        need(read_replay_buffer(buffers[i],sizeof words,words.data()) && words==expected[i],
+        need(vulkan_test::capture_buffer(g_device,buffers[i],sizeof words,words.data()) && words==expected[i],
              "alternating targets changed destination color, frozen source color or Z");
         at1VkBufferRelease(buffers[i]);
     }
@@ -2103,8 +2097,9 @@ void split_z16s_seed_fixture() {
     const auto scratch=native_replay_scratch(w,h);
     need(bool(output) && scratch,"exclusive replay target");
     const auto submit=[&](At1VkEncoder enc,bool handoff=true) {
-        submit_replay(enc);
+        const auto producing=submit_replay(enc);
         if(handoff) scene_submitted();
+        return producing;
     };
     using Image=std::array<unsigned,pixels>;
     struct Captured {
@@ -2158,14 +2153,13 @@ void split_z16s_seed_fixture() {
         const auto enc=at1VkBeginEncoding(g_device);
         need(record_motion_seed(enc,*c.seed,*output,*scratch->depth_owner),"record exact split seed");
         scratch->depth_owner->ensure_integer(enc,w,h,output->views().depth);
-        const auto values=gpu::make_buffer(3ull*color_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback values(g_device,3ull*color_bytes);
         const std::array planes{output->color(),scratch->depth_owner->integer,output->depth()};
-        copy_planes(enc,values,planes,w,h,2);
-        submit(enc,false);
+        copy_planes(enc,values.get(),planes,w,h,2);
+        const auto producing=submit(enc,false);
         std::array<Image,3> result{};
-        need(read_replay_buffer(values,sizeof result,result.data()) &&
+        need(values.read(sizeof result,result.data(),producing) &&
              result==std::array{c.rgba,c.raw,c.depth},"every replayed seed RGBA/raw/float bit exact");
-        at1VkBufferRelease(values);
     };
     auto unknown=capture(1,{});
     const auto endpoint=capture(2,SeedDepthValue{517,true});
@@ -2197,8 +2191,9 @@ void split_z16s_seed_fixture() {
 void seed_pool_fixture() {
 
     const auto submit=[](At1VkEncoder encoder) {
-        submit_replay(encoder);
+        const auto producing=submit_replay(encoder);
         hw::scene_submitted();
+        return producing;
     };
     const auto begin_prefix=[&](At1VkEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout,bool admitted=true) {
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
@@ -2245,10 +2240,10 @@ void seed_pool_fixture() {
         const auto sealed=capture(encoder,*retained,18,52); // move the seed pool to the next chart
 
         constexpr unsigned plane_bytes=words*sizeof(unsigned);
-        const auto read=gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback read(g_device,6ull*plane_bytes);
         unsigned plane=0;
         const auto read_plane=[&](At1VkTexture texture,At1VkTextureAspect aspect=At1VkTextureAspect_All) {
-            copy_to_buffer(encoder,texture,read,{w,h,1},{std::uint64_t(plane_bytes)*plane++,w*4,h},aspect);
+            copy_to_buffer(encoder,texture,read.get(),{w,h,1},{std::uint64_t(plane_bytes)*plane++,w*4,h},aspect);
         };
         const auto read_seed=[&](const OwnedScene::Seed &value) {
             read_plane(value.color);
@@ -2266,16 +2261,15 @@ void seed_pool_fixture() {
         // The presentation consumer can take or record the independently
         // sealed recipe after recycling the abandoned generation.
         read_seed(seed(sealed));
-        submit(encoder);
+        const auto producing=submit(encoder);
 
         std::array<unsigned,6*words> pixels{};
-        need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read motion planes across recycle handoff");
+        need(read.read(sizeof pixels,pixels.data(),producing),"read motion planes across recycle handoff");
         const std::array expected{0xff000011u,17u,std::bit_cast<unsigned>(1.f/16),
                                   0xff000012u,18u,std::bit_cast<unsigned>(2.f/16)};
         for (unsigned i=0;i<expected.size();++i)
             need(std::ranges::all_of(std::span(pixels).subspan(i*words,words),
                 [&](unsigned value) { return value==expected[i]; }),"recycled motion planes changed pixels");
-        at1VkBufferRelease(read);
         std::cout<<"recycled motion history covered "<<4*plane_bytes
                  <<" logical bytes; all old and independently sealed RGBA/raw/float Z pixels exact\n";
     }
@@ -2290,8 +2284,8 @@ void seed_pool_fixture() {
         // without waiting for GPU completion of that reader.
         enc=at1VkBeginEncoding(g_device);
         std::optional third=capture(enc,*c,19,53);
-        const auto read=gpu::make_buffer(64*8*4*3,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        copy_planes(enc,read,std::array{seed(*left).color,seed(*left).exact,seed(*left).depth},64,8,2);
+        const vulkan_test::Readback read(g_device,64*8*4*3);
+        copy_planes(enc,read.get(),std::array{seed(*left).color,seed(*left).exact,seed(*left).depth},64,8,2);
         submit(enc);
         left.reset();
         enc=at1VkBeginEncoding(g_device);
@@ -2307,15 +2301,14 @@ void seed_pool_fixture() {
         // lease its encoder may still need this storage.
         const auto extra=capture(enc,*a,next++,53);
         need(bool(extra.target),"capture the next picture while earlier pictures are still queued");
-        submit(enc);
+        const auto producing=submit(enc);
         std::array<unsigned,64*8*3> pixels{};
-        need(read_replay_buffer(read,sizeof pixels,pixels.data()),"read exact old prefix");
+        need(read.read(sizeof pixels,pixels.data(),producing),"read exact old prefix");
         const std::array expected{0xff000011u,17u,std::bit_cast<unsigned>(1.f/16)};
         for (unsigned i=0;i<expected.size();++i)
             need(std::ranges::all_of(std::span(pixels).subspan(i*64*8,64*8),
                 [=](unsigned value) { return value==expected[i]; }),
                 "retirement changed the old RGBA, integer Z or float Z plane");
-        at1VkBufferRelease(read);
         third.reset();
         queued.clear();
         enc=at1VkBeginEncoding(g_device);
@@ -2335,8 +2328,9 @@ void scene_fork_liveness_fixture() {
     }};
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const auto finish=[](At1VkEncoder encoder) {
-        submit_replay(encoder,"submit fork fixture");
+        const auto producing=submit_replay(encoder,"submit fork fixture");
         scene_submitted();
+        return producing;
     };
     const auto encode=[](At1VkEncoder encoder,unsigned upto=~0u) {
         scene_encode(encoder,upto);
@@ -2427,21 +2421,20 @@ void scene_fork_liveness_fixture() {
         need(bool(current),"select the updated source for color and depth readback");
         scene_prepare({});
         const auto encoder=at1VkBeginEncoding(g_device);
-        const auto output=gpu::make_buffer(5*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback output(g_device,5*plane*4);
         if(mode==Case::prefix) {
             encode(encoder,1);
-            copy_plane(encoder,output,selected.color,4);
+            copy_plane(encoder,output.get(),selected.color,4);
         }
         encode(encoder);
         scene_export_depth(encoder,fixture_color);
-        copy_plane(encoder,output,held.color,0);
-        copy_plane(encoder,output,selected.color,1);
-        copy_plane(encoder,output,scene_read_surface(fixture_color).integer,2);
-        copy_plane(encoder,output,current.depth,3,true);
-        finish(encoder);
+        copy_plane(encoder,output.get(),held.color,0);
+        copy_plane(encoder,output.get(),selected.color,1);
+        copy_plane(encoder,output.get(),scene_read_surface(fixture_color).integer,2);
+        copy_plane(encoder,output.get(),current.depth,3,true);
+        const auto producing=finish(encoder);
         std::array<unsigned,5*plane> pixels{};
-        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read held and overwritten images and exact depth");
-        at1VkBufferRelease(output);
+        need(output.read(sizeof pixels,pixels.data(),producing),"read held and overwritten images and exact depth");
         const auto check=[&](unsigned slot,unsigned expected) {
             need(std::ranges::all_of(std::span(pixels).subspan(slot*plane,plane),
                  [&](unsigned word){return word==expected;}),"scene fork corrupted a complete plane");
@@ -2521,7 +2514,7 @@ void scene_fork_liveness_fixture() {
         scene_extent(width,height,width,height);
 
         constexpr unsigned planes=7;
-        const auto output=gpu::make_buffer(planes*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback output(g_device,planes*plane*4);
         if(mode==ScreenCase::clipped) {
             draw.ctx[0].scissor=clip_left|(std::uint64_t(clip_right-1)<<16)|
                 (std::uint64_t(clip_top)<<32)|(std::uint64_t(clip_bottom-1)<<48);
@@ -2536,7 +2529,7 @@ void scene_fork_liveness_fixture() {
                 need(bool(source),"borrow the prefix planes");
                 // The authored operation uses the active generation at its
                 // position. Release the temporary present lease before the draw.
-                read=std::make_shared<PrefixRead>(PrefixRead{copy_plane,output,
+                read=std::make_shared<PrefixRead>(PrefixRead{copy_plane,output.get(),
                     {source.color.color,source.integer,source.depth}});
             }
             need(scene_append(attachment.generation,std::move(read),
@@ -2561,15 +2554,14 @@ void scene_fork_liveness_fixture() {
         encode(encoder);
         tail_trace::source_frame=previous_trace;
         scene_export_depth(encoder,fixture_color);
-        copy_plane(encoder,output,held.color,0);
-        copy_plane(encoder,output,selected.color,1);
-        copy_plane(encoder,output,current.integer,2);
-        copy_plane(encoder,output,current.depth,3,true);
-        finish(encoder);
+        copy_plane(encoder,output.get(),held.color,0);
+        copy_plane(encoder,output.get(),selected.color,1);
+        copy_plane(encoder,output.get(),current.integer,2);
+        copy_plane(encoder,output.get(),current.depth,3,true);
+        const auto producing=finish(encoder);
 
         std::array<unsigned,planes*plane> pixels{};
-        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read CT24 Screen, retained source and prefix checkpoints");
-        at1VkBufferRelease(output);
+        need(output.read(sizeof pixels,pixels.data(),producing),"read CT24 Screen, retained source and prefix checkpoints");
         for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
             const unsigned i=y*width+x;
             const auto original=initialized ? 0u : restored_color(x,y);
@@ -2608,7 +2600,7 @@ void scene_fork_liveness_fixture() {
         old->defer_visual(old->motion->native);
         old->motion->native->source_time_ns=source_ns;
         old->requires_visual_scene=true;
-        const auto output=gpu::make_buffer(4*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback output(g_device,4*plane*4);
         emit(rgba,depth_rect,next_color,0,1);
         const auto bank=SC.target().gen.get();
         need(bank!=old && bank->depth_owner==old->depth_owner,"start a new display generation sharing source depth");
@@ -2633,14 +2625,13 @@ void scene_fork_liveness_fixture() {
             const auto window=::at1::vulkan_scene::VisualTarget::retain({layout,width,height},displayed[i]->id,
                 displayed[i]->color,displayed[i]->depth,0xffffffu);
             need(window && frame->scene->record_at(*frame->fixed_sample_ns,encoder,*window),"paint the selected discrete recipe");
-            copy_plane(encoder,output,displayed[i]->color,i);
+            copy_plane(encoder,output.get(),displayed[i]->color,i);
         }
-        copy_plane(encoder,output,old->color,2);
-        copy_plane(encoder,output,bank->color,3);
-        finish(encoder);
+        copy_plane(encoder,output.get(),old->color,2);
+        copy_plane(encoder,output.get(),bank->color,3);
+        const auto producing=finish(encoder);
         std::array<unsigned,4*plane> pixels{};
-        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read two discrete samples and both source generations");
-        at1VkBufferRelease(output);
+        need(output.read(sizeof pixels,pixels.data(),producing),"read two discrete samples and both source generations");
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
             const unsigned i=y*width+x;
             const bool inside=x>=depth_rect.x && x<depth_rect.x+depth_rect.w &&
@@ -2748,13 +2739,12 @@ void scene_fork_liveness_fixture() {
         auto recovered=take_visual_scene(seal.picture,seal.picture_layout,source_ns+34'000'000);
         need(recovered && !recovered->scene && recovered->source_pixels_current,
              "publish the recovered bank as exact physical color");
-        const auto output=gpu::make_buffer(2*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        copy_plane(encoder,output,presented->color,0);
-        copy_plane(encoder,output,bank->color,1);
-        finish(encoder);
+        const vulkan_test::Readback output(g_device,2*plane*4);
+        copy_plane(encoder,output.get(),presented->color,0);
+        copy_plane(encoder,output.get(),bank->color,1);
+        const auto producing=finish(encoder);
         std::array<unsigned,2*plane> pixels{};
-        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read deferred and exact physical battle images");
-        at1VkBufferRelease(output);
+        need(output.read(sizeof pixels,pixels.data(),producing),"read deferred and exact physical battle images");
         need(std::ranges::all_of(pixels,[&](unsigned pixel){return pixel==old_color;}),
              "battle bank owner transition must preserve every RGBA pixel");
     }
@@ -2781,8 +2771,9 @@ void scene_fork_recycled_color_fixture() {
         at1VkUploadTexture(g_device,&dst,&color,sizeof color,&layout,&pixel);
     };
     const auto submit=[](At1VkEncoder encoder) {
-        submit_replay(encoder,"submit recycled color fixture");
+        const auto producing=submit_replay(encoder,"submit recycled color fixture");
         scene_submitted();
+        return producing;
     };
     const auto fork=[&] {
         const auto next=writable_scene(SC.target().gen.get(),SceneForkReason::world_color);
@@ -2813,17 +2804,16 @@ void scene_fork_recycled_color_fixture() {
     finish();
     write(fourth,colors[3]);
 
-    const auto output=gpu::make_buffer(3*sizeof(unsigned),At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback output(g_device,3*sizeof(unsigned));
     const auto encoder=at1VkBeginEncoding(g_device);
     const At1VkExtent3D pixel{1,1,1};
     const std::array images{present.color,delayed.color,fourth};
     for (unsigned i=0;i<images.size();++i) {
-        copy_to_buffer(encoder,images[i],output,pixel,{i*sizeof(unsigned),256,1});
+        copy_to_buffer(encoder,images[i],output.get(),pixel,{i*sizeof(unsigned),256,1});
     }
-    submit(encoder);
+    const auto producing=submit(encoder);
     std::array<unsigned,3> result{};
-    need(read_replay_buffer(output,sizeof result,result.data()),"read retired and reused color bytes");
-    at1VkBufferRelease(output);
+    need(output.read(sizeof result,result.data(),producing),"read retired and reused color bytes");
     need(result==std::array{colors[0],colors[2],colors[3]},"updating color changed a retained picture");
     std::puts("PASS QHD125: updating an image preserves the pixels of both retained pictures.");
 }

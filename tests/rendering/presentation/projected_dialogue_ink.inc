@@ -45,12 +45,11 @@ void projected_dialogue_ink() {
         at1VkRenderPassEnd(at1VkEncoderBeginRenderPass(enc,&desc));
         need(replay_held_canvas(enc,target->color,*held.ink,held.bounds,std::span(&held.bounds,1)),"replay projected ink");
         canvas_replay_params.flush();
-        auto out=gpu::make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        copy_to_buffer(enc,target->color,out,{w,h,1},{0,w*4,h});
-        submit_replay(enc,"submit projected ink readback");
+        const vulkan_test::Readback out(g_device,w*h*4);
+        copy_to_buffer(enc,target->color,out.get(),{w,h,1},{0,w*4,h});
+        const auto producing=submit_replay(enc,"submit projected ink readback");
         std::vector<unsigned> pixels(w*h);
-        need(read_replay_buffer(out,w*h*4,pixels.data()),"read projected ink");
-        at1VkBufferRelease(out);
+        need(out.read(w*h*4,pixels.data(),producing),"read projected ink");
         return pixels;
     };
     const auto check=[&](const OwnedScene::Canvas &held,unsigned expected_ink) {

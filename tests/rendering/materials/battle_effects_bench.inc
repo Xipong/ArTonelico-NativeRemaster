@@ -10,21 +10,20 @@ void read_battle_indirect(At1VkEncoder encoder,std::span<const IndirectCall> cal
         need(call.encoder==encoder,"indirect observation crossed an encoder boundary");
         size+=(4ull*call.capacity+bool(call.counts))*sizeof(std::uint32_t);
     }
-    const auto output=gpu::make_buffer(size,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback output(g_device,size);
     std::uint64_t offset=0;
     for (const auto &call:calls) {
         const auto bytes=4ull*call.capacity*sizeof(std::uint32_t);
-        at1VkEncoderCopyBufferToBuffer(encoder,call.arguments,call.offset,output,offset,bytes);
+        at1VkEncoderCopyBufferToBuffer(encoder,call.arguments,call.offset,output.get(),offset,bytes);
         offset+=bytes;
         if (call.counts) {
-            at1VkEncoderCopyBufferToBuffer(encoder,call.counts,call.count_offset,output,offset,sizeof(std::uint32_t));
+            at1VkEncoderCopyBufferToBuffer(encoder,call.counts,call.count_offset,output.get(),offset,sizeof(std::uint32_t));
             offset+=sizeof(std::uint32_t);
         }
     }
     submit(encoder);
     std::vector<std::uint32_t> words(size/sizeof(std::uint32_t));
-    need(read_replay_buffer(output,size,words.data()),"read battle indirect arguments");
-    at1VkBufferRelease(output);
+    need(output.read(size,words.data(),last_submission),"read battle indirect arguments");
     std::size_t first=0;
     for (const auto &call:calls) {
         const auto end=first+4ull*call.capacity;

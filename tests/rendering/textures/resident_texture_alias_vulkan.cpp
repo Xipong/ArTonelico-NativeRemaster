@@ -101,17 +101,17 @@ void resident_material_pixels() {
     submit(); // no GPU wait between the old and new users of the caches
     post::drain(); // return ownership from the optional CPU submit worker before readback
 
-    const auto pixels = make_buffer(sizeof(expected), At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback pixels(g_device,sizeof expected);
     const auto encoder = at1VkBeginEncoding(g_device);
-    copy_scene_color(encoder, pixels, width * sizeof(unsigned));
+    copy_scene_color(encoder,pixels.get(),width*sizeof(unsigned));
     const auto commands = at1VkEncoderFinish(encoder);
-    need(commands && at1VkSubmit(g_device, 1, &commands), "submit resident material readback");
+    const auto producing=commands ? at1VkSubmit(g_device,1,&commands) : 0;
+    need(producing,"submit resident material readback");
     hw::scene_submitted();
     at1VkCommandBufferRelease(commands);
     at1VkEncoderRelease(encoder);
     std::array<unsigned, expected.size()> actual{};
-    need(read_replay_buffer(pixels, sizeof(actual), actual.data()), "read resident material pixels");
-    at1VkBufferRelease(pixels);
+    need(pixels.read(sizeof actual,actual.data(),producing), "read resident material pixels");
     for (unsigned i = 0; i < actual.size(); ++i) {
         if ((actual[i] & 0x00ffffffu) != expected[i]) {
             std::cerr << "Resident pixel " << i % width << ',' << i / width << " got 0x" << std::hex

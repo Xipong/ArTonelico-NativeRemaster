@@ -13,13 +13,13 @@ void native_surface_capture_pixels() {
         return std::array<std::uint8_t,3>{std::uint8_t(word),std::uint8_t(word>>8),std::uint8_t(word>>16)};
     };
     const auto read_sample=[&](At1VkTexture texture,unsigned x,unsigned y,bool depth=false) {
-        const auto output=gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback output(g_device,256);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,texture,output,{1,1,1},{0,256,1},
+        copy_to_buffer(encoder,texture,output.get(),{1,1,1},{0,256,1},
             depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{x,y,0});
-        submit_replay(encoder,"submit held capture color read");
-        unsigned word{};need(read_replay_buffer(output,sizeof word,&word),"read held capture color");
-        at1VkBufferRelease(output);return word;
+        const auto producing=submit_replay(encoder,"submit held capture color read");
+        unsigned word{};need(output.read(sizeof word,&word,producing),"read held capture color");
+        return word;
     };
     for(bool wide:{false,true}) {
         gpu::wait_idle();gpu::restore_display(nullptr);
