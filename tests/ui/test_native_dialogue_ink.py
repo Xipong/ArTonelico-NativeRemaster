@@ -1,7 +1,6 @@
 """Real native dialogue painter with controlled RAM/font/output boundaries."""
 from pathlib import Path
 import os
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -10,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 from native_ui_text_build import ui_text_sources
+from native_fixture_build import NativeProgram, SECTIONS, SANITIZERS
 
 
 class NativeDialogueInk(unittest.TestCase):
@@ -18,14 +18,12 @@ class NativeDialogueInk(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory(prefix="dialogue-ink-")
         cls.addClassCleanup(cls.directory.cleanup)
         cls.executable = Path(cls.directory.name) / "dialogue-ink"
-        runtime = ROOT / "upstream/runtime/runtime"
-        subprocess.run([
-            *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
-            "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-            "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
-            "-I", str(ROOT / "native"), "-I", str(runtime / "include"), str(ROOT / "tests/ui/native_dialogue_ink_cpu.cpp"), *ui_text_sources(ROOT),
-            "-o", str(cls.executable),
-        ], check=True, timeout=90)
+        NativeProgram(
+            sources=('tests/ui/native_dialogue_ink_cpu.cpp', *ui_text_sources(ROOT)),
+            includes=('native', 'upstream/runtime/runtime/include'),
+            flags=('-O1', '-g', *SECTIONS, *SANITIZERS),
+            link=('-Wl,--gc-sections',), compiler='g++', timeout=90,
+        ).build(cls.executable, jobs=1)
 
     def test_centered_card_compensates_fixed_count_once(self):
         subprocess.run([str(self.executable), "centered-widget"], check=True, timeout=30,
