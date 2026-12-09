@@ -41,7 +41,7 @@ def test_caption_native_consumer_with_minimal_catalog(tmp_path):
     elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
     if not elf.is_file():pytest.skip('requires authenticated source ELF; pinned outlines are bundled')
     sys.path.insert(0,str(Path(__file__).parent))
-    from test_native_caption_source import minimal_catalog
+    from caption_catalog import minimal_catalog
     p,digest=labels.profile();catalog=tmp_path/'minimal.at1labels'
     minimal_catalog(catalog,p,digest)
     raw=bytearray(catalog.read_bytes()[:-4])

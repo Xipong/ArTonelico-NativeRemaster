@@ -1,7 +1,7 @@
 """Pure preparation checks plus optional authenticated native source admission with retail inputs.
 
 No game/GPU acceptance is implied. User-owned assets are never committed.
-Run: python -m unittest discover -s tests -p test_native_battle_captions.py
+Run: python tests/ui/test_native_battle_captions.py
 """
 import hashlib
 import os
@@ -55,7 +55,7 @@ class BattleCaptions(unittest.TestCase):
         elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
         if not elf.is_file(): self.skipTest('AT1_ELF required for authenticated native caption source')
         sys.path.insert(0,str(ROOT/'tests/ui'))
-        from test_native_caption_source import minimal_catalog
+        from caption_catalog import minimal_catalog
         with tempfile.TemporaryDirectory() as tmp:
             binary=Path(tmp)/'battle-source'
             profile,digest=self.build_consumer(binary,elf)

@@ -240,8 +240,9 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     test_env={**os.environ,'PATH':str(cc.parent)+os.pathsep+os.environ.get('PATH','')}
     run(build/'ps2windowscrashreporttest.exe',env=test_env,timeout=10)
     os.environ['CXX']='"'+str(cc)+'"'
-    for test in ['test_ci_windows_runtime.py','test_ci_vulkan_notices.py','test_native_battle_captions.py']:
-        run(sys.executable,'-m','unittest','discover','-s',src/'tests','-p',test,cwd=src)
+    for test in ('build_tools/test_ci_windows_runtime.py', 'build_tools/test_ci_vulkan_notices.py',
+                 'ui/test_native_battle_captions.py'):
+        run(sys.executable, src / 'tests' / test, cwd=src)
     notices=out/'notices'
     shutil.copy2(runtime/'LICENSE',notices/'runtime-LICENSE.txt')
     shutil.copy2(runtime/'runtime/src/ipu/NOTICE',notices/'ipu-NOTICE.txt')
