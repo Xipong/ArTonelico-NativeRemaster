@@ -16,12 +16,7 @@ inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_er
 // The complete source owners determine the lifetime and sampling routes;
 // the SDK scope binds the exact clear/origin/test policy replaced below.
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x1799b0, 0x29ac, 0x17cb642f},
-        {0x33d6e0, 0x2f0, 0x547a48b1},
-        {0x9a0b30, 0x48, 0x257d0d02},
-    };
-    if (!source_witness::matches<source_witness::Proof::effect_surface, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::effect_surface>())
         throw std::runtime_error("Native effect surface source changed");
 }
 inline std::uint64_t object(unsigned frame) {

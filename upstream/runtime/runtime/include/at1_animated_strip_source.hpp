@@ -10,12 +10,7 @@ namespace ps2::animated_strip_source {
 inline constexpr unsigned frame_bytes=512,vertices_at=352,vertex_words=10;
 inline constexpr unsigned depth_at=472,emit_at=476,count_at=480;
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x169470, 0x11e8, 0xcf8b34f1},
-        {0x16bd04, 0x250, 0xaaf781ce},
-        {0xa77ff0, 0x10, 0xcf1ec393},
-    };
-    if (!source_witness::matches<source_witness::Proof::animated_strip, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::animated_strip>())
         throw std::runtime_error("Animated source strip changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {

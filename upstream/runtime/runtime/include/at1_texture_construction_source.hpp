@@ -5,12 +5,7 @@
 
 namespace ps2::texture_construction_source {
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x109a8c, 0x4e4, 0x4a4f85aa},
-        {0x10a064, 0x344, 0x5efda5e1},
-        {0x10ae48, 0x330, 0x7ec62584},
-    };
-    if (!source_witness::matches<source_witness::Proof::texture_construction, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::texture_construction>())
         throw std::runtime_error("Native texture constructor source changed");
 }
 inline unsigned descriptor(unsigned address) {

@@ -14,20 +14,7 @@ namespace ps2::projected_source {
 // transport exists. Their VU0 projector and upload callbacks still run; the
 // completed positions below become owned native draws immediately.
 inline bool source_matches() noexcept {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x155634, 0x108, 0xe20432da},
-        {0x155b64, 0x354, 0x2cc1657d},
-        {0x156b64, 0x210, 0x5821910b},
-        {0x1571b4, 0x1e0, 0x6f93ef9f},
-        {0x157fc8, 0x31c, 0xb6be7510},
-        {0x15873c, 0x110, 0x45e4394c},
-        {0x9927f0, 0x20, 0x9a0b307e},
-        {0x992870, 0x40, 0x355268ee},
-        {0x992950, 0x10, 0xdf67c93c},
-        {0x9929a0, 0x20, 0x69c4b2b6},
-        {0x992a50, 0x20, 0x9e71ceef},
-    };
-    return source_witness::matches<source_witness::Proof::projected_source, witnesses>();
+    return source_witness::matches<source_witness::Proof::projected_source>();
 }
 inline void require_source() {
     if(!source_matches())throw std::runtime_error("Projected source author changed");

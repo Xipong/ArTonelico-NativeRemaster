@@ -19,14 +19,7 @@ using Values=scene_source::WorldMaterialValues;
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 inline bool span(unsigned address,unsigned size) {return address>=0x100000 && size<=kRamSize && address<=kRamSize-size;}
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x182cb8, 0x1044, 0xd3b881be},
-        {0x30616c, 0xe28, 0xb911ee5d},
-        {0x33d6e0, 0x2f0, 0x547a48b1},
-        {0x10d288, 0x12c, 0xaa57f488},
-        {0x109fac, 0xb8, 0x7cae4f23},
-    };
-    if (!source_witness::matches<source_witness::Proof::capture_surface, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::capture_surface>())
         throw std::runtime_error("Native capture source changed");
 }
 inline unsigned address(unsigned at) {

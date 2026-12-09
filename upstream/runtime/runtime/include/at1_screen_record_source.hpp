@@ -8,16 +8,7 @@
 
 namespace ps2::screen_record_source {
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x1104e8, 0x264, 0x442d403b},
-        {0x111b00, 0x22c, 0xa507ed4a},
-        {0x123068, 0x140, 0x24c84a83},
-        {0x123408, 0x148, 0xf262627a},
-        {0x94b490, 0x10, 0x4442b21c},
-        {0x94b550, 0x10, 0x417beb6b},
-        {0x573ec0, 0x10, 0x5c2bfc2b},
-    };
-    if (!source_witness::matches<source_witness::Proof::screen_record, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::screen_record>())
         throw std::runtime_error("Native screen record source changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {
