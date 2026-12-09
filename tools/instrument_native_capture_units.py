@@ -4,7 +4,6 @@ import re
 
 FIRST, LAST = 0x134420, 0x134590
 ELF_HASH = '056f457634e4748da4d35a0bd08bd9fe6a4d175a9b6e647ba571b81650a1ab4e'
-AOT_HASH = 'bef6ddd68d91e9177edb6af4d7e2ae7e1b0957b90041aa1ef9f87b8f5f33b9cd'
 
 
 def binding(elf):

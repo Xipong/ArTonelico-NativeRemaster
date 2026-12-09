@@ -16,7 +16,6 @@ FIELD_SETUP = '    set32(c.r[13], c.r[18].w[0] + 208u);'
 FIELD_END = '    set32(c.r[15], 0u + 1u);'
 FIELD_HASH = '17609bdfe19693b7ad6ef2d78d59e98d32d40dd0e2418e6932a2476655fc16da'
 FIELD_ARGS = 'c.r[18].w[0],c.r[18].w[0]+144u,c.r[18].w[0]+336u'
-FIELD_SPRITE = '4cf2651af152dcdcf89058229eb365287a711b6deff7bedeb3d7cd1af942f89d'
 SHARED_PRODUCERS = {
     'unit_002D.cpp': ((0x1b50f0, FIELD_SETUP, FIELD_END, FIELD_HASH, FIELD_ARGS),),
     'unit_002E.cpp': tuple((pc, FIELD_SETUP, FIELD_END, FIELD_HASH, FIELD_ARGS) for pc in (0x1bb448,0x1bb588)),
@@ -29,7 +28,6 @@ SHARED_PRODUCERS = {
                       '627620f04979d562c2e17df5bde050ff7284413ea6b4b6ee1f6d7404af72e060',
                       'c.r[4].w[0],c.r[4].w[0]+144u,c.r[5].w[0]+2000u'),),
 }
-SCALE_SOURCE = '1aaea2d50bfd9da36d6f06181ff94a8f8fffbbfd6bf17f3f5514408fd81df349'
 SCALE_START = '    c.f[0] = ld32((c.r[5].w[0] + 140u));\n'
 
 

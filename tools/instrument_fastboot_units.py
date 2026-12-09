@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""Copy source-bound JP AOT into FRESH output and add four direct fastboot seams.
+"""Add the direct fastboot seams to the admitted native compilation.
 
-API: instrument(input, output, elf, binding=None) -> receipt. Optional reviewed
-snapshot/apply binding follows instrument_text_units.py; without a snapshot the
-pinned ELF, unit hashes and exact statements still apply. Compose after text and
-optionally widescreen instrumentation: all other files/bytes remain unchanged.
-Only cold-boot host binding enables the process session. No input/runtime writes.
+The ordered compiler supplies the text-transformed source and the pinned ELF.
+Exact source statements select the edits; cold-boot host binding enables the
+process session. Unrelated bytes remain unchanged.
 """
 from __future__ import annotations
 import importlib.util
-import json
 from pathlib import Path
 import re
 
-# These standalone producers also support import by filename outside tools/.
+# Compiler helpers are shared with isolated source-consumer fixtures.
 import aot_stage as _stage
 sha = _stage.sha
 plain_path = _stage.plain_path
@@ -22,8 +19,8 @@ load_binding = _stage.load_binding
 
 ELF_SHA256 = _stage.ELF_SHA256
 ELF_SIZE = _stage.ELF_SIZE
-# Proven retail-2f0a3fe2-text-ascii units. Neither text nor widescreen touches
-# these units. Pin complete bodies, not a caller-supplied snapshot of arbitrary C++.
+# Independent raw-body references used by source fixtures. The compiler admits
+# the complete translator inventory before composing this transform.
 UNIT_SHA256 = {
     'unit_0013.cpp': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
     'unit_0074.cpp': '6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab',
@@ -54,7 +51,6 @@ LABEL_FIRST = {
 ANDI = '    c.r[15].d[0] = c.r[15].d[0] & 8ull;\n'
 BRANCH = ('    c.budget -= 5;\n'
           '    { const bool t = c.r[15].d[0] == 0ull; c.r[16].d[0] = ld64((c.r[29].w[0]));  if (t) { goto L_0014CF20; } }\n')
-RECEIPT_NAME = 'at1-fastboot-instrumentation.json'
 
 
 def elf_binding(elf):
@@ -69,7 +65,7 @@ def elf_binding(elf):
 
 def sites(files):
     texts = {n: b.decode('utf-8', errors='strict') for n, b in files.items() if n.endswith(('.cpp', '.hpp'))}
-    if RECEIPT_NAME in files or any('at1_fastboot' in t for t in texts.values()):
+    if any('at1_fastboot' in t for t in texts.values()):
         raise ValueError('input already fastboot-instrumented')
 
     def label_at(label, owner):

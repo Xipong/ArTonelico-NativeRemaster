@@ -10,8 +10,6 @@ replaced by their native owner, including serialized partial-run resumes.
 Parent owns build/export.
 """
 from __future__ import annotations
-import argparse
-import json
 from pathlib import Path
 import re
 import resource_profile as profiles
@@ -33,7 +31,6 @@ from aot_stage import load_binding, plain_path, read_inputs, retire_dispatch_ent
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
 OWNER = LOADER['owner']
-RECEIPT = 'at1-resource-instrumentation.json'
 LOADER_SHA256 = LOADER['loader_sha256']
 ALLOCATOR_SHA256 = LOADER['allocator_sha256']
 LZR_DECODER_SHA256 = '0bb25edfa165f4460827b99883391244bf94a394a6e8f79e9c326615ed4ef100'
@@ -551,7 +548,7 @@ def input_binding(files, data, image):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
     profiles.validate_manifest(Path(__file__).resolve().parents[1])
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
+    if any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     loader_labels = (LOADER['loader_start'], LOADER['continuation'], LOADER['epilogue'], 0x1037f0, 0x1039ac)

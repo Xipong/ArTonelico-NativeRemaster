@@ -140,7 +140,7 @@ def instrument_tim2_lifetimes(text,name):
 
 
 def instrument_unit(name, text, elf):
-    """Call only after authenticate_elf; text in/out for NATIVE_TRANSFORMS."""
+    """Call only after authenticate_elf; text in/out within the native compilation."""
     if name not in SITES:
         return text
     original=text

@@ -7,7 +7,6 @@ from aot_stage import file_hashes, plain_path, read_inputs, retail_elf_binding, 
 UNIT = 'unit_0013.cpp'
 SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
 INCLUDE = '#include "at1_fmv_hooks.hpp"\n'
-RECEIPT_NAME = 'at1-fmv-instrumentation.json'
 # These are source-owner boundaries, independent of the movie table/record.
 SITES = {0x14D480: ('initialize_native_descriptor', 0x03C0202D),
          0x14D4B0: ('begin_native', 0x0000882D),
@@ -79,7 +78,7 @@ def transform_unit(source: bytes) -> bytes:
 def _compose(files, elf):
     retail = elf_binding(elf)
     transformed = transform_unit(files[UNIT])
-    if RECEIPT_NAME in files or any(
+    if any(
             any(marker in data for marker in (b'at1_fmv::', b'at1_fmv_hooks.hpp'))
             for name, data in files.items() if name.endswith(('.cpp', '.hpp'))):
         raise ValueError('FMV input already contains producer hooks/receipt')

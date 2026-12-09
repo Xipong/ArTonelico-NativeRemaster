@@ -75,7 +75,6 @@ FONT_RANGES=((0x14d7f4,0x14db60),(0x14e0ec,0x14e794),(0x14edbc,0x14eea0),
              (0x340360,0x341c40),(0x342988,0x342ce0))
 MATERIAL_RANGES=tuple((first,last) for first,last,_ in SPANS['unit_008F.cpp'])
 THREAD_FIRST,THREAD_LAST=0x39efe8,0x39f0d8
-THREAD_PIN='a230435323dc7af83ea62af72cbe5233d80ba24d61aed1a466bdf3795882ba06'
 
 
 def instrument_unit(name,text,elf):

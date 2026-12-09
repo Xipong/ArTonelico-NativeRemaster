@@ -6,8 +6,6 @@ Supports raw text-ascii and authenticated desktop/recipe composition.
 No ELF/runtime/source input edits, no private generated code in public sources.
 """
 from __future__ import annotations
-import argparse
-import json
 from pathlib import Path
 import re
 from aot_stage import ELF_SHA256, file_hashes, load_sibling, plain_path, retail_elf_binding, sha
@@ -58,7 +56,6 @@ WORDS.update({0x2b9da8:0xde0f0430,0x2b9dc0:0x8defea28,0x2b9ddc:0x8defea28,0x11ed
 })
 INCLUDE = '#include "at1_battle_pointer.hpp"\n'
 SESSION = 'ps2::at1_battle_pointer'
-RECEIPT = 'at1-battle-pointer-instrumentation.json'
 
 
 def elf_binding(path):

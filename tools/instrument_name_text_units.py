@@ -6,7 +6,6 @@ Requires existing UI/text hooks. Bind the complete input inventory, ELF and the
 reviewed complete name-consumer unit; fresh disjoint output only.
 """
 from __future__ import annotations
-import json
 from pathlib import Path
 import re
 from aot_stage import ELF_SHA256, require_retail_elf, file_hashes, load_sibling, read_inputs, sha

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Install native card operations beneath the authenticated authored API."""
-import json
 from pathlib import Path
 import re
 
@@ -8,7 +7,6 @@ from instrument_controller_units import digest, label, span
 from aot_stage import ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries
 
 
-RECEIPT = 'at1-card-instrumentation.json'
 NATIVE_SOURCES = tuple('native/at1_card_service' + suffix for suffix in ('.cpp', '.hpp'))
 ADAPTER_SOURCES = tuple('runtime/src/iop/' + name for name in
                         ('sio2.cpp', 'sio2.hpp', 'card_filesystem.cpp', 'card_filesystem.hpp'))
@@ -31,7 +29,6 @@ SPANS = (
     (0x3527c8, 0x352870, 'poll', 'c1c9f354e74f42f42bc737d95eaa3368c1dfc9131baf3c772fb0140bfedf6829'),
 )
 MODULE_LOADER = (0x108c30, 0x108d20)
-MODULE_AOT = '220a39045da389d15fd7320057f5704787b54acbc3d8624c6e499d520d9ecd92'
 CONTROLLER_GATE = '    if (c.r[4].w[0] == 3u) { ps2::at1_native_controller::omit_controller_module(c); return; }\n'
 CARD_GATE = '    if (c.r[4].w[0] == 4u) { ps2::at1_card_service::omit_module(c); return; }\n'
 INCLUDE = '#include "at1_card_service.hpp"\n'

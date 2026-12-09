@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Snapshot/apply exact JP-retail inline AOT seams into a FRESH owned directory.
+"""Compose exact JP-retail scene and projection seams in the native compiler.
 
 Native scene collection, sorting, model projection and field geometry replace
 their complete authenticated source bodies in both aspects. The native renderer
 owns aspect correction; the frame session selects its early visibility aperture.
 The pinned encounter draw preparation is also native in both aspects.
-Compose AFTER instrument_text_units.py; every unrelated byte/guard is preserved.
-No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
+The compiler supplies the text-transformed inventory and its admitted original;
+every unrelated byte and guard is preserved.
 """
 from __future__ import annotations
 import importlib.util
-import json
 from pathlib import Path
 import re
 
-# These standalone producers also support import by filename outside tools/.
+# Compiler helpers are shared with isolated source-consumer fixtures.
 import aot_stage as _stage
 sha = _stage.sha
 plain_path = _stage.plain_path
@@ -218,7 +217,6 @@ TAIL_2D = ('    c.f[0] = fp::ee::mul(c.fcr31, c.f[0], c.f[1]);\n'
            '    c.f[1] = ld32((c.r[15].w[0]));\n'
            '    c.f[0] = fp::ee::mul(c.fcr31, c.f[0], c.f[1]);\n'
            '    st32((c.r[20].w[0] + 184u), c.f[0]);\n')
-RECEIPT_NAME = 'at1-widescreen-instrumentation.json'
 
 
 def elf_binding(elf):
@@ -252,7 +250,7 @@ def floor_camera_transform(source, owner):
 
 def sites(files):
     texts = {n: b.decode('utf-8', errors='strict') for n, b in files.items() if n.endswith(('.cpp', '.hpp'))}
-    if RECEIPT_NAME in files or any('at1_widescreen' in text for text in texts.values()):
+    if any('at1_widescreen' in text for text in texts.values()):
         raise ValueError('input already widescreen-instrumented')
 
     def region(owner, start, end):

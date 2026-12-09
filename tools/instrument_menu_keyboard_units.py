@@ -7,8 +7,6 @@ callback gives an accepted input priority over its idle loop. Writes only a
 fresh private AOT directory.
 """
 from __future__ import annotations
-import argparse
-import json
 from pathlib import Path
 import re
 import struct
@@ -60,7 +58,6 @@ def keyboard_sites():
 
 SITES, WORDS = keyboard_sites()
 INCLUDE = '#include "input/desktop/coordinator.hpp"\n'
-RECEIPT = 'at1-menu-keyboard-instrumentation.json'
 
 
 

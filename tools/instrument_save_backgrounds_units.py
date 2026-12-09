@@ -2,8 +2,6 @@
 """Source-bound Save/Load decoded artwork stage for the Japanese retail AOT."""
 from __future__ import annotations
 
-import argparse
-import json
 from pathlib import Path
 import struct
 
@@ -11,7 +9,6 @@ import instrument_menu_keyboard_units as menu
 from aot_stage import ELF_SHA256, ELF_SIZE, file_hashes, plain_path, retail_elf_binding, sha
 
 UNIT = 'unit_000D.cpp'
-RECEIPT = 'at1-save-backgrounds-instrumentation.json'
 HEADER = 'native/at1_save_phase_art.hpp'
 INCLUDE = b'#include "at1_save_phase_art.hpp"\n'
 SELECTOR_SPAN = (0x00134040, 0x0013427C)

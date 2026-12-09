@@ -5,8 +5,6 @@ Standalone mode uses the original pinned AOT. --desktop-modal composes with the
 desktop pointer and dialogue stages and adds Items, Shop and quantity hooks.
 """
 from __future__ import annotations
-import argparse
-import json
 from pathlib import Path
 from aot_stage import ELF_SHA256, file_hashes, load_sibling, plain_path, replace_once, retail_elf_binding, sha, source_block
 import instrument_pointer_units as pointer
@@ -39,7 +37,6 @@ WORDS = {0x11e870: 0x8defea30, 0x3132e8: 0x000f7840, 0x142f00: 0x27bdffe0}
 ITEM_SITES = {'unit_0071.cpp': (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)}
 DESKTOP_SITES = {'items': ITEM_SITES, 'shop': SHOP_SITES, 'shop_quantity': QUANTITY_SITES,
                  'items_target': TARGET_SITES}
-RECEIPT = 'at1-recipe-pointer-instrumentation.json'
 PREFIX, READ, SUFFIX = pointer.READ_PREFIX, pointer.READ, pointer.AND
 
 

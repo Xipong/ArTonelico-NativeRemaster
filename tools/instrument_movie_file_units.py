@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Bind retail game-data admission and the DVCI file device to installed data."""
-import json
 from pathlib import Path
 import re
 
@@ -16,8 +15,6 @@ CATALOG_UNIT = 'unit_00AD.cpp'
 CATALOG_SHA256 = '67c4d51c8fd63ba4d5d606e92e131e076002c554ef1c923df27423fa5df181ed'
 BOOT_UNIT = 'unit_0000.cpp'
 BOOT_SPAN = (0x101A50, 0x101ACC)
-BOOT_SHA256 = 'e5d6012d74d8e50a012652ac4e072af52326caca6c19d8cfa066fb68fe7da02a'
-RECEIPT = 'at1-movie-file-instrumentation.json'
 NATIVE_SOURCES = DISC_READ_NATIVE_SOURCES
 
 

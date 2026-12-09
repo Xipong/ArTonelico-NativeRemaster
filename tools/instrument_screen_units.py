@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Final native screen stage: source values replace all retired draw transport."""
 from __future__ import annotations
-import argparse
-import json
 import re
 from pathlib import Path
 
@@ -38,8 +36,6 @@ from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as 
 from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
 from aot_stage import ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
 
-RECEIPT='at1-screen-instrumentation.json'
-PREDECESSOR='at1-texture-label-instrumentation.json'
 AUTHORS = (boot, frame_finish, texture_lifecycle, construction, capture, material, screen_record,
            ribbon, callback_screen, geometry_record, animated_strip, projected, font, primitive,
            surface_geometry, ui, ui_leaf, backdrop, effect_mesh, retired_graphics, residency, sdk,

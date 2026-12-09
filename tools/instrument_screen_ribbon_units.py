@@ -7,7 +7,6 @@ import re
 from aot_stage import require_retail_elf, source_block
 
 FIRST,LAST=0x2f2944,0x2f3844
-AOT_SHA256='becaeba3b3893fb1c229394fe3de34e4605194364d317e9cf166ce9db7173991'
 
 
 def block(text):

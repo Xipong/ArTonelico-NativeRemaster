@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
-"""Fresh exact-retail EVD-choice AOT seams; compose AFTER text/wide/fastboot.
+"""Compose exact-retail EVD-choice source edits in the ordered native compiler.
 
-instrument(input, output, elf, binding=None) -> source-bound receipt.
-No original inputs, runtime, global pad or result/VM instructions are rewritten.
+The transform preserves global pad and result/VM instructions.
 """
 from __future__ import annotations
-import argparse
 import importlib.util
-import json
 from pathlib import Path
 import re
 import struct
 
-# These standalone producers also support import by filename outside tools/.
+# Compiler helpers are shared with isolated source-consumer fixtures.
 import aot_stage as _stage
 sha = _stage.sha
 plain_path = _stage.plain_path
@@ -47,7 +44,6 @@ READ_PREFIX = '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
 READ = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
 AND = '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n'
 RAM = 'ps2::guest_source_ram()'
-RECEIPT_NAME = 'at1-pointer-instrumentation.json'
 DESKTOP_SESSION = 'ps2::at1_desktop_pointer::session()'
 DESKTOP_INCLUDE = '#include "input/desktop/coordinator.hpp"\n'
 
@@ -125,7 +121,7 @@ def elf_binding(elf):
 
 def sites(files):
     texts = {n: b.decode('utf-8') for n, b in files.items() if n.endswith(('.cpp', '.hpp'))}
-    if RECEIPT_NAME in files or any('at1_pointer' in t for t in texts.values()):
+    if any('at1_pointer' in t for t in texts.values()):
         raise ValueError('input already pointer-instrumented')
     hooks = {}
     for pc, (owner, first) in LABELS.items():

@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Replace the authenticated retail PAD acquisition path with the PC controller."""
-import json
 from pathlib import Path
 import re
 
 from aot_stage import ELF_SHA256, plain_path, retail_elf_binding, retire_dispatch_entries, sha as digest
 
 
-RECEIPT = 'at1-controller-instrumentation.json'
 FORMAT = 'at1-controller-aot-output-v1'
 NATIVE_SOURCES = (
     'native/at1_native_controller.cpp',

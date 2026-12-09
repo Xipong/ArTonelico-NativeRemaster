@@ -7,8 +7,6 @@ The module observes native message births/close/free/reset, never draw-derived
 lifetimes. Parent owns boot binding, modal arbitration and actual presentation.
 """
 from __future__ import annotations
-import argparse
-import json
 import re
 from pathlib import Path
 from aot_stage import ELF_SHA256, file_hashes, plain_path, retail_elf_binding, sha
@@ -43,7 +41,6 @@ INCLUDE = '#include "at1_dialogue_pointer.hpp"\n' + GUEST_RAM_INCLUDE
 READ = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
 READ_PREFIX = '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
 READ_SUFFIX = '    c.r[15].d[0] = c.r[15].d[0] & 24576ull;\n'
-RECEIPT = 'at1-dialogue-pointer-instrumentation.json'
 
 
 def elf_binding(path):

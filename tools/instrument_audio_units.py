@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Source-bound archive playback plus ADX helpers for other CRI consumers."""
 from __future__ import annotations
-import json
 from pathlib import Path
 import re
 import struct
@@ -52,17 +51,6 @@ MONO_HOOKS = {
     0x148544: 'prepare_native_archive_cue',
     0x148740: 'retire_completed_native_cues',
 }
-MONO_SPANS = (
-    (0x14801c, 0x1480f4, '749ea9fcaae74297e6bb88287356c84b5229cd7eb17b5b1611d3b5ad5eb22b83'),
-    (0x1480f4, 0x1481b0, '4f447f3830f5f0c17bd378edd4cb0ca7d8c5be51eae7010a0daa426a0a87bcb0'),
-    (0x1481b0, 0x14822c, '9cd37a20dd39627e68caf748fed8ced183b80eb95eabb15e86ff7227483eac25'),
-    (0x14822c, 0x1482d0, '0c3fd205d7628335419b8a924c111b8fe031aa325dab0dda2c07a8656223047d'),
-    (0x1482d0, 0x148348, '746bb63bb51ea8bf6e1e217d53ad85349649aa530573b25e6ed92f0640780b5d'),
-    (0x148348, 0x148484, '6c62cc7879baad92f06c8ed368927ab785ae9f1383155aff8ec152703f2ba8a7'),
-    (0x148544, 0x1485f0, 'dc869cc462a6759134e740a6c23658000238d9865909ed6841db0d875df763ce'),
-    (0x148628, 0x148740, 'f0a2d5dda7a390e085746ce9e53e0942669c98913095e8ac32bdcc9ecfad0f87'),
-    (0x148740, 0x1487f0, '5925ab5d5a4aa678d1f37ef0b11478a81fb19f784599b3f47402e651f6591689'),
-)
 SEQUENCE_SPANS = {
     'unit_0002.cpp': (
         (0x108c30, 0x108d20, 'omit_sound_module',

@@ -1,5 +1,4 @@
 """Compose authenticated AOT inventories and materialize them at filesystem boundaries."""
-import argparse
 import ast
 from collections import deque
 from contextlib import contextmanager

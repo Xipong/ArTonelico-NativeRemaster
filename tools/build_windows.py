@@ -113,7 +113,6 @@ GAME_DATA_NATIVE_SOURCES = _NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES
 ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
 native_profile_sources = _NATIVE_SOURCES.native_profile_sources
 
-TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
                        'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
@@ -134,7 +133,6 @@ TEXTURE_LABEL_DEPENDENCIES = (
 )
 
 
-SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v2', 'audio': 'at1-audio-native-v9'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
@@ -500,49 +498,12 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
     return {'target': target, 'units': dict(sorted(units.items())), 'basis': 'cmake-compile-commands'}
 
 
-# Stable composition order for the supported native PC executable. The last
-# publication owns generated/, so no partially instrumented executable is produced.
+# The compiler owns the complete native product; this driver publishes it once.
 FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
-NATIVE_TRANSFORMS = (
-    ('text', 'at1-text-instrumentation.json'),
-    ('fastboot', 'at1-fastboot-instrumentation.json'),
-    ('widescreen', 'at1-widescreen-instrumentation.json'),
-    ('fmv', 'at1-fmv-instrumentation.json'),
-    ('movie_file', 'at1-movie-file-instrumentation.json'),
-    ('controller', 'at1-controller-instrumentation.json'),
-    ('card', 'at1-card-instrumentation.json'),
-    ('dialogue_pointer', 'at1-dialogue-pointer-instrumentation.json'),
-    ('pointer', 'at1-pointer-instrumentation.json'),
-    ('recipe_pointer', 'at1-recipe-pointer-instrumentation.json'),
-    ('menu_keyboard', 'at1-menu-keyboard-instrumentation.json'),
-    ('battle_pointer', 'at1-battle-pointer-instrumentation.json'),
-    ('ui_text', 'at1-ui-instrumentation.json'),
-    ('name_text', 'at1-name-instrumentation.json'),
-    # Save art only edits the menu-keyboard-owned IPU decode unit. Bind its
-    # output before the resource/audio/effect/label receipt chain begins so
-    # those consecutive content transitions still check exact inventories.
-    ('save_backgrounds', 'at1-save-backgrounds-instrumentation.json'),
-    ('resource', 'at1-resource-instrumentation.json'),
-    ('audio', 'at1-audio-instrumentation.json'),
-    ('authored_effect', 'at1-authored-effect-instrumentation.json'),
-    ('texture_label', 'at1-texture-label-instrumentation.json'),
-    ('screen', 'at1-screen-instrumentation.json'),
-)
-
 
 def compile_native_sources(raw, elf, runtime, *, through=None, project=None, cache=None):
     compiler = load_tool(Path(__file__).with_name('native_compilation.py'))
     return compiler.compile_native_sources(raw, elf, runtime, through=through, project=project, cache=cache)
-
-
-def generate_native_sources(raw, generated, elf, runtime, cache=None, *, stages=None, project=None):
-    """Internal migration adapter; the only filesystem product is the compilation."""
-    through = None if stages is None else tuple(stages)[-1][0]
-    compilation = compile_native_sources(raw, elf, runtime, through=through, project=project, cache=cache)
-    compilation.write(generated)
-    from aot_stage import COMPILATION_RECEIPT
-    for mode, record in compilation.stages.items():
-        yield mode, COMPILATION_RECEIPT, generated, None, record
 
 
 def read_native_compilation(generated, native, project=None):

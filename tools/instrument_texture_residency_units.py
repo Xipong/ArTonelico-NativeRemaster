@@ -35,7 +35,6 @@ SITES = {
     'unit_0081.cpp': (0x306828,0x306c40),
 }
 FIRST,LAST=0x10d804,0x10dd30
-FAMILY_PIN='b92345808ad0b6c8fc58eab3316c0d7868f0be84140aa28cf1ed4739a75f9b42'
 
 
 def remove_touch(text,pc):

@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Bind/copy fresh owned EE output; inject direct-label AT1 presentation guards.
-Never changes input, runtime, SDK or existing output. Review snapshot before apply.
-"""
+"""Add direct-label AT1 presentation guards to the admitted EE source inventory."""
 from __future__ import annotations
-import json
 from pathlib import Path
 import re
 from compile_native_text_overlay import exact_keys

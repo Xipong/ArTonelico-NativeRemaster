@@ -112,26 +112,6 @@ SCOPES = {
         (0x1285c0,0x128670,'f0169c6cd915babcd8c139e6a3749c43d0c2f76210e03907e42744a8779312ac'),
     ),
 }
-MODE5_ABI = {
-    'unit_001F.cpp': (
-        (0x17ea7c,0x17f050,'ea87191a395b7ecdc1a7844acc4c24e862e5c7fb9c4eabc14c0b7a428204c1d4'),
-        (0x17c000,0x17c35c,'0e7ab48818a8f5188fa4ec4940a599f648252425bd1aea5cdd7163de109835ce'),
-    ),
-    'unit_001E.cpp': (
-        (0x17abd8,0x17b1dc,'872fadc01dd872a0bee63357f08afc5bc64db8b368b5e6c0731728d6ab6e9c08'),
-        (0x17bb2c,0x17bf44,'adb10bfa06c416c275ac36f921dcabda688d61b004ec031f5bfeefcbc5026780'),
-        (0x17b454,0x17b6cc,'c404328d012dcf3a5b4bdb2be4b3837a4890140b13954498a82f288441e2f1c7'),
-        (0x17b6cc,0x17bb2c,'ed97d802ebf66b1240bc382c44fc1bbb1ff377a6ef50ca563b3057c1291c21a5'),
-        (0x17b1dc,0x17b348,'1c66fe4e01bfb21cdbae49bd172472569882a6882cf9bb6360c7e1dfc5ada3e2'),
-    ),
-}
-# These read-only author bodies determine the plain/layered call ABI and
-# every source-side write retained after native admission. A matching call
-# site alone cannot authorize retirement after a changed helper.
-PLAIN_ABI = {
-    'unit_001F.cpp': ((0x17e110,0x17e5f0,'d234c8947863c8a61dc67881adaf7323e6d5de849857892311806237e35b36fa'),),
-    'unit_001E.cpp': ((0x1799b0,0x179ea0,'3b7299689779685dbb4f5c4faa74ff783a94a7ccdb19c418844c948878ca7185'),),
-}
 # Complete JP source scopes for the 20-slot 264-byte HSE effect pool.
 # authenticate_elf binds the ELF; these hashes bind generated control flow.
 HSE_MOTION_ABI = {
@@ -165,21 +145,6 @@ SOURCE_HELPERS = {
         (0x3cfb08,0x3cfc00,'d2e97228b26c993a681e1d71769d418114ad0d39f9b4ac63bc84c8cc1753e28e'),
     ),
 }
-PARTICLE_ABI = (
-    (0x1622bc,0x162878,'37f4c9f9d6aed9be71fbb271a0693ab5728c7706a3364f5682e15b49e92f0f22'),
-    (0x1635e4,0x16369c,'792cbb0c937205ce6f9401b3dedfe9e74e6b9e42f3ac94bf1dc348aa74cdb011'),
-)
-PARTICLE_LIFECYCLE_ABI = (
-    (0x161da8,0x161e5c,'8b2b13b9d3bf7c14b0ef4dfe1890b73c9b016ac41604a36f650cad31e65471b5'),
-    (0x161e5c,0x161ec8,'ee98dddf99a1257394e8748370faa642e722b99d21ec20d85af4719a3d6d0600'),
-    (0x161ec8,0x161f7c,'4156d1044a329f69410dd4c816208ff6e07ef697ad223647e3e8065f4e498a4c'),
-    (0x162954,0x1631c4,'363484b546dcd702cb33d78dae825d7c61aa25decad7843fcb5edcd68bc9840d'),
-    (0x1631c4,0x1635bc,'c67df7b12b3458bd7a5829f1b41d53189d9f66749fb589578e8cf1c3d60b4101'),
-)
-PARTICLE_SORTER_ABI = (
-    (0x12ed1c,0x12f940,'793630a77241fc859081bca30931eb41a0c1b89bdf0caf684d38d58f8099b291'),
-    (0x12f940,0x12f95c,'12a87214ecf5eafad4855b01186f7a086031319c9c86cc4d22346e53c1b3230b'),
-)
 PARTICLE_ELF_WORDS = {
     0x12f948:0x0c0588af, 0x163650:0x0c0588af,
     0x1625fc:0x0c043655, 0x162674:0x0c041a53,
@@ -190,7 +155,6 @@ PARTICLE_ELF_WORDS = {
 OWNER = '#include "at1_effect_graph_cut.hpp"\n'
 INGRESS = '#include "at1_authored_effect_ingress.hpp"\n'
 PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
-RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
 EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, *HIP_POSE_UNITS, *MODEL_EVENT_UNITS}
