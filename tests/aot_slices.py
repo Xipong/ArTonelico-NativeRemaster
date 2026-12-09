@@ -6,6 +6,38 @@ omitted direct branches and external calls remain traps.
 """
 import re
 
+_ENTRY_TABLE = re.compile(r'case (\d+)u: goto (L_[0-9A-F]+);')
+
+
+def pc_labels(body):
+    return re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
+
+
+def pc_dispatch(body, on_unknown):
+    cases = ''.join(f'case 0x{pc}u:goto L_{pc};' for pc in pc_labels(body))
+    return f'switch(pc){{{cases}default:{on_unknown}}}'
+
+
+def pc_function(name, body, on_unknown, *, redispatch=False):
+    """Keep AOT's three-argument ABI for original musttail calls."""
+    signature = f'void {name}([[maybe_unused]]Cpu &c,unsigned pc,[[maybe_unused]]unsigned depth=0){{'
+    dispatch = pc_dispatch(body, on_unknown)
+    if redispatch:
+        dispatch = 'dispatch_pc:' + dispatch
+    return [signature, dispatch, body, '}']
+
+
+def entry_pc_function(name, source, on_unknown, *, admitted_body=None):
+    labels = set(pc_labels(admitted_body)) if admitted_body is not None else None
+    return [f'unsigned {name}(unsigned entry){{switch(entry){{',
+            *(f'case {entry}u:return 0x{label[2:]}u;' for entry, label in _ENTRY_TABLE.findall(source)
+              if labels is None or label[2:] in labels),
+            f'default:{on_unknown}}}}}']
+
+
+def retarget_aot_calls(body):
+    return re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'callee(c,0x\1,\2,depth+1)', body)
+
 
 def unit_source(source, unit, body, *, function=None, table=None,
                 extra_entries=(), prologue=''):
@@ -15,8 +47,7 @@ def unit_source(source, unit, body, *, function=None, table=None,
     if manifest is None:
         raise AssertionError(f'missing AOT entry table for {unit}')
     labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
-    entries = [(entry, label) for entry, label in
-               re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source) if label in labels]
+    entries = [(entry, label) for entry, label in _ENTRY_TABLE.findall(source) if label in labels]
     entries.extend(extra_entries)
     cases = ''.join(f'case {entry}u: goto {label};\n' for entry, label in entries)
     # Compute admission before adding traps: a missing branch must not become

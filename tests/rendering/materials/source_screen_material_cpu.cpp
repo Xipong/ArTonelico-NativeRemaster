@@ -1,9 +1,9 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
 #include "at1_screen_material_source.hpp"
 #include "ps2/generated.hpp"
 #include <array>
 #include <cstdio>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -203,9 +203,7 @@ void test_wrappers() {
 }
 int main(int argc,char **argv) {try {
     check(argc==3,"ELF and case required");
-    std::ifstream input(argv[1],std::ios::binary);check(bool(input),"retail ELF missing");
-    input.seekg(0x1000);input.read(reinterpret_cast<char*>(ps2::g_ram+0x100000),9938616);
-    check(input.gcount()==9938616,"retail source RAM mapping");source_memory_revision::replace_ram(g_ram);
+    ee_fixture::load_retail_payload(argv[1], ps2::g_ram);source_memory_revision::replace_ram(g_ram);
     screen_source::submit_material.store(material);screen_source::submit.store(draw);
     const std::string mode=argv[2];
     if(mode=="materials")test_materials();else if(mode=="line")test_line();else if(mode=="order")test_order();

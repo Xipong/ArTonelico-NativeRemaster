@@ -1,10 +1,10 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "ps2/generated.hpp"
 #include "retail_author.hpp"
 #include "at1/effect_wave.hpp"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
 #include <string_view>
 #include <vector>
 
@@ -180,14 +180,11 @@ static void typed_test() {
 
 int main(int argc, char** argv) {
     using namespace ps2;
-    constexpr unsigned start=0x100000, file_start=0x1000;
     constexpr unsigned queue=0x10000, buffer=0x11000, entry=0x13000, gp=0x40000, sp=0x1000000;
     constexpr unsigned width=16, height=8;
     constexpr std::uint64_t texture=0x2000000620213800ull;
     assert(argc==2 || argc==3);
-    std::ifstream elf(argv[1],std::ios::binary);
-    elf.seekg(file_start);
-    assert(elf.read(reinterpret_cast<char*>(g_ram+start),9938616));
+    ee_fixture::load_retail_payload(argv[1], ps2::g_ram);
     if (argc==2) { typed_test(); return 0; }
     assert(std::string_view(argv[2]) == "--wave");
     gen::wave_only = true;

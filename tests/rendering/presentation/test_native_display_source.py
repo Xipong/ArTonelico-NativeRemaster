@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+from aot_slices import entry_pc_function, pc_function
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
@@ -29,18 +30,10 @@ def extract(raw, elf, out):
     for name, body in (('main_run', main), ('sdk_run', original), ('native_run', native),
                        ('descriptor_run', descriptor), ('native_descriptor_run', native_descriptor),
                        ('dimensions_run', dimensions)):
-        entries = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
-        dispatch = 'switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in entries)
-        dispatch += 'default:throw std::runtime_error("unexpected oracle entry");}'
-        # Preserve the three-argument AOT ABI for the original musttail exits.
-        # Clang rejects a tail call from a two-argument extraction wrapper to
-        # an unchanged generated unit with (Cpu&, entry, depth).
-        lines += [f'void {name}(Cpu&c,unsigned pc,[[maybe_unused]]unsigned depth=0){{', dispatch, body, '}']
-    lines += ['}', 'namespace proof {', 'unsigned sdk_pc(unsigned entry) {switch(entry){']
-    for entry, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', sdk):
-        if f'L_{pc}:\n' in original:
-            lines += [f'case {entry}u:return 0x{pc}u;']
-    lines += ['default:return 0;}}', '}']
+        lines += pc_function(name, body, 'throw std::runtime_error("unexpected oracle entry");')
+    lines += ['}', 'namespace proof {']
+    lines += entry_pc_function('sdk_pc', sdk, 'return 0;', admitted_body=original)
+    lines += ['}']
     out.write_text('\n'.join(lines)+'\n')
     return module, sources, data
 

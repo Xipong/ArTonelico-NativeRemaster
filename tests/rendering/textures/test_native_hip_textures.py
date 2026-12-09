@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+from aot_slices import entry_pc_function, pc_dispatch
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -33,16 +34,13 @@ def extract(raw, elf, out):
         # the generated dispatcher is replaced with this local PC dispatcher.
         body = re.sub(r'c\.pc = t; if \(t - 0x[0-9A-F]+u < 16384u\).*?return dispatch\(c, 0u, depth\);',
                       'pc=t;goto dispatch_pc;', body)
-        labels = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
+        dispatch = pc_dispatch(body, 'throw std::runtime_error("unexpected HiP source PC");')
         lines += [f'void {variant}_{name[:-4]}(Cpu&c,unsigned pc){{constexpr unsigned depth=0;',
-                  'dispatch_pc:switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in labels)+
-                  'default:throw std::runtime_error("unexpected HiP source PC");}', body, '}']
+                  'dispatch_pc:' + dispatch, body, '}']
     lines += ['}', 'namespace proof {']
     for name in module.OWNERS:
-        lines += [f'unsigned pc_{name[:-4]}(unsigned entry){{switch(entry){{']
-        lines += [f'case {entry}u:return 0x{pc}u;' for entry, pc in
-                  re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', sources[name])]
-        lines += ['default:throw std::runtime_error("unexpected HiP source dispatch entry");}}']
+        lines += entry_pc_function('pc_' + name[:-4], sources[name],
+                                   'throw std::runtime_error("unexpected HiP source dispatch entry");')
     lines += ['}']
     out.write_text('\n'.join(lines)+'\n')
     return module, sources, data

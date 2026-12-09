@@ -1,12 +1,13 @@
 """Pinned glyph uploads and both retail consumers through native resource IDs."""
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 import sys
 
 import pytest
+
+from retail_render_probe import texture_pc_function
 
 ROOT=Path(__file__).resolve().parents[3]
 
@@ -29,16 +30,8 @@ def glyph_cache(tmp_path_factory):
         with pytest.raises(ValueError,match='complete source AOT body drift'):
             glyph.instrument_unit(f'unit_{u}.cpp',changed,data)
 
-    def wrap(name,text,lo,hi):
-        source=glyph.body(text,lo,hi)
-        labels=re.findall(r'^L_([0-9A-F]{8}):$',source,re.M)
-        source=re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',
-                      r'callee(c,0x\1,\2,depth+1)',source)
-        source=re.sub(r'if \(t - 0x0033C000u.*?return dispatch\(c, 0u, depth\);',
-                      'pc=t;goto dispatch_pc;',source)
-        return (f'void {name}(ps2::Cpu &c,unsigned pc,unsigned depth=0) {{\n'
-                'dispatch_pc:\nswitch(pc){'+''.join(f'case 0x{pc}:goto L_{pc};' for pc in labels)+
-                'default:std::abort();}\n'+source+'\n}\n')
+    def wrap(name, text, lo, hi):
+        return '\n'.join(texture_pc_function(name, glyph.body(text, lo, hi), 'std::abort();')) + '\n'
 
     oracle=''
     for name,u,lo,hi in (

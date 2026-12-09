@@ -1,9 +1,9 @@
 """Compare both real frame-finish owners, including nested waits and resumes."""
 from pathlib import Path
-import re
 
 import pytest
 
+from aot_slices import pc_dispatch, pc_function, retarget_aot_calls
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
@@ -25,18 +25,11 @@ def cadence(tmp_path_factory):
         assert stage.instrument_unit(unit, source, image) != source
     lines = []
     for kind, text in (('raw', original), ('native', translated)):
-        body = stage.part(text, 0x106a0c, 0x106ca4)
-        body = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',
-                      r'callee(c,0x\1,\2,depth+1)', body)
-        labels = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
-        lines += [f'void {kind}(Cpu &c,unsigned pc,unsigned depth=0){{',
-                  'switch(pc){'+''.join(f'case 0x{pc}:goto L_{pc};' for pc in labels)+
-                  'default:throw std::runtime_error("unexpected frame continuation");}', body, '}']
+        body = retarget_aot_calls(stage.part(text, 0x106a0c, 0x106ca4))
+        lines += pc_function(kind, body, 'throw std::runtime_error("unexpected frame continuation");')
     body = stage.part(translated_wait, 0x33dc68, 0x33dd00)
-    labels = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
     lines += ['void native_wait(Cpu &c,unsigned pc){',
-              'switch(pc){'+''.join(f'case 0x{pc}:goto L_{pc};' for pc in labels)+
-              'default:throw std::runtime_error("unexpected wait continuation");}', body, '}']
+              pc_dispatch(body, 'throw std::runtime_error("unexpected wait continuation");'), body, '}']
     (folder/'frame_finish_oracle.inc').write_text('\n'.join(lines)+'\n')
     binary = folder/'frame-finish'
     return build_probe(binary, elf, Path(__file__).with_name('native_frame_finish_cpu.cpp'))

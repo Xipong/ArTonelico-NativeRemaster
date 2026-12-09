@@ -1,9 +1,9 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_texture_manager.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdio>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -260,8 +260,7 @@ void reuse() {
 }
 }
 int main(int argc,char **argv) {
-    assert(argc==2);std::ifstream elf(argv[1],std::ios::binary);
-    elf.seekg(0x1000);elf.read(reinterpret_cast<char*>(PS2_RAM+0x100000),9938616);assert(elf);
+    assert(argc==2);ee_fixture::load_retail_payload(argv[1], PS2_RAM);
     source_memory_revision::replace_ram(PS2_RAM);
     at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);
     const std::array cases{

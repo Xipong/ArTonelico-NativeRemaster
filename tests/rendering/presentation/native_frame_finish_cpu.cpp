@@ -1,8 +1,8 @@
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_game_cadence.hpp"
 #include <array>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -248,9 +248,7 @@ void event_case() {
 
 int main(int argc,char **argv) {
     try {
-        check(argc==3,"requires retail ELF and case");std::ifstream input(argv[1],std::ios::binary);
-        check(bool(input),"missing ELF");input.seekg(0x1000);
-        input.read(reinterpret_cast<char*>(PS2_RAM+0x100000),9938616);check(bool(input),"short ELF");
+        check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string test=argv[2];
         if(test=="cadence")cadence_case();else if(test=="suspend")suspend_case();
         else if(test=="guards")guards_case();else if(test=="event")event_case();

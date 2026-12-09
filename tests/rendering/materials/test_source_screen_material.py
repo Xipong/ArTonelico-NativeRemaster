@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+from aot_slices import entry_pc_function, pc_function
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
@@ -23,15 +24,12 @@ def extract(raw, elf, out):
     lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in callees]
     lines += ['}', 'namespace oracle {using namespace ps2;using namespace proof;']
     for name, body in [('original', before), ('native', after)]:
-        labels = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
-        dispatch = 'switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in labels)
-        dispatch += 'default:throw std::runtime_error("unexpected material source entry");}'
-        lines += [f'void {name}(Cpu&c,unsigned pc,[[maybe_unused]]unsigned depth=0){{', dispatch, body, '}']
-    lines += ['}', 'namespace proof {unsigned source_pc(unsigned entry){switch(entry){']
-    for entry, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', original):
-        if f'L_{pc}:\n' in before:
-            lines += [f'case {entry}u:return 0x{pc}u;']
-    lines += ['default:throw std::runtime_error("unexpected material source callee");}}}']
+        lines += pc_function(name, body, 'throw std::runtime_error("unexpected material source entry");')
+    lines += ['}', 'namespace proof {']
+    lines += entry_pc_function('source_pc', original,
+                               'throw std::runtime_error("unexpected material source callee");',
+                               admitted_body=before)
+    lines += ['}']
     out.write_text('\n'.join(lines)+'\n')
 
 

@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+from aot_slices import entry_pc_function, pc_function
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
@@ -37,17 +38,12 @@ def extract(raw, elf, out):
     lines = [boot.prefix(data), display.prefix(data), 'namespace proof {']
     lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in callees]
     lines += ['}', 'namespace oracle { using namespace ps2;using namespace proof;']
-    for name,body in parts.items():
-        labels = re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
-        dispatch = 'switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in labels)
-        dispatch += 'default:throw std::runtime_error("unexpected boot oracle entry");}'
-        lines += [f'void {name}([[maybe_unused]]Cpu&c,unsigned pc,[[maybe_unused]]unsigned depth=0){{',dispatch,body,'}']
+    for name, body in parts.items():
+        lines += pc_function(name, body, 'throw std::runtime_error("unexpected boot oracle entry");')
     lines += ['}', 'namespace proof {']
-    for unit in ('008D','008F'):
-        lines += [f'unsigned pc_{unit}(unsigned entry){{switch(entry){{']
-        for entry,pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',sources[f'unit_{unit}.cpp']):
-            lines += [f'case {entry}u:return 0x{pc}u;']
-        lines += ['default:throw std::runtime_error("unexpected source unit entry");}}']
+    for unit in ('008D', '008F'):
+        lines += entry_pc_function('pc_' + unit, sources[f'unit_{unit}.cpp'],
+                                   'throw std::runtime_error("unexpected source unit entry");')
     lines += ['}']
     out.write_text('\n'.join(lines)+'\n')
 

@@ -1,9 +1,9 @@
 #include "../../fixtures/ee_ram_only.hpp"
+#include "../../fixtures/retail_ee_image.hpp"
 #include "at1_projected_source.hpp"
 #include "../../native_image_source_fixture.hpp"
 #include <array>
 #include <cstdio>
-#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
@@ -322,8 +322,8 @@ void guards() {
 }
 int main(int argc,char **argv) {
     try {
-        check(argc==3,"arguments");std::ifstream input(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(input)),{});
-        check(elf.size()==9974324,"retail ELF input");std::memcpy(ps2::g_ram+0x100000,elf.data()+0x1000,9938616);
+        check(argc==3,"arguments");
+        ee_fixture::load_retail_payload(argv[1], ps2::g_ram, 9974324);
         const std::string action=argv[2];if(action=="stq")stq_continuation();else if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else check(false,"unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}

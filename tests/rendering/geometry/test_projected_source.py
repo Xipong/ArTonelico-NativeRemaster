@@ -1,9 +1,9 @@
 """Execute every remaining retail projected author before and after cutover."""
 from pathlib import Path
-import re
 
 import pytest
 
+from aot_slices import entry_pc_function, pc_function
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
@@ -22,17 +22,12 @@ def extract(raw,elf,out):
     for name in ('unit_0001','unit_0003','unit_0015','unit_0016'):
         lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);']
     lines+=['}','namespace oracle {using namespace ps2;using namespace proof;']
-    for name,body in parts.items():
-        labels=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
-        dispatch='switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in labels)
-        dispatch+='default:throw std::runtime_error("unexpected projected source entry");}'
-        lines += [f'void {name}(Cpu&c,unsigned pc,[[maybe_unused]]unsigned depth=0){{',dispatch,body,'}']
-    lines+=['}','namespace proof {']
-    for name,text in sources.items():
-        lines += [f'unsigned pc_{name[5:9]}(unsigned entry){{switch(entry){{']
-        for entry,pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});',text):
-            lines += [f'case {entry}u:return 0x{pc}u;']
-        lines += ['default:throw std::runtime_error("unexpected source unit entry");}}']
+    for name, body in parts.items():
+        lines += pc_function(name, body, 'throw std::runtime_error("unexpected projected source entry");')
+    lines += ['}', 'namespace proof {']
+    for name, text in sources.items():
+        lines += entry_pc_function('pc_' + name[5:9], text,
+                                   'throw std::runtime_error("unexpected source unit entry");')
     lines += ['}']
     out.write_text('\n'.join(lines)+'\n')
 

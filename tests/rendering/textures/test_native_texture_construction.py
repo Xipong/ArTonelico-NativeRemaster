@@ -1,10 +1,10 @@
 """Run actual eager/deferred TIM constructors and compare their owned images."""
 from pathlib import Path
-import re
 
 import pytest
 
-from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
+from aot_slices import entry_pc_function
+from retail_render_probe import build_probe, check_case, load_stage, retail_inputs, texture_pc_function
 
 
 def extract(raw,elf,out):
@@ -22,17 +22,10 @@ def extract(raw,elf,out):
     bodies['setup']=module.block(sources['unit_008F.cpp'],0x33e018,0x33e200)
     bodies['retired']=module.block(native['unit_0003.cpp'],0x10ca18,0x10caa8)
     lines=[]
-    for name,body in bodies.items():
-        body=re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'callee(c,0x\1,\2,depth+1)',body)
-        body=re.sub(r'if \(t - 0x0033C000u.*?return dispatch\(c, 0u, depth\);','pc=t;goto dispatch_pc;',body)
-        labels=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
-        lines += [f'void {name}([[maybe_unused]]Cpu &c,unsigned pc,[[maybe_unused]]unsigned depth=0){{',
-                  'dispatch_pc:switch(pc){'+''.join(f'case 0x{pc}:goto L_{pc};' for pc in labels)+
-                  'default:throw std::runtime_error("unexpected texture constructor entry");}',body,'}']
-    lines += ['unsigned source_pc(unsigned entry){switch(entry){']
-    lines += [f'case {entry}u:return 0x{pc}u;' for entry,pc in re.findall(
-        r'case (\d+)u: goto L_([0-9A-F]{8});',sources['unit_0002.cpp'])]
-    lines += ['default:throw std::runtime_error("unexpected source texture call");}}']
+    for name, body in bodies.items():
+        lines += texture_pc_function(name, body, 'throw std::runtime_error("unexpected texture constructor entry");')
+    lines += entry_pc_function('source_pc', sources['unit_0002.cpp'],
+                               'throw std::runtime_error("unexpected source texture call");')
     out.write_text('\n'.join(lines)+'\n')
 
 

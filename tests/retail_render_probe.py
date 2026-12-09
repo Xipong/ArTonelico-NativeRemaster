@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from aot_slices import pc_function, retarget_aot_calls
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -44,8 +46,9 @@ def check_case(probe, case, *, timeout=30):
 
 
 def dispatch_body(name, body, label):
-    body = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'callee(c,0x\1,\2,depth+1)', body)
-    labels = re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
-    dispatch = ''.join(f'case 0x{pc}:goto L_{pc};' for pc in labels)
-    return [f'void {name}(Cpu &c,unsigned pc,[[maybe_unused]]unsigned depth=0){{',
-            f'switch(pc){{{dispatch}default:throw std::runtime_error("unexpected {label} entry");}}', body, '}']
+    return pc_function(name, retarget_aot_calls(body), f'throw std::runtime_error("unexpected {label} entry");')
+
+def texture_pc_function(name, body, on_unknown):
+    body = re.sub(r'if \(t - 0x0033C000u.*?return dispatch\(c, 0u, depth\);',
+                  'pc=t;goto dispatch_pc;', body)
+    return pc_function(name, retarget_aot_calls(body), on_unknown, redispatch=True)
