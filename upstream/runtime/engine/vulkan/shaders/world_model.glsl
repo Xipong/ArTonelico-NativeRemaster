@@ -23,7 +23,7 @@ struct ModelParameters {
 };
 layout(std140,set=0,binding=9) uniform ModelUniform { ModelParameters world_model; };
 layout(std430,set=0,binding=10) readonly buffer UvLeft { uvec4 world_uv_left[]; };
-layout(std430,set=0,binding=11) readonly buffer UvRight { uvec4 world_uv_right[]; };
+layout(std430,set=0,binding=11) readonly buffer WorldAuxiliary { uvec4 world_auxiliary[]; };
 struct ModelVertex { vec4 position; vec4 normal; vec4 stq; vec4 color; };
 struct ModelResult { vec4 clip; vec3 stq; vec4 color; float fog; uvec2 raw_color; };
 
@@ -170,11 +170,9 @@ ModelResult world_model_vertex(uint index, uint color_index) {
     ModelParameters model=world_model;
     model.eye.xy=world_model_uv_offset();
     if(!AT1_RIGID_MODEL_TRIANGLES && !UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
-        precise float residual=uintBitsToFloat(world_local_word(count*18u+index));
-        // Only the skinned normal prefix can start between two vec4s.
-        uint first=count*19u+index*4u;
-        precise vec4 prefix=uintBitsToFloat(uvec4(world_local_word(first),world_local_word(first+1u),
-            world_local_word(first+2u),world_local_word(first+3u)));
+        uint first=world_view.floor_info.z;
+        precise float residual=uintBitsToFloat(world_auxiliary[first+index/4u][index%4u]);
+        precise vec4 prefix=uintBitsToFloat(world_auxiliary[first+(count+3u)/4u+index]);
         for(uint column=0u;column<3u;column++) {
             precise vec4 prior=model.normal[column]*residual;
             prior=prior+model.blend[0][column]*prefix.x;

@@ -245,16 +245,13 @@ struct WorldGeometry {
     std::span<const WorldNormalPrefix> normal_rows() const {
         return normal_plan ? normal_plan->resolve(normal_group).first(count) : std::span<const WorldNormalPrefix>{};
     }
-    // Only the graphics owner can compare newly resolved order snapshots.
-    // Equal packed operands retain the existing GPU allocation even if the
-    // producer published a new camera projection or source revision.
-    bool equivalent_ordered_mesh(const WorldGeometry &other) const {
-        if(!vertex_view || !other.vertex_view ||
-           !(vertex_view->deferred_order() || other.vertex_view->deferred_order()) ||
-           topology!=other.topology || !same_guards(other) || !same_vertices(other))return false;
-        if(normal_plan==other.normal_plan && normal_group==other.normal_group)return true;
-        const auto a=normal_rows(),b=other.normal_rows();
-        return a.size()==b.size() && (a.empty() || !std::memcmp(a.data(),b.data(),a.size_bytes()));
+    // Equal positions and appearance keep the base GPU allocation across
+    // ordered revisions. Skin prefixes depend on the entire authored stream
+    // and have their own binding.
+    bool equivalent_ordered_vertices(const WorldGeometry &other) const {
+        return vertex_view && other.vertex_view &&
+           (vertex_view->deferred_order() || other.vertex_view->deferred_order()) &&
+           topology==other.topology && same_guards(other) && same_vertices(other);
     }
 };
 struct WorldMeshResource {

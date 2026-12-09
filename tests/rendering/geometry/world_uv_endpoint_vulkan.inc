@@ -159,8 +159,13 @@ void world_uv_endpoint_parity(At1VkDevice device) {
     std::vector<std::uint32_t> words(packed.size());
     packed.pack(words);
     const auto geometry=buffer(At1VkBufferUsage_Storage,words.size()*sizeof(words[0]),words.data());
+    const WorldSkinPrefixPack skin_prefix(*mesh,packed.traits.source_count);
+    std::vector<std::uint32_t> skin_words(4u+skin_prefix.size());
+    skin_prefix.pack(std::span(skin_words).subspan(4));
+    const auto normal_prefix=buffer(At1VkBufferUsage_Storage,skin_words.size()*sizeof(skin_words[0]),skin_words.data());
     WorldUniform view{};
-    view.model=model;view.source_count=packed.traits.source_count;view.xy_kind[2]=1u|(packed.traits.normal_prefix ? 2u : 0u);
+    view.model=model;view.source_count=packed.traits.source_count;view.xy_kind[2]=1u|2u;
+    view.floor_info[2]=1u; // The prefix commonly follows a mesh in a shared page.
     const auto pose=buffer(At1VkBufferUsage_Uniform,sizeof(view),&view);
     const std::array<unsigned,4> zero{};
     const auto empty=buffer(At1VkBufferUsage_Storage,sizeof(zero),zero.data());
@@ -193,7 +198,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         const auto parameters=buffer(At1VkBufferUsage_Uniform,sizeof(uniforms),&uniforms);
         const auto input=dependency ? dependency->shader : empty;
         const auto inputs=group(g_gpu.world_uv_inputs,{{1,geometry.get()},{2,pose.get()},{9,parameters.get()},
-            {10,input.get()},{11,input.get()}});
+            {10,input.get()},{11,normal_prefix.get()}});
         const std::array<unsigned,4> operation{vertex,unsigned(kind),0,0};
         const auto selector=buffer(At1VkBufferUsage_Uniform,sizeof(operation),operation.data());
         const auto shader=buffer(At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc,16);
@@ -204,7 +209,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         dispatch.sets[0]={inputs.get(),2,offsets};dispatch.sets[1]={outputs.get(),1,offsets};
         dispatch.workgroups[0]=dispatch.workgroups[1]=dispatch.workgroups[2]=1;
         const At1VkComputeUse uses[]{{.buffer=geometry.get()},{.buffer=pose.get()},{.buffer=parameters.get()},
-            {.buffer=input.get()},{.buffer=selector.get()},{.buffer=shader.get(),.writable=true}};
+            {.buffer=input.get()},{.buffer=normal_prefix.get()},{.buffer=selector.get()},{.buffer=shader.get(),.writable=true}};
         at1VkEncoderDispatch(encoder.get(),&dispatch,1,uses,std::size(uses));
         at1VkEncoderCopyBufferToBuffer(encoder.get(),shader.get(),0,readback.get(),cases.size()*sizeof(Words),sizeof(Words));
         const auto expected=world_uv_endpoint(expression,dependency ? std::optional(dependency->cpu) : std::nullopt);

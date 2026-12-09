@@ -22,7 +22,7 @@ struct WorldMeshTraits {
     bool unit_w=true;
     std::uint32_t arity=3;
     std::uint32_t source_count{},rigid_triangles{};
-    bool remapped_triangles{},normal_prefix{};
+    bool remapped_triangles{};
     bool rectangle_pair{};
     bool uniform_rgba=true;
     bool finite_depth_positions=true;
@@ -64,7 +64,6 @@ class WorldMeshPack {
     using Topology=scene_source::WorldTopology;
     unsigned metadata_words_,primitive_count_;
     std::vector<std::uint32_t> compact_ordinals_;
-    std::span<const scene_source::WorldNormalPrefix> prefixes_;
 
 public:
     const scene_source::WorldGeometry &geometry;
@@ -83,10 +82,8 @@ public:
         }
         if(topology==Topology::points || topology==Topology::rectangle ||
            topology==Topology::lines || topology==Topology::line_strip) traits.arity=6;
-        prefixes_=geometry.normal_rows();
-        traits.normal_prefix=std::ranges::any_of(prefixes_,[](const auto &row){return !row.identity();});
         traits.source_count=std::max(3u,source.count+source.guard_count);
-        metadata_words_=traits.source_count*(traits.normal_prefix ? 23u : 18u);
+        metadata_words_=traits.source_count*18u;
         if (traits.arity==3) {
             // Lists, strips and fans derive every source index from the ordinal.
             // Keep a map only when coincident rigid XYZ remove a primitive.
@@ -180,10 +177,6 @@ public:
             write_vector((3*local_count+i)*4,{vertex.uv[0],vertex.uv[1],vertex.q,vertex.uv_w});
             words[local_count*16+i]=vertex.rgba;
             words[local_count*17+i]=std::bit_cast<std::uint32_t>(vertex.fog);
-            if(traits.normal_prefix) {
-                words[local_count*18+i]=std::bit_cast<std::uint32_t>(prefixes_[i].residual);
-                write_vector(local_count*19+i*4,prefixes_[i].blend);
-            }
         }
         traits.rectangle_pair=rectangle_pair();
         for(unsigned i=count;i<local_count;++i) {
@@ -193,10 +186,6 @@ public:
             write_vector((2*local_count+i)*4,{});
             write_vector((3*local_count+i)*4,{});
             words[local_count*16+i]=words[local_count*17+i]=0;
-            if(traits.normal_prefix) {
-                words[local_count*18+i]=0;
-                write_vector(local_count*19+i*4,{});
-            }
         }
         auto metadata=words.subspan(metadata_words_);
         if(traits.arity==3) {
@@ -208,6 +197,31 @@ public:
             metadata=metadata.subspan(1);
         }
         std::ranges::fill(metadata,0u);
+    }
+};
+
+// Skinning is the only GPU consumer of the sequential normal recurrence.
+// Pack its companion only when a skinned model actually needs it. Align the
+// residual column so each weight vector is one storage-buffer fetch.
+class WorldSkinPrefixPack {
+    std::span<const scene_source::WorldNormalPrefix> rows_;
+    unsigned source_count_,residual_words_;
+public:
+    WorldSkinPrefixPack(const scene_source::WorldGeometry &source,unsigned source_count)
+        :rows_(source.normal_rows()),source_count_(source_count),residual_words_((source_count+3u)&~3u) {
+        if(std::ranges::all_of(rows_,[](const auto &row){return row.identity();}))rows_={};
+    }
+    std::size_t size() const noexcept {return rows_.empty() ? 0u : residual_words_+4u*source_count_;}
+
+    void pack(std::span<std::uint32_t> words) const noexcept {
+        assert(!rows_.empty() && words.size()==size());
+        for(unsigned i=0;i<rows_.size();++i) {
+            words[i]=std::bit_cast<std::uint32_t>(rows_[i].residual);
+            const auto blend=std::bit_cast<std::array<std::uint32_t,4>>(rows_[i].blend);
+            std::ranges::copy(blend,words.begin()+residual_words_+4u*i);
+        }
+        std::ranges::fill(words.first(residual_words_).subspan(rows_.size()),0u);
+        std::ranges::fill(words.subspan(residual_words_+4u*rows_.size()),0u);
     }
 };
 

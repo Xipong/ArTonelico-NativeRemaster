@@ -1860,6 +1860,13 @@ struct WorldLineClip {
         return std::span(endpoints);
     }
 };
+struct WorldSkinPrefix {
+    std::weak_ptr<const scene_source::WorldNormalPrefixPlan> plan;
+    std::size_t group{};
+    unsigned count{};
+    SceneBuffer storage;
+    std::uint32_t first_vec4{};
+};
 struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
     WorldLineClip line_clip;
@@ -1868,10 +1875,29 @@ struct WorldMesh : WorldMeshTraits {
     std::uint32_t count{},local_words{};
     mutable std::unique_ptr<WorldFloorClip> floor_clip;
     mutable std::shared_ptr<SceneBindings> uv_bindings;
+    mutable std::shared_ptr<const WorldSkinPrefix> skin;
 
     unsigned rigid_ordinal(unsigned index) const noexcept {
         assert(index<rigid_triangles);
         return remapped_triangles ? rigid_ordinals[index] : index;
+    }
+
+    std::shared_ptr<const WorldSkinPrefix> skin_at(At1VkDevice device,
+            const scene_source::WorldGeometry &geometry) const {
+        if(!geometry.normal_plan)return {};
+        if(skin && skin->plan.lock()==geometry.normal_plan && skin->group==geometry.normal_group &&
+            skin->count==geometry.count)return skin;
+        auto prefix=std::make_shared<WorldSkinPrefix>();
+        prefix->plan=geometry.normal_plan;prefix->group=geometry.normal_group;prefix->count=geometry.count;
+        WorldSkinPrefixPack packed(geometry,source_count);
+        if(packed.size()) {
+            world_geometry_pages.make_room(device,packed.size());
+            auto reservation=world_geometry_pages.reserve(packed.size());
+            packed.pack(reservation.words);
+            prefix->storage=std::move(reservation.storage);
+            prefix->first_vec4=reservation.first_word/4u;
+        }
+        return skin=std::move(prefix);
     }
 };
 struct WorldImage {
@@ -1939,9 +1965,9 @@ struct WorldUniform {
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
     std::uint32_t source_count{};
-    // Active planes, source corners, clipped polygon vec4 offset (or the
-    // constant vertex RGBA of an unmodeled billboard when xy_kind.z bit 4 is set),
-    // and the immutable geometry's local word offset in its shared page.
+    // Active planes, source corners, auxiliary vec4 offset (clipped polygon
+    // or skin prefix), and the immutable geometry's local word offset.
+    // Unmodeled billboards can use the third word for constant RGBA.
     std::array<std::uint32_t,4> floor_info{};
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
@@ -2090,6 +2116,7 @@ struct WorldInstance {
     std::uint64_t player_qa_source{};
 #endif
     std::shared_ptr<const WorldMesh> mesh;
+    std::shared_ptr<const WorldSkinPrefix> skin_prefix;
     std::shared_ptr<WorldMaterial> material;
     // The paint owns exact sampled color; the cached material owns only its chart.
     SceneColorRead sampled_surface;
@@ -6304,8 +6331,10 @@ scene_source::Matrix world_matrix_product(const scene_source::Matrix &a,const sc
     return {world_matrix_vector(a,b[0]),world_matrix_vector(a,b[1]),world_matrix_vector(a,b[2]),world_matrix_vector(a,b[3])};
 }
 
-live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::Gen &target,const live::WorldMesh &mesh) {
+live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::Gen &target,const live::WorldMesh &mesh,
+        const live::WorldSkinPrefix *prefix=nullptr) {
     const auto &object=draw.object;
+    const bool uses_prefix=prefix && prefix->storage;
     live::WorldDrawParameters state;
     state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
     state.model=object.model;
@@ -6321,7 +6350,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
     }
     state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
         float((mesh.remapped_triangles ? 256u : 0u) |
-              (unsigned(object.geometry->topology)<<5) | (mesh.normal_prefix ? 2u : 0u) |
+              (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
               (object.space==scene_source::WorldSpace::particle ? 4u :
                object.space==scene_source::WorldSpace::world ? 1u : 0u)),
         object.geometry->topology==scene_source::WorldTopology::rectangle ? 1.f :
@@ -6335,6 +6364,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={object.fog/255.f,float(target.w),extend ? float(object.panorama_edge) : 0.f};
     state.source_count=mesh.source_count;
+    if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
     state.floor_info[3]=mesh.local_words;
     if (object.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
         !object.program && !object.floor_plane_count) {
@@ -6781,7 +6811,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
-        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
     auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
@@ -6959,6 +6989,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     }
     reset_world_preparation(*instance);
     instance->mesh=mesh; instance->material=parameters.material;
+    instance->skin_prefix=object.program && object.program->program==5 ?
+        mesh->skin_at(LV.ctx.device,*object.geometry) : nullptr;
     instance->sampled_surface=std::move(surface);
 #ifdef _WIN32
     // The resolved player pose carries the render owner's immutable source token
@@ -9304,11 +9336,14 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     const auto key=SceneWork::WorldResourceKey{expression.lifetime,
         expression.resource^0x0080000000000000ull,expression.geometry->variant};
     const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); },
-        [](const auto &prior,const auto &next){return prior.equivalent_ordered_mesh(next);});
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
     const auto &mesh=*resident;
+    const auto prefix=program.info[0]==5 ? mesh.skin_at(LV.ctx.device,*object.geometry) : nullptr;
+    const bool uses_prefix=prefix && prefix->storage;
     WorldUniform state{};state.model=model;state.source_count=mesh.source_count;
+    if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
     state.floor_info[3]=mesh.local_words;
-    state.xy_kind[2]=float(1u|(mesh.normal_prefix ? 2u : 0u));
+    state.xy_kind[2]=float(1u|(uses_prefix ? 2u : 0u));
     program.info[2]=program.info[3]=0;
     if(dependency) {
         program.info[2]=unsigned(dependency->value.slice.offset/16);
@@ -9327,7 +9362,8 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     if(!mesh.uv_bindings)mesh.uv_bindings=std::make_shared<SceneBindings>();
     SceneBindingKey input{};input.arena=mesh.storage.get();input.view=pose.slice.buffer;
     input.program=parameters.slice.buffer;
-    input.uv_left=input.uv_right=dependency ? dependency->value.slice.buffer : LV.dummy_buf;
+    input.uv_left=dependency ? dependency->value.slice.buffer : LV.dummy_buf;
+    input.uv_right=uses_prefix ? prefix->storage.get() : LV.dummy_buf;
     bool hit=false;
     const auto inputs=mesh.uv_bindings->get(input,[&] {
         std::array<At1VkDescriptorSetEntry,5> entries{};
@@ -9361,7 +9397,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     dispatch.workgroups[2]=1;
     const At1VkComputeUse uses[]{
         {.buffer=input.arena}, {.buffer=input.view}, {.buffer=input.program},
-        {.buffer=input.uv_left}, {.buffer=output.view},
+        {.buffer=input.uv_left}, {.buffer=input.uv_right}, {.buffer=output.view},
         {.buffer=output.arena,.writable=true}};
     at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
@@ -11783,7 +11819,7 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
     // Bind its reference pose to the first actual viewport. Later viewports
     // and interpolated poses take the normal evaluation and comparison below.
     if(preparation.pending_source_pose) {
-        const auto state=world_uniform(node.source,target,*node.mesh);
+        const auto state=world_uniform(node.source,target,*node.mesh,node.skin_prefix.get());
         // Only the last owner can recycle this instance. Its uniform slice
         // can survive the next publication if the complete pose still agrees.
         if(preparation.uniform && preparation.state!=state)preparation.uniform={};
@@ -11794,7 +11830,7 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
     const std::array rect{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
     if(&sample!=&node.source || !preparation.held_local.value_or(false) || preparation.state.rect!=rect ||
        preparation.state.parameters[1]!=float(target.w) || sample.object.panorama_edge!=scene_source::PanoramaEdge::none)
-        evaluated=world_uniform(sample,target,*node.mesh);
+        evaluated=world_uniform(sample,target,*node.mesh,node.skin_prefix.get());
     return evaluated && !(*evaluated==preparation.state) ? *evaluated : preparation.state;
 }
 
@@ -12130,8 +12166,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         node.sampled_surface ? node.sampled_surface.color : LV.dummy_tex,
         LV.dummy_tex,look.live_exact_depth ? depth.integer : LV.dummy_depth,true,program_uniform.buffer,
         uv ? uv->value.slice.buffer : LV.dummy_buf,
-        // A clipped floor takes the fan path before any model UV reads.
-        floor_corners ? floor_corners->buffer : uv ? uv->value.slice.buffer : LV.dummy_buf};
+        // A clipped floor exits through its fan before the skin stage.
+        floor_corners ? floor_corners->buffer : node.skin_prefix && node.skin_prefix->storage ?
+            node.skin_prefix->storage.get() : LV.dummy_buf};
     if (!indirect) {
         key.setup_offset=std::uint64_t(setup_words)*sizeof(std::uint32_t);
         key.setup_size=sizeof(node.material->setup);

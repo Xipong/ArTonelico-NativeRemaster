@@ -1925,9 +1925,13 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     vertex.local[1]+=layers[primitive].dy;
                 }
                 vertex.local[2]=layers[primitive].z;
-                // Program 5 takes its third skin weight from ST.Z. Give the
-                // first bone full weight and translate every covered pixel.
-                if (masked_reverse) vertex.q=0.f;
+                // Half weight on the first joint translates the model. The
+                // other half exercises its separately bound normal prefix.
+                if (masked_reverse) {
+                    vertex.q=0.f;
+                    vertex.local[3]=.5f;
+                    vertex.normal={1,0,0,0};
+                }
                 if (fixed_difference) {
                     const int slope=(primitive%2) ? -11 : 11;
                     vertex.local[2]+=65092+(i==1 ? 48*slope : 0);
@@ -1945,9 +1949,14 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 model->program=5;
                 auto skin=std::make_shared<scene_source::WorldSkin>();
                 skin->matrices[0]=identity;
-                skin->matrices[0][3]={2,1,64,1};
+                skin->matrices[0][3]={4,2,128,1};
                 model->skin=std::move(skin);
-                model->light_color[3]={1,1,1,0};
+                model->normal={};
+                model->lights[0]={1,0,0,0};
+                model->light_color[0]={1,1,1,0};
+                const scene_source::WorldNormalPrefix row{0.f,{1,0,0,0}};
+                geometry->normal_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(
+                    std::vector<scene_source::WorldNormalPrefix>(geometry->count,row));
             }
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);
             const auto draw_screen_layers=[&](unsigned x,unsigned depth) {

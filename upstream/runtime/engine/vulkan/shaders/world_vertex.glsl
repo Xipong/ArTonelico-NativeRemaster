@@ -218,7 +218,7 @@ uvec3 world_primitive_indices(uint topology,uint ordinal) {
 }
 
 uint world_mesh_metadata() {
-    return world_view.source_count*((uint(world_view.xy_kind.z)&2u)!=0u ? 23u : 18u);
+    return world_view.source_count*18u;
 }
 
 uint preceding_model_vertex(uint source,uint distance) {
@@ -316,7 +316,7 @@ RasterVertex world_discrete_vertex(uint corner_index,uint flags,uint third_index
 }
 
 vec4 floor_position(uint index) {
-    return uintBitsToFloat(world_uv_right[world_view.floor_info.z+index*2u]);
+    return uintBitsToFloat(world_auxiliary[world_view.floor_info.z+index*2u]);
 }
 
 RasterVertex floor_vertex(uint vertex_index, float clip_z) {
@@ -324,7 +324,7 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
     uint triangle=vertex_index/3u;
     uvec3 indices=uvec3(0u,triangle+1u,triangle+2u);
     uint corner=vertex_index%3u;
-    precise vec4 stq=uintBitsToFloat(world_uv_right[world_view.floor_info.z+indices[corner]*2u+1u]);
+    precise vec4 stq=uintBitsToFloat(world_auxiliary[world_view.floor_info.z+indices[corner]*2u+1u]);
     precise mat4 chart=model_compose(world_camera.projection,world_camera.view);
     precise vec4 first=model_product(chart,floor_position(indices.x));
     precise vec4 second=model_product(chart,floor_position(indices.y));
