@@ -52,8 +52,6 @@ RENDERER_DECLARATION_LICENSES = ('licenses/renderer/LICENSE.MIT', 'licenses/rend
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 ASSET_INPUT = 'runtime/src/render/at1_asset_input.hpp'
 ASSET_INPUT_SOURCE = 'upstream/runtime/' + ASSET_INPUT
-# The last standalone DDS reader before the AT1DDS01 range reader.
-LOOSE_DDS_READER_SHA256 = '4eba5820aa0455eecfdbc277044f5534fcf51825681a47db4e3fc4e3b3a7bba6'
 EMBEDDED_ENTRY_SOURCES = {
     'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
     'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
@@ -1115,8 +1113,7 @@ def stream_texture_member(row, source, bank_hash, output=None):
     chunk = header
     while chunk:
         digest.update(chunk)
-        if bank_hash is not None:
-            bank_hash.update(chunk)
+        bank_hash.update(chunk)
         if output is not None:
             output.write(chunk)
         remaining -= len(chunk)
@@ -1875,14 +1872,6 @@ def verify_archive(path: Path) -> dict:
         # ZIP's member hashes must not detach it from the reviewed inventory.
         bound = verified_source_files(provenance['runtime_source'])
         mappings = package_native_sources()
-        hd_sources = HD_NATIVE_SOURCES
-        entry_sources = EMBEDDED_ENTRY_SOURCES
-        if (ASSET_INPUT not in bound and
-                bound.get('runtime/src/render/gpu/at1_dds_file.hpp') == LOOSE_DDS_READER_SHA256):
-            # Older PLAYER and SOURCE receipts predate the common asset-input header.
-            del mappings[ASSET_INPUT_SOURCE]
-            hd_sources = {name: path for name, path in hd_sources.items() if path != ASSET_INPUT}
-            entry_sources = entry_sources - {ASSET_INPUT_SOURCE}
         if kind == 'source':
             prefix = 'upstream/runtime/'
             expected = {prefix + name: value for name, value in bound.items()
@@ -1900,7 +1889,7 @@ def verify_archive(path: Path) -> dict:
                     or set(provenance.get('producer_receipts', {})) != {'runtime'}
                     or not valid_positive_binding(provenance['producer_receipts']['runtime'])
                     or provenance.get('accepted_elf_sha256') != RESOURCE_ELF_SHA
-                    or not isinstance(startup_sources, dict) or not entry_sources <= set(startup_sources)
+                    or not isinstance(startup_sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(startup_sources)
                     or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in startup_sources.values())
                     or any(startup_sources.get('upstream/runtime/' + name) != bound.get(name)
                            for name in (ASSET_INPUT, 'runtime/src/render/gpu/at1_dds.hpp', 'runtime/src/render/gpu/at1_dds_file.hpp'))
@@ -1974,7 +1963,6 @@ def verify_archive(path: Path) -> dict:
         cmake_path = 'upstream/runtime/CMakeLists.txt'
         cmake = archive.read(cmake_path) if kind == 'source' and cmake_path in names else None
         verify_native_profile(archive, manifest, names, required, bound, cmake, mappings)
-        verified_texture_payloads=set()
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
         if any(PurePosixPath(n).suffix.casefold() == '.dds' for n in names - locale_names):
@@ -1982,43 +1970,30 @@ def verify_archive(path: Path) -> dict:
         if localized is not None or locale_names:
             if (manifest['kind']!='player' or not isinstance(localized,dict)
                     or set(localized)!={'format','locale','elf_sha256','files','coverage_verified'}
-                    or localized.get('format') not in ('at1-texture-localization-v1','at1-texture-localization-v2') or localized.get('locale')!='ru'
+                    or localized.get('format')!='at1-texture-localization-v2' or localized.get('locale')!='ru'
                     or localized.get('elf_sha256')!=RESOURCE_ELF_SHA or localized.get('coverage_verified') is not False
                     or manifest['provenance'].get('accepted_elf_sha256')!=RESOURCE_ELF_SHA
                     or 'native_hd' not in manifest['provenance'] or TEXTURE_LOCALE_MANIFEST not in names):
                 fail('texture localization archive provenance/inventory missing')
             if archive.getinfo(TEXTURE_LOCALE_MANIFEST).file_size>8<<20:fail('texture localization manifest size bound')
             doc=texture_locale_manifest(archive.read(TEXTURE_LOCALE_MANIFEST))
-            packed=localized['format']=='at1-texture-localization-v2'
-            if packed and ASSET_INPUT not in bound:
+            if ASSET_INPUT not in bound:
                 fail('localized texture bank requires the range reader')
-            expected={TEXTURE_LOCALE_MANIFEST,TEXTURE_LOCALE_BANK} if packed else {
-                TEXTURE_LOCALE_MANIFEST,*('localization/ru-opening/'+r['path'] for r in doc['textures'])}
+            expected = {TEXTURE_LOCALE_MANIFEST, TEXTURE_LOCALE_BANK}
             required.update(expected)
             if locale_names!=expected or localized['files']!={n:manifest['files'][n] for n in locale_names}:
                 fail('texture localization archive required payload mismatch')
-            if packed:
-                rows=sorted(doc['textures'],key=lambda row:row['key'])
-                directory=texture_bank_directory(rows)
-                size=len(directory)+sum(row['size'] for row in rows)
-                if archive.getinfo(TEXTURE_LOCALE_BANK).file_size!=size:fail('localized texture bank extent')
-                with archive.open(TEXTURE_LOCALE_BANK) as source:
-                    if source.read(len(directory))!=directory:fail('localized texture bank directory mismatch')
-                    bank_hash=hashlib.sha256(directory)
-                    for row in rows:
-                        stream_texture_member(row,source,bank_hash)
-                if manifest['files'][TEXTURE_LOCALE_BANK]!={'size':size,'sha256':bank_hash.hexdigest()}:
-                    fail('archive content hash mismatch: '+TEXTURE_LOCALE_BANK)
-                verified_texture_payloads.add(TEXTURE_LOCALE_BANK)
-            else:
-                for row in doc['textures']:
-                    name='localization/ru-opening/'+row['path']
-                    if manifest['files'].get(name)!={k:row[k] for k in ('size','sha256')}:
-                        fail('texture localization archive source binding mismatch')
-                    with archive.open(name) as source:
-                        stream_texture_member(row,source,None)
-                        if source.read(1):fail('localized texture content/receipt drift: '+row['key'])
-                    verified_texture_payloads.add(name)
+            rows=sorted(doc['textures'],key=lambda row:row['key'])
+            directory=texture_bank_directory(rows)
+            size=len(directory)+sum(row['size'] for row in rows)
+            if archive.getinfo(TEXTURE_LOCALE_BANK).file_size!=size:fail('localized texture bank extent')
+            with archive.open(TEXTURE_LOCALE_BANK) as source:
+                if source.read(len(directory))!=directory:fail('localized texture bank directory mismatch')
+                bank_hash=hashlib.sha256(directory)
+                for row in rows:
+                    stream_texture_member(row,source,bank_hash)
+            if manifest['files'][TEXTURE_LOCALE_BANK]!={'size':size,'sha256':bank_hash.hexdigest()}:
+                fail('archive content hash mismatch: '+TEXTURE_LOCALE_BANK)
         if 'frontend_sources' in provenance or any(name in names for name in
                 ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp', 'ArTonelicoLauncher.exe')):
             fail('retired sidecar frontend in native PC package')
@@ -2296,25 +2271,25 @@ def verify_archive(path: Path) -> dict:
         verify_texture_labels(archive, manifest, names, required, previous, bound, cmake)
         hd = 'native_hd' in provenance or HD_SAMPLING_SOURCE in canonical or any(
             public in canonical or public in names or staged in bound
-            or 'upstream/runtime/' + staged in names for public, staged in hd_sources.items()
+            or 'upstream/runtime/' + staged in names for public, staged in HD_NATIVE_SOURCES.items()
             if '/at1_hd_' in public)
         if hd:
-            hd_public = set(hd_sources)
+            hd_public = set(HD_NATIVE_SOURCES)
             if any(not isinstance(canonical.get(n), str) or not SHA.fullmatch(canonical[n]) for n in hd_public):
                 fail('archive native HD canonical source inventory missing')
             expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
                            'source_files': {n: canonical[n] for n in hd_public}}
             if manifest['kind'] == 'player' and provenance.get('native_hd') != expected_hd:
                 fail('archive native HD producer/source mismatch')
-            if any(bound.get(staged) != canonical[public] for public, staged in hd_sources.items()):
+            if any(bound.get(staged) != canonical[public] for public, staged in HD_NATIVE_SOURCES.items()):
                 fail('archive native HD canonical/runtime source binding mismatch')
             notice = 'licenses/runtime/xxhash-LICENSE.txt'
             required.add(notice)
             if manifest['kind'] == 'source':
-                required |= hd_public | {'upstream/runtime/' + n for n in hd_sources.values()}
+                required |= hd_public | {'upstream/runtime/' + n for n in HD_NATIVE_SOURCES.values()}
                 shader = HD_SAMPLING_SOURCE
                 required.add(shader)
-                for public, staged in hd_sources.items():
+                for public, staged in HD_NATIVE_SOURCES.items():
                     for member in (public, 'upstream/runtime/' + staged):
                         if member in names and manifest['files'][member]['sha256'] != canonical[public]:
                             fail('archive native HD source binding mismatch: ' + member)
@@ -2358,7 +2333,7 @@ def verify_archive(path: Path) -> dict:
         # validation. Drain each remaining member once.
         children = {prefix + child for prefix, bank in split_components.values() for child in bank.files}
         for name in (*split_components, *manifest['files']):
-            if name in children or name in verified_texture_payloads:
+            if name in children or (localized is not None and name == TEXTURE_LOCALE_BANK):
                 continue  # checked as a texture or during the virtual extent pass below
             if name in split_components:
                 prefix, bank = split_components[name]
