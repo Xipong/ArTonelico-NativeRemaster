@@ -87,16 +87,18 @@ class CaptionFontTests(unittest.TestCase):
         self.assertEqual(selected,[{11,12,13,14,16,19,22,24}])
         self.assertEqual(result['labels'][0]['fit']['em'],22)
 
-    def test_explicit_preset_and_legacy_are_separate(self):
+    def test_menu_preset_owns_caption_style(self):
         source=next(row for row in labels.profile()[0]['labels'] if row['ja']=='ヘルプ')
         r=dict(ja=source['ja'],rect=source['rect'],ru='Справка',native_preset=labels.PRESET)
-        text,values,_,_,layout=labels.outline_a_fields(r,source,{})
-        self.assertEqual((text,values[:2],values[4],layout),('Справка',[24,24],0,0))
-        with self.assertRaises(ValueError): labels.fields(r,source)
+        text,values,layout=labels.caption_fields(r,source,{})
+        self.assertEqual((text,values,layout),('Справка',(24,24,0,0,*source['size']),0))
+        r.pop('native_preset')
+        with self.assertRaises(ValueError): labels.caption_fields(r,source,{})
+        r['native_preset'] = labels.PRESET
         for patch in [dict(native_preset='unknown'),dict(native_layout='anywhere'),dict(fill_rgba=[1,2,3,128]),
                       dict(stroke_width=1),dict(letter_spacing=1),dict(minimum_font_size=25),dict(ru='\nСправка')]:
             with self.subTest(patch=patch), self.assertRaises(ValueError):
-                labels.outline_a_fields(dict(r,**patch),source,{})
+                labels.caption_fields(dict(r,**patch),source,{})
 
     def test_actual_font_producer_runtime_and_visual(self):
         rpk=os.environ.get('AT1_LABEL_RPK')

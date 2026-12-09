@@ -7,6 +7,7 @@ ru. Read retail sources only. Unknown/partial sprites are never inferred.
 from __future__ import annotations
 import argparse
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -72,11 +73,8 @@ UNUSED_TEXTURE_MEMBERS = {
 }
 SCALARS = [*range(32, 127), 0x401, *range(0x410, 0x450), 0x451]
 CAPTION_ROW = struct.Struct('<III6iI')  # preset, layout, sprite, em/minimum/align/pad/width/height, text length
-# Match the existing authoring defaults, not translated text or font selection.
-MENU_FILL = [81, 96, 131, 128]
-MENU_OUTLINE = [212, 220, 243, 128]
 SUPPORTED_REGION_FIELDS = {'ja', 'ru', 'rect', 'render', 'ui_form_note', 'font_size',
-    'minimum_font_size', 'stroke_width', 'fill_rgba', 'outline_rgba', 'align', 'padding', 'letter_spacing'}
+    'minimum_font_size', 'align', 'padding', 'native_preset', 'native_layout'}
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -125,31 +123,6 @@ def integer(v, lo, hi, name):
     if type(v) is not int or not lo <= v <= hi: raise ValueError('label ' + name + ' outside supported integer domain')
     return v
 
-def color(v):
-    if not isinstance(v, list) or len(v) != 4: raise ValueError('RGBA must have four integers')
-    return sum(integer(c, 0, 128 if i == 3 else 255, 'RGBA') << (8 * i) for i, c in enumerate(v))
-
-def fields(region, source):
-    if set(region) - SUPPORTED_REGION_FIELDS:
-        raise ValueError('native label has unsupported fields: ' + ', '.join(sorted(set(region) - SUPPORTED_REGION_FIELDS)))
-    text = region.get('render', region['ru'])
-    if not isinstance(text, str) or not 1 <= len(text) <= 120 or not all(c == '\n' or 32 <= ord(c) <= 126 or 0x410 <= ord(c) <= 0x44f or c in 'Ёё' for c in text):
-        raise ValueError('label supports bounded ASCII/Cyrillic text and explicit newlines only')
-    if any(not line for line in text.split('\n')) or len(text.split('\n')) > 4:
-        raise ValueError('empty or excessive label lines')
-    preferred = integer(region.get('font_size', 18), 8, 32, 'font_size')
-    minimum = integer(region.get('minimum_font_size', 8), 8, preferred, 'minimum_font_size')
-    stroke_value = region.get('stroke_width', 1)
-    if type(stroke_value) not in (int, float) or stroke_value not in (0, 0.5, 1, 1.5, 2, 2.5, 3):
-        raise ValueError('native stroke_width supports half-pixel steps 0..3')
-    stroke = int(stroke_value * 2)  # half-source-pixel wire units
-    align = region.get('align', 'left')
-    if align not in ('left', 'center', 'right'): raise ValueError('label align')
-    padding = integer(region.get('padding', 1), 0, 16, 'padding')
-    spacing = integer(region.get('letter_spacing', 0), -4, 16, 'letter_spacing')
-    values = [preferred, minimum, stroke, ('left', 'center', 'right').index(align), padding, spacing, *source['size']]
-    return text, values, color(region.get('fill_rgba', MENU_FILL)), color(region.get('outline_rgba', MENU_OUTLINE))
-
 def font_asset(path, sizes):
     """Return pinned outlines and check authoring bounds with FreeType."""
     from PIL import Image, ImageDraw, ImageFont, __version__ as pillow_version
@@ -157,13 +130,13 @@ def font_asset(path, sizes):
     raw = Path(path).read_bytes()
     if len(raw) > MAX_PACKAGE_BYTES or sha(raw) != FONT_SHA:
         raise ValueError('native captions require the pinned Days One TTF')
-    with TTFont(path) as tt:
+    with TTFont(BytesIO(raw)) as tt:
         cmap = tt.getBestCmap()
         if any(c not in cmap or cmap[c] == '.notdef' for c in SCALARS):
             raise ValueError('font lacks printable ASCII / full Russian coverage')
     faces, report = {}, []
     for em in sorted(sizes):
-        font = ImageFont.truetype(str(path), em * 4)
+        font = ImageFont.truetype(BytesIO(raw), em * 4)
         ascent, descent = font.getmetrics()
         glyphs = {}
         for c in SCALARS:
@@ -192,21 +165,27 @@ def font_asset(path, sizes):
 
 
 
-def outline_a_fields(region, source, asset):
-    allowed = SUPPORTED_REGION_FIELDS | {'native_preset','native_layout'}
-    if set(region)-allowed: raise ValueError('unsupported native label fields')
+def caption_fields(region, source, asset):
+    if set(region) - SUPPORTED_REGION_FIELDS:
+        raise ValueError('unsupported native label fields')
     if region.get('native_preset',asset.get('native_preset')) != PRESET:
         raise ValueError('native_preset: menu-gradient is required for every bound row')
-    if set(region) & {'stroke_width','fill_rgba','outline_rgba','letter_spacing'}:
-        raise ValueError('menu-gradient owns effects and ink spacing')
-    legacy = {k:v for k,v in region.items() if k not in ('native_preset','native_layout')}
-    legacy.setdefault('font_size',24); legacy.setdefault('minimum_font_size',24); legacy.setdefault('padding',0)
-    text,values,fill,outline = fields(legacy,source)
+    text = region.get('render', region.get('ru'))
+    if (not isinstance(text, str) or not 1 <= len(text) <= 120 or not text.strip()
+            or not all(32 <= ord(c) <= 126 or 0x410 <= ord(c) <= 0x44f or c in 'Ёё' for c in text)):
+        raise ValueError('menu-gradient requires one bounded ASCII/Cyrillic heading')
+    preferred = integer(region.get('font_size', 24), 8, 32, 'font_size')
+    minimum = integer(region.get('minimum_font_size', 24), 8, preferred, 'minimum_font_size')
+    align = region.get('align', 'left')
+    if align not in ('left', 'center', 'right'):
+        raise ValueError('label align')
+    padding = integer(region.get('padding', 0), 0, 16, 'padding')
     layout = region.get('native_layout',asset.get('native_layout','original'))
     if layout not in ('original','shared-title-left'): raise ValueError('unsupported native_layout')
-    if '\n' in text or not text.strip(): raise ValueError('menu-gradient requires one nonempty heading line')
-    if layout == 'shared-title-left': values[6:8] = [154,32]
-    return text,values,fill,outline,int(layout == 'shared-title-left')
+    shared = layout == 'shared-title-left'
+    width, height = (154, 32) if shared else source['size']
+    values = (preferred, minimum, ('left', 'center', 'right').index(align), padding, width, height)
+    return text, values, int(shared)
 
 
 def outline_a_metrics(text, em, glyphs, width, height, padding, *, paint='menu'):
@@ -254,7 +233,8 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
             if sha(private.read_bytes()) != asset['decoded_sha256']: raise ValueError('recipe source copy drift')
         registry = int(asset['registry'], 16)
         if read(registry, 12).hex() != asset['registry_bytes']: raise ValueError('native label registry drift')
-    recipes = load(recipes_path)
+    recipe_data = Path(recipes_path).read_bytes()
+    recipes = decode(recipe_data)
     if recipes.get('format') != 'at1-texture-authoring-recipes-v1': raise ValueError('existing authoring recipe format required')
     assets = {}
     for a in recipes['assets']:
@@ -268,12 +248,13 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
         rs = [r for r in a['text_regions'] if r['ja'] == s['ja'] and r['rect'] == s['rect']]
         if len(rs) > 1: raise ValueError('duplicate recipe label identity')
         if not rs: continue
-        text, values, _, _, layout = outline_a_fields(rs[0], s, a)
-        sizes.update(range(values[1], values[0] + 1))
+        text, values, layout = caption_fields(rs[0], s, a)
+        preferred, minimum = values[:2]
+        sizes.update(range(minimum, preferred + 1))
         pending.append((text, values, layout))
         raw = text.encode('utf-8')
         output_rows.append(CAPTION_ROW.pack(1, layout, int(s['sprite'], 16),
-            *(values[i] for i in (0, 1, 3, 4, 6, 7)), len(raw)) + raw)
+            *values, len(raw)) + raw)
         report.append({'asset_id': s['asset_id'], 'ja': s['ja'], 'rect': s['rect'], 'sprite': s['sprite'], 'index': s['index'], 'render': text,
                        'admitted_extent': s['size'], 'paint': s.get('paint', 'menu'),
                        'layout_policy': 'original sprite bounds; overflow retains original; no unproved expansion'})
@@ -282,14 +263,14 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
     # independently of the menu recipe.
     sizes.update((11, 12, 13, 14, 16, 19, 24))
     font_bytes, faces, font_report = font_asset(font, sizes)
-    for row, (text, values, layout) in zip(report, pending):
-        attempts = [outline_a_metrics(text, em, faces[em], values[6], values[7], values[4], paint=row['paint'])
-                    for em in range(values[0], values[1] - 1, -1)]
+    for row, (text, (preferred, minimum, _, padding, width, height), layout) in zip(report, pending):
+        attempts = [outline_a_metrics(text, em, faces[em], width, height, padding, paint=row['paint'])
+                    for em in range(preferred, minimum - 1, -1)]
         chosen = next((m for m in attempts if m['fits']), None)
         if chosen is None:
             raise ValueError(f'{row["sprite"]} {text!r} exceeds its caption box at the authored minimum')
         row.update(native_preset=PRESET, native_layout='shared-title-left' if layout else 'original',
-            admitted_extent=values[6:8], fit=chosen, minimum_attempt=attempts[-1],
+            admitted_extent=[width, height], fit=chosen, minimum_attempt=attempts[-1],
             layout_policy='exact parent/caller guarded shared title only' if layout else 'original sprite bounds',
             runtime_outcome='eligible (draw guards still required)')
     payload = (HEADER.pack(MAGIC, bytes.fromhex(p['elf_sha256']), bytes.fromhex(digest),
@@ -300,7 +281,7 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
     out = Path(output)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open('xb') as f: f.write(payload)
-    return {'format': 'at1-native-label-build-v3', 'font': font_report, 'recipes_sha256': sha(Path(recipes_path).read_bytes()), 'binding_sha256': digest,
+    return {'format': 'at1-native-label-build-v3', 'font': font_report, 'recipes_sha256': sha(recipe_data), 'binding_sha256': digest,
         'payload_sha256': sha(payload), 'labels': report, 'count': len(report),
         'texture_only': ['asset scale', 'unbound regions/styles']}
 
