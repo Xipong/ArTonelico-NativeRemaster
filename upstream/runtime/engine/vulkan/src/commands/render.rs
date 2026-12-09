@@ -91,6 +91,16 @@ fn store_op(value: u32) -> vk::AttachmentStoreOp {
     if value == At1VkStoreOp_Discard { vk::AttachmentStoreOp::DONT_CARE }
     else { vk::AttachmentStoreOp::STORE }
 }
+fn render_rect([x, y, width, height]: [u32; 4], bounds: vk::Extent2D) -> Option<vk::Rect2D> {
+    (x <= i32::MAX as u32 && y <= i32::MAX as u32
+        && x.checked_add(width).is_some_and(|right| right <= bounds.width)
+        && y.checked_add(height).is_some_and(|bottom| bottom <= bounds.height))
+        .then_some(vk::Rect2D {
+            offset: vk::Offset2D { x: x as i32, y: y as i32 },
+            extent: vk::Extent2D { width, height },
+        })
+}
+
 fn render_error(device: &Device, encoder: &mut EncoderState, message: &str) {
     encoder.failed = true;
     fail(device, message);
@@ -125,11 +135,14 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
-    if desc.colorAttachmentCount > COLOR_PLANES || local_colors > desc.colorAttachmentCount {
+    if desc.colorAttachmentCount > COLOR_PLANES || local_colors > desc.colorAttachmentCount
+        || (desc.colorAttachmentCount != 0
+            && (desc.colorAttachments.is_null() || !desc.colorAttachments.is_aligned()))
+    {
         render_error(
             &encoder.device,
             locked,
-            "Invalid native render attachment count",
+            "Invalid native render attachments",
         );
         return ptr::null_mut();
     }
@@ -199,17 +212,12 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
         extent.width = extent.width.min(view.size.width);
         extent.height = extent.height.min(view.size.height);
     }
-    let [x, y, width, height] = desc.renderArea;
     let render_area = if desc.renderArea == [0; 4] {
         vk::Rect2D { offset: vk::Offset2D::default(), extent }
-    } else if width != 0 && height != 0 && x <= i32::MAX as u32 && y <= i32::MAX as u32
-        && x.checked_add(width).is_some_and(|right| right <= extent.width)
-        && y.checked_add(height).is_some_and(|bottom| bottom <= extent.height)
+    } else if let Some(area) = render_rect(desc.renderArea, extent)
+        .filter(|area| area.extent.width != 0 && area.extent.height != 0)
     {
-        vk::Rect2D {
-            offset: vk::Offset2D { x: x as i32, y: y as i32 },
-            extent: vk::Extent2D { width, height },
-        }
+        area
     } else {
         render_error(&encoder.device, locked, "Invalid native render area");
         return ptr::null_mut();
@@ -465,12 +473,16 @@ unsafe fn set_vertex(
     state.vertices_dirty |= 1 << index;
     state.vertex_slots |= 1 << index;
 }
-unsafe fn set_scissor(encoder: &mut EncoderState, state: &mut RenderState, rect: vk::Rect2D) {
-    if state.scissor == rect {
+unsafe fn set_scissor(device: &Device, encoder: &mut EncoderState, state: &mut RenderState,
+    coords: [u32; 4]) {
+    let Some(rect) = render_rect(coords, state.extent) else {
+        render_error(device, encoder, "Scissor outside render area");
         return;
+    };
+    if state.scissor != rect {
+        state.scissor = rect;
+        if state.opened { encoder.emit(Command::Scissor(rect)); }
     }
-    state.scissor = rect;
-    if state.opened { encoder.emit(Command::Scissor(rect)); }
 }
 unsafe fn set_blend(encoder: &mut EncoderState, state: &mut RenderState, color: &At1VkColor) {
     let value = [
@@ -558,27 +570,7 @@ pub unsafe extern "C" fn at1VkRenderPassSetScissorRect(
     w: u32,
     height: u32,
 ) {
-    with_render(h, |d, e, s| {
-        if x > i32::MAX as u32
-            || y > i32::MAX as u32
-            || x.checked_add(w).is_none_or(|v| v > s.extent.width)
-            || y.checked_add(height).is_none_or(|v| v > s.extent.height)
-        {
-            render_error(d, e, "Scissor outside render area");
-            return;
-        }
-        set_scissor(
-            e,
-            s,
-            vk::Rect2D {
-                offset: vk::Offset2D {
-                    x: x as i32,
-                    y: y as i32,
-                },
-                extent: vk::Extent2D { width: w, height },
-            },
-        );
-    });
+    with_render(h, |d, e, s| set_scissor(d, e, s, [x, y, w, height]));
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassSetBlendConstant(
@@ -876,27 +868,8 @@ unsafe fn apply_state(
         }
     }
     if p.setScissor != 0 {
-        let [x, y, width, height] = p.scissor;
-        if x > i32::MAX as u32
-            || y > i32::MAX as u32
-            || x.checked_add(width).is_none_or(|v| v > state.extent.width)
-            || y.checked_add(height)
-                .is_none_or(|v| v > state.extent.height)
-        {
-            render_error(device, encoder, "Invalid batched scissor");
-            return;
-        }
-        set_scissor(
-            encoder,
-            state,
-            vk::Rect2D {
-                offset: vk::Offset2D {
-                    x: x as i32,
-                    y: y as i32,
-                },
-                extent: vk::Extent2D { width, height },
-            },
-        );
+        set_scissor(device, encoder, state, p.scissor);
+        if encoder.failed { return; }
     }
     if p.setBlend != 0 {
         set_blend(encoder, state, &p.blend);
@@ -1017,5 +990,27 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
         } else { return };
         encoder.emit(Command::EndRendering);
         encoder.end_access(domain);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn missing_color_attachment_array_fails_the_encoder() {
+        unsafe {
+            let device = test_api::device(ptr::null());
+            let encoder = at1VkBeginEncoding(device);
+            let pass = at1VkEncoderBeginRenderPass(encoder, &At1VkRenderPassDescriptor {
+                colorAttachmentCount: 1,
+                ..Default::default()
+            });
+            assert!(pass.is_null());
+            assert!(at1VkEncoderFinish(encoder).is_null());
+            at1VkEncoderRelease(encoder);
+            at1VkDeviceRelease(device);
+        }
     }
 }

@@ -12,7 +12,6 @@ use ash::{
 };
 use ffi::*;
 use std::{
-    ffi::CStr,
     ptr,
     sync::{
         atomic::{AtomicU64, AtomicUsize},
