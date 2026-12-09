@@ -1,6 +1,4 @@
 """Differential checks for the retail ADX pair decoder."""
-import hashlib
-
 import pytest
 
 from adx_differential import MONO, hooks, leaf, receipt
@@ -15,7 +13,7 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
 
 @pytest.fixture(scope='module')
 def audio_archive(request):
-    """Verify audio receipts with rehashed ZIP and downstream texture-label bindings."""
+    """Verify audio semantics after rehashing the complete compilation and ZIP."""
     import json
     import zipfile
     from test_package_port import ExportTests, port
@@ -24,27 +22,17 @@ def audio_archive(request):
     request.addfinalizer(fixture.doCleanups)
     fixture.setUp()
     fixture.call()
-    audio_name = port.SLICE_RECEIPTS['audio']
-    audio_member = 'diagnostics/build/' + audio_name
-    label_member = 'diagnostics/build/' + port.build_helper().TEXTURE_LABEL_RECEIPT
+    member = 'diagnostics/build/' + port.COMPILATION_RECEIPT
     with zipfile.ZipFile(fixture.destination) as archive:
-        original = json.loads(archive.read(audio_member))
-        label_bytes = archive.read(label_member)
+        compilation_bytes = archive.read(member)
+    original = json.loads(compilation_bytes)['stages']['audio']
 
     def verify(record):
-        audio_bytes = json.dumps(record).encode()
-        sha = hashlib.sha256(audio_bytes).hexdigest()
-        label = json.loads(label_bytes)
-        label['input']['files'][audio_name] = label['files'][audio_name] = sha
-
+        compilation = json.loads(compilation_bytes)
+        compilation['stages']['audio'] = record
         def rebind(manifest):
-            provenance = manifest['provenance']
-            for group in ('native_pipeline', 'native_slices'):
-                provenance[group]['audio']['receipt'] = manifest['files'][audio_member]
-            provenance['native_pipeline']['texture_label']['receipt'] = manifest['files'][label_member]
-            provenance['texture_label_hooks']['receipt'] = manifest['files'][label_member]
-
-        rewritten = fixture.rewrite_archive({audio_member: audio_bytes, label_member: json.dumps(label).encode()}, rebind)
+            manifest['provenance']['native_compilation'] = manifest['files'][member]
+        rewritten = fixture.rewrite_archive({member: json.dumps(compilation).encode()}, rebind)
         return port.verify_archive(rewritten)
 
     assert verify(original)['membership_crc_sha256_verified']

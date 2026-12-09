@@ -48,9 +48,10 @@ def test_exported_source_actions_are_admitted(player):
     'instrumenter', 'adapter', 'elf',
 ])
 def test_rehashed_action_receipt_is_rejected_at_the_archive_boundary(player, mode, mutation):
-    member = 'diagnostics/build/' + port.SLICE_RECEIPTS[mode]
+    member = 'diagnostics/build/' + port.COMPILATION_RECEIPT
     with zipfile.ZipFile(player.destination) as archive:
-        original = json.loads(archive.read(member))
+        compilation = json.loads(archive.read(member))
+    original = compilation['stages'][mode]
     changed = copy.deepcopy(original)
     assert original['hooks']
     if mutation == 'missing-hook':
@@ -70,15 +71,13 @@ def test_rehashed_action_receipt_is_rejected_at_the_archive_boundary(player, mod
         changed['adapter_sources'] = {}
     else:
         changed['input']['elf_sha256'] = '0' * 64
-    payload = json.dumps(changed).encode()
+    compilation['stages'][mode] = changed
+    payload = json.dumps(compilation).encode()
     binding = {'size': len(payload), 'sha256': hashlib.sha256(payload).hexdigest()}
     def rebind(manifest):
-        # Recompute both archive and receipt hashes, so a cheap CRC/digest
-        # rejection cannot hide a missing semantic admission check.
-        manifest['provenance']['native_slices'][mode]['receipt'] = binding
-        manifest['provenance']['native_pipeline'][mode]['receipt'] = binding
+        manifest['provenance']['native_compilation'] = binding
     mutant = player.rewrite_archive({member: payload}, rebind)
-    with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: ' + mode):
+    with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: ' + mode + '|native compilation instrumenter provenance drift: ' + mode):
         port.verify_archive(mutant)
 
 
@@ -89,5 +88,5 @@ def test_resource_receipt_uses_independent_source_inventory_pin(player):
         manifest['provenance']['native_slice_tools']['tools/native_sources.py']['sha256'] = '0' * 64
 
     mutant = player.rewrite_archive({}, rebind)
-    with pytest.raises(ValueError, match='native slice archive producer binding mismatch: resource'):
+    with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: resource'):
         port.verify_archive(mutant)

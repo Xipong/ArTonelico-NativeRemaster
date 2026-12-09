@@ -128,8 +128,7 @@ class ExportTests(unittest.TestCase):
             self.runtime_identity = self.native_receipt['runtime_source']
             generated = self.root / Path(self.native_receipt['generated']).name
             self.native_receipt['generated'] = str(generated)
-            for mode, filename in port.build_helper().NATIVE_TRANSFORMS:
-                self.native_receipt[mode + '_hooks']['receipt']['path'] = str(generated / filename)
+            self.native_receipt['native_compilation']['path'] = str(generated / port.COMPILATION_RECEIPT)
             json_put(self.nb, 'build-receipt.json', self.native_receipt)
             self.complete_native_profile = True
             return
@@ -181,8 +180,7 @@ class ExportTests(unittest.TestCase):
                                'entrypoint_game_data': {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']},
                                'entrypoint_source_files': {n: port.digest(self.project / n) for n in port.EMBEDDED_ENTRY_SOURCES},
                                'canonical_native_sources': {'native/at1_player_settings.hpp': port.digest(self.project / 'native/at1_player_settings.hpp')}, 'payload': {n: port.binding(self.nb / n) for n in port.RUNTIME_FILES},
-                               'build_driver': {'path': '/historical/build_windows.py', **port.binding(self.project / 'tools/build_windows.py')},
-                               'text_hooks': {'script': {'path': '/historical/instrument_text_units.py', **port.binding(self.project / 'tools/instrument_text_units.py')}}}
+                               'build_driver': {'path': '/historical/build_windows.py', **port.binding(self.project / 'tools/build_windows.py')}}
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
         for name in ('LICENSE.TXT', 'x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt',
                      'x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt'):
@@ -354,7 +352,7 @@ class ExportTests(unittest.TestCase):
 
     def test_launcher_source_mismatch_refused(self):
         put(self.project, 'native/port_launcher.cpp', '// source changed after launcher build')
-        self.refused('launcher source binding drift')
+        self.refused('native compilation source provenance drift')
 
     def test_stale_receipt_with_new_valid_source_binding_refused(self):
         with (self.runtime / 'CMakeLists.txt').open('a') as stream:
@@ -449,8 +447,6 @@ class ExportTests(unittest.TestCase):
                         if public != staged:
                             p['runtime_source']['source_files'].pop(staged)
                             rebind_archive_runtime(manifest)
-                        if not source:
-                            p['native_slices'][mode]['adapter_sources'].pop(public, None)
 
                     replacement = self.rewrite_archive(changes, erase_evidence)
                     with self.assertRaisesRegex(ValueError, 'archive complete native source inventory mismatch'):
@@ -859,41 +855,49 @@ class ExportTests(unittest.TestCase):
                     for path, data in original.items():
                         path.write_bytes(data)
 
-    def test_archive_cannot_drop_a_native_stage_and_its_receipt_together(self):
+    def test_archive_cannot_drop_a_native_stage_and_rehash_compilation(self):
         self.call()
-        for mode, filename in port.build_helper().NATIVE_TRANSFORMS:
-            member = 'diagnostics/build/' + filename
-            changed = self.rewrite_archive({member: None},
-                lambda m, stage=mode: m['provenance']['native_pipeline'].pop(stage))
-            with self.subTest(stage=mode), self.assertRaisesRegex(ValueError, 'complete native producer inventory mismatch'):
+        member = 'diagnostics/build/' + port.COMPILATION_RECEIPT
+        with zipfile.ZipFile(self.destination) as archive:
+            original = json.loads(archive.read(member))
+        for mode, _ in port.build_helper().NATIVE_TRANSFORMS:
+            record = json.loads(json.dumps(original))
+            record['stages'].pop(mode)
+            changed = self.rewrite_archive({member: json.dumps(record).encode()},
+                lambda m: m['provenance'].update(native_compilation=m['files'][member]))
+            with self.subTest(stage=mode), self.assertRaisesRegex(ValueError,
+                    'native compilation stage order/inventory drift|incomplete native compilation'):
                 port.verify_archive(changed)
 
-    def test_player_archive_requires_contiguous_screen_stage_inputs(self):
+    def test_player_archive_requires_admitted_raw_compilation_input(self):
         self.call()
-        name = 'diagnostics/build/at1-screen-instrumentation.json'
+        name = 'diagnostics/build/' + port.COMPILATION_RECEIPT
         with zipfile.ZipFile(self.destination) as archive:
             record = json.loads(archive.read(name))
-        record['input']['files'].clear()
-
-        def update_receipt_binding(manifest):
-            manifest['provenance']['native_pipeline']['screen']['receipt'] = manifest['files'][name]
-
-        changed = self.rewrite_archive({name: json.dumps(record).encode()}, update_receipt_binding)
-        with self.assertRaisesRegex(ValueError, 'native screen source/ELF/transition binding drift'):
+        record['input']['unit_0000.cpp'] = '0' * 64
+        changed = self.rewrite_archive({name: json.dumps(record).encode()},
+            lambda m: m['provenance'].update(native_compilation=m['files'][name]))
+        with self.assertRaisesRegex(ValueError, 'native compilation raw producer/inventory drift'):
             port.verify_archive(changed)
 
     def test_every_native_producer_is_required_for_player_export(self):
-        original = json.loads(json.dumps(self.native_receipt))
+        path = Path(self.native_receipt['native_compilation']['path'])
+        original = path.read_bytes()
         for mode, _ in port.build_helper().NATIVE_TRANSFORMS:
-            self.native_receipt = json.loads(json.dumps(original))
-            self.native_receipt.pop(mode + '_hooks')
+            record = json.loads(original)
+            record['stages'].pop(mode)
+            path.write_text(json.dumps(record))
+            self.native_receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
             json_put(self.nb, 'build-receipt.json', self.native_receipt)
             with self.subTest(producer=mode):
-                self.refused('native PC profile requires producer: ' + mode)
-        self.native_receipt = original
-        json_put(self.nb, 'build-receipt.json', original)
+                self.refused('incomplete native compilation' if mode == 'screen' else
+                             'native compilation stage order/inventory drift')
+        path.write_bytes(original)
+        self.native_receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
+        json_put(self.nb, 'build-receipt.json', self.native_receipt)
         result = self.call('--check')
-        self.assertEqual(set(result['provenance']['native_pipeline']),
+        self.assertEqual(result['provenance']['native_compilation'], port.binding(path))
+        self.assertEqual(set(json.loads(original)['stages']),
                          {mode for mode, _ in port.build_helper().NATIVE_TRANSFORMS})
 
     def test_name_source_archive_relocated_real_instrumenter_import_closure(self):
