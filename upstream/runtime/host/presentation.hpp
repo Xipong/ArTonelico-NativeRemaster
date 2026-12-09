@@ -66,6 +66,45 @@ struct Snapshot {
     std::uint64_t deadline_resyncs{};
     double deadline_p95_ms{}, deadline_p99_ms{};
 };
+// Render-owner policy: an elastic, ordered source journal must not turn
+// into an unbounded input-to-image delay. Source commands are never dropped.
+// In overload, spend fewer credits on optional visual samples until the
+// consumer is close to the producer; still offer periodic display progress.
+class SourceCatchup {
+public:
+    bool allow_visual(std::uint64_t pending, bool exact_or_interactive,
+                      Clock::time_point now = Clock::now()) {
+        peak_pending_ = std::max(peak_pending_, pending);
+        if (exact_or_interactive || pending <= 1) active_ = false;
+        else if (pending >= 3 && !active_) {
+            active_ = true;
+            ++episodes_;
+        }
+        const bool allow = !active_ || !have_admitted_ ||
+            now - last_admitted_ >= std::chrono::milliseconds(50);
+        if (!allow) ++deferred_turns_;
+        return allow;
+    }
+    void admitted(Clock::time_point now = Clock::now()) {
+        last_admitted_ = now;
+        have_admitted_ = true;
+    }
+    // An expired cap constrains source work only when it is actually the
+    // reason a new image cannot be recorded. An occupied WSI/recording slot
+    // must not fragment the source into quarter-millisecond turns.
+    double source_budget_ms(double cap_budget, bool cap_limited) const noexcept {
+        return active_ ? 4.0 : cap_limited ? cap_budget : 1.0;
+    }
+    unsigned source_limit() const noexcept { return active_ ? 4u : 1u; }
+    std::uint64_t peak_pending() const { return peak_pending_; }
+    std::uint64_t episodes() const { return episodes_; }
+    std::uint64_t deferred_turns() const { return deferred_turns_; }
+private:
+    bool active_{}, have_admitted_{};
+    Clock::time_point last_admitted_{};
+    std::uint64_t peak_pending_{}, episodes_{}, deferred_turns_{};
+};
+
 class Boundary {
 public:
     void configure(int fps) {

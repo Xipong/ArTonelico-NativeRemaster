@@ -74,6 +74,7 @@ std::uint64_t rendered{};
 std::uint64_t shown{};
 
 std::uint64_t reused_scene{};
+std::uint64_t superseded_selections{}, superseded_source_colors{};
 
 Fence completed() {
     return {g_live_submissions.epoch,at1VkDeviceGetCompletedSubmissionIndex(g_device)};
@@ -196,8 +197,8 @@ void stop_presentation() {
 void set_visual_running(bool running) { visual::clock.running(running); }
 
 bool scheduled_picture_available() {
-    return surface_worker && g_picture.available && has_surface() && g_surface_width && g_surface_height &&
-        !g_device_lost.load(std::memory_order_acquire);
+    return surface_worker && g_picture.available && visual::output && visual::output->has_selection() &&
+        has_surface() && g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire);
 }
 
 bool waiting_for_surface() { return surface_worker && surface_worker->busy(); }
@@ -239,7 +240,7 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-PictureAdmission present_scheduled_picture() {
+PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queued) {
     require_live_device();
     collect_display();
     collect_surface_replacement();
@@ -252,17 +253,44 @@ PictureAdmission present_scheduled_picture() {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::no_work;
     }
-    if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
+    // In catch-up mode the ordered source journal gets recording credits
+    // instead of another optional sample of an already stale publication.
+    // Never hold a visual waiter across a deliberate deferral. In-flight
+    // receipts have already been collected above; exact captures still win.
+    if (!allow_record && !capture_source_pending() && !g_present_capture.requested(g_picture.capture_frame)) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        // Only the host recovery policy, with published successor seals
+        // already in the ordered journal, may abandon the optional sample.
+        // Leave the last shown drawable and its pointer/UI receipt alone.
+        // Keep g_picture's source identity until normal replacement, even
+        // for a repeated token, so the existing ACK is retired exactly once.
+        if (successor_queued && !g_present_capture.armed()) {
+            auto &output=*visual::output;
+            ++visual::superseded_selections;
+            visual::superseded_source_colors+=output.has_source();
+            output.discard_selection();
+        }
+        return PictureAdmission::pending;
+    }
+    if (g_present_inflight.load(std::memory_order_acquire)) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::pending;
+    }
     surface_worker->acquire(g_surface);
     if (!host_presentation::boundary.ready()) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::deferred;
     }
-    if (surface_worker->busy() || !can_record(SubmissionTurns::Work::visual))
-        return PictureAdmission::pending;
     const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
     auto &output=*visual::output;
-    if (output.needs_sample() && !visual::clock.available())return PictureAdmission::pending;
+    // Do not reserve the last recording credit while waiting for an unrelated
+    // WSI or clock event. Source work can use it in the meantime.
+    if (surface_worker->busy() || !surface_worker->acquired_status() ||
+        (output.needs_sample() && !visual::clock.available())) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::pending;
+    }
+    if (!can_record(SubmissionTurns::Work::visual)) return PictureAdmission::pending;
     auto reservation=output.reserve(visual::completed(),make_blit_group);
     if (!reservation) {
         const auto submitted=post::try_idle() ? g_live_submissions.last :
@@ -355,6 +383,9 @@ void finish_visual_output() {
     std::fprintf(stderr,"[visual-output] evaluated=%llu presented=%llu owner_history_ns=%lld scene_reused=%llu\n",
         static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(visual::shown),
         static_cast<long long>(visual::clock.history_ns()),static_cast<unsigned long long>(visual::reused_scene));
+    std::fprintf(stderr,"[visual-superseded] selections=%llu source_colors=%llu\n",
+        static_cast<unsigned long long>(visual::superseded_selections),
+        static_cast<unsigned long long>(visual::superseded_source_colors));
 }
 
 } // namespace ps2::renderer::gpu

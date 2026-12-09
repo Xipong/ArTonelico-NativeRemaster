@@ -410,7 +410,7 @@ static void retained_sprite_damage_pixels() {
         gpu::VisualSceneOutput output(g_device,2);
         const auto check_present_route=[&](const VisualPublication &source,bool direct,bool same_bank=true) {
             const auto generation=source.target->generation()+!same_bank;
-            output.publish({source.target->color(),source.target,generation},source,gpu::make_blit_group);
+            output.publish({source.target->color(),source.target,generation},source);
             const auto candidate=!direct && same_bank ? source.source_recording : nullptr;
             const bool bound=same_bank && (direct || candidate);
             need(output.has_source()==bound && output.needs_sample()==bool(source.scene && (!bound || candidate)),

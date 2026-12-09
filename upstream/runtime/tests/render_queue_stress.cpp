@@ -141,9 +141,11 @@ void check_source_frontier() {
     ee.join();
     Header h;
     const std::uint8_t *payload;
+    if (ring.pending_pictures()!=2) std::abort();
     for (auto value : {1u,2u}) {
         if (!ring.peek(h,payload) || h.type!=kWorldScene || h.arg0!=value) std::abort();
         ring.pop();
+        if (ring.pending_pictures()!=2) std::abort();
     }
     for (auto frame : {1927u,1928u}) {
         if (!ring.peek(h,payload) || h.type!=kVblank || h.arg0!=frame || ring.vblank_intervals()!=1) std::abort();
@@ -151,9 +153,10 @@ void check_source_frontier() {
         if (!ring.peek(h,payload) || h.type!=kPresent || h.arg0!=frame) std::abort();
         auto *receipt=ring.front_picture();
         if (!ring.peek(h,payload) || ring.front_picture()!=receipt || receipt->header.arg1!=frame+1) std::abort();
+        if (ring.pending_pictures()!=1929u-frame) std::abort();
         ring.pop();
     }
-    if (!ring.empty() || ring.peek(h,payload)) std::abort();
+    if (ring.pending_pictures()!=0 || !ring.empty() || ring.peek(h,payload)) std::abort();
 
     // Exact captures can accumulate without a single draw. Check concurrent
     // publication, retirement, and page rollover on the source cursor.
@@ -166,11 +169,12 @@ void check_source_frontier() {
             if (ring.peek(h,payload)) break;
             ring.wait_for_work(100,wake);
         }
-        if (h.type!=kPresent || h.arg0!=n || ring.front_picture()->header.arg1!=n+1) std::abort();
+        if (h.type!=kPresent || h.arg0!=n || ring.front_picture()->header.arg1!=n+1 ||
+            ring.pending_pictures()==0) std::abort();
         ring.pop();
     }
     source.join();
-    if (!ring.empty()) std::abort();
+    if (ring.pending_pictures()!=0 || !ring.empty()) std::abort();
 }
 
 // The required author must finish an arbitrarily larger finite prefix

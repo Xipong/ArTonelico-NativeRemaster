@@ -493,7 +493,9 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
     selected_overrides_={}; native_memo_.clear(); stats_={}; locale_extra_=0;
     previous_frame_clock_=frame_clock_=clock_;
     frame_requested_=false;
+    source_override_shapes_.reset();
     overrides_.configure(root,locale_root,native_fixes_root);
+    refresh_source_override_shapes();
     enabled_=overrides_.indexed()!=0;
     if (!enabled_) return;
     const auto &n=overrides_.counts();
@@ -678,6 +680,7 @@ void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>
     if (source_catalog_==catalog) return;
     selected_overrides_={};
     source_shapes_.clear();
+    source_override_shapes_.reset();
     source_catalog_=std::move(catalog); native_memo_.clear();
     if (!source_catalog_) return;
     try {
@@ -694,6 +697,34 @@ void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>
         // source-identity result unresolved without changing any draw.
         source_shapes_.clear();
     }
+    refresh_source_override_shapes();
+}
+void Consumer::refresh_source_override_shapes() {
+    source_override_shapes_.reset();
+    if (!overrides_.source_keys()) return;
+    try {
+        for (const auto &[shape, bucket]:source_shapes_) {
+            for (const auto &[probe, candidates]:bucket) {
+                (void)probe;
+                if (std::ranges::any_of(candidates,[&](const Tim2Candidate &candidate) {
+                    return candidate.asset->asset_id.size()>=4 &&
+                        overrides_.resolve({}, "asset-"+candidate.asset->asset_id.substr(4));
+                })) {
+                    source_override_shapes_.set(shape);
+                    break;
+                }
+            }
+        }
+    } catch (const std::bad_alloc &) {
+        // Optional fast rejection may never turn an allocation failure into
+        // a missed replacement. Fall back to the full proof instead.
+        source_override_shapes_.set();
+    }
+}
+bool Consumer::may_have_source_override(std::uint64_t tex0) const noexcept {
+    const auto psm=tim2_psm_class(unsigned((tex0>>20)&63u));
+    return overrides_.source_keys() &&
+        source_override_shapes_[tim2_shape(psm,unsigned((tex0>>26)&15u),unsigned((tex0>>30)&15u))];
 }
 std::size_t Consumer::NativeHash::operator()(const NativeKey &key) const noexcept {
     return static_cast<std::size_t>(XXH3_64bits(key.data(),sizeof(key)));
@@ -874,8 +905,9 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,const owne
 std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,
         const std::shared_ptr<const owned_image::Texture> &texture) {
     if (!enabled_ || !texture) return {};
-    if (!overrides_.source_keys() && !overrides_.may_have_compatible_key(r.tex0)) {
+    if (!overrides_.may_have_compatible_key(r.tex0) && !may_have_source_override(r.tex0)) {
         ++stats_.lookup;
+        if (overrides_.source_keys()) ++stats_.source_shape_filtered;
         return {};
     }
     const auto address=reinterpret_cast<std::uintptr_t>(texture.get());
@@ -926,8 +958,11 @@ std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,c
     if (!enabled_) return {};
     ++stats_.lookup;
     const bool try_compatible=computed_key || overrides_.may_have_compatible_key(r.tex0);
-    const bool try_source=overrides_.source_keys();
-    if (!try_compatible && !try_source) return {};
+    const bool try_source=may_have_source_override(r.tex0);
+    if (!try_compatible && !try_source) {
+        if (overrides_.source_keys()) ++stats_.source_shape_filtered;
+        return {};
+    }
     if (!native_shape(r,texture)) {
         ++stats_.unsupported; ++stats_.reject; return {};
     }
@@ -1218,10 +1253,11 @@ bool Consumer::can_fit(std::size_t bytes,std::uint64_t used_through) const {
 void Consumer::report() const {
     if (!enabled_) return;
     const auto &s=stats_;
-    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu streamed=%llu queue_full=%llu pixel_digest_scans=%llu\n",
+    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu streamed=%llu queue_full=%llu pixel_digest_scans=%llu source_shape_filtered=%llu\n",
         (unsigned long long)s.lookup,(unsigned long long)s.hit,(unsigned long long)s.load,(unsigned long long)s.draw,(unsigned long long)s.reject,s.cachebytes,
         (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.evict,
         (unsigned long long)s.cache_pressure,(unsigned long long)s.over_budget,(unsigned long long)s.dds_read_bytes,
-        (unsigned long long)s.streamed,(unsigned long long)s.queue_full,(unsigned long long)s.pixel_digest_scans);
+        (unsigned long long)s.streamed,(unsigned long long)s.queue_full,(unsigned long long)s.pixel_digest_scans,
+        (unsigned long long)s.source_shape_filtered);
 }
 } // namespace at1::hd

@@ -96,6 +96,11 @@ public:
                clock_.load(std::memory_order_acquire) == clock_done_.load(std::memory_order_acquire) &&
                pictures_.load(std::memory_order_acquire) == pictures_done_.load(std::memory_order_acquire);
     }
+    // Render owner only. Count exact published seals, not frame IDs (which
+    // may restart after a load), and never inspect producer-private storage.
+    std::uint64_t pending_pictures() const noexcept {
+        return pictures_.load(std::memory_order_acquire) - consumed_pictures_;
+    }
     // Producer only. Includes held messages that the consumer cannot see yet.
     std::uint64_t producer_position() const noexcept { return producer_position_; }
     // The game clock closes the current work prefix. Every subsequent operation

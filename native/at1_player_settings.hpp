@@ -5,6 +5,7 @@
 #include "at1_utf8.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <chrono>
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
@@ -191,7 +192,7 @@ inline void replace_settings_file(const fs::path &path, std::string_view bytes, 
 #ifdef _WIN32
     auto temporary = path;
     temporary += L".new-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetCurrentThreadId())
-        + L"-" + std::to_wstring(GetTickCount64());
+        + L"-" + std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count());
     no_reparse(temporary);
     HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);

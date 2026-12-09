@@ -148,6 +148,10 @@ inline constexpr const std::uint32_t kParamStride = 256;
 
 extern std::uint64_t g_dispatches[kPipelines];
 extern std::uint64_t g_submits;
+struct SourceRecordingStats {
+    std::uint64_t logical_turns{}, device_turns{}, empty_encoders{}, canvas_upload_bytes{};
+};
+extern SourceRecordingStats source_recording_stats; // graphics owner only
 extern std::atomic<bool> g_device_lost;
 
 [[noreturn]] void exit_failed_presentation();
@@ -546,6 +550,7 @@ extern std::unique_ptr<VisualSceneOutput> output;
 extern host_presentation::VisualClock clock;
 extern std::uint64_t rendered;
 extern std::uint64_t shown;
+extern std::uint64_t superseded_selections, superseded_source_colors;
 
 using Fence=::at1::vulkan_scene::VisualFence;
 

@@ -1174,7 +1174,8 @@ void enter_render_thread() {
     }
 }
 
-Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms) {
+Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms,
+                        unsigned source_limit) {
     enter_render_thread();
     core_sample(Who::Render);
     return renderer::render_pending(surface,[&](const renderer::DisplayPicture &picture) {
@@ -1188,7 +1189,7 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
             before_present();
         }
         dump_frame(picture, picture_frame());
-    }, budget_ms);
+    }, budget_ms, source_limit);
 }
 
 std::uint32_t render_wake_ticket() { return renderer::queue::render().wake_ticket(); }

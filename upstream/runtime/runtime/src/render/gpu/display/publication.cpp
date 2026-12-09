@@ -72,6 +72,7 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     // before acknowledging the blank source; it cannot re-admit stale UI.
     if (g_picture.available) {
         suspend_presentation();
+        if (visual::output) visual::output->discard_selection();
         g_picture.available=false;
     }
     if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;
@@ -211,7 +212,7 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
     auto &source_image=next.texture;
     if (!visual::output)visual::output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
     visual::output->publish({source_image.color,std::move(source_image.owner),source_image.generation,
-        source_image.color_serial,source_image.requires_visual_scene},std::move(next.visual),make_blit_group);
+        source_image.color_serial,source_image.requires_visual_scene},std::move(next.visual));
     if (!visual::output->scene() && visual::output->has_source())hw::scene_close_visual_roster(publication.time_ns);
     prepared_source.reset();
     g_picture.capture_frame=g_present_capture.armed() ? publication.token : 0;

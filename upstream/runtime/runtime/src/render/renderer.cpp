@@ -163,7 +163,8 @@ void flush_and_wait() {
     if (g_flush_error) std::rethrow_exception(g_flush_error);
 }
 
-static Rendered consume_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,double budget_ms) {
+static Rendered consume_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
+                                double budget_ms,unsigned source_limit) {
     queue::role() = queue::Role::Render;
     if(gpu_on())gpu::service_capture_readbacks();
     // A diagnostic selected the exact retained source. Yield to the host's
@@ -182,6 +183,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
     const bool hitch_history_on = hitch_history::enabled();
+    unsigned published=0;
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
         // One native item can consume the entire host slice. Check between
         // every complete FIFO message so the single display deadline stays
@@ -335,7 +337,16 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
                 cpu_at_start = 0;
             }
         }
-        if (presented) return Rendered::presented;
+        if (presented) {
+            // consume_picture already popped the seal and delivered its
+            // callback. Recovery can continue across a few seals inside
+            // this *same* wall-time budget, never skipping a capture/ACK
+            // boundary or popping the following message twice.
+            if (++published>=source_limit ||
+                (gpu_on() && gpu::capture_source_pending()))
+                return Rendered::presented;
+            continue;
+        }
         switch(source_progress) {
         case gpu::SourceProgress::waiting_gpu: return Rendered::waiting_gpu;
         case gpu::SourceProgress::waiting_worker: return Rendered::waiting;
@@ -346,11 +357,12 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         if (delivery==Delivery::partial) return Rendered::busy;
         queue::render().pop();
     }
-    return Rendered::idle;
+    return published ? Rendered::presented : Rendered::idle;
 }
 
-Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,double budget_ms) {
-    const auto result=consume_pending(surface,on_present,budget_ms);
+Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
+                        double budget_ms,unsigned source_limit) {
+    const auto result=consume_pending(surface,on_present,budget_ms,source_limit);
     reported_primitives.store(g_primitives,std::memory_order_relaxed);
     return result;
 }
@@ -385,6 +397,10 @@ void start_render_thread() {
     reported_primitives.store(g_primitives,std::memory_order_relaxed);
     start_ui_storage(); // start storage ownership before the first EE publication
     renderer::queue::render().start(4096, true);
+}
+
+std::uint64_t pending_source_pictures() noexcept {
+    return renderer::queue::render().pending_pictures();
 }
 
 void report_render_statistics() {

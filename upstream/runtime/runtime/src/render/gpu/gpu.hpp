@@ -116,7 +116,10 @@ bool scheduled_picture_available();
 bool waiting_for_surface();
 enum class PictureAdmission { no_work, deferred, pending, admitted, rejected };
 using PresentationClock = std::chrono::steady_clock;
-PictureAdmission present_scheduled_picture();
+// Even when optional recording is deferred, service completions/recovery.
+// successor_queued is an explicit recovery-only permission to retire an
+// optional selected image before consuming already published successors.
+PictureAdmission present_scheduled_picture(bool allow_record = true,bool successor_queued = false);
 void finish_visual_output();
 #ifdef _WIN32
 void save_vulkan_pipeline_cache();

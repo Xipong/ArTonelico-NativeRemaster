@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -20,6 +22,15 @@ using Lease = std::shared_ptr<const Bytes>;
 // Resident ownership is bounded. An in-flight consumer keeps its lease valid
 // even if a later request evicts it, and no bytes survive a mount replacement.
 class Cache {
+    using Counter = std::atomic<std::uint64_t>;
+    struct Timing {
+        Counter &total;
+        std::chrono::steady_clock::time_point begin=std::chrono::steady_clock::now();
+        ~Timing() {
+            total.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-begin).count(),std::memory_order_relaxed);
+        }
+    };
     struct Job {
         std::promise<Lease> result;
         std::shared_future<Lease> ready;
@@ -46,6 +57,11 @@ class Cache {
     };
 public:
     static constexpr std::size_t default_budget = 64u << 20;
+    struct Stats {
+        std::uint64_t requests{}, hits{}, joined{}, loads{}, evictions{}, validation_failures{}, load_failures{},
+                      read_bytes{}, validate_ns{}, read_ns{}, revalidate_ns{}, join_ns{};
+        std::size_t resident_bytes{}, budget{};
+    };
 
     explicit Cache(std::size_t members, std::size_t budget = default_budget)
         : entries_(members), budget_(budget) {}
@@ -58,8 +74,15 @@ public:
     Lease acquire(std::size_t ordinal, std::size_t bytes, Validate validate, Read read) {
         if (ordinal >= entries_.size() || !bytes)
             throw std::runtime_error("invalid resident archive member");
-        try { validate(); }
-        catch (...) { invalidate(ordinal); throw; }
+        requests_.fetch_add(1,std::memory_order_relaxed);
+        try {
+            const Timing phase{validate_ns_};
+            validate();
+        } catch (...) {
+            validation_failures_.fetch_add(1,std::memory_order_relaxed);
+            invalidate(ordinal);
+            throw;
+        }
         Load load{bytes, nullptr, {}};
         std::shared_future<Lease> pending;
         {
@@ -72,6 +95,7 @@ public:
                     unlink(entry);
                     append(entry);
                 }
+                hits_.fetch_add(1,std::memory_order_relaxed);
                 return entry.resident;
             }
             if (auto *active = entry.loading) {
@@ -79,23 +103,38 @@ public:
                     throw std::runtime_error("pending archive extent changed");
                 // A cold request runs synchronously. Allocate a shared result
                 // only when another caller really joins this particular load.
+                joined_.fetch_add(1,std::memory_order_relaxed);
                 if (active->ready) return *active->ready;
                 if (!active->waiters) active->waiters.emplace();
                 pending = active->waiters->ready;
             } else {
                 entry.loading = &load;
+                loads_.fetch_add(1,std::memory_order_relaxed);
             }
         }
-        if (pending.valid()) return pending.get();
+        if (pending.valid()) {
+            const Timing phase{join_ns_};
+            return pending.get();
+        }
 
         Lease result;
         std::exception_ptr failure;
         try {
             auto staging = std::make_shared<Bytes>(bytes);
-            read(staging->data());
-            validate();
+            {
+                const Timing phase{read_ns_};
+                read(staging->data());
+            }
+            read_bytes_.fetch_add(bytes,std::memory_order_relaxed);
+            {
+                const Timing phase{revalidate_ns_};
+                validate();
+            }
             result = std::move(staging);
-        } catch (...) { failure = std::current_exception(); }
+        } catch (...) {
+            load_failures_.fetch_add(1,std::memory_order_relaxed);
+            failure = std::current_exception();
+        }
 
         Lease retired;
         {
@@ -108,6 +147,7 @@ public:
                 load.ready = &result;
                 while (entry.loading == &load && resident_bytes_ > budget_ - bytes) {
                     retired = remove(*oldest_);
+                    evictions_.fetch_add(1,std::memory_order_relaxed);
                     if (resident_bytes_ <= budget_ - bytes) break;
                     lock.unlock();
                     load.notify(result, failure);
@@ -130,6 +170,17 @@ public:
     std::size_t resident_bytes() const {
         const std::lock_guard lock(mutex_);
         return resident_bytes_;
+    }
+
+    // Snapshot counters independently; in-flight requests may not have
+    // finished all phases. Timings are accumulated wall time, not elapsed
+    // session duration (unrelated I/O may overlap).
+    Stats stats() const {
+        const auto get=[](const Counter &c) {return c.load(std::memory_order_relaxed);};
+        return {get(requests_),get(hits_),get(joined_),get(loads_),get(evictions_),
+                get(validation_failures_),get(load_failures_),get(read_bytes_),
+                get(validate_ns_),get(read_ns_),get(revalidate_ns_),get(join_ns_),
+                resident_bytes(),budget_};
     }
 
 private:
@@ -171,6 +222,8 @@ private:
         return std::move(entry.resident);
     }
 
+    Counter requests_{}, hits_{}, joined_{}, loads_{}, evictions_{}, validation_failures_{}, load_failures_{},
+            read_bytes_{}, validate_ns_{}, read_ns_{}, revalidate_ns_{}, join_ns_{};
     std::vector<Entry> entries_;
     const std::size_t budget_;
     std::size_t resident_bytes_{};

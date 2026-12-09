@@ -4,6 +4,7 @@
 #include "controls.hpp"
 #include "../quickmenu.hpp"
 #include "ps2/system.hpp"
+#include "ps2/disc.hpp"
 #include "ps2/os.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/video.hpp"
@@ -109,7 +110,7 @@ void publish_window_mode() {
         ps2::wake_render_thread();
 }
 
-void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace) {
+PresentationService service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace, bool allow_record,bool successor_queued) {
     using ps2::tail_trace::WindowDecision;
     const auto begin=trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
     WindowDecision result=WindowDecision::unavailable;
@@ -120,7 +121,7 @@ void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace) {
         result=WindowDecision::hidden;
     } else {
         using ps2::renderer::gpu::PictureAdmission;
-        switch (ps2::renderer::gpu::present_scheduled_picture()) {
+        switch (ps2::renderer::gpu::present_scheduled_picture(allow_record,successor_queued)) {
         case PictureAdmission::no_work: result=WindowDecision::no_work; break;
         case PictureAdmission::deferred: result=WindowDecision::capped; break;
         case PictureAdmission::pending: result=WindowDecision::pending; break;
@@ -129,6 +130,7 @@ void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace) {
         }
     }
     if (trace) trace->decision(ps2::picture_frame(),true,result,false,begin,host_presentation::boundary.deadline());
+    return {result==WindowDecision::admitted,result==WindowDecision::capped};
 }
 
 void wait_for_render_event(std::uint32_t ticket, bool held_head, bool awaiting_gpu) {
@@ -186,7 +188,8 @@ bool write_closing_native_snapshot() {
 
 using namespace host_window;
 
-int run_window(const std::function<int()> &emulate) {
+int run_window(const std::function<int()> &emulate,
+               const std::function<int()> &finish_startup) {
     if (!g_frame_log.start()) return 1;
     g_waits.start();
     struct CloseTimingLog { ~CloseTimingLog() { g_frame_log.finish(); } } close_timing_log;
@@ -206,6 +209,9 @@ int run_window(const std::function<int()> &emulate) {
 #ifdef _WIN32
     code_prewarm.finish();
 #endif
+    // Join and publish independently admitted startup inputs before either
+    // runtime owner is created. A failed mount cannot start the EE.
+    if (finish_startup) if (const int error=finish_startup()) return error;
     std::fprintf(stderr, "[window] presenting through the native Vulkan renderer\n");
 #ifdef _WIN32
     const auto dispatch_sent_messages=+[] {
@@ -267,6 +273,7 @@ int run_window(const std::function<int()> &emulate) {
     int result = 0;
     publish_window_mode();
     std::atomic<std::uint32_t> observed_picture{};
+    host_presentation::SourceCatchup source_catchup;
     g_graphics.start(ps2::wake_render_thread,[] {
         ps2::host::reserve_crash_stack();
         ps2::enter_render_thread();
@@ -277,15 +284,26 @@ int run_window(const std::function<int()> &emulate) {
         const auto prior_marker=trace_window || hitch_history ? ps2::picture_frame() : 0;
         const bool trace_prior=trace_window && ps2::tail_trace::includes(prior_marker);
         const auto t0=g_waits.on ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr);
-        const auto budget=host_presentation::boundary.work_budget_ms(1.0);
+        const bool exact_or_interactive=drain_diagnostic_sources ||
+            g_render_window.load(std::memory_order_acquire)!=WindowMode::animating;
+        const auto pending=ps2::pending_source_pictures();
+        const bool allow_record=source_catchup.allow_visual(pending,exact_or_interactive);
+        const auto service=service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr,
+            allow_record,!allow_record && pending>=2 && !exact_or_interactive);
+        if (service.admitted) source_catchup.admitted();
+        // A cap that cannot currently admit a picture must not keep slicing
+        // the mandatory source tape. During recovery keep the full bounded
+        // source slice even when a periodic visual attempt has been offered.
+        const auto budget=source_catchup.source_budget_ms(
+            service.cap_limited ? host_presentation::boundary.work_budget_ms(1.0) : 1.0,
+            service.cap_limited);
         const bool capture_held=ps2::renderer::gpu::capture_source_pending();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         const auto rendered = [&] {
             if (capture_held) return ps2::Rendered::idle;
             const ps2::hitch_history::Scope work("render-turn", "graphics", prior_marker, observed_wake, 0,
                                                 std::chrono::milliseconds(1));
-            return ps2::render_pending(true, {}, budget);
+            return ps2::render_pending(true, {}, budget, source_catchup.source_limit());
         }();
         const bool idle = rendered == ps2::Rendered::idle || ps2::render_waiting(rendered);
         const auto marker = trace_window || hitch_history ? ps2::picture_frame() : 0;
@@ -359,6 +377,10 @@ int run_window(const std::function<int()> &emulate) {
         std::terminate();
     }
     g_graphics.stop();
+    std::fprintf(stderr,"[source-catchup] peak_pending=%llu episodes=%llu deferred_turns=%llu\n",
+        static_cast<unsigned long long>(source_catchup.peak_pending()),
+        static_cast<unsigned long long>(source_catchup.episodes()),
+        static_cast<unsigned long long>(source_catchup.deferred_turns()));
     ps2::enter_render_thread(); // Quiescent graphics ownership returns to SDL for final readback and teardown.
     emulation.join();
     // The EE may finish before the render owner consumes its last source.
@@ -378,6 +400,7 @@ int run_window(const std::function<int()> &emulate) {
     if (!write_closing_native_snapshot() && result == 0) result = 1;
     ps2::renderer::gpu::stop_presentation();
     ps2::renderer::gpu::finish_visual_output();
+    ps2::disc::report_archive_stats();
     ps2::report_render_statistics();
 
     // The EE can complete another card operation after the close request.

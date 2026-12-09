@@ -70,31 +70,63 @@ void close() {
     at1_encounter_hud::bind_installed();
 }
 
-bool open(const std::string &path) {
-    close();
+struct PreparedInstallation::State {
+    std::shared_ptr<at1::data::Layout> layout;
+    at1_encounter_hud::Atlas atlas;
+    std::string path;
+};
+
+PreparedInstallation PreparedInstallation::prepare_path(const std::string &path) {
     try {
         const auto host_path = os::path(path);
         if (upper(os::utf8(host_path.extension())) != ".AT1LAYOUT") {
             std::fprintf(stderr, "[disc] unsupported input %s: expected a .at1layout component index\n", path.c_str());
-            return false;
+            return {};
         }
         auto source = std::make_shared<at1::data::Layout>();
         std::string why;
         if (!source->open(host_path, why)) {
             std::fprintf(stderr, "[disc] %s: %s\n", path.c_str(), why.c_str());
-            return false;
+            return {};
         }
         if (!source->find("SYSTEM.CNF") || !source->find("SLPS_256.04"))
             throw std::runtime_error("missing installed SYSTEM.CNF or boot.elf");
-        g_native_layout = std::move(source);
-        at1_encounter_hud::bind_installed(at1_encounter_hud::Atlas::load(*g_native_layout));
-        std::fprintf(stderr, "[disc] %s: %zu installed files\n", path.c_str(), g_native_layout->component_count());
-        return true;
+        auto atlas = at1_encounter_hud::Atlas::load(*source);
+        PreparedInstallation result;
+        result.state_ = std::make_shared<State>(State{std::move(source), std::move(atlas), path});
+        return result;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[disc] native mount failed: %s\n", error.what());
-        close();
-        return false;
+        return {};
     }
+}
+
+bool PreparedInstallation::commit() {
+    if (!state_) return false;
+    auto accepted = std::exchange(state_, {});
+    g_native_layout = std::move(accepted->layout);
+    at1_encounter_hud::bind_installed(std::move(accepted->atlas));
+    std::fprintf(stderr, "[disc] %s: %zu installed files\n", accepted->path.c_str(), g_native_layout->component_count());
+    return true;
+}
+
+bool open(const std::string &path) {
+    close();
+    return PreparedInstallation::prepare_path(path).commit();
+}
+
+PreparedInstallation prepare_installation(const std::string &directory) {
+    try {
+        return PreparedInstallation::prepare_path(os::utf8(os::path(directory) / "disc.at1layout"));
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "[game-data] %s\n", error.what());
+        return {};
+    }
+}
+
+bool publish_installation(PreparedInstallation prepared) {
+    close();
+    return prepared.commit();
 }
 
 bool open_installation(const std::string &path) {
@@ -115,6 +147,9 @@ void require_installed_game() {
         throw std::runtime_error("[disc] the installed game data is unavailable");
 }
 std::uint64_t mount_revision() { return g_mount; }
+void report_archive_stats() {
+    if (g_native_layout) g_native_layout->report_archive_stats();
+}
 
 NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count) {
     if (!g_native_layout) return {};

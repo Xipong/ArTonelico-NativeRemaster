@@ -9,6 +9,7 @@
 #include <cassert>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -50,7 +51,17 @@ void remount_catalog(const fs::path &first, const fs::path &second) {
     const auto old_bytes = reference(first / "boot.elf", 32, 7);
     assert(disc::find("MODULES/FIXTURE.IRX"));
 
-    assert(catalog.open(second / "disc.at1layout", why) && ps2::host::open_game_data(second));
+    // Startup preparation may finish on another thread while the session's
+    // current mount and its descriptors remain untouched.
+    auto preparing=std::async(std::launch::async,[&] {
+        return disc::prepare_installation(ps2::os::utf8(second));
+    });
+    auto next=preparing.get();
+    assert(next && disc::mount_revision()==old_info->mount && disc::find("MODULES/FIXTURE.IRX"));
+    auto refused=disc::prepare_installation(ps2::os::utf8(second / "missing"));
+    assert(!refused && disc::mount_revision()==old_info->mount && disc::find("MODULES/FIXTURE.IRX"));
+    assert(catalog.open(second / "disc.at1layout", why) && disc::publish_installation(std::move(next)));
+    assert(!next);
     const auto current = disc::find("SLPS_256.04");
     const auto direct = catalog.find("cdrom0:\\SLPS_256.04;1");
     assert(current && direct && current->sector == direct->sector && current->size == direct->size &&
