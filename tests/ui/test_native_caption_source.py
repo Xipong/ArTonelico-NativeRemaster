@@ -1,4 +1,8 @@
-"""Retail author -> native caption values using a minimal outline catalog."""
+"""Retail caption source oracle, plus optional installed menu/System ink gates.
+
+AT1_CAPTION_CATALOG must name the real installed catalog for the optional gates.
+The controlled minimal catalog never substitutes for System caption acceptance.
+"""
 from pathlib import Path
 import os
 import shlex
@@ -10,6 +14,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_screen_ui_units as native
 import instrument_texture_label_units as labels
+import instrument_ui_text_units as ui
 
 
 @pytest.fixture(scope='module')
@@ -18,6 +23,8 @@ def caption_fixture(tmp_path_factory):
     if not raw or not elf.is_file():pytest.skip('requires authenticated retail AT1_GENERATED and AT1_ELF')
     tmp=tmp_path_factory.mktemp('caption-source');raw=Path(raw);image=elf.read_bytes()
     profile,digest=labels.profile();header=labels.prefix(image,profile,digest)
+    ui_profile=ui.load_profile()
+    header+=ui.system_page_prefix(ui.system_page_binding(ui_profile,ui_profile.validate(image)))
     source=(raw/'unit_0005.cpp').read_text();translated=native.instrument_unit('unit_0005.cpp',source,image)
     def block(s,a,b):return s[s.index(f'L_{a:08X}:\n'):s.index(f'L_{b:08X}:\n')]
     header+='\nnamespace caption_aot {using namespace ps2;constexpr unsigned kMaxDepth=192;\n'
@@ -58,3 +65,10 @@ def test_native_caption_source_retail_catalog(caption_fixture):
     if not catalog:pytest.skip('production font/caption acceptance additionally requires AT1_CAPTION_CATALOG')
     binary,elf,_,env=caption_fixture
     subprocess.run([str(binary),str(elf),catalog,'menu-panels'],env=env,check=True,timeout=60)
+
+
+def test_native_system_caption_source_retail_catalog(caption_fixture):
+    catalog=os.environ.get('AT1_CAPTION_CATALOG')
+    if not catalog:pytest.skip('System caption image equivalence requires the real AT1_CAPTION_CATALOG')
+    binary,elf,_,env=caption_fixture
+    subprocess.run([str(binary),str(elf),catalog,'system-root'],env=env,check=True,timeout=60)
