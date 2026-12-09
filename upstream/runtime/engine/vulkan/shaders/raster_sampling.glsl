@@ -588,14 +588,20 @@ vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     if (!linear) return c00;
     uvec2 rem=uvec2(setups[b+46u],setups[b+47u]);
     precise vec2 f=vec2(rem)*(1.0/256.0);
-    // Zero phase needs no adjacent tap, including at the frame edges.
-    ivec2 step=ivec2((rem.x!=0u)?1:0,(rem.y!=0u)?1:0);
-    precise vec4 c10=unpack(convert(tex,target_raw(p.x+step.x,p.y)));
-    precise vec4 c01=unpack(convert(tex,target_raw(p.x,p.y+step.y)));
-    precise vec4 c11=unpack(convert(tex,target_raw(p.x+step.x,p.y+step.y)));
+    // A translated footprint can land exactly on a texel center in either
+    // axis. Do not fetch the same image locations twice in that case.
+    if (rem.x==0u || rem.y==0u) {
+        if (all(equal(rem,uvec2(0)))) return c00;
+        ivec2 step=ivec2(rem.x!=0u,rem.y!=0u);
+        precise vec4 c11=unpack(convert(tex,target_raw(p.x+step.x,p.y+step.y)));
+        return pc_round_sample(c00+(c11-c00)*(f.x+f.y));
+    }
+    precise vec4 c10=unpack(convert(tex,target_raw(p.x+1,p.y)));
+    precise vec4 c01=unpack(convert(tex,target_raw(p.x,p.y+1)));
+    precise vec4 c11=unpack(convert(tex,target_raw(p.x+1,p.y+1)));
     precise vec4 top=c00+(c10-c00)*f.x;
     precise vec4 bottom=c01+(c11-c01)*f.x;
-    return floor(clamp(top+(bottom-top)*f.y+vec4(0.5),vec4(0.0),vec4(255.0)));
+    return pc_round_sample(top+(bottom-top)*f.y);
 }
 
 vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b1, vec2 f) {
