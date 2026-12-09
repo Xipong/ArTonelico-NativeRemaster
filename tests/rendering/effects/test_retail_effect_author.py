@@ -1,7 +1,6 @@
 """Private retail AOT source probe: real authors and writer; no live GPU or game."""
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -14,7 +13,7 @@ sys.path.insert(0, str(ROOT/'tools'))
 from instrument_effect_source_units import authenticate_elf, transform_unit
 
 
-def test_effect_source_trace(tmp_path):
+def test_retail_effect_author(tmp_path):
     elf_path, unit_path = (os.environ.get(name, '') for name in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
     if not elf_path or not unit_path:
         pytest.skip('requires private verified JP ELF and generated AOT')
@@ -58,37 +57,11 @@ def test_effect_source_trace(tmp_path):
                 'c.r[30].d[0]=ld64(c.r[29].w[0]+112); c.r[31].d[0]=ld64(c.r[29].w[0]+120);\n'
                 'set32(c.r[29],c.r[29].w[0]+144); c.pc=c.r[31].w[0]; return;\n'),
     ]))
-    binary = tmp_path/'effect_source_trace_cpu'
+    binary = tmp_path/'retail_effect_author_cpu'
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX',os.environ.get('CXX','clang++')), '-std=c++20', '-O1', '-ffp-contract=off',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(RUNTIME), '-I'+str(tmp_path),
                     '-I'+str(ROOT/'native'), '-I'+str(ENGINE/'include'),
-                    str(ROOT/'tests/rendering/effects/effect_source_trace_cpu.cpp'),
+                    str(ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp'),
                     str(ENGINE/'effect_wave.cpp'), '-o', str(binary)], check=True)
-    def run(value):
-        result = subprocess.run([str(binary),str(elf)], text=True, capture_output=True, timeout=20,
-                                env={**os.environ,'AT1_EFFECT_SOURCE_TRACE':value})
-        assert result.returncode == 0, result.stdout + result.stderr
-        return result
-    disabled = run('102:102')
-    assert disabled.stderr == ''
-    traced = run('100:105')
-    assert traced.stdout == disabled.stdout
-    witnesses = traced.stdout.splitlines()
-    lines = traced.stderr.splitlines()
-    assert len(lines)==10 and len(witnesses)==6
-    for axis in range(2):
-        wrapper, wave, *geometry = lines[axis*5:axis*5+5]
-        n = axis+1
-        assert re.search(rf'kind=wrapper ee=101 id={n} .*count=1 ',wrapper)
-        assert re.search(rf'kind=wave ee=101 id={n} wave={n} axis={axis} .*params=0,5,4 size=16,8 ',wave)
-        for i, row in enumerate(geometry):
-            original = witnesses[axis*3+i].split(' xy=',1)[1]
-            assert f'kind=vertices ee=101 id={n} wave={n} ordinal={i} ' in row
-            assert 'projected=0 culled=0' in row
-            assert row.endswith(' xy='+original)
-    for bad in ('100:99','1:257','1:1:1'):
-        assert run(bad).stderr==''
-    result = subprocess.run([str(binary), str(elf), 'typed'], text=True, capture_output=True,
-                            timeout=20, env={**os.environ,'AT1_EFFECT_SOURCE_TRACE':''})
-    assert result.returncode==0, result.stdout+result.stderr
-    assert result.stderr==''
+    for args in ([], ['typed']):
+        subprocess.run([binary, elf, *args], check=True, timeout=20)

@@ -22,7 +22,7 @@ void cdvd_state(ps2::state::Stream &s);
 void cdvdfsv_state(ps2::state::Stream &s);
 
 enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
-enum WaitKind { kWaitNone, kWaitSleep, kWaitDelay, kWaitSema, kWaitEvent, kWaitMbx, kWaitFpl, kWaitVblank, kWaitRpc, kWaitHle, kWaitVpl };
+enum WaitKind { kWaitNone, kWaitSleep, kWaitDelay, kWaitSema, kWaitEvent, kWaitVblank = 7, kWaitRpc, kWaitHle };
 
 struct Thread {
     int id{};
@@ -38,7 +38,6 @@ struct Thread {
     std::uint32_t rpc_queue{};
     std::uint32_t rpc_server{};
     std::uint32_t event_bits{}, event_mode{}, event_result{};
-    std::uint32_t message_out{};
     bool suspended{};
     std::function<void()> on_exit;
 };
@@ -127,8 +126,6 @@ struct Module {
     std::uint32_t base, size, entry, gp;
 };
 const std::map<int, Module> &modules();
-using HleModuleStart = std::function<void()>;
-void register_hle_module(const std::string &name, HleModuleStart start);
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode);
 void release_interrupt(unsigned line);

@@ -80,7 +80,7 @@ void make_elf() {
 
 void open_disc() {
     make_elf();
-    installed_disc_fixture::open({}, "BOOT2 = cdrom0:\\SLPS_256.04;1\r\n", g_elf);
+    installed_disc_fixture::open(g_elf);
 }
 
 bool segment_in_place() {

@@ -200,7 +200,7 @@ def run(layout: Path):
     exe = game / "ArTonelico.exe"
     compiler = [str(cxx), *(v for v in builder.FLAGS if v != "-municode"),
                 "-DAT1_EMBEDDED_PLAYER", builder.winpath(PROJECT / "native/port_launcher.cpp"),
-                builder.winpath(callback), "-lbcrypt", "-lshell32", "-luser32",
+                builder.winpath(callback), "-lshell32", "-luser32",
                 "-o", builder.winpath(exe)]
     subprocess.run(compiler, check=True, env=builder.windows_env(out), timeout=150)
     gui = builder.pe_info(exe)

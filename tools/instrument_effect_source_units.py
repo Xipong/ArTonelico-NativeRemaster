@@ -1,18 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only retail effect-author feed and trace in a private AOT candidate.
-
-Apply only to a fresh private generated tree. The trace is disabled unless the
-child process receives AT1_EFFECT_SOURCE_TRACE=first:last (EE frames).
-The independent typed feed is disabled unless the EE thread installs a sink.
-These are observation hooks. 0x17f244/0x17f1a0 open capture, not replacement;
-publication happens after the original author returns. A PLAYER cut needs a
-preflight/commit boundary before the first original submission, ownership of
-every clear/paint/repaint and every consumer of each generation (including
-mode 17's standalone 0x1799b0 route), and preservation of ordered scene/depth
-writes and surviving actor, allocator and render-state side effects. A refusal
-must leave the whole original route intact. Verify both live routes with one
-owner per pass and no double submission before enabling it.
-"""
+"""Bind retail effect-author callbacks to a private AOT build for reference comparisons."""
 import argparse
 from hashlib import sha256
 import json
@@ -26,15 +13,6 @@ UNIT_PINS = {
     'unit_0016.cpp': '6eee63d10c1166845049a93a5105f2ebc3b9572163a8fded4add17bebfe8e9af',
     'unit_001E.cpp': '38fe9617c78a37a2b8d01430df91aa16a168a45a1ea3673e843369fc47ec0aef',
     'unit_001F.cpp': 'ade412d456fc004f9d3125e789b0044b462b54fe620712c63c3890ce82fb3003',
-}
-INCLUDE = '#include "at1_effect_source_trace.hpp"\n'
-AUTHOR_INCLUDE = '#include "at1_effect_author.hpp"\n'
-SITES = {
-    'unit_0004.cpp': ((0x1119f0, 'vertex_pair(c, false)'),),
-    'unit_0016.cpp': ((0x158038, 'vertex_pair(c, true)'),),
-    'unit_001E.cpp': ((0x17abd8, 'wrapper(c)'), (0x17b1a4, 'wrapper_end(c)'),
-                     (0x17bb2c, 'wave_begin(c, 0)'), (0x17bf44, 'wave_begin(c, 1)')),
-    'unit_001F.cpp': ((0x17f0bc, 'dispatch_effect(c)'),),
 }
 PAINT = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x0017AD90u);'
 DIRECT_PAINT = '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00179BC4u);'
@@ -91,21 +69,17 @@ def transform_unit(name, source):
     if sha256(source).hexdigest() != UNIT_PINS[name]:
         raise ValueError(f'effect-source AOT input drift: {name}')
     text = source.decode('ascii')
-    for namespace, sites in (('at1_effect_source_trace', SITES), ('at1_effect_author', AUTHOR_SITES)):
-        for pc, call in sites.get(name, ()):
-            anchor = f'\nL_{pc:08X}:\n'
-            if text.count(anchor) != 1:
-                raise ValueError(f'effect-source label drift: 0x{pc:x}')
-            text = text.replace(anchor, f'{anchor}    ps2::{namespace}::{call};\n', 1)
+    for pc, call in AUTHOR_SITES.get(name, ()):
+        anchor = f'\nL_{pc:08X}:\n'
+        if text.count(anchor) != 1:
+            raise ValueError(f'effect-source label drift: 0x{pc:x}')
+        text = text.replace(anchor, f'{anchor}    ps2::at1_effect_author::{call};\n', 1)
     if name == 'unit_001E.cpp':
         for anchor in (PAINT, DIRECT_PAINT):
             if text.count(anchor) != 1:
                 raise ValueError('effect-source paint call drift')
-            hook='    ps2::at1_effect_author::paint(c);\n'
-            if anchor==PAINT:
-                hook+='    ps2::at1_effect_source_trace::paint(c);\n'
-            text=text.replace(anchor,hook+anchor,1)
-    return (AUTHOR_INCLUDE+INCLUDE+text).encode('ascii')
+            text = text.replace(anchor, '    ps2::at1_effect_author::paint(c);\n' + anchor, 1)
+    return ('#include "at1_effect_author.hpp"\n' + text).encode('ascii')
 
 
 def prepare(source, output, elf):

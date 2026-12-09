@@ -9,6 +9,16 @@ struct RowDraw { std::uint32_t pc{}, stack{}, sprite{}; };
 struct FinishDraw { std::uint32_t pc{}, widget{}, stack{}; };
 struct Read { std::uint32_t pc{}, selector{}, stack{}, return_pc{}; };
 
+struct Update { std::uint32_t pc{},owner{}; };
+
+template<class State,std::size_t Rows>
+struct ListSnapshot : State {
+    Viewport viewport{};
+    std::uint64_t frame{};
+    ::at1::source_ui::ListRecords records;
+    std::array<ListRow,Rows> rows{};
+};
+
 // The original selector and focus setter are shared by Items, Recipe and Shop.
 // Each adapter authenticates its own owner, call site and current list records.
 template<class Snapshot, class Action>

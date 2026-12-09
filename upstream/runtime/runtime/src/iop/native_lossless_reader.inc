@@ -33,17 +33,21 @@ struct Source {
         modified=std::filesystem::last_write_time(path,ec);if(ec)return false;
         close();return true;
     }
+    void open_flac(const std::filesystem::path &input) {
+#ifdef _WIN32
+        FILE *stream = _wfopen(input.c_str(), L"rb");
+#else
+        FILE *stream = fopen(input.c_str(), "rb");
+#endif
+        flac.reset(drflac_open_file_handle(stream));
+    }
     bool reopen() {
         std::error_code ec;
         if(std::filesystem::canonical(path,ec)!=path||ec)return false;
         if(std::filesystem::file_size(path,ec)!=physical_bytes||ec)return false;
         if(std::filesystem::last_write_time(path,ec)!=modified||ec)return false;
         if(is_flac) {
-#ifdef _WIN32
-            flac.reset(drflac_open_file_w(path.c_str(),nullptr));
-#else
-            flac.reset(drflac_open_file(path.c_str(),nullptr));
-#endif
+            open_flac(path);
             if(!flac||flac->channels!=2||flac->sampleRate!=48000||flac->bitsPerSample!=source_bits||flac->totalPCMFrameCount!=frames){close();return false;}
         } else {file.open(path,std::ios::binary);if(!file){close();return false;}}
         return true;

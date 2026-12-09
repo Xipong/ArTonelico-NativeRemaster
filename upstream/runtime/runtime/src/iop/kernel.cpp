@@ -148,7 +148,6 @@ std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
 
 std::map<std::string, std::uint32_t> g_hle_versions;
 std::map<std::string, std::uint32_t> g_libraries;
-std::map<std::string, HleModuleStart> g_hle_modules;
 std::map<int, Module> g_modules;
 std::map<int, std::string> g_module_paths;  // the path a module was linked from (argv[0] of its start routine); not part of a save state
 int g_next_module = 1;
@@ -611,7 +610,6 @@ std::uint32_t guest_export(const std::string &name, unsigned ordinal) {
 
 const std::map<int, Module> &modules() { return g_modules; }
 
-void register_hle_module(const std::string &name, HleModuleStart start) { g_hle_modules[name] = std::move(start); }
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode) {
     if (g_trace_modules) std::fprintf(stderr, "[iop] interrupt %u -> 0x%08X (arg 0x%X)\n", line, handler, arg);
@@ -654,7 +652,6 @@ void boot() {
     g_hle_stubs.clear();
     g_hle_versions.clear();
     g_libraries.clear();
-    g_hle_modules.clear();
     g_modules.clear();
     g_module_paths.clear();
     g_current_thread = nullptr;
@@ -779,26 +776,9 @@ void dump() {
 
 void raise_interrupt(unsigned line) { hw::raise_interrupt(line); }
 
-std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std::string &path, const std::string &args,
-                                std::function<void(int, int)> done) {
-    using namespace kernel;
-    const std::string name = module_name_of(path);
-    auto hle = g_hle_modules.find(name);
-    if (hle != g_hle_modules.end()) {
-        if (g_trace_modules) std::fprintf(stderr, "[iop] %s handled natively\n", name.c_str());
-        const int id = g_next_module++;
-        g_modules[id] = Module{id, name, 0, 0, 0, 0};
-        if (hle->second) hle->second();
-        if (done) done(id, 0);
-        return id;
-    }
-    const std::int32_t id = link_module(data, path);
-    if (id < 0) return id;
-    start_module(id, args, std::move(done));
-    return id;
-}
+namespace {
 
-// Link a module into IOP memory without running it (modload's LoadModuleBuffer links, StartModule runs it later); -1 when it is refused.
+// Link a retail IRX into IOP memory.
 std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::string &path) {
     using namespace kernel;
     const std::string name = module_name_of(path);
@@ -865,15 +845,14 @@ std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::strin
     return id;
 }
 
-// Run the start routine of a linked module on a thread of its own; `done(module, result)` is called when it returns. False when there
-// is no such module or it has nothing to run (a module handled natively).
-bool start_module(int id, const std::string &args, std::function<void(int, int)> done) {
+// Run the linked module on its own thread and report the start routine's result when it returns.
+void start_module(int id, const std::string &args, std::function<void(int, int)> done) {
     using namespace kernel;
-    const auto found = g_modules.find(id);
-    if (found == g_modules.end() || !found->second.entry) return false;
-    const std::uint32_t entry = found->second.entry, gp = found->second.gp;
+    const Module &module = g_modules.at(id);
+    if (!module.entry) return;
+    const std::uint32_t entry = module.entry, gp = module.gp;
     const auto known = g_module_paths.find(id);
-    std::vector<std::string> argv{known != g_module_paths.end() ? known->second : found->second.name};
+    std::vector<std::string> argv{known != g_module_paths.end() ? known->second : module.name};
     std::size_t start = 0;
     while (start < args.size()) {
         const auto end = args.find('\0', start);
@@ -905,7 +884,16 @@ bool start_module(int id, const std::string &args, std::function<void(int, int)>
         }
     };
     start_thread(tid, static_cast<std::uint32_t>(argv.size()), argv_at);
-    return true;
+}
+
+}  // namespace
+
+std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std::string &path, const std::string &args,
+                                std::function<void(int, int)> done) {
+    const std::int32_t id = link_module(data, path);
+    if (id < 0) return id;
+    start_module(id, args, std::move(done));
+    return id;
 }
 
 void set_trace(bool modules_on, bool hle_on) {
@@ -943,7 +931,8 @@ void state(ps2::state::Stream &s) {
         s.pod(t.event_bits);
         s.pod(t.event_mode);
         s.pod(t.event_result);
-        s.pod(t.message_out);
+        std::uint32_t mailbox_output = 0;  // reserved in the thread state layout
+        s.pod(mailbox_output);
         s.pod(t.suspended);
     });
     s.map(g_modules, [&s](Module &m) {

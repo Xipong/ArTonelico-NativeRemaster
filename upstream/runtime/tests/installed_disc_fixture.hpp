@@ -15,9 +15,8 @@
 namespace installed_disc_fixture {
 // Standalone component tests use the same named Layout admission as PLAYER.
 // This constructs files; it neither parses ISO metadata nor injects a reader.
-inline void open(std::span<const std::uint8_t> prefix = {},
-                 std::string cnf = "BOOT2 = cdrom0:\\SLPS_256.04;1\r\n",
-                 std::span<const std::uint8_t> resource = {}) {
+inline void open(std::span<const std::uint8_t> resource = {},
+                 std::string cnf = "BOOT2 = cdrom0:\\SLPS_256.04;1\r\n") {
     namespace fs = std::filesystem;
     struct Storage {
         fs::path root = fs::temp_directory_path() / ("at1-installed-fixture-" + std::to_string(
@@ -46,8 +45,6 @@ inline void open(std::span<const std::uint8_t> prefix = {},
             append("_disc/gap-" + std::to_string(gap++) + ".bin", zeros);
         }
     };
-    if (!prefix.empty()) append("_disc/gap-" + std::to_string(gap++) + ".bin", prefix);
-    align();
     append("system/SYSTEM.CNF", {reinterpret_cast<const std::uint8_t *>(cnf.data()), cnf.size()});
     align();
     std::vector<std::uint8_t> elf(64);

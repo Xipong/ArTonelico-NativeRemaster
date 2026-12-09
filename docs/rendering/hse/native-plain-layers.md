@@ -141,7 +141,7 @@ python -B tests/run_portable.py --compiler clang++ --aot \
   --suite test_game_source_bindings.py --suite test_instrumentation_composition.py \
   --suite test_instrument_authored_effect.py --suite test_effect_recipe.py \
   --suite test_effect_plain_plan.py --suite test_effect_projected_hse.py \
-  --suite test_effect_projection.py --suite test_effect_source_trace.py \
+  --suite test_effect_projection.py --suite test_retail_effect_author.py \
   --suite test_effect_surface_source.py \
   --output "$results"
 

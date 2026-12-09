@@ -24,12 +24,7 @@ struct ListState {
     std::uint16_t selector_flags{};
     std::array<std::uint32_t, 2> layout{};
 };
-struct Snapshot : ListState {
-    Viewport viewport{};
-    std::uint64_t frame{};
-    ::at1::source_ui::ListRecords records;
-    std::array<Row, 5> rows{};
-};
+struct Snapshot : at1_pointer::ListSnapshot<ListState,5> {};
 bool same_surface(const Snapshot&,const Snapshot&);
 struct Action {ActionKind kind{};int ordinal{-1},item_id{-1};std::uint32_t setter_pc{},widget{};};
 class Bridge : public at1_pointer::ListBridge<Snapshot, Action> {

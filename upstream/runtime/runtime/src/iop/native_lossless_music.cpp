@@ -12,7 +12,6 @@
 #include <map>
 
 #define DR_FLAC_IMPLEMENTATION
-#define DR_FLAC_NO_OGG
 #include "vendor/dr_flac.h"
 
 namespace ps2::iop::native_music {
@@ -79,11 +78,7 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     std::array<unsigned char,40> b{};
     if(!s.read(0,b.data(),12)) return false;
     if(tag(b.data(),"fLaC")) {
-#ifdef _WIN32
-        s.flac.reset(drflac_open_file_w(path.c_str(),nullptr));
-#else
-        s.flac.reset(drflac_open_file(path.c_str(),nullptr));
-#endif
+        s.open_flac(path);
         if(!s.flac||s.flac->channels!=2||s.flac->sampleRate!=48000||
            (s.flac->bitsPerSample!=16&&s.flac->bitsPerSample!=24)||!s.flac->totalPCMFrameCount) return false;
         s.source_bits=s.flac->bitsPerSample;

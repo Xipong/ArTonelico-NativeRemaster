@@ -3,7 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
-#include <bcrypt.h>
+#include "at1_sha256.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -173,29 +173,14 @@ std::string hash_boot_elf(Reader &reader) {
     reader.read_next(data.data(), count);
     require(std::memcmp(data.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && data[18] == 8 && data[19] == 0,
             "boot.elf is not a little-endian MIPS ELF32");
-    struct CngHash {
-        BCRYPT_ALG_HANDLE alg = nullptr;
-        BCRYPT_HASH_HANDLE hash = nullptr;
-        ~CngHash() {
-            if (hash) BCryptDestroyHash(hash);
-            if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-        }
-    } digest;
-    require(BCryptOpenAlgorithmProvider(&digest.alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0, "CNG SHA256 unavailable");
-    NTSTATUS status = BCryptCreateHash(digest.alg, &digest.hash, nullptr, 0, nullptr, 0, 0);
-    require(status == 0, "CNG hash creation failed");
-    for (;;) {
-        status = BCryptHashData(digest.hash, data.data(), count, 0);
-        if (status != 0 || reader.bytes_read == reader.size) break;
+    at1::identity::Sha256 digest;
+    digest.update(data);
+    while (reader.bytes_read < reader.size) {
         count = uint32_t(std::min<uint64_t>(chunk_bytes, reader.size - reader.bytes_read));
         reader.read_next(data.data(), count);
+        digest.update(std::span(data).first(count));
     }
-    unsigned char value[32]{};
-    if (status == 0) status = BCryptFinishHash(digest.hash, value, 32, 0);
-    require(status == 0, "CNG hashing failed");
-    std::string out; const char *hex = "0123456789abcdef";
-    for (auto c : value) { out += hex[c >> 4]; out += hex[c & 15]; }
-    return out;
+    return at1::identity::hex(digest.finish());
 }
 // Microsoft C/C++ argv quoting, including embedded quotes and terminal backslashes.
 W quote(const W &s) {

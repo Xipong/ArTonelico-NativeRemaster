@@ -1,7 +1,7 @@
 // No game data: pointers and sizes a game (or a damaged module) passes to the IOP's libraries and to the SIF must never write or
 // read past the IOP's 2 MiB or the EE's 32 MiB, nor ask the host for gigabytes. Each bad call is cut or refused (with a log line);
 // each matching good call must still do exactly what it did before. Covers sysclib (memcpy, memset, bcmp, bzero, strcpy, strcat),
-// ioman read, modload ReferModuleStatus, sifman sceSifSetDma, sifcmd sceSifSendCmd / sceSifGetOtherData, cdvdman sceCdRead, the
+// ioman read, sifman sceSifSetDma, sifcmd sceSifSendCmd / sceSifGetOtherData, cdvdman sceCdRead, the
 // EE's sceSifSetDma, the loadfile server (a module handed over from memory whose headers lie past the end), the fileio read and
 // the cdvdfsv read to EE memory. The memories' padding bytes are filled with a pattern that must survive.
 // Build: ninja ps2iopboundstest, run build/.../ps2iopboundstest (prints "iop bounds: 0 failed").
@@ -35,7 +35,6 @@ struct Library { const char *name; std::vector<unsigned> functions; };
 const std::vector<Library> kLibraries{
     {"sysclib", {12, 14, 15, 17, 20, 23}},
     {"ioman", {6}},
-    {"modload", {17}},
     {"sifman", {7}},
     {"sifcmd", {12, 23}},
     {"cdvdman", {6, 28}},
@@ -154,13 +153,10 @@ int main() {
     call("sysclib", 15, {kIop - 4, 0x100, 0x1000});
     check(padding_intact(), "bcmp past the end does not crash");
 
-    // ---- ioman, modload ----
+    // ---- ioman ----
     auto t0 = std::chrono::steady_clock::now();
     check(static_cast<std::int32_t>(call("ioman", 6, {999, 0x6000, 0xFFFFFFFFu})) < 0, "ioman read of a bad fd fails");
     check(seconds_since(t0) < 1.0, "ioman read of 4 GiB does not allocate 4 GiB first");
-    check(call("modload", 17, {static_cast<std::uint32_t>(module_id), kIop - 8}) == 0, "ReferModuleStatus answers");
-    check(padding_intact(), "ReferModuleStatus at the end of memory stays inside it");
-
     // ---- sifman sceSifSetDma (IOP to EE) ----
     std::memset(ps2::g_ram + 0x100000, 0x77, 0x2000);
     for (std::uint32_t i = 0; i < 16; ++i) iop::g_ram[kIop - 16 + i] = 0x11;
@@ -217,17 +213,18 @@ int main() {
     // ---- the fileio read and the cdvdfsv read to EE memory, with sizes of 4 GiB / 4 G sectors (8 TB asked of the host) ----
     std::vector<std::uint8_t> disc_image(iop::kRamSize, 0x5E);
     installed_disc_fixture::open(disc_image);
+    const auto source = ps2::disc::find("MODULES/FIXTURE.IRX").value();
     ee_put32(kArgs, 999); ee_put32(kArgs + 4, 0x1000000); ee_put32(kArgs + 8, 0xFFFFFFFFu);
     t0 = std::chrono::steady_clock::now();
     ee_call(0x80000001u, 2, kArgs, 0x10, kRecv, 4);
     check(seconds_since(t0) < 1.0 && padding_intact(), "a fileio read of 4 GiB is cut to EE memory");
-    ee_put32(kArgs, 0); ee_put32(kArgs + 4, 0xFFFFFFFFu); ee_put32(kArgs + 8, 0x1F00000);
+    ee_put32(kArgs, source.sector); ee_put32(kArgs + 4, 0xFFFFFFFFu); ee_put32(kArgs + 8, 0x1F00000);
     ee_call(0x80000595u, 1, kArgs, 0x10, kRecv, 4);
     for (int i = 0; i < 50; ++i) iop::run(4'000'000);
     check(padding_intact() && ps2::g_ram[0x1F00000] == 0x5E, "a cdvdfsv read of 4 G sectors is cut at the end of EE memory");
 
     // ---- the last ones write over the whole IOP memory (the module and the stacks), so nothing runs on the IOP after them ----
-    check(call("cdvdman", 6, {0, 0xFFFFFFFFu, 0x10000, 0}) == 1, "sceCdRead of 4 G sectors starts");
+    check(call("cdvdman", 6, {source.sector, 0xFFFFFFFFu, 0x10000, 0}) == 1, "sceCdRead of 4 G sectors starts");
     for (int i = 0; i < 200 && call("cdvdman", 28, {}) != 0x0Au; ++i) iop::run(4'000'000);
     check(call("cdvdman", 28, {}) == 0x0Au, "sceCdRead of 4 G sectors is cut to 2 MiB and finishes");
     check(padding_intact() && iop::g_ram[0x10000] == 0x5E, "sceCdRead of 4 G sectors stays inside IOP memory");

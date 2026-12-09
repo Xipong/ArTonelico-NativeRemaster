@@ -176,7 +176,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
     producer = (units/'unit_0015.cpp').read_text('ascii')
     projection_entry = body(producer, 0x157FC8)
     assert sha256(projection_entry.encode('ascii')).hexdigest() == 'da2b1bfae547588c782f653a1e13f7c8497f755176679f36407ba57da21b5b57'
-    trace = (ROOT/'tests/rendering/effects/effect_source_trace_cpu.cpp').read_text('ascii')
+    trace = (ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp').read_text('ascii')
     harness = trace[:trace.index('\nstatic void typed_test()')]
     hse_tail = ('L_00126410:\nL_00126EDC:\nL_00126EE0:\nL_00126EE4:\n'
                 'for (unsigned i=16;i<=23;++i) c.r[i].d[0]=ld64(c.r[29].w[0]+48+8*(i-16));\n'

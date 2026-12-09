@@ -7,13 +7,13 @@
 #include "ps2/system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <map>
-#include <memory>
-#include <set>
+#include <stdexcept>
 #include <vector>
 
 // Guest pointers and sizes that reach past the end of a memory. Real games never pass such values; a bad call or a damaged module
@@ -59,16 +59,8 @@ namespace {
 constexpr int kErrorUnknownThread = -407;
 constexpr int kErrorUnknownSema = -408;
 constexpr int kErrorUnknownEvent = -409;
-constexpr int kErrorUnknownMbx = -410;
-constexpr int kErrorUnknownFpl = -412;
-constexpr int kErrorUnknownVpl = -411;
-constexpr int kErrorWaitDelete = -425;
 constexpr int kErrorSemaZero = -419;
 constexpr int kErrorEventCondition = -421;
-constexpr int kErrorMbxNone = -424;
-constexpr int kErrorNoMemory = -400;
-constexpr int kErrorUnknownModule = -202;
-constexpr int kErrorIllegalObject = -201;
 
 std::uint32_t arg(const Cpu &c, int i) { return i < 4 ? c.r[4 + i] : read32(c.r[29] + 16u + static_cast<std::uint32_t>(i - 4) * 4u); }
 
@@ -149,31 +141,6 @@ struct EventFlag {
     std::deque<int> waiters;
 };
 
-struct Mbx {
-    std::uint32_t attr, option;
-    std::deque<std::uint32_t> messages;
-    std::deque<int> waiters;
-};
-
-struct Fpl {
-    std::uint32_t attr, option, block_size, blocks, base;
-    std::vector<std::uint32_t> free;
-    std::deque<int> waiters;
-};
-
-struct VplWaiter {
-    int thread;
-    std::uint32_t size;
-};
-
-struct Vpl {
-    std::uint32_t attr, option, base, size;
-    std::map<std::uint32_t, std::uint32_t> blocks;
-    std::deque<VplWaiter> waiters;
-};
-
-std::map<int, Vpl> g_vpls;
-
 struct VblankHandler {
     int edge;
     std::uint32_t handler, arg;
@@ -186,9 +153,6 @@ struct Alarm {
 
 std::map<int, Sema> g_semas;
 std::map<int, EventFlag> g_events;
-std::map<int, Mbx> g_mbxs;
-std::map<int, Fpl> g_fpls;
-std::map<std::uint32_t, std::set<std::uint32_t>> g_heaps;
 std::vector<VblankHandler> g_vblank_handlers;
 std::vector<int> g_vblank_start_waiters, g_vblank_end_waiters;
 std::map<std::uint64_t, Alarm> g_alarms;
@@ -239,24 +203,6 @@ void set_event(Cpu &c, int id, std::uint32_t bits, bool from_interrupt) {
         } else {
             ++w;
         }
-    }
-}
-
-void send_mbx(Cpu &c, int id, std::uint32_t message, bool from_interrupt) {
-    auto it = g_mbxs.find(id);
-    if (it == g_mbxs.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx); return; }
-    Mbx &m = it->second;
-    c.r[2] = 0;
-    if (!m.waiters.empty()) {
-        const int t = m.waiters.front();
-        m.waiters.pop_front();
-        if (Thread *th = thread(t)) {
-            if (th->message_out) write32(th->message_out, message);
-            wake(*th, 0);
-        }
-        if (!from_interrupt) reschedule();
-    } else {
-        m.messages.push_back(message);
     }
 }
 
@@ -430,9 +376,6 @@ int sdk_wait_type(WaitKind kind) {
     case kWaitDelay: return 2;
     case kWaitSema: return 3;
     case kWaitEvent: return 4;
-    case kWaitMbx: return 5;
-    case kWaitVpl: return 6;
-    case kWaitFpl: return 7;
     default: return 1;  // the waits this kernel uses inside its own libraries (vblank, SIF RPC): a sleep as far as a game can tell
     }
 }
@@ -707,7 +650,7 @@ void install_thbase() {
 
     // 47 GetThreadmanIdList(type, buf, bufsize, *count): writes up to bufsize ids to buf and returns how many it wrote; *count (if
     // not NULL) gets the number that exist. type 1..9 is TMID_Thread, Semaphore, EventFlag, Mbox, Vpl, Fpl, SleepThread, DelayThread,
-    // DormantThread (xthbase.h); any other value is the id of a semaphore, event flag, mailbox, variable or fixed pool and lists the
+    // DormantThread (xthbase.h); any other value is the id of a semaphore or event flag and lists the
     // threads waiting on it, KE_ILLEGAL_TYPE (-431) when it is none of those (thbase.c). Object ids here are small numbers, so the
     // first nine objects of a game share their id with a TMID_ type; the type wins, as the ids of the console are far above 9.
     def("thbase", 47, "GetThreadmanIdList", [](Cpu &c) {
@@ -727,9 +670,7 @@ void install_thbase() {
         case 1: threads_where([](const Thread &) { return true; }); break;
         case 2: keys(g_semas); break;
         case 3: keys(g_events); break;
-        case 4: keys(g_mbxs); break;
-        case 5: keys(g_vpls); break;
-        case 6: keys(g_fpls); break;
+        case 4: case 5: case 6: break;  // no mailbox or pool objects
         case 7: threads_where([](const Thread &t) { return waiting(t) && t.wait == kWaitSleep; }); break;
         case 8: threads_where([](const Thread &t) { return waiting(t) && t.wait == kWaitDelay; }); break;
         case 9: threads_where([](const Thread &t) { return t.status == kDormant; }); break;
@@ -737,9 +678,6 @@ void install_thbase() {
             WaitKind kind = kWaitNone;
             if (g_semas.count(type)) kind = kWaitSema;
             else if (g_events.count(type)) kind = kWaitEvent;
-            else if (g_mbxs.count(type)) kind = kWaitMbx;
-            else if (g_vpls.count(type)) kind = kWaitVpl;
-            else if (g_fpls.count(type)) kind = kWaitFpl;
             if (kind == kWaitNone) { c.r[2] = static_cast<std::uint32_t>(-431); return; }
             threads_where([kind, type](const Thread &t) { return waiting(t) && t.wait == kind && t.wait_id == type; });
         }
@@ -872,196 +810,6 @@ void install_thevent() {
     };
     def("thevent", 13, "ReferEventFlagStatus", refer);
     def("thevent", 14, "iReferEventFlagStatus", refer);
-}
-
-void install_thmsgbx() {
-    register_hle_library("thmsgbx", 0x0101);
-    def("thmsgbx", 4, "CreateMbx", [](Cpu &c) {
-        const std::uint32_t p = arg(c, 0);
-        const int id = g_next_object++;
-        g_mbxs[id] = Mbx{read32(p), read32(p + 4), {}, {}};
-        c.r[2] = static_cast<std::uint32_t>(id);
-    });
-    def("thmsgbx", 5, "DeleteMbx", [](Cpu &c) { g_mbxs.erase(static_cast<int>(arg(c, 0))); c.r[2] = 0; });
-    def("thmsgbx", 6, "SendMbx", [](Cpu &c) { send_mbx(c, static_cast<int>(arg(c, 0)), arg(c, 1), false); });
-    def("thmsgbx", 7, "iSendMbx", [](Cpu &c) { send_mbx(c, static_cast<int>(arg(c, 0)), arg(c, 1), true); });
-    def("thmsgbx", 8, "ReceiveMbx", [](Cpu &c) {
-        auto it = g_mbxs.find(static_cast<int>(arg(c, 1)));
-        if (it == g_mbxs.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx); return; }
-        c.r[2] = 0;
-        if (!it->second.messages.empty()) {
-            write32(arg(c, 0), it->second.messages.front());
-            it->second.messages.pop_front();
-            return;
-        }
-        Thread *t = current();
-        if (!t) return;
-        t->message_out = arg(c, 0);
-        it->second.waiters.push_back(t->id);
-        block(c, kWaitMbx, it->first);
-    });
-    def("thmsgbx", 9, "PollMbx", [](Cpu &c) {
-        auto it = g_mbxs.find(static_cast<int>(arg(c, 1)));
-        if (it == g_mbxs.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx); return; }
-        if (it->second.messages.empty()) { c.r[2] = static_cast<std::uint32_t>(kErrorMbxNone); return; }
-        write32(arg(c, 0), it->second.messages.front());
-        it->second.messages.pop_front();
-        c.r[2] = 0;
-    });
-    auto refer = [](Cpu &c) {
-        const auto it = g_mbxs.find(static_cast<int>(arg(c, 0)));
-        if (it == g_mbxs.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx); return; }
-        const std::uint32_t status = arg(c, 1);
-        write32(status + 0u, it->second.attr);
-        write32(status + 4u, it->second.option);
-        write32(status + 8u, static_cast<std::uint32_t>(it->second.waiters.size()));
-        write32(status + 12u, static_cast<std::uint32_t>(it->second.messages.size()));
-        write32(status + 16u, it->second.messages.empty() ? 0u : it->second.messages.front());
-        write32(status + 20u, 0u);
-        write32(status + 24u, 0u);
-        c.r[2] = 0;
-    };
-    def("thmsgbx", 11, "ReferMbxStatus", refer);
-    def("thmsgbx", 12, "iReferMbxStatus", refer);
-}
-
-void install_thfpool() {
-    register_hle_library("thfpool", 0x0101);
-    def("thfpool", 4, "CreateFpl", [](Cpu &c) {
-        const std::uint32_t p = arg(c, 0);
-        Fpl f{read32(p), read32(p + 4), (read32(p + 8) + 3u) & ~3u, read32(p + 12), 0, {}, {}};
-        f.base = alloc(f.block_size * f.blocks);
-        if (!f.base) { c.r[2] = static_cast<std::uint32_t>(kErrorNoMemory); return; }
-        for (std::uint32_t i = f.blocks; i-- > 0;) f.free.push_back(f.base + i * f.block_size);
-        const int id = g_next_object++;
-        g_fpls[id] = f;
-        c.r[2] = static_cast<std::uint32_t>(id);
-    });
-    def("thfpool", 5, "DeleteFpl", [](Cpu &c) {
-        auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
-        if (it != g_fpls.end()) { free(it->second.base); g_fpls.erase(it); }
-        c.r[2] = 0;
-    });
-    def("thfpool", 6, "AllocateFpl", [](Cpu &c) {
-        auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_fpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl); return; }
-        if (!it->second.free.empty()) { c.r[2] = it->second.free.back(); it->second.free.pop_back(); return; }
-        it->second.waiters.push_back(current() ? current()->id : 0);
-        block(c, kWaitFpl, it->first);
-    });
-    auto poll = [](Cpu &c) {
-        auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_fpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl); return; }
-        if (it->second.free.empty()) { c.r[2] = 0; return; }
-        c.r[2] = it->second.free.back();
-        it->second.free.pop_back();
-    };
-    def("thfpool", 7, "pAllocateFpl", poll);
-    def("thfpool", 8, "ipAllocateFpl", poll);
-    def("thfpool", 9, "FreeFpl", [](Cpu &c) {
-        auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_fpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl); return; }
-        if (!it->second.waiters.empty()) {
-            const int t = it->second.waiters.front();
-            it->second.waiters.pop_front();
-            if (Thread *th = thread(t)) wake(*th, arg(c, 1));
-            reschedule();
-        } else {
-            it->second.free.push_back(arg(c, 1));
-        }
-        c.r[2] = 0;
-    });
-}
-
-std::uint32_t vpl_take(Vpl &v, std::uint32_t size) {
-    size = (size + 7u) & ~7u;
-    if (size == 0u) size = 8u;
-    std::uint32_t at = v.base;
-    for (const auto &[address, length] : v.blocks) {
-        if (address - at >= size) break;
-        at = address + length;
-    }
-    if (at + size > v.base + v.size) return 0;
-    v.blocks[at] = size;
-    return at;
-}
-
-std::uint32_t vpl_used(const Vpl &v) {
-    std::uint32_t used = 0;
-    for (const auto &[address, length] : v.blocks) {
-        (void)address;
-        used += length;
-    }
-    return used;
-}
-
-void install_thvpool() {
-    register_hle_library("thvpool", 0x0101);
-    def("thvpool", 4, "CreateVpl", [](Cpu &c) {
-        const std::uint32_t p = arg(c, 0);
-        Vpl v{read32(p), read32(p + 4), 0, (read32(p + 8) + 7u) & ~7u, {}, {}};
-        v.base = alloc(v.size);
-        if (!v.base) { c.r[2] = static_cast<std::uint32_t>(kErrorNoMemory); return; }
-        const int id = g_next_object++;
-        g_vpls[id] = v;
-        c.r[2] = static_cast<std::uint32_t>(id);
-    });
-    def("thvpool", 5, "DeleteVpl", [](Cpu &c) {
-        auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
-        for (const VplWaiter &w : it->second.waiters)
-            if (Thread *th = thread(w.thread)) wake(*th, static_cast<std::uint32_t>(kErrorWaitDelete));
-        if (!it->second.waiters.empty()) reschedule();
-        free(it->second.base);
-        g_vpls.erase(it);
-        c.r[2] = 0;
-    });
-    def("thvpool", 6, "AllocateVpl", [](Cpu &c) {
-        auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
-        if (const std::uint32_t at = vpl_take(it->second, arg(c, 1))) { c.r[2] = at; return; }
-        it->second.waiters.push_back(VplWaiter{current() ? current()->id : 0, arg(c, 1)});
-        block(c, kWaitVpl, it->first);
-    });
-    auto poll = [](Cpu &c) {
-        auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
-        const std::uint32_t at = vpl_take(it->second, arg(c, 1));
-        c.r[2] = at ? at : static_cast<std::uint32_t>(kErrorNoMemory);
-    };
-    def("thvpool", 7, "pAllocateVpl", poll);
-    def("thvpool", 8, "ipAllocateVpl", poll);
-    def("thvpool", 9, "FreeVpl", [](Cpu &c) {
-        auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
-        Vpl &v = it->second;
-        v.blocks.erase(arg(c, 1));
-        bool woke = false;
-        while (!v.waiters.empty()) {
-            const std::uint32_t at = vpl_take(v, v.waiters.front().size);
-            if (!at) break;
-            if (Thread *th = thread(v.waiters.front().thread)) wake(*th, at);
-            v.waiters.pop_front();
-            woke = true;
-        }
-        if (woke) reschedule();
-        c.r[2] = 0;
-    });
-    auto refer = [](Cpu &c) {
-        auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
-        const Vpl &v = it->second;
-        if (const std::uint32_t p = arg(c, 1)) {
-            write32(p + 0, v.attr);
-            write32(p + 4, v.option);
-            write32(p + 8, v.size);
-            write32(p + 12, v.size - vpl_used(v));
-            write32(p + 16, static_cast<std::uint32_t>(v.waiters.size()));
-        }
-        c.r[2] = 0;
-    };
-    def("thvpool", 11, "ReferVplStatus", refer);
-    def("thvpool", 12, "iReferVplStatus", refer);
 }
 
 void install_sysclib() {
@@ -1330,117 +1078,6 @@ void install_stdio() {
 }
 
 // The start arguments a game hands over as (length, pointer); empty when they do not lie inside IOP memory.
-std::string module_args(std::uint32_t length, std::uint32_t at) {
-    if (!at || !length || std::uint64_t{phys(at)} + length > kRamSize) return {};
-    return std::string(reinterpret_cast<const char *>(ram_ptr(at)), length);
-}
-
-void install_modload() {
-    register_hle_library("modload", 0x0102);
-    // LoadStartModule, StartModule and LoadModuleBuffer (follows upstream 5bcd5fe). The calling thread waits until the module's start
-    // routine returns; what it returned goes to *result. Modules handled natively finish at once, before there is anything to wait for.
-    def("modload", 7, "LoadStartModule", [](Cpu &c) {
-        Thread *caller = current();
-        if (!caller) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule); return; }
-        const std::uint32_t result_at = arg(c, 3);
-        const std::string text = module_args(arg(c, 1), arg(c, 2));
-        const int waiter = caller->id;
-        struct Wait { bool blocked = false, finished = false; };
-        const auto wait = std::make_shared<Wait>();
-        const std::int32_t id = load_module(ram_string(arg(c, 0), 256), text, [waiter, result_at, wait](int module, int result) {
-            if (result_at) write32(result_at, static_cast<std::uint32_t>(result));
-            wait->finished = true;
-            if (wait->blocked)
-                if (Thread *t = thread(waiter)) wake(*t, static_cast<std::uint32_t>(module));
-        });
-        if (id < 0) { c.r[2] = static_cast<std::uint32_t>(kErrorIllegalObject); return; }
-        if (wait->finished) { c.r[2] = static_cast<std::uint32_t>(id); return; }
-        wait->blocked = true;
-        block(c, kWaitHle, 0);
-    });
-    def("modload", 8, "StartModule", [](Cpu &c) {
-        Thread *caller = current();
-        if (!caller) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule); return; }
-        const int id = static_cast<int>(arg(c, 0));
-        const std::uint32_t result_at = arg(c, 4);
-        const std::string text = module_args(arg(c, 2), arg(c, 3));
-        const int waiter = caller->id;
-        const bool started = start_module(id, text, [waiter, result_at](int module, int result) {
-            if (result_at) write32(result_at, static_cast<std::uint32_t>(result));
-            if (Thread *t = thread(waiter)) wake(*t, static_cast<std::uint32_t>(module));
-        });
-        if (!started) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule); return; }
-        block(c, kWaitHle, 0);
-    });
-    // #9 and #10 (rules from ps2sdk's modload, AFL-2.0: iop/system/modload/src/exports.tab and modload.c): LoadModuleBufferAddress(buffer,
-    // addr, offset) links the module image that lies in IOP memory at `buffer` and returns its id; it does not start it (StartModule, #8,
-    // does). LoadModuleBuffer(buffer) is the same call with addr 0 and offset 0. A non-zero `addr` is a block the caller got from
-    // AllocLoadMemory (#28, not here) to place the module in; here a module is always linked into memory of its own, which a
-    // relocatable module cannot tell apart, so `addr` and `offset` are only noted in the log.
-    const auto load_buffer = [](Cpu &c, std::uint32_t buffer) {
-        const std::uint32_t at = phys(buffer);
-        if (at >= kRamSize) { c.r[2] = static_cast<std::uint32_t>(kErrorIllegalObject); return; }
-        const std::uint8_t *p = ram_ptr(at);
-        const std::int32_t id = link_module(std::vector<std::uint8_t>(p, p + (kRamSize - at)), "buffer");
-        c.r[2] = static_cast<std::uint32_t>(id < 0 ? kErrorIllegalObject : id);
-    };
-    def("modload", 9, "LoadModuleBufferAddress", [load_buffer](Cpu &c) {
-        if (arg(c, 1) || arg(c, 2)) std::fprintf(stderr, "[iop] modload LoadModuleBufferAddress: destination 0x%08X offset 0x%X ignored, the module is linked elsewhere\n", arg(c, 1), arg(c, 2));
-        load_buffer(c, arg(c, 0));
-    });
-    def("modload", 10, "LoadModuleBuffer", [load_buffer](Cpu &c) { load_buffer(c, arg(c, 0)); });
-    def("modload", 13, "SetCheckKelfPathCallback", [](Cpu &c) { c.r[2] = 0; });
-    // #30 takes a module id (from SearchModuleByName) and a flag word (Tekken 5's module 0x22B00 passes 0x40 for two modules); a call that
-    // changes nothing here, since modules are never unloaded behind a game's back.
-    def("modload", 30, "SetModuleFlags", [](Cpu &c) { c.r[2] = 0; });
-    def("modload", 16, "GetModuleIdList", [](Cpu &c) {
-        std::uint32_t n = 0;
-        for (const auto &[id, m] : modules()) {
-            if (n < arg(c, 1)) write32(arg(c, 0) + 4 * n, static_cast<std::uint32_t>(id));
-            ++n;
-        }
-        if (arg(c, 2)) write32(arg(c, 2), n);
-        c.r[2] = 0;
-    });
-    def("modload", 18, "GetModuleIdListByName", [](Cpu &c) {
-        std::string name = ram_string(arg(c, 0), 64);
-        for (char &ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        std::uint32_t n = 0;
-        for (const auto &[id, m] : modules()) {
-            std::string a = m.name;
-            for (char &ch : a) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            if (a != name) continue;
-            if (n < arg(c, 2)) write32(arg(c, 1) + 4 * n, static_cast<std::uint32_t>(id));
-            ++n;
-        }
-        if (arg(c, 3)) write32(arg(c, 3), n);
-        c.r[2] = 0;
-    });
-    def("modload", 17, "ReferModuleStatus", [](Cpu &c) {
-        auto it = modules().find(static_cast<int>(arg(c, 0)));
-        if (it == modules().end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule); return; }
-        const std::uint32_t p = arg(c, 1);
-        fill_ram("modload ReferModuleStatus", p, 0, 0x50);
-        put_ram("modload ReferModuleStatus", p, it->second.name.c_str(), std::min<std::size_t>(it->second.name.size(), 55));
-        write32(p + 0x38, static_cast<std::uint32_t>(it->first));
-        write32(p + 0x40, it->second.entry);
-        write32(p + 0x44, it->second.gp);
-        write32(p + 0x48, it->second.base);
-        write32(p + 0x4C, it->second.size);
-        c.r[2] = 0;
-    });
-    def("modload", 22, "SearchModuleByName", [](Cpu &c) {
-        std::string name = ram_string(arg(c, 0), 64);
-        for (const auto &[id, m] : modules()) {
-            std::string a = m.name, b = name;
-            for (char &ch : a) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            for (char &ch : b) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            if (a == b) { c.r[2] = static_cast<std::uint32_t>(id); return; }
-        }
-        c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule);
-    });
-}
-
 void install_vblank() {
     register_hle_library("vblank", 0x0101);
     def("vblank", 4, "WaitVblankStart", [](Cpu &c) {
@@ -1577,31 +1214,6 @@ void install_dmacman() {
     def("dmacman", 35, "sceDisableDMAChannel", [](Cpu &c) { c.r[2] = 1; });
 }
 
-void install_heaplib() {
-    register_hle_library("heaplib", 0x0101);
-    def("heaplib", 4, "CreateHeap", [](Cpu &c) {
-        c.r[2] = kernel_alloc(16);
-        g_heaps[c.r[2]];
-    });
-    def("heaplib", 5, "DeleteHeap", [](Cpu &c) {
-        auto it = g_heaps.find(arg(c, 0));
-        if (it != g_heaps.end()) {
-            for (std::uint32_t block : it->second) free(block);
-            g_heaps.erase(it);
-        }
-        c.r[2] = 0;
-    });
-    def("heaplib", 6, "AllocHeapMemory", [](Cpu &c) {
-        c.r[2] = alloc(arg(c, 1));
-        if (c.r[2]) g_heaps[arg(c, 0)].insert(c.r[2]);
-    });
-    def("heaplib", 7, "FreeHeapMemory", [](Cpu &c) {
-        free(arg(c, 1));
-        g_heaps[arg(c, 0)].erase(arg(c, 1));
-        c.r[2] = 0;
-    });
-}
-
 void install_misc() {
     register_hle_library("secrman", 0x0101);
     for (std::uint32_t i : {4u, 5u}) def("secrman", i, "secrman", [](Cpu &c) { c.r[2] = 0; });
@@ -1623,9 +1235,6 @@ void vblank_edge(bool start) {
 void install_libraries() {
     g_semas.clear();
     g_events.clear();
-    g_mbxs.clear();
-    g_fpls.clear();
-    g_heaps.clear();
     g_vblank_handlers.clear();
     g_vblank_start_waiters.clear();
     g_vblank_end_waiters.clear();
@@ -1635,7 +1244,6 @@ void install_libraries() {
     g_irq_timer_reached.clear();
     g_irq_timers_16 = g_irq_timers_32 = 0;
     g_hard_timer_start.clear();
-    g_vpls.clear();
     g_next_object = 1;
     g_next_alarm = 1;
     g_rotate_order = 1ull << 40;
@@ -1654,16 +1262,11 @@ void install_libraries() {
     install_thbase();
     install_thsemap();
     install_thevent();
-    install_thmsgbx();
-    install_thfpool();
-    install_thvpool();
     install_sysclib();
     install_stdio();
-    install_modload();
     install_vblank();
     install_timrman();
     install_dmacman();
-    install_heaplib();
     install_misc();
 }
 
@@ -1682,30 +1285,10 @@ void libs_state(ps2::state::Stream &s) {
         s.pod(v.option);
         s.deque(v.waiters);
     });
-    s.map(g_mbxs, [&s](Mbx &v) {
-        s.pod(v.attr);
-        s.pod(v.option);
-        s.deque(v.messages);
-        s.deque(v.waiters);
-    });
-    s.map(g_fpls, [&s](Fpl &v) {
-        s.pod(v.attr);
-        s.pod(v.option);
-        s.pod(v.block_size);
-        s.pod(v.blocks);
-        s.pod(v.base);
-        s.vec(v.free);
-        s.deque(v.waiters);
-    });
-    s.map(g_vpls, [&s](Vpl &v) {
-        s.pod(v.attr);
-        s.pod(v.option);
-        s.pod(v.base);
-        s.pod(v.size);
-        s.map(v.blocks);
-        s.deque(v.waiters);
-    });
-    s.map(g_heaps, [&s](std::set<std::uint32_t> &v) { s.set(v); });
+    // Retail saves have four empty object maps here (mailboxes, fixed and variable pools, heaps).
+    std::array<std::uint32_t, 4> counts{};
+    s.pod(counts);
+    if (counts != std::array<std::uint32_t, 4>{}) throw std::runtime_error("unexpected IOP objects in state");
     s.vec(g_vblank_handlers);
     s.vec(g_vblank_start_waiters);
     s.vec(g_vblank_end_waiters);

@@ -41,38 +41,59 @@ inline std::optional<ExtraSourceObservation> observe_extra_source(SourceRamView 
     return ExtraSourceObservation{o,f.scope,ram.u32(context.title.object+2408)};
 }
 
-struct MediaSourceContext {
-    std::uint32_t object{},entry{};
-    bool ready{},mapped{};
+struct ExtraChildSites {
+    ExtraChild child;
+    unsigned bytes, parent_return, enter, ready, leave;
+};
+inline constexpr ExtraChildSites music_sites{ExtraChild::music,4768,0x2d435c,0x2d6bdc,0x2d6c40,0x2d6c54};
+inline constexpr ExtraChildSites movie_sites{ExtraChild::movie,4000,0x2d434c,0x2d7034,0x2d7098,0x2d70ac};
+inline constexpr ExtraChildSites gallery_sites{ExtraChild::gallery,4160,0x2d433c,0x2d75f4,0x2d7658,0x2d7674};
+inline constexpr ExtraChildSites grathnode_sites{ExtraChild::grathnode,27920,0x2d432c,0x2d685c,0x2d68c0,0x2d68d4};
+inline constexpr ExtraChildSites reyvateil_sites{ExtraChild::reyvateil,7168,0x2d430c,0x2d5984,0x2d5a60,0x2d5a74};
+
+struct ExtraChildFrame {
+    unsigned object{},entry{};
     std::uint64_t parent_scope{};
+    bool ready{},mapped{};
+
+    bool matches(SourceRamView ram,const ExtraChildSites &sites,unsigned parent,std::uint64_t scope) const {
+        return ready && object && parent && parent_scope && parent_scope==scope &&
+            ram.range(object,sites.bytes) && std::uint64_t(object)+sites.bytes==entry &&
+            std::uint64_t(entry)+64==parent && ram.u32(entry+8)==0x13cd18 &&
+            ram.u32(object+sites.bytes-16)==sites.parent_return;
+    }
+};
+struct MediaSourceContext {
+    const ExtraChildFrame &frame;
+    bool child_pending;
     unsigned framework_depth{};
     ExtraSourceObservation parent{};
     TitleFrameworkWitness framework{};
 };
 struct MediaMenu {
-    unsigned bytes, parent_return, caller;
+    const ExtraChildSites &sites;
+    Owner owner;
+    unsigned caller,rows_ready,draw_end;
     std::array<unsigned,4> callbacks;
     NativeMenuStage stage;
 };
-inline constexpr MediaMenu music_menu{4768,0x2d435c,0x2d6c4c,
+inline constexpr MediaMenu music_menu{music_sites,Owner::music_hall,0x2d6c4c,0x2d6b44,0x2d69f0,
     {0x2d68e0,0x2d6978,0,0x2d699c},{0x2d6a04,0x2d6b54}};
-inline constexpr MediaMenu movie_menu{4000,0x2d434c,0x2d70a4,
+inline constexpr MediaMenu movie_menu{movie_sites,Owner::movie_theater,0x2d70a4,0x2d6f00,0x2d6db0,
     {0x2d6cd0,0x2d6d5c,0,0x2d6d64},{0x2d6dc4,0x2d6f10}};
 
 template<class Rows>
 std::optional<ExtraSourceObservation> observe_media_source(SourceRamView ram,const MediaSourceContext &c,
         const MediaMenu &menu,const Rows &rows,std::optional<Rows> (*read_rows)(SourceRamView,unsigned),bool require_map) {
-    const auto o=c.object;const auto &f=c.framework;
-    if (!c.ready || !o || !c.parent.object || !c.parent_scope || c.parent.scope!=c.parent_scope || c.framework_depth!=3 ||
-        !ram.range(o,menu.bytes) || std::uint64_t(o)+menu.bytes!=c.entry || std::uint64_t(c.entry)+64!=c.parent.object ||
-        ram.u32(c.entry+8)!=0x13cd18 || ram.u32(o+menu.bytes-16)!=menu.parent_return ||
+    const auto o=c.frame.object;const auto &f=c.framework;
+    if (!c.frame.matches(ram,menu.sites,c.parent.object,c.parent.scope) || c.framework_depth!=3 ||
         f.object!=o || f.stack!=o || !f.scope || f.caller!=menu.caller || f.initial_stage || ram.u32(o-16)!=menu.caller ||
         ram.u16(o)!=0 || ram.u32(o+8)!=o || ram.u32(o+28)!=1 || ram.u32(o+1032)!=1) return {};
     for (unsigned i=0;i<menu.callbacks.size();++i)
         if (ram.u32(o+12+4*i)!=menu.callbacks[i]) return {};
     if (ram.u32(o+32)!=menu.stage.initialize || ram.u32(o+432)!=menu.stage.update) return {};
     if (require_map) {
-        if (!c.mapped || ram.u16(o+2)!=0 || read_rows(ram,o)!=rows) return {};
+        if (!c.frame.mapped || c.child_pending || ram.u16(o+2)!=0 || read_rows(ram,o)!=rows) return {};
         const auto g=o+1040,w=g+58;
         if (ram.u32(g+28)!=1 || ram.u32(g+36)!=o+3328 || ram.u32(g)!=0x434ca0 ||
             ram.u32(g+12)!=10 || ram.u32(g+24)!=rows.count || ram.u16(w+1024)!=rows.count || ram.u16(w+1026)!=1 ||

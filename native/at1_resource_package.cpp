@@ -12,12 +12,7 @@ namespace ps2::at1_native_resources {
 namespace {
 using ::at1::identity::Hash;
 using ::at1::identity::sha256;
-std::string hex(const Hash &h) {
-    static constexpr char digits[]="0123456789abcdef";
-    std::string s; s.reserve(64);
-    for (auto b:h) { s+=digits[b>>4]; s+=digits[b&15]; }
-    return s;
-}
+using ::at1::identity::hex;
 // Same canonical JSON bytes as asset_registry.asset_id. Retain archive ancestry,
 // not dense package ordinals, decoded hashes or guessed renderer keys.
 std::string json_string(std::string_view value) {

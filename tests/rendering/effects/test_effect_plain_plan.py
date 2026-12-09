@@ -40,7 +40,7 @@ def test_plain_and_layered_plans_retail(tmp_path):
     source += 'default: std::abort();\n}\n' + blocks + 'std::abort();\n}\n'
     source += 'void source_layout(Cpu &c,unsigned,unsigned) {\n' + body(e, 0x17995c, 0x1799b0) + '}\n'
     (tmp_path/'effect_plain_plan_retail.inc').write_text(source, encoding='ascii')
-    harness = (ROOT/'tests/rendering/effects/effect_source_trace_cpu.cpp').read_text('ascii')
+    harness = (ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp').read_text('ascii')
     (tmp_path/'effect_plan_memory.inc').write_text(
         harness[harness.index('namespace ps2 {'):harness.index('\nnamespace gen {')], encoding='ascii')
     binary = tmp_path/'effect-plain-plans'

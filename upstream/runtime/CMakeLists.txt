@@ -198,8 +198,6 @@ target_include_directories(ps2discinputtest PRIVATE recomp)
 at1_runtime_test(ps2iopboundstest tests/iop_bounds.cpp)
 # the IOP interpreter's decode table against the interpreter before it, and code that changes under it (no game needed): ninja ps2iopdecodetest
 at1_runtime_test(ps2iopdecodetest tests/iop_decode.cpp)
-# modload #9 and cdvdman #44 (Tales of Destiny 2 / Director's Cut, no game needed): ninja ps2talestest
-at1_runtime_test(ps2talestest tests/iop_tales.cpp)
 # an EE sceSifSetDma whose transfer list or packet is in the scratchpad (issues 96 and 101, no game needed): ninja ps2sifsprtest
 at1_runtime_test(ps2sifsprtest tests/sif_spr_dma.cpp)
 # an IOP reset with no image (SifIopReset("", 0), Need for Speed) and the waits after it, no game needed: ninja ps2iopresettest
@@ -256,7 +254,7 @@ if(PS2_GENERATED)
     if(WIN32)
         target_sources(ps2run PRIVATE "${AT1_NATIVE_SOURCE_DIR}/port_launcher.cpp")
         target_compile_definitions(ps2run PRIVATE AT1_EMBEDDED_PLAYER)
-        target_link_libraries(ps2run PRIVATE bcrypt shell32 user32)
+        target_link_libraries(ps2run PRIVATE shell32 user32)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         target_sources(ps2run PRIVATE host/profile.cpp)

@@ -1,5 +1,4 @@
 #include "ps2/generated.hpp"
-#include "at1_effect_source_trace.hpp"
 #include "at1_effect_author.hpp"
 #include "at1/effect_wave.hpp"
 #include <cassert>
@@ -208,11 +207,6 @@ int main(int argc, char** argv) {
     for (unsigned axis=0; axis<2; ++axis) {
         Cpu c{};
         c.budget=100000;
-        set32(c.r[4],entry);
-        set32(c.r[5],1);
-        set32(c.r[29],sp+128);
-        at1_effect_source_trace::wrapper(c);
-        assert(c.r[29].w[0]==sp+128);
         set32(c.r[4],queue);
         set32(c.r[5],entry);
         c.r[6].d[0]=texture;
@@ -255,8 +249,6 @@ int main(int argc, char** argv) {
             }
             assert(mesh.u0 == (float(u0)-8)/16/width && mesh.v0 == (float(v0)-8)/16/height);
             assert(mesh.u1 == (float(u1)-8)/16/width && mesh.v1 == (float(v1)-8)/16/height);
-            if (i<3) std::printf("axis=%u ordinal=%u xy=%u,%u,%u,%u z=%08x,%08x uv=%u,%u,%u,%u\n",
-                axis,i,x0,y0,x1,y1,ld32(row+72),ld32(row+104),u0,v0,u1,v1);
         }
     }
 }

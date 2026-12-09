@@ -1,22 +1,15 @@
-# dr_flac vendored decoder
+# dr_flac decoder
 
-Official upstream: https://github.com/mackron/dr_libs
-Pinned commit: `c2d31fed078120f67263fd36237c0dcaae6bc07b`
-Pinned file: https://github.com/mackron/dr_libs/blob/c2d31fed078120f67263fd36237c0dcaae6bc07b/dr_flac.h
-Unmodified `dr_flac.h` SHA-256: `bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546`
-Header version: 0.13.5 (upstream labels release date TBD).
+The native music catalog uses the integer PCM decoder from dr_flac 0.13.5.
+Its source is [mackron/dr_libs at c2d31fed](https://github.com/mackron/dr_libs/blob/c2d31fed078120f67263fd36237c0dcaae6bc07b/dr_flac.h).
+The original header has SHA-256 `bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546`.
 
-License choice: **MIT No Attribution (MIT-0)**, upstream alternative 2. Full
-original notices remain in the header; the selected license is copied to LICENSE.
-This is not the differently worded traditional MIT license.
+The [runtime header](../../upstream/runtime/runtime/src/iop/vendor/dr_flac.h)
+contains the native FLAC reader, CRC validation, seeking and integer PCM output.
+The catalog opens the platform's native file path and transfers stream ownership
+to the decoder. It accepts stereo 48 kHz audio at 16 or 24 bits and converts
+24-bit samples at the mixer boundary.
 
-Only dr_flac is imported. No encoded music or game assets are vendored. The
-implementation is compiled exactly once, in native_lossless_music.cpp. Native
-FLAC only (`DR_FLAC_NO_OGG`), with default CRC verification enabled. The catalog
-accepts only stereo 16-bit 48000-Hz source, making s16 decoding bit-exact rather
-than truncating a higher-bit-depth source. Other formats fail explicitly.
-
-The sole decoder header is [runtime/src/iop/vendor/dr_flac.h](../../upstream/runtime/runtime/src/iop/vendor/dr_flac.h)
-in the runtime tree. The native audio source/provenance inventory and tests pin
-that same header, including in standalone runtime builds. This directory retains
-the upstream provenance and license, not a second copy of the decoder.
+The project uses upstream's MIT No Attribution (MIT-0) option. Both upstream
+license notices are preserved in the header. The chosen license is also
+available in [LICENSE](LICENSE).
