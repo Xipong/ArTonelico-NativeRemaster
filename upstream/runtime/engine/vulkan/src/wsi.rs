@@ -121,6 +121,14 @@ impl SwapchainMaintenance {
     }
 }
 
+struct SwapchainImage {
+    raw: vk::Image,
+    view: Option<vk::ImageView>,
+    present: vk::Semaphore,
+    presented: AtomicBool,
+    content: AtomicU64,
+}
+
 struct SwapchainGeneration {
     raw: vk::SwapchainKHR,
     loader: khr::swapchain::Device,
@@ -130,11 +138,8 @@ struct SwapchainGeneration {
     extent: vk::Extent2D,
     format: vk::Format,
     usage: u32,
-    images: Vec<vk::Image>,
-    views: Vec<vk::ImageView>,
-    present: Vec<vk::Semaphore>,
-    presented: Vec<AtomicBool>,
-    content_tags: Vec<AtomicU64>,
+    images: Vec<SwapchainImage>,
+    preserve_pixels: bool,
     last_presented_content: AtomicU64,
     // A timeline signal after waiting a reacquired, previously presented
     // image proves that this generation has finished at least one present.
@@ -182,8 +187,12 @@ impl SurfaceFrame {
         self.generation.slots[self.slot].acquire
     }
 
+    fn image(&self) -> &SwapchainImage {
+        &self.generation.images[self.image as usize]
+    }
+
     pub fn present_signal(&self) -> vk::Semaphore {
-        self.generation.present[self.image as usize]
+        self.image().present
     }
 
     pub fn submitted(&self) -> u64 {
@@ -224,179 +233,93 @@ impl SurfaceFrame {
         if generation.poisoned.load(Ordering::Acquire) {
             return Err(vk::Result::ERROR_DEVICE_LOST);
         }
-        if !generation.maintenance.supported() {
-            let result = self.discard_by_present();
-            if result.is_err() {
-                generation.poisoned.store(true, Ordering::Release);
-            }
-            return result;
-        }
-        // Consume whichever binary semaphore currently owns the image. This
-        // rare cancellation path does not advance the renderer's timeline or
-        // wait for unrelated submissions. Normal rendering never comes here.
-        let fence = match generation
-            .device
-            .raw
-            .create_fence(&vk::FenceCreateInfo::default(), None)
-        {
-            Ok(fence) => fence,
-            Err(error) => {
-                generation.poisoned.store(true, Ordering::Release);
-                return Err(error);
-            }
+        let result = if generation.maintenance.supported() {
+            let wait = if self.submitted() == 0 { self.acquire_wait() } else { self.present_signal() };
+            self.submit_discard(wait, false).and_then(|()| {
+                generation.maintenance.release_images(
+                    &vk::ReleaseSwapchainImagesInfoKHR::default()
+                        .swapchain(generation.raw)
+                        .image_indices(&[self.image]),
+                )
+            })
+        } else {
+            self.discard_by_present()
         };
-        let queued = {
-            let graphics = generation.device.graphics_queue.lock();
-            if generation.poisoned.load(Ordering::Acquire) {
-                generation.device.raw.destroy_fence(fence, None);
-                return Err(vk::Result::ERROR_DEVICE_LOST);
-            }
-            let semaphore = if self.submitted() == 0 {
-                generation.slots[self.slot].acquire
-            } else {
-                self.present_signal()
-            };
-            let waits = [vk::SemaphoreSubmitInfo::default()
-                .semaphore(semaphore)
-                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-            let submits = [vk::SubmitInfo2::default().wait_semaphore_infos(&waits)];
-            generation
-                .device
-                .raw
-                .queue_submit2(*graphics, &submits, fence)
-        };
-        if let Err(error) = queued {
+        if result.is_err() {
             generation.poisoned.store(true, Ordering::Release);
-            if error == vk::Result::ERROR_DEVICE_LOST {
-                generation.device.raw.destroy_fence(fence, None);
-            }
-            return Err(error);
         }
-        match generation
-            .device
-            .raw
-            .wait_for_fences(&[fence], true, u64::MAX)
-        {
-            Ok(()) => generation.device.raw.destroy_fence(fence, None),
-            Err(error) => {
-                generation.poisoned.store(true, Ordering::Release);
-                if error == vk::Result::ERROR_DEVICE_LOST {
-                    generation.device.raw.destroy_fence(fence, None);
-                }
-                return Err(error);
-            }
-        }
-        generation.maintenance.release_images(
-            &vk::ReleaseSwapchainImagesInfoKHR::default()
-                .swapchain(generation.raw)
-                .image_indices(&[self.image]),
-        )
+        result
     }
 
-    /// Core WSI cannot release an acquired image without presenting it. Return
-    /// it with a minimal present instead: preserve a previously presented
-    /// image, or initialize a new writable image before making it visible.
-    /// The rare cancellation submit is waited locally, never with queue idle.
+    /// Core WSI returns an acquisition by presenting it. A reacquired image
+    /// already has the correct layout, so only a new image needs commands.
     unsafe fn discard_by_present(&self) -> Result<(), vk::Result> {
+        if self.submitted() == 0 {
+            self.submit_discard(self.acquire_wait(), true)?;
+            if self.reacquired_present {
+                self.generation.predecessors_complete.store(true, Ordering::Release);
+            }
+        }
+        match self.queue_present(0) {
+            Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Wait only for this cancellation so its acquire semaphore and optional
+    /// command pool can be retired without affecting the renderer timeline.
+    unsafe fn submit_discard(&self, wait: vk::Semaphore, present: bool) -> Result<(), vk::Result> {
         let generation = &self.generation;
         let device = &generation.device;
-        let work = {
-            if generation.poisoned.load(Ordering::Acquire) {
-                return Err(vk::Result::ERROR_DEVICE_LOST);
-            }
-            if self.submitted() != 0 {
-                None
-            } else {
-                let pool = device.raw.create_command_pool(
+        let raw = &device.raw;
+        let fence = raw.create_fence(&vk::FenceCreateInfo::default(), None)?;
+        let mut pool = vk::CommandPool::null();
+        let mut attempted = false;
+        let result = (|| {
+            let command = if present && self.needs_initial_layout() {
+                pool = raw.create_command_pool(
                     &vk::CommandPoolCreateInfo::default()
                         .queue_family_index(device.adapter.queue_family)
                         .flags(vk::CommandPoolCreateFlags::TRANSIENT),
                     None,
                 )?;
-                let fence = match device
-                    .raw
-                    .create_fence(&vk::FenceCreateInfo::default(), None)
-                {
-                    Ok(fence) => fence,
-                    Err(error) => {
-                        device.raw.destroy_command_pool(pool, None);
-                        return Err(error);
-                    }
-                };
-                let mut attempted_submit = false;
-                let submitted = (|| {
-                    let command = device.raw.allocate_command_buffers(
-                        &vk::CommandBufferAllocateInfo::default()
-                            .command_pool(pool)
-                            .level(vk::CommandBufferLevel::PRIMARY)
-                            .command_buffer_count(1),
-                    )?[0];
-                    device.raw.begin_command_buffer(
-                        command,
-                        &vk::CommandBufferBeginInfo::default()
-                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                    )?;
-                    if !self.reacquired_present {
-                        self.initialize_discarded_image(command);
-                    }
-                    device.raw.end_command_buffer(command)?;
-                    let waits = [vk::SemaphoreSubmitInfo::default()
-                        .semaphore(generation.slots[self.slot].acquire)
-                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-                    let signals = [vk::SemaphoreSubmitInfo::default()
-                        .semaphore(self.present_signal())
-                        .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
-                    let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
-                    let graphics = device.graphics_queue.lock();
-                    attempted_submit = true;
-                    device.raw.queue_submit2(
-                        *graphics,
-                        &[vk::SubmitInfo2::default()
-                            .wait_semaphore_infos(&waits)
-                            .command_buffer_infos(&commands)
-                            .signal_semaphore_infos(&signals)],
-                        fence,
-                    )
-                })();
-                if let Err(error) = submitted {
-                    generation.poisoned.store(true, Ordering::Release);
-                    if !attempted_submit || error == vk::Result::ERROR_DEVICE_LOST {
-                        device.raw.destroy_fence(fence, None);
-                        device.raw.destroy_command_pool(pool, None);
-                    }
-                    // Otherwise retain the handles with the poisoned device:
-                    // a failed submit leaves native ownership uncertain.
-                    return Err(error);
+                let command = raw.allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default().command_pool(pool)
+                        .level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1),
+                )?[0];
+                raw.begin_command_buffer(command, &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
+                self.initialize_discarded_image(command);
+                raw.end_command_buffer(command)?;
+                Some(vk::CommandBufferSubmitInfo::default().command_buffer(command))
+            } else {
+                None
+            };
+            let semaphore = |handle| vk::SemaphoreSubmitInfo::default().semaphore(handle)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS);
+            let waits = [semaphore(wait)];
+            let signal = present.then(|| semaphore(self.present_signal()));
+            let submits = [vk::SubmitInfo2::default().wait_semaphore_infos(&waits)
+                .command_buffer_infos(command.as_slice()).signal_semaphore_infos(signal.as_slice())];
+            {
+                let graphics = device.graphics_queue.lock();
+                if generation.poisoned.load(Ordering::Acquire) {
+                    return Err(vk::Result::ERROR_DEVICE_LOST);
                 }
-                Some((pool, fence))
+                attempted = true;
+                raw.queue_submit2(*graphics, &submits, fence)?;
             }
-        };
-        if let Some((pool, fence)) = work {
-            if let Err(error) = device.raw.wait_for_fences(&[fence], true, u64::MAX) {
-                generation.poisoned.store(true, Ordering::Release);
-                if error == vk::Result::ERROR_DEVICE_LOST {
-                    device.raw.destroy_fence(fence, None);
-                    device.raw.destroy_command_pool(pool, None);
-                }
-                return Err(error);
-            }
-            device.raw.destroy_fence(fence, None);
-            device.raw.destroy_command_pool(pool, None);
-            if self.reacquired_present {
-                generation
-                    .predecessors_complete
-                    .store(true, Ordering::Release);
+            raw.wait_for_fences(&[fence], true, u64::MAX)
+        })();
+        // A terminal submission or wait failure can leave driver ownership
+        // uncertain. Keep its handles with the poisoned generation.
+        if !attempted || matches!(result, Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)) {
+            raw.destroy_fence(fence, None);
+            if pool != vk::CommandPool::null() {
+                raw.destroy_command_pool(pool, None);
             }
         }
-        match self.queue_present(0) {
-            Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR) => {
-                Ok(())
-            }
-            Err(error) => {
-                generation.poisoned.store(true, Ordering::Release);
-                Err(error)
-            }
-        }
+        result
     }
 
     unsafe fn initialize_discarded_image(&self, command: vk::CommandBuffer) {
@@ -435,7 +358,7 @@ impl SurfaceFrame {
             .new_layout(layout)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(generation.images[self.image as usize])
+            .image(self.image().raw)
             .subresource_range(range);
         raw.cmd_pipeline_barrier2(
             command,
@@ -447,14 +370,14 @@ impl SurfaceFrame {
         if transfer {
             raw.cmd_clear_color_image(
                 command,
-                generation.images[self.image as usize],
+                self.image().raw,
                 layout,
                 &black,
                 &[range],
             );
         } else if attachment {
             let attachments = [vk::RenderingAttachmentInfo::default()
-                .image_view(generation.views[self.image as usize])
+                .image_view(self.image().view.unwrap())
                 .image_layout(layout)
                 .load_op(vk::AttachmentLoadOp::CLEAR)
                 .store_op(vk::AttachmentStoreOp::STORE)
@@ -535,7 +458,7 @@ impl SurfaceFrame {
             // the maintenance fence. Only terminal failures leave ownership unknown.
             slot.present_pending
                 .store(generation.maintenance.supported(), Ordering::Release);
-            generation.presented[self.image as usize].store(true, Ordering::Release);
+            self.image().presented.store(true, Ordering::Release);
         }
         result
     }
@@ -672,10 +595,7 @@ impl SwapchainGeneration {
             format,
             usage: config.usage,
             images: Vec::new(),
-            views: Vec::new(),
-            present: Vec::new(),
-            presented: Vec::new(),
-            content_tags: Vec::new(),
+            preserve_pixels,
             last_presented_content: AtomicU64::new(0),
             reacquire_submission: AtomicU64::new(0),
             predecessors_complete: AtomicBool::new(false),
@@ -684,52 +604,28 @@ impl SwapchainGeneration {
             poisoned: AtomicBool::new(false),
             native_retired: AtomicBool::new(false),
         };
-        generation.images = generation
-            .loader
-            .get_swapchain_images(raw)?;
-        if generation.images.is_empty() {
+        let images = generation.loader.get_swapchain_images(raw)?;
+        if images.is_empty() {
             return Err("Vulkan returned a swapchain without images".into());
         }
-        // A transfer-only swapchain has no legal image views. It remains
-        // usable for copies without paying for unused default views.
-        if usage.intersects(
-            vk::ImageUsageFlags::SAMPLED
-                | vk::ImageUsageFlags::STORAGE
-                | vk::ImageUsageFlags::COLOR_ATTACHMENT,
-        ) {
-            for &image in &generation.images {
-                generation.views.push(
-                    generation
-                        .device
-                        .raw
-                        .create_image_view(
-                            &vk::ImageViewCreateInfo::default()
-                                .image(image)
-                                .view_type(vk::ImageViewType::TYPE_2D)
-                                .format(format)
-                                .subresource_range(
-                                    vk::ImageSubresourceRange::default()
-                                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                                        .level_count(1)
-                                        .layer_count(1),
-                                ),
-                            None,
-                        )?,
-                );
+        let native = &generation.device.raw;
+        generation.images.reserve(images.len());
+        for raw in images {
+            let present = native.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
+            generation.images.push(SwapchainImage {
+                raw, present, view: None, presented: AtomicBool::new(false), content: AtomicU64::new(0),
+            });
+            // Transfer-only window images cannot have views.
+            if usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
+                let view = native.create_image_view(
+                    &vk::ImageViewCreateInfo::default().image(raw).view_type(vk::ImageViewType::TYPE_2D)
+                        .format(format).subresource_range(vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1)),
+                    None,
+                )?;
+                generation.images.last_mut().unwrap().view = Some(view);
                 generation.device.counters.texture_views.fetch_add(1, Ordering::Relaxed);
             }
-        }
-        for _ in &generation.images {
-            generation.presented.push(AtomicBool::new(false));
-            if preserve_pixels {
-                generation.content_tags.push(AtomicU64::new(0));
-            }
-            generation.present.push(
-                generation
-                    .device
-                    .raw
-                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?,
-            );
         }
         for _ in 0..slot_count {
             let acquire = generation
@@ -810,9 +706,8 @@ impl SwapchainGeneration {
         !self.maintenance.supported()
             && !self.presentation_retired.load(Ordering::Acquire)
             && self
-                .presented
-                .iter()
-                .any(|presented| presented.load(Ordering::Acquire))
+                .images.iter()
+                .any(|image| image.presented.load(Ordering::Acquire))
     }
 
     unsafe fn completed_reacquisition(&self) -> Result<bool, vk::Result> {
@@ -888,12 +783,12 @@ impl Drop for SwapchainGeneration {
                     self.device.raw.destroy_fence(slot.present_fence, None);
                 }
             }
-            for semaphore in &self.present {
-                self.device.raw.destroy_semaphore(*semaphore, None);
-            }
-            self.device.counters.texture_views.fetch_sub(self.views.len(), Ordering::Relaxed);
-            for view in &self.views {
-                self.device.raw.destroy_image_view(*view, None);
+            for image in &self.images {
+                self.device.raw.destroy_semaphore(image.present, None);
+                if let Some(view) = image.view {
+                    self.device.raw.destroy_image_view(view, None);
+                    self.device.counters.texture_views.fetch_sub(1, Ordering::Relaxed);
+                }
             }
             self.loader.destroy_swapchain(self.raw, None);
         }
@@ -1485,9 +1380,10 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                     .device_lost("driver returned an invalid swapchain image index");
                 return;
             }
+            let native_image = &generation.images[image as usize];
             let texture = Arc::new(Texture {
                 display_paint: None,
-                raw: generation.images[image as usize],
+                raw: native_image.raw,
                 device: generation.device.clone(),
                 size: vk::Extent3D {
                     width: generation.extent.width,
@@ -1497,7 +1393,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                 mip_count: 1,
                 format: generation.format,
                 usage: generation.usage,
-                view: generation.views.get(image as usize).copied(),
+                view: native_image.view,
                 boundary: resources::surface_boundary(generation.usage),
                 storage: TextureStorage::Surface(SurfaceFrame {
                     surface: Arc::downgrade(&surface),
@@ -1510,11 +1406,11 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                     submission: AtomicU64::new(0),
                     // A dropped acquisition or failed submission must not expose an old
                     // tag on the next lease. Only an accepted presentation restores it.
-                    prior_content: generation.content_tags.get(image as usize)
-                        .map_or(0, |tag| tag.swap(0, Ordering::AcqRel)),
+                    prior_content: if generation.preserve_pixels {
+                        native_image.content.swap(0, Ordering::AcqRel)
+                    } else { 0 },
                     next_content: AtomicU64::new(0),
-                    reacquired_present: generation.presented[image as usize]
-                        .load(Ordering::Acquire),
+                    reacquired_present: native_image.presented.load(Ordering::Acquire),
                 }),
             });
             state.next_slot = (slot + 1) % generation.slots.len();
@@ -1582,7 +1478,7 @@ pub unsafe extern "C" fn at1VkTextureSetPresentationContent(texture: At1VkTextur
     }
     let texture = ref_handle::<Texture, _>(texture);
     let Some(frame) = texture.surface_frame() else { return 0 };
-    if frame.retired.load(Ordering::Acquire) || frame.generation.content_tags.is_empty() {
+    if frame.retired.load(Ordering::Acquire) || !frame.generation.preserve_pixels {
         return 0;
     }
     frame.next_content.store(content, Ordering::Release);
@@ -1609,11 +1505,12 @@ pub unsafe extern "C" fn at1VkSurfacePresent(surface: At1VkSurface) -> At1VkStat
         );
         return At1VkStatus_Error;
     }
-    let result = frame.queue_present(frame.next_content.load(Ordering::Acquire));
+    let content = frame.next_content.load(Ordering::Acquire);
+    let result = frame.queue_present(content);
     match result {
         Ok(suboptimal) => {
-            if let Some(tag) = generation.content_tags.get(frame.image as usize) {
-                tag.store(frame.next_content.load(Ordering::Acquire), Ordering::Release);
+            if generation.preserve_pixels {
+                frame.image().content.store(content, Ordering::Release);
             }
             frame.retired.store(true, Ordering::Release);
             state.texture = None;
