@@ -3,7 +3,8 @@
 
 The parent must call at1_ui_text::observe first inside at1_text::observe for the
 already instrumented shared 1321D4/132CD8 metric labels. Do not double-inject them.
-Input is read-only; output must be a fresh, disjoint, owned directory.
+The native compiler supplies the current source view and immutable raw provenance;
+this transform contributes edits to its single compilation product.
 """
 from __future__ import annotations
 from aot_stage import original_unit as _raw_unit
@@ -14,7 +15,7 @@ import struct
 from compile_native_text_overlay import BINDING, exact_keys
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
-from aot_stage import load_sibling, read_inputs, sha, skip_probe, source_sites
+from aot_stage import sha, skip_probe, source_block, source_sites
 
 
 PROFILE = load_profile()
@@ -28,9 +29,8 @@ PROMPT_HOOKS = PROFILE.group('prompt')
 DELEGATED_COPIES = PROFILE.group('copy')
 DELEGATED_METRICS = PROFILE.group('metric')
 
-# Recipe's one-slot announcement, not the shared variadic formatter. Pin the
-# complete producer before adding operand capture and its matching retirement.
-RECIPE_MESSAGE_AOT_SHA = 'bf42386425602b97ed3c8de3788263bcb010e64f0ce38189a33c4aa1143b07e8'
+# Recipe's one-slot announcement, not the shared variadic formatter. Check the
+# source instructions before adding operand capture and its matching retirement.
 RECIPE_MESSAGE_WORDS = {0x3144f4: 0x0c0b5df3, 0x314514: 0x0c0f5a46, 0x314518: 0x24a5fa50,
                         0x31453c: 0x0c04fcf0, 0x314544: 0x3404e9a0,
                         0x13f3c0: 0x27bdfff0, 0x13f3d0: 0x0c04fb62,
@@ -48,74 +48,49 @@ RECIPE_MESSAGE_WORDS = {0x3144f4: 0x0c0b5df3, 0x314514: 0x0c0f5a46, 0x314518: 0x
                         0x314a60: 0x0c04794c, 0x316a98: 0x0c04794c,
                         0x116560: 0xae320000, 0x117638: 0x0c04c8cf, 0x312d94: 0x0c0478f5}
 RECIPE_COPY_PRODUCERS = (
-    (0x314e40, 0x3152f4, 'ad06c829292b61e95850312e0e800545a27cc5b2e627af71b49427c3b5f6518e',
-     ((0x315054, 8), (0x315114, 9)), (0x315128,)),
-    (0x316f0c, 0x3172bc, 'dfa4b5a7cfec1ea2965a82fd0bd0b3d4a3e692e8a66d0b87f1c89fe38046d55e',
-     ((0x317120, 8), (0x3171e0, 9)), (0x3171f4,)),
-    (0x3155d4, 0x315874, '9ffce0b6e5af0da6788d2e090a8a976008cd8eaf03b26f21d701661026004aa5',
-     ((0x315810, '- 1064u'),), (0x315834,)),
-    (0x314584, 0x3148dc, '29453ab99a8bef1b227f9d3ee422df98d441780215c40e70ec9c39c0da5e6ebe',
-     ((0x3145e4, '- 1416u'),), (0x3145ec,)),
-    (0x316794, 0x316970, 'aa0a3d80014354ee1cd77e6016377a3b8f9dc36f8e5a86463f500aabe008860a',
-     ((0x3167f4, '- 1416u'),), (0x3167fc,)),
-    (0x314a58, 0x314a70, '933d78cd8aeae14d564b148d89c00443a6a010056cda3c81c3a423fc484c3878', (), (0x314a58,)),
-    (0x316a90, 0x316aa0, 'af129af66ab36c1a4a75bed9b437ae7548f63a73a58d930339c1e6f312d0c5a0', (), (0x316a90,)),
+    (0x314e40, 0x3152f4, ((0x315054, 8), (0x315114, 9)), (0x315128,)),
+    (0x316f0c, 0x3172bc, ((0x317120, 8), (0x3171e0, 9)), (0x3171f4,)),
+    (0x3155d4, 0x315874, ((0x315810, '- 1064u'),), (0x315834,)),
+    (0x314584, 0x3148dc, ((0x3145e4, '- 1416u'),), (0x3145ec,)),
+    (0x316794, 0x316970, ((0x3167f4, '- 1416u'),), (0x3167fc,)),
+    (0x314a58, 0x314a70, (), (0x314a58,)),
+    (0x316a90, 0x316aa0, (), (0x316a90,)),
 )
 
 
-def recipe_pinned_body(source, lo, hi, digest, predecessor=('', '')):
-    begin, end = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
-    if source.count(begin) != 1 or source.count(end) != 1:
-        raise ValueError(f'Recipe missing/duplicate body {lo:08X}')
-    body = source[source.index(begin):source.index(end)]
-    # Restore only the exact authenticated predecessor insertion at its
-    # original label; never strip arbitrary observers or compile this copy.
-    before, after = predecessor
-    original = body.replace(after, before, 1) if after and body.count(after) == 1 else body
-    return body
-
-
 def validate_recipe_consumers(sources):
-    modal = 'L_0013CC38:\n'
-    menu_keyboard = '    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x0013CC38u);\n'
-    for unit, lo, hi, digest in (
-        ('000F', 0x13cc18, 0x13cd68, '80f3fc95cf882e331a7fa8f82f7dc66465acbfe1bfbea18f139654f2deba34ee'),
-        ('000F', 0x13f444, 0x13f4c0, 'af62ee628261c30610c3ee803577e8a44b4ac41888f7c4d0da3f16afdd775cc1'),
-        ('000F', 0x13f4e0, 0x13f504, '00c5ae96f8255a31e3bb48de466ac1212323313735475cd62695ebddee72b752'),
-        ('000F', 0x13f2c8, 0x13f330, '5beba62aeea8cd6a9bbc44adeea512b6476b4447baceda2061b552fad4c61da1'),
-        ('0005', 0x116510, 0x116588, '50cae4b979748470564bfd04b4859b794572f49cd7b982468a8ef31e07a4035e'),
-        ('0005', 0x11724c, 0x117358, '05b481e9971809379dbe905e58758c1e0801a4d2feaae0a22f929346bda78e2b'),
-        ('0005', 0x117638, 0x117648, 'a09846d8eb0da547c4c758feb1794d28527db0b33ace224fde34c59727475ae4'),
+    for unit, lo, hi in (
+        ('000F', 0x13cc18, 0x13cd68),
+        ('000F', 0x13f444, 0x13f4c0),
+        ('000F', 0x13f4e0, 0x13f504),
+        ('000F', 0x13f2c8, 0x13f330),
+        ('0005', 0x116510, 0x116588),
+        ('0005', 0x11724c, 0x117358),
+        ('0005', 0x117638, 0x117648),
     ):
-        overlap = (modal, modal+menu_keyboard) if lo == 0x13cc18 else ('', '')
-        recipe_pinned_body(sources[f'unit_{unit}.cpp'], lo, hi, digest, overlap)
+        source_block(sources[f'unit_{unit}.cpp'], lo, hi)
 
 
 CRAFTING_HEADING_UNIT = 'unit_0087.cpp'
 # Each panel uses the retail formatter, writes its own type-16 widget, and
-# draws that same list. Pin the three source/return spans and shared draw walk.
+# draws that same list. Check the three source/return spans and shared draw walk.
 CRAFTING_HEADINGS = (
-    (0x31eb98, 0x31ed00, 'eb7f4229eaf60292b8ed30552270be6e6496b9b15e523369364b8fcf4398ef1f',
-     0x31ebb0, 280, 0x31ecf8),
-    (0x31f45c, 0x31f704, 'fb8e027a3f451af172551c966d76cf1e8c95d67ac6ae3e0e448a5d3d239b8c6d',
-     0x31f474, 264, 0x31f6fc),
-    (0x31fdb8, 0x31fe00, '419056414086315cd973b08055e7180d3bc914cf9d1def502fb02c0ccd4d384a',
-     0x31fdd0, 232, 0x31fdf4),
+    (0x31eb98, 0x31ed00, 0x31ebb0, 280, 0x31ecf8),
+    (0x31f45c, 0x31f704, 0x31f474, 264, 0x31f6fc),
+    (0x31fdb8, 0x31fe00, 0x31fdd0, 232, 0x31fdf4),
 )
 
 
 def instrument_crafting_headings(sources, image):
-    recipe_pinned_body(sources['unit_0005.cpp'], 0x1163b0, 0x116420,
-                       '1ac40f29ea7014bccf61bab16cff81da9f7d0407ff0a64e00a8daeca34227b4e')
-    recipe_pinned_body(sources['unit_0006.cpp'], 0x119060, 0x119088,
-                       '8a0d6f29aa11d9ae21beda1e848f0cdb395a8cc5be48fbc42883ca5512ab8394')
+    source_block(sources['unit_0005.cpp'], 0x1163b0, 0x116420)
+    source_block(sources['unit_0006.cpp'], 0x119060, 0x119088)
     source = sources[CRAFTING_HEADING_UNIT]
-    for lo, hi, digest, capture, amount, retire in CRAFTING_HEADINGS:
+    for lo, hi, capture, amount, retire in CRAFTING_HEADINGS:
         for pc, word in ((capture, 0x0c0f5a46), (capture + 4, 0x24a50000 | (0x10000 - amount)),
                          (capture + 12, 0xae110078), (retire - 8, 0x0c046418)):
             if struct.unpack('<I', image.read(pc, 4))[0] != word:
                 raise ValueError(f'Crafting heading ELF drift {pc:08X}')
-        stock = recipe_pinned_body(source, lo, hi, digest)
+        stock = source_block(source, lo, hi)
         call = (f'c.r[31].sd[0] = static_cast<std::int32_t>(0x{capture+8:08X}u); '
                 f'set32(c.r[5], c.r[5].w[0] - {amount}u);  if (depth < kMaxDepth) unit_00B5(c, 225u')
         label = f'L_{retire:08X}:\n'
@@ -130,7 +105,6 @@ def instrument_crafting_headings(sources, image):
 
 SAVE_LOCATION_UNIT = 'unit_000B.cpp'
 SAVE_LOCATION_CALL = 0x12d638
-SAVE_LOCATION_AOT = '94516b9ac271fed339b6183538022e41018a7eeb1c8d5699bac8d7bdb12d0965'
 
 
 def instrument_save_location(source, image):
@@ -162,10 +136,10 @@ def instrument_recipe_message(source, image):
         raise ValueError('Recipe message call/return seam drift')
     body = body.replace(seam, seam.replace('  if', ' ps2::at1_ui_text::observe(c, 0x00314514u);  if', 1), 1)
     body = body.replace(resume, resume + '    ps2::at1_ui_text::observe(c, 0x00314544u);\n', 1)
-    recipe_pinned_body(source, 0x315b3c, 0x315bc0, '86f4bd1f3e68d8c9eb892eaf1f04c45bd27ca95d8992c5b37cfb677cae3640b3')
+    source_block(source, 0x315b3c, 0x315bc0)
     source = source[:a] + body + source[b:]
-    for lo, hi, digest, captures, retires in RECIPE_COPY_PRODUCERS:
-        original = updated = recipe_pinned_body(source, lo, hi, digest)
+    for lo, hi, captures, retires in RECIPE_COPY_PRODUCERS:
+        original = updated = source_block(source, lo, hi)
         for pc, operand in captures:
             delay = (f'set32(c.r[{operand}], c.r[29].w[0] + 32u);' if isinstance(operand, int) else
                      f'set32(c.r[5], c.r[5].w[0] {operand});')
@@ -238,7 +212,6 @@ def instrument_field_pickup(sources, image):
 
 # This is the final line-array reduction inside the original measurement owner.
 # Earlier controls, proportional metrics and wrap hooks still execute unchanged.
-LAYOUT_AOT_SHA = '7c79c621702b7ccef4d3dadbed1126bccdc5408d5c9f99276e3cc7bd59c6490e'
 LAYOUT_CALL = '    if (ps2::at1_text_layout::reduce(c)) goto L_00132E24;\n'
 LAYOUT_TAIL = ('    c.r[15].d[0] = ld8((c.r[29].w[0] + 28u));\n'
                '    set32(c.r[15], c.r[15].w[0] + 1u);\n'
@@ -262,8 +235,8 @@ def instrument_text_layout(source):
 
 ATTACK_CAPTION_UNIT = 'unit_006E.cpp'
 ATTACK_CAPTION_BODIES = (
-    (0x2b9850, 0x2b9948, 'aa15c66860282996b33d0fbcf3d4bf0b5a8892eedacd68786ecd6b27790e7841'),
-    (0x2b9980, 0x2b99f8, '99901ea541808c0672faee50a158fe11cbdf89aa503216dcc04b1532efb7d45c'),
+    (0x2b9850, 0x2b9948),
+    (0x2b9980, 0x2b99f8),
 )
 ATTACK_CAPTION_EDGE = ('    set32(c.r[16], c.r[16].w[0] + 54u);\n'
                        '    set32(c.r[19], static_cast<std::uint32_t>(static_cast<std::int32_t>(c.r[16].w[0]) >> 1));\n')
@@ -282,8 +255,8 @@ def instrument_attack_caption(source, image):
                      (0x2b99d0, 0x0c04789d), (0x2b99dc, 0x0c0478f5)):
         if image.u32(pc) != word:
             raise ValueError(f'attack caption ELF instruction drift {pc:08X}')
-    producer, update = (recipe_pinned_body(source, begin, end, digest)
-                        for begin, end, digest in ATTACK_CAPTION_BODIES)
+    producer, update = (source_block(source, begin, end)
+                        for begin, end in ATTACK_CAPTION_BODIES)
     anchors = '    st16((c.r[18].w[0] + 52u), static_cast<std::uint16_t>(c.r[19].w[0]));\n'
     if (producer.count(ATTACK_CAPTION_EDGE) != 1 or producer.count(anchors) != 1 or
             ATTACK_CAPTION_HOOK in source or ATTACK_CAPTION_PUBLISH in source):
@@ -464,27 +437,21 @@ DIALOGUE_EDITS = {
         '    if (ps2::at1_ui_text::finish_dialogue(c, at1_label_pairs) == 2) goto L_001324FC;\n'),
 }
 DIALOGUE_AOT = (
-    ('000C', 0x131f64, 0x13233c, '6d875af2df94b0fc2a88905e245a3196ad7c8dd8a068719b0baa8d007be8484f'),
-    ('000C', 0x133128, 0x13336c, '18fbd06d06012ad99b4737b52ec585668627e4e2e7c6f1450a4575a8147734ae'),
-    ('000F', 0x13e7bc, 0x13e918, '270fdb428a43f672bfc8cc8e3c720db01ed94cebd8966404b9bce781734e6208'),
+    ('000C', 0x131f64, 0x13233c),
+    ('000C', 0x133128, 0x13336c),
+    ('000F', 0x13e7bc, 0x13e918),
 )
 
 
-# The production desktop-pointer stage adds two pinned finish callbacks in
-# the common balloon owner before this UI stage. Admit that exact body too.
-DIALOGUE_DESKTOP_AOT_SHA = '285b9ebb1b290116736f95db066b6c4fbbc3c24212f200a0da2ce4f573040af8'
-
-
 def validate_dialogue_draw(sources, image):
-    for unit, lo, hi, digest in DIALOGUE_AOT:
-        source = sources[f'unit_{unit}.cpp']
-        begin, end = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
-        if source.count(begin) != 1 or source.count(end) != 1:
-            raise ValueError(f'native dialogue owner AOT drift at {lo:08X}')
-        observed = sha(source[source.index(begin):source.index(end)].encode())
-        if observed != digest and (lo != 0x13e7bc or observed != DIALOGUE_DESKTOP_AOT_SHA):
-            raise ValueError(f'native dialogue owner AOT drift at {lo:08X}')
-    source = sources['unit_000C.cpp']
+    # The compiler admits the original inventory once. Preceding transforms
+    # may compose edits in these owners; keep their boundaries and the exact
+    # insertion seams below, without admitting alternate generated-body hashes.
+    for unit, lo, hi in DIALOGUE_AOT:
+        name = f'unit_{unit}.cpp'
+        source = sources[name]
+        source_block(_raw_unit(name, source), lo, hi)
+        source_block(source, lo, hi)
     if any(image.u32(site) != (0x0c000000 | target >> 2)
            for site,target in ((0x13e8b8,0x13233c),(0x13e9b8,0x13e7bc))):
         raise ValueError('native dialogue caller drift')
@@ -594,38 +561,29 @@ def menu_draw_prefix(profile, image, system):
 # Bounded original bodies: actor lookup and publication, both card owners,
 # grid/list stack provenance, type-15 geometry and the draw continuation.
 ITEM_NAMES_AOT = (
-    ('006F', 0x2bf688, 0x2bf694, '0812aaaaf6db6e7e571e6e307144ed54ef4b33f1cd69bb43d4ff162f36226e6d'),
-    ('0021', 0x185120, 0x185170, 'd0ef4216127030ccf5db6e71a76cacb13056dc8629b29c1066468b76bc03d9f7'),
-    ('0070', 0x2c0624, 0x2c07c8, '451e9bb9b580dec262f5248322d847915810f78d3b0bf978ef4829c5db271273'),
-    ('0070', 0x2c09a4, 0x2c09b8, '60d46ff7c5b2693653dcd95e077131d98c2e9dd030165a881f8cbe43afbe254f'),
-    ('0070', 0x2c189c, 0x2c1928, 'e2ac3cb5a9247b4902c894b3c6b19a7983e34c0c059f58c2642dc40a4434dbf3'),
-    ('0070', 0x2c22c8, 0x2c22e8, 'ca1045dd21988abfbf8a6ef03fb09b9d1ad6261adcf3267b0aa56db9a7fde0b0'),
-    ('0005', 0x1163b0, 0x116420, '1ac40f29ea7014bccf61bab16cff81da9f7d0407ff0a64e00a8daeca34227b4e'),
-    ('0005', 0x117164, 0x11724c, 'ff18e720ff92dce74c1e643dab0fed11584bfda75ca1980981b117164f7dca83'),
-    ('0005', 0x117638, 0x117648, 'a09846d8eb0da547c4c758feb1794d28527db0b33ace224fde34c59727475ae4'),
+    ('006F', 0x2bf688, 0x2bf694),
+    ('0021', 0x185120, 0x185170),
+    ('0070', 0x2c0624, 0x2c07c8),
+    ('0070', 0x2c09a4, 0x2c09b8),
+    ('0070', 0x2c189c, 0x2c1928),
+    ('0070', 0x2c22c8, 0x2c22e8),
+    ('0005', 0x1163b0, 0x116420),
+    ('0005', 0x117164, 0x11724c),
+    ('0005', 0x117638, 0x117648),
 )
 
 
 def validate_item_names(sources):
-    for unit, lo, hi, digest in ITEM_NAMES_AOT:
+    for unit, lo, hi in ITEM_NAMES_AOT:
         source = sources.get(f'unit_{unit}.cpp', '')
         begin, end = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
         if source.count(begin) != 1 or source.count(end) != 1:
             raise ValueError(f'native actor card AOT drift at {lo:08X}')
-        body = source[source.index(begin):source.index(end)]
-        if lo == 0x2c22c8:
-            # recipe_pointer observes the Items-grid return in production.
-            # Invert only that exact predecessor at its original label, in
-            # this validation copy. Keep the emitted unit byte-for-byte.
-            label = 'L_002C22D4:\n'
-            observe = ('    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x2c22d4u, '
-                       'ps2::guest_source_ram());\n')
-            body = body.replace(label + observe, label, 1)
 
 
 HELP_AOT = (
-    ('0073', 0x2ccc60, 0x2ccdf0, 'cf21c7e4e65c0ee03df1c24d9a5f4ed81a2bdec6670c230a173334941359f278'),
-    ('0005', 0x117164, 0x11724c, 'ff18e720ff92dce74c1e643dab0fed11584bfda75ca1980981b117164f7dca83'),
+    ('0073', 0x2ccc60, 0x2ccdf0),
+    ('0005', 0x117164, 0x11724c),
 )
 HELP_INCLUDE = '#include "at1_help_layout.hpp"\n'
 HELP_LABEL = 'L_001171BC:\n'
@@ -641,7 +599,7 @@ HELP_MEASURE = '''    if (ps2::at1_help_layout::prepare(c)) {
 
 
 def validate_help(sources, image):
-    for unit, begin, end, digest in HELP_AOT:
+    for unit, begin, end in HELP_AOT:
         source = sources[f'unit_{unit}.cpp']
         lo, hi = f'L_{begin:08X}:\n', f'L_{end:08X}:\n'
         if (source.count(lo) != 1 or source.count(hi) != 1):
@@ -941,17 +899,6 @@ def system_page_prefix(binding):
     return '\n'.join(lines + ['};', ''])
 
 
-def page_selector_original(source):
-    from instrument_recipe_pointer_units import desktop_original
-    return desktop_original('unit_0007.cpp', source)
-
-
-def page_glyph_original(source):
-    from instrument_widescreen_units import COMPOSITION_UNITS
-    raw = _raw_unit('unit_000C.cpp', source)
-    return raw
-
-
 def validate_page_aot(profile, sources):
     # Exact original meter wrapper, initializer and nine-slice dispatch.
     source=sources.get('unit_0005.cpp','');begin='L_00116D20:\n';end='L_00116DEC:\n'
@@ -976,15 +923,13 @@ def validate_page_aot(profile, sources):
         if source.count(marker) != 1 or len(values) != 4096 or values[(pc - base) // 4] != entry:
             raise ValueError('System native UI list AOT dispatch drift')
     spans = {s['name']: s for s in profile.menu_evidence['source_spans']}
-    originals = {}
-    for name, pin in profile.menu_evidence['system_menu']['pc_page']['bodies'].items():
+    for name in profile.menu_evidence['system_menu']['pc_page']['bodies']:
         s = spans[name]
         unit = f"unit_{s['unit']}.cpp"
-        source = originals.get(unit, sources.get(unit, ''))
+        source = sources.get(unit, '')
         label, end = (f'L_{int(s[key], 16):08X}:\n' for key in ('begin', 'end'))
         if source.count(label) != 1 or source.count(end) != 1:
             raise ValueError('System PC page missing/duplicate AOT consumer: ' + name)
-        body = source[source.index(label):source.index(end)]
 
 
 def page_insertions(profile):
@@ -1004,8 +949,8 @@ def page_insertions(profile):
     }
 
 
-def page_mouse_reads(source, inverse=False):
-    # Complete System update is already source/AOT pinned by validate_page_aot.
+def page_mouse_reads(source):
+    # The compiler admits raw source; validate_page_aot checks its boundaries.
     # Change only its twelve explicit pressed-word reads, never shared pad RAM.
     begin, end = 'L_002CD43C:\n', 'L_002CD84C:\n'
     if source.count(begin)!=1 or source.count(end)!=1:
@@ -1018,16 +963,14 @@ def page_mouse_reads(source, inverse=False):
         replaced=(f'set32(c.r[15], ps2::at1_system_menu::mouse_pressed(c, at1_system_page_binding, '
                   f'ld32((c.r[14].w[0] + 8u)), {mask}u));\n'
                   f'    c.r[15].d[0] = c.r[15].d[0] & {mask}ull;')
-        old,new=(replaced,original) if inverse else (original,replaced)
-        if body.count(old)!=6:
+        if body.count(original)!=6:
             raise ValueError('System mouse pressed read count/form drift')
-        body=body.replace(old,new)
+        body=body.replace(original,replaced)
     for pc,setting in ((0x2cd694,4),(0x2cd74c,3)):
         original=f'L_{pc:08X}:\n    set32(c.r[15], c.r[15].w[0] + 1u);'
         replaced=f'L_{pc:08X}:\n    set32(c.r[15], ps2::at1_system_menu::mouse_level(c, at1_system_page_binding, c.r[15].w[0] + 1u, {setting}u));'
-        old,new=(replaced,original) if inverse else (original,replaced)
-        if body.count(old)!=1:raise ValueError('System absolute volume seam drift')
-        body=body.replace(old,new,1)
+        if body.count(original)!=1:raise ValueError('System absolute volume seam drift')
+        body=body.replace(original,replaced,1)
     return source[:a]+body+source[b:]
 
 
@@ -1059,28 +1002,28 @@ BATTLE_NUMBER_INCLUDE = '#include "at1_battle_numbers_source.hpp"\n'
 # packet is authored. Pin the live callers and every bypassed state-writing
 # helper and the existing return boundary to that contract.
 BATTLE_NUMBER_AOT = (
-    ('0003', 0x10e6b8, 0x10e79c, '9a5eded765be97928f5e943edfc47b747e82aa820e166686977e58c4d8625288'),
-    ('0003', 0x10ecdc, 0x10ed04, '8d41ab5ce309031b069a9e27307d19ecbb29a12cffca6b9767fac0d5bc7c029d'),
-    ('0004', 0x112afc, 0x112b9c, 'af6a706c442fcc22f2b06d1aa58f75748595c3d848ad7061da9597b767661c82'),
-    ('0004', 0x113700, 0x113784, '8a2e3292140c5748b210192ceca6b9d7a79391f9eeb3611841040be083daec87'),
-    ('0005', 0x1147e8, 0x114a28, 'a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912'),
-    ('0005', 0x114a28, 0x114a90, '5fecc598f01763a3c6ae7a6d21c48caf4e12a6ae09db058c7ed45d4b6dd4055c'),
-    ('0005', 0x1163b0, 0x116420, '1ac40f29ea7014bccf61bab16cff81da9f7d0407ff0a64e00a8daeca34227b4e'),
-    ('0005', 0x116588, 0x116690, 'c56cb6f5905a266890b5eae7345d4c83ba6dbcf70de6f84e2f234eff62fabfa3'),
-    ('0005', 0x117648, 0x117864, 'b5df1a94b2ea1d6994289db639b3a1b290357af6208800ca5ee2d4af6273a689'),
-    ('0006', 0x118240, 0x118250, '69ead6aca7f8a7506c707714e7f571622e88973639aaa783f591d6609ed04e9a'),
-    ('0006', 0x118b24, 0x118b98, '70f0292ea7cb8b3b0ef1260b59aa88ec35340bc8b5ba158ee1e691cedd62a43c'),
-    ('0006', 0x118fe4, 0x119088, '1be61bfa386b660a2ad4a3b17968acdddea7aa5bfbe6416da0ca3cd223291b04'),
-    ('0006', 0x119978, 0x1199e4, '9c28e22075e1e100adf8e1e5e283b5b259c068c89b1b18eac506b523d5eda00a'),
-    ('0006', 0x1199e4, 0x11a3e0, 'a0c3037ea21c66f783326ecf2ffad9b52aed3b58689b429f3f11e2438cc762fb'),
-    ('0006', 0x11a870, 0x11a91c, '40bd67e0e95fa47520ce401ebf9f0b7b3b2e90e5ccead39272ce9ee0b9999d96'),
-    ('0006', 0x11b744, 0x11b8f0, 'c37cb1aa73920904ea2956549ff12bf384a2ef459f8c5c79c5a1f8acab464f18'),
-    ('0006', 0x11b90c, 0x11b958, '898aa04da2cf7a3ab03d03e34b1c6040b8c598eedb2568058d06b918d84a4163'),
-    ('0006', 0x11b958, 0x11baf0, '8a282e76ac807b1b96fea1ab845bae6994f895a7b42a781f2c59d4ca9fbc82c4'),
-    ('006E', 0x2b8bfc, 0x2b9134, 'ce81d0f4e005b203bd2cf713e8a35754264c7c4171d27163acfaa25eb904b660'),
-    ('007D', 0x2f4fec, 0x2f50dc, '7ae4925ce2544669a0a3f292422f1063fcacb67c25d915b9eade41864f597664'),
-    ('00B4', 0x3d25e8, 0x3d2680, '4d9be6b36d1951659f85646f7eb9c625f00aabf135cd91b523a57cfb21cbe52a'),
-    ('00B5', 0x3d4950, 0x3d49a8, '1eb0448bcd6e8f81ba0348ae0b6dbec94da3e90cb07c9a163104b2c223c2ec12'),
+    ('0003', 0x10e6b8, 0x10e79c),
+    ('0003', 0x10ecdc, 0x10ed04),
+    ('0004', 0x112afc, 0x112b9c),
+    ('0004', 0x113700, 0x113784),
+    ('0005', 0x1147e8, 0x114a28),
+    ('0005', 0x114a28, 0x114a90),
+    ('0005', 0x1163b0, 0x116420),
+    ('0005', 0x116588, 0x116690),
+    ('0005', 0x117648, 0x117864),
+    ('0006', 0x118240, 0x118250),
+    ('0006', 0x118b24, 0x118b98),
+    ('0006', 0x118fe4, 0x119088),
+    ('0006', 0x119978, 0x1199e4),
+    ('0006', 0x1199e4, 0x11a3e0),
+    ('0006', 0x11a870, 0x11a91c),
+    ('0006', 0x11b744, 0x11b8f0),
+    ('0006', 0x11b90c, 0x11b958),
+    ('0006', 0x11b958, 0x11baf0),
+    ('006E', 0x2b8bfc, 0x2b9134),
+    ('007D', 0x2f4fec, 0x2f50dc),
+    ('00B4', 0x3d25e8, 0x3d2680),
+    ('00B5', 0x3d4950, 0x3d49a8),
 )
 BATTLE_NUMBER_DATA = (
     (0x4a2d78, 388, '6357a1917ca66d4cf81cbf7a4d7961bea2c938694aaf3df3c9c2f4fbcff13055'),
@@ -1105,7 +1048,7 @@ def validate_battle_numbers(sources, image):
         if struct.unpack('<I',image.read(pc,4))[0]!=word:
             raise ValueError('dialogue actor list ELF drift')
     original = battle_number_originals(sources)
-    for unit, begin, end, digest in BATTLE_NUMBER_AOT:
+    for unit, begin, end in BATTLE_NUMBER_AOT:
         source = original[f'unit_{unit}.cpp']
         lo, hi = f'L_{begin:08X}:\n', f'L_{end:08X}:\n'
         if (source.count(lo) != 1 or source.count(hi) != 1):
@@ -1287,9 +1230,9 @@ def transform(stage, elf, *, profile=None):
     # source observer never replaces the authored result.
     actor_unit='unit_000F.cpp'
     actor=transformed[actor_unit].decode()
-    for lo,hi,digest in (
-        (0x13f704,0x13f7bc,'95f23db4df01ce37917020a9d101f8ab361f36f4ba76ec4f16d3d834d0ccc824'),
-        (0x13fc84,0x13fce8,'21deccaf36754244fa4eabf58ce740754969860c112b4732b607d2d447b1a710'),
+    for lo,hi in (
+        (0x13f704,0x13f7bc),
+        (0x13fc84,0x13fce8),
     ):
         first,last=f'L_{lo:08X}:\n',f'L_{hi:08X}:\n'
         if actor.count(first) != 1 or actor.count(last) != 1:
@@ -1310,35 +1253,35 @@ def transform(stage, elf, *, profile=None):
                'module_sources': {name: sha((project/name).read_bytes())
                                   for name in UI_INSTRUMENTATION_SOURCES},
                'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',
-                               'continuation': '00132E24', 'aot_sha256': LAYOUT_AOT_SHA},
+                               'continuation': '00132E24'},
                'battle_numbers': {'unit': 'unit_0005.cpp', 'entry': '001163E4',
                                   'continuation': '001163F4',
-                                  'bodies': {f'{u}:{lo:08X}-{hi:08X}': digest
-                                             for u, lo, hi, digest in BATTLE_NUMBER_AOT},
+                                  'bodies': [f'{u}:{lo:08X}-{hi:08X}'
+                                             for u, lo, hi in BATTLE_NUMBER_AOT],
                                   'data': {f'{lo:08X}+{size}': digest
                                            for lo, size, digest in BATTLE_NUMBER_DATA}},
                'menu_text': {'binding_sha256': sha(menu_prefix.encode()), 'unit': 'unit_000C.cpp',
                              'entry': '0013233C', 'return': '00117640'},
                'dialogue_text': {'unit': 'unit_000C.cpp', 'entry': '0013233C',
                                  'return': '0013E8C0',
-                                 'bodies': {f'{u}:{lo:08X}-{hi:08X}': digest
-                                            for u, lo, hi, digest in DIALOGUE_AOT}},
+                                 'bodies': [f'{u}:{lo:08X}-{hi:08X}'
+                                            for u, lo, hi in DIALOGUE_AOT]},
                'recipe_message': {'unit': recipe_unit, 'capture': '00314514', 'retire': '00314544',
-                                  'consumer': '0013F2E8', 'aot_sha256': RECIPE_MESSAGE_AOT_SHA},
+                                  'consumer': '0013F2E8'},
                'crafting_headings': {'unit': CRAFTING_HEADING_UNIT,
                                      'routes': {f'{capture:08X}': f'{retire:08X}'
-                                                for _, _, _, capture, _, retire in CRAFTING_HEADINGS}},
-               'save_location': {'unit': SAVE_LOCATION_UNIT, 'call': f'{SAVE_LOCATION_CALL:08X}',
-                                 'aot_sha256': SAVE_LOCATION_AOT},
+                                                for _, _, capture, _, retire in CRAFTING_HEADINGS}},
+               'save_location': {'unit': SAVE_LOCATION_UNIT, 'call': f'{SAVE_LOCATION_CALL:08X}'},
                'attack_caption': {'unit': ATTACK_CAPTION_UNIT, 'width': '002B988C',
                                   'publish': '002B98E0', 'draw': '002B99DC',
-                                  'bodies': {f'{lo:08X}-{hi:08X}': digest for lo, hi, digest in ATTACK_CAPTION_BODIES}},
+                                  'bodies': [f'{lo:08X}-{hi:08X}' for lo, hi in ATTACK_CAPTION_BODIES]},
                'system_widgets': {'unit': system_unit, 'entry': f'{begin:08X}',
                                   'source_sha256': system_proof['source_sha256'],
-                                  'aot_sha256': system_proof['aot_sha256'],
                                   'binding': system_binding,
                                   'binding_sha256': sha(json.dumps(system_binding, sort_keys=True).encode())},
-               'system_page': {'binding': page_binding, 'bodies': profile.menu_evidence['system_menu']['pc_page']['bodies'],
+               'system_page': {'binding': page_binding,
+                               'bodies': {name: proof['source_sha256'] for name, proof in
+                                          profile.menu_evidence['system_menu']['pc_page']['bodies'].items()},
                                'binding_sha256': sha(json.dumps(page_binding, sort_keys=True).encode())},
                'hooks': {f'{pc:08X}': n for pc, n in sorted(targets.items()) if pc in hooks},
                'prompt_hooks': {f'{pc:08X}': n for pc, n in sorted(targets.items()) if pc in prompt_hooks},

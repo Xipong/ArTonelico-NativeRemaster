@@ -41,7 +41,7 @@ def test_battle_number_guards(raw_aot, tmp_path):
     image = ui.PROFILE.validate(Path(os.environ['AT1_ELF']).read_bytes())
     ui.validate_battle_numbers(raw, image)
     mutations=[]
-    for unit, lo, _, _ in ui.BATTLE_NUMBER_AOT:
+    for unit, lo, _ in ui.BATTLE_NUMBER_AOT:
         name = f'unit_{unit}.cpp'
         changed = dict(raw)
         changed[name] = changed[name].replace(f'L_{lo:08X}:\n', f'L_{lo:08X}:\n    c.budget -= 1;\n', 1)
