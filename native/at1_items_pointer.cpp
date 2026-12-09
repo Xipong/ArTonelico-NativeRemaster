@@ -46,13 +46,8 @@ bool matches(const Snapshot &snapshot, const LiveList &live) {
 bool same_surface(const Snapshot &a,const Snapshot &b) {
     return same_header(a,b) && at1_pointer::same_list_surface(a,b);
 }
-Bridge::Bridge(std::string_view sha):supported_(sha==retail_sha256) {}
-void Bridge::cancel_actions() {
-    armed_row_=pending_row_=-1;
-    armed_.records={};
-    pending_.records={};
-}
-void Bridge::cancel() { cancel_actions(); drawing_=false; }
+Bridge::Bridge(std::string_view sha) : ListBridge(sha) {}
+
 void Bridge::reset() { cancel();staged_.records={};allocation_=0;live_={}; }
 bool Bridge::active(Ram ram) const {LiveList s{};return state(ram,live_,s) && s.records.valid();}
 bool Bridge::empty_active(Ram ram) const {LiveList s{};return state(ram,live_,s,true)&&s.count==0;}
@@ -70,11 +65,6 @@ bool Bridge::lifetime(unsigned pc,unsigned owner,int) {
     }
     if(pc==0x2c54bc && allocation_==owner){reset();return true;}
     return false;
-}
-bool Bridge::begin_draw(Binding b,std::uint64_t frame,Viewport v) {
-    drawing_=false;seen_.fill(false);draw_failed_=false;staged_.rows={};
-    if (!supported_ || b!=live_ || !b.active || !frame || !viewport(v)) return false;
-    staged_.binding=b;staged_.frame=frame;staged_.viewport=v;drawing_=true;return true;
 }
 bool Bridge::row_draw(Ram ram,RowDraw d) {
     if (!drawing_ || draw_failed_) return false;
@@ -110,49 +100,17 @@ bool Bridge::finish_draw(Ram ram,FinishDraw d,Snapshot &out) {
     out=staged_;return true;
 }
 Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
-    pending_row_=-1;
-    auto refuse=[&] { cancel();return Action{}; };
     LiveList now{};
-    if (!supported_ || live!=live_ || p.binding!=live || !live.active || c.pc!=0x2c4ca8 ||
-        c.owner!=live.owner || !viewport(p.viewport) || e.frame!=p.frame ||
-        e.viewport_revision!=p.viewport.revision || !std::isfinite(e.x) || !std::isfinite(e.y) ||
-        !state(ram,live,now) || !matches(p,now)) return refuse();
-    if (e.kind==EventKind::cancel) return refuse();
-    const auto point = ::at1::ui_coordinates::source::to_logical(p.viewport, {e.x,e.y});
-    const auto x=point.x, y=point.y;
-    int row=-1;
-    for (int i=0;i<p.visible;++i) {
-        const auto &r=p.rows[i];
-        if (x>=r.rect.left && x<r.rect.right && y>=r.rect.top && y<r.rect.bottom) {
-            if (row!=-1) return refuse();row=i;
-        }
-    }
-    if (row<0) return refuse();
-    const auto &r=p.rows[row];
-    if (r.ordinal!=p.scroll+row || r.id!=now.records.id(r.ordinal) || !(now.records.flags[r.ordinal]&1)) return refuse();
-    Action a{ActionKind::focus,r.ordinal,r.id,0x142f00,live.owner+2704};
-    if (e.kind==EventKind::primary_up) {
-        if (armed_row_!=row || !same_surface(armed_,p) || !(now.records.flags[r.ordinal]&2) ||
-            !(p.selector_flags&0x200)) return refuse();
-        cancel();pending_=p;pending_row_=row;a.kind=ActionKind::confirm;return a;
-    }
-    if (e.kind==EventKind::primary_down) {
-        if (armed_row_!=-1) return refuse();armed_=p;armed_row_=row;
-    } else if (e.kind!=EventKind::move) return refuse();
-    return a;
+    if (!current_event(e, p, live) || c.pc != 0x2c4ca8 || c.owner != live.owner ||
+        !std::isfinite(e.x) || !std::isfinite(e.y) || !state(ram, live, now) || !matches(p, now)) return refuse();
+    return handle_row(e, p, now.records, live.owner + 2704);
 }
 Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram ram,Update c,int from) {
     cancel();
     LiveList now{};
-    if((direction!=-1 && direction!=1) || !supported_ || live!=live_ || p.binding!=live || !live.active ||
-       c.pc!=0x2c4ca8 || c.owner!=live.owner ||
-       !viewport(p.viewport) || !p.frame || e.frame!=p.frame || e.viewport_revision!=p.viewport.revision ||
-       !state(ram,live,now) || !matches(p,now) || !at1_pointer::list_scroll_hit(p,e))return {};
-    const int selected=from<0 ? now.selected : from;
-    if(selected<0 || selected>=now.count)return {};
-    const int ordinal=selected+direction;
-    if(ordinal<0 || ordinal>=now.count || !(now.records.flags[ordinal]&1))return {};
-    return {ActionKind::focus,ordinal,now.records.id(ordinal),0x142f00,live.owner+2704};
+    if ((direction != -1 && direction != 1) || !p.frame || !current_event(e, p, live) ||
+        c.pc != 0x2c4ca8 || c.owner != live.owner || !state(ram, live, now) || !matches(p, now)) return {};
+    return scroll_row(e, direction, p, now, from, live.owner + 2704);
 }
 bool Bridge::cancel_input(Event e,const Snapshot&p,Binding live,Ram ram,Update c) {
     cancel();LiveList now{};

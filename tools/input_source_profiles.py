@@ -17,7 +17,7 @@ DESKTOP_SUPPORT_HEADERS = (
     'native/at1_source_ui.hpp', 'native/at1_ui_owner.hpp', 'native/at1_source_menu_registry.hpp',
     'native/at1_bounded_jsonl_sink.hpp', 'native/at1_art_trace.hpp', 'native/at1_source_title_session.hpp', 'native/at1_title_source.hpp',
     'native/at1_interaction_environment.hpp', 'native/at1_draw_evidence_buffer.hpp',
-    'native/at1_source_ram_view.hpp', 'native/at1_guest_source_ram.hpp', 'native/at1_source_item_list.hpp', 'native/at1_list_records.hpp', 'native/at1_extra_source.hpp',
+    'native/at1_source_ram_view.hpp', 'native/at1_guest_source_ram.hpp', 'native/at1_source_item_list.hpp', 'native/at1_list_pointer.hpp', 'native/at1_list_records.hpp', 'native/at1_extra_source.hpp',
     'native/at1_source_media.hpp', 'native/at1_field_pointer.hpp',
     'native/at1_field_grid.hpp', 'native/at1_field_collision.hpp', 'native/at1_field_floor_picker.hpp')
 # Coordinator owns Shop bridges even when Recipe source hooks are disabled.
@@ -27,7 +27,7 @@ DESKTOP_SOURCES = EVD_SOURCES + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADER
 # Preserve the builder's existing insertion order as well as the source sets.
 DESKTOP_STAGED_ORDER = EVD_SOURCES + DESKTOP_SUPPORT_HEADERS[:2] + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS[2:] + SHOP_SOURCES
 RECIPE_MODULE = ('at1_recipe_pointer.hpp', 'at1_recipe_pointer.cpp',
-                 'at1_source_item_list.hpp', 'at1_source_ram_view.hpp', 'at1_list_records.hpp')
+                 'at1_source_item_list.hpp', 'at1_list_pointer.hpp', 'at1_source_ram_view.hpp', 'at1_list_records.hpp')
 BATTLE_MODULE = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 RECIPE_DESKTOP_SOURCES = DESKTOP_SOURCES
 SOURCE_PROFILES = MappingProxyType({

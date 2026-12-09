@@ -1,7 +1,6 @@
 #pragma once
 #include "at1_source_ram_view.hpp"
-#include "at1_pointer.hpp"
-#include "at1_list_records.hpp"
+#include "at1_list_pointer.hpp"
 
 namespace ps2 { struct Cpu; }
 namespace ps2::at1_items_pointer {
@@ -54,9 +53,9 @@ struct Action {
     // refresh c.r[15] from s16[G+1088] before continuing PRE 0x2c4ca8.
     // Preserve original CPU continuation/registers and native budget/yield rules.
 };
-class Bridge {
+class Bridge : public at1_pointer::ListBridge<Snapshot, Action> {
 public:
-    explicit Bridge(std::string_view computed_boot_elf_sha256 = {});
+    explicit Bridge(std::string_view sha = {});
     // Ready after original Items framework callback registration; retire before stack restoration.
     bool lifetime(std::uint32_t pc, std::uint32_t owner, int result = -1);
     Binding binding() const { return live_; }
@@ -65,9 +64,7 @@ public:
     bool empty_active(SourceRamView) const;
     bool empty_snapshot(SourceRamView,std::uint64_t,Viewport,Snapshot&) const;
     void reset();
-    void cancel_actions(); // retire old hits without aborting the next source draw
-    void cancel();
-    bool begin_draw(Binding live, std::uint64_t frame, Viewport viewport);
+
     bool row_draw(SourceRamView ram, RowDraw draw);
     bool finish_draw(SourceRamView ram, FinishDraw draw, Snapshot &out);
     // EE thread, using the actual presented immutable snapshot. Host owns focus,
@@ -79,18 +76,12 @@ public:
     Action scroll(Event, int direction, const Snapshot &, Binding,
                   SourceRamView, Update, int from=-1);
     bool cancel_input(Event, const Snapshot &, Binding, SourceRamView, Update);
-    bool cancel_pending() const { return pending_row_==-2; }
     // Identity unless a coordinate confirm was requested AND the ORIGINAL setter
     // and selected-ID consumer have now run. Never modifies global 0xadea30.
     std::uint32_t pressed_read(SourceRamView ram, Binding live,
                                Read read, std::uint32_t original_word);
 private:
-    bool supported_{}, drawing_{}, draw_failed_{};
     std::uint32_t allocation_{};
     std::uint64_t serial_{};
-    Binding live_{};
-    Snapshot staged_{}, armed_{}, pending_{};
-    std::array<bool, 10> seen_{};
-    int armed_row_{-1}, pending_row_{-1};
 };
 } // namespace ps2::at1_items_pointer
