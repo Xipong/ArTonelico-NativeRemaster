@@ -456,10 +456,10 @@ void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
             *xy=scene_edge(std::min(a&65535u,n),pixels,n);
             const auto end=scene_edge(std::min((a>>16)+1u,n),pixels,n);*wh=end>*xy ? end-*xy : 0;
         };
-        if(SC.x_scale==::at1::camera::classic_x_scale) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
-        else if(scene_full_x_scissor(s[10])) {sc[0]=0;sc[2]=SC.width;}
+        if(SC.chart().x_scale==::at1::camera::classic_x_scale) axis(s[10],SC.chart().logical_w,SC.chart().width,sc,sc+2);
+        else if(scene_full_x_scissor(s[10])) {sc[0]=0;sc[2]=SC.chart().width;}
         else {sc[0]=scene_x_edge(float(s[10]&65535u));const auto end=scene_x_edge(float((s[10]>>16)+1u));sc[2]=end>sc[0] ? end-sc[0] : 0;}
-        axis(s[11],SC.logical_h,SC.height,sc+1,sc+3);
+        axis(s[11],SC.chart().logical_h,SC.chart().height,sc+1,sc+3);
 }
 
 void scene_world_draw(SceneWorldDraw draw) {
@@ -498,8 +498,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     target.maxy=int(setup[11]>>16); target.frame=object.frame;
     target.color_resource=draw.color_resource;target.depth_resource=draw.depth_resource;
     scene_bind_target(target);
-    const auto projection=scene_x_projection(SC.x_scale);
-    const std::array<std::uint32_t,4> chart{SC.width,SC.height,SC.logical_w,SC.logical_h};
+    const auto projection=scene_x_projection(SC.chart().x_scale);
+    const std::array<std::uint32_t,4> chart{SC.chart().width,SC.chart().height,SC.chart().logical_w,SC.chart().logical_h};
     std::array<std::uint32_t,4> scissor{};
     if (known_setup && previous->second.scissor_chart==chart &&
         previous->second.material_projection==projection) {

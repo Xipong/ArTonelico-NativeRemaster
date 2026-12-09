@@ -204,7 +204,7 @@ inline bool screen_uses_decoded_level_zero(const std::uint32_t *words,bool repla
 
 // Native projection is applied only to owned PC vertices. Original GS
 // coordinates, packet bytes, raster scissors and framebuffer pitch stay intact.
-inline float scene_project_x(float x, std::uint32_t logical_w = SC.logical_w, float x_scale = SC.x_scale) {
+inline float scene_project_x(float x, std::uint32_t logical_w = SC.chart().logical_w, float x_scale = SC.chart().x_scale) {
     if (x_scale == ::at1::camera::classic_x_scale) return x;
     if (x_scale == ::at1::camera::wide_x_scale) return at1_scene_visibility::project_x(x,float(logical_w));
     return float(::at1::camera::project_x(x,logical_w,x_scale));
@@ -214,11 +214,11 @@ inline std::uint32_t scene_projected_edge(float edge, std::uint32_t size, std::u
     return static_cast<std::uint32_t>(std::clamp(sample, 0.0, double(size)));
 }
 inline std::uint32_t scene_x_edge(float edge) {
-    return scene_projected_edge(scene_project_x(edge), SC.width, SC.logical_w);
+    return scene_projected_edge(scene_project_x(edge), SC.chart().width, SC.chart().logical_w);
 }
 // A whole source viewport is the native world viewport. A smaller explicit
 // scissor remains a source-space UI/scene clip and follows the same projection.
-inline bool scene_full_x_scissor(std::uint32_t word, std::uint32_t logical_w = SC.logical_w) {
+inline bool scene_full_x_scissor(std::uint32_t word, std::uint32_t logical_w = SC.chart().logical_w) {
     return !(word & 65535u) && (word >> 16) >= logical_w - 1;
 }
 

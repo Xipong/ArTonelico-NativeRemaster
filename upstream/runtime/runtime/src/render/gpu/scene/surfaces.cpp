@@ -341,9 +341,9 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source)
     }
     const hitch_history::Scope fork_trace(trace_source ? "display-bank-fork-sealed-color" : nullptr,"graphics",
                                          trace_source,old->color_resource,old->id,std::chrono::microseconds(250));
-    const auto slot=native_targets.find(old->color_resource);
-    if(slot==native_targets.end() || slot->second.gen.get()!=old)return nullptr;
-    auto &owner=slot->second.gen;
+    auto *bank=surface_target(old->color_resource);
+    if(!bank || bank->gen.get()!=old)return nullptr;
+    auto &owner=bank->gen;
     LV.retired.reserve(LV.retired.size()+1);
     LV.ops.reserve(LV.ops.size()+1);
     auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,trace_source);
@@ -514,9 +514,9 @@ std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t colo
     // when the declared destination is already the live display chart.
     if(!SC.on || !SC.target().valid || !SC.target().gen || !SC.target().gen->depth_owner || SC.selection ||
        SC.target().gen->color_resource!=color || SC.target().gen->depth_owner->resource!=depth ||
-       SC.logical_w!=width || SC.logical_h!=height || width!=scene_output.logical_w || height!=scene_output.logical_h ||
-       SC.x_scale!=scene_output.x_scale || SC.widescreen!=scene_output.widescreen)return {};
-    return scene_source::RoomViewport{width,height,SC.x_scale};
+       SC.chart().logical_w!=width || SC.chart().logical_h!=height || width!=scene_output.logical_w || height!=scene_output.logical_h ||
+       SC.chart().x_scale!=scene_output.x_scale || SC.chart().widescreen!=scene_output.widescreen)return {};
+    return scene_source::RoomViewport{width,height,SC.chart().x_scale};
 }
 
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &bindings) {
@@ -599,7 +599,8 @@ Gen *depth_producer(std::uint64_t resource,const SceneOutput &chart) {
            (g->depth_owner==source->depth_owner && g->color_resource==g->depth_owner->last_writer_color))
             source=g;
     };
-    if(SC.target().valid)consider(SC.target().gen.get(),SC.target().depth);
+    // Prefer the active writer when equally current planes share one Z identity.
+    if(SC.target().owned())consider(SC.target().gen.get(),SC.target().depth);
     for(auto &bank:retained_scenes())if(bank.owned())consider(bank.gen.get(),bank.depth);
     return source;
 }
@@ -654,7 +655,6 @@ void admit_saved_color(std::uint64_t resource) {
     op.surface=it->second;
     auto &bank=native_targets.at(resource);
     bank.gen=std::move(g);bank.depth=same_z;bank.valid=bank.awaiting_source=true;
-    bank.color_format=binding->color_format;bank.depth_format=binding->depth_format;
     saved_colors.erase(it);
 }
 
@@ -664,8 +664,7 @@ void publish_chart_depth(const Gen &owner) {
             valid=false;g->chart_pending=true;
         }
     };
-    if(SC.target().valid)mark_old(SC.target().gen.get(),SC.target().depth);
-    for(auto &bank:retained_scenes())if(bank.owned())mark_old(bank.gen.get(),bank.depth);
+    for(auto &bank:std::views::values(native_targets))if(bank.owned())mark_old(bank.gen.get(),bank.depth);
 }
 
 Gen *demand_chart(Gen &old) {
@@ -682,7 +681,6 @@ Gen *demand_chart(Gen &old) {
     if(binding==source_surfaces.end())return &old;
     const auto chart=target_chart(*binding,binding->color_format);
     if(!chart.width || !chart.height)return &old; // no drawable; the old bank still owns its pixels
-    const bool current=SC.target().gen.get()==&old;
     auto &slot=native_targets.at(old.color_resource);
     auto &owner=slot.gen;
     auto &depth_valid=slot.depth;
@@ -727,9 +725,6 @@ Gen *demand_chart(Gen &old) {
     // Only the new physical plane represents this chart from here on.
     // An idle sibling keeps its color and picks up current Z on demand.
     publish_chart_depth(*owner);
-    if(current) {
-        SC.width=chart.width;SC.height=chart.height;SC.widescreen=chart.widescreen;SC.x_scale=chart.x_scale;
-    }
     return owner.get();
 }
 } // namespace live
@@ -747,8 +742,8 @@ void scene_bind_target(const SceneBatch &b,live::LOp **color_init) {
     const auto x_scale=chart.x_scale;
     if(auto *bank=surface_target(color_resource))demand_chart(*bank->gen);
     bool same=SC.target().valid && SC.target().gen && SC.target().gen->color_resource==color_resource &&
-        SC.target().gen->depth_owner->resource==depth_resource && SC.logical_w==logical_w && SC.logical_h>=logical_h &&
-        SC.widescreen==wide && SC.x_scale==x_scale;
+        SC.target().gen->depth_owner->resource==depth_resource && SC.chart().logical_w==logical_w && SC.chart().logical_h>=logical_h &&
+        SC.chart().widescreen==wide && SC.chart().x_scale==x_scale;
     if(same && b.trace_display_bank)
         hitch_history::mark("display-bank-current-target","graphics",b.input_source,color_resource,SC.target().gen->id);
     if(!same) {
@@ -782,19 +777,15 @@ void scene_bind_target(const SceneBatch &b,live::LOp **color_init) {
         const auto shared_depth=depth_source && matches_chart(*depth_source,chart) ? depth_source->depth_owner : nullptr;
         SC.writer=&native_targets.at(color_resource);
         if(SC.target().gen) {
-            scene_portrait_forget_retained(SC.target());
+            scene_portrait_forget(SC.target());
             for(auto &group:scene_party.groups)
-                if(group.count && !group.attachment && group.retained && group.gen==SC.target().gen->id)
+                if(group.count && !group.attachment && group.gen==SC.target().gen->id)
                     group.discard();
             LV.retired.push_back(std::move(SC.target().gen));
         }
         SC.target().awaiting_source=false;
-        SC.target().color_format=b.color_format;SC.target().depth_format=b.depth_format;
-        SC.logical_w=logical_w;SC.logical_h=logical_h;SC.widescreen=wide;
-        SC.x_scale=x_scale;
-        SC.width=width;SC.height=height;
         SC.target().valid=SC.target().depth=false;
-        SC.target().gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth,
+        SC.target().gen=make_gen(width,height,logical_w,logical_h,!shared_depth,
                         b.trace_display_bank ? b.input_source : 0);
         if(SC.target().gen && shared_depth) {
             SC.target().gen->depth_owner=shared_depth;
@@ -806,8 +797,8 @@ void scene_bind_target(const SceneBatch &b,live::LOp **color_init) {
         SC.target().gen->color_resource=color_resource;
         SC.target().gen->depth_owner->resource=depth_resource;
         SC.target().gen->x_scale=x_scale;
-        SC.target().gen->surface_layout={color_resource,depth_resource,b.color_format,b.depth_format,SC.logical_w,SC.logical_h,
-            SC.width,SC.height,LV.ctx.scale,scene_x_projection(x_scale),true,true};
+        SC.target().gen->surface_layout={color_resource,depth_resource,b.color_format,b.depth_format,logical_w,logical_h,
+            width,height,LV.ctx.scale,scene_x_projection(x_scale),true,true};
         // The resource owner initializes new planes. Existing color/depth
         // survive a target switch or presentation resize at this boundary.
         if(color_source) {
@@ -840,7 +831,7 @@ void scene_bind_target(const SceneBatch &b,live::LOp **color_init) {
                     std::to_string(bool(shared_depth)) + ")");
             }
         }
-        SC.target().valid=SC.target().depth=true;SC.target().boundary=0;
+        SC.target().valid=SC.target().depth=true;
         SC.target().triangles=SC.target().rgba8_draws=SC.target().sprites=SC.target().canvases=0;
         SC.target().wide_clear=false;
     }
@@ -868,31 +859,26 @@ void scene_clear_offscreen_rgba5551(const SceneBatch &target,std::uint32_t rgba)
 
 void scene_seal_selection() {
     using namespace live;
-    if (SC.selection && SC.widescreen && SC.logical_w == 640) {
+    if (SC.selection && SC.selection->widescreen && SC.selection->logical_w==640) {
         // A queued read of this exact wide picture survives rollover, but
         // never grants permission to edit a different picture or 4:3 frame.
         for (auto &g : scene_portraits.groups) {
             if (!g.count || g.gen != SC.selection->id || g.seal != kNoPortraitField) continue;
-            const bool exact = g.retained ? scene_portrait_retained(g) :
-                SC.target().valid && SC.selection == SC.target().gen.get() && g.target == portrait_target();
-            if (!exact) continue;
+            const auto *owner=scene_portrait_owner(g);
+            if(!owner || owner->gen.get()!=SC.selection)continue;
             if (g.count == g.source.reserved / 2) {
                 g.seal = LV.ops.size();
-                g.retained = false;
             } else g.count = 0;
         }
     }
     LOp &op = push_op(LOp::SceneSeal, SC.selection);
-    op.picture=SC.target().boundary;
+    op.picture=SC.source_frame;
     op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
-    op.source_live_bank=SC.scanning_current || SC.selecting_waiting_bank;
-    if (op.motion_epoch) {
-        bool depth_owned=SC.scanning_current && SC.target().depth;
-        if (!SC.scanning_current && SC.selection) {
-            const auto *bank=retained_color(SC.selection->color_resource);
-            depth_owned=bank && bank->gen.get()==SC.selection && bank->depth;
-        }
-        if (!SC.selection_allows_motion || !depth_owned) op.motion_epoch=0;
+    op.source_live_bank=SC.selection_live;
+    if(op.motion_epoch) {
+        const auto *bank=SC.selection ? surface_target(SC.selection->color_resource) : nullptr;
+        if(!SC.selection_allows_motion || !bank || bank->gen.get()!=SC.selection || !bank->depth)
+            op.motion_epoch=0;
     }
 }
 namespace internal {
@@ -1087,8 +1073,7 @@ bool checkpoint_has_exact_float(const SceneSurfaceValue &value) {
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
     using namespace live;
     scene_reset(true);
-    if(SC.target().gen)LV.retired.push_back(std::move(SC.target().gen));
-    for(auto &bank:retained_scenes())if(bank.gen)LV.retired.push_back(std::move(bank.gen));
+    for(auto &bank:std::views::values(native_targets))if(bank.gen)LV.retired.push_back(std::move(bank.gen));
     SC.detach();native_targets.clear();withdrawn_targets.clear();
     for(const auto &binding:source_surfaces)if(binding.color)native_targets.try_emplace(binding.color);
     for(auto &value:values) {
@@ -1114,7 +1099,7 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     const auto fail=[&](const char *reason) {
         char detail[288];
         std::snprintf(detail,sizeof detail,"Native scanout seal: %s (frame=%llu target=%llu color=%llu extent=%dx%d)",
-            reason,static_cast<unsigned long long>(SC.target().boundary),static_cast<unsigned long long>(selected?selected->id:0),
+            reason,static_cast<unsigned long long>(SC.source_frame),static_cast<unsigned long long>(selected?selected->id:0),
             static_cast<unsigned long long>(selected?selected->color_resource:0),selected?selected->w:0,selected?selected->h:0);
         throw std::logic_error(detail);
     };
@@ -1145,7 +1130,7 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     selected->sealed_color=owner;
     return {selected->color,std::move(owner),selected->id,
         static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),
-        SC.target().non_movie_source && selected->requires_visual_scene,
+        SC.non_movie_source && selected->requires_visual_scene,
         selected->encounter_field,side,SC.selection_allows_pointer?selected->pointer_geometry:desktop_input::GeometryReceipt{},
         selected->sealed_color_serial};
 }

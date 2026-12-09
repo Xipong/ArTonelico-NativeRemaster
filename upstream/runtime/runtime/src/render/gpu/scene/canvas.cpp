@@ -9,11 +9,11 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     const auto &t = part.ticket;
     if (!t.invocation || !t.frame || !t.epoch || t.epoch < owner.epoch) return;
     if (t.epoch > owner.epoch) { owner.discard(); owner.epoch=t.epoch; owner.newest=0; }
-    const bool current = !owner.closed && piece && SC.on && SC.target().valid && SC.target().gen && SC.widescreen &&
-        SC.x_scale<::at1::camera::classic_x_scale &&
-        SC.logical_w==party_coords::width && SC.logical_h==party_coords::height;
+    const bool current = !owner.closed && piece && SC.on && SC.target().valid && SC.target().gen && SC.chart().widescreen &&
+        SC.chart().x_scale<::at1::camera::classic_x_scale &&
+        SC.chart().logical_w==party_coords::width && SC.chart().logical_h==party_coords::height;
     for(auto &g:owner.groups) if(g.count && g.ticket.invocation==t.invocation) {
-        if (!current || g.retained || g.attachment || t!=g.ticket || g.gen!=SC.target().gen->id ||
+        if (!current || g.retained() || g.attachment || t!=g.ticket || g.gen!=SC.target().gen->id ||
             g.target!=portrait_target() || part.ordinal!=g.count || g.count==g.parts.size()) g.discard();
         else { g.parts[g.count]=*piece; g.parts[g.count++].card=part.card; }
         return;
@@ -24,7 +24,7 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     owner.newest=t.invocation;
     if(!current || part.ordinal) return;
     for (auto &g:owner.groups) if(!g.count) {
-        g.ticket=t; g.gen=SC.target().gen->id; g.target=portrait_target(); g.width=SC.width; g.height=SC.height;
+        g.ticket=t; g.gen=SC.target().gen->id; g.target=portrait_target(); g.width=SC.chart().width; g.height=SC.chart().height;
         g.parts[0]=*piece; g.parts[0].card=part.card; g.count=1;
         return;
     }
@@ -186,8 +186,8 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     gen=demand_chart(*gen);
     const auto logical_w=gen->logical_w,logical_h=gen->logical_h;
     const auto physical_w=std::uint32_t(gen->w),physical_h=std::uint32_t(gen->h);
-    const bool wide=current ? SC.widescreen : gen->widescreen;
-    const float scale=current ? SC.x_scale : gen->x_scale;
+    const bool wide=gen->widescreen;
+    const float scale=gen->x_scale;
     const bool clip=canvas.source_paint && canvas.source_paint->clip_to_surface;
     if (!clip && std::uint32_t(canvas.y)+canvas.height>logical_h) return {};
 
@@ -230,12 +230,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     }();
     const auto [x0,x1] = xbounds;
     const auto [y0,y1] = axis(y,y+canvas.height,target.top,target.bottom,logical_h,physical_h);
-    const auto invalidate_aliases = [&] {
-        if(auto *bank=retained_color(target.color_resource); bank && bank!=retained)
-            bank->invalidate();
-    };
     if (x1<=x0 || y1<=y0) {
-        invalidate_aliases();
         return {0,0,0,0,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
     }
     const auto width=x1-x0, height=y1-y0;
@@ -272,7 +267,6 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         if(!op->canvas_owner)op->canvas_owner={at1::native_ui::VisualProducer::party,unsigned(party->card),0};
         op->canvas_owner.part=party->ordinal;
     }
-    invalidate_aliases();
     if (party && canvas.source_paint && !canvas.glyph_mode &&
         target.left==0 && target.right>=logical_w-1 && y>=target.top && y+canvas.height<=target.bottom+1 &&
         x+source_width<=logical_w) {
@@ -282,9 +276,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         observe.piece=PartyPiece{{int(x)*u,int(y)*u,int(x+source_width)*u,int(y+canvas.height)*u},LV.ops.size()-1};
         observe.piece->canvas=true;
     }
-    if (retained) {
-        ++retained->canvases;
-    } else ++SC.target().canvases;
+    ++(current ? SC.target() : *retained).canvases;
     return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
 }
 
@@ -295,13 +287,8 @@ void scene_party_finish(const ScenePartyTicket &ticket, unsigned count) {
             return gen && gen->id==g.gen && gen->widescreen && gen->x_scale<::at1::camera::classic_x_scale &&
                 unsigned(gen->w)==g.width && unsigned(gen->h)==g.height && portrait_target(gen)==g.target;
         };
-        Gen *attachment=nullptr;
-        if (!g.retained && SC.target().valid && admissible(SC.target().gen.get())) attachment=SC.target().gen.get();
-        if (g.retained) {
-            const auto bank=native_targets.find(g.target.color);
-            if (bank!=native_targets.end() && bank->second.owned() && admissible(bank->second.gen.get()))
-                attachment=bank->second.gen.get();
-        }
+        const auto *bank=surface_target(g.target.color);
+        auto *attachment=bank && admissible(bank->gen.get()) ? bank->gen.get() : nullptr;
         // The source closes the authored write batch. Scanout can select
         // the other display bank while these exact writes are still mutable.
         if (g.attachment || count!=g.count || !attachment) g.discard();
@@ -325,8 +312,7 @@ void scene_finish_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
         if (gen && (gen->pointer_roster.source==hud.frame || gen->dialogue_paint.source==hud.frame))
             gen->pointer_author=hud.pointer;
     };
-    bind(SC.target().gen.get());
-    for (auto &bank:retained_scenes()) bind(bank.gen.get());
+    for (auto &bank:std::views::values(native_targets)) bind(bank.gen.get());
 }
 
 void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<ScenePartyParam> params) {
