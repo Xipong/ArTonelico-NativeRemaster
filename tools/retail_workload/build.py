@@ -19,13 +19,31 @@ FONT_OWNERS = [Path(name) for name in (
     'native/at1_font_raster.cpp', 'native/at1_ui_text.cpp', 'upstream/runtime/host/main.cpp',
     'upstream/runtime/CMakeLists.txt')]
 PLANE_OWNERS = [Path(name) for name in (
-    'upstream/runtime/runtime/src/system.cpp', 'upstream/runtime/runtime/src/render/renderer.cpp',
-    'upstream/runtime/runtime/src/render/gpu/gpu.hpp', 'upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc')]
+    'upstream/runtime/runtime/src/system.cpp', 'upstream/runtime/runtime/src/render/source/checkpoint.cpp',
+    'upstream/runtime/runtime/src/render/gpu/gpu.hpp', 'upstream/runtime/runtime/src/render/gpu/display/capture.cpp')]
+
+# A comparison may select a revision from before the source modules were split.
+# The patch template stays applicable to that revision; its owners are resolved
+# against the selected tree before either recording inputs or changing files.
+QA_OWNER_HISTORY = {
+    Path('upstream/runtime/runtime/src/render/source/checkpoint.cpp'):
+        Path('upstream/runtime/runtime/src/render/renderer.cpp'),
+    Path('upstream/runtime/runtime/src/render/gpu/display/capture.cpp'):
+        Path('upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc'),
+}
+
+
+def qa_owner(tree, path):
+    return path if (tree / path).is_file() else QA_OWNER_HISTORY.get(path, path)
 
 
 def install_qa_patch(tree, patch):
-    subprocess.run(['git', 'apply', '--check', str(patch)], cwd=tree, check=True)
-    subprocess.run(['git', 'apply', str(patch)], cwd=tree, check=True)
+    text = patch.read_text()
+    for current, previous in QA_OWNER_HISTORY.items():
+        if (tree / current).is_file():
+            text = text.replace(previous.as_posix(), current.as_posix())
+    subprocess.run(['git', 'apply', '--check', '-'], input=text, text=True, cwd=tree, check=True)
+    subprocess.run(['git', 'apply', '-'], input=text, text=True, cwd=tree, check=True)
 
 
 def sha256(path):
@@ -71,7 +89,7 @@ def main():
     if (tree / WORKER).is_file():
         owners.append(WORKER)
     if args.physical_planes:
-        owners.extend(PLANE_OWNERS)
+        owners.extend(qa_owner(tree, path) for path in PLANE_OWNERS)
     if args.freetype_labels:
         owners.extend(FONT_OWNERS)
     patched = [*owners, HEADER, SOURCE_AUDIO_HEADER]
