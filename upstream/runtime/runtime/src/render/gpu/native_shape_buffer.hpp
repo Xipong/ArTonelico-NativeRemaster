@@ -44,10 +44,6 @@ struct Words {
     std::size_t size() const { return used; }
     bool empty() const { return !used; }
     void clear() { used = 0; }
-    void free_memory() {
-        words.reset();
-        used = capacity = 0;
-    }
     std::uint32_t *data() { return words.get(); }
     const std::uint32_t *data() const { return words.get(); }
     std::uint32_t &operator[](std::size_t i) { return words[i]; }
