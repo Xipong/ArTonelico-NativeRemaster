@@ -1,5 +1,6 @@
 // Retained visual command recording and surface materialization.
 #include "sampling.hpp"
+#include "raster_record.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -405,15 +406,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         field_binding=group.get();
         return field_binding!=nullptr;
     };
-    struct PassGuard {
-        decltype(end_pass) &close;
-        At1VkRenderPass pass{};
-        ~PassGuard() { close(pass); }
-    } render{end_pass};
-    auto &rp=render.pass;
-    NativePassCommands commands(nullptr);
+    RasterRecorder raster;
     bool local_scope=false;
-    const auto finish_pass=[&] { end_pass(rp); commands.reset();local_scope=false; };
+    const auto finish_pass=[&] { raster.finish();local_scope=false; };
     const bool color_readable=g_gpu.local_color_pl && (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_InputAttachment);
     std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
         local_binding(nullptr,&at1VkDescriptorSetRelease);
@@ -426,10 +421,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         return local_binding.get();
     };
     SceneRenderPass world_pass;
-    const auto start_vertices=[&](At1VkRenderPass p) {
-        commands.reset(p);
-        commands.vertices(0,vb);
-    };
     auto &replay_depth=*target.depth_owner;
     auto sprite_spans=std::span(geometry->local_sprite_spans);
     if (!color_readable)sprite_spans={};
@@ -463,10 +454,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if (!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
                     throw std::runtime_error("Cannot clear retained Screen damage");
             } else {
-                rp=pass(true,false,damage,starts_local);
                 local_scope=starts_local;
-                if (!rp) throw std::runtime_error("Cannot begin retained Screen pass");
-                start_vertices(rp);
+                if (!raster.begin(pass(true,false,damage,starts_local),vb))
+                    throw std::runtime_error("Cannot begin retained Screen pass");
             }
             if (!preserve_source_depth) replay_depth.native_clear();
         }
@@ -663,7 +653,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     for (std::size_t i=first;i<actions.size();++i) try {
         while (!sprite_spans.empty() && sprite_spans.front().end<=i) sprite_spans=sprite_spans.subspan(1);
         const auto *sprites=!sprite_spans.empty() && sprite_spans.front().first<=i ? &sprite_spans.front() : nullptr;
-        if (rp && bounded_pass_end && i>=bounded_pass_end) { finish_pass();bounded_pass_end=0; }
+        if (raster && bounded_pass_end && i>=bounded_pass_end) { finish_pass();bounded_pass_end=0; }
         if (world_prefix.capture && i==world_prefix.key->end()) capture_world_prefix();
         if(cache_prefix && !use_prefix && i==geometry->field_prefix) {
             // No time-varying owner or source-copy operand precedes this
@@ -913,43 +903,25 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (snapshots && i>=copied_until) {
             if (!snapshot_frontier(i,draw)) throw std::logic_error("No snapshot covers the current Screen reader");
         }
-        if (rp && local_scope!=local) finish_pass();
+        if (raster && local_scope!=local) finish_pass();
         const auto bind=bind_for(draw,draw.destination && !local,exact_depth,under);
         if (!bind) throw std::runtime_error("Cannot create Screen material descriptor");
-        if (!rp) {
+        if (!raster) {
             const auto area=snapshots && frontier_area.area() ? frontier_area :
                 suffix_area.area() ? suffix_area : sprites ? sprites->area : Box{};
-            rp=pass(false,snapshots,area,local);
             local_scope=local;
-            if (!rp) throw std::runtime_error("Cannot begin retained Screen pass");
+            if (!raster.begin(pass(false,snapshots,area,local),vb))
+                throw std::runtime_error("Cannot begin retained Screen pass");
             bounded_pass_end=snapshots && frontier_area.area() ? copied_until : sprites ? sprites->end : 0;
-            start_vertices(rp);
         }
-        commands.binding(0,bind);
-        if (local) {
-            const auto group=bind_local();
-            if (!group) throw std::runtime_error("Cannot create local Screen input attachment descriptor");
-            commands.binding(1,group);
-        }
-        if (!damage.area() && !snapshots) commands.scissor(run.scissor);
-        bool valid=true;
-        const auto paint=[&](At1VkRenderPipeline pipeline,const Look &,bool,std::uint32_t first,std::uint32_t count) {
-            if (pipeline) {
-                commands.pipeline(pipeline);
-                if (damage.area() || snapshots) for_replay(draw_bounds,[&](Box part) {
-                    commands.scissor(part.x,part.y,part.w,part.h);
-                    commands.draw(count,first);
-                });
-                else commands.draw(count,first);
-            } else valid=false;
-        };
+        const auto local_group=local ? bind_local() : nullptr;
+        if (local && !local_group) throw std::runtime_error("Cannot create local Screen input attachment descriptor");
         const auto at=run.first_vertex;
         ++n;
         after_draw_depth(look,draw);
-        if (look.two_pass) {
-            record_split_shapes(run,look,at,paint);
-        } else {
-            auto count=run.vertices;
+        auto count=run.vertices;
+        Look shader=look;
+        if (!look.two_pass) {
             if (!under && !damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
                 if (!next || (omit_depth && i+1>=zero_sprite_end) || !sampled[n].area() || next->destination!=draw.destination ||
@@ -964,7 +936,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // untextured CT24 source-over draw therefore has the same shader
             // inputs and signed arithmetic as the CT24 HUD program. Choose
             // the program here, after the shape and snapshot decisions.
-            Look shader=look;
             if (local && !look.ct24_sprite && !look.ct24_depth_sprite && !look.direct_color &&
                 !look.zwrite && !look.ztest && !look.hardware_z && !look.sloped_depth && look.native_compose &&
                 look.mask==7 && (!look.blend || (look.src==kOne && look.dst==kZero && look.op==0))) {
@@ -975,9 +946,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 shader.ct24_sprite=w[3]==PSMCT24 && !w[4] && !w[40] && !w[51] &&
                     (w[0]&~irrelevant)==(8u|512u|2048u) && (w[7]&0xf0ffffffu)==0x44100u;
             }
-            paint(pipeline_for(shader,false,WorldPath::none,local),shader,false,at,count);
         }
-        if (!valid) throw std::runtime_error("Cannot create sampled Screen pipeline");
+        std::array<Box,scene_snapshot_batch::DisjointRects::capacity> regions;
+        std::size_t region_count=0;
+        const bool clipped=damage.area() || snapshots;
+        if (clipped) for_replay(draw_bounds,[&](Box part) {regions[region_count++]=part;});
+        if (!raster.record({run,shader,bind,count,nullptr,local_group,std::span(regions).first(region_count),clipped}).complete)
+            throw std::runtime_error("Cannot create sampled Screen pipeline");
         raw_depth_write(run,draw_bounds);
         if (i+1==bounded_pass_end) finish_pass();
     } catch (const std::exception &error) {

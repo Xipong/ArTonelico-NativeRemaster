@@ -78,6 +78,14 @@ EE исполняет игровые обновления и публикует 
 удерживает immutable список ресурсов. Recorded work удерживает его до
 завершения конкретной submission по timeline.
 
+`source_record.cpp` сохраняет ordered cursor, смену банков и границы feedback;
+`visual_record.cpp` выбирает время сцены, retained prefix и области повреждения.
+Оба передают неизменяемые `RasterCommand` общему `RasterRecorder`: он владеет
+проходом, привязками и порядком color/conditional-depth draws. Команда заимствует
+готовые operands только на время записи, без новых allocations и переноса leases.
+Краткоживущий source `Run` и retained `Draw` сохраняют разные сроки хранения;
+само GPU-исполнение у них одно.
+
 | Память | Контракт |
 |---|---|
 | Device | Обновление явной передачей или compute. UV compute публикует данные перед raster scope |

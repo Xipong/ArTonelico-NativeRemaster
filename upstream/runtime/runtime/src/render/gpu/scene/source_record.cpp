@@ -1,5 +1,6 @@
 // Ordered source command recording and attachment passes.
 #include "internal.hpp"
+#include "raster_record.hpp"
 
 namespace ps2::renderer::gpu::hw {
 
@@ -1496,9 +1497,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (trace_copies) { render_passes+=direct ? 1 : 2; batched_ops+=op_count; draw_calls+=run_count+!direct; }
             } else {
             const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
-            At1VkRenderPass rp = memlog::begin_render(enc, &rd);
-            NativePassCommands commands(rp);
-            commands.vertices(0,LV.vbuf);
+            RasterRecorder raster;
+            raster.begin(memlog::begin_render(enc,&rd),LV.vbuf);
             if (trace_copies) { ++render_passes; batched_ops+=op_count; }
             if (trace_copies && op.backdrop) {
                 const auto saved=1u+unsigned(op.clear_color); // destination snapshot, and optional lease fork
@@ -1509,53 +1509,23 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 auto &item=items[i];
                 const auto &r=*item.run;
                 const auto group=item.group;
-                commands.binding(0,group);
-                commands.scissor(r.scissor);
-                const auto draw = [&](At1VkRenderPipeline p,const Look &look, bool depth_only,
-                                      std::uint32_t first, std::uint32_t vertices) -> bool {
-                    if (p) {
-                        commands.pipeline(p);
-                        commands.draw(vertices,first);
-                        if (trace_copies) ++draw_calls;
-
-                        if (writes_depth(look,depth_only)) {
-                            if(item.op->motion_reset_z && item.op->motion_full_solid) {
-                                item.seed_z_write=true;
-                                item.seed_fragment_z=look.sloped_depth || look.hardware_z;
-                            }
-                            g.depth_owner->native_write(look.sloped_depth || item.zero_depth,item.depth_write_bound);
-                        }
-                        return true;
-                    }
-                    return false;
-                };
-                if (item.op->reads_fork_alpha) {
-                    const auto look=fork_alpha_look();
-                    draw(pipeline_for(look,false),look,false,r.first_vertex,r.vertices);
-                    continue;
-                }
-                const auto look=comparison_look(r.look,item.compare);
-                if (item.compare==ZCompare::attachment_fused ||
+                const bool fork_alpha=item.op->reads_fork_alpha;
+                auto look=fork_alpha ? fork_alpha_look() : comparison_look(r.look,item.compare);
+                const bool fused=!fork_alpha && (item.compare==ZCompare::attachment_fused ||
                     (!live_exact_depth && !look.hardware_z && r.snapshot_afail && r.shapes==1 && !item.op->clear && !item.op->clear_color && !item.op->clear_depth &&
-                     (r.snapshot_afail==2u || (look.sloped_depth && g.depth_owner->exact_float_view)))) {
-                    Look fused=look;
-                    fused.fused_afail=true;
-                    fused.two_pass=false;
-                    draw(pipeline_for(fused,false),fused,false,r.first_vertex,r.vertices);
-                    continue;
+                     (r.snapshot_afail==2u || (look.sloped_depth && g.depth_owner->exact_float_view))));
+                if (fused) {
+                    look.fused_afail=true;
+                    look.two_pass=false;
                 }
-                const auto *prepared=live_exact_depth ? &live_depth_pipelines[i] : nullptr;
-                if (look.two_pass) {
-                    record_split_shapes(r,look,r.first_vertex,draw,WorldPath::none,prepared);
-                    continue;
-                }
+                const auto *prepared=live_exact_depth && !fork_alpha && !fused ? &live_depth_pipelines[i] : nullptr;
                 // A unique, flat setup index belongs to each triangle, not
                 // to the draw call. Consecutive triangles with identical GPU
                 // state keep their raster order in one draw. Legal render-pass
                 // groups already protect texture reads against earlier writes.
                 auto vertices=r.vertices;
-                const bool join_draws=live_exact_depth || frozen_sprites ||
-                    (shares_source(*item.op) && !r.look.native_compose);
+                const bool join_draws=!fork_alpha && !fused && !look.two_pass &&
+                    (live_exact_depth || frozen_sprites || (shares_source(*item.op) && !r.look.native_compose));
                 while (group && join_draws && i+1<run_count) {
                     const auto &next=items[i+1];
                     const auto &s=*next.run;
@@ -1568,10 +1538,17 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     ++i;
                     if (trace_copies) ++joined_runs;
                 }
-                const auto pipeline=prepared ? prepared->color : pipeline_for(look,false);
-                draw(pipeline,look,false,r.first_vertex,vertices);
+                const auto recorded=raster.record({r,look,group,vertices,prepared});
+                if (trace_copies) draw_calls+=recorded.draws;
+                if (recorded.depth) {
+                    if (item.op->motion_reset_z && item.op->motion_full_solid) {
+                        item.seed_z_write=true;
+                        item.seed_fragment_z=recorded.fragment_depth;
+                    }
+                    g.depth_owner->native_write(look.sloped_depth || item.zero_depth,item.depth_write_bound);
+                }
             }
-            at1VkRenderPassEnd(rp);
+            raster.finish();
             if (op_count==1 && !run_count && op.clear_color && op.clear_depth && !live_exact_depth)
                 LV.applied_raster={enc,g,nullptr,0};
             }
