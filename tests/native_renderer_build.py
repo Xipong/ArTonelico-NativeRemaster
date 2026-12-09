@@ -41,3 +41,12 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=(), *, wit
                runtime / 'src/render/renderer.cpp', *sorted((runtime / 'src/render/source').glob('*.cpp')),
                runtime / 'src/graphics_sync.cpp',
                gpu / 'hwdraw.cpp', *sorted((gpu / 'scene').glob('*.cpp')), gpu / 'at1_hd_textures.cpp', gpu / 'authored_painter.cpp',
+               *(engine / name for name in ENGINE_SOURCES), engine / 'visual_scene.cpp']
+    flags = ['-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0']
+    if with_queue:
+        sources.append(runtime / 'src/render/queue.cpp')
+        flags.append('-DAT1_NATIVE_VULKAN_WITH_QUEUE')
+    for directory in (runtime / 'src', runtime / 'include', engine / 'include', source_root / 'native', sdk / 'include'):
+        flags.extend(['-I', directory])
+    return link_fixture(work / Path(fixture).stem, sources, (sdk / 'lib/libat1_vulkan.so').resolve(strict=True),
+                        flags, link_flags, jobs=4, compile_timeout=180, link_timeout=90)
