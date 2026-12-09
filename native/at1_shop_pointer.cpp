@@ -10,9 +10,6 @@ unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
 int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
 unsigned u32(Ram r, unsigned p) { return u16(r,p) | (u16(r,p+2)<<16); }
 bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
-bool same_view(Viewport a, Viewport b) {
-    return a.revision==b.revision && a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height;
-}
 struct LiveList : ListState {
     ::at1::source_ui::ListRecordView records;
 };
@@ -58,17 +55,9 @@ bool same_header(const ListState &a,const ListState &b) {
 bool matches(const Snapshot &snapshot, const LiveList &live) {
     return same_header(snapshot, live) && snapshot.records.matches(live.records);
 }
-bool same_rows(const Snapshot &a,const Snapshot &b) {
-    for (int i=0;i<a.visible;++i) {
-        const auto &x=a.rows[i],&y=b.rows[i];
-        if (x.ordinal!=y.ordinal || x.item_id!=y.item_id || x.rect.left!=y.rect.left ||
-            x.rect.top!=y.rect.top || x.rect.right!=y.rect.right || x.rect.bottom!=y.rect.bottom) return false;
-    }
-    return true;
-}
 } // namespace
 bool same_surface(const Snapshot &a,const Snapshot &b) {
-    return same_header(a,b) && a.records==b.records && same_rows(a,b) && same_view(a.viewport,b.viewport);
+    return same_header(a,b) && at1_pointer::same_list_surface(a,b);
 }
 Bridge::Bridge(std::string_view sha):supported_(sha==retail_sha256) {}
 void Bridge::cancel_actions() {
@@ -142,8 +131,8 @@ Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     }
     if (row<0) return refuse();
     const auto &r=p.rows[row];
-    if (r.ordinal!=p.scroll+row || r.item_id!=now.records.id(r.ordinal) || !(now.records.flags[r.ordinal]&1)) return refuse();
-    Action a{ActionKind::focus,r.ordinal,r.item_id,0x142f00,live.owner+2224};
+    if (r.ordinal!=p.scroll+row || r.id!=now.records.id(r.ordinal) || !(now.records.flags[r.ordinal]&1)) return refuse();
+    Action a{ActionKind::focus,r.ordinal,r.id,0x142f00,live.owner+2224};
     if (e.kind==EventKind::primary_up) {
         if (armed_row_!=row || !same_surface(armed_,p) || !(now.records.flags[r.ordinal]&2) ||
             !(p.selector_flags&0x200)) return refuse();
@@ -227,7 +216,7 @@ bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
 bool quantity_identity(const QuantitySnapshot&a,const QuantitySnapshot&b){return a.binding==b.binding&&a.widget==b.widget&&a.item==b.item;}
 }
 bool quantity_matches(Ram r,const QuantitySnapshot&p){QuantitySnapshot s{};return quantity_state(r,p.binding,s)&&quantity_identity(p,s);}
-bool same_quantity(const QuantitySnapshot&a,const QuantitySnapshot&b){return quantity_identity(a,b)&&same_view(a.viewport,b.viewport);}
+bool same_quantity(const QuantitySnapshot&a,const QuantitySnapshot&b){return quantity_identity(a,b)&&a.viewport == b.viewport;}
 void QuantityBridge::cancel(){drawing_=seen_=failed_=false;staged_={};}
 bool QuantityBridge::begin(Ram r,Binding b,std::uint64_t f,Viewport v,unsigned object,unsigned caller){
  cancel();if(!supported_||!f||!viewport(v)||object!=b.owner+73360||caller!=0x2dbce0||!quantity_state(r,b,staged_))return false;
@@ -295,7 +284,7 @@ bool confirmation_rows_match(Ram ram, const ConfirmationSnapshot &image) {
     return confirmation_state(ram, image.binding, now) && confirmation_identity(image, now);
 }
 bool same_confirmation(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){
- if(!confirmation_identity(a,b)||!same_view(a.viewport,b.viewport))return false;
+ if(!confirmation_identity(a,b)||a.viewport != b.viewport)return false;
  for(unsigned i=0;i<2;++i){auto&x=a.rows[i];auto&y=b.rows[i];if(x.left!=y.left||x.right!=y.right||x.top!=y.top||x.bottom!=y.bottom)return false;}return true;
 }
 void ConfirmationBridge::cancel(){drawing_=failed_=false;seen_.fill(false);staged_={};}

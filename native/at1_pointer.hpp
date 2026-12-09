@@ -51,6 +51,19 @@ struct Event {
     double x{}, y{};
     std::uint64_t frame{}, viewport_revision{};
 };
+struct ListRow {
+    Rect rect{};
+    int ordinal{-1}, id{-1};
+    bool operator==(const ListRow &) const = default;
+};
+
+template<class List>
+bool same_list_surface(const List &a, const List &b) {
+    return a.viewport == b.viewport && a.records == b.records &&
+        a.visible >= 0 && std::size_t(a.visible) <= a.rows.size() &&
+        a.visible == b.visible && std::equal(a.rows.begin(), a.rows.begin() + a.visible, b.rows.begin());
+}
+
 template<class List>
 bool list_scroll_hit(const List &list,const Event &event) {
     if(list.visible<=0 || std::size_t(list.visible)>list.rows.size() ||

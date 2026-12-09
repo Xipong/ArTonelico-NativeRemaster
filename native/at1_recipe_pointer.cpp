@@ -12,9 +12,6 @@ unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
 int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
 unsigned u32(Ram r, unsigned p) { return u16(r,p) | (u16(r,p+2)<<16); }
 bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
-bool same_view(Viewport a, Viewport b) {
-    return a.revision==b.revision && a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height;
-}
 struct LiveList : ListState {
     ::at1::source_ui::ListRecordView records;
 };
@@ -29,18 +26,10 @@ bool same_header(const ListState &a,const ListState &b) {
 bool matches(const Snapshot &snapshot, const LiveList &live) {
     return same_header(snapshot, live) && snapshot.records.matches(live.records);
 }
-bool same_rows(const Snapshot &a,const Snapshot &b) {
-    for (int i=0;i<a.visible;++i) {
-        const auto &x=a.rows[i],&y=b.rows[i];
-        if (x.ordinal!=y.ordinal || x.recipe_id!=y.recipe_id || x.rect.left!=y.rect.left ||
-            x.rect.top!=y.rect.top || x.rect.right!=y.rect.right || x.rect.bottom!=y.rect.bottom) return false;
-    }
-    return true;
-}
 Hooks installed{};
 } // namespace
 bool same_surface(const Snapshot &a,const Snapshot &b) {
-    return same_header(a,b) && a.records==b.records && same_rows(a,b) && same_view(a.viewport,b.viewport);
+    return same_header(a,b) && at1_pointer::same_list_surface(a,b);
 }
 Bridge::Bridge(std::string_view sha):supported_(sha==retail_sha256) {}
 void Bridge::cancel_actions() {
@@ -120,8 +109,8 @@ Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     }
     if (row<0) return refuse();
     const auto &r=p.rows[row];
-    if (r.ordinal!=p.scroll+row || r.recipe_id!=now.records.id(r.ordinal) || !(now.records.flags[r.ordinal]&1)) return refuse();
-    Action a{ActionKind::focus,r.ordinal,r.recipe_id,0x142f00,live.owner+2416};
+    if (r.ordinal!=p.scroll+row || r.id!=now.records.id(r.ordinal) || !(now.records.flags[r.ordinal]&1)) return refuse();
+    Action a{ActionKind::focus,r.ordinal,r.id,0x142f00,live.owner+2416};
     if (e.kind==EventKind::primary_up) {
         if (armed_row_!=row || !same_surface(armed_,p) || !(now.records.flags[r.ordinal]&2) ||
             !(p.selector_flags&0x200)) return refuse();
@@ -169,7 +158,7 @@ std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t 
     }
     const auto &r=pending_.rows[row];
     if (!state(ram,live,now) || !matches(pending_,now) || now.selected!=r.ordinal ||
-        s16(ram,live.owner+0x28000+28810)!=r.recipe_id || !(now.records.flags[r.ordinal]&2) ||
+        s16(ram,live.owner+0x28000+28810)!=r.id || !(now.records.flags[r.ordinal]&2) ||
         !(now.selector_flags&0x200)) return original;
     return original|0x2000;
 }

@@ -147,7 +147,10 @@ struct HudBoard {
         return {-left()/scale_x,0,width,height};
     }
 };
-struct Rect { int left{}, top{}, right{}, bottom{}; }; // half-open logical pixels
+struct Rect { // half-open logical pixels
+    int left{}, top{}, right{}, bottom{};
+    bool operator==(const Rect &) const = default;
+};
 struct AxisDock { Edge edge; int inset16{}; };
 struct GroupOffset { int dx16{}, dy16{}; };
 struct PixelSpan { std::uint32_t left{},width{}; };
@@ -225,6 +228,7 @@ constexpr std::optional<GroupOffset> dock_group(Rect bounds, Rect aperture,
 struct Viewport {
     double left{}, top{}, width{}, height{}; // same host units as the event
     std::uint64_t revision{}; // resize/DPI/crop/composition invalidates old hits
+    bool operator==(const Viewport &) const = default;
 };
 inline bool valid(Viewport v) noexcept {
     return v.revision && std::isfinite(v.left) && std::isfinite(v.top) &&

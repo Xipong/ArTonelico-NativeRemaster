@@ -31,10 +31,7 @@ struct Read {
     std::uint32_t pc{}, selector{}, stack{}, return_pc{};
     // READ 0x11e870: a0=G+58, sp=owner-128, ra=0x1422b0
 };
-struct Row {
-    Rect rect{};
-    int ordinal{-1}, item_id{-1};
-};
+using Row = at1_pointer::ListRow;
 struct ListState {
     Binding binding{};
     int count{}, scroll{}, visible{}, selected{}, mode{}, category{};

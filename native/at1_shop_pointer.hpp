@@ -18,7 +18,7 @@ struct RowDraw {std::uint32_t pc{},stack{},sprite{};};
 struct FinishDraw {std::uint32_t pc{},widget{},stack{};};
 struct Update {std::uint32_t pc{},owner{},stack{},return_pc{};};
 struct Read {std::uint32_t pc{},selector{},stack{},return_pc{};};
-struct Row {Rect rect{};int ordinal{-1},item_id{-1};};
+using Row = at1_pointer::ListRow;
 struct ListState {
     Binding binding{};
     int count{}, scroll{}, visible{}, selected{};

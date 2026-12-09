@@ -14,9 +14,6 @@ unsigned u16(Ram r, std::uint32_t a) { return r.u16(a); }
 int s16(Ram r, std::uint32_t a) { return static_cast<std::int16_t>(u16(r,a)); }
 int s32(Ram r, std::uint32_t a) { return static_cast<std::int32_t>(u32(r,a)); }
 bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
-bool same_view(Viewport a, Viewport b) {
-    return a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height && a.revision==b.revision;
-}
 bool list_equal(const SelectorState &a, const SelectorState &b) {
     return a.binding==b.binding && a.count==b.count &&
         a.turn_id==b.turn_id && a.ids==b.ids && a.sources==b.sources && a.flags==b.flags &&
@@ -143,7 +140,7 @@ int hit(const Snapshot &s, Event e) {
 Hooks hooks;
 }
 bool same_identity_surface(const SelectorState &a, const SelectorState &b) {
-    return list_equal(a,b) && same_view(a.viewport,b.viewport);
+    return list_equal(a,b) && a.viewport == b.viewport;
 }
 Bridge::Bridge(std::string_view hash) : supported_(hash==retail_sha256) {}
 void Bridge::cancel() { pending_valid_=false; update_stack_=0; }
