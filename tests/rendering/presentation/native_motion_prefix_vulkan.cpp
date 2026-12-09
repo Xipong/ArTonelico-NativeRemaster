@@ -1353,7 +1353,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         VisualSceneOutput output(g_device,2);
         auto installed=visual::VisualTarget::retain_source({77,width,height},1,SC.gen->color,0xffffffu);
         need(bool(installed),"keep the source layout separate from visual target");
-        output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
+        output.publish({},VisualPublication{.target=installed,.scene=make_scene()});
         std::uint64_t paint_serial{};
         const auto paint=[&](VisualSceneOutput::Slot &slot,std::int64_t time,bool reused,bool replace=false) {
             const auto buffer=gpu::make_buffer(plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
@@ -1364,7 +1364,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             if (reused && time==150)need(image.sample.camera.has_value(),"cached World pixels supply their sampled camera");
             copy_to_buffer(encoder,slot.target->color(),buffer,{width,height,1},{0,width*4,height});
             const auto &recording=image.recording;
-            if (replace) output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
+            if (replace) output.publish({},VisualPublication{.target=installed,.scene=make_scene()});
             const auto command=at1VkEncoderFinish(encoder);
             need(command,"finish visual sample");
             const auto index=at1VkSubmit(g_device,1,&command);
@@ -1411,7 +1411,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         submitted();
         const auto republished=make_scene();
         republished->actions.front()=OwnedScene::World{republished_node};
-        output.publish({},VisualPublication{.target=installed,.scene=republished},group);
+        output.publish({},VisualPublication{.target=installed,.scene=republished});
         const auto repeated=paint(*first,150,true); // new publication, advancing time, no raster commands
         need(repeated.second==original.second,"cached image must be pixel-identical");
         const auto fresh=output.reserve({8,repeated.first},group);
@@ -1424,9 +1424,9 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         --clipped->scissor[2];
         auto different_scissor=make_scene();
         different_scissor->actions.front()=OwnedScene::World{clipped};
-        output.publish({},VisualPublication{.target=installed,.scene=different_scissor},group);
+        output.publish({},VisualPublication{.target=installed,.scene=different_scissor});
         need(!matches(*first,150),"changed World scissor needs fresh fragments");
-        output.publish({},VisualPublication{.target=installed,.scene=make_scene()},group);
+        output.publish({},VisualPublication{.target=installed,.scene=make_scene()});
 
         // A live coefficient replacement at the same game time invalidates
         // previous pixels despite identical scene and material identity.
@@ -1512,13 +1512,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             return scene;
         };
         const auto first_seed=frozen(first->target->color());
-        output.publish({},VisualPublication{.target=installed,.scene=seeded(first_seed)},group);
+        output.publish({},VisualPublication{.target=installed,.scene=seeded(first_seed)});
         const auto background=paint(*next,150,false);
         need(background.second==original.second,"frozen source supplies every output pixel");
         need(!output.scene()->black_content_bounds(*next->target),"seed can color pixels anywhere on the target");
-        output.publish({},VisualPublication{.target=installed,.scene=seeded(first_seed)},group);
+        output.publish({},VisualPublication{.target=installed,.scene=seeded(first_seed)});
         need(paint(*next,200,true).second==original.second,"reusing the same frozen input preserves the image");
-        output.publish({},VisualPublication{.target=installed,.scene=seeded(frozen(offscreen->color()))},group);
+        output.publish({},VisualPublication{.target=installed,.scene=seeded(frozen(offscreen->color()))});
         need(!matches(*next,200),"a replacement frozen input requires rasterization");
         const auto replacement=paint(*next,200,false);
         need(replacement.second==materialized.back() &&
@@ -1534,12 +1534,12 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             scene->clear={red,0,0,255};
             return scene;
         };
-        output.publish({},VisualPublication{.target=installed,.scene=solid(19)},group);
+        output.publish({},VisualPublication{.target=installed,.scene=solid(19)});
         const auto dark=paint(*first,250,false);
-        output.publish({},VisualPublication{.target=installed,.scene=solid(227)},group);
+        output.publish({},VisualPublication{.target=installed,.scene=solid(227)});
         const auto light=paint(*next,250,false);
         need(dark.second!=light.second,"different complete paints must be observable");
-        output.publish({},VisualPublication{.target=installed,.scene=solid(19)},group);
+        output.publish({},VisualPublication{.target=installed,.scene=solid(19)});
         need(paint(*first,300,true).second==dark.second,
              "returning paint reused the wrong slot or replayed a complete scene");
 
@@ -1552,7 +1552,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         new_chart->layout_generation=78;
         new_chart->publish_events(200);
         output.publish({},VisualPublication{.target=visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu),
-            .scene=new_chart},group);
+            .scene=new_chart});
         auto *after_cut=reserve({7,light.first});
         need(after_cut && paint(*after_cut,150,false).second==dark.second,"prior chart World geometry cannot enter the new composition");
         const auto wrong_chart=at1VkBeginEncoding(g_device);
@@ -1586,7 +1586,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             auto motion=make_scene();
             motion->actions.front()=OwnedScene::World{terrain};
             motion->camera_sources={earlier};
-            output.publish({},VisualPublication{.target=installed,.scene=motion},group);
+            output.publish({},VisualPublication{.target=installed,.scene=motion});
             auto *slot=reserve({7,at1VkDeviceGetCompletedSubmissionIndex(g_device)});
             need(slot,"allocate visual output for the sealed camera trajectory");
             bool revised=false;
