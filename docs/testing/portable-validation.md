@@ -64,7 +64,7 @@ python -m pytest -q tests/rendering/presentation/test_retail_movie_playback.py \
 
 Runner собирает translator, проверяет японский `game-data/boot.elf` (или
 `--elf FILE`), берёт `.init`/`.fini` из `bootstrap_entries` и создаёт
-`aot/generated-raw` и `aot/receipt.json`. Для отдельных fixtures передайте
+`aot/generated-raw` с `at1-raw-ee-translation.json` и отчёт `aot/receipt.json`. Для отдельных fixtures передайте
 `AT1_GENERATED` на этот raw каталог. Production PLAYER-дерево уже содержит
 перехваты и непригодно для повторного преобразования. Подготовленный AOT
 передаётся через `--prepared-aot` с проверкой SHA-256 входов, компилятора и
@@ -76,6 +76,13 @@ ELF, вычисленные bootstrap entries и флаги перевода. И
 ресурсного потребителя каждый раз заново проверяет raw AOT; прежний результат его
 проверки не подменяет эту работу. Компилятор EE translator может быть GCC, runtime/VU
 используют Clang.
+
+[Общий fixture](../../tests/native_compilation_fixture.py) получает производственный
+префикс через `compilation` или `compile_until`; изолированная проверка алгоритма
+использует `transform_stage` с допущенным исходным набором. Изолированный результат
+не является продуктом для PLAYER. Отказы при повреждении raw-файлов проверяются
+на входе общего компилятора. Проверки CPU продолжают исполнять выбранные реальные
+retail-функции и сохраняют явные границы внешних вызовов.
 
 - Проверить реальный ELF и композицию stages через [source bindings](../../tests/build_tools/test_game_source_bindings.py) и [instrumentation composition](../../tests/test_instrumentation_composition.py).
 - Проверить Qmap/пол до проекции через [transport](../../tests/rendering/geometry/test_qmap_atlas_transport.py) и [camera source](../../tests/rendering/geometry/test_field_camera_source.py).
