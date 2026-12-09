@@ -20,6 +20,7 @@ struct Entry {
     bool directory;
     std::size_t component = 0; // Native component ordinal + 1; never serialized.
     std::uint64_t mount = 0;
+    bool movie = false;
 };
 
 // Mount only an installed .at1layout component roster. ISO/PAK parsing belongs

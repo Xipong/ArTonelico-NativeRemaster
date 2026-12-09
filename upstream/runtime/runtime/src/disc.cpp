@@ -14,7 +14,6 @@
 #include <cstdio>
 #include <limits>
 #include <map>
-#include <set>
 #include <string_view>
 
 namespace ps2::disc {
@@ -22,10 +21,7 @@ namespace ps2::disc {
 namespace {
 
 std::shared_ptr<at1::data::Layout> g_native_layout;
-std::map<std::string, Entry> g_index;
-std::map<std::string, Entry, std::less<>> g_files;
-// In logical order, but each entry selects one validated, held named file.
-std::set<std::size_t> g_movie_components;
+std::map<std::string, Entry, std::less<>> g_index;
 std::uint64_t g_mount = 0;
 
 // One bounded staging buffer per reader thread, reused by sector, named
@@ -86,28 +82,29 @@ std::string guest_name(std::string_view path) {
 
 void index_components(const at1::data::Layout &layout) {
     const bool retail = layout.matches_retail_index();
-    std::set<std::string, std::less<>> directories;
     std::size_t ordinal = 0;
     for (const auto &part : layout.components()) {
         ++ordinal;
         auto name = upper(guest_name(part.path));
-        if (part.offset % kSector || part.size > std::numeric_limits<std::uint32_t>::max())
+        constexpr auto max_word = std::numeric_limits<std::uint32_t>::max();
+        if (part.offset % kSector || part.offset / kSector > max_word || part.size > max_word)
             throw std::runtime_error("invalid installed file geometry: " + part.path);
+        const bool movie = retail && name.starts_with("MOVIE/") && name.ends_with(".SFD");
         const Entry file{static_cast<std::uint32_t>(part.offset / kSector), static_cast<std::uint32_t>(part.size),
-                         false, ordinal, g_mount};
-        if (!g_files.emplace(name, file).second)
+                         false, ordinal, g_mount, movie};
+        if (!g_index.emplace(name, file).second)
             throw std::runtime_error("duplicate installed guest file: " + name);
-        if (retail && name.starts_with("MOVIE/") && name.ends_with(".SFD"))
-            g_movie_components.insert(ordinal);
-        for (auto slash = name.rfind('/'); slash != std::string::npos; slash = name.rfind('/')) {
-            name.resize(slash);
-            directories.insert(name);
+    }
+    if (!g_index.contains("SYSTEM.CNF") || !g_index.contains("SLPS_256.04"))
+        throw std::runtime_error("missing installed SYSTEM.CNF or boot.elf");
+    for (const auto &[name, file] : g_index) {
+        std::string_view parent = name;
+        for (auto slash = parent.rfind('/'); slash != std::string_view::npos; slash = parent.rfind('/')) {
+            parent = parent.substr(0, slash);
+            if (g_index.contains(parent))
+                throw std::runtime_error("installed guest file aliases a directory: " + std::string(parent));
         }
     }
-    if (!g_files.contains("SYSTEM.CNF") || !g_files.contains("SLPS_256.04"))
-        throw std::runtime_error("missing installed SYSTEM.CNF or boot.elf");
-    for (const auto &name : directories)
-        if (g_files.contains(name)) throw std::runtime_error("installed guest file aliases a directory: " + name);
     if (retail) {
         // The guest stat/CDVD APIs expose original directory sizes and LBAs,
         // not OS directory sizes. Only this pinned import has these values.
@@ -127,8 +124,6 @@ void close() {
     g_native_layout.reset();
     at1_encounter_hud::bind_installed();
     g_index.clear();
-    g_files.clear();
-    g_movie_components.clear();
 }
 
 bool open(const std::string &path) {
@@ -148,7 +143,7 @@ bool open(const std::string &path) {
         index_components(*source);
         g_native_layout = std::move(source);
         at1_encounter_hud::bind_installed(at1_encounter_hud::Atlas::load(*g_native_layout));
-        std::fprintf(stderr, "[disc] %s: %zu installed files\n", path.c_str(), g_files.size());
+        std::fprintf(stderr, "[disc] %s: %zu installed files\n", path.c_str(), g_native_layout->components().size());
         return true;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[disc] native mount failed: %s\n", error.what());
@@ -189,7 +184,7 @@ namespace {
 NativeFile hold_file(std::optional<Entry> file) {
     if (!g_native_layout || !file || file->directory || !file->component || file->mount != g_mount)
         return {};
-    return {g_mount, file->size, [layout = g_native_layout, component = file->component - 1, movie = g_movie_components.contains(file->component)]
+    return {g_mount, file->size, [layout = g_native_layout, component = file->component - 1, movie = file->movie]
             (std::uint64_t offset, void *out, std::size_t bytes) {
         const hitch_history::Scope read(movie ? "movie-staged" : "file-staged", "native-io", 0, component, bytes, std::chrono::milliseconds(1));
         layout->read_component(component, offset, out, bytes);
@@ -198,7 +193,7 @@ NativeFile hold_file(std::optional<Entry> file) {
 
 std::optional<Entry> installed_movie(const std::string &name) {
     const auto file = find(name);
-    return file && g_movie_components.contains(file->component) ? file : std::nullopt;
+    return file && file->movie ? file : std::nullopt;
 }
 
 }
@@ -342,9 +337,8 @@ std::string installed_key(std::string raw) {
 
 std::optional<Entry> find(const std::string &raw) {
     const auto key = installed_key(raw);
-    if (const auto it = g_files.find(key); it != g_files.end()) return it->second;
     const auto it = g_index.find(key);
-    if (it == g_index.end() || !it->second.directory) return std::nullopt;
+    if (it == g_index.end()) return std::nullopt;
     return it->second;
 }
 
