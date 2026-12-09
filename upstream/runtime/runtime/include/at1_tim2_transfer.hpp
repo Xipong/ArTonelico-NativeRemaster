@@ -283,7 +283,7 @@ struct RamUpload {
                             if(auto slice=snapshot_deferred_ram_region(address+at,size))
                                 payload.pending.push_back({to,std::move(*slice)});
                             else
-                                std::copy_n(g_ram+address+at,size,payload.bytes.data()+to);
+                                std::copy_n(ram_access_range(address+at,size),size,payload.bytes.data()+to);
                         });
                     return accept(cpu,display,value,bytes,[&](auto &c,auto d,const auto &layout) {
                         return consume(c,d,layout,std::move(*snapshot));
