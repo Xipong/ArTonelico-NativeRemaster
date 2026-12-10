@@ -38,8 +38,8 @@ def dialogue(plan, *, desktop_modal):
                     'source_ram', 'pc', slot)
     # Keep the original load and its following mask/branch. The native owner
     # filters exactly its loaded value; it never replaces the global pad word.
-    plan.after(0x13ebcc, DIALOGUE_WORDS[0x13ebcc], header, session + 'pressed_read',
-               'cpu', 'source_ram', 'word:15', result='word:15')
+    plan.load(0x13ebcc, DIALOGUE_WORDS[0x13ebcc], header, session + 'pressed_read',
+              'cpu', 'source_ram', 'loaded')
 
 
 def keyboard_sites():

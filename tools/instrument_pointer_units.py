@@ -162,32 +162,16 @@ def call(pc):
     return f'    {DESKTOP_SESSION}.before_instruction(c, 0x{pc:08X}u, {RAM});\n'
 
 
-def reroute_dialogue(text, *, reverse=False):
-    import instrument_dialogue_pointer_units as dialogue
-    include = DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE
-    if reverse:
-        return text.replace(include, dialogue.INCLUDE, 1).replace(DESKTOP_SESSION, dialogue.NAMESPACE)
-    return text.replace(dialogue.INCLUDE, include, 1).replace(dialogue.NAMESPACE, DESKTOP_SESSION)
-
-
-
-
 def transform(stage, elf, *, desktop_modal=False):
     files = stage.inputs
     actual = input_binding(files, elf)
     transformed = dict(files)
     desktop_hooks = {}
     if desktop_modal:
-        # Compose the proven dialogue transform, then authenticate its ENTIRE
-        # generated bodies before redirecting callbacks to the common owner.
-        import instrument_dialogue_pointer_units as dialogue
         data = plain_path(elf).read_bytes()
         for pc, word in MENU_WORDS.items():
             if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
                 raise ValueError(f'original main-menu instruction drift {pc:08X}')
-        for name in dialogue.UNIT_SHA256:
-            current = files[name].decode()
-            transformed[name] = reroute_dialogue(current).encode()
         for pc, (name, first) in MENU_LABELS.items():
             anchor=f'L_{pc:08X}:\n'+first
             text=transformed[name].decode()

@@ -12,73 +12,17 @@ import re
 import struct
 from aot_stage import ELF_SHA256, plain_path, sha
 
-UNIT_SHA256 = {
-    'unit_000D.cpp':'014759f42a844b1411b339f67d662afd51b8edc9cee649ff7a67ae793d24497e',
-    'unit_0075.cpp':'864668269284fe1ff103b2bfacbf6dcb7b8511442f4fd1400062add87e5547a6',
-    'unit_0074.cpp': '6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab',
-    'unit_0073.cpp': '04679c3553a307ad9f944d3476edbcb8d9eeca2ee2d32fc9ce280ad01e878cba',
-    'unit_0072.cpp': '02876c302ea9d7eab3e5a9da0d24a49fbd7cf81db0bc4ab44940ca6b6dba3518',
-    'unit_0076.cpp': 'e6fcd509a0452f2a97b1c2d73704d08e1588a2e245c1b7fbf98180b276c4eea4',
-    'unit_0077.cpp': 'd70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288',
-    'unit_0071.cpp': 'e44718855b43b5f703abe928de40c7d11d95526c46ced1ff2f830dcaa1a5e3c5',
-    'unit_0070.cpp': '5b0757d83695d3e2e153e7cba4c7d0f91f3e67c9a3c9aa90ceec57112c8725ba',
-    'unit_000F.cpp': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
-    'unit_0083.cpp': '803b0f137bedad1e3a05b8967427118d00665988b1a9e0416d21f4460138cd77',
-    'unit_0084.cpp': '827ad183af5e7ec78077bc62fc42d122dca4fae7f8ec827048f793c88b0b179f',
-}
-def keyboard_sites():
-    manifest = Path(__file__).resolve().parents[1] / 'native/at1_menu_keyboard_sites.inc'
-    sites = {name: [] for name in UNIT_SHA256}
-    # These caller and Press Start branch instructions are authenticated without installing hooks.
-    words = {
-        0x2d3884: 0x31ef2008,
-        0x2d389c: 0xa60f0000,
-        0x2d3908: 0x29ef0708,
-        0x2d390c: 0x15e00008,
-        0x2d3910: 0x2402ffff,
-        0x2d391c: 0xa6000000,
-        0x2e4bd4: 0x27bdfff0,
-        0x2e4bf4: 0x0c0b7522,
-    }
-    entry = re.compile(r'AT1_MENU_SITE\(0x([0-9A-F]{4}), (0x[0-9a-f]+), (0x[0-9a-f]+), \w+\)')
-    for row in manifest.read_text(encoding='ascii').splitlines():
-        if not row or row.startswith('//'):
-            continue
-        match = entry.fullmatch(row)
-        if not match:
-            raise ValueError(f'invalid keyboard hook row: {row}')
-        unit, pc, word = match.groups()
-        address = int(pc, 16)
-        if address in words:
-            raise ValueError(f'duplicate keyboard hook PC: {pc}')
-        sites[f'unit_{unit}.cpp'].append(address)
-        words[address] = int(word, 16)
-    return {name: tuple(pcs) for name, pcs in sites.items()}, words
+from native_input_plan import KEYBOARD_WORDS
 
 
-SITES, WORDS = keyboard_sites()
-INCLUDE = '#include "input/desktop/coordinator.hpp"\n'
-
-
-
-
-def transform_unit(name, text):
-    if name == 'unit_0074.cpp':
-        # 2D389C has already selected stage 2 on Circle/Start. Do not let
-        # the same callback start the idle fade and overwrite it with stage 0.
-        # Keep both motion updates and the branch's original return delay slot.
-        branch = ('    { const bool t = c.r[15].d[0] != 0ull; set32(c.r[2], 0u - 1u);'
-                  '  if (t) { goto L_002D3930; } }\n')
-        if text.count(branch) != 1:
-            raise ValueError('missing/duplicate Press Start idle branch')
-        text = text.replace(branch, branch.replace('!= 0ull;', '!= 0ull || ld16(c.r[16].w[0]) == 2u;'), 1)
-    for pc in SITES[name]:
-        anchor = f'L_{pc:08X}:\n'
-        if text.count(anchor) != 1:
-            raise ValueError('missing/duplicate native menu keyboard seam')
-        call = f'    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x{pc:08X}u);\n'
-        text = text.replace(anchor, anchor+call, 1)
-    return text if text.startswith(INCLUDE) else INCLUDE+text
+def prioritize_start(text):
+    # The accepted action already selected stage 2. Keep the two motion updates
+    # and return delay slot, but prevent idle fade from overwriting that action.
+    branch = ('    { const bool t = c.r[15].d[0] != 0ull; set32(c.r[2], 0u - 1u);'
+              '  if (t) { goto L_002D3930; } }\n')
+    if text.count(branch) != 1:
+        raise ValueError('missing/duplicate Press Start idle branch')
+    return text.replace(branch, branch.replace('!= 0ull;', '!= 0ull || ld16(c.r[16].w[0]) == 2u;'), 1)
 
 
 def bind_backdrop_sources(source):
@@ -131,13 +75,12 @@ def transform(stage, elf):
     data = plain_path(elf).read_bytes()
     if len(data) != 9974324 or sha(data) != ELF_SHA256:
         raise ValueError('unsupported actual ELF')
-    for pc, word in WORDS.items():
+    for pc, word in KEYBOARD_WORDS.items():
         if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
             raise ValueError('native menu opcode drift')
     files = stage.inputs
     result = dict(files)
-    for name in UNIT_SHA256:
-        result[name] = transform_unit(name, files[name].decode()).encode()
+    result['unit_0074.cpp'] = prioritize_start(files['unit_0074.cpp'].decode()).encode()
     result['unit_000D.cpp'] = bind_backdrop_sources(result['unit_000D.cpp'].decode()).encode()
     retire_backdrop_transfers(result)
     from instrument_native_capture_units import instrument_unit as native_capture

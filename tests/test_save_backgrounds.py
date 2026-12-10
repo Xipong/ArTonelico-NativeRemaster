@@ -11,7 +11,6 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import build_windows as build
 from native_compilation_fixture import compilation, compile_until
-import instrument_dialogue_pointer_units as dialogue
 import instrument_menu_keyboard_units as menu
 import instrument_pointer_units as pointer
 import instrument_recipe_pointer_units as recipe
