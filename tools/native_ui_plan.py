@@ -676,3 +676,12 @@ def labels(plan, image):
             'source_bindings': {'caption_draw': '001147E8', 'startup': '00118B90'},
             'source_sprites': [s['sprite'] for s in p['labels']],
             'assets': {asset: sha(plan.assets[asset]) for asset in (name, boot)}}
+
+
+def save_backgrounds(plan, image):
+    pc, word = 0x134248, 0x0c04d0c1
+    plan.before(pc, word, 'at1_save_phase_art.hpp', 'ps2::at1_save_phase_art::before_pack', 'cpu')
+    binding = retail_elf_binding(image, {pc: word, pc + 4: 0x02e0202d})
+    binding.update(decode_seam=f'{pc:08X}', owners=[f'res/IPU/SAVE_BG{i}.ipu' for i in (1, 2, 3)])
+    header = 'native/at1_save_phase_art.hpp'
+    return {'elf': binding, 'module_sources': {header: sha((Path(__file__).resolve().parents[1] / header).read_bytes())}}

@@ -10,9 +10,8 @@ import pytest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import build_windows as build
-from native_compilation_fixture import compilation, compile_until
-import instrument_menu_keyboard_units as menu
-import instrument_save_backgrounds_units as save
+from native_compilation_fixture import compilation, compile_sources, assert_raw_mutations_rejected
+from aot_stage import sha
 
 
 def test_exact_retail_predecessor_and_one_site(tmp_path, desktop_text_inputs):
@@ -23,23 +22,24 @@ def test_exact_retail_predecessor_and_one_site(tmp_path, desktop_text_inputs):
     product.write(new)
     receipt = product.stages['save_backgrounds']
     changed = [name for name in product.files if prior.files[name] != product.files[name]]
-    assert changed == [save.UNIT]
-    assert prior.files[save.UNIT] == product.files[save.UNIT].removeprefix(save.INCLUDE).replace(
-        b'    ps2::at1_save_phase_art::before_pack(c);\n', b'', 1)
+    unit = 'unit_000D.cpp'
+    assert changed == [unit]
+    assert receipt['hooks'] == {'00134248': {'event': 'before', 'callee': 'ps2::at1_save_phase_art::before_pack',
+                                           'result': 'continue', 'arguments': ['cpu']}}
+    assert product.files[unit].count(b'ps2::at1_save_phase_art::before_pack(c);') == 1
     for name, digest in receipt['module_sources'].items():
-        assert digest == save.sha((ROOT / name).read_bytes())
+        assert digest == sha((ROOT / name).read_bytes())
     assert receipt['elf']['owners'] == [f'res/IPU/SAVE_BG{i}.ipu' for i in (1, 2, 3)]
-    with pytest.raises(ValueError, match='already|wrong AOT'):
-        save.bind_unit(product.files[save.UNIT])
+    assert_raw_mutations_rejected(tmp_path, [(unit, product.files[unit])], raw=product.origin, elf=elf)
     other = tmp_path / 'wrong.elf'
     image = bytearray(elf.read_bytes()); image[10000] ^= 1; other.write_bytes(image)
-    with pytest.raises(ValueError, match='ELF SHA-256'):
-        save.authenticate_elf(other)
+    with pytest.raises(ValueError, match='ELF'):
+        compile_sources(product.origin, other, through='save_backgrounds')
     compiler = shutil.which('clang++')
     assert compiler, 'real AOT compile requires clang++'
     runtime = ROOT / 'upstream/runtime/runtime/include'
     subprocess.run([compiler, '-std=c++20', '-I'+str(runtime), '-I'+str(ROOT/'native'),
-                    '-I'+str(new), '-c', str(new/save.UNIT), '-o', str(tmp_path/'save-owner.o')],
+                    '-I'+str(new), '-c', str(new/unit), '-o', str(tmp_path/'save-owner.o')],
                    check=True, timeout=60)
 
 

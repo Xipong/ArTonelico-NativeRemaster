@@ -8,7 +8,7 @@ from aot_stage import ELF_VMA_BIAS, plain_path, read_inputs, retail_elf_binding,
 
 
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
-                    'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio', 'texture_label')
+                    'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio', 'texture_label', 'save_backgrounds')
 PLANNED_STAGES = (*GENERATED_STAGES, 'menu_keyboard')
 PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
                 'tools/native_ui_plan.py', 'tools/native_audio_plan.py')
@@ -166,6 +166,9 @@ def plan_for(modes, image, *, stages):
         elif mode == 'texture_label':
             from native_ui_plan import labels
             record = labels(plan, image)
+        elif mode == 'save_backgrounds':
+            from native_ui_plan import save_backgrounds
+            record = save_backgrounds(plan, image)
         else:
             raise ValueError('unknown native plan: ' + mode)
         hooks = {}
