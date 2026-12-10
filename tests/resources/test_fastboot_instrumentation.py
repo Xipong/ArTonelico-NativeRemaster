@@ -1,10 +1,10 @@
-"""Strict fresh-output fastboot instrumentation; no guest/game/window is launched.
+"""Direct native fastboot emission and independent retail execution witnesses.
 
 Run with agent-storage and pytest --basetemp="$AGENT_OUT_DIR/pytest". Private
 retail-generated slices stay in that disposable tree, never in public fixtures.
 """
 from __future__ import annotations
-import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,12 +17,17 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 sys.path.insert(0, str(ROOT / 'tools'))
-SPEC = importlib.util.spec_from_file_location('instrument_fastboot_units', ROOT / 'tools/instrument_fastboot_units.py')
-fast = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(fast)
 from native_compilation_fixture import compilation
 from aot_stage import (Compilation, COMPILATION_RECEIPT, ELF_SHA256, file_hashes,
                        load_binding, plain_path, read_inputs)
+
+# Raw oracle identity belongs to the test, independently of native codegen.
+OWNER = 'unit_0013.cpp'
+RAW_UNITS = {
+    OWNER: '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
+    'unit_0074.cpp': '6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab',
+    'unit_0081.cpp': '06939e62b13b74bcce6742a7e70ead805a8738e79fe90ea41028d56f60b4690b',
+}
 
 
 @pytest.mark.parametrize('kind', ['directory', 'file', 'link', 'parent_link', 'inside', 'ancestor',
@@ -105,28 +110,31 @@ def checked(args, timeout=120):
     return result.stdout
 
 
-def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monkeypatch, raw_aot):
-    """Execute transformed source slices + production adapter, not hand-added hooks.
+def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, raw_aot):
+    """Execute emitted source slices and the production adapter.
 
     Original cleanup body executes with bounded codec/free leaves; no playback/gameplay.
     """
     source = raw_aot
     elf = Path(os.environ['AT1_ELF'])
+    for name, digest in RAW_UNITS.items():
+        assert hashlib.sha256((source / name).read_bytes()).hexdigest() == digest
     before = file_hashes(read_inputs(source))
     output = tmp_path / 'actual-fast'
     script = ROOT / 'tools/native_compilation.py'
     checked([sys.executable, script, '--input', source, '--elf', elf,
+             '--translator', os.environ['AT1_TRANSLATOR'], '--entries', os.environ['AT1_ENTRIES'],
              '--through', 'fastboot', '--output', output])
     result = json.loads((output / COMPILATION_RECEIPT).read_bytes())
     assert file_hashes(read_inputs(source)) == before
-    assert list(result['stages']) == ['text', 'fastboot']
+    assert list(result['stages']) == ['fastboot']
     assert result['output'] == file_hashes({name: data for name, data in read_inputs(output).items()
                                           if name != COMPILATION_RECEIPT})
     with pytest.raises(ValueError, match='existing output'):
         compilation('fastboot', raw=source, elf=elf).write(output)
     assert json.loads((output / COMPILATION_RECEIPT).read_bytes()) == result
-    text = (output / fast.OWNER).read_text()
-    original_text = (source / fast.OWNER).read_text()
+    text = (output / OWNER).read_text()
+    original_text = (source / OWNER).read_text()
     def part(lo, hi):
         return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
     # Keep entire original selected blocks; only external callees become stubs.
@@ -145,14 +153,8 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     bodies.update(native_scenario_movie_tick=scenario_part(0x305c40, 0x305c6c),
                   native_scenario_movie_update=scenario_part(0x305c6c, 0x305cd4),
                   native_scenario_movie_cleanup=scenario_part(0x305cd4, 0x305d34))
-    # Follow the production title transform after the fastboot stage. Fastboot
-    # itself pins but does not edit this title unit.
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    menu_spec = importlib.util.spec_from_file_location('at1_menu_keyboard', ROOT / 'tools/instrument_menu_keyboard_units.py')
-    assert menu_spec is not None and menu_spec.loader is not None
-    menu = importlib.util.module_from_spec(menu_spec)
-    menu_spec.loader.exec_module(menu)
-    title = menu.transform_unit('unit_0074.cpp', (output / 'unit_0074.cpp').read_text())
+    # The title witness consumes the same published compiler prefix as PLAYER.
+    title = compilation('menu_keyboard', raw=source, elf=elf).files['unit_0074.cpp'].decode()
     def title_part(lo, hi):
         return title[title.index(f'L_{lo:08X}:'):title.index(f'L_{hi:08X}:')]
     bodies['native_title_wait'] = title_part(0x2d3868, 0x2d3940)
@@ -177,7 +179,7 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     flags = [cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-label', '-Wno-unused-parameter',
              '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME / 'include')]
     # The complete transformed AOT units must also compile against real headers.
-    checked([*flags, '-fsyntax-only', output / fast.OWNER])
+    checked([*flags, '-fsyntax-only', output / OWNER])
     title_unit = tmp_path / 'unit_0074.cpp'
     title_unit.write_text(title)
     checked([*flags, '-I' + str(output), '-fsyntax-only', title_unit])

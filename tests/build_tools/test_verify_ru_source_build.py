@@ -91,8 +91,34 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             (source / 'tools' / dependency.name).write_bytes(dependency.read_bytes())
         (source / 'tools/aot_stage.py').write_text(compiler)
         (raw / 'units.hpp').write_text('// invented declarations\n')
+        translator, entries = root / 'translator', root / 'entries.txt'
+        translator.write_bytes(b'invented native producer')
+        entries.write_text('100000\n')
         runner.module(source / 'tools/aot_stage.py', '_fixture_raw_' + name).write_raw_translation_receipt(
-            raw, {'elf': runner.sha(elf), 'fixture': True})
+            raw, {'elf': runner.sha(elf), 'translator': runner.sha(translator),
+                  'entries': runner.sha(entries), 'flags': [], 'fixture': True})
+        # The producer's fixture plan replaces retail qualification only.
+        # Invocation identity, direct emission, inventory and publication use
+        # the production native-plan adapter and SOURCE runner unchanged.
+        plan = source / 'tools/native_plan.py'
+        with plan.open('a') as stream:
+            stream.write(textwrap.dedent('''\
+                \ndef plan_for(mode, image):
+                    assert mode == 'fastboot'
+                    plan = b'invented native fastboot plan\\n'
+                    return plan, {'format': 'at1-native-plan-v1',
+                                  'elf_sha256': sha(image), 'plan_sha256': sha(plan)}
+                '''))
+
+        def emit(command):
+            self.assertEqual(command[:4], [str(translator), str(elf), '--entries', str(entries)])
+            self.assertEqual(Path(command[command.index('--native-plan') + 1]).read_bytes(),
+                             b'invented native fastboot plan\n')
+            generated = Path(command[command.index('--out') + 1])
+            generated.mkdir()
+            (generated / 'units.hpp').write_bytes((raw / 'units.hpp').read_bytes())
+            (generated / 'unit_0000.cpp').write_bytes((raw / 'unit_0000.cpp').read_bytes() + b'// fastboot\n')
+        self.generation_options = {'translator': translator, 'entries': entries, 'run': emit}
         script = textwrap.dedent('''\
             from aot_stage import sha
             def transform(stage, elf, **options):
@@ -104,6 +130,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                 return stage.publish(files, record)
             ''')
         for mode in stages:
+            if mode == 'fastboot':
+                continue
             (source / 'tools' / ('instrument_' + mode + '_units.py')).write_text(
                 'MODE=' + repr(mode) + '\n' + script)
         native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf)}
@@ -112,7 +140,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
     def test_source_compilation_and_evidence_share_one_receipt(self):
         args = self.source_chain()
         build, source, runtime, raw, elf, obj, native = args
-        final = runner.instrument_sources(*args)
+        final = runner.instrument_sources(*args, **self.generation_options)
         self.assertEqual(final, obj / 'generated')
         path = final / 'at1-native-compilation.json'
         self.assertEqual(native['native_compilation'], {'path': str(path), **runner.bound(path)})
@@ -150,7 +178,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                         path = obj / 'generated' / name
                         path.write_bytes(path.read_bytes() + b' ')
                 with self.assertRaisesRegex(ValueError, expected):
-                    runner.instrument_sources(*args, completed=changed)
+                    runner.instrument_sources(*args, **self.generation_options, completed=changed)
 
     def test_source_chain_requires_production_profile_and_bound_elf(self):
         args = self.source_chain()
@@ -160,7 +188,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                 original = native[key]
                 native[key] = value
                 with self.assertRaisesRegex(ValueError, 'bound native PC profile'):
-                    runner.instrument_sources(*args)
+                    runner.instrument_sources(*args, **self.generation_options)
                 native[key] = original
 
 
@@ -183,7 +211,9 @@ def test_real_source_runner_production_chain(tmp_path):
     native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': aot['elf_sha256'],
               'resource_manifest': build.resource_manifest_binding(project),
               'canonical_native_sources': build.validate_native_sources(runtime)}
-    final = runner.instrument_sources(build, project, runtime, raw, elf, obj, native)
+    final = runner.instrument_sources(build, project, runtime, raw, elf, obj, native,
+                                      translator=aot_path.parent / 'eerecomp',
+                                      entries=raw / 'bootstrap-entries.txt')
     path = Path(native['native_compilation']['path'])
     assert path.parent == final
     record = build.read_native_compilation(final, native, project)

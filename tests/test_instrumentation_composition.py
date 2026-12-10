@@ -68,15 +68,8 @@ def composed():
     build = importlib.import_module('build_windows')
     seeds = build.bootstrap_entries(elf)
     assert {name: hex(value) for name, value in seeds.items()} == aot['bootstrap_entries']
-    from aot_stage import NATIVE_STAGES
-    modules = {mode: importlib.import_module('instrument_' + mode + '_units')
-               for mode in NATIVE_STAGES}
-    stems = ('at1_text', 'at1_ui_text', 'at1_system_menu', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
-             'at1_texture_labels', 'at1_font', 'at1_fastboot', 'at1_widescreen', 'at1_pointer', 'at1_crafting_pointer',
-             'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
-    bound = [Path(module.__file__) for module in modules.values()] + [
-        p for p in (ROOT/'native').glob('*') if p.name.startswith(stems)]
-    before = {str(p.relative_to(ROOT)): sha(p) for p in bound if p.is_file()}
+    from aot_stage import source_inventory
+    before = source_inventory(ROOT)
     obj = Path(tempfile.mkdtemp(prefix='composition-',dir=os.environ['AGENT_OBJ_DIR']))
     out = Path(os.environ['AGENT_OUT_DIR'])
     report = {'scope': 'fresh raw translation + complete production source transforms; no game/GPU',
@@ -95,22 +88,23 @@ def composed():
     receipts, stages = {}, {'raw': stage}
     try:
         for mode in ('texture_label', 'screen'):
-            product = build.compile_native_sources(stage, elf, ROOT / 'upstream/runtime', through=mode)
+            product = build.compile_native_sources(stage, elf, ROOT / 'upstream/runtime',
+                                                   translator=translator, entries=entries, through=mode)
             destination = obj / ('composition-' + mode)
             product.write(destination)
             stages[mode] = destination
             receipts = product.stages
         report['stages'] = [{'stage': mode, 'status': 'PASS'} for mode in receipts]
-        after = {name: sha(ROOT/name) for name in before}
+        after = source_inventory(ROOT)
         report['source_unchanged'] = before == after
         assert before == after, 'canonical source changed during compilation'
-        yield modules, receipts, stages, report
+        yield receipts, stages, report
     finally:
         (out/'instrumentation-composition.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
 def test_discovered_retail_switch_targets_match_elf(composed):
-    _, _, stages, report = composed
+    _, stages, report = composed
     import build_windows
     command = [report['translator']['path'], report['elf'], '--entries',
                str(stages['raw'] / 'bootstrap-entries.txt'),
@@ -129,7 +123,7 @@ def test_discovered_retail_switch_targets_match_elf(composed):
 
 
 def test_retail_battle_switch_survives_production_composition(composed, tmp_path):
-    _, _, stages, report = composed
+    _, stages, report = composed
     elf = Path(report['elf']).read_bytes()
     # The pinned retail ELF supplies both battle dispatch tables. The split-guard
     # table starts with the observed retail miss 0x0024F8F0; exercise every case
@@ -241,7 +235,7 @@ def event_readiness_slice(final, output):
 
 
 def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path):
-    _, _, stages, report = composed
+    _, stages, report = composed
     final = stages['texture_label']
     include = tmp_path/'at1_event_readiness.inc'
     event_readiness_slice(final, include)
@@ -268,7 +262,7 @@ def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path
 # run on separate CI runners instead of one large serial critical path.
 @pytest.mark.parametrize('chunk', range(6))
 def test_complete_final_screen_units_compile_against_native_runtime(composed, chunk):
-    _, _, stages, report = composed
+    _, stages, report = composed
     final = stages['screen']
     units = sorted(final.glob('unit_*.cpp'))
     assert units, 'no generated compilation units'
@@ -292,8 +286,8 @@ def test_complete_final_screen_units_compile_against_native_runtime(composed, ch
 
 
 def test_fmv_compiled_slots_and_raw_admission(composed, tmp_path):
-    modules, receipts, stages, report = composed
-    fmv = modules['fmv']
+    receipts, stages, report = composed
+    import instrument_fmv_units as fmv
     elf = Path(report['elf'])
     code = (stages['screen'] / fmv.UNIT).read_text()
     for site in receipts['fmv']['input']['hooks'].values():
@@ -303,6 +297,10 @@ def test_fmv_compiled_slots_and_raw_admission(composed, tmp_path):
     data = elf.read_bytes()
     foreign.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     with pytest.raises(ValueError, match='ELF'):
-        build.compile_native_sources(stages['raw'], foreign, ROOT / 'upstream/runtime', through='fmv')
+        build.compile_native_sources(stages['raw'], foreign, ROOT / 'upstream/runtime',
+                                     translator=Path(report['translator']['path']),
+                                     entries=stages['raw'] / 'bootstrap-entries.txt', through='fmv')
     with pytest.raises(ValueError, match='raw translation'):
-        build.compile_native_sources(stages['texture_label'], elf, ROOT / 'upstream/runtime', through='fmv')
+        build.compile_native_sources(stages['texture_label'], elf, ROOT / 'upstream/runtime',
+                                     translator=Path(report['translator']['path']),
+                                     entries=stages['raw'] / 'bootstrap-entries.txt', through='fmv')
