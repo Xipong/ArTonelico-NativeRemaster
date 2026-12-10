@@ -132,7 +132,6 @@ def install(test, port, project, put, json_put):
     stages = {}
     canonical = test.native_receipt['canonical_native_sources']
     profile = build.ui_source_profile(test.project)
-    ui_profile = json.loads((test.project / build.UI_PROFILE_SOURCE).read_text())
     label_sources = build.texture_label_source_files(test.project)
     resource = build.resource_manifest_binding(test.project)
     test.native_receipt['resource_manifest'] = resource
@@ -157,16 +156,15 @@ def install(test, port, project, put, json_put):
             else:
                 record['native_plan'] = emitted
         if mode == 'ui_text':
-            by_group = lambda group: [f"{int(h['address'], 16):08X}" for h in ui_profile['hooks'] if h['group'] == group]
             modules = build.UI_INSTRUMENTATION_SOURCES
             module_sources = {name: canonical[name] for name in modules}
-            record.update(format='at1-ui-unit-output-v1', source_profile=profile,
+            asset = put(generated, 'at1_ui_bindings.hpp', '// invented compiled UI operands\n')
+            record.update(source_profile=profile,
                           module_sources=module_sources,
-                          hooks={pc: 'unit_0000.cpp' for pc in by_group('ui')},
-                          prompt_hooks={pc: 'unit_0000.cpp' for pc in by_group('prompt')},
-                          delegated_metrics=by_group('metric'), delegated_copies=by_group('copy'),
-                          system_widgets={'unit': 'unit_0000.cpp', 'entry': '002CD860', 'fixture': True})
-            record['input'].update(format='at1-ui-unit-input-v2', profile_id=profile['id'], profile_sha256=profile['sha256'])
+                          assets={asset.name: port.digest(asset)},
+                          system_widgets={'binding': {'fixture': True}},
+                          input={'format': 'at1-ui-unit-input-v2', 'elf_sha256': port.RESOURCE_ELF_SHA,
+                                 'profile_id': profile['id'], 'profile_sha256': profile['sha256']})
         elif mode in ('resource', 'audio'):
             adapters = (resource_tools.adapter_sources(test.project, test.runtime) if mode == 'resource' else
                         {'native/' + n: canonical['native/' + n] for n in
