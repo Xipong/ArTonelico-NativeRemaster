@@ -203,10 +203,17 @@ def dynamic(body, targets):
         raise AssertionError('expected one original bounded indirect dispatch')
     return result
 
-def retail_recipe_bodies(generated: Path, elf: Path, instrumenter) -> str:
+def confirm_operand(body, expression):
+    original = ('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
+                '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
+                '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n')
+    assert body.count(original) == 1
+    return body.replace(original, original.replace('ld32((c.r[15].w[0] - 5584u))', expression))
+
+
+def retail_recipe_bodies(generated: Path, elf: Path) -> str:
     data = elf.read_bytes()
     assert hashlib.sha256(data).hexdigest() == SHA
-    instrumenter.elf_binding(elf)
     names=['unit_0005.cpp','unit_0006.cpp','unit_0007.cpp','unit_0008.cpp','unit_0010.cpp','unit_0084.cpp','unit_0086.cpp','unit_0022.cpp','unit_0075.cpp']
     from native_compilation_fixture import compilation
     admitted = compilation('text', raw=generated, elf=elf)
@@ -220,7 +227,7 @@ def retail_recipe_bodies(generated: Path, elf: Path, instrumenter) -> str:
     geometry=prologue+'if(ld16(c.r[21].w[0]+12)!=25) throw std::runtime_error("not type25");goto L_00117D6C;\n'+part(b,0x117d6c,0x117e70)
     geometry=geometry.replace('L_00117E68:\n','L_00117E68:\n check(bridge.row_draw(ram(),{0x117e68,c.r[29].w[0],c.r[21].w[0]}),"post-render row capture");\n')
     drawbody=part(l,0x142338,0x142730).replace('L_00142704:\n','L_00142704:\n check(bridge.finish_draw(ram(),{0x142704,c.r[17].w[0],c.r[29].w[0]},snapshot),"finish original list render");\n')
-    confirm=(part(a,0x11e830,0x11e934)+part(a,0x11efac,0x11efbc)).replace(instrumenter.PREFIX+instrumenter.READ+instrumenter.SUFFIX,instrumenter.PREFIX+'    set32(c.r[15],fixture_operand);\n'+instrumenter.SUFFIX)
+    confirm=confirm_operand(part(a,0x11e830,0x11e934)+part(a,0x11efac,0x11efbc),'fixture_operand')
     ingredient=dynamic(part(cr,0x31357c,0x3138b8),[0x31377c,0x313710,0x3136b0])
     header=r'''
 int mapped_rows=0,validity_gate=1;unsigned fixture_operand=0;std::vector<int> stages;

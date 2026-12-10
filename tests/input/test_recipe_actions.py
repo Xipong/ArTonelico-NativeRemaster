@@ -12,12 +12,11 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot_stage import replace_once
 from items_kernel_sources import build_kernel_fixture, WIDE_LIST_KERNEL_SOURCES, wide_list_producers
-import instrument_recipe_pointer_units as recipe
 
 
 def test_recipe_actions(tmp_path, raw_aot, wide_stage):
     elf = Path(os.environ['AT1_ELF'])
-    bodies = original.retail_recipe_bodies(raw_aot, elf, recipe)
+    bodies = original.retail_recipe_bodies(raw_aot, elf)
     common='ps2::at1_desktop_pointer::session().recipe_observe(c,ps2::at1_recipe_pointer::Seam::'
     bodies=replace_once(bodies,' check(bridge.row_draw(ram(),{0x117e68,c.r[29].w[0],c.r[21].w[0]}),"post-render row capture");',common+'row_rendered,ram());')
     bodies=replace_once(bodies,' check(bridge.finish_draw(ram(),{0x142704,c.r[17].w[0],c.r[29].w[0]},snapshot),"finish original list render");',common+'list_rendered,ram());')
@@ -25,9 +24,7 @@ def test_recipe_actions(tmp_path, raw_aot, wide_stage):
     bodies=replace_once(bodies,'L_003132E8:\n','L_003132E8:\n'+common+'before_mapping,ram());\n')
     a,b=bodies.index('void input_native(Cpu &c,'),bodies.index('void accept_native(Cpu &c,')
     selector=original.part((raw_aot/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
-    anchor=recipe.PREFIX+recipe.READ+recipe.SUFFIX
-    assert selector.count(anchor)==1
-    selector=selector.replace(anchor,recipe.PREFIX+'    set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));\n'+recipe.SUFFIX)
+    selector=original.confirm_operand(selector,'ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))')
     cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
     assert selector.count(cancel_read)==1
     selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
