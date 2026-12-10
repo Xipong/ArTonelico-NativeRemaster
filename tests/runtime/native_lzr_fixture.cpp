@@ -99,9 +99,9 @@ static void report_diagnostic(Cpu &c) {
     observe('D',c.r[4].w[0],0);
     c.pc = c.r[31].w[0];
 }
-static at1_native_lzr::Result observe_native_tokens(Cpu &c, at1_native_lzr::Continuation from) {
+static unsigned observe_native_tokens(Cpu &c, at1_native_lzr::Continuation from) {
     const auto before = c.r[7].w[0], output = c.r[11].w[0];
-    const auto done = at1_native_lzr::decode(c, from);
+    const auto done = at1_native_lzr::run(c, from);
     native_tokens += c.r[7].w[0] - before;
     native_bytes += c.r[11].w[0] - output;
     return done;

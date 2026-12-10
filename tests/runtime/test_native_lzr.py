@@ -45,7 +45,7 @@ def slices(files, namespace):
             body += part
         for pc in (0x100388, 0x1003c0):
             body = body.replace(f'L_{pc:08X}:\n', f'L_{pc:08X}:\n    witness(0x{pc:x});\n')
-        body = body.replace('ps2::at1_native_lzr::decode(c,', 'observe_native_tokens(c,')
+        body = body.replace('ps2::at1_native_lzr::run(c,', 'observe_native_tokens(c,')
         # Keep the actual diagnostic-call instruction/frame boundary. The
         # fixture records that callback instead of running unrelated printf.
         body = body.replace('unit_00B5(c, 179u, depth + 1u)', 'report_diagnostic(c)')
