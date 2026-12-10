@@ -13,13 +13,16 @@ void main() {
     uint b=setup_base(frag.si);
     ivec2 at=ivec2(frag.pos.xy);
     ivec4 rgba=shade_source(frag,b,dx,dy);
+    MapFeedback blend=prepare_map_feedback(b,rgba);
     uint z=source_depth(frag);
+    bool accepts_depth=map_feedback_writes_depth(b,rgba);
     bool write_depth=false;
     beginInvocationInterlockARB();
     if(z>=(imageLoad(map_live_depth,at).r&65535u)) {
-        imageStore(map_live_color,at,map_feedback_color(b,rgba,imageLoad(map_live_color,at)));
+        if(blend.writes_color)
+            imageStore(map_live_color,at,apply_map_feedback(blend,imageLoad(map_live_color,at)));
         // FB_ONLY commits RGB on both alpha outcomes.
-        if(map_feedback_writes_depth(b,rgba)) {
+        if(accepts_depth) {
             imageStore(map_live_depth,at,uvec4(z,0u,0u,0u));
             write_depth=true;
         }

@@ -296,6 +296,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
             (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
         ]),
+        shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
+        ]).from_source("raster_map_ordered.frag", STOCK),
     ]),
     ("RasterMapLocal", &[
         shader("fs_pc_repeat_paired", "raster_pc_repeat_paired.frag", RASTER_PAIRED_INPUT),

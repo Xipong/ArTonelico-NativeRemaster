@@ -894,12 +894,17 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             Footprint footprint = Footprint(1u, vec2(0.0));
             if (material) { footprint = pc_material_footprint(dx, dy); }
 #endif
+#if !defined(AT1_MAP_FEEDBACK) && !defined(AT1_FIELD_INTERLOCK)
+            // Ordered storage programs always pass covered=false. Exclude
+            // this discard-bearing branch before optimization: some glslang
+            // versions retain its OpKill even after inlining the constant.
             if (covered && stock_level_zero && exact_texel_filter && uint(textureQueryLevels(decoded_tex))==1u &&
                 (flags&(F_TCC|F_ATE))==(F_TCC|F_ATE) && (modes&0x330007u)==5u && (setups[b+8u]&255u)>0u && raster.pc_premultiply==1u) {
                 // MODULATE/TCC maps zero texture alpha to zero source weight.
                 // GEQUAL with a positive AREF rejects it and retains both Z views.
                 t = pc_round_sample(covered_linear(uv,size,mode,mn,mx));
             } else
+#endif
 #ifndef AT1_STOCK_LEVEL_ZERO
             if (footprint.count!=1u) {
                 precise vec4 sum = vec4(0.0);
