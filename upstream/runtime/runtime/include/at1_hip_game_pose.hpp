@@ -130,12 +130,12 @@ inline float half_sine(float x) {
     return x+x3*value(0xbe2aaaa4u)+x5*value(0x3c08873eu)+
         x7*value(0xb94fb21fu)+x9*value(0x362e9c14u);
 }
-inline Matrix rotation(const Vector &euler, unsigned order) {
+inline Vector joint_orientation(const Vector &euler, unsigned order) {
     constexpr std::array<std::array<unsigned,3>,6> axes{{
         {{0,1,2}}, {{0,2,1}}, {{1,0,2}}, {{1,2,0}}, {{2,0,1}}, {{2,1,0}}
     }};
     std::array<Vector,3> axis_rotation{};
-    if(euler[0]==0.f && euler[1]==0.f && euler[2]==0.f)return identity;
+    if(euler[0]==0.f && euler[1]==0.f && euler[2]==0.f)return origin;
     for (unsigned axis=0;axis<3;++axis) {
         const auto angle=euler[axis];
         if(angle==0.f) {
@@ -151,8 +151,11 @@ inline Matrix rotation(const Vector &euler, unsigned order) {
     }
     const auto n=std::has_single_bit(order) ? unsigned(std::countr_zero(order)) : 8u;
     const auto &axis=axes[n>=6 && n<=11 ? n-6 : 2];
-    const auto [x,y,z,w]=compose(compose(axis_rotation[axis[0]],axis_rotation[axis[1]]),
-                                axis_rotation[axis[2]]);
+    return compose(compose(axis_rotation[axis[0]],axis_rotation[axis[1]]),axis_rotation[axis[2]]);
+}
+inline Matrix rotation(const Vector &euler, unsigned order) {
+    if(euler[0]==0.f && euler[1]==0.f && euler[2]==0.f)return identity;
+    const auto [x,y,z,w]=joint_orientation(euler,order);
     const auto xx=2*x*x, yy=2*y*y, zz=2*z*z, xy=2*x*y, xz=2*x*z, yz=2*y*z;
     const auto wx=2*w*x, wy=2*w*y, wz=2*w*z;
     return {{{1-yy-zz,xy+wz,xz-wy,0}, {xy-wz,1-xx-zz,yz+wx,0},
@@ -630,8 +633,9 @@ struct SkeletonTopology {
     }
 };
 inline JointTransform compose_joint(const LocalJoint &channels,const Vector &pivot,
-        const Matrix &parent_world,const Matrix &parent_normal,unsigned rotation_order) {
-    auto basis=rotation(channels.euler,rotation_order);
+        const Matrix &parent_world,const Matrix &parent_normal,unsigned rotation_order,
+        const Matrix *sampled_rotation=nullptr) {
+    auto basis=sampled_rotation ? *sampled_rotation : rotation(channels.euler,rotation_order);
     Matrix local=basis;
     auto translation=channels.translation;
     const auto rotated_pivot=transform(basis,pivot);
@@ -881,10 +885,12 @@ struct SkeletonSample : JointPathCache {
     float phase{};
     bool exact{},overridden{},clocks_ready{};
     JointTransform root;
+    std::optional<double> cursor;
 
     std::uint64_t timeline{};
     std::int64_t event_time{};
     std::size_t event{};
+    std::optional<double> event_cursor;
     std::optional<Matrix> parent;
     std::optional<ParentMotion::Coefficients> parent_coefficients;
 };
@@ -968,6 +974,7 @@ public:
     std::unique_ptr<Reader> make_reader() const override {
         return std::make_unique<SkeletonReader<VisualSkeletonPose>>(*this);
     }
+    const AnimationClock &clock() const noexcept {return clock_;}
     // Clip activation and the object's root trajectory are independent owners.
     // A previous clip may still be active while the root already moves toward
     // its next key. Keep that root motion when selecting an earlier clip event.
@@ -976,23 +983,27 @@ public:
         return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal,parent_override);
     }
     bool sample_cached(SkeletonSample &cache,std::int64_t game_time_ns,unsigned joint,Matrix &world,
-                       Matrix &normal,const Matrix *parent_override=nullptr) const {
+                       Matrix &normal,const Matrix *parent_override=nullptr,
+                       std::optional<double> cursor={}) const {
         if(joint>=exact_->size() || !topology_ || source_time_.time_ns<0)return false;
         if(game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to)) {
             const auto &row=exact_->at(joint,cache.exact_paths);
             world=row.world;normal=row.normal;return true;
         }
         const bool same_parent=parent_override ? cache.overridden && cache.root.world==*parent_override : !cache.overridden;
-        if(cache.pose!=publication_ || cache.time!=game_time_ns || !same_parent) {
+        if(cache.pose!=publication_ || cache.time!=game_time_ns || !same_parent || cache.cursor!=cursor) {
             cache.pose=publication_;
+            cache.cursor=cursor;
             const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
             const auto time=std::max(game_time_ns,first);
             cache.phase=visual_state::phase(previous_time_,source_time_,game_time_ns);
             cache.root.world=parent_override ? *parent_override : parent_.sample(game_time_ns,cache.parent_coefficients);
             cache.root.normal=cache.root.world;cache.root.normal[3]=origin;
             cache.overridden=parent_override!=nullptr;
+            const bool exact_cursor=cursor ? *cursor==double(clock_.frame) :
+                clock_.rate==0. || time==source_time_.time_ns;
             cache.exact=cache.phase==1.f && cache.root.world==parent_.to &&
-                (!clock_.clip || clock_.rate==0. || time==source_time_.time_ns);
+                (!clock_.clip || exact_cursor);
             // A selected joint can be completely source-owned, or outside
             // the hierarchy. Do not prepare the clip clock until a joint
             // actually needs one of its animated channels.
@@ -1008,7 +1019,7 @@ public:
         return true;
     }
 private:
-    LocalJoint local_at(SkeletonSample &cache,unsigned joint) const {
+    LocalJoint local_at(SkeletonSample &cache,unsigned joint,std::optional<Matrix> &sampled_rotation) const {
         auto local=(*source_)[joint];
         const auto &from=(*previous_)[joint],&to=(*source_)[joint];
         const auto fields=clock_.clip ? owner_channels_.fields(*clock_.clip,joint,to) : std::array{true,true,true};
@@ -1016,7 +1027,8 @@ private:
             if(!cache.clocks_ready) {
                 const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
                 const auto time=std::max(cache.time,first);
-                const auto frame=double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
+                const auto frame=cache.cursor ? *cache.cursor :
+                    double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
                 clock_.clip->visual_clocks(frame,cache.clocks);
                 cache.interval={};
                 cache.clocks_ready=true;
@@ -1026,20 +1038,42 @@ private:
         if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,cache.phase);
         if(fields[1]) {
             local.euler=cache.phase==0.f ? from.euler : to.euler;
-            if(cache.phase>0.f && cache.phase<1.f && from.euler!=to.euler)
+            if(cache.phase>0.f && cache.phase<1.f && from.euler!=to.euler) {
+                unsigned changed_axes=0;
                 for(unsigned axis=0;axis<3;++axis) {
                     constexpr float pi=std::numbers::pi_v<float>;
                     auto delta=to.euler[axis]-from.euler[axis];
                     if(std::abs(delta)>pi)delta=std::remainder(delta,2.f*pi);
+                    changed_axes+=unsigned(delta!=0.f);
                     local.euler[axis]=from.euler[axis]+cache.phase*delta;
                 }
+                // Independent Euler arcs do not describe the shortest
+                // physical rotation when several axes change (including
+                // alternate Euler representations of the very same pose).
+                // Only procedural/source-owned channels take this path;
+                // the clip's authored Euler curves are sampled above as-is.
+                if(changed_axes>1 && scene_camera::detail::finite(from.euler) &&
+                   scene_camera::detail::finite(to.euler)) {
+                    const auto a=joint_orientation(from.euler,rotation_order_);
+                    const auto b=joint_orientation(to.euler,rotation_order_);
+                    if(scene_camera::detail::finite(a) && scene_camera::detail::finite(b) &&
+                       scene_camera::detail::dot(a,a,4)>0 && scene_camera::detail::dot(b,b,4)>0) {
+                        const auto q=visual_state::rotation(scene_camera::detail::normalize(a),
+                            scene_camera::detail::normalize(b),cache.phase);
+                        sampled_rotation=visual_state::basis_matrix(scene_camera::detail::basis(q));
+                    }
+                }
+            }
         }
         if(fields[2])local.scale=visual_state::mix(from.scale,to.scale,cache.phase);
         return local;
     }
     const JointTransform &joint_at(SkeletonSample &cache,unsigned joint) const {
         return cache.at(joint,[&](unsigned){return cache.revision;},*topology_,cache.root,[&](const HierarchyJoint &node,const JointTransform &parent) {
-            return compose_joint(local_at(cache,node.ordinal),node.pivot,parent.world,parent.normal,rotation_order_);
+            std::optional<Matrix> sampled_rotation;
+            const auto local=local_at(cache,node.ordinal,sampled_rotation);
+            return compose_joint(local,node.pivot,parent.world,parent.normal,rotation_order_,
+                                 sampled_rotation ? &*sampled_rotation : nullptr);
         });
     }
 };
@@ -1075,6 +1109,27 @@ public:
             auto event=numeric;
             if(event!=events_.begin() && event->discrete && game_time_ns<event->activation.time_ns)--event;
             cache.event=std::size_t(event-events_.begin());
+            cache.event_cursor.reset();
+            // The interval is bounded by the actual pose publications, not
+            // by an assumed 60 Hz update. A repeated cursor is a known hold;
+            // forward cursor updates can coalesce before the next hierarchy
+            // publication. Traverse exactly the observed number of steps.
+            // A clock rate change alone does not invalidate two observed
+            // cursor endpoints. Keep seeks, clip switches and topology cuts
+            // discrete, and the existing clip reader outside a known pair.
+            if(event==numeric && !numeric->discrete && numeric!=events_.begin() &&
+               numeric->pose && (numeric-1)->pose && game_time_ns<numeric->activation.time_ns) {
+                const auto &left=*(numeric-1);
+                const auto &a=left.pose->clock(),&b=numeric->pose->clock();
+                if(a.clip && a.clip==b.clip && a.start_ns==b.start_ns &&
+                   b.frame>=a.frame &&
+                   visual_state::ordered(left.activation,numeric->activation) &&
+                   game_time_ns>=left.activation.time_ns) {
+                    const auto alpha=double(game_time_ns-left.activation.time_ns)/
+                        double(numeric->activation.time_ns-left.activation.time_ns);
+                    cache.event_cursor=double(a.frame)+alpha*double(b.frame-a.frame);
+                }
+            }
             if(visual_state::ordered(numeric->parent.begin,numeric->parent.end))
                 cache.parent=numeric->parent.sample(game_time_ns,cache.parent_coefficients);
             else cache.parent.reset();
@@ -1083,7 +1138,7 @@ public:
         }
         const auto &pose=events_[cache.event].pose;
         return pose && pose->sample_cached(cache,game_time_ns,joint,world,normal,
-                                           cache.parent ? &*cache.parent : nullptr);
+                                           cache.parent ? &*cache.parent : nullptr,cache.event_cursor);
     }
 };
 
@@ -1101,7 +1156,10 @@ public:
         // Several authors can run before the EE clock advances. Their final
         // value replaces this key, not the preceding distinct root key.
         parent_=same_time ? ParentMotion{parent_.begin,time,parent_.from,parent.to} : parent;
-        const bool event=cut || clock_.clip!=clock.clip || clock_.start_ns!=clock.start_ns || clock_.rate!=clock.rate;
+        // A hold/resume changes the nominal extrapolation rate, not the
+        // identity of the clip. A known interval must still connect its two
+        // actual cursor values; extrapolating through a hold invents motion.
+        const bool event=cut || clock_.clip!=clock.clip || clock_.start_ns!=clock.start_ns;
         if(events_.empty() || time.time_ns>events_.back().activation.time_ns)
             events_.push_back({time,std::move(pose),parent_,event});
         else {
