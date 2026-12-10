@@ -4,7 +4,7 @@ A left click can select an **actually drawn, enabled command**, not just Attack.
 
 ## Where a click becomes a command
 
-Use the [retail-bound instrumenter](../../../tools/instrument_battle_pointer_units.py) to change an observation point, the [battle Bridge](../../../native/at1_battle_pointer.cpp) for geometry/semantic checks, and the [desktop Coordinator](../../../native/input/desktop/battle.cpp) for owner, publication and routing. [host/main.cpp](../../../upstream/runtime/host/main.cpp) wires the checked [kernel setters](../../../upstream/runtime/runtime/src/kernel.cpp). Do not edit generated units. Addresses below apply to SLPS-25604, SHA-256 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`.
+Use the [decoded retail input plan](../../../tools/native_input_plan.py) to change an observation point, the [battle Bridge](../../../native/at1_battle_pointer.cpp) for geometry/semantic checks, and the [desktop Coordinator](../../../native/input/desktop/battle.cpp) for owner, publication and routing. [host/main.cpp](../../../upstream/runtime/host/main.cpp) wires the checked [kernel setters](../../../upstream/runtime/runtime/src/kernel.cpp). Do not edit generated units. Addresses below apply to SLPS-25604, SHA-256 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`.
 
 | Step | Original owner and checks |
 | --- | --- |
