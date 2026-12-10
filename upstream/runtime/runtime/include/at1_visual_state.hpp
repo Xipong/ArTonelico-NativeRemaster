@@ -786,23 +786,54 @@ private:
 // live owner. Pin its publication at first use for the entire output, across
 // reuse probes, visibility, geometry recording and the camera receipt.
 class SceneSampler {
+    // A draw often has several parts from the same publication. References to
+    // hash nodes survive rehash; discard the shortcut before any node can die.
+    template<class Key,class Sample>
+    class Samples {
+        using Map=std::unordered_map<Key,Sample>;
+        Map entries_;
+        typename Map::value_type *last_{};
+    public:
+        Samples()=default;
+        Samples(const Samples &)=delete;
+        Samples &operator=(const Samples &)=delete;
+        void begin() {
+            last_=nullptr;
+            for(auto at=entries_.begin();at!=entries_.end();) {
+                if(std::exchange(at->second.used,false))++at;
+                else at=entries_.erase(at);
+            }
+        }
+        void reset() {last_=nullptr;entries_.clear();}
+        Sample &get(const Key &owner,const auto &...args) {
+            if(!last_ || last_->first!=owner)last_=&*entries_.try_emplace(owner,args...).first;
+            return last_->second;
+        }
+    };
+    template<class T>
+    struct Timed {
+        std::optional<std::int64_t> time;
+        T value{};
+        bool used{};
+        const T &at(std::int64_t t,const auto &evaluate) {
+            if(time!=t) {value=evaluate();time=t;}
+            used=true;
+            return value;
+        }
+    };
     struct Observation {
-        std::shared_ptr<const void> owner, value;
+        std::shared_ptr<const void> owner,value;
         bool used{};
     };
-    std::unordered_map<const void *,Observation> observations_;
-    struct SampledActor {
-        ActorSegment::Sample value;
-        std::int64_t time{};
-        bool used{};
-    };
-    std::unordered_map<std::shared_ptr<const ActorCurve>,SampledActor> actors_;
+    Samples<const void *,Observation> observations_;
+    Samples<std::shared_ptr<const ActorCurve>,Timed<ActorSegment::Sample>> actors_;
     using Animation=scene_source::WorldAnimation;
     struct SampledAnimation {
+        explicit SampledAnimation(const Animation &source):reader(source.make_reader()) {}
         std::unique_ptr<Animation::Reader> reader;
         bool used{};
     };
-    std::unordered_map<std::shared_ptr<const Animation>,SampledAnimation> animations_;
+    Samples<std::shared_ptr<const Animation>,SampledAnimation> animations_;
 public:
     struct SampledSkin {
         std::shared_ptr<scene_source::SkinPalette> palette;
@@ -823,42 +854,31 @@ public:
         }
     };
 private:
-    std::unordered_map<std::shared_ptr<const scene_source::WorldSkin>,SampledSkin> skins_;
-    struct SampledUv {
-        std::array<std::uint32_t,2> words{};
-        std::int64_t time{};
-        bool used{};
-    };
-    std::unordered_map<std::shared_ptr<const scene_source::WorldUvAnimation>,SampledUv> uvs_;
+    Samples<std::shared_ptr<const scene_source::WorldSkin>,SampledSkin> skins_;
+    Samples<std::shared_ptr<const scene_source::WorldUvAnimation>,Timed<std::array<std::uint32_t,2>>> uvs_;
     struct Membership {
         std::int64_t end{};
         bool used{};
     };
-    std::unordered_map<std::shared_ptr<WorldLifetime>,Membership> memberships_;
+    Samples<std::shared_ptr<WorldLifetime>,Membership> memberships_;
     SceneHistory history_{SceneHistory::visual};
-    static void begin_observations(auto &entries) {
-        for(auto at=entries.begin();at!=entries.end();) {
-            if(std::exchange(at->second.used,false))++at;
-            else at=entries.erase(at);
-        }
-    }
 public:
     CameraSampler cameras;
 
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
         history_=scene_history;
         cameras.begin(source,time,scene_history);
-        begin_observations(actors_);
-        begin_observations(animations_);
-        begin_observations(skins_);
-        begin_observations(uvs_);
-        begin_observations(memberships_);
-        begin_observations(observations_);
+        actors_.begin();animations_.begin();skins_.begin();
+        uvs_.begin();memberships_.begin();observations_.begin();
     }
-    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();skins_.clear();uvs_.clear();memberships_.clear();}
+    void reset() {
+        cameras.reset();
+        actors_.reset();animations_.reset();skins_.reset();
+        uvs_.reset();memberships_.reset();observations_.reset();
+    }
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
-        auto &membership=memberships_[life];
+        auto &membership=memberships_.get(life);
         if(!membership.used) {
             membership.end=life->retirement();
             membership.used=true;
@@ -867,43 +887,27 @@ public:
     }
 
     Animation::Reader *reader(const std::shared_ptr<const Animation> &publication) {
-        auto [at,inserted]=animations_.try_emplace(publication);
-        if(inserted)at->second.reader=publication->make_reader();
-        at->second.used=true;
-        return at->second.reader.get();
+        auto &sample=animations_.get(publication,*publication);
+        sample.used=true;
+        return sample.reader.get();
     }
 
-    SampledSkin &skin(const std::shared_ptr<const scene_source::WorldSkin> &source) { return skins_[source]; }
+    SampledSkin &skin(const std::shared_ptr<const scene_source::WorldSkin> &source) { return skins_.get(source); }
 
     auto sample_uv(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
-        auto [at,inserted]=uvs_.try_emplace(clip);
-        auto &sample=at->second;
-        if(inserted || sample.time!=time) {
-            sample.words=clip->sample(time);
-            sample.time=time;
-        }
-        sample.used=true;
-        return sample.words;
+        return uvs_.get(clip).at(time,[&] {return clip->sample(time);});
     }
 
     void sample_actor(WorldPose &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time,unsigned opacity) {
-        auto [at,inserted]=actors_.try_emplace(curve);
-        auto &actor=at->second;
-        if(inserted || actor.time!=time) {
-            actor.value=curve->at(time);
-            actor.time=time;
-        }
-        actor.used=true;
-        actor.value.apply(draw,opacity);
+        actors_.get(curve).at(time,[&] {return curve->at(time);}).apply(draw,opacity);
     }
 
     template<class Channel>
     auto observe(const std::shared_ptr<const Channel> &channel) {
         using Value=typename decltype(channel->lease())::element_type;
         if(history_==SceneHistory::authored)return std::shared_ptr<Value>{};
-        auto [at,inserted]=observations_.try_emplace(channel.get());
-        auto &entry=at->second;
-        if(inserted)entry.owner=channel;
+        auto &entry=observations_.get(channel.get());
+        if(!entry.owner)entry.owner=channel;
         if(!entry.used) {
             entry.value=channel->lease();
             entry.used=true;
