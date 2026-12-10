@@ -138,8 +138,9 @@ def prepare_notices(root, output, prepare):
 
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache, optimization=None):
     helpers=build_helpers()
-    from build_windows import (bootstrap_entries, retail_aot_args, generate_native_sources,
-                               NATIVE_TRANSFORMS, font_profile_tools, build_optimization_tools)
+    from build_windows import (bootstrap_entries, retail_aot_args, compile_native_sources,
+                               font_profile_tools, build_optimization_tools)
+    from aot_stage import COMPILATION_RECEIPT
     from native_sources import source_file
     from source_tree_binding import capture
     optimization=optimization or build_optimization_tools().Optimization()
@@ -194,15 +195,16 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
         lambda command: run(*command),
         cache=workspace.root/'raw-translation' if cache.get('enabled',True) else None)
     stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
-                   if cache.get('enabled', True) and NATIVE_TRANSFORMS else None)
-    for _, _, current, _, _ in generate_native_sources(
-            current, work / 'generated', elf, runtime_source, stage_cache):
-        pass
+                   if cache.get('enabled', True) else None)
+    compilation = compile_native_sources(current, elf, runtime_source, project=src,
+        translator=translator_build/'eerecomp.exe', entries=entries,
+        run=lambda command: run(*command), cache=stage_cache)
+    current = work / 'generated'
+    compilation.write(current)
     if stage_cache is not None:
         cache['native_stage_hits'] = stage_cache.hits
-    instrumentation={stage:{'script_sha256':digest(src/f'tools/instrument_{stage}_units.py'),
-                            'receipt_sha256':digest(current/receipt_name)}
-                     for stage,receipt_name in NATIVE_TRANSFORMS}
+    instrumentation = {'receipt_sha256': digest(current / COMPILATION_RECEIPT),
+                       'stages': list(compilation.stages)}
     timings['generation']=round(time.perf_counter()-started,3)
     started=time.perf_counter()
     cache['generated_sources']=helpers.sync_tree(current,workspace.generated)
@@ -255,7 +257,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     shutil.copy2(sdl/'include/SDL2/SDL.h',notices/'SDL.h')
     (out/'BUILD-README.txt').write_text('Private CI runtime binary bundle, NOT a full PLAYER or validated release.\nAdd to a separate matching PLAYER copy, preserving its assets/config/localization. Supply your own game-data and optional exact caption catalog.\nStart ArTonelico.exe; all native producers are linked. Display options are in the in-game PC menu.\nNo game data, generated game sources, localization or private fonts/catalogs are included. No game/GPU/audio acceptance performed.\n',encoding='utf-8')
     timings['package']=round(time.perf_counter()-started,3)
-    receipt={'source_sha':head,'vulkan_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help, crash reporting and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
+    receipt={'source_sha':head,'vulkan_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_compilation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help, crash reporting and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
     receipt['optimization']=optimization.receipt()
     receipt['graphics']={'implementation':'at1-vulkan','cargo_lock_sha256':digest(src/'upstream/runtime/engine/vulkan/Cargo.lock'),'library_sha256':digest(vulkan_library),'sources':vulkan_source_binding(src)}
     if font_assets is not None:

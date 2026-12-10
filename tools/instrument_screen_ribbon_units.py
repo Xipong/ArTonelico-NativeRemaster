@@ -1,25 +1,24 @@
 """Publish the animated 2F2944 ribbon from its original CPU/VU0 source."""
 from __future__ import annotations
 
-import hashlib
 import re
 
 from aot_stage import require_retail_elf, source_block
 
 FIRST,LAST=0x2f2944,0x2f3844
-AOT_SHA256='becaeba3b3893fb1c229394fe3de34e4605194364d317e9cf166ce9db7173991'
 
 
 def block(text):
     return source_block(text, FIRST, LAST)
 
 
+UNITS = ('unit_007C.cpp',)
+
+
 def instrument_unit(name,text,elf):
-    if name!='unit_007C.cpp':return text
+    if name not in UNITS:return text
     require_retail_elf(elf)
     old=block(text)
-    if hashlib.sha256(old.encode('ascii')).hexdigest()!=AOT_SHA256:
-        raise ValueError('complete animated ribbon source changed')
     changed=old.replace('L_002F2944:\n','L_002F2944:\n    ps2::ribbon_source::enter(c);\n',1)
     changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 832u',1)
     changed=changed.replace('c.r[29].w[0] + 672u','c.r[29].w[0] + 832u',1)

@@ -5,39 +5,28 @@ namespace ps2::at1_input_prompts {void accepted_input(Device){}}
 namespace {
 constexpr coords::DisplayMetrics display{1920,1080,1920,1080,1};
 constexpr int display_x96(int x,bool wide) { return wide ? 80*96+72*x : 96*x; }
-void check_chrome(const Fixture &f,unsigned slot,unsigned art) {
-    const auto widget=f.widget(slot);
-    const auto sprite=page::read<std::uint32_t>(widget);
-    const auto original=Fixture::sprites[art];
-    assert(page::read<std::uint16_t>(widget+8)==0); // visible through the guest renderer
-    assert(page::read<std::uint16_t>(widget+12)==Fixture::widget_types[art]);
-    assert(page::read<std::uint32_t>(widget+24)==0x80808080u+art);
-    assert(sprite==original); // no resolution-dependent clone or compression
-}
+
 }
 
 int main() {
     for(bool wide:{false,true}) {
         Fixture f(display,wide);
-        const std::vector before(ps2::g_ram+f.widget(0),ps2::g_ram+f.header+page::extra_bytes);
+        const std::vector before(ps2::g_ram+f.header,ps2::g_ram+f.header+page::extra_bytes);
         f.draw();
-        assert(std::equal(before.begin(),before.end(),ps2::g_ram+f.widget(0)));
+        assert(std::equal(before.begin(),before.end(),ps2::g_ram+f.header));
         assert(captured.glyph_opacity==128);
         const auto row_count=at1::pc_settings::layout(f.host).count;
-        for(unsigned i=0;i<page::plates;++i) {
-            if(i<row_count||i==page::rows)check_chrome(f,i,0);
-            else assert(page::read<std::uint16_t>(f.widget(i)+8)==0xffff);
-            if(i<row_count)check_chrome(f,page::bezel_slot+i,2);
-            else assert(page::read<std::uint16_t>(f.widget(page::bezel_slot+i)+8)==0xffff);
-            if(i && i<row_count) {
-                const auto x=page::read<std::uint16_t>(f.widget(i)+4);
-                const auto previous=page::read<std::uint16_t>(f.widget(i-1)+4);
-                assert(x==previous+(wide?4:6));
-                assert(x==page::read<std::uint16_t>(f.widget(page::bezel_slot+i)+4));
-            }
+        const auto chrome=page::chrome_scene(f.binding,page::prepared_page->model,1728+179,1824+52,f.cpu);
+        assert(chrome.size()==9*(row_count+2)+3*row_count+2);
+        for(unsigned i=0;i<row_count;++i) {
+            const auto &fill=chrome[i*9],&bezel=chrome[9*(row_count+2)+i*3];
+            assert(fill.source.texture==108 && bezel.source.texture==57);
+            assert(fill.fixed16.x==int((1728+179+(wide?43+4*i:56+6*i)+4)*16));
+            assert(fill.fixed16.x==bezel.fixed16.x+4*16);
         }
-        check_chrome(f,page::highlight_slot,1);
-        check_chrome(f,page::arrow_slot,3);check_chrome(f,page::arrow_slot+1,4);
+        assert(chrome[9*(row_count+1)].source.texture==55);
+        assert(chrome[chrome.size()-2].mode==at1::pc_settings::SpriteMode::ordinary);
+        assert(chrome.back().mode==at1::pc_settings::SpriteMode::mirrored);
 
         // Text and the hit map travel with the original GS owner origin, not
         // with the desktop window or draft output resolution.
@@ -52,12 +41,10 @@ int main() {
         for(unsigned i=0;i<row_count;++i) {
             const auto r=p.bounds[i];assert(r[0]<r[2]&&r[1]<r[3]);
             {
-                const auto widget=f.widget(i);
-                const int left=179+page::read<std::uint16_t>(widget+4);
-                const auto width=page::read<std::uint32_t>(widget+16);
-                assert(width==(wide?384u:322u) && page::read<std::uint32_t>(f.widget(page::bezel_slot+i)+16)==width);
+                const int left=179+(wide?43+4*i:56+6*i);
+                const unsigned width=wide?384:322;
                 assert(r[0]==display_x96(left,wide) && r[2]==display_x96(left+width,wide));
-                const auto authored_x=page::read<std::uint16_t>(f.list+(i+1)*48+4);
+                const auto authored_x=page::text_style(i+1,f.binding,wide).x;
                 assert(179+authored_x==left+10);
                 const auto q=std::find_if(captured.glyphs.begin(),captured.glyphs.end(),
                     [&](const auto &g){return captured.y+g.y==52+3+page::text_style(i+1,f.binding,wide).y;});
@@ -109,9 +96,9 @@ int main() {
         assert(page::pointer_matches(first,true));
         // Moving focus is allowed only with the exact latest admitted source.
         // A forged marker and changed setting value still revoke old actions.
-        const auto source=page::string_address(f.header,1);
+        const auto source=f.header;
         const auto marker=page::read<std::uint8_t>(source);
-        page::write<std::uint8_t>(source,'>');
+        page::write<std::uint8_t>(source,marker^1);
         assert(!page::pointer_matches(first,true));
         page::write(source,marker);
         assert(page::pointer_matches(first,true));
@@ -126,9 +113,7 @@ int main() {
     for(unsigned i:{0u,1u}) {
         Fixture f(display,true);f.draw();const auto p=f.collect();f.present(p);
         assert(p.arrow_row==0);
-        const auto widget=f.widget(page::arrow_slot+i),sprite=page::read<std::uint32_t>(widget);
-        const int x=179+page::read<std::uint16_t>(widget+4),y=52+page::read<std::uint16_t>(widget+6);
-        const int w=page::read<std::uint16_t>(sprite+10),h=page::read<std::uint16_t>(sprite+12);
+        const int x=179+(i?431:23),y=52+30,w=16,h=20;
         assert(p.arrows[i]==(std::array{display_x96(x,true),y*page::pointer_units,
                                        display_x96(x+w,true),(y+h)*page::pointer_units}));
         const auto [ax,ay]=Fixture::center(p.arrows[i]);
@@ -151,7 +136,7 @@ int main() {
         Fixture f(display,true);f.draw();const auto p=f.collect();f.present(p);
         const auto [ax,ay]=Fixture::center(p.arrows[0]);
         assert(desktop_input::pointer_bridge().click(ps2::pc_frame,ax,ay,false).owned);
-        page::write<std::uint16_t>(f.widget(page::arrow_slot)+8,0xffff);
+        page::write<std::uint32_t>(f.list,0);
         f.update();page::HostRequest request;assert(!page::host_take(request));
     }
 
@@ -162,7 +147,7 @@ int main() {
         Fixture f(display);
         if(failure==0)f.cpu.r[28].d[0]^=4;
         if(failure==1)accept=false;
-        if(failure==2)page::write<std::uint8_t>(f.list+28,1);
+        if(failure==2)page::write<std::uint8_t>(f.list,1);
         if(failure==3)font_ok=false;
         if(failure==4)page::write<std::uint8_t>(f.binding.fade,64);
         const std::vector before(ps2::g_ram+f.header,ps2::g_ram+f.header+page::extra_bytes);

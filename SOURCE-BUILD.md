@@ -2,7 +2,7 @@
 
 Профиль **at1-native-pc-v1** собирает ArTonelico.exe (Windows x64, SDL2, Vulkan 1.3+). Нужен японский retail boot.elf SLPS-25604. Полный запуск требует [импорта игровых данных](docs/content/resources/component-data-format.md).
 
-Игровой C++ генерируют eerecomp, vurecomp и NATIVE_TRANSFORMS из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните **python `tools/native_sources.py` --check**. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
+Игровой C++ генерируют eerecomp, vurecomp и [единый native-компилятор](tools/native_compilation.py), который вызывается из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните **python `tools/native_sources.py` --check**. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
 
 ## Рабочие каталоги
 
@@ -58,7 +58,7 @@ Windows fixtures используют AT1_WINDOWS_CXX и AT1_VULKAN_ROOT. [Пи�
 | --no-build-cache | Свежий AGENT_OBJ_DIR |
 | --jobs N | Переопределяет CMAKE_BUILD_PARALLEL_LEVEL. По умолчанию builder учитывает CPU и RAM |
 
-Кэш повторно использует точные совпадения ELF, translator, stage inputs и toolchain. Неизменные файлы сохраняют mtime и объекты Ninja. Rust dependencies Windows используют at1-vulkan-target/shared-v1. Для диагностики сохраните build-receipt.json с jobs, build_workspace, translation_cache, native_stage_cache_hits и timings. Кэш удаляйте после остановки сборок.
+Кэш повторно использует точные совпадения ELF, translator, входов этапов и toolchain. Исходный EE-перевод допускается один раз, все native-преобразования составляют одну компиляцию; итоговые generated-файлы связаны единой записью `at1-native-compilation.json`. Неизменные файлы сохраняют mtime и объекты Ninja. Rust dependencies Windows используют at1-vulkan-target/shared-v1. Для диагностики сохраните build-receipt.json с jobs, build_workspace, translation_cache, native_stage_cache_hits и timings. Кэш удаляйте после остановки сборок.
 
 ## ThinLTO и PGO
 
@@ -83,7 +83,7 @@ python3 tools/source_tree_binding.py snapshot \
 
 ## CI и сборка из SOURCE
 
-В приватном Windows CI укажите полный SHA. [Параметры, кэш и артефакты](docs/build/windows-runtime-ci.md). Для Contributor SOURCE подготовьте собственный matching ELF и готовый WSL toolchain. Verifier повторяет NATIVE_TRANSFORMS и compile closure из извлечённого SOURCE.
+В приватном Windows CI укажите полный SHA. [Параметры, кэш и артефакты](docs/build/windows-runtime-ci.md). Для Contributor SOURCE подготовьте собственный matching ELF и готовый WSL toolchain. Verifier повторяет native-компиляцию и C++ compile closure из извлечённого SOURCE.
 
 ```sh
 python tools/verify_ru_source_build.py --source-archive "$SOURCE_ZIP" --elf "$ELF"

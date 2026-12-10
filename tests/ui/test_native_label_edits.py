@@ -1,31 +1,26 @@
 """Run the actual native label consumer with controlled EE/UI boundaries."""
-from pathlib import Path
-import os
-import subprocess
-import sys
-import tempfile
-import unittest
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'tests'))
+if __name__ == '__main__':
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tempfile import TemporaryDirectory
+from native_fixture_build import NativeProgram, NativeTestCase, ROOT, SECTIONS, run_native
 from native_ui_text_build import ui_text_sources
 
 
-class NativeLabelEditsCPU(unittest.TestCase):
+class NativeLabelEditsCPU(NativeTestCase):
+    program = NativeProgram(
+        ('tests/ui/native_label_edits_cpu.cpp', *ui_text_sources(ROOT)),
+        includes=('native', 'upstream/runtime/runtime/include'),
+        flags=('-O1', *SECTIONS), link=('-Wl,--gc-sections',), compiler='g++',
+    )
+
     def test_native_host_label_overrides(self):
-        runtime = ROOT / "upstream/runtime/runtime"
-        self.assertFalse((runtime / "src/at1_ui_text.cpp").exists())
-        with tempfile.TemporaryDirectory() as cwd:
-            exe = Path(cwd) / "label-edits"
-            subprocess.run([
-                os.environ.get("CXX", "g++"), "-std=c++20", "-O1",
-                "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-                "-I", ROOT / "native", "-I", runtime / "include", ROOT / "tests/ui/native_label_edits_cpu.cpp", *ui_text_sources(ROOT),
-                "-o", exe,
-            ], check=True)
-            with tempfile.TemporaryDirectory() as profile:
-                subprocess.run([exe], cwd=profile, check=True)
+        self.assertFalse((ROOT / 'upstream/runtime/runtime/src/at1_ui_text.cpp').exists())
+        with TemporaryDirectory() as profile:
+            run_native(self.executable, cwd=profile)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
+    import unittest
     unittest.main()

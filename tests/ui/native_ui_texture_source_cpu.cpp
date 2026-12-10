@@ -40,7 +40,6 @@ struct Call {unsigned unit,entry;std::uint64_t a,b,ra;bool operator==(const Call
 std::vector<Call> calls;
 std::vector<screen_source::Draw> draws;
 const at1_texture_labels::Binding at1_texture_label_binding{};
-const at1_system_menu::PageBinding at1_system_page_binding{};
 bool capture(Cpu &,const screen_source::Draw &draw) {
     check(ld32(context)==retired_cursor && ld32(context+48)==retired_count,
           "native draw consulted or changed a retired transport cursor");

@@ -66,6 +66,12 @@ inline bool copy_bank_prefix(Cpu &c,const CaptureBinding &binding,bool whole_row
     return true;
 }
 
+inline bool copy_bank_chunk(Cpu &c, const CaptureBinding &binding) {
+    if (!copy_bank_prefix(c, binding, false)) return false;
+    c.budget -= 8; // the decoder resumes at the second half of this 19-instruction iteration
+    return true;
+}
+
 // An uninterrupted span can share one surface version. Leave the final
 // tile's increment, row wrap and scheduler check to the original 134538 tail.
 inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {

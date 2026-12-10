@@ -3,73 +3,18 @@
 Projection, clipping, resource callbacks and native scene ownership retain their
 original order. Complete authored values replace the former output storage.
 """
-from hashlib import sha256
-import re
 
-from instrument_effect_asset_units import body
+from aot_stage import source_block_with_newline as body
 from aot_stage import replace_once as exact
 from aot_stage import require_retail_elf, retired_labels
 
-SOURCES={
-    'unit_0003.cpp':(
-        (0x10f0e8,0x10f374,'ce5455c72499f9e8f13e9b4c16a45995935c60af39ff2c96a6d5c0c3d3ffd147'),
-        (0x10f374,0x10f4f8,'97038ceb9bf55f4bd28453f323fb46d7a2301f569147427b7273833d6db73573'),
-        (0x10f4f8,0x10f6a4,'519219a3811aaab3f83ac6f8200e8240f96990c84ab7618af491caaa6bf92d33'),
-        (0x10f7e0,0x10fa88,'762f01c39f70a45a2c74fc9f4ee3362326165bd2bf28513ca7cc1540dd27bbab'),
-        (0x10fa88,0x10fd8c,'d1acbfb1215beba5017c65f31e96c967e5f57bda89709c6633278608fc98b0dc'),
-        (0x10fd8c,0x110000,'868a228ee3d15d746b0e400a141e96b039475464a94cb3291a7d2da84652e301'),
-    ),
-    'unit_0004.cpp':(
-        (0x110000,0x110080,'ee7beb6edba076537507de8bfeac1a3e09d63135f5cee5377910056962877303'),
-        (0x1120b8,0x1122a8,'c67ce7e824f4eac7a63106be4dd5ed31012e8767321fd1c546127cda997fadcf'),
-    ),
-    'unit_000B.cpp':((0x12cd90,0x12d158,'e723601d638bc776e8e955f218a8637f1822e1645a47675419df5849c476d10c'),),
-    'unit_0009.cpp':((0x127a88,0x128000,'ac8c46b7886c832667b94b66f855803ee1fa7b0c4bf2318344ae5ab536459f4e'),),
-    'unit_000A.cpp':((0x128000,0x1287d8,'a54d330419b98c1e575f7972a0767b1c034830ac739de44e8d860c640ab1501a'),),
-}
+UNITS = ('unit_0003.cpp', 'unit_0004.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_000B.cpp')
 
 
 def interval(text,lo,hi):
     if hi in (0x110000,0x128000):
         return text[text.index(f'\nL_{lo:08X}:\n'):text.rindex('\n}\n\n}')+1]
     return body(text,lo,hi)
-
-
-def native_hooks(name):
-    """The native source owners already installed by the preceding stages."""
-    result={}
-    from instrument_authored_effect_units import battle_body_draw
-    if name=='unit_0009.cpp':
-        from instrument_scene_units import ACTOR_SCENE_HOOKS
-        for pc,hook in ACTOR_SCENE_HOOKS.items():result.setdefault(pc,[]).append(hook)
-        from instrument_authored_effect_units import PROJECTED_HSE_WRITERS
-        for pc,statement in PROJECTED_HSE_WRITERS:result.setdefault(pc,[]).append('    '+statement+'\n')
-        arms=((0x127ee0,'rectangle'),)
-    else:
-        from instrument_authored_effect_units import BATTLE_BODY_RETURN
-        result.setdefault(0x128740,[]).append(BATTLE_BODY_RETURN)
-        arms=((0x1281e4,'strip'),(0x128598,'rotated_strip'))
-    for at,shape in arms:result.setdefault(at,[]).append(battle_body_draw(name,shape))
-    return result
-
-
-def original(name,block):
-    if name in ('unit_0009.cpp','unit_000A.cpp'):
-        from instrument_authored_effect_units import known_optional,original_projected_hse
-        for pc,hooks in native_hooks(name).items():
-            label=f'\nL_{pc:08X}:\n'
-            # Each later stage prepends at the same source label. Remove only
-            # that exact prefix; submit also occurs inside another owner block.
-            for hook in reversed(hooks):block=known_optional(block,label+hook,label)
-        block=original_projected_hse(block)
-    return block
-
-
-def authenticate(name,text,elf):
-    require_retail_elf(elf)
-    for lo,hi,aot_pin in SOURCES[name]:
-        if sha256(original(name,interval(text,lo,hi)).encode('ascii')).hexdigest()!=aot_pin:
-            raise ValueError(f'native primitive complete AOT drift: {lo:#x}')
 
 
 def keep_prefix(block,first):
@@ -83,8 +28,8 @@ def retire(old,keep):
 
 
 def instrument_unit(name,text,elf):
-    if name not in SOURCES:return text
-    authenticate(name,text,elf)
+    if name not in UNITS:return text
+    require_retail_elf(elf)
     if name=='unit_0003.cpp':
         for lo,hi,method in ((0x10f0e8,0x10f374,'border'),(0x10f4f8,0x10f6a4,'strip')):
             old=body(text,lo,hi)

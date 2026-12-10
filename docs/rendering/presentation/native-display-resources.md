@@ -8,7 +8,7 @@
 
 ## Исходный автор
 
-[`instrument_display_units.py`](../../../tools/instrument_display_units.py)
+[`native_graphics_plan.py`](../../../tools/native_graphics_plan.py)
 связывает publisher `0x33ef60` с
 [`at1_display_source::publish`](../../../upstream/runtime/runtime/include/at1_display_source.hpp).
 Проверяйте retail ELF, исходные тела `0x183cfc`, `0x106320`, `0x10682c`, три
@@ -22,7 +22,7 @@ turn для счётчиков 0 и 1. Обычный кадр публикуе�
 увеличением. В исходном порядке сохраняются VBlank, счётчик кадра и
 housekeeping, включая visible GPR, HI/LO, stack writes и instruction budget.
 Удалённые SDK continuations отвергаются до исполнения.
-[Boot stage](../../../tools/instrument_graphics_boot_units.py).
+[Boot stage](../../../tools/native_screen_plan.py).
 
 | Поле `Turn` | Источник |
 |---|---|

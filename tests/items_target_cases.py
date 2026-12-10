@@ -51,10 +51,9 @@ def target_sources(all_party):
 def wide_frame(prefix, bodies, support, all_party):
     # Replace only renderer boundaries with the actual transformed frame producers.
     sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_widescreen_units as wide
+    from ui_source_oracle import wide_features
     src=Path(os.environ['AT1_WIDE_GENERATED'])
-    files={n:(src/n).read_bytes() for n in wide.COMPOSITION_UNITS}
-    out,_=wide.composition_transform(files,True)
+    files,out=wide_features(elf=elf)
     s5=out['unit_0005.cpp'].decode();s8=out['unit_0008.cpp'].decode();s7=(src/'unit_0007.cpp').read_text();s4=(src/'unit_0004.cpp').read_text()
     frame=s7[s7.index('L_0011FDD0:'):].rsplit('\n}',2)[0]
     for e,label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',s8):frame=frame.replace(f'[[clang::musttail]] return unit_0008(c, {e}u, depth);',f'goto {label};')

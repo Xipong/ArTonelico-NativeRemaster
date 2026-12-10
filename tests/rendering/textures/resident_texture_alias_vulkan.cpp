@@ -40,12 +40,12 @@ void resident_material_pixels() {
         const auto vertices = make_sprite({double(x), 2, stamp_size, stamp_size, .5, .5, 1, 1}, 0x808080u);
         draw(textured, vertices.data(), int(vertices.size()), {textured.ctx[0].tex0, {source_id,0,0}, {}});
         auto &batch = g_batch;
-        need(batch.prims.size() == kPrimWords && batch.materials.size() == 1, "admit an HD sprite");
+        need(batch.primitives.size() == 1 && batch.materials.size() == 1, "admit an HD sprite");
         auto &material = batch.materials.front();
         material.replacement = hd_replacement(image,0,0,2,2);
         need(bool(material.image) && bool(material.replacement), "bind native image and HD payload");
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        record_scene_input(batch, scene_input(batch, batch.prims.data(), 1));
+        record_scene_input(batch, scene_input(batch));
         g_commands.add(kSceneDraw);
         reset_batch();
         rectangle(x, 2, stamp_size, stamp_size, color);
@@ -101,17 +101,17 @@ void resident_material_pixels() {
     submit(); // no GPU wait between the old and new users of the caches
     post::drain(); // return ownership from the optional CPU submit worker before readback
 
-    const auto pixels = make_buffer(sizeof(expected), At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc);
+    const vulkan_test::Readback pixels(g_device,sizeof expected);
     const auto encoder = at1VkBeginEncoding(g_device);
-    copy_scene_color(encoder, pixels, width * sizeof(unsigned));
+    copy_scene_color(encoder,pixels.get(),width*sizeof(unsigned));
     const auto commands = at1VkEncoderFinish(encoder);
-    need(commands && at1VkSubmit(g_device, 1, &commands), "submit resident material readback");
+    const auto producing=commands ? at1VkSubmit(g_device,1,&commands) : 0;
+    need(producing,"submit resident material readback");
     hw::scene_submitted();
     at1VkCommandBufferRelease(commands);
     at1VkEncoderRelease(encoder);
     std::array<unsigned, expected.size()> actual{};
-    need(read_replay_buffer(pixels, sizeof(actual), actual.data()), "read resident material pixels");
-    at1VkBufferRelease(pixels);
+    need(pixels.read(sizeof actual,actual.data(),producing), "read resident material pixels");
     for (unsigned i = 0; i < actual.size(); ++i) {
         if ((actual[i] & 0x00ffffffu) != expected[i]) {
             std::cerr << "Resident pixel " << i % width << ',' << i / width << " got 0x" << std::hex

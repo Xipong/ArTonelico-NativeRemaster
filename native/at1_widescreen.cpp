@@ -1305,9 +1305,9 @@ bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
     c.r[5].sd[0]=sprite;c.r[15].sd[0]=sprite;
     c.r[6].sd[0]=std::int16_t(half(10));c.r[7].sd[0]=x;c.r[8].sd[0]=y;
     c.lo.sd[0]=0;c.hi.sd[0]=0;
-    // The retained 5-instruction budget group charges the final 3 layout
-    // instructions and 2 for the original call/delay slot in either path.
-    c.budget-=9;
+    // The decoder retains the original call and its delay slot. This owner
+    // accounts for all twelve layout instructions before that call.
+    c.budget-=12;
     return true;
 }
 
@@ -1449,6 +1449,14 @@ bool field_menu_plate(std::uint32_t sp,std::uint32_t sprite,unsigned kind) noexc
     return (base==0x412220 || base==0x412270 || base==0x4122c0) &&
         sprite>=base && sprite-base<60 && (sprite-base)%20==0;
 }
+}
+
+void Patch::prepare_camp_timer(Cpu &c) noexcept {
+    c.r[22].d[0] = camp_timer_x(c);
+}
+
+void Patch::observe_tiled_panel(const Cpu &c, std::uint64_t value) noexcept {
+    (void)party_panel_xyz(c, ld32(ld32(c.r[29].w[0] + 36u)), value);
 }
 
 std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {

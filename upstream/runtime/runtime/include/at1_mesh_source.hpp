@@ -13,14 +13,7 @@ namespace ps2::mesh_source {
 // Geometry lives in the source grid, projected polygon arrays or sorted
 // triangle list. Native publication never allocates or reads graphics output.
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x181418, 0xd24, 0x8b14289e},
-        {0x1cc874, 0x75c, 0xf7c9e630},
-        {0x1df3ac, 0x664, 0x2ec97153},
-        {0xa78c40, 0x20, 0x4382406e},
-        {0xa23d80, 0x8, 0x94742dc9},
-    };
-    if (!source_witness::matches<source_witness::Proof::effect_mesh, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::effect_mesh>())
         throw std::runtime_error("Effect mesh source changed");
 }
 [[noreturn]] inline void retired() {throw std::runtime_error("Retired effect mesh continuation");}

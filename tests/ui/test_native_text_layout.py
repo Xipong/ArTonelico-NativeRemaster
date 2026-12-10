@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation
+from ui_source_oracle import ui_features
 ROOT=Path(__file__).resolve().parents[2]
 
 def test_native_text_layout_actual_aot(tmp_path):
@@ -14,14 +16,12 @@ def test_native_text_layout_actual_aot(tmp_path):
         import pytest
         pytest.skip('original AT1_GENERATED and AT1_ELF required')
     sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_ui_text_units as hooks
-    source=(Path(generated)/'unit_000C.cpp').read_text()
-    transformed=hooks.instrument_text_layout(source)
-    assert hooks.inverse_text_layout(transformed)==source
-    for bad in (transformed, source.replace('L_00132D70:\n','L_00132D70:\n    c.budget -= 1;\n')):
-        try:hooks.instrument_text_layout(bad)
-        except ValueError:pass
-        else:raise AssertionError('changed/duplicate layout instrumenter admitted')
+    admitted=compilation('text',raw=generated,elf=elf)
+    source=admitted.original['unit_000C.cpp'].decode()
+    emitted,_=ui_features(raw=generated,elf=elf)
+    transformed=emitted['unit_000C.cpp'].decode()
+    changed=source.replace('L_00132D70:\n','L_00132D70:\n    c.budget -= 1;\n')
+    assert_raw_mutations_rejected(tmp_path,[('unit_000C.cpp',changed.encode())])
     begin=source.index('L_00132D70:\n')
     end=source.index('    c.r[15].d[0] = ld8((c.r[29].w[0] + 28u));',begin)
     body=source[begin:end]

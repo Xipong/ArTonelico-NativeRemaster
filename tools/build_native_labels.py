@@ -120,6 +120,40 @@ def elf_reader(data, p):
             raise ValueError('label sprite drift')
     return read
 
+
+def initializer(raw):
+    return '{' + ','.join(str(n) for n in raw) + '}'
+
+def binding_header(elf, p, digest):
+    read = elf_reader(elf, p)
+    lines = ['#pragma once', '#include "at1_texture_labels.hpp"', 'namespace ps2::label_binding {']
+    guards = []
+    for i, span in enumerate(p['source_spans']):
+        a = int(span['begin'], 16); raw = read(a, span['size'])
+        lines.append(f'inline constexpr std::uint8_t at1_label_guard_{i}[] = {initializer(raw)};')
+        guards.append((a, f'at1_label_guard_{i}'))
+    # Actual dispatcher and native resource registry records/path strings, not
+    # a palette/name/dimension heuristic. Contents are from the exact ELF.
+    addresses = [(0x968110, 8)]
+    for a in p['assets']:
+        address = int(a['registry'], 16)
+        addresses.append((address, 12))
+        ptr = struct.unpack_from('<I', read(address, 12), 8)[0]
+        name = read(ptr, 160).split(b'\0', 1)[0] + b'\0'
+        addresses.append((ptr, len(name)))
+    for j, (a, count) in enumerate(addresses, len(guards)):
+        lines.append(f'inline constexpr std::uint8_t at1_label_guard_{j}[] = {initializer(read(a, count))};')
+        guards.append((a, f'at1_label_guard_{j}'))
+    lines.append('inline constexpr ps2::at1_texture_labels::Guard at1_label_guards[] = {' + ','.join(f'{{0x{a:08x}u,{name}}}' for a,name in guards) + '};')
+    lines.append('inline constexpr ps2::at1_texture_labels::Source at1_label_sources[] = {')
+    for s in p['labels']:
+        paint = s.get('paint', 'menu').replace('-', '_')
+        resident_ink = 'true' if s.get('resident_ink', False) else 'false'
+        lines.append('{' + f"0x{s['sprite']}u," + initializer(bytes.fromhex(s['sprite_bytes'])) +
+                     f',ps2::at1_texture_labels::CaptionStyle::{paint},{resident_ink}' + '},')
+    lines += ['};', 'inline constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}', 'using ps2::label_binding::at1_texture_label_binding;']
+    return '\n'.join(lines) + '\n'
+
 def integer(v, lo, hi, name):
     if type(v) is not int or not lo <= v <= hi: raise ValueError('label ' + name + ' outside supported integer domain')
     return v

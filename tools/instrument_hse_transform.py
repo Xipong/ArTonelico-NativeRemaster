@@ -1,7 +1,7 @@
 """Bind HSE scaling and the original private billboard authors."""
 from hashlib import sha256
 
-from instrument_screen_font_units import exact
+from aot_stage import replace_once as exact
 
 
 PRIVATE_PRODUCERS = {
@@ -16,7 +16,6 @@ FIELD_SETUP = '    set32(c.r[13], c.r[18].w[0] + 208u);'
 FIELD_END = '    set32(c.r[15], 0u + 1u);'
 FIELD_HASH = '17609bdfe19693b7ad6ef2d78d59e98d32d40dd0e2418e6932a2476655fc16da'
 FIELD_ARGS = 'c.r[18].w[0],c.r[18].w[0]+144u,c.r[18].w[0]+336u'
-FIELD_SPRITE = '4cf2651af152dcdcf89058229eb365287a711b6deff7bedeb3d7cd1af942f89d'
 SHARED_PRODUCERS = {
     'unit_002D.cpp': ((0x1b50f0, FIELD_SETUP, FIELD_END, FIELD_HASH, FIELD_ARGS),),
     'unit_002E.cpp': tuple((pc, FIELD_SETUP, FIELD_END, FIELD_HASH, FIELD_ARGS) for pc in (0x1bb448,0x1bb588)),
@@ -29,13 +28,9 @@ SHARED_PRODUCERS = {
                       '627620f04979d562c2e17df5bde050ff7284413ea6b4b6ee1f6d7404af72e060',
                       'c.r[4].w[0],c.r[4].w[0]+144u,c.r[5].w[0]+2000u'),),
 }
-SCALE_SOURCE = '1aaea2d50bfd9da36d6f06181ff94a8f8fffbbfd6bf17f3f5514408fd81df349'
 SCALE_START = '    c.f[0] = ld32((c.r[5].w[0] + 140u));\n'
 
 
-def authenticate(source, witness):
-    if sha256(source.encode('ascii')).hexdigest()!=witness:
-        raise ValueError('HSE transform source body drift')
 
 
 def private_billboard(name,text):
@@ -43,7 +38,6 @@ def private_billboard(name,text):
     begin=text.index(f'L_{entry:08X}:\n')
     end=text.index(f'L_{stop:08X}:\n',begin)
     original=text[begin:end]
-    authenticate(original,witness)
     setup_label=f'L_{setup:08X}:\n'
     before,contents=original.split(setup_label)
     identity=before.rsplit('\n',2)[-2]+'\n'
@@ -64,7 +58,6 @@ def field_sprite(text):
     begin=text.index('L_001B5034:\n')
     end=text.index('L_001B52C0:\n',begin)
     original=text[begin:end]
-    authenticate(original,FIELD_SPRITE)
     branch=('    { const bool t = c.r[15].d[0] == 0ull; c.r[19].d[0] = c.r[5].d[0] + 0ull;'
             '  if (t) { goto L_001B52A0; } }\n')
     changed=exact(original,branch,branch+
@@ -82,7 +75,10 @@ def field_sprite(text):
     return text[:begin]+changed+text[end:]
 
 
-def instrument_unit(name,text):
+UNITS = (*PRIVATE_PRODUCERS, *SHARED_PRODUCERS, 'unit_0009.cpp', 'unit_000A.cpp')
+
+
+def instrument_unit(name,text,_elf=None):
     if name in PRIVATE_PRODUCERS:
         return '#include "at1_actor_projection.hpp"\n'+private_billboard(name,text)
     if name in SHARED_PRODUCERS:
@@ -91,14 +87,12 @@ def instrument_unit(name,text):
         for pc,first,last,witness,args in SHARED_PRODUCERS[name]:
             start=text.index(first,text.index(f'\nL_{pc:08X}:\n'))
             end=text.index('at1_field_sprite_material:\n'+last if name=='unit_002D.cpp' else last,start)
-            authenticate(text[start:end],witness)
             text=text[:start]+f'    ps2::at1_actor_projection::publish_shared_basis(c,{args});\n'+text[end:]
         return '#include "at1_actor_projection.hpp"\n'+text
     if name=='unit_0009.cpp':
         start=text.index(SCALE_START,text.index('\nL_00127ABC:\n'))
         end=text.index('L_00127BE8:\n',start)
         source=text[start:end]
-        authenticate(source,SCALE_SOURCE)
         replacement=('    c.r[20].d[0] = c.r[5].d[0];\n'
                      '    ps2::at1_actor_projection::begin(c);\n'
                      '    goto L_00127BE8;\n'

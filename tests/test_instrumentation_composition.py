@@ -33,7 +33,11 @@ def copy_verified_raw(aot, root, destination, command):
     assert old_command == expected_command, 'raw AOT command drift'
     expected = aot['generated_sha256']
     assert sha(destination / seed_name) == expected[seed_name], 'raw AOT seed drift'
-    actual = {p.name for p in root.iterdir() if p.is_file()}
+    from aot_stage import RAW_RECEIPT, load_binding
+    raw_record = load_binding(root / RAW_RECEIPT)
+    assert raw_record['files'] == expected, 'raw producer inventory drift'
+    shutil.copy2(root / RAW_RECEIPT, destination / RAW_RECEIPT)
+    actual = {p.name for p in root.iterdir() if p.is_file() and p.name != RAW_RECEIPT}
     assert actual == expected.keys(), 'raw AOT inventory drift'
     for name, pinned in expected.items():
         source = root / name
@@ -64,14 +68,8 @@ def composed():
     build = importlib.import_module('build_windows')
     seeds = build.bootstrap_entries(elf)
     assert {name: hex(value) for name, value in seeds.items()} == aot['bootstrap_entries']
-    modules = {mode: importlib.import_module(build.hook_script(mode).stem)
-               for mode, _ in build.NATIVE_TRANSFORMS}
-    stems = ('at1_text', 'at1_ui_text', 'at1_system_menu', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
-             'at1_texture_labels', 'at1_font', 'at1_fastboot', 'at1_widescreen', 'at1_pointer', 'at1_crafting_pointer',
-             'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
-    bound = [Path(module.__file__) for module in modules.values()] + [
-        p for p in (ROOT/'native').glob('*') if p.name.startswith(stems)]
-    before = {str(p.relative_to(ROOT)): sha(p) for p in bound if p.is_file()}
+    from aot_stage import source_inventory
+    before = source_inventory(ROOT)
     obj = Path(tempfile.mkdtemp(prefix='composition-',dir=os.environ['AGENT_OBJ_DIR']))
     out = Path(os.environ['AGENT_OUT_DIR'])
     report = {'scope': 'fresh raw translation + complete production source transforms; no game/GPU',
@@ -89,51 +87,24 @@ def composed():
                              'source': 'verified portable AOT'}
     receipts, stages = {}, {'raw': stage}
     try:
-        for mode, module in modules.items():
-            destination = obj/('composition-'+mode)
-            if mode in ('fmv', 'authored_effect'):
-                # Exercise the standalone snapshot/apply boundary of the same
-                # producer; retain the receipt as the successor will see it.
-                binding_path = obj/(mode+'-hooks-binding.json')
-                cli = [sys.executable, str(build.hook_script(mode))]
-                args = ['--input', str(stage), '--elf', str(elf), '--binding', str(binding_path)]
-                for verb, extra in (('snapshot', []), ('apply', ['--output', str(destination)])):
-                    invoked = subprocess.run([*cli, verb, *args, *extra], capture_output=True, text=True, timeout=60)
-                    assert invoked.returncode == 0, invoked.stdout + invoked.stderr
-                receipt = json.loads((destination/dict(build.NATIVE_TRANSFORMS)[mode]).read_text())
-                assert (receipt['input'] if mode == 'fmv' else receipt) == json.loads(binding_path.read_text())
-            elif mode in ('text', 'widescreen', 'ui_text', 'name_text', 'audio', 'texture_label'):
-                receipt = module.instrument(stage, destination, elf, module.snapshot(stage, elf))
-            else:
-                options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-                receipt = module.instrument(stage, destination, elf, **options)
-            # The standalone adapter must publish the same stable receipt as
-            # the in-memory production chain.
-            receipt_path = destination / dict(build.NATIVE_TRANSFORMS)[mode]
-            if receipt_path.exists():
-                assert json.loads(receipt_path.read_text()) == receipt
-            else:
-                receipt_path.write_text(json.dumps(receipt, indent=2) + '\n')
-            # Every stage is an authenticated fresh copy; the next stage may not
-            # hide a lost callback behind a stale sidecar.
-            receipts[mode] = receipt
+        for mode in ('texture_label', 'screen'):
+            product = build.compile_native_sources(stage, elf, ROOT / 'upstream/runtime',
+                                                   translator=translator, entries=entries, through=mode)
+            destination = obj / ('composition-' + mode)
+            product.write(destination)
             stages[mode] = destination
-            report['stages'].append({'stage': mode, 'status': 'PASS',
-                                     'receipt_sha256': hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()})
-            print(mode+' PASS', flush=True)
-            stage = destination
-        after = {name: sha(ROOT/name) for name in before}
-        authored_binding = 'authored_effect-hooks-binding.json'
-        shutil.copy2(obj/authored_binding, stage/authored_binding)
+            receipts = product.stages
+        report['stages'] = [{'stage': mode, 'status': 'PASS'} for mode in receipts]
+        after = source_inventory(ROOT)
         report['source_unchanged'] = before == after
-        assert before == after, 'canonical source changed during composition; source-only snapshot must be rerun'
-        yield modules, receipts, stages, report
+        assert before == after, 'canonical source changed during compilation'
+        yield receipts, stages, report
     finally:
         (out/'instrumentation-composition.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
 def test_discovered_retail_switch_targets_match_elf(composed):
-    _, _, stages, report = composed
+    _, stages, report = composed
     import build_windows
     command = [report['translator']['path'], report['elf'], '--entries',
                str(stages['raw'] / 'bootstrap-entries.txt'),
@@ -152,7 +123,7 @@ def test_discovered_retail_switch_targets_match_elf(composed):
 
 
 def test_retail_battle_switch_survives_production_composition(composed, tmp_path):
-    _, _, stages, report = composed
+    _, stages, report = composed
     elf = Path(report['elf']).read_bytes()
     # The pinned retail ELF supplies both battle dispatch tables. The split-guard
     # table starts with the observed retail miss 0x0024F8F0; exercise every case
@@ -264,7 +235,7 @@ def event_readiness_slice(final, output):
 
 
 def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path):
-    _, _, stages, report = composed
+    _, stages, report = composed
     final = stages['texture_label']
     include = tmp_path/'at1_event_readiness.inc'
     event_readiness_slice(final, include)
@@ -291,7 +262,7 @@ def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path
 # run on separate CI runners instead of one large serial critical path.
 @pytest.mark.parametrize('chunk', range(6))
 def test_complete_final_screen_units_compile_against_native_runtime(composed, chunk):
-    _, _, stages, report = composed
+    _, stages, report = composed
     final = stages['screen']
     units = sorted(final.glob('unit_*.cpp'))
     assert units, 'no generated compilation units'
@@ -314,35 +285,24 @@ def test_complete_final_screen_units_compile_against_native_runtime(composed, ch
     assert not failures, json.dumps(failures, indent=2)
 
 
-def test_fmv_stage_refuses_foreign_elf_unit_and_stage_order(composed, tmp_path):
-    modules, _, stages, report = composed
-    fmv = modules['fmv']
+def test_fmv_compiled_slots_and_raw_admission(composed, tmp_path):
+    receipts, stages, report = composed
     elf = Path(report['elf'])
-    source = tmp_path/'fmv-input'
-    source.mkdir()
-    (source/'units.hpp').write_bytes((stages['widescreen']/'units.hpp').read_bytes())
-    unit = source/'unit_0013.cpp'
-    prior = (stages['widescreen']/unit.name).read_bytes()
-    unit.write_bytes(prior)
-    binding = fmv.snapshot(source, elf)
-    destination = tmp_path/'not-created'
-    for bad in ((stages['raw']/unit.name).read_bytes(), (stages['fastboot']/unit.name).read_bytes(),
-                (stages['fmv']/unit.name).read_bytes(), (stages['resource']/unit.name).read_bytes(),
-                prior + b'// foreign edit outside hooks\n', prior.replace(b'.movie_packet()', b'.foreign()', 1)):
-        unit.write_bytes(bad)
-        forged = {**binding, 'files': {**binding['files'], unit.name: sha(unit)}}
-        with pytest.raises(ValueError, match='FMV .*composition'):
-            fmv.instrument(source, destination, elf, forged)
-        assert not destination.exists()
-    unit.write_bytes(prior)
-    foreign = tmp_path/'foreign.elf'
+    code = (stages['screen'] / 'unit_0013.cpp').read_text()
+    callees = [site['callee'] for site in receipts['fmv']['hooks'].values() if 'callee' in site]
+    assert {name.split('::')[-1] for name in callees} == {
+        'initialize_native_descriptor', 'begin_native', 'bind_native_column'}
+    for callee in callees:
+        assert code.count(callee + '(') == 1
+    import build_windows as build
+    foreign = tmp_path / 'foreign.elf'
     data = elf.read_bytes()
     foreign.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
-    with pytest.raises(ValueError, match='retail FMV ELF'):
-        fmv.instrument(source, destination, foreign, binding)
-    assert not destination.exists()
-    assert fmv.snapshot(source, elf) == binding
-    foreign_unit = source/'unit_0014.cpp'
-    foreign_unit.write_bytes(b'#include "at1_fmv_hooks.hpp"\n')
-    with pytest.raises(ValueError, match='already contains producer hooks'):
-        fmv.snapshot(source, elf)
+    with pytest.raises(ValueError, match='ELF'):
+        build.compile_native_sources(stages['raw'], foreign, ROOT / 'upstream/runtime',
+                                     translator=Path(report['translator']['path']),
+                                     entries=stages['raw'] / 'bootstrap-entries.txt', through='fmv')
+    with pytest.raises(ValueError, match='raw translation'):
+        build.compile_native_sources(stages['texture_label'], elf, ROOT / 'upstream/runtime',
+                                     translator=Path(report['translator']['path']),
+                                     entries=stages['raw'] / 'bootstrap-entries.txt', through='fmv')

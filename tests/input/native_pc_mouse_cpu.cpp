@@ -1,6 +1,7 @@
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
 #include "../../native/at1_system_menu.cpp"
+#include "../fixtures/system_value_font_boundary.hpp"
 #include <iostream>
 #include "input/desktop/coordinator.hpp"
 #include "desktop_pointer.hpp"
@@ -46,12 +47,10 @@ int main() {
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
     b.fade = 0x31000;
     b.pc_origin_x=179;
-    constexpr unsigned arrow_art=0x33000;
-    ps2::store(b.pc_chrome.data()+3*48,arrow_art);
-    ps2::store(b.pc_chrome.data()+4*48,arrow_art);
-    ps2::st16(arrow_art+10,16);ps2::st16(arrow_art+12,20);
+    b.pc_skin[at1::pc_settings::arrow_art].width=16;
+    b.pc_skin[at1::pc_settings::arrow_art].height=20;
     b.selected_offset=1100;b.rows_offset=1102;b.input=0x32000;b.update_caller=0xabcd;b.update_continuation=0xdef0;
-    const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
+    const unsigned h = owner + b.owner_bytes, list = h + page::child_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
     page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
     page::write(h + 16, page::view().epoch);
@@ -60,18 +59,18 @@ int main() {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
-    page::create_child(h,b);
+    page::native_slot(h+page::child_offset);
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
     page::HostView host;host.available=true;host.width=1920;host.height=1080;host.section=ps2::at1_system_menu::Section::display;page::host_publish(host);
-    page::decorate_child_chrome(h,b,host,0,false);
     auto &transport=desktop_input::pointer_bridge();
     transport.publish_environment({true,true,false,1});
     auto &co=ps2::at1_desktop_pointer::session();
     check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     ui::install(submit,raster);
+    page::chrome_submitter=+[](ps2::Cpu &,std::span<const at1::pc_settings::ChromeSprite>){};
     const auto write_page=[&]{
         ps2::Cpu preparation{};preparation.r[17].d[0]=owner;preparation.r[29].d[0]=owner-32;
         preparation.r[31].d[0]=b.prepare_continuation;preparation.r[28].d[0]=b.global_pointer;
@@ -84,7 +83,7 @@ int main() {
     check(edits && !edits->empty());
     page::host_set_pc_settings_text(*edits);
     write_page();
-    const auto title_address=h+page::strings_offset;
+    const auto title_address=h;
     const std::vector title_before(ps2::g_ram+title_address, ps2::g_ram+title_address+61);
     draw();
     check(captured.glyphs.front().glyph.alpha4[0]=='L'); // localized title from the prepared face
@@ -113,7 +112,7 @@ int main() {
         late=host;late.note=status;late.preview=status==at1::settings::StatusCode::preview;late.preview_seconds=7;
         page::host_publish(late);write_page();
         check(page::prepared_page->model.view.note.code==status);
-        check(page::source_matches(page::string_address(h,page::help_index),page::prepared_page->model.note));
+        check(page::prepared_page->model.note==at1::pc_settings::build(late,0).note);
     }
     page::host_publish(host);write_page();
     page::write<std::uint64_t>(h+24,123);
@@ -262,7 +261,7 @@ int main() {
     check(page::host_take(request)&&request.command==page::Command::resolution);
     check(page::host_complete(request,host,true));update();
     draw();seal();
-    page::string(h,1,"> Resolution: 800 x 600");click(0);update();check(!page::host_take(request));
+    page::write(list,0u);click(0);update();check(!page::host_take(request));page::native_slot(list);
     write_page();
     // Changed viewport revokes the acknowledged hit surface before accepting a click.
     transport.publish_environment({true,true,false,2});co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
@@ -305,27 +304,14 @@ int main() {
     }
     host.widescreen=true;page::host_publish(host);transport.publish_environment({true,true,true,3});
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    page::create_child(h,b);page::write<std::uint16_t>(owner+b.selected_offset,0);
-    page::decorate_child_chrome(h,b,host,0,false);
+    page::native_slot(h+page::child_offset);page::write<std::uint16_t>(owner+b.selected_offset,0);
     draw();seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
-    // Use the visible guest sprite records as the geometry oracle. Map their
-    // edges through the fixture's source origin and default 3/4 X scale.
-    const auto widget_box=[&](unsigned widget,bool wide,bool arrow=false) {
-        check(page::read<std::uint16_t>(widget+8)==0);
-        const auto x=179+page::read<std::uint16_t>(widget+4);
-        const auto y=52+page::read<std::uint16_t>(widget+6);
-        const auto sprite=page::read<std::uint32_t>(widget);
-        const int width=arrow ? page::read<std::uint16_t>(sprite+10) : page::read<std::uint32_t>(widget+16);
-        const int height=arrow ? page::read<std::uint16_t>(sprite+12) : page::read<std::uint32_t>(widget+20);
-        const auto project_x=[=](int source){return wide ? (80*pu+72*source) : pu*source;};
-        return std::array{project_x(x),pu*y,project_x(x+width),pu*(y+height)};
+    // The visible native plate and arrow edges share the source projection.
+    const auto box=[&](int x,int y,int width,int height) {
+        return std::array{80*pu+72*(179+x),pu*(52+y),80*pu+72*(179+x+width),pu*(52+y+height)};
     };
-    const auto first_plate=h+page::child_offset;
-    const auto row_box=widget_box(first_plate,true);
-    const auto next_row_box=widget_box(first_plate+48,true);
-    const auto left_arrow_box=widget_box(first_plate+page::arrow_slot*48,true,true);
-    const auto right_arrow_box=widget_box(first_plate+(page::arrow_slot+1)*48,true,true);
-    check(page::read<std::uint32_t>(first_plate+16)==384);
+    const auto row_box=box(43,27,384,26),next_row_box=box(47,65,384,26);
+    const auto left_arrow_box=box(23,30,16,20),right_arrow_box=box(431,30,16,20);
     check(page::pointer_shown.bounds[0]==row_box);
     check(page::pointer_shown.arrow_row==0);
     check(page::pointer_shown.arrows==std::array{left_arrow_box,right_arrow_box});
@@ -353,9 +339,9 @@ int main() {
     draw();seal();tap((left_arrow_box[2]+row_box[0])/2,row_y);check(!page::host_take(request));
     tap((row_box[2]+right_arrow_box[0])/2,row_y);check(!page::host_take(request));
     tap((row_box[0]+row_box[2])/2,(row_box[3]+next_row_box[1])/2);check(!page::host_take(request));
-    draw();seal();const auto plate_x=page::read<std::uint16_t>(first_plate+4);
-    page::write<std::uint16_t>(first_plate+4,plate_x+1);tap(row_padding_x,row_y);check(!page::host_take(request));
-    page::write(first_plate+4,plate_x);draw();seal();
+    draw();seal();page::write(owner,h+page::child_offset+16);
+    tap(row_padding_x,row_y);check(!page::host_take(request));
+    page::write(owner,h+page::child_offset);draw();seal();
     const auto bounds=page::pointer_shown.bounds[2];
     const int midy=int(std::int64_t(bounds[1]+bounds[3])*65536/(2*pu*448));
     for(int edge:{bounds[0]-pu,bounds[2]+pu}){
@@ -374,15 +360,12 @@ int main() {
     check(page::read<std::uint32_t>(h+12)==1 && !page::pointer_live());
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
-    // The original list reaches the final appended label after rendering all
-    // original rows. Only that suffix is replaced; the sentinel ends the list.
+    // The root has one native marker. Its immutable page prepares the six
+    // original rows and appended PC entry in the original draw order.
     b.widget_bytes=47*48;
-    const unsigned rootplate=h+page::root_offset+b.widget_bytes;
-    const unsigned rootlabel=rootplate+48;
-    page::prepare_root_entry(h,b,false);
-    page::text_widget(rootlabel,h,9,b);
+    const unsigned rootlabel=h+page::root_offset;
+    page::native_slot(rootlabel);
     page::write<std::uint32_t>(rootlabel+48,0);
-    page::string(h,9,"  PC settings");
     c.r[16].d[0]=rootlabel;
     for(bool wide:{false,true}){
         host.widescreen=wide;page::host_publish(host);
@@ -401,7 +384,8 @@ int main() {
         for(const auto &quad:captured.glyphs)
             rendered_label.push_back(char32_t(quad.glyph.alpha4[0]) | (char32_t(quad.glyph.alpha4[12]) << 8));
         check(rendered_label==U"Настройки ПК");
-        check(page::pointer_shown.bounds[0]==widget_box(rootplate,wide));
+        const auto root_x=[&](int x){return wide?80*pu+72*x:pu*x;};
+        check(page::pointer_shown.bounds[0]==std::array{root_x(386),378*pu,root_x(518),404*pu});
         // Root right-click is deliberately not advertised as Back.
         const auto &r=page::pointer_shown.bounds[0];
         const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),
@@ -418,12 +402,11 @@ int main() {
         check(page::read<std::uint16_t>(owner+b.selected_offset)==2 && !page::host_take(request));
         draw();seal();
         // Changing the root label after ACK cannot replay a click later.
-        click(0);page::string(h,9,"> PC settings");
+        click(0);page::write(rootlabel,0u);
         check(!page::pointer_take(refused_row,refused_cancel));
-        page::string(h,9,"  PC settings");
-        check(!page::pointer_take(refused_row,refused_cancel));
-        draw();seal();
-        // A non-null suffix must preserve the complete original list.
+            check(!page::pointer_take(refused_row,refused_cancel));
+        page::native_slot(rootlabel);draw();seal();
+        // A non-null suffix refuses the complete native marker atomically.
         page::write<std::uint32_t>(rootlabel+48,15);
         const auto before_sentinel=submissions;
         write_page();check(page::draw_native_list(c,b)==0 && submissions==before_sentinel);

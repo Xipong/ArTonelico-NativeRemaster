@@ -34,7 +34,7 @@ Split split_mb();
 }  // namespace memlog
 
 namespace internal {
-inline constexpr std::uint32_t kPrimWords = 28, kSetupWords = kSceneRasterWords, kHwSetup = 60;
+inline constexpr std::uint32_t kSetupWords = kSceneRasterWords, kHwSetup = 60;
 inline constexpr std::uint32_t kHwReplacement = 53;
 
 inline float f(std::uint32_t u) {
@@ -112,7 +112,7 @@ Look classify(const std::uint32_t *s, bool decodable);
 // FBA. A sprite has one color, and a triangle with equal vertex alphas has
 // the same byte at every covered sample. Select the existing ALWAYS/NEVER
 // material so color and depth writes use the ordinary single-pass masks.
-bool resolve_screen_alpha(const std::uint32_t *r,const SceneRasterState &source,
+bool resolve_screen_alpha(const ScenePrimitive &r,const SceneRasterState &source,
                          std::array<std::uint32_t,kSetupWords> &resolved);
 
 struct Rect {

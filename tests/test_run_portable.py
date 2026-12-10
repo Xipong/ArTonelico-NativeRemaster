@@ -300,6 +300,8 @@ def test_missing_prepared_aot_fails_without_running_source_tests(portable, tmp_p
 @pytest.fixture
 def prepared_aot(tmp_path, monkeypatch):
     from types import SimpleNamespace
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'tools'))
+    from aot_stage import write_raw_translation_receipt
     compiler = shutil.which(os.environ.get('CXX', 'clang++')) or shutil.which('c++')
     if compiler is None:
         pytest.skip('compiler dependency scan requires a C++ compiler')
@@ -339,39 +341,54 @@ def prepared_aot(tmp_path, monkeypatch):
     entries.write_text('100000\n')
     unit = generated / 'unit_0000.cpp'
     unit.write_text('verified raw source')
+    declarations = generated / 'units.hpp'
+    declarations.write_text('// controlled declarations\n')
     sha = run_portable.digest
     receipt = {'status': 'passed', 'sources': {str(p.relative_to(project)): sha(p) for p in bound},
                'elf_sha256': sha(elf), 'compiler_sha256': sha(Path(compiler)),
                'compile_options': run_portable.aot_compile_options(),
                'eerecomp_sha256': sha(translator), 'bootstrap_entries': {'entry': '0x100000'},
                'commands': [[], [str(translator), str(elf), '--entries', str(entries), '--out', str(generated)]],
-               'generated_sha256': {p.name: sha(p) for p in (entries, unit)},
-               'resource_source_binding': {'adapter': sha(unrelated['adapter'])}}
+               'generated_sha256': {p.name: sha(p) for p in (entries, unit, declarations)}}
+    raw_record = write_raw_translation_receipt(generated, {
+        'translator': receipt['eerecomp_sha256'], 'elf': receipt['elf_sha256'],
+        'entries': sha(entries), 'flags': [], 'compiler': receipt['compiler_sha256'],
+        'sources': receipt['sources'], 'compile_options': receipt['compile_options']})
+    receipt['raw_source_proof'] = {'format': 'at1-raw-source-proof-v1',
+                                  'inputs': raw_record['inputs'], 'files': raw_record['files']}
     (directory / 'receipt.json').write_text(json.dumps(receipt))
     seeds, flags, calls = {'entry': 0x100000}, [], []
     monkeypatch.setitem(sys.modules, 'build_windows', SimpleNamespace(
         bootstrap_entries=lambda _: seeds, retail_aot_args=lambda _: flags))
-    def validate(files, actual_elf):
+    import native_plan
+    verify_raw = native_plan.verify_raw
+    emitted = {p.name: p.read_bytes() for p in (unit, declarations)}
+    def replay(files, provenance, actual_elf, actual_translator, actual_entries):
         calls.append(files)
-        assert actual_elf == elf
-        if files['unit_0000.cpp'] != b'verified raw source':
-            raise ValueError('current resource consumer rejects source')
-        return {'adapter': sha(unrelated['adapter'])}
-    monkeypatch.setitem(sys.modules, 'instrument_resource_units', SimpleNamespace(validate=validate))
+        assert (actual_elf, actual_translator, actual_entries) == (elf, translator, entries)
+        def produce(command):
+            assert command[:-2] == [str(translator), str(elf), '--entries', str(entries)]
+            assert command[-2] == '--out'
+            output = Path(command[-1])
+            output.mkdir()
+            for name, body in emitted.items():
+                (output / name).write_bytes(body)
+        return verify_raw(files, provenance, actual_elf, actual_translator, actual_entries, run=produce)
+    monkeypatch.setattr(native_plan, 'verify_raw', replay)
     return SimpleNamespace(directory=directory, compiler=compiler, elf=elf, receipt=receipt, source=source,
                            header=header, optional=recomp/'optional.hpp', unit=unit, unrelated=unrelated,
                            seeds=seeds, flags=flags, calls=calls)
 
 
 @pytest.mark.parametrize('name', ['adapter', 'orchestrator', 'unused_header'])
-def test_prepared_aot_reuses_raw_after_unrelated_edits_and_rechecks_consumer(prepared_aot, name):
+def test_prepared_aot_reuses_raw_after_unrelated_edits_and_replays_producer(prepared_aot, name):
     case = prepared_aot
     before = {p: p.read_bytes() for p in case.directory.rglob('*') if p.is_file()}
     assert run_portable.validate_prepared_aot(case.directory, case.compiler, case.elf) == case.receipt
     case.unrelated[name].write_text('current edited source\n')
     current = run_portable.validate_prepared_aot(case.directory, case.compiler, case.elf)
     assert len(case.calls) == 2
-    assert current['resource_source_binding'] == {'adapter': run_portable.digest(case.unrelated['adapter'])}
+    assert current['raw_source_proof'] == case.receipt['raw_source_proof']
     assert {p: p.read_bytes() for p in before} == before
 
 
@@ -403,17 +420,22 @@ def test_prepared_aot_refuses_changed_compiler_inputs_or_translation(prepared_ao
     assert not case.calls
 
 
-def test_prepared_aot_current_consumer_rejects_rehashed_invalid_output(prepared_aot):
+def test_prepared_aot_raw_replay_rejects_rehashed_invalid_output(prepared_aot):
     case = prepared_aot
     case.unit.write_text('unknown generated source shape')
     case.receipt['generated_sha256'][case.unit.name] = run_portable.digest(case.unit)
     (case.directory / 'receipt.json').write_text(json.dumps(case.receipt))
-    with pytest.raises(ValueError, match='current resource consumer rejects source'):
+    # Reissue the inventory to isolate the independent producer replay.
+    raw_path = case.unit.parent / 'at1-raw-ee-translation.json'
+    raw = json.loads(raw_path.read_text())
+    raw['files'][case.unit.name] = run_portable.digest(case.unit)
+    raw_path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match='raw translation source authenticity drift'):
         run_portable.validate_prepared_aot(case.directory, case.compiler, case.elf)
     assert len(case.calls) == 1
 
 
-def test_prepared_retail_reuse_rechecks_current_resource_semantics(tmp_path):
+def test_prepared_retail_reuse_authenticates_raw_source(tmp_path):
     supplied = os.environ.get('AT1_AOT_RECEIPT')
     if not supplied:
         pytest.skip('requires a current prepared retail translation')
@@ -425,7 +447,7 @@ def test_prepared_retail_reuse_rechecks_current_resource_semantics(tmp_path):
     directory.mkdir()
     generated = directory / 'generated-raw'
     shutil.copytree(original / 'generated-raw', generated)
-    shutil.copyfile(original / 'eerecomp', directory / 'eerecomp')
+    shutil.copy2(original / 'eerecomp', directory / 'eerecomp')
     receipt = json.loads((original / 'receipt.json').read_text())
     receipt['commands'][1] = [part.replace(str(original), str(directory)) for part in receipt['commands'][1]]
     receipt_path = directory / 'receipt.json'
@@ -433,10 +455,14 @@ def test_prepared_retail_reuse_rechecks_current_resource_semantics(tmp_path):
     run_portable.validate_prepared_aot(directory, compiler, elf)
     unit = generated / 'unit_0000.cpp'
     body = unit.read_bytes()
-    anchor = b'L_00102298:\n'
+    anchor = b'case 299u: goto L_00102298;'
     assert body.count(anchor) == 1
-    unit.write_bytes(body.replace(anchor, anchor + b'    // altered loader body\n', 1))
+    unit.write_bytes(body.replace(anchor, b'case 299u: goto L_0010229C;', 1))
     receipt['generated_sha256'][unit.name] = run_portable.digest(unit)
     receipt_path.write_text(json.dumps(receipt))
-    with pytest.raises(ValueError, match='loader/allocator body drift'):
+    raw_path = generated / 'at1-raw-ee-translation.json'
+    raw = json.loads(raw_path.read_text())
+    raw['files'][unit.name] = run_portable.digest(unit)
+    raw_path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match='raw translation source authenticity drift'):
         run_portable.validate_prepared_aot(directory, compiler, elf)

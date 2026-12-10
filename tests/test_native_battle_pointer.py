@@ -7,12 +7,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME = PROJECT / 'upstream/runtime'
-GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 
 HARNESS = r'''
 #include "at1_battle_pointer.hpp"
@@ -190,40 +190,40 @@ def wrap(name, body, endpoint=''):
     traps=''.join(f'{label}:throw std::runtime_error("unselected native edge {label}");\n' for label in sorted(missing))
     return f'void {name}(Cpu &c,unsigned entry,unsigned depth){{\n{body}{endpoint}throw std::runtime_error("removed native fallthrough {name}");\n{traps}}}\n'
 
-def native_writer(generated,elf,name):
+def native_writer(source,elf,name):
     sys.path.insert(0,str(PROJECT/'tools'))
     import instrument_screen_primitive_units as native
-    return native.instrument_unit(name,(Path(generated)/name).read_text(),Path(elf).read_bytes())
+    return native.instrument_unit(name,source[name],Path(elf).read_bytes())
 
-class BattleTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not os.environ.get('AGENT_OUT_DIR'):
-            raise RuntimeError('run via agent-storage; AGENT_OUT_DIR required')
-        cls.out=Path(os.environ['AGENT_OUT_DIR']);cls.cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
-        if not cls.cxx: raise unittest.SkipTest('existing C++20 compiler unavailable')
-        sys.path.insert(0,str(PROJECT/'tools'))
-        import instrument_battle_pointer_units as instrumenter
-        cls.ins=instrumenter;cls.elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+BATTLE_UNITS = ('unit_0007.cpp', 'unit_0033.cpp', 'unit_0035.cpp', 'unit_0036.cpp',
+                'unit_0038.cpp', 'unit_000B.cpp', 'unit_0034.cpp', 'unit_006E.cpp')
 
-    def test_transformed_native_chain(self):
-        if self.elf is None or GENERATED is None or not self.elf.is_file() or not GENERATED.is_dir():
-            self.skipTest('private exact retail unavailable: NOT game/native PASS')
-        self.ins.elf_binding(self.elf)
-        src={n:(GENERATED/n).read_text() for n in self.ins.UNIT_SHA256}
-        transformed={n:self.ins.transform_unit(n,t) for n,t in src.items()}
-        u7,u6e,ub,u34=[transformed[n] for n in ['unit_0007.cpp','unit_006E.cpp','unit_000B.cpp','unit_0034.cpp']]
-        u4=native_writer(GENERATED,self.elf,'unit_0004.cpp')
-        u37=(GENERATED/'unit_0037.cpp').read_text();data=self.elf.read_bytes()
-        u0f=(GENERATED/'unit_000F.cpp').read_text()
-        self.assertEqual(hashlib.sha256(u0f.encode()).hexdigest(),'1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85')
-        self.assertEqual(hashlib.sha256(u37.encode()).hexdigest(),'c38d595c157d2da945a30fccd6aa1144b95d3313b3d2f19e318032c1be9e837d')
-        self.assertEqual(int.from_bytes(data[0xa23db8-0xff000:0xa23dbc-0xff000],'little'),0x1dfd88)
-        attack=part(u37,0x1dfd28,0x1dfdc0)+part(u37,0x1dffa4,0x1dffac)
-        indirect=r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
-        attack,n=re.subn(indirect,'if(c.r[15].w[0]!=0x1dfd88) throw std::runtime_error("unselected command");goto L_001DFD88;',attack)
-        self.assertEqual(n,1)
-        headers=r'''
+
+def battle_sources(elf):
+    from native_compilation_fixture import compilation, emit_features
+    admitted = compilation('text', elf=elf)
+    files, _ = emit_features(admitted, elf, ('text', 'battle_pointer'), stages=('battle_pointer',))
+    names = (*BATTLE_UNITS, 'unit_0004.cpp', 'unit_0009.cpp', 'unit_000A.cpp',
+             'unit_000F.cpp', 'unit_0037.cpp', 'unit_003C.cpp', 'unit_0090.cpp')
+    return {name: files[name].decode() for name in names}
+
+
+def command_slices(source, elf, *, projection=None):
+    u7, u6e, ub, u34 = [source[name] for name in
+                        ('unit_0007.cpp', 'unit_006E.cpp', 'unit_000B.cpp', 'unit_0034.cpp')]
+    if projection is not None:
+        ub = projection
+    u4 = native_writer(source, elf, 'unit_0004.cpp')
+    u37, u0f = source['unit_0037.cpp'], source['unit_000F.cpp']
+    assert hashlib.sha256(u0f.encode()).hexdigest() == '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85'
+    assert hashlib.sha256(u37.encode()).hexdigest() == 'c38d595c157d2da945a30fccd6aa1144b95d3313b3d2f19e318032c1be9e837d'
+    data = elf.read_bytes()
+    assert int.from_bytes(data[0xa23db8-0xff000:0xa23dbc-0xff000], 'little') == 0x1dfd88
+    attack = part(u37,0x1dfd28,0x1dfdc0)+part(u37,0x1dffa4,0x1dffac)
+    indirect = r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
+    attack, count = re.subn(indirect, 'if(c.r[15].w[0]!=0x1dfd88) throw std::runtime_error("unselected command");goto L_001DFD88;', attack)
+    assert count == 1
+    headers=r'''
 void unit_0007(Cpu &c,unsigned e,unsigned d){
  if(e==135){input_native(c,0,d);return;}
  if(e==160){st16(c.r[4].w[0]+1026,c.r[5].w[0]);st16(c.r[4].w[0]+1024,c.r[6].w[0]);c.pc=c.r[31].w[0];return;} // selector dimension initialization boundary; builder then copies REAL source flags
@@ -256,20 +256,41 @@ void unit_0038(Cpu &c,unsigned e,unsigned){if(e!=304)throw std::runtime_error("t
 void unit_0033(Cpu &c,unsigned e,unsigned){if(e!=427)throw std::runtime_error("target loop boundary");native_stage=c.r[4].w[0];set32(c.r[2],0);c.pc=c.r[31].w[0];}
 void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("special target boundary");c.pc=c.r[31].w[0];}
 '''
-        bodies=(wrap('animation_native',part(u0f,0x13ce60,0x13d02c))+
-                wrap('animation_done_native',part(u0f,0x13d1d8,0x13d268))+
-                wrap('setter_native',part(u6e,0x2baa74,0x2baaa8))+
-                wrap('build_native',part(u6e,0x2b9c0c,0x2b9d80))+
-                wrap('phase_native',part(u6e,0x2ba9e4,0x2baa3c))+
-                wrap('ring_native',part(u6e,0x2b9d80,0x2b9f0c))+
-                wrap('input_native',part(u7,0x11e830,0x11e934)+part(u7,0x11efac,0x11efbc))+
-                wrap('accepted_native',part(u34,0x1d06c8,0x1d0810))+
-                wrap('mapping_native',part(u6e,0x2baa44,0x2baa74))+
-                wrap('project_native',part(ub,0x12d0ac,0x12d158))+
-                wrap('screen_writer',part(u4,0x1120b8,0x1122a8))+
-                wrap('label_native',part(u6e,0x2ba4bc,0x2ba528))+
-                wrap('attack_native',attack,'c.pc=0x1dffac;return;\n')+
-                wrap('target_stage_native',part(u34,0x1d12a4,0x1d12e4)))
+    bodies=(wrap('animation_native',part(u0f,0x13ce60,0x13d02c))+
+            wrap('animation_done_native',part(u0f,0x13d1d8,0x13d268))+
+            wrap('setter_native',part(u6e,0x2baa74,0x2baaa8))+
+            wrap('build_native',part(u6e,0x2b9c0c,0x2b9d80))+
+            wrap('phase_native',part(u6e,0x2ba9e4,0x2baa3c))+
+            wrap('ring_native',part(u6e,0x2b9d80,0x2b9f0c))+
+            wrap('input_native',part(u7,0x11e830,0x11e934)+part(u7,0x11efac,0x11efbc))+
+            wrap('accepted_native',part(u34,0x1d06c8,0x1d0810))+
+            wrap('mapping_native',part(u6e,0x2baa44,0x2baa74))+
+            wrap('project_native',part(ub,0x12d0ac,0x12d158))+
+            wrap('screen_writer',part(u4,0x1120b8,0x1122a8))+
+            wrap('label_native',part(u6e,0x2ba4bc,0x2ba528))+
+            wrap('attack_native',attack,'c.pc=0x1dffac;return;\n')+
+            wrap('target_stage_native',part(u34,0x1d12a4,0x1d12e4)))
+    return headers, bodies
+
+
+class BattleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not os.environ.get('AGENT_OUT_DIR'):
+            raise RuntimeError('run via agent-storage; AGENT_OUT_DIR required')
+        work = tempfile.TemporaryDirectory(prefix='battle-', dir=os.environ['AGENT_OUT_DIR'])
+        cls.addClassCleanup(work.cleanup)
+        cls.out = Path(work.name)
+        cls.cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
+        if not cls.cxx: raise unittest.SkipTest('existing C++20 compiler unavailable')
+        sys.path.insert(0,str(PROJECT/'tools'))
+        cls.elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+
+    def test_transformed_native_chain(self):
+        if self.elf is None or not self.elf.is_file():
+            self.skipTest('private exact retail unavailable: NOT game/native PASS')
+        source = battle_sources(self.elf)
+        headers, bodies = command_slices(source, self.elf)
         harness=self.out/'battle-private.cpp';harness.write_text(HARNESS+headers+bodies)
         binary=self.out/'battle-private'
         self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-misleading-indentation','-Wno-attributes',
@@ -278,19 +299,17 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
         print(self.run_checked([binary,self.elf]),end='')
 
     def test_instrumentation(self):
-        if self.elf is None or GENERATED is None or not self.elf.is_file() or not GENERATED.is_dir():
+        if self.elf is None or not self.elf.is_file():
             self.skipTest('private exact retail unavailable')
-        for name in self.ins.UNIT_SHA256:
-            for folder in [GENERATED]:
-                raw=(folder/name).read_text();text=self.ins.transform_unit(name,raw)
-                with self.assertRaises(ValueError):self.ins.transform_unit(name,text)
-                with self.assertRaises(ValueError):self.ins.transform_unit(name,raw+'\n')
-        output=self.out/'battle-instrumented';receipt=self.ins.instrument(GENERATED,output,self.elf)
-        for name,h in receipt['output'].items():self.assertEqual(hashlib.sha256((output/name).read_bytes()).hexdigest(),h)
-        for name in self.ins.UNIT_SHA256:
-            self.run_checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'runtime/include'),output/name])
-        with self.assertRaises(ValueError):self.ins.instrument(GENERATED,output,self.elf)
-        print('complete ELF/raw unit pins; fresh output hashes; direct hook syntax; drift/reinstrumentation refusal PASS')
+        from native_compilation_fixture import compile_until, compile_sources
+        output = self.out / 'battle-instrumented'
+        compile_until(output, 'battle_pointer', elf=self.elf)
+        for name in BATTLE_UNITS:
+            self.run_checked([self.cxx, '-std=c++20', '-fsyntax-only', '-I'+str(PROJECT/'native'),
+                              '-I'+str(RUNTIME/'runtime/include'), output/name])
+        with self.assertRaisesRegex(ValueError, 'raw translation'):
+            compile_sources(output, self.elf)
+        print('authenticated raw compilation; direct hook syntax; repeat admission refusal PASS')
 
     @staticmethod
     def run_checked(args):

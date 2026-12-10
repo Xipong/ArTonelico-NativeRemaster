@@ -161,6 +161,16 @@ bool rejected_native_dialogue(Draw draw) {
     return false;
 }
 
+template<class Draw>
+bool rejected_native_label(Draw draw,std::string_view reason) {
+    try { draw(); }
+    catch (const std::runtime_error &e) {
+        if(std::string_view(e.what())!=reason)throw;
+        return true;
+    }
+    return false;
+}
+
 void native_dialogue_transitions() {
     using namespace menu_draw_fixture;
     constexpr unsigned slot=0xc3fb98, text=slot+64, source=slot+244, stack=0x1800000;
@@ -817,26 +827,21 @@ int main(int argc,char **argv) {try {
             // The original type-15/16 call and host painter must work with no
             // guest FontList, bank pointer or cache provider available.
             const auto list=ld32(0x58de80),bank=ld32(0x58dea8);
-            if(accept) { st32(0x58de80,0);st32(0x58dea8,0); }
-            ps2::dispatch(c,0,0);
-            if (queued && yield_flush) {
-                check(c.pc==0x106980 && draws==before_draw,"native draw ran before DMA resume");
-                c.pc=c.r[31].w[0]; // controlled DMA continuation, caller-saved args remain clobbered
-                ps2::dispatch(c,0,0);
-                check(c.pc==0x117640,"menu label did not return to original type-15/16 continuation");
-                ps2::dispatch(c,0,0);
-            }
+            st32(0x58de80,0);st32(0x58dea8,0);
+            const bool rejected=!accept && rejected_native_label([&]{ps2::dispatch(c,0,0);},
+                                                                 "owned native menu draw refused");
+            if(accept)ps2::dispatch(c,0,0);
             st32(0x58de80,list);st32(0x58dea8,bank);
             st32(w+20,saved_cell);
-            check(c.pc==0x1163f4 && c.r[29].w[0]==sp+2224,"native type-15/16 did not unwind");
-            check(draws==before_draw+1 && flushes==before_flush+unsigned(queued),"draw/flush count");
+            check(draws==before_draw+1 && flushes==before_flush,"native label did not submit exactly once without a guest flush");
+            check(ld32(packet_context)==packets && ld32(packet_context+48)==unsigned(queued)*4 &&
+                  ld32(o)==source && ld32(w+24)==source,
+                  "native label produced guest glyph packets or rewrote queued chrome/source");
             if(!accept) {
-                check(ld32(packet_context)>packets && ld32(o)==source && ld32(w+24)==source,
-                      "refused native label did not restore the original glyph writer and source");
+                check(rejected && c.r[29].w[0]==sp,"refused owned label resumed the guest writer");
                 return;
             }
-            check(ld32(packet_context)==packets && !ld32(packet_context+48) && ld32(o)==source && ld32(w+24)==source,
-                  "native label produced guest glyph packets or rewrote the selector's source");
+            check(c.pc==0x1163f4 && c.r[29].w[0]==sp+2224,"native type-15/16 did not unwind");
             check(presented.y==54 && presented.height==(field?12u:11u) && presented.raster_scale==4,
                   "role baseline, cell, or painter detail changed");
             check(field?presented.x==180:std::abs((2*presented.x+int(presented.width))-360)<=1,
@@ -844,6 +849,19 @@ int main(int argc,char **argv) {try {
             check(std::any_of(presented.rgba.begin(),presented.rgba.end(),[&](auto p){return (p>>24)==96 &&
                   (p&0xffffff)==(field?0u:0xffffffu);}),"retail ink or fade lost");
             check(!rasterized.empty() && (russian || rasterized.front()>=0x3000),"JP/RU label did not reach the native font");
+            if(!field) {
+                const auto text=ui::system_value(source);
+                check(bool(text),"native System page could not capture its type-16 value");
+                native::Canvas canvas;
+                const auto *value=ui::prepare_setting_value(*text,180*16,52*16,96,canvas);
+                check(value,"native System page value was refused");
+                const auto pixels=ink_reference::raster(canvas);
+                check(pixels.x==presented.x && pixels.y==presented.y &&
+                      pixels.width==presented.width && pixels.height==presented.height &&
+                      pixels.rgba==presented.rgba,
+                      "native System page differs from the actual type-16 value painter");
+            }
+
         };
         for (unsigned i=0;i<14;++i) {
             const auto source=ld32(0x890b40+i*8);
@@ -878,10 +896,10 @@ int main(int argc,char **argv) {try {
         entry=std::move(saved);
         accept=false;
         yield_flush=true;
-        run(0xa79578,-1,true,true); // original glyph draw after a yielded flush
+        run(0xa79578,-1,true,true); // queued chrome cannot reopen the retired glyph writer
         yield_flush=false;
-        run(source,0,true,false); // also exercise refusal before any flush
-        std::cout<<"ROLE_LABELS main=14 system=4 JP_RU_mixed=PASS stock_bank_disabled=PASS role_layout=PASS refusal_fallback=PASS\n";
+        run(source,0,true,false); // refusal is fatal with an empty guest queue too
+        std::cout<<"ROLE_LABELS main=14 system=4 JP_RU_mixed=PASS stock_bank_disabled=PASS role_layout=PASS mandatory_refusal=PASS no_graphics_flush=PASS\n";
         enum class CardOwner { items, field, foreign };
         const auto actor_card = [&](CardOwner owner,unsigned actor,bool russian,bool dim,bool queued,bool admitted,
                                    bool wrong_field_grid=false) {
@@ -928,21 +946,22 @@ int main(int argc,char **argv) {try {
             rasterized.clear();const auto before_draw=draws,before_flush=flushes;
             const auto list=ld32(0x58de80),bank=ld32(0x58dea8);
             if (!foreign && admitted && (!field || !russian)) { st32(0x58de80,0);st32(0x58dea8,0); }
-            c.pc=0x117164;ps2::dispatch(c,0,0); // real type-15 object and draw call
-            if(queued) {
-                check(c.pc==0x106980 && draws==before_draw,"Items name preceded native packet flush");
-                c.pc=0x13233c;ps2::dispatch(c,0,0);
-            }
-            if(queued) { // after a yielded callee, dispatch the real widget continuation
-                check(c.pc==0x117640,"Items name did not return to type-15 continuation");
-                ps2::dispatch(c,0,0);
-            }
+            c.pc=0x117164; // real type-15 object and draw call
+            const bool rejected=!foreign && !admitted && rejected_native_label([&]{ps2::dispatch(c,0,0);},
+                                                                                "owned native actor label draw refused");
+            if(foreign || admitted)ps2::dispatch(c,0,0);
             st32(0x58de80,list);st32(0x58dea8,bank);
-            check(c.pc==0x1163f4 && c.r[29].w[0]==sp+2224 && ld32(w+24)==source,"Items widget unwind/source");
-            check(draws==before_draw+unsigned(!foreign) && flushes==before_flush+unsigned(queued),
-                  field?"field actor name did not reach the native painter":"Items native draw/flush count");
+            check(ld32(w+24)==source,"Items widget source");
+            check(draws==before_draw+unsigned(!foreign) && flushes==before_flush,
+                  field?"field actor native submission/flush count":"Items native submission/flush count");
+            if(!foreign)check(ld32(ctx)==packets && ld32(ctx+48)==unsigned(queued)*4,
+                              "owned actor label wrote guest glyphs or changed queued chrome");
+            if(!foreign && !admitted) {
+                check(rejected && c.r[29].w[0]==sp,"refused owned actor label resumed the guest writer");
+                return;
+            }
+            check(c.pc==0x1163f4 && c.r[29].w[0]==sp+2224,"Items widget unwind");
             if(!foreign && admitted) {
-                check(ld32(ctx)==packets && !ld32(ctx+48),"actor name duplicated original glyph packets");
                 check(presented.x==int(x+17) && presented.y==int(y+11) && presented.height==12 && presented.raster_scale==4,
                       "actor name role geometry differs across card owners");
                 check(std::any_of(presented.rgba.begin(),presented.rgba.end(),[&](auto p){return (p>>24)>0 && (p>>24)<=96 &&
@@ -950,13 +969,13 @@ int main(int argc,char **argv) {try {
                 check(!rasterized.empty() && (russian?rasterized.front()<0x3000:rasterized.front()>=0x3000),
                       "Items name used wrong locale glyphs");
             } else {
-                check(ld32(ctx)>packets,"foreign or refused card did not retain original glyph draw");
+                check(ld32(ctx)>packets,"foreign card did not retain original glyph draw");
             }
         };
         for(unsigned i=0;i<8;++i) for(bool russian:{false,true}) actor_card(CardOwner::items,i,russian,i%2,i%2,true);
-        actor_card(CardOwner::items,0,true,false,true,false); // consumer refusal after the original flush
+        actor_card(CardOwner::items,0,true,false,true,false); // mandatory submission refusal with queued chrome
         actor_card(CardOwner::foreign,0,true,false,false,false); // another menu with identical text/geometry
-        std::cout<<"ITEM_NAMES actors=8 JP_RU=PASS dim_and_fade=PASS no_guest_packets=PASS fallback_after_flush=PASS other_owner=PASS\n";
+        std::cout<<"ITEM_NAMES actors=8 JP_RU=PASS dim_and_fade=PASS no_guest_packets=PASS mandatory_refusal=PASS no_graphics_flush=PASS other_owner=PASS\n";
         for(unsigned i=0;i<8;++i) for(bool russian:{true,false}) actor_card(CardOwner::field,i,russian,i%2,i%2,true);
         actor_card(CardOwner::field,0,true,false,true,false);
         actor_card(CardOwner::field,0,true,false,false,false,true);
@@ -987,7 +1006,9 @@ int main(int argc,char **argv) {try {
             check(ld32(w+24)==s && ld32(w+48+16)==1 && ld32(w+48+20)==0x433dde80,"retail row command publication");
             ui::state.mode=at1_text::Mode::observe_only;
             vary_inventory_advances=true;
-            for (bool refused : {false,true}) {
+            enum class InventoryDraw { accepted, refused, foreign };
+            for (auto kind : {InventoryDraw::accepted,InventoryDraw::refused,InventoryDraw::foreign}) {
+                const bool refused=kind==InventoryDraw::refused,foreign=kind==InventoryDraw::foreign;
                 ui::Target cached;
                 for (unsigned i=0; ld8(s+i); i+=2) {
                     cached.ordinary.push_back(i);cached.target.push_back(ld8(s+i));cached.target.push_back(ld8(s+i+1));
@@ -995,30 +1016,33 @@ int main(int argc,char **argv) {try {
                 prepare_cache(cached);
                 baseline(c);const auto sp=c.r[29].w[0];
                 st64(sp+2216,0x116480);st64(sp+2232,list);st64(sp+2280,0x1426b8);
-                st64(sp+2352,0x14278c);st64(sp+2368,owner);st64(sp+2384,0x31ae04);st64(sp+2400,0x2c497c);
-                st32(ctx+48,4);st32(0xc265dc,96);
+                st64(sp+2352,0x14278c);st64(sp+2368,owner);st64(sp+2384,0x31ae04);
+                st64(sp+2400,foreign?0x2c29f8:0x2c497c);
+                st32(ctx+48,foreign?0:4);st32(0xc265dc,96);
                 c.r[21].w[0]=w;c.r[22].w[0]=1728*16;c.r[30].w[0]=1824*16;c.r[23].w[0]=ctx;
                 const auto before_draw=draws,before_flush=flushes;
                 accept=!refused;yield_flush=true;rasterized.clear();
-                c.pc=0x117164;ps2::dispatch(c,0,0);
-                check(c.pc==0x106980 && draws==before_draw,"factory-backed inventory row did not lease the original chrome flush");
+                c.pc=0x117164;
+                const bool rejected=refused && rejected_native_label([&]{ps2::dispatch(c,0,0);},
+                                                                     "owned native Items submission refused");
+                if(!refused)ps2::dispatch(c,0,0);
                 const auto object=sp+464, cell16=unsigned(ld16(object+22));
                 check(cell16==18*16 && ld16(object+24)==cell16 && !ld16(object+26) &&
                       ld16(object+174)==100 && ld16(object+176)==100,"retail constructed cell geometry");
-                rasterized.clear();
-                c.pc=0x13233c;ps2::dispatch(c,0,0);
-                check(c.pc==0x117640,"inventory name lost type-15 return after yielded flush");
-                ps2::dispatch(c,0,0);
-                check(c.pc==0x116480 && c.r[29].w[0]==sp+2224 && ld32(w+24)==s && ld32(w+48+16)==1 &&
+                check(ld32(w+24)==s && ld32(w+48+16)==1 &&
                       ld32(w+48+20)==0x433dde80,
-                      "inventory draw changed original widget/quantity or return");
-                check(draws==before_draw+1 && flushes==before_flush+1 && (ld32(ctx)>packets)==refused,
-                      "inventory wrote old glyphs on acceptance or lost glyphs on refusal");
-                check(rasterized==U"アップグレイド","factory-backed inventory name painted wrong source");
-                if (refused) {
-                    check(ld32(sp-2160+16)==ld32(object+8)+rasterized.size()*cell16,
+                      "inventory draw changed original widget/quantity");
+                check(refused ? rejected && c.r[29].w[0]==sp : c.pc==0x116480 && c.r[29].w[0]==sp+2224,
+                      "inventory refusal resumed the guest writer or accepted draw lost its return");
+                check(draws==before_draw+unsigned(!foreign) && flushes==before_flush && (ld32(ctx)>packets)==foreign,
+                      "inventory ownership did not select exactly one glyph writer");
+                if (foreign) {
+                    check(rasterized.empty(),"foreign inventory owner entered the native painter");
+                    check(ld32(sp-2160+16)==ld32(object+8)+std::u32string_view(U"アップグレイド").size()*cell16,
                           "stock AOT pen did not use one constructed 18px cell per glyph");
                 } else {
+                    check(ld32(ctx+48)==4,"native Items submission changed queued chrome");
+                    check(rasterized==U"アップグレイド","factory-backed inventory name painted wrong source");
                     // Each test outline has the same ink but a different declared
                     // advance. Inspect the actual submitted 4× raster, not a
                     // separately calculated placement result.
@@ -1056,16 +1080,17 @@ int main(int argc,char **argv) {try {
             st64(sp+2352,0x14278c);st64(sp+2368,owner);st64(sp+2384,0x31ae04);st64(sp+2400,0x2c497c);
             st32(ctx+48,4);st32(0xc265dc,96);
             c.r[21].w[0]=w;c.r[22].w[0]=1728*16;c.r[30].w[0]=1824*16;c.r[23].w[0]=ctx;
-            const auto before_ru=draws;accept=true;rasterized.clear();c.pc=0x117164;ps2::dispatch(c,0,0);
-            check(c.pc==0x106980 && draws==before_ru,"localized Items row did not lease original chrome flush");
-            rasterized.clear();c.pc=0x13233c;ps2::dispatch(c,0,0);
-            check(draws==before_ru+1 && rasterized==russian && ld32(w+24)==s && ld32(command+4)==s && ld32(w+48+16)==1,
+            const auto before_ru=draws,before_flush=flushes;
+            accept=true;rasterized.clear();c.pc=0x117164;ps2::dispatch(c,0,0);
+            check(draws==before_ru+1 && flushes==before_flush && ld32(ctx)==packets && ld32(ctx+48)==4 &&
+                  c.pc==0x116480 && c.r[29].w[0]==sp+2224 && rasterized==russian &&
+                  ld32(w+24)==s && ld32(command+4)==s && ld32(w+48+16)==1,
                   "source-bound Items translation not consumed by the native row painter");
             sources.erase(indexed);
             ui::state.targets.pop_back();
             vary_inventory_advances=false;
             yield_flush=false;
-            std::cout<<"INVENTORY_ROW factory=PASS retail_crystal=PASS scrolled_source=PASS native_accept_and_guest_refusal=PASS stock_native_18px_pen=PASS source_bound_ru=PASS\n";
+            std::cout<<"INVENTORY_ROW factory=PASS retail_crystal=PASS scrolled_source=PASS mandatory_refusal=PASS no_graphics_flush=PASS foreign_guest_writer=PASS stock_native_18px_pen=PASS source_bound_ru=PASS\n";
         }
         auto label=mixed;
         check(!at1::text_renderer::paint_label(U"アЖ A",native::LabelRole::menu_item,180*16,52*16,

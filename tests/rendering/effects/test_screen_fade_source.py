@@ -14,11 +14,12 @@ def test_source_fades_match_retail_values(tmp_path):
     if not (raw/'unit_000C.cpp').is_file():
         pytest.skip('requires raw retail AOT in AT1_GENERATED')
     sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_resource_units as resource
+    from native_compilation_fixture import planned_sources
+    from aot_stage import source_block as block
     source=(raw/'unit_000C.cpp').read_text()
-    native=resource.instrument_scene_fade(source)
+    native=planned_sources(raw, Path(os.environ['AT1_ELF']), ('resource',))['unit_000C.cpp']
     def body(text):
-        text=resource.block(text,0x130fd4,0x1311e0)
+        text=block(text,0x130fd4,0x1311e0)
         text=re.sub(r'unit_0003\(c,\s*249u,\s*depth\s*\+\s*1u\)', 'material(c)',text)
         text=re.sub(r'unit_0001\(c,\s*259u,\s*depth\s*\+\s*1u\)', 'flush(c)',text)
         return re.sub(r'unit_00B4\(c,\s*132u,\s*depth\s*\+\s*1u\)', 'integer(c)',text)

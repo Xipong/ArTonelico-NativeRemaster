@@ -26,15 +26,12 @@ bool scene_init(Context &ctx) {
 void scene_reset_work() {
     using namespace live;
     scene_refuse("no full clear");
-    SC.triangles = SC.rgba8_draws = SC.sprites = SC.canvases = 0;
-    SC.non_movie_source = false;
+    SC.target().triangles = SC.target().rgba8_draws = SC.target().sprites = SC.target().canvases = 0;
+    SC.non_movie_source=false;
+    SC.target().non_movie_source=false;
     std::fill_n(SC.culprit, 6, 0u);
-    SC.boundary = 0;
-    SC.scanning_current = false;
-    SC.selecting_waiting_bank = false;
-    SC.wide_scanout = false;
-    SC.classic_scanout = false;
-    SC.prepared_back_bank = false;
+    SC.source_frame = 0;
+    SC.selection_live=false;
     SC.selection = nullptr;
 }
 
@@ -61,44 +58,28 @@ void scene_reset(bool source_replaced) {
     }
     live::scene_party.discard();
     live::scene_portrait_discard(live::PortraitDiscard::All);
-    for (auto &scene : live::retained_scenes()) scene.invalidate();
+    for (auto &scene:std::views::values(live::native_targets))scene.invalidate();
     live::SC.last_wide_source = 0;
     scene_reset_work();
 }
 
-void scene_retain_work(bool reusable, bool awaiting_source ) {
+void scene_release_writer() {
     using namespace live;
-    auto *slot = &native_targets.at(SC.gen->color_resource);
-    // The evicted slot's texture may immediately become SC.gen again. Its
-    // old retained proof cannot follow it into that new use of the storage.
-    scene_portrait_forget_retained(*slot);
-    for(auto &g:scene_party.groups) if(g.count && !g.attachment) {
-        if(g.retained && slot->gen && g.gen==slot->gen->id) g.discard();
-        else if(!g.retained && reusable && awaiting_source && SC.widescreen && SC.gen &&
-                g.gen==SC.gen->id && g.target==portrait_target()) g.retained=true;
-    }
-    if (reusable && SC.widescreen && SC.logical_w == 640 && SC.gen &&
-        (awaiting_source || (SC.non_movie_source && SC.boundary))) {
-        for (auto &g : scene_portraits.groups)
-            if (g.count && g.count == g.source.reserved / 2 && !g.retained &&
-                g.seal == kNoPortraitField && g.gen == SC.gen->id && g.target == portrait_target())
-                g.retained = true;
-    }
-    // Earlier SceneSeal ops retain the same texture address. Future
-    // clears/writes are encoded after those copies, in command order.
-    SC.gen.swap(slot->gen);
-    slot->depth = SC.depth;
-    slot->boundary = SC.boundary;
-    slot->awaiting_source = awaiting_source || (reusable && !SC.boundary);
-    slot->color_format=SC.color_format;slot->depth_format=SC.depth_format;
-    slot->triangles = SC.triangles; slot->rgba8_draws = SC.rgba8_draws;
-    slot->sprites = SC.sprites; slot->canvases = SC.canvases;
-    slot->non_movie_source = SC.non_movie_source;
-    slot->prepared_color = SC.prepared_color();
-    slot->wide_clear = SC.wide_clear;
+    auto &bank=SC.target();
+    // Complete groups keep their canonical color owner. Retained/current is
+    // derived from that identity, so switching the writer changes no group.
+    for(auto &group:scene_party.groups)
+        if(group.count && !group.attachment && !group.retained() &&
+           (!bank.gen->widescreen || group.gen!=bank.gen->id || group.target!=portrait_target()))group.discard();
+    for(auto &group:scene_portraits.groups)
+        if(group.count && !group.retained() && group.seal==kNoPortraitField &&
+           (!bank.gen->widescreen || bank.gen->logical_w!=640 || group.count!=group.source.reserved/2 ||
+            group.gen!=bank.gen->id || group.target!=portrait_target()))group.count=0;
+    bank.awaiting_source=true;
+    SC.detach();
 }
 
-live::DeferredScene *scene_retained_target(std::uint64_t resource,std::uint64_t depth_resource,
+live::SceneTarget *scene_retained_target(std::uint64_t resource,std::uint64_t depth_resource,
                                                    bool needs_depth) {
     using namespace live;
     if(!resource || SC.selection || LV.prepared || LV.cursor)return nullptr;
@@ -111,40 +92,20 @@ live::DeferredScene *scene_retained_target(std::uint64_t resource,std::uint64_t 
     return bank;
 }
 
-bool scene_resume_retained(live::DeferredScene *target) {
+bool scene_resume_retained(live::SceneTarget *target) {
     using namespace live;
-    if (!target) return false;
-    // Both the invalid current Gen and the Gen evicted by a bank swap can
-    // still be named by a pending SceneFork or draw. Keep them on the tape
-    // until scene_submitted, rather than destroying them on assignment.
-    if (SC.gen) LV.retired.reserve(LV.retired.size()+1);
-    auto next=std::move(*target);
-    target->invalidate();
-    if (SC.valid && SC.gen) {
-        scene_retain_work(true,true);
-        scene_portrait_discard(PortraitDiscard::Current);
-        scene_party.discard_unfinished_picture();
+    if(!target)return false;
+    if(SC.target().valid && SC.target().gen) {
+        scene_release_writer();
+    } else if(SC.target().gen) {
+        // Invalidated writers can still be named by the pending source tape.
+        LV.retired.push_back(std::move(SC.target().gen));
     }
-    if (SC.gen) LV.retired.push_back(std::move(SC.gen));
-    SC.gen=std::move(next.gen);
-    SC.gen->dialogue_paint={}; // this retained color is entering a new write lifetime
-    SC.gen->portrait_paint={};
-    SC.width=SC.gen->w;SC.height=SC.gen->h;
-    SC.logical_w=SC.gen->logical_w;SC.logical_h=SC.gen->logical_h;
-    SC.widescreen=SC.gen->widescreen;
-    SC.x_scale=SC.gen->x_scale;
-    SC.color_format=next.color_format;SC.depth_format=next.depth_format;
-    SC.depth=next.depth; SC.valid=true;
-    SC.triangles=next.triangles; SC.sprites=next.sprites; SC.canvases=next.canvases;
-    SC.rgba8_draws=next.rgba8_draws;
-    SC.non_movie_source=next.non_movie_source; SC.boundary=next.boundary;
-    SC.wide_clear=next.wide_clear; SC.prepared_back_bank=true;
-    for (auto &group:scene_portraits.groups)
-        if (group.count && group.retained && group.gen==SC.gen->id &&
-            group.target==portrait_target()) group.retained=false;
-    for (auto &group:scene_party.groups)
-        if (group.count && group.retained && group.gen==SC.gen->id &&
-            group.target==portrait_target()) group.retained=false;
+    SC.writer=target;
+    target->awaiting_source=false;
+    auto &generation=*target->gen;
+    generation.dialogue_paint={};
+    generation.portrait_paint={};
     return true;
 }
 
@@ -159,10 +120,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     scene_portrait_discard(PortraitDiscard::Unsealed);
     scene_party.discard_unfinished_picture(true);
     scene_output=next;
-    if(!SC.valid) {
-        SC.width=width;SC.height=height;SC.logical_w=logical_w;SC.logical_h=logical_h;
-        SC.widescreen=widescreen;SC.x_scale=x_scale;
-    }
+    if(!SC.target().valid)SC.detach();
     SC.last_wide_source=0;
 }
 
@@ -174,33 +132,25 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
 
 ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit) {
     using namespace live;
-    const Gen *color_owner=nullptr;
-    const auto compatible=[&](const Gen *g) {
-        if (!g || !d.color_resource || g->color_resource!=d.color_resource) return false;
-        color_owner=g;
-        return g->color && d.width==g->logical_w && d.height==g->logical_h;
-    };
     if(!saved_colors.empty())admit_saved_color(d.color_resource);
-    const bool current=SC.valid && compatible(SC.gen.get());
-    auto *bank=current ? nullptr : retained_color(d.color_resource);
-    if(bank && !compatible(bank->gen.get()))bank=nullptr;
-    SC.selection=current ? demand_chart(*SC.gen) : bank ? demand_chart(*bank->gen) : nullptr;
-    SC.scanning_current=current;
-    SC.selecting_waiting_bank=bank && bank->awaiting_source;
+    auto *bank=surface_target(d.color_resource);
+    auto *owner=bank ? bank->gen.get() : nullptr;
+    const bool compatible=owner && owner->color && d.width==owner->logical_w && d.height==owner->logical_h;
+    const bool current=compatible && bank==SC.writer;
+    SC.selection=compatible ? demand_chart(*owner) : nullptr;
+    SC.selection_live=compatible && (current || bank->awaiting_source);
     SC.non_movie_source=non_movie_source;
     SC.selection_allows_motion=non_movie_source || d.classic_projected_scene;
-    SC.boundary=d.source_frame;
-    SC.wide_scanout=SC.selection && SC.selection->widescreen;
-    SC.classic_scanout=SC.selection && !SC.selection->widescreen;
-    SC.selection_allows_pointer=non_movie_source || (SC.classic_scanout && d.classic_ui_source);
-    if(bank) {bank->boundary=d.source_frame;bank->awaiting_source=false;bank->non_movie_source=non_movie_source;}
+    SC.source_frame=d.source_frame;
+    SC.selection_allows_pointer=non_movie_source ||
+        (SC.selection && !SC.selection->widescreen && d.classic_ui_source);
+    if(compatible) {bank->awaiting_source=false;bank->non_movie_source=non_movie_source;}
     ScenePicture picture{};
     if(SC.selection) {
-        picture={static_cast<std::uint32_t>(SC.selection->w),static_cast<std::uint32_t>(SC.selection->h),
-            current ? SC.triangles : bank->triangles,current ? SC.rgba8_draws : bank->rgba8_draws,
-            current ? SC.sprites : bank->sprites,current ? SC.canvases : bank->canvases};
+        owner=SC.selection;
+        picture={static_cast<std::uint32_t>(owner->w),static_cast<std::uint32_t>(owner->h),
+            bank->triangles,bank->rgba8_draws,bank->sprites,bank->canvases};
     }
-    const auto *owner=SC.selection ? SC.selection : color_owner;
     if(owner) {
         picture.generation=owner->id;
         picture.owner_width=owner->logical_w;picture.owner_height=owner->logical_h;
@@ -225,20 +175,20 @@ void scene_position(std::uint32_t commands) { live::LV.at = commands; }
 
 SceneAttachment scene_attachment(std::uint32_t logical_w,std::uint32_t logical_h,std::uint64_t color,std::uint64_t depth) {
     using namespace live;
-    if (!SC.on || !SC.valid || !SC.gen || SC.selection || LV.prepared || LV.cursor)return {};
+    if (!SC.on || !SC.target().valid || !SC.target().gen || SC.selection || LV.prepared || LV.cursor)return {};
     // The logical chart does not change during native chart demand. Reject
     // an incompatible writer without touching the old color/depth owners.
-    if ((color || depth) && (SC.gen->color_resource!=color || !SC.gen->depth_owner || SC.gen->depth_owner->resource!=depth))return {};
-    if ((logical_w || logical_h) && (logical_w!=SC.logical_w || logical_h!=SC.logical_h))return {};
-    demand_chart(*SC.gen);
-    if (!SC.depth || !SC.gen->color || !SC.gen->depth)return {};
-    if (!writable_scene(SC.gen.get(),SceneForkReason::authored)) return {};
-    return {SC.gen->color, SC.gen->depth, SC.gen->id,
-            SC.width, SC.height, SC.logical_w, SC.logical_h, SC.x_scale};
+    if ((color || depth) && (SC.target().gen->color_resource!=color || !SC.target().gen->depth_owner || SC.target().gen->depth_owner->resource!=depth))return {};
+    if ((logical_w || logical_h) && (logical_w!=SC.chart().logical_w || logical_h!=SC.chart().logical_h))return {};
+    demand_chart(*SC.target().gen);
+    if (!SC.target().depth || !SC.target().gen->color || !SC.target().gen->depth)return {};
+    if (!writable_scene(SC.target().gen.get(),SceneForkReason::authored)) return {};
+    return {SC.target().gen->color, SC.target().gen->depth, SC.target().gen->id,
+            SC.chart().width, SC.chart().height, SC.chart().logical_w, SC.chart().logical_h, SC.chart().x_scale};
 }
 
 SceneAttachment scene_attachment_for_color(std::uint64_t resource) {
-    if(!resource || !live::SC.gen || live::SC.gen->color_resource!=resource)return {};
+    if(!resource || !live::SC.target().gen || live::SC.target().gen->color_resource!=resource)return {};
     return scene_attachment();
 }
 
@@ -303,10 +253,10 @@ bool scene_accepts_authored(std::uint64_t generation) noexcept {
     // The writer must already hold an attachment from scene_attachment().
     // Checking a stale generation or an invalid frontier must not acquire a
     // different chart, fork its color, or invalidate another writer's seal.
-    return generation && SC.on && SC.valid && SC.gen && !SC.selection &&
-        !LV.prepared && !LV.cursor && SC.depth && SC.gen->color && SC.gen->depth &&
-        SC.gen->id==generation && SC.gen->sealed_color.expired() &&
-        SC.gen->admitted_layout==authored_scene::layout.load(std::memory_order_relaxed) &&
+    return generation && SC.on && SC.target().valid && SC.target().gen && !SC.selection &&
+        !LV.prepared && !LV.cursor && SC.target().depth && SC.target().gen->color && SC.target().gen->depth &&
+        SC.target().gen->id==generation && SC.target().gen->sealed_color.expired() &&
+        SC.target().gen->admitted_layout==authored_scene::layout.load(std::memory_order_relaxed) &&
         (LV.ops.empty() || LV.ops.back().after<=LV.at);
 }
 
@@ -344,7 +294,7 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     }
     try {
         LV.authored.push_back(std::move(entry));
-        auto &op=push_op(LOp::Authored,SC.gen.get());
+        auto &op=push_op(LOp::Authored,SC.target().gen.get());
         // A temporary read between acquire and append may issue a new seal
         // serial even after its lease is released. Only the committed write
         // invalidates that exact version.
@@ -352,7 +302,7 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
         op.g->requires_visual_scene |= typed;
         op.param=static_cast<std::uint32_t>(index);
         op.surface_layout.depth=depth==SceneDepthAccess::may_write;
-        invalidate_surface_versions(true,op.surface_layout.depth);
+        publish_depth_write(op.surface_layout.depth);
         pointer_color_write(*op.g,ps2::renderer::input_source_frame());
         op.motion_marked=motion_draw && bool(LV.authored.back().motion);
         op.motion_owner_written=op.motion_marked || (recipe && std::ranges::any_of(recipe->passes,[](const auto &pass) {
@@ -415,8 +365,7 @@ void scene_submitted() {
     }
     // All recorded SourceCopy/Draw pairs are complete. Scratch is not part
     // of a sealed color lease; keep its allocation even if that Gen retires.
-    recycle_source_snapshot(SC.gen.get());
-    for (auto &bank:retained_scenes()) recycle_source_snapshot(bank.gen.get());
+    for (auto &bank:std::views::values(native_targets)) recycle_source_snapshot(bank.gen.get());
     for (auto &old:LV.retired) recycle_source_snapshot(old.get());
     LV.ops.clear();
     LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
@@ -435,7 +384,7 @@ void scene_submitted() {
     const auto registered=surface_owners.size();
     decltype(saved_depths) orphaned_depths;
     for(auto it=surface_owners.begin();it!=surface_owners.end();) {
-        if(!it->second.expired() || (SC.gen && SC.gen->color_resource==it->first) ||
+        if(!it->second.expired() || (SC.target().gen && SC.target().gen->color_resource==it->first) ||
            (SC.selection && SC.selection->color_resource==it->first)) {++it;continue;}
         const auto color=it->first;
         if(auto bank=native_targets.find(color);bank!=native_targets.end()) {
@@ -463,7 +412,7 @@ void scene_submitted() {
         const auto it=native_targets.find(color);
         if(it==native_targets.end())return true;
         auto &bank=it->second;
-        if(bank.owned() || (bank.gen && bank.gen.get()==SC.selection))return false;
+        if(&bank==SC.writer || bank.owned() || (bank.gen && bank.gen.get()==SC.selection))return false;
         if(bank.gen)LV.retired.push_back(std::move(bank.gen));
         native_targets.erase(it);
         return true;
@@ -575,9 +524,9 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();
     LV.last_shadow=nullptr;
-    native_targets.clear();withdrawn_targets.clear();
+    SC.detach();native_targets.clear();withdrawn_targets.clear();
     registered_display.reset();source_surfaces.clear(); surface_owners.clear(); saved_colors.clear(); saved_depths.clear();
-    SC.gen.reset(); SC.selection=nullptr; SC.on=SC.valid=false;
+    SC.target().gen.reset(); SC.selection=nullptr; SC.on=SC.target().valid=false;
     for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,at1VkBufferRelease);
     for (auto *texture:{&LV.dummy_tex,&LV.dummy_depth}) release(*texture,at1VkTextureRelease);
     native_texture_decoder.reset(); native_depth_sync.reset(); surface_resampler.reset();

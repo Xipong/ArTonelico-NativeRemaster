@@ -20,18 +20,16 @@ PINS = {
 
 def battle_stage_binding(tmp_path, elf_path, generated):
     sys.path.insert(0, str(ROOT / 'tools'))
-    from instrument_field_rooms import instrument
-    from instrument_scene_units import block, instrument_world_free
-    import resource_profile as profile
-
-    image = profile.validate_elf(Path(elf_path).read_bytes(), profile.load_profile())
+    from native_compilation_fixture import compilation
+    from aot_stage import source_block as block
     root = Path(generated)
     battle = (root / 'unit_0033.cpp').read_bytes()
     assert hashlib.sha256(battle).hexdigest() == 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b'
     battle = battle.decode()
     scene = (root / 'unit_0037.cpp').read_text()
-    owned = instrument(scene, 'unit_0037.cpp', image)
-    free = instrument_world_free((root / 'unit_00B6.cpp').read_text(), image)
+    product = compilation('resource', raw=root, elf=Path(elf_path))
+    owned = product.files['unit_0037.cpp'].decode()
+    free = product.files['unit_00B6.cpp'].decode()
 
     def body(unit, first, last):
         return block(unit, first, last).split('\n', 1)[1]
@@ -67,19 +65,21 @@ def test_field_world_projection_consumer(tmp_path):
     subprocess.run([target, *([elf] if elf else [])], check=True, timeout=30)
 
 
-def test_floor_camera_rejects_changed_source_register_loads():
+def test_floor_camera_rejects_changed_source_register_loads(tmp_path):
     units = os.environ.get('AT1_GENERATED')
-    if not units:
-        pytest.skip('requires raw AT1_GENERATED')
+    elf = os.environ.get('AT1_ELF')
+    if not units or not elf:
+        pytest.skip('requires raw AT1_GENERATED and AT1_ELF')
     sys.path.insert(0, str(ROOT / 'tools'))
-    from instrument_widescreen_units import FLOOR_CAMERA_SITES, floor_camera_transform
-    for owner, (entry, tail) in FLOOR_CAMERA_SITES.items():
+    from native_compilation_fixture import assert_raw_mutations_rejected
+    mutations = []
+    for owner, entry in (('unit_000C.cpp', 0x1300b4), ('unit_0037.cpp', 0x1ddc88)):
         before = (Path(units) / owner).read_text()
-        floor_camera_transform(before, owner)
         label = f'L_{entry:08X}:\n'
-        with pytest.raises(ValueError, match='floor camera register loads drift'):
-            floor_camera_transform(before.replace(
-                label+'    ld128(', label+'    ld32(', 1), owner)
+        changed = before.replace(label+'    ld128(', label+'    ld32(', 1)
+        assert changed != before
+        mutations.append((owner, changed.encode()))
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(units), elf=Path(elf))
 
 
 def test_field_camera_pose_matches_raw_constructor(tmp_path):
@@ -126,9 +126,12 @@ def test_field_camera_pose_matches_raw_constructor(tmp_path):
     # Keep both real writers and their target setter, with the production
     # hooks in place at the two continuations seen in the Viola trace.
     sys.path.insert(0, str(ROOT / 'tools'))
-    from instrument_scene_units import instrument_field_camera, inverse_field_camera
-    field = instrument_field_camera(units['unit_0028.cpp'])
-    assert inverse_field_camera(field) == units['unit_0028.cpp']
+    from native_compilation_fixture import compilation, planned_sources
+    field = planned_sources(Path(generated), Path(elf), ('resource',))['unit_0028.cpp']
+    product = compilation('resource', raw=Path(generated), elf=Path(elf))
+    for first, last in ((0x1a271c, 0x1a27c4), (0x1a3024, 0x1a30d0), (0x1a31a4, 0x1a3264)):
+        assert span('unit_0028.cpp', first, last, instrumented=field) == span(
+            'unit_0028.cpp', first, last, instrumented=product.files['unit_0028.cpp'].decode())
     for pc in (0x1a271c, 0x1a3024):
         label = f'L_{pc:08X}:\n'
         prefix, body = field.split(label, 1)

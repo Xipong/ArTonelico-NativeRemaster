@@ -278,8 +278,8 @@ static void retained_sprite_damage_pixels() {
     auto planes=make_gen(width,height,width,height);
     const auto target=visual::VisualTarget::retain({layout,width,height},1,planes->color,planes->depth,0xffffffu);
     const auto read_planes=[&](At1VkEncoder enc,At1VkTexture color,At1VkTexture exact,At1VkTexture depth) {
-        const auto buffer=gpu::make_buffer(3*width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        copy_planes(enc,buffer,std::array{color,exact,depth},width,height,2);
+        vulkan_test::Readback buffer(g_device,3*width*height*4);
+        copy_planes(enc,buffer.get(),std::array{color,exact,depth},width,height,2);
         return buffer;
     };
     const auto paint=[&](const OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
@@ -300,12 +300,12 @@ static void retained_sprite_damage_pixels() {
         }
         const auto buffer=read_planes(enc,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
         const auto commands=at1VkEncoderFinish(enc);
-        need(commands && at1VkSubmit(g_device,1,&commands),"submit sprite stack and readback");
+        const auto producing=commands ? at1VkSubmit(g_device,1,&commands) : 0;
+        need(producing,"submit sprite stack and readback");
         scene.recording_submitted(*target);
         at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);hw::scene_submitted();
         std::array<unsigned,3*width*height> pixels;
-        need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read all sprite stack pixels");
-        at1VkBufferRelease(buffer);
+        need(buffer.read(sizeof pixels,pixels.data(),producing),"read all sprite stack pixels");
         return pixels;
     };
     {
@@ -398,14 +398,13 @@ static void retained_sprite_damage_pixels() {
              "reading the physical bank preserves the independent, identical display paint");
         const auto painted=publication();
         need(painted && painted->source_pixels_current,"an observed Screen presents its immutable source pixels");
-        const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        copy_to_buffer(enc,painted->target->color(),buffer,{width,height,1},{0,width*4,height});
-        submit_replay(enc,"submit observed Screen source");hw::scene_submitted();
+        const vulkan_test::Readback buffer(g_device,width*height*4);
+        copy_to_buffer(enc,painted->target->color(),buffer.get(),{width,height,1},{0,width*4,height});
+        const auto producing=submit_replay(enc,"submit observed Screen source");hw::scene_submitted();
         std::array<unsigned,width*height> physical;
-        need(read_replay_buffer(buffer,sizeof physical,physical.data()) &&
+        need(buffer.read(sizeof physical,physical.data(),producing) &&
              std::equal(physical.begin(),physical.end(),reference.begin()),
              "observed Screen source matches independent color and alpha across the whole image");
-        at1VkBufferRelease(buffer);
 
         need(gpu::prepare_surface_resources(),"prepare the production source sampling descriptor layout");
         gpu::VisualSceneOutput output(g_device,2);
@@ -472,16 +471,16 @@ static void retained_sprite_damage_pixels() {
         const auto commands_b=at1VkEncoderFinish(fifo);
         visual_recorder.join();
         const std::array ordered{commands_a,commands_b};
-        need(commands_a && commands_b && at1VkSubmit(g_device,ordered.size(),ordered.data()),
+        const auto producing=commands_a && commands_b ? at1VkSubmit(g_device,ordered.size(),ordered.data()) : 0;
+        need(producing,
              "submit the delayed visual and independent FIFO encoders in publication order");
         for(auto commands:ordered)at1VkCommandBufferRelease(commands);
         at1VkEncoderRelease(fifo);at1VkEncoderRelease(scene_a);
         std::array<unsigned,3*width*height> actual_a,actual_b;
-        need(read_replay_buffer(buffer_a,sizeof actual_a,actual_a.data()) &&
-             read_replay_buffer(buffer_b,sizeof actual_b,actual_b.data()) &&
+        need(buffer_a.read(sizeof actual_a,actual_a.data(),producing) &&
+             buffer_b.read(sizeof actual_b,actual_b.data(),producing) &&
              actual_a==expected_a && actual_b==expected_b,
              "deferred visual and FIFO recording preserve every RGBA, exact Z and floating Z sample");
-        at1VkBufferRelease(buffer_a);at1VkBufferRelease(buffer_b);
     }
     auto hud=make_scene(15,ink);
     hud->actions.erase(hud->actions.begin());
@@ -523,7 +522,8 @@ static void retained_sprite_damage_pixels() {
         for (auto &action:scene->actions) {
             auto &draw=std::get<OwnedScene::Draw>(action);
             auto &run=draw.run;
-            auto setup=scene->setup_for(draw);
+            OwnedScene::RasterSetup setup;
+            std::ranges::copy(scene->setup_for(draw),setup.begin());
             setup[7]=0x44200;setup[48]=++ordinal==2 ? 91 : 43;setup[51]=0;
             draw.destination=true;
             run.look.ct24_depth_sprite=run.look.direct_color=false;
@@ -550,14 +550,14 @@ static void retained_sprite_damage_pixels() {
     gpu::wait_idle();
     const auto capture_ink=[&](unsigned x,unsigned y,unsigned object) {
         LOp start{};start.picture_layout=authored_scene::layout.load();
-        motion_begin_native(*SC.gen,start);
+        motion_begin_native(*SC.target().gen,start);
         at1::native_ui::Canvas ink;
         ink.x=x;ink.y=y;ink.width=ink.height=8;
         ink.visual_owner={at1::native_ui::VisualProducer::dialogue,object,0};
         ink.rgba.assign(64,0x4051ca39u);ink.rgba[8]=0;
         need(draw_native_ui(gpu::canvas_target(canvas_state.ctx[0]),ink),"admit fractional CT32 canvas ink");
         gpu::wait_idle();
-        auto captured=std::get<OwnedScene::Canvas>(SC.gen->motion->native->actions.back());
+        auto captured=std::get<OwnedScene::Canvas>(SC.target().gen->motion->native->actions.back());
         captured.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{{0,captured.ink,captured.bounds}});
         return captured;
     };
@@ -664,11 +664,10 @@ static void retained_sprite_damage_pixels() {
              timed->reuse_recording(*timed,*receipt,3) && !timed->reuse_recording(*timed,*receipt,2),
              "source color reuse follows Canvas visibility at the requested sample");
         const auto buffer=read_planes(enc,bank->color,bank->depth_owner->integer,bank->depth);
-        submit_replay(enc,"submit ordered physical scene transfer");
+        const auto producing=submit_replay(enc,"submit ordered physical scene transfer");
         std::array<unsigned,3*width*height> actual;
-        need(read_replay_buffer(buffer,sizeof actual,actual.data()) && actual==expected,
+        need(buffer.read(sizeof actual,actual.data(),producing) && actual==expected,
              "the source reader receives the submitted RGBA, R32 and D32 samples");
-        at1VkBufferRelease(buffer);
         hw::scene_submitted();
 
         // The visual slot still holds time one. The second source tape
@@ -687,10 +686,9 @@ static void retained_sprite_damage_pixels() {
              timed->reuse_recording(*next_source,*new_receipt,2) && !timed->reuse_recording(*next_source,*new_receipt,3),
              "the independently painted physical sample presents only its actual operands");
         const auto changed_pixels=read_planes(changed,bank->color,bank->depth_owner->integer,bank->depth);
-        submit_replay(changed,"submit the changed physical operands");hw::scene_submitted();
-        need(read_replay_buffer(changed_pixels,sizeof actual,actual.data()) && actual==paint(*timed,nullptr,false,2),
+        const auto changed_producing=submit_replay(changed,"submit the changed physical operands");hw::scene_submitted();
+        need(changed_pixels.read(sizeof actual,actual.data(),changed_producing) && actual==paint(*timed,nullptr,false,2),
              "the changed physical bank matches all color and depth samples of its live equivalent");
-        at1VkBufferRelease(changed_pixels);
     }
     const auto check_change=[&](OwnedScene &from,OwnedScene &to,std::int64_t old_time,std::int64_t time,
                                 std::array<unsigned,4> expected_area) {
@@ -907,18 +905,17 @@ void native_source_sprite_pixels() {
                 const auto bank=resources->colors[0].value;
                 const auto surface=hw::scene_read_surface(bank);
                 const auto encoder=at1VkBeginEncoding(g_device);
-                const auto buffer=gpu::make_buffer(512,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+                const vulkan_test::Readback buffer(g_device,512);
                 hw::scene_export_depth(encoder,bank);
                 for(unsigned plane=0;plane<2;++plane) {
-                    copy_to_buffer(encoder,plane ? surface.depth : surface.integer,buffer,{1,1,1},{plane*256u,256,1},
+                    copy_to_buffer(encoder,plane ? surface.depth : surface.integer,buffer.get(),{1,1,1},{plane*256u,256,1},
                         plane ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{8,8,0});
                 }
-                submit_replay(encoder,"submit flat sprite depth read");
+                const auto producing=submit_replay(encoder,"submit flat sprite depth read");
                 std::array<unsigned,65> words{};
-                need(read_replay_buffer(buffer,sizeof words,words.data()) && words.front()==0x497au &&
+                need(buffer.read(sizeof words,words.data(),producing) && words.front()==0x497au &&
                      words.back()==std::bit_cast<unsigned>(float(0x497a)/16777216.f),
                      "CT24 textured sprite preserves exact R32 and fixed-function D32");
-                at1VkBufferRelease(buffer);
             }
             const auto version=ordinal==1 ? 2u : ordinal==3 && !atlas_edges ? 3u : 1u;
             for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {

@@ -7,6 +7,7 @@ Windows linking, playback or gameplay. Production validators run unchanged.
 from pathlib import Path
 import hashlib
 import json
+import shutil
 import sys
 
 
@@ -121,44 +122,49 @@ def install(test, port, project, put, json_put):
     test.native_receipt['build_driver'] = {'path': '/synthetic/build_windows.py', **port.binding(test.project / 'tools/build_windows.py')}
     test.native_receipt['native_hd'] = test.hd_stamp()
     generated = test.root / 'synthetic native generated'
-    authored = build.load_native_transform('authored_effect')
+    authored = port.native_transform('authored_effect')
     wave_units = authored.PRODUCTION_UNITS
-    authored_binding = 'authored_effect-hooks-binding.json'
     for name in sorted({'unit_0000.cpp', 'unit_0001.cpp', 'unit_0005.cpp', 'unit_0006.cpp'} | wave_units):
         put(generated, name, '// invented AOT; package integrity fixture only\n')
+    put(generated, 'units.hpp', '// invented unit declarations\n')
     test.native_receipt['generated'] = str(generated)
+    original = {p.name: port.digest(p) for p in generated.iterdir()}
+    stages = {}
     canonical = test.native_receipt['canonical_native_sources']
     profile = build.ui_source_profile(test.project)
-    ui_profile = json.loads((test.project / build.UI_PROFILE_SOURCE).read_text())
     label_sources = build.texture_label_source_files(test.project)
     resource = build.resource_manifest_binding(test.project)
     test.native_receipt['resource_manifest'] = resource
-    for mode, filename in build.NATIVE_TRANSFORMS:
-        script = test.project / ('tools/instrument_' + mode + '_units.py')
+    native_plan = build.load_tool(test.project / 'tools/native_plan.py')
+    native_producer = test.project / 'tools/native_plan.py'
+    translator_sha = hashlib.sha256(b'invented package-fixture translator').hexdigest()
+    plan_sha = hashlib.sha256(b'invented package-fixture native plan').hexdigest()
+    for mode in port.compilation_tools().NATIVE_STAGES:
+        script = (native_producer if mode in native_plan.GENERATED_STAGES else
+                  test.project / ('tools/instrument_' + mode + '_units.py'))
         inputs = {p.name: port.digest(p) for p in generated.iterdir()}
         record = {'format': 'synthetic-exporter-' + mode, 'fixture': True,
                   'instrumenter_sha256': port.digest(script),
                   'input': {'elf_sha256': port.RESOURCE_ELF_SHA, 'files': inputs}, 'files': dict(inputs)}
-        hooks = {'script': {'path': '/synthetic/' + script.name, **port.binding(script)}}
+        if mode in native_plan.PLANNED_STAGES:
+            emitted = {'format': 'at1-native-plan-v1', 'fixture': True,
+                       'elf': {'sha256': port.RESOURCE_ELF_SHA}, 'hooks': {},
+                       'translator_sha256': translator_sha, 'plan_sha256': plan_sha,
+                       'instrumenter_sha256': port.digest(native_producer)}
+            if mode in native_plan.GENERATED_STAGES:
+                record = emitted
+            else:
+                record['native_plan'] = emitted
         if mode == 'ui_text':
-            by_group = lambda group: [f"{int(h['address'], 16):08X}" for h in ui_profile['hooks'] if h['group'] == group]
             modules = build.UI_INSTRUMENTATION_SOURCES
             module_sources = {name: canonical[name] for name in modules}
-            record.update(format='at1-ui-unit-output-v1', source_profile=profile,
+            asset = put(generated, 'at1_ui_bindings.hpp', '// invented compiled UI operands\n')
+            record.update(source_profile=profile,
                           module_sources=module_sources,
-                          hooks={pc: 'unit_0000.cpp' for pc in by_group('ui')},
-                          prompt_hooks={pc: 'unit_0000.cpp' for pc in by_group('prompt')},
-                          delegated_metrics=by_group('metric'), delegated_copies=by_group('copy'),
-                          system_widgets={'unit': 'unit_0000.cpp', 'entry': '002CD860', 'fixture': True})
-            record['input'].update(format='at1-ui-unit-input-v2', profile_id=profile['id'], profile_sha256=profile['sha256'])
-            hooks.update(source_profile=profile,
-                         staged_module_sources={staged: module_sources[name] for name, staged in modules.items()})
-        elif mode == 'name_text':
-            hooks['staged_module_sources'] = {port.runtime_native_path(n): canonical['native/' + n] for n in port.NAME_NATIVE_FILES}
-        elif mode == 'battle_pointer':
-            hooks['staged_module_sources'] = {port.runtime_native_path(n): canonical['native/' + n] for n in port.BATTLE_NATIVE_FILES}
-            hooks['setter_sources'] = {n: port.binding(test.runtime / n) for n in
-                                      ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
+                          assets={asset.name: port.digest(asset)},
+                          system_widgets={'binding': {'fixture': True}},
+                          input={'format': 'at1-ui-unit-input-v2', 'elf_sha256': port.RESOURCE_ELF_SHA,
+                                 'profile_id': profile['id'], 'profile_sha256': profile['sha256']})
         elif mode in ('resource', 'audio'):
             adapters = (resource_tools.adapter_sources(test.project, test.runtime) if mode == 'resource' else
                         {'native/' + n: canonical['native/' + n] for n in
@@ -172,20 +178,15 @@ def install(test, port, project, put, json_put):
             pcs = (port.resource_hook_pcs()
                    if mode == 'resource' else port.audio_hook_pcs())
             record.update(format=build.SLICE_FORMATS[mode], adapter_sources=adapters,
-                          hooks={pc: 'unit_0000.cpp' for pc in pcs})
+                          hooks={pc: 'unit_0000.cpp' for pc in pcs},
+                          input={'elf_sha256': port.RESOURCE_ELF_SHA})
         elif mode == 'authored_effect':
             units = {}
             for name in sorted(wave_units):
                 path = put(generated, name, '// invented authored wave transform\n')
                 units[name] = {'before': inputs[name], 'after': port.digest(path)}
             record = {'format': authored.FORMAT, 'slice': authored.PRODUCTION,
-                      'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units}
-            hooks['asset_instrumenter'] = port.binding(test.project / 'tools/instrument_effect_asset_units.py')
-            hooks['glyph_instrumenter'] = port.binding(test.project / 'tools/instrument_glyph_cache_units.py')
-            hooks['hse_screen_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_screen_writers.py')
-            hooks['hse_timeline_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_timeline.py')
-            hooks['hse_pose_instrumenter'] = port.binding(test.project / 'tools/instrument_hse_pose.py')
-            hooks['binding'] = {'path': authored_binding, **port.binding(json_put(test.root, authored_binding, record))}
+                      'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units, 'native_plan': emitted}
         elif mode == 'screen':
             import importlib.util
             spec = importlib.util.spec_from_file_location('_fixture_screen', project/'tools/instrument_screen_units.py')
@@ -204,19 +205,31 @@ def install(test, port, project, put, json_put):
         elif mode == 'texture_label':
             modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
                        'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
-            record.update(format='at1-texture-label-unit-output-v3',
-                          profile_sha256=label_sources[build.TEXTURE_LABEL_PROFILE]['sha256'],
+            assets = [put(generated, name, '// invented caption binding\n') for name in
+                      ('at1_texture_label_bindings.hpp', 'at1_texture_label_startup.hpp')]
+            profile_sha = label_sources[build.TEXTURE_LABEL_PROFILE]['sha256']
+            record.update(profile_sha256=profile_sha,
                           module_sources={n: canonical[n] for n in modules},
-                          source_bindings={'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'})
-            record['input']['profile_sha256'] = record['profile_sha256']
-            hooks.update(source_files=label_sources, staged_module_sources={mirror: canonical[n] for n, mirror in modules.items()})
-        receipt = json_put(generated, filename, record)
-        hooks['receipt'] = {'path': str(receipt), **port.binding(receipt)}
-        test.native_receipt[mode + '_hooks'] = hooks
-    # Sidecars follow the complete producer chain, never a successor's input.
-    (generated / authored_binding).write_bytes((test.root / authored_binding).read_bytes())
+                          source_bindings={'caption_draw': '001147E8', 'startup': '00118B90'},
+                          hooks={'001147E8': {'event': 'include', 'header': 'at1_texture_label_bindings.hpp'},
+                                 '00118B90': {'event': 'include', 'header': 'at1_texture_label_startup.hpp'}},
+                          input={'elf_sha256': port.RESOURCE_ELF_SHA, 'profile_sha256': profile_sha},
+                          assets={asset.name: port.digest(asset) for asset in assets})
+        stages[mode] = record
+    # The producer's source inventory has one checkout-relative representation.
+    # Mirror the synthetic runtime there just as a SOURCE checkout does.
+    shutil.copytree(test.runtime, test.project / 'upstream/runtime', dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns('.git'))
+    test.rebind_runtime_receipt()
+    record = {'format': 'at1-native-compilation-v1',
+              'raw': {'format': 'at1-raw-ee-translation-v1',
+                      'inputs': {'elf': port.RESOURCE_ELF_SHA, 'translator': translator_sha,
+                                 'fixture': True}, 'files': original},
+              'input': original, 'output': {p.name: port.digest(p) for p in generated.iterdir()},
+              'sources': port.compilation_tools().source_inventory(test.project), 'stages': stages}
+    receipt = json_put(generated, port.COMPILATION_RECEIPT, record)
+    test.native_receipt['native_compilation'] = {'path': str(receipt), **port.binding(receipt)}
     test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    test.native_receipt['native_slices'], _ = build.validate_pipeline_receipts(generated, test.runtime, test.native_receipt, test.project)
     test.rebind_runtime_receipt()
     test.complete_native_profile = True
 
@@ -235,32 +248,29 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
     profile['elf_sha256'] = elf_sha256
     json_put(test.project, build.TEXTURE_LABEL_PROFILE, profile)
     sources = build.texture_label_source_files(test.project)
-    test.native_receipt['texture_label_hooks']['source_files'] = sources
-    inputs = {p.name: port.digest(p) for p in generated.iterdir() if p.suffix in build.CPP_SUFFIXES}
-    authored = build.load_native_transform('authored_effect')
-    original = json.loads((generated / authored.RESULT).read_text())
-    inputs.update({name: change['before'] for name, change in original['units'].items()})
-    for mode, filename in build.NATIVE_TRANSFORMS:
-        path = generated / filename
-        record = json.loads(path.read_text())
-        if mode == 'authored_effect':
+    path = generated / port.COMPILATION_RECEIPT
+    compilation = json.loads(path.read_text())
+    compilation['raw']['inputs']['elf'] = elf_sha256
+    for mode, record in compilation['stages'].items():
+        emitted = record if record['format'] == 'at1-native-plan-v1' else record.get('native_plan')
+        if emitted is not None:
+            emitted['elf']['sha256'] = elf_sha256
+        if record['format'] == 'at1-native-plan-v1':
+            continue
+        elif mode == 'authored_effect':
             record['elf_sha256'] = elf_sha256
         else:
-            record['input'].update(elf_sha256=elf_sha256, files=dict(inputs))
-            record['files'] = dict(inputs)
+            record['input']['elf_sha256'] = elf_sha256
         if mode == 'resource':
             record['adapter_sources'] = build.resource_profile(test.project).adapter_sources(test.project, test.runtime)
         if mode == 'texture_label':
             record['profile_sha256'] = sources[build.TEXTURE_LABEL_PROFILE]['sha256']
             record['input']['profile_sha256'] = record['profile_sha256']
-        json_put(generated, filename, record)
-        hooks = test.native_receipt[mode + '_hooks']
-        hooks['receipt'] = {'path': str(path), **port.binding(path)}
-        if mode == 'authored_effect':
-            label = mode + '-hooks-binding.json'
-            hooks['binding'] = {'path': label, **port.binding(json_put(generated, label, record))}
-            inputs = build.authored_transition_units(inputs, record['units'])
-        inputs[filename] = port.digest(path)
-    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    test.native_receipt['native_slices'], _ = build.validate_pipeline_receipts(generated, test.runtime, test.native_receipt, test.project)
+    # Runtime qualification writes a bound config file in the project.
+    # Finish it before the compilation takes its immutable source inventory.
     test.rebind_runtime_receipt()
+    compilation['sources'] = port.compilation_tools().source_inventory(test.project)
+    json_put(generated, port.COMPILATION_RECEIPT, compilation)
+    test.native_receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
+    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
+    json_put(test.nb, 'build-receipt.json', test.native_receipt)

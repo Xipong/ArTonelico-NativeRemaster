@@ -203,30 +203,21 @@ def dynamic(body, targets):
         raise AssertionError('expected one original bounded indirect dispatch')
     return result
 
-def retail_recipe_bodies(generated: Path, elf: Path, instrumenter) -> str:
+def confirm_operand(body, expression):
+    original = ('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00AE0000u);\n'
+                '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
+                '    c.r[15].d[0] = c.r[15].d[0] & 8192ull;\n')
+    assert body.count(original) == 1
+    return body.replace(original, original.replace('ld32((c.r[15].w[0] - 5584u))', expression))
+
+
+def retail_recipe_bodies(generated: Path, elf: Path) -> str:
     data = elf.read_bytes()
     assert hashlib.sha256(data).hexdigest() == SHA
-    instrumenter.elf_binding(elf)
     names=['unit_0005.cpp','unit_0006.cpp','unit_0007.cpp','unit_0008.cpp','unit_0010.cpp','unit_0084.cpp','unit_0086.cpp','unit_0022.cpp','unit_0075.cpp']
-    src={n:(generated/n).read_text() for n in names}
-    # The current text transform adds a reviewed safe-area observer to this
-    # otherwise unchanged unit. Reuse its exact inverse and whole-unit pin,
-    # rather than accepting a raw-directory label or weakening the hash.
-    import instrument_dialogue_pointer_units as canonical
-    src['unit_0010.cpp'] = canonical.original_unit('unit_0010.cpp', src['unit_0010.cpp'])
-    raw_choice = src['unit_0022.cpp']
-    if raw_choice.startswith(canonical.TEXT_INCLUDE):
-        seam = 'L_0018BDD0:\n    if (ps2::at1_text::observe(c, 0x0018BDD0u)) return;\n    set32(c.r[29], c.r[29].w[0] - 80u);\n'
-        assert raw_choice.count(seam) == 1, 'exact EVD text observation seam'
-        src['unit_0022.cpp'] = raw_choice[len(canonical.TEXT_INCLUDE):].replace(seam, 'L_0018BDD0:\n    set32(c.r[29], c.r[29].w[0] - 80u);\n', 1)
-    hashes=dict(instrumenter.UNIT_SHA256, **{
-        'unit_0006.cpp':'1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934',
-        'unit_0008.cpp':'a83d52803315076f17d341923b2a6d2c9a44f2e7b81ad9cfee3adc287c77bbdc',
-        'unit_0022.cpp':'e4956b2622db88969c6a1ad2d888731baecbde80428addfe9d7ee2ecbfcd4e09',
-        'unit_0075.cpp':'864668269284fe1ff103b2bfacbf6dcb7b8511442f4fd1400062add87e5547a6',
-        'unit_0086.cpp':'025e5298d85a08606cf6e3f0328bbfc9ef2f48b95f00904ab1bab966055b3006'})
-    for name,text in src.items():
-        assert hashlib.sha256(text.encode()).hexdigest() == hashes[name], name
+    from native_compilation_fixture import compilation
+    admitted = compilation('text', raw=generated, elf=elf)
+    src = {name: admitted.original[name].decode() for name in names}
     a,b,l,cr,other=src['unit_0007.cpp'],src['unit_0005.cpp'],src['unit_0010.cpp'],src['unit_0084.cpp'],src['unit_0086.cpp']
     assert struct.unpack_from('<I',data,0x970000-32496+25*4-0xff000)[0] == 0x117d6c
     assert struct.unpack_from('<8I',data,0xa60000-1596-0xff000) == (0x31377c,0x31377c,0x313710,0x313710,0x31377c,0x31377c,0x31377c,0x3136b0)
@@ -236,7 +227,7 @@ def retail_recipe_bodies(generated: Path, elf: Path, instrumenter) -> str:
     geometry=prologue+'if(ld16(c.r[21].w[0]+12)!=25) throw std::runtime_error("not type25");goto L_00117D6C;\n'+part(b,0x117d6c,0x117e70)
     geometry=geometry.replace('L_00117E68:\n','L_00117E68:\n check(bridge.row_draw(ram(),{0x117e68,c.r[29].w[0],c.r[21].w[0]}),"post-render row capture");\n')
     drawbody=part(l,0x142338,0x142730).replace('L_00142704:\n','L_00142704:\n check(bridge.finish_draw(ram(),{0x142704,c.r[17].w[0],c.r[29].w[0]},snapshot),"finish original list render");\n')
-    confirm=(part(a,0x11e830,0x11e934)+part(a,0x11efac,0x11efbc)).replace(instrumenter.PREFIX+instrumenter.READ+instrumenter.SUFFIX,instrumenter.PREFIX+'    set32(c.r[15],fixture_operand);\n'+instrumenter.SUFFIX)
+    confirm=confirm_operand(part(a,0x11e830,0x11e934)+part(a,0x11efac,0x11efbc),'fixture_operand')
     ingredient=dynamic(part(cr,0x31357c,0x3138b8),[0x31377c,0x313710,0x3136b0])
     header=r'''
 int mapped_rows=0,validity_gate=1;unsigned fixture_operand=0;std::vector<int> stages;

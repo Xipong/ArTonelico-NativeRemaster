@@ -10,8 +10,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_resource_units as hooks
-from game_source_bindings import ElfImage
+from native_compilation_fixture import compilation, assert_raw_mutations_rejected
+from aot_slices import block
+
+EVENT_OWNER = 'unit_0025.cpp'
+INITIALIZERS = ((0x194fd0, 0x195040, 'substitute_variables'),
+                (0x195040, 0x195104, 'link_labels'))
 
 
 def test_event_vm_actual_source(tmp_path):
@@ -20,17 +24,15 @@ def test_event_vm_actual_source(tmp_path):
     if not unit or not directory:
         pytest.skip('set AT1_EVENT_AOT_UNIT and AT1_EVENT_RETAIL_DIR to the original inputs')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-    image = ElfImage(elf.read_bytes())
-    original = Path(unit).read_text()
-    source = {hooks.EVENT_VM_OWNER: original.encode()}
-    hooks.validate_event_vm(source, image)
-    instrumented = hooks.instrument_event_vm(original)
-    with pytest.raises(ValueError, match='duplicate'):
-        hooks.instrument_event_vm(instrumented)
+    product = compilation('resource', raw=Path(unit).parent, elf=elf)
+    original = product.original[EVENT_OWNER].decode()
+    instrumented = product.files[EVENT_OWNER].decode()
+    assert_raw_mutations_rejected(tmp_path, [(EVENT_OWNER, product.files[EVENT_OWNER])],
+                                  raw=Path(unit).parent, elf=elf)
     generated = ''
     for code, label in ((original, 'retail'), (instrumented, 'native')):
-        for start, end, _, name, _, _ in hooks.EVENT_VM_BODIES:
-            body = code[code.index(f'L_{start:08X}:\n'):code.index(f'L_{end:08X}:\n')]
+        for start, end, name in INITIALIZERS:
+            body = block(code, start, end)
             generated += f'void {label}_{name}(Cpu &c) {{\n' + body + '}\n'
     (tmp_path / 'at1_event_vm_aot.inc').write_text(generated)
     fixture = tmp_path / 'event-vm'

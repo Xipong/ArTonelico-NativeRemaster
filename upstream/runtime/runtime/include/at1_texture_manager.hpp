@@ -54,13 +54,7 @@ inline unsigned indexed_descriptor(unsigned index) {
     return descriptors+index*stride;
 }
 inline void require_manager_source() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x10c5d8, 0x60, 0xd8da3dd2},
-        {0x10c8d4, 0x110, 0x87ca9276},
-        {0x10cbd4, 0x36c, 0xf539b596},
-        {0x10d0b0, 0x98, 0x9ba85e0a},
-    };
-    if (!source_witness::matches<source_witness::Proof::texture_lifecycle, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::texture_lifecycle>())
         throw std::runtime_error("Native texture lifecycle source changed");
 }
 
@@ -72,6 +66,8 @@ inline bool image_ready(unsigned address) {
     const auto source=image_source(ram_address::offset(address));
     return at1_tim2_transfer::published({source.object,source.part,source.bank});
 }
+inline void resume_image_author(Cpu &c,std::uint64_t source) {c.r[4].d[0]=source;}
+inline void resume_image_from_stack(Cpu &c) {set32(c.r[4],ld32(c.r[29].w[0]+240u));}
 inline bool palette_ready(unsigned address) {
     address=ram_address::offset(address);
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
@@ -201,6 +197,7 @@ inline void normalize_palette(Cpu &c,const UploadBinding &binding) {
     if(!value.publish(c,0))
         throw std::runtime_error("Source normalized palette publication failed");
     set32(c.r[2],0);
+    c.r[15].d[0]=ld64(c.r[16].w[0]+32u);
 }
 
 // Enter after the original CPU loader completes. The descriptor identifies
@@ -233,4 +230,12 @@ inline void retire(Cpu &c,unsigned address) {
     } else at1_tim2_transfer::invalidate(object);
     consume(c,object);
 }
+inline void finish_source_reset(Cpu &c) {
+    c.r[31].d[0]=ld64(c.r[29].w[0]);c.budget-=3;
+    set32(c.r[29],c.r[29].w[0]+16u);c.pc=c.r[31].w[0];
+}
+inline void retire_indexed_source(Cpu &c) {
+    require_manager_source();retire(c,indexed_descriptor(c.r[4].w[0]));
+}
+inline void source_loaded(Cpu &c) {set32(c.r[2],1);}
 } // namespace ps2::at1_texture_manager

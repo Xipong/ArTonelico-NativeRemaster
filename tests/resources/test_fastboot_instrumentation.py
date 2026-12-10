@@ -1,10 +1,10 @@
-"""Strict fresh-output fastboot instrumentation; no guest/game/window is launched.
+"""Direct native fastboot emission and independent retail execution witnesses.
 
 Run with agent-storage and pytest --basetemp="$AGENT_OUT_DIR/pytest". Private
 retail-generated slices stay in that disposable tree, never in public fixtures.
 """
 from __future__ import annotations
-import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,9 +16,18 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
-SPEC = importlib.util.spec_from_file_location('instrument_fastboot_units', ROOT / 'tools/instrument_fastboot_units.py')
-fast = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(fast)
+sys.path.insert(0, str(ROOT / 'tools'))
+from native_compilation_fixture import compilation
+from aot_stage import (Compilation, COMPILATION_RECEIPT, ELF_SHA256, file_hashes,
+                       load_binding, plain_path, read_inputs)
+
+# Raw oracle identity belongs to the test, independently of native codegen.
+OWNER = 'unit_0013.cpp'
+RAW_UNITS = {
+    OWNER: '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
+    'unit_0074.cpp': '6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab',
+    'unit_0081.cpp': '06939e62b13b74bcce6742a7e70ead805a8738e79fe90ea41028d56f60b4690b',
+}
 
 
 @pytest.mark.parametrize('kind', ['directory', 'file', 'link', 'parent_link', 'inside', 'ancestor',
@@ -56,7 +65,14 @@ def test_only_fresh_nonoverlapping_flat_nonsymlink_paths(tmp_path, kind):
         (tmp_path / 'alias.elf').symlink_to(elf)
         elf = tmp_path / 'alias.elf'
     with pytest.raises(ValueError, match='existing output|symlink|overlap|subdirectory'):
-        fast.instrument(source, output, elf)
+        files = read_inputs(source)
+        plain_path(elf)
+        # Invented bytes exercise filesystem publication, not retail qualification.
+        product = Compilation(files, {'format': 'at1-raw-ee-translation-v1',
+            'inputs': {'elf': ELF_SHA256, 'fixture': True}, 'files': file_hashes(files)},
+            {'tools/native_plan.py': 'a' * 64}, origin=source.resolve())
+        product.stages['text'] = {}
+        product.write(output)
     assert member.read_text() == 'original contents'
     if kind == 'file':
         assert output.read_bytes() == b'untouchable'
@@ -64,23 +80,20 @@ def test_only_fresh_nonoverlapping_flat_nonsymlink_paths(tmp_path, kind):
 
 def test_rejected_input_preserves_files_and_failed_write_removes_partial_output(raw_aot, tmp_path, monkeypatch):
     elf = Path(os.environ['AT1_ELF'])
-    binding = fast.snapshot(raw_aot, elf)
+    product = compilation('fastboot', raw=raw_aot, elf=elf)
+    before = file_hashes(read_inputs(raw_aot))
     output = tmp_path / 'fast'
-    with pytest.raises(ValueError):
-        fast.instrument(raw_aot, output, elf, {**binding, 'files': {}})
-    assert not output.exists()
-
     real_open = Path.open
     def fail_receipt(path, *args, **kwargs):
-        if path == output / fast.RECEIPT_NAME:
+        if path == output / COMPILATION_RECEIPT:
             raise OSError('cannot write receipt')
         return real_open(path, *args, **kwargs)
     with monkeypatch.context() as patch:
         patch.setattr(Path, 'open', fail_receipt)
         with pytest.raises(OSError, match='cannot write receipt'):
-            fast.instrument(raw_aot, output, elf, binding)
+            product.write(output)
     assert not output.exists()
-    assert fast.snapshot(raw_aot, elf) == binding
+    assert file_hashes(read_inputs(raw_aot)) == before
 
 
 @pytest.mark.parametrize('value', ['{"a":1,"a":2}', '{"a":NaN}', '{} {}'])
@@ -88,7 +101,7 @@ def test_binding_rejects_ambiguous_json(tmp_path, value):
     path = tmp_path / 'bad.json'
     path.write_text(value)
     with pytest.raises(ValueError):
-        fast.load_binding(path)
+        load_binding(path)
 
 
 def checked(args, timeout=120):
@@ -97,29 +110,31 @@ def checked(args, timeout=120):
     return result.stdout
 
 
-def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monkeypatch, wide_stage):
-    """Execute transformed source slices + production adapter, not hand-added hooks.
+def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, raw_aot):
+    """Execute emitted source slices and the production adapter.
 
     Original cleanup body executes with bounded codec/free leaves; no playback/gameplay.
     """
-    source = wide_stage
+    source = raw_aot
     elf = Path(os.environ['AT1_ELF'])
-    binding = fast.snapshot(source, elf)
+    for name, digest in RAW_UNITS.items():
+        assert hashlib.sha256((source / name).read_bytes()).hexdigest() == digest
+    before = file_hashes(read_inputs(source))
     output = tmp_path / 'actual-fast'
-    script = ROOT / 'tools/instrument_fastboot_units.py'
-    reviewed = tmp_path / 'actual-binding.json'
-    checked([sys.executable, script, 'snapshot', '--input', source, '--elf', elf, '--binding', reviewed])
-    checked([sys.executable, script, 'apply', '--input', source, '--elf', elf,
-             '--binding', reviewed, '--output', output])
-    result = json.loads((output / fast.RECEIPT_NAME).read_bytes())
-    assert fast.snapshot(source, elf) == binding
-    assert result['input'] == binding
-    assert result['files'] == {name: fast.sha((output / name).read_bytes()) for name in binding['files']}
-    with pytest.raises(ValueError):
-        fast.instrument(source, output, elf, binding)
-    assert json.loads((output / fast.RECEIPT_NAME).read_bytes()) == result
-    text = (output / fast.OWNER).read_text()
-    original_text = (source / fast.OWNER).read_text()
+    script = ROOT / 'tools/native_compilation.py'
+    checked([sys.executable, script, '--input', source, '--elf', elf,
+             '--translator', os.environ['AT1_TRANSLATOR'], '--entries', os.environ['AT1_ENTRIES'],
+             '--through', 'fastboot', '--output', output])
+    result = json.loads((output / COMPILATION_RECEIPT).read_bytes())
+    assert file_hashes(read_inputs(source)) == before
+    assert list(result['stages']) == ['fastboot']
+    assert result['output'] == file_hashes({name: data for name, data in read_inputs(output).items()
+                                          if name != COMPILATION_RECEIPT})
+    with pytest.raises(ValueError, match='existing output'):
+        compilation('fastboot', raw=source, elf=elf).write(output)
+    assert json.loads((output / COMPILATION_RECEIPT).read_bytes()) == result
+    text = (output / OWNER).read_text()
+    original_text = (source / OWNER).read_text()
     def part(lo, hi):
         return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
     # Keep entire original selected blocks; only external callees become stubs.
@@ -138,14 +153,8 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     bodies.update(native_scenario_movie_tick=scenario_part(0x305c40, 0x305c6c),
                   native_scenario_movie_update=scenario_part(0x305c6c, 0x305cd4),
                   native_scenario_movie_cleanup=scenario_part(0x305cd4, 0x305d34))
-    # Follow the production title transform after the fastboot stage. Fastboot
-    # itself pins but does not edit this title unit.
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    menu_spec = importlib.util.spec_from_file_location('at1_menu_keyboard', ROOT / 'tools/instrument_menu_keyboard_units.py')
-    assert menu_spec is not None and menu_spec.loader is not None
-    menu = importlib.util.module_from_spec(menu_spec)
-    menu_spec.loader.exec_module(menu)
-    title = menu.transform_unit('unit_0074.cpp', (output / 'unit_0074.cpp').read_text())
+    # The title witness consumes the same published compiler prefix as PLAYER.
+    title = compilation('menu_keyboard', raw=source, elf=elf).files['unit_0074.cpp'].decode()
     def title_part(lo, hi):
         return title[title.index(f'L_{lo:08X}:'):title.index(f'L_{hi:08X}:')]
     bodies['native_title_wait'] = title_part(0x2d3868, 0x2d3940)
@@ -170,7 +179,7 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     flags = [cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Wno-unused-label', '-Wno-unused-parameter',
              '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME / 'include')]
     # The complete transformed AOT units must also compile against real headers.
-    checked([*flags, '-fsyntax-only', output / fast.OWNER])
+    checked([*flags, '-fsyntax-only', output / OWNER])
     title_unit = tmp_path / 'unit_0074.cpp'
     title_unit.write_text(title)
     checked([*flags, '-I' + str(output), '-fsyntax-only', title_unit])

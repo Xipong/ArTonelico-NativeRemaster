@@ -157,6 +157,16 @@ inline void publish_target_camera(const Cpu &cpu,unsigned context,unsigned sourc
     publish(cpu,context,source,world,focus_probe ? CameraWrite::focus_probe : CameraWrite::endpoint);
 }
 
+inline void publish_source(const Cpu &c,unsigned pc) noexcept {
+    switch(pc) {
+    case 0x1a1fa8: return publish(c,c.r[18].w[0]-80u,c.r[30].w[0],c.r[29].w[0]+32u,CameraWrite::cut);
+    case 0x1a271c: return publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+48u);
+    case 0x1a2c98: return publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+32u,CameraWrite::cut);
+    case 0x1a3024: return publish_target_camera(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+32u);
+    case 0x1a350c: return publish(c,c.r[17].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+16u);
+    }
+}
+
 inline Publication *find_publication(unsigned context) noexcept {
     if(!current_epoch() || generation_serial==UINT32_MAX ||
        publication_serial==UINT64_MAX || !span(context,208))return nullptr;

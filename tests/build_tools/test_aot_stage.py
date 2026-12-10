@@ -1,11 +1,11 @@
-"""Every AOT producer publishes a complete new directory or rolls it back."""
+"""The native compiler admits one stable source inventory and publishes atomically."""
 from pathlib import Path
 import sys
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
-from aot_stage import AotProducer, publish
+from aot_stage import publish
 
 
 def test_write_failure_rolls_back_only_the_claimed_directory(tmp_path, monkeypatch):
@@ -31,22 +31,36 @@ def test_write_failure_rolls_back_only_the_claimed_directory(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('change', ['edited', 'added', 'removed'])
-def test_predecessor_cannot_change_between_transform_and_publish(tmp_path, change):
+def test_raw_cannot_change_between_admission_and_publication(tmp_path, monkeypatch, change):
+    from contextlib import nullcontext
+    import native_plan
+    import aot_stage
+    import native_compilation
+
     source, output = tmp_path / 'source', tmp_path / 'output'
     source.mkdir()
     (source / 'units.hpp').write_bytes(b'header')
     unit = source / 'unit_0000.cpp'
     unit.write_bytes(b'original')
-    def transform(stage, elf):
-        result = stage.inputs | {unit.name: b'transformed'}
+    (source / 'unit_0002.cpp').write_bytes(b'unaffected')
+    elf = tmp_path / 'boot.elf'
+    elf.write_bytes(b'explicit compiler-boundary fixture')
+    aot_stage.write_raw_translation_receipt(source, {'elf': aot_stage.sha(elf.read_bytes())})
+
+    def generate(modes, original, *args, **kwargs):
+        assert modes == ('fastboot', 'text')
+        result = {**original, unit.name: b'transformed'}
         if change == 'edited':
             unit.write_bytes(b'replaced')
         elif change == 'added':
             (source / 'unit_0001.cpp').write_bytes(b'new')
         else:
             unit.unlink()
-        return stage.publish(result, {})
-    producer = AotProducer('receipt.json', transform)
+        return result, {mode: {} for mode in modes}
+
+    monkeypatch.setattr(native_compilation, 'native_tool_imports', lambda _: nullcontext())
+    monkeypatch.setattr(native_plan, 'generate_native', generate)
+    monkeypatch.setattr(aot_stage, 'require_retail_elf', lambda data: data)
     with pytest.raises(ValueError, match='changed during translation'):
-        producer(source, output, None)
+        native_compilation.compile_native_sources(source, elf, tmp_path, through='text').write(output)
     assert not output.exists()

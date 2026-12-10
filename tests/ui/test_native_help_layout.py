@@ -14,6 +14,8 @@ import unittest
 import test_native_ui_text as ui
 from aot_slices import external_stubs, unit_source
 from compile_campaign_targets import ui_catalog
+from native_compilation_fixture import compile_until, assert_raw_mutations_rejected
+from ui_source_oracle import write_ui_text_fixture
 
 CAMPAIGN = ui.PROJECT / 'localization/ru-campaign'
 OWNER = (0x2ccc60, 0x2ccde4)
@@ -41,13 +43,11 @@ def c_label(pc):
 
 
 def make_slices(folder, output):
-    parts = [ui.ins.HELP_INCLUDE, '#include "at1_ui_text.hpp"\n#include "at1_text_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n',
+    parts = ['#include "at1_ui_bindings.hpp"\n', '#include "at1_ui_text.hpp"\n#include "at1_text_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n',
              'namespace gen { using namespace ps2; void help_text_packet(Cpu &); void help_icon_packet(Cpu &); void help_draw_begin(Cpu &);\n']
     units = {}
     for unit, spans in SPANS.items():
         raw = (folder / f'unit_{unit}.cpp').read_text()
-        if unit == '0005':
-            raw = ui.ins.instrument_help(raw)
         body = ''
         for begin, end in spans:
             suffix = (f'{c_label(end)} c.pc = 0x1fff000u; return;\n' if (begin, end) in (OWNER, ITEM_SOURCE, SKILL_SOURCE) else
@@ -64,14 +64,6 @@ def make_slices(folder, output):
                 fragment = fragment.replace('goto L_0032A0D0;', 'goto L_0032A0AC;', 1)
             body += fragment + suffix
         if unit == '000C':
-            body = ui.ins.instrument_text_layout(body)
-            for pc in ui.ins.HOOKS:
-                label = c_label(pc) + '\n'
-                body = body.replace(label, label + f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n', 1)
-            for pc in (0x1321d4, 0x132cd8):
-                old = f'if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;'
-                if 'at1_ui_text::observe(' not in (ui.PROJECT / 'native/at1_text_overlay.cpp').read_text():
-                    body = body.replace(old, old.replace('at1_text', 'at1_ui_text') + '\n    ' + old, 1)
             body = body.replace('L_00131C90:\n', 'L_00131C90:\n    help_text_packet(c);\n', 1)
             body = body.replace('L_0013233C:\n', 'L_0013233C:\n    help_draw_begin(c);\n', 1)
             body = body.replace('#include "at1_text_layout.hpp"\n', '', 1)
@@ -137,24 +129,12 @@ class HelpGeometryTest(unittest.TestCase):
             out = Path(directory)
             elf = ui.ELF.read_bytes()
             ui.ins.PROFILE.validate(elf)
-            generated = ui.GENERATED
-            if os.environ.get('AT1_GENERATED') and not os.environ.get('AT1_WIDE_GENERATED'):
-                import instrument_text_units as text
-                raw = Path(os.environ['AT1_GENERATED'])
-                generated = Path(os.environ.get('AT1_PORTABLE_TEXT_STAGE', out/'text-stage'))
-                if not (generated/'at1-text-instrumentation.json').is_file():
-                    text.instrument(raw, generated, ui.ELF, text.snapshot(raw, ui.ELF))
-            sources = {f'unit_{unit}.cpp': (generated/f'unit_{unit}.cpp').read_text() for unit, *_ in ui.ins.HELP_AOT}
-            sources['unit_000C.cpp'] = (generated/'unit_000C.cpp').read_text()
-            ui.ins.validate_help(sources, ui.ins.PROFILE.validate(elf))
-            list_unit = sources['unit_0005.cpp']
-            instrumented = ui.ins.instrument_native_list(list_unit)
-            self.assertEqual(ui.ins.native_list_original(instrumented), list_unit)
-            changed = instrumented.replace('c.r[29].w[0] + 464u);\n        c.r[31]',
-                                           'c.r[29].w[0] + 656u);\n        c.r[31]', 1)
-            self.assertNotEqual(changed, instrumented)
-            with self.assertRaisesRegex(ValueError, 'Help inverse seam drift'):
-                ui.ins.native_list_original(changed)
+            raw = Path(os.environ.get('AT1_GENERATED', ui.GENERATED))
+            generated = out/'native-ui'
+            metadata = write_ui_text_fixture(generated,raw=raw,elf=ui.ELF)
+            self.assertEqual(metadata['hooks']['001171BC']['result'], 'call_true:00132AF0:001171BC')
+            stock = (raw/'unit_0005.cpp').read_bytes()
+            assert_raw_mutations_rejected(out,[('unit_0005.cpp',stock+b'\n')],raw=raw,elf=ui.ELF)
             slices, package, executable = out/'help.cpp', out/'help.at1ui', out/'help-cpu'
             descriptions = out/'descriptions.at1ui'
             make_slices(generated, slices)

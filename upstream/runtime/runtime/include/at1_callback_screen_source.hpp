@@ -9,16 +9,9 @@ namespace ps2::callback_screen_source {
 // These compact source authors are reachable through menu and display
 // callbacks. Their input records own the positions, colors and image index.
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x110080, 0x274, 0x195c81a4},
-        {0x1115e8, 0x1a0, 0x2f2d4ab9},
-        {0x94b470, 0x10, 0xc06b7e88},
-        {0x94b500, 0x20, 0x61887d09},
-    };
-    if (!source_witness::matches<source_witness::Proof::callback_screen, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::callback_screen>())
         throw std::runtime_error("Callback screen source changed");
 }
-[[noreturn]] inline void retired() {throw std::runtime_error("Retired callback screen continuation");}
 inline unsigned address(unsigned at,unsigned size) {
     at=ram_address::offset(at);
     if(!at || at>kRamSize-size)throw std::runtime_error("Invalid callback screen record");

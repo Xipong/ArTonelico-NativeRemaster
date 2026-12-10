@@ -81,101 +81,117 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         elf.write_bytes(b'invented source-chain identity, not a retail executable')
         (raw / 'unit_0000.cpp').write_text('// invented input\n')
         build = runner.module(PATH.with_name('build_windows.py'), '_source_chain_build_' + name)
-        stages = (('fastboot', 'at1-fastboot-instrumentation.json'), ('fmv', 'at1-fmv-instrumentation.json'),
-                  ('authored_effect', 'at1-authored-effect-instrumentation.json'),
-                  ('texture_label', 'at1-texture-label-instrumentation.json'))
-        (source / 'tools/aot_stage.py').write_bytes(PATH.with_name('aot_stage.py').read_bytes())
+        stages = build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES
+        native_plan = build.load_tool(PATH.with_name('native_plan.py'))
+        self.planned_modes = tuple(mode for mode in stages if mode in native_plan.PLANNED_STAGES)
+        legacy_modes = tuple(mode for mode in stages if mode not in native_plan.GENERATED_STAGES)
+        self.native_invocations = 0
+        emitted = ''.join('// native ' + mode + '\n' for mode in self.planned_modes).encode()
+        self.expected_source = ((raw / 'unit_0000.cpp').read_bytes() + emitted +
+                                ''.join('// ' + mode + '\n' for mode in legacy_modes).encode())
+        # Only the ELF fixture boundary changes. The compiler, producer order,
+        # immutable inventories and publication/reader validation are real.
+        compiler = (PATH.with_name('aot_stage.py').read_text() +
+                    '\nELF_SHA256 = ' + repr(runner.sha(elf)) +
+                    '\nELF_SIZE = ' + str(elf.stat().st_size) + '\n')
+        for dependency in PATH.parent.glob('*.py'):
+            (source / 'tools' / dependency.name).write_bytes(dependency.read_bytes())
+        (source / 'tools/aot_stage.py').write_text(compiler)
+        (raw / 'units.hpp').write_text('// invented declarations\n')
+        translator, entries = root / 'translator', root / 'entries.txt'
+        translator.write_bytes(b'invented native producer')
+        entries.write_text('100000\n')
+        runner.module(source / 'tools/aot_stage.py', '_fixture_raw_' + name).write_raw_translation_receipt(
+            raw, {'elf': runner.sha(elf), 'translator': runner.sha(translator),
+                  'entries': runner.sha(entries), 'flags': [], 'fixture': True})
+        # The producer's fixture plan replaces retail qualification only.
+        # Invocation identity, direct emission, inventory and publication use
+        # the production native-plan adapter and SOURCE runner unchanged.
+        plan = source / 'tools/native_plan.py'
+        with plan.open('a') as stream:
+            stream.write(textwrap.dedent('''\
+                \ndef plan_for(modes, image, *, stages):
+                    assert modes == tuple(mode for mode in stages if mode in PLANNED_STAGES)
+                    plan = ('invented native plan\\n' + '\\n'.join(modes) + '\\n').encode()
+                    return plan, {mode: {'format': 'at1-native-plan-v1',
+                                        'elf_sha256': sha(image), 'plan_sha256': sha(plan)}
+                                  for mode in modes}, {}
+                '''))
+
+        raw_inventory = {path.name: path.read_bytes() for path in raw.iterdir() if path.suffix in ('.cpp', '.hpp')}
+        def emit(command):
+            self.assertEqual(command[:4], [str(translator), str(elf), '--entries', str(entries)])
+            native = '--native-plan' in command
+            if native:
+                reference = Path(command[command.index('--raw-out') + 1])
+                reference.mkdir()
+                for name, body in raw_inventory.items():
+                    (reference / name).write_bytes(body)
+                self.native_invocations += 1
+                self.assertEqual(Path(command[command.index('--native-plan') + 1]).read_bytes(),
+                                 ('invented native plan\n' + '\n'.join(self.planned_modes) + '\n').encode())
+            generated = Path(command[command.index('--out') + 1])
+            generated.mkdir()
+            for name, body in raw_inventory.items():
+                (generated / name).write_bytes(body + (emitted if native and name == 'unit_0000.cpp' else b''))
+        self.generation_options = {'translator': translator, 'entries': entries, 'run': emit}
         script = textwrap.dedent('''\
-            from aot_stage import AotProducer, file_hashes, sha
-            def transform(stage, elf):
-                before = file_hashes(stage.inputs)
-                data = stage.inputs['unit_0000.cpp'] + ('// '+MODE+'\\n').encode()
-                files = {**stage.inputs, 'unit_0000.cpp':data}
+            from aot_stage import sha
+            def transform(stage, elf, **options):
+                before = sha(stage['unit_0000.cpp'])
+                data = stage['unit_0000.cpp'] + ('// '+MODE+'\\n').encode()
+                files = {**stage, 'unit_0000.cpp':data}
                 record = {'format':'invented-producer-v1', 'mode':MODE, 'elf_sha256':sha(elf.read_bytes()),
-                          'input':{'files':before}, 'files':file_hashes(files),
-                          'units':{'unit_0000.cpp':{'before':before['unit_0000.cpp'], 'after':sha(data)}}}
-                return stage.publish(files, record)
-            instrument = AotProducer(RESULT, transform, sidecar=None if MODE=='fastboot' else 'receipt',
-                                     require_header=False)
+                          'units':{'unit_0000.cpp':{'before':before, 'after':sha(data)}}}
+                return files, record
             ''')
-        for mode, result in stages:
+        for mode in legacy_modes:
             (source / 'tools' / ('instrument_' + mode + '_units.py')).write_text(
-                'MODE=' + repr(mode) + '\nRESULT=' + repr(result) + '\n' + script)
-        (source / 'tools/instrument_effect_asset_units.py').write_text('# invented asset dependency\n')
-        (source / 'tools/instrument_glyph_cache_units.py').write_text('# invented glyph dependency\n')
-        for name in ('screen_writers', 'timeline', 'pose'):
-            (source / f'tools/instrument_hse_{name}.py').write_text('# invented HSE dependency\n')
-        native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf),
-                  'canonical_native_sources': {'native/at1_native_ui.hpp': 'a' * 64}}
-        build.NATIVE_TRANSFORMS = stages
-        # This test has no texture-label assets. Its source description is an
-        # explicit fixture boundary; transform/receipt validation is unmocked.
-        build.TEXTURE_LABEL_NATIVE_SOURCES = {}
-        build.texture_label_source_files = lambda project: {
-            'tools/instrument_texture_label_units.py': runner.bound(project / 'tools/instrument_texture_label_units.py')}
+                'MODE=' + repr(mode) + '\n' + script)
+        native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf)}
         return build, source, runtime, raw, elf, obj, native
 
-    def test_source_chain_receipts_and_final_sidecars(self):
+    def test_source_compilation_and_evidence_share_one_receipt(self):
         args = self.source_chain()
         build, source, runtime, raw, elf, obj, native = args
-        final = runner.instrument_sources(*args)
+        final = runner.instrument_sources(*args, **self.generation_options)
         self.assertEqual(final, obj / 'generated')
-        self.assertNotIn('qualify_native_models', native)
-        self.assertEqual(native['authored_effect_hooks']['asset_instrumenter'],
-                         runner.bound(source / 'tools/instrument_effect_asset_units.py'))
-        self.assertEqual(native['authored_effect_hooks']['glyph_instrumenter'],
-                         runner.bound(source / 'tools/instrument_glyph_cache_units.py'))
-        previous_digest = runner.sha(raw / 'unit_0000.cpp')
-        for mode, filename in build.NATIVE_TRANSFORMS:
-            hooks = native[mode + '_hooks']
-            self.assertEqual(hooks['receipt'], {'path': str(final / filename), **runner.bound(final / filename)})
-            if mode == 'fastboot':
-                self.assertNotIn('binding', hooks)
-                previous_digest = hashlib.sha256((raw / 'unit_0000.cpp').read_bytes() + b'// fastboot\n').hexdigest()
-                continue
-            label = mode + '-hooks-binding.json'
-            self.assertEqual(hooks['binding'], {'path': str(final / label), **runner.bound(final / label)})
-            self.assertEqual((final / label).read_bytes(), (final / filename).read_bytes())
-            record = json.loads((final / filename).read_text())
-            self.assertFalse(any(name.endswith('-hooks-binding.json') for name in record['input']['files']))
-            unit = record['units']['unit_0000.cpp']
-            self.assertEqual(unit['before'], previous_digest)
-            previous_digest = unit['after']
-        self.assertEqual(runner.sha(final / 'unit_0000.cpp'), previous_digest)
+        path = final / 'at1-native-compilation.json'
+        self.assertEqual(native['native_compilation'], {'path': str(path), **runner.bound(path)})
+        self.assertEqual({p.name for p in final.iterdir()},
+                         {'unit_0000.cpp', 'units.hpp', path.name})
+        record = build.read_native_compilation(final, native, source)
+        modes = list(build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES)
+        self.assertEqual(list(record['stages']), modes)
+        self.assertEqual(self.native_invocations, 1)
+        self.assertEqual((final / 'unit_0000.cpp').read_bytes(), self.expected_source)
+        self.assertFalse(any(name.endswith('.json') for name in record['input']))
+        self.assertEqual(record['input'], record['raw']['files'])
+        self.assertEqual(record['output']['unit_0000.cpp'], runner.sha(final / 'unit_0000.cpp'))
         build.validate_transform_inputs(native)
         out = obj.parent / 'out'
         (out / 'source-verification.json').write_text(json.dumps(native))
         runner.write_evidence_archive(out, native)
         with zipfile.ZipFile(out / 'source-verification.zip') as archive:
-            for mode, filename in build.NATIVE_TRANSFORMS:
-                self.assertEqual(archive.read(filename), (final / filename).read_bytes())
-                binding = native[mode + '_hooks'].get('binding')
-                if binding:
-                    path = Path(binding['path'])
-                    self.assertEqual(archive.read(path.name), path.read_bytes())
-        self.assertFalse(any(out.glob('*-instrumentation.json')))
-        self.assertFalse(any(out.glob('*-hooks-binding.json')))
-        binding = final / 'authored_effect-hooks-binding.json'
-        binding.write_bytes(binding.read_bytes() + b' ')
-        with self.assertRaisesRegex(RuntimeError, 'authored_effect.*binding drift'):
+            self.assertEqual(set(archive.namelist()), {'source-verification.json', path.name})
+            self.assertEqual(archive.read(path.name), path.read_bytes())
+        path.write_bytes(path.read_bytes() + b' ')
+        with self.assertRaisesRegex(ValueError, 'native compilation receipt drift'):
             build.validate_transform_inputs(native)
 
-    def test_source_chain_refuses_changed_predecessor_receipt_and_snapshot(self):
-        for mutant, expected in (('receipt', 'authored_effect.*receipt drift'),
-                                 ('snapshot', 'authored_effect.*binding drift')):
+    def test_source_compilation_refuses_modified_receipt_or_generated_output(self):
+        for mutant, expected in (('receipt', 'selected receipt drift'),
+                                 ('output', 'final generated inventory drift')):
             with self.subTest(mutant=mutant):
                 args = self.source_chain(mutant)
                 build, source, runtime, raw, elf, obj, native = args
-                def changed(mode, hooks, log):
-                    if mode != 'texture_label':
-                        return
-                    if mutant == 'receipt':
-                        path = obj / 'generated' / dict(build.NATIVE_TRANSFORMS)['authored_effect']
-                    else:
-                        path = obj / 'generated' / 'authored_effect-hooks-binding.json'
-                    path.write_bytes(path.read_bytes() + b' ')
-                with self.assertRaisesRegex((ValueError, RuntimeError), expected):
-                    runner.instrument_sources(*args, completed=changed)
+                def changed(mode, metadata):
+                    if mode == 'screen':
+                        name = 'at1-native-compilation.json' if mutant == 'receipt' else 'unit_0000.cpp'
+                        path = obj / 'generated' / name
+                        path.write_bytes(path.read_bytes() + b' ')
+                with self.assertRaisesRegex(ValueError, expected):
+                    runner.instrument_sources(*args, **self.generation_options, completed=changed)
 
     def test_source_chain_requires_production_profile_and_bound_elf(self):
         args = self.source_chain()
@@ -185,7 +201,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                 original = native[key]
                 native[key] = value
                 with self.assertRaisesRegex(ValueError, 'bound native PC profile'):
-                    runner.instrument_sources(*args)
+                    runner.instrument_sources(*args, **self.generation_options)
                 native[key] = original
 
 
@@ -208,18 +224,18 @@ def test_real_source_runner_production_chain(tmp_path):
     native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': aot['elf_sha256'],
               'resource_manifest': build.resource_manifest_binding(project),
               'canonical_native_sources': build.validate_native_sources(runtime)}
-    final = runner.instrument_sources(build, project, runtime, raw, elf, obj, native)
-    for mode, filename in build.NATIVE_TRANSFORMS:
-        hooks = native[mode + '_hooks']
-        assert Path(hooks['receipt']['path']).parent == final
-        assert bool(hooks.get('binding')) == (build.load_native_producer(project / f'tools/instrument_{mode}_units.py').sidecar is not None)
+    final = runner.instrument_sources(build, project, runtime, raw, elf, obj, native,
+                                      translator=aot_path.parent / 'eerecomp',
+                                      entries=raw / 'bootstrap-entries.txt')
+    path = Path(native['native_compilation']['path'])
+    assert path.parent == final
+    record = build.read_native_compilation(final, native, project)
+    assert list(record['stages']) == list(build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES)
     assert build.validate_ui_profile_receipt(final, native, project)
-    slices, labels = build.validate_pipeline_receipts(final, runtime, native, project)
-    assert labels and slices['authored_effect']
-    binding = Path(native['authored_effect_hooks']['binding']['path'])
-    binding.write_bytes(binding.read_bytes() + b' ')
-    with pytest.raises(ValueError, match='input binding drift'):
-        build.validate_pipeline_receipts(final, runtime, native, project)
+    assert record['stages']['authored_effect'] and record['stages']['texture_label']
+    path.write_bytes(path.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='selected receipt drift'):
+        build.read_native_compilation(final, native, project)
 
 
 if __name__ == '__main__':

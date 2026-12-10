@@ -64,18 +64,33 @@ python -m pytest -q tests/rendering/presentation/test_retail_movie_playback.py \
 
 Runner собирает translator, проверяет японский `game-data/boot.elf` (или
 `--elf FILE`), берёт `.init`/`.fini` из `bootstrap_entries` и создаёт
-`aot/generated-raw` и `aot/receipt.json`. Для отдельных fixtures передайте
-`AT1_GENERATED` на этот raw каталог. Production PLAYER-дерево уже содержит
+`aot/generated-raw` с `at1-raw-ee-translation.json` и отчёт `aot/receipt.json`. Для отдельных fixtures передайте
+`AT1_GENERATED` на этот raw каталог, `AT1_TRANSLATOR` на собранный eerecomp и `AT1_ENTRIES` на использованный bootstrap-entries.txt. Production PLAYER-дерево уже содержит
 перехваты и непригодно для повторного преобразования. Подготовленный AOT
 передаётся через `--prepared-aot` с проверкой SHA-256 входов, компилятора и
 всех выходов. Фактические исходники и заголовки шести единиц компиляции определяет
 сам компилятор: dependency scan перед сборкой сверяется с её depfiles. При повторном
 использовании вновь проверяются эта зависимость от исходников, параметры компиляции,
 ELF, вычисленные bootstrap entries и флаги перевода. Изменение адаптера runtime или
-скрипта сборки само по себе не требует повторного EE-перевода. Текущий валидатор
-ресурсного потребителя каждый раз заново проверяет raw AOT; прежний результат его
-проверки не подменяет эту работу. Компилятор EE translator может быть GCC, runtime/VU
+скрипта сборки само по себе не требует повторного EE-перевода. При повторном использовании runner воспроизводит весь исходный перевод и сверяет каждый файл.
+При нативной генерации без кэша один разбор ELF обслуживает два независимых прохода: сначала
+чистый вывод через `--raw-out`, затем генерацию с нативным планом. Несовпадение любого
+исходного файла отменяет публикацию обоих результатов. Компилятор EE translator может быть GCC, runtime/VU
 используют Clang.
+
+[Общий fixture](../../tests/native_compilation_fixture.py) получает производственный
+префикс через `compilation` или `compile_until`. При изолированной проверке эффектов
+тест передаёт обработчику текущие файлы и исходный набор явно. Изолированный результат
+не является продуктом для PLAYER. Отказы при повреждении raw-файлов проверяются
+на входе общего компилятора. Проверки CPU продолжают исполнять выбранные реальные
+retail-функции и сохраняют явные границы внешних вызовов.
+
+Для ограниченных программ [`emit_fixture`](../../tests/aot_slices.py) принимает группы
+полуоткрытых диапазонов адресов ELF. Декодер использует обычную семантику переходов,
+слотов задержки и бюджета. Переход за пределы группы попадает в явный обработчик
+с исходным PC и глубиной вызова. Нельзя обрывать диапазон между переходом и слотом
+задержки. Проверку на синтетическом ELF можно запустить без файлов игры:
+`python -m pytest tests/runtime/test_recompiler_indexed_jump_table.py -k bounded_code`.
 
 - Проверить реальный ELF и композицию stages через [source bindings](../../tests/build_tools/test_game_source_bindings.py) и [instrumentation composition](../../tests/test_instrumentation_composition.py).
 - Проверить Qmap/пол до проекции через [transport](../../tests/rendering/geometry/test_qmap_atlas_transport.py) и [camera source](../../tests/rendering/geometry/test_field_camera_source.py).

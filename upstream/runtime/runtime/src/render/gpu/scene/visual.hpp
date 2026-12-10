@@ -54,6 +54,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::uint32_t setup_index{};
         std::shared_ptr<DecodedTexture> texture;
         bool self_source{}, destination{}, blends_previous_sprite{};
+        // Ordered source execution can read another already resolved bank.
+        // The source tape pins that bank through this synchronous recording.
+        At1VkTexture source{};
+        At1VkDescriptorSet material{};
     };
     struct Copy {
         scene_snapshot_batch::Rect source;
@@ -360,11 +364,37 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     void recording_submitted(const ::at1::vulkan_scene::VisualTarget &) const override;
     std::vector<Action> actions;
     using RasterSetup=std::array<std::uint32_t,kHwSetup>;
+    struct RasterInputs {
+        std::span<const Vtx> vertices;
+        std::span<const std::uint32_t> setups;
+        At1VkBuffer vertex_buffer{},setup_buffer{};
+        std::uint64_t setup_bytes{},view_offset{};
+        SceneBindings *bindings{};
+        std::shared_ptr<Geometry> plan;
+        bool clear_color{},clear_depth{};
+        scene_snapshot_batch::Rect render_area{};
+    };
+    struct RasterStats {
+        std::uint64_t passes{},draws{},joined{},snapshot_groups{},snapshot_shapes{},field_groups{},field_shapes{},field_bytes{};
+        std::uint64_t binding_creates{},binding_hits{};
+        std::array<std::uint64_t,3> copies{},copy_bytes{};
+        std::function<void(std::size_t,unsigned,unsigned)> snapshot;
+    };
+    // Both ordered and retained programs name the same raster operands. An
+    // ordered program borrows the sealed source upload for its encoder turn;
+    // a published program owns the immutable input ranges below.
+    std::optional<RasterInputs> source_raster;
     std::vector<RasterSetup> held_setups;
     std::vector<Vtx> held_vertices;
-    const auto &raster_vertices() const { return geometry_current ? geometry->source_vertices : held_vertices; }
+    std::span<const Vtx> raster_vertices() const {
+        return source_raster ? source_raster->vertices : geometry_current ?
+            std::span(geometry->source_vertices) : std::span(held_vertices);
+    }
     const auto &raster_setups() const { return geometry_current ? geometry->source_setups : held_setups; }
-    const RasterSetup &setup_for(const Draw &draw) const { return raster_setups()[draw.setup_index]; }
+    std::span<const std::uint32_t,kHwSetup> setup_for(const Draw &draw) const {
+        return source_raster ? std::span<const std::uint32_t,kHwSetup>(source_raster->setups.data()+std::size_t(draw.setup_index)*kHwSetup,kHwSetup) :
+            std::span<const std::uint32_t,kHwSetup>(raster_setups()[draw.setup_index]);
+    }
     void capture_fixed(const OwnedScene &source);
     void actions_changed() {
         paint_owner.lifetime.reset();paint_owner.submitted_output.reset();
@@ -372,7 +402,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         fixed_publication.reset();
         fixed_lifetimes=false;
     }
-    static bool same_setup(const RasterSetup &stored,const std::uint32_t *words,unsigned source_mode) {
+    static bool same_setup(std::span<const std::uint32_t,kHwSetup> stored,const std::uint32_t *words,unsigned source_mode) {
         return stored[51]==source_mode && std::equal(stored.begin(),stored.begin()+51,words) &&
             std::equal(stored.begin()+52,stored.end(),words+52);
     }
@@ -591,7 +621,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     }
     scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
-        std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr) const;
+        std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr,
+        RasterStats *stats=nullptr) const;
 
 };
 

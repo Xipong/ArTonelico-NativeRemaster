@@ -44,12 +44,14 @@ bool reverb_work_available() {
 
 }
 
-void omit_sound_module(Cpu &c) {
+bool omit_sound_module(Cpu &c) {
     const auto slot = c.r[4].w[0];
+    if (slot < 6 || slot > 11) return false;
     st32(0xa7d440 + 4 * slot, -1u);
     st32(0xa7d478 + 4 * slot, 0u);
     set32(c.r[2], 0);
     c.pc = c.r[31].w[0];
+    return true;
 }
 
 void initialize_sound(Cpu &c) {

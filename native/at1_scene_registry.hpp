@@ -163,6 +163,10 @@ inline bool initialize(Cpu &c) {
     }
     return false;
 }
+inline unsigned initialize_continuation(Cpu &c) {
+    return initialize(c) ? 0u : 0x1aed7cu;
+}
+
 inline void publish_player(Cpu &c) {
     set_source(0, c.r[4].w[0]);
     c.budget -= 3;

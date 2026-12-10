@@ -36,21 +36,23 @@ def test_actual_builder_executes_complete_native_profile(build_inputs, tmp_path,
     runtime = build_inputs['runtime']
     shutil.copytree(R, runtime, dirs_exist_ok=True)
     bw.stage_complete_native_runtime(runtime)
-    build_inputs['old'] = raw_aot
     build_inputs['elf'] = Path(os.environ['AT1_ELF'])
     units = sorted(raw_aot.glob('*.cpp'))
     build_inputs['compile']['units'] = {p.name: bw.FIXTURE_FLAGS.copy() for p in units}
     argv, _, destination, _ = bw.install_fake_windows_boundary(
-        build_inputs, tmp_path, monkeypatch, real_transforms=True, translation_source=raw_aot)
+        build_inputs, tmp_path, monkeypatch, real_transforms=True)
     assert build.main() == 0
     receipt = json.loads((destination / 'build-receipt.json').read_text())
     final = Path(receipt['generated'])
-    assert receipt['native_slices'] == build.validate_pipeline_receipts(final, runtime, receipt)[0]
+    record = build.read_native_compilation(final, receipt)
+    assert list(record['stages']) == list(ep.port.compilation_tools().NATIVE_STAGES)
+    original = json.loads((raw_aot / 'at1-raw-ee-translation.json').read_text())
+    assert record['input'] == record['raw']['files'] == original['files']
     assert any((final / unit.name).read_bytes() != unit.read_bytes() for unit in units)
     with (final / units[0].name).open('ab') as unit:
         unit.write(b'\n// changed after publication\n')
-    with pytest.raises(ValueError, match='selected generated tree'):
-        build.validate_pipeline_receipts(final, runtime, receipt)
+    with pytest.raises(ValueError, match='final generated inventory drift'):
+        build.read_native_compilation(final, receipt)
 
 
 def test_player_archive_preserves_native_resource_bytes(package_case):

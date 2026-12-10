@@ -5,16 +5,29 @@ import re
 import pytest
 
 from aot_slices import entry_pc_function, pc_dispatch
-from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
+from native_compilation_fixture import assert_raw_mutations_rejected, planned_sources
+from aot_stage import source_block as block
+from retail_render_probe import build_probe, check_case, retail_inputs
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
+SPANS = (
+    ('unit_0013.cpp', 0x14f1b0, 0x14f1f0),
+    ('unit_0013.cpp', 0x14f380, 0x14f3c0),
+    ('unit_008B.cpp', 0x32d5b8, 0x32d808),
+    ('unit_008B.cpp', 0x32f710, 0x32fa58),
+    ('unit_008D.cpp', 0x336480, 0x337098),
+    ('unit_008E.cpp', 0x33a060, 0x33b1f0),
+    ('unit_008E.cpp', 0x33b238, 0x33b7a8),
+    ('unit_008E.cpp', 0x33b9f8, 0x33bba0),
+)
+OWNERS = tuple(sorted({row[0] for row in SPANS}))
+
+
 def extract(raw, elf, out):
-    module = load_stage('instrument_hip_texture_units')
-    data = elf.read_bytes()
-    sources = {name: (raw/name).read_text() for name in module.OWNERS}
-    module.validate(sources, data)
+    sources = {name: (raw/name).read_text() for name in OWNERS}
+    compiled = planned_sources(raw, elf, ('resource',), output=out.parent)
     scopes = {
         'unit_0013.cpp': ((0x14f1b0, 0x14f200), (0x14f364, 0x14f3f8)),
         'unit_008D.cpp': ((0x336480, 0x337098),),
@@ -22,11 +35,11 @@ def extract(raw, elf, out):
     }
     bodies = {}
     for name, spans in scopes.items():
-        for variant, source in [('oracle', sources[name]), ('native', module.instrument_unit(sources[name], name, data))]:
-            bodies[variant, name] = '\n'.join(module.block(source, lo, hi)+
+        for variant, source in [('oracle', sources[name]), ('native', compiled[name])]:
+            bodies[variant, name] = '\n'.join(block(source, lo, hi)+
                 ('L_0014F200:\n    c.pc=0x14f200;return;\n' if hi==0x14f200 else '') for lo, hi in spans)
     calls = sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,', '\n'.join(bodies.values()))))
-    lines = [module.prefix(data), 'namespace proof {']
+    lines = ['#include "at1_hip_textures.hpp"', 'namespace proof {']
     lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in calls]
     lines += ['}', 'namespace extracted {using namespace ps2;using namespace proof;']
     for (variant, name), body in bodies.items():
@@ -38,12 +51,11 @@ def extract(raw, elf, out):
         lines += [f'void {variant}_{name[:-4]}(Cpu&c,unsigned pc){{constexpr unsigned depth=0;',
                   'dispatch_pc:' + dispatch, body, '}']
     lines += ['}', 'namespace proof {']
-    for name in module.OWNERS:
+    for name in OWNERS:
         lines += entry_pc_function('pc_' + name[:-4], sources[name],
                                    'throw std::runtime_error("unexpected HiP source dispatch entry");')
     lines += ['}']
     out.write_text('\n'.join(lines)+'\n')
-    return module, sources, data
 
 
 @pytest.fixture(scope='module')
@@ -67,15 +79,13 @@ def test_source_hip_texture_result(hip_source, case):
     check_case(hip_source, case, timeout=45)
 
 
-def test_changed_hip_texture_author_is_rejected(hip_author):
+def test_changed_hip_texture_author_is_rejected(hip_author, tmp_path):
     raw, elf = hip_author
-    module = load_stage('instrument_hip_texture_units')
-    data = elf.read_bytes()
-    sources = {name: (raw/name).read_text() for name in module.OWNERS}
-    module.validate(sources, data)
-    for name, first, last, *_ in module.SPANS:
-        changed = dict(sources)
-        body = module.block(sources[name], first, last)
-        changed[name] = sources[name].replace(body, body + '\n    c.budget -= 1;\n', 1)
-        with pytest.raises(ValueError):
-            module.validate(changed, data)
+    sources = {name: (raw/name).read_text() for name in OWNERS}
+    mutations = []
+    for name, first, last, *_ in SPANS:
+        body = block(sources[name], first, last)
+        changed = sources[name].replace(body, body + '\n    c.budget -= 1;\n', 1)
+        assert changed != sources[name]
+        mutations.append((name, changed.encode()))
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=raw, elf=elf)

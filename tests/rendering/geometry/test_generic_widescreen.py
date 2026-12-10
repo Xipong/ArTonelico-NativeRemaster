@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -14,30 +13,7 @@ def test_generic_widescreen(request, tmp_path, monkeypatch):
     if generated := os.environ.get('AT1_GENERATED_DIR'):
         monkeypatch.setenv('AT1_WIDE_GENERATED', generated)
     wide_stage = request.getfixturevalue('wide_stage')
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_name_text_units as names
-    import instrument_texture_label_units as labels
-    import instrument_ui_text_units as ui
-    import instrument_widescreen_units as wide
-
     elf = Path(os.environ['AT1_ELF'])
-    image = elf.read_bytes()
-    inputs = {name: (wide_stage / name).read_bytes() for name in wide.COMPOSITION_UNITS}
-    transformed, _ = wide.composition_transform(inputs, True)
-    profile = ui.active_profile()
-    prefix = '#include "at1_system_menu.hpp"\n' + ui.system_page_prefix(
-        ui.system_page_binding(profile, profile.validate(image)))
-    for label, units in [('standard', inputs), ('wide', transformed)]:
-        stage = tmp_path / label
-        stage.mkdir()
-        observed = prefix + ui.instrument_native_list(units['unit_0005.cpp'].decode())
-        (stage / 'unit_0005.cpp').write_text(observed)
-        shutil.copyfile(wide_stage / 'units.hpp', stage / 'units.hpp')
-        names.snapshot(stage, elf)
-        labels.validate_complete_consumers({
-            'unit_0005.cpp': names.consumer(observed),
-            'unit_0006.cpp': units['unit_0006.cpp'].decode(),
-        }, image)
 
     # Compile complete units. A call into an unrelated, unlinked guest routine
     # fails at runtime; there are no substitutes for the menu or text draw paths.

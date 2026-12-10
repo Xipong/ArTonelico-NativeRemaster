@@ -52,22 +52,7 @@ inline bool indexed(unsigned format) { return format==0x13 || format==0x14 || fo
 inline bool four_bit(unsigned format) { return format==0x14 || format==0x24 || format==0x2c; }
 
 inline bool source_matches() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x14f1b0, 0x40, 0x422ff37f},
-        {0x14f380, 0x40, 0x3727d455},
-        {0x32d5b8, 0x250, 0x2e1a9126},
-        {0x32f710, 0x348, 0x1efc6a89},
-        {0x336480, 0xc18, 0x6125380a},
-        {0x33a060, 0x1190, 0x594b01cc},
-        {0x33b238, 0x570, 0x2c8ae130},
-        {0x33b9f8, 0x1a8, 0xbb0a2d61},
-        {0x592cd0, 0x20, 0xbcab5600},
-        {0xa62f40, 0x10, 0xd6c7bac6},
-        {0xa63030, 0x20, 0x78f7b07a},
-        {0xa634b0, 0x24, 0xac203f51},
-        {0xa636b0, 0x1fc, 0x2cb0ff2d},
-    };
-    return source_witness::matches<source_witness::Proof::hip_textures, witnesses>();
+    return source_witness::matches<source_witness::Proof::hip_textures>();
 }
 inline void require_source() {
     if(!source_matches())unsupported("HiP texture source author changed");
@@ -437,6 +422,30 @@ inline void release(Cpu &c,unsigned handle) {
     if (std::erase_if(materials,[&](const auto &item){return item.second.lifetime==value->lifetime;}))
         ++material_binding_revision;
     pending.push_back({value,true,{}});assets.erase(found);c.r[2].d[0]=0;
+}
+
+// Retail plugin ABI. The game keeps allocation, error callbacks and handle
+// storage; the image owner replaces only the retired SDK packet operations.
+inline void section_image_source(Cpu &c) {
+    require_source();c.r[6].sd[0]=static_cast<std::int32_t>(c.r[16].w[0]+4);
+}
+inline void section_material_source(Cpu &c) {
+    require_source();c.r[4].sd[0]=static_cast<std::int32_t>(ld32(c.r[4].w[0]));
+}
+inline unsigned allocation_continuation(std::uint64_t handle,unsigned ready,unsigned failed) {
+    return handle?ready:failed;
+}
+inline unsigned complete_embedded_prepare(Cpu &c) {
+    if(c.r[2].d[0]) {c.r[31].d[0]=ld64(c.r[29].w[0]+80);return 0x336f68;}
+    st32(c.r[18].w[0]+24,c.r[17].w[0]);c.budget-=4;return 0x336f60;
+}
+template<unsigned Plugin,unsigned Handle> inline unsigned enqueue_plugin(Cpu &c,unsigned done,unsigned missing) {
+    c.r[Handle].sd[0]=static_cast<std::int32_t>(ld32(c.r[Plugin].w[0]+24));
+    if(!c.r[Handle].d[0])return missing;
+    enqueue(c,c.r[Handle].w[0]);return done;
+}
+inline void release_embedded(Cpu &c) {
+    release(c,c.r[17].w[0]);c.r[16].d[0]=0x0fffffffu;
 }
 inline Captured capture(const Samples &source) {
     const auto start=address(source.source,source.bytes);

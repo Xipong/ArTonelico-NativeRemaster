@@ -129,13 +129,13 @@ Look classify(const std::uint32_t *s, bool decodable) {
     return result;
 }
 
-bool resolve_screen_alpha(const std::uint32_t *r,const SceneRasterState &source,
+bool resolve_screen_alpha(const ScenePrimitive &r,const SceneRasterState &source,
                          std::array<std::uint32_t,kSetupWords> &resolved) {
     const auto *s=source.data();
-    const auto primitive=r[1]&255u, comparison=s[7]&7u;
+    const auto primitive=unsigned(r.kind()), comparison=s[7]&7u;
     if ((s[0]&(64u|2u))!=64u || comparison<=1 || primitive>1) return false;
-    const auto alpha=r[13]>>24;
-    if (primitive==0 && ((r[12]>>24)!=alpha || (r[14]>>24)!=alpha)) return false;
+    const auto alpha=r.rgba[1]>>24;
+    if (primitive==0 && ((r.rgba[0]>>24)!=alpha || (r.rgba[2]>>24)!=alpha)) return false;
     const bool pass=pc_material::passes_alpha(pc_material::AlphaCompare(comparison),alpha,s[8]&255u);
     resolved=source.words;
     resolved[7]=(s[7]&~7u)|unsigned(pass);

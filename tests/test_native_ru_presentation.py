@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[1]
 from native_ui_text_build import ui_text_sources
 sys.path.insert(0, str(ROOT/'tools'))
 from windows_toolchain import windows_env
-import instrument_text_units as instrument
 from test_native_text_overlay import native_slices, command, winpath
 
 
@@ -69,8 +68,8 @@ class RuPresentationTests(unittest.TestCase):
         cls.out=Path(os.environ['AGENT_OUT_DIR'])/cls.output_name
         cls.out.mkdir()
         cls.transformed=cls.out/'transformed'
-        cls.binding=instrument.snapshot(cls.baseline,cls.elf)
-        cls.receipt=instrument.instrument(cls.baseline,cls.transformed,cls.elf,cls.binding)
+        from native_compilation_fixture import compile_until
+        cls.receipt=compile_until(cls.transformed,'text',raw=cls.baseline,elf=cls.elf)
         cls.slices=native_slices(cls.transformed,cls.elf,cls.out/'generated_text_slices.hpp',instrumented=True)
         balloon_slices(cls.transformed,cls.out/'generated_balloon_slices.hpp')
 
@@ -107,7 +106,7 @@ class RuPresentationTests(unittest.TestCase):
         result=command([exe,winpath(self.elf),winpath(ROOT/'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf')],env=env)
         self.assertIn('actual GDI ellipsis advance=20',result.stdout)
         self.assertIn('PASS transformed native',result.stdout)
-        (self.out/'windows-receipt.json').write_text(json.dumps({'result':result.stdout,'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT/'native/at1_text_overlay.cpp',ROOT/'native/at1_font_raster.cpp',ROOT/'tools/instrument_text_units.py')},'hooks':self.receipt['hooks']},indent=2)+'\n')
+        (self.out/'windows-receipt.json').write_text(json.dumps({'result':result.stdout,'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT/'native/at1_text_overlay.cpp',ROOT/'native/at1_font_raster.cpp',ROOT/'tools/native_plan.py')},'hooks':self.receipt['hooks']},indent=2)+'\n')
         print(result.stdout)
 
 

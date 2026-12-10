@@ -6,7 +6,6 @@ bounded stubs, never replacements for a geometry or packet-producing consumer.
 """
 from __future__ import annotations
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 import re
@@ -14,8 +13,8 @@ import shlex
 import shutil
 import struct
 import subprocess
-import sys
 import pytest
+from native_compilation_fixture import compilation
 from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -23,24 +22,19 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def test_actual_common_named_balloon_resource_closure(tmp_path):
     elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
-    baseline = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
+    baseline = private_path('generated/retail-2f0a3fe2', 'AT1_GENERATED')
     include = ROOT/'upstream/runtime/runtime/include'
     if elf is None or baseline is None or not elf.is_file() or not baseline.is_dir():
         pytest.skip('private exact retail ELF/AOT required; no game data downloaded')
-    spec = importlib.util.spec_from_file_location('wide_named_hooks', ROOT/'tools/instrument_widescreen_units.py')
-    wide = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(wide)
-    output = tmp_path/'wide'
-    wide.instrument(baseline, output, elf, wide.snapshot(baseline, elf))
-    # Auxiliary consumers are NOT trusted merely because a fresh snapshot exists.
-    sys.path.insert(0, str(ROOT/'tools'))
-    import instrument_dialogue_pointer_units as dialogue
-    for unit, digest in AUXILIARY_PINS.items():
-        original = (baseline/f'unit_{unit}.cpp').read_bytes()
-        if unit == '0010':
-            original = dialogue.original_unit('unit_0010.cpp', original.decode()).encode()
-        assert hashlib.sha256(original).hexdigest() == digest
-    text = {u: (output/f'unit_{u}.cpp').read_text() for u in ('0005','0006','0007','0008','000F','0010')}
+    product = compilation('widescreen', raw=baseline, elf=elf)
+    predecessor = compilation('text', raw=baseline, elf=elf)
+    # The dialogue owner was reviewed as raw; its auxiliary consumers were
+    # reviewed after text instrumentation. Both witnesses keep their pins.
+    for files, pins in ((product.original, RAW_AUXILIARY_PINS),
+                        (predecessor.files, TEXT_AUXILIARY_PINS)):
+        for unit, digest in pins.items():
+            assert hashlib.sha256(files[f'unit_{unit}.cpp']).hexdigest() == digest
+    text = {u: product.files[f'unit_{u}.cpp'].decode() for u in ('0005','0006','0007','0008','000F','0010')}
     def part(u, lo, hi):
         t = text[u]
         return t[t.index(f'L_{lo:08X}:'):t.index(f'L_{hi:08X}:')]
@@ -134,6 +128,7 @@ void unit_0001(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unexp
     binary = tmp_path/'named-consumers'
     result = subprocess.run([*cxx,'-std=c++20', '-iquote', ROOT / 'tests','-O1','-Wall','-Wextra','-Werror',
         '-Wno-unused-label','-Wno-unused-parameter','-I'+str(ROOT/'native'),'-I'+str(include),
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),
         str(ROOT/'native/at1_widescreen.cpp'),str(slices),str(main),'-o',str(binary)],capture_output=True,text=True,timeout=120)
     assert result.returncode == 0, result.stderr
     actual = subprocess.run([str(binary),str(elf)],capture_output=True,text=True,timeout=30)
@@ -141,12 +136,12 @@ void unit_0001(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unexp
     assert 'PASS common named balloon' in actual.stdout
 
 
-AUXILIARY_PINS = {
+TEXT_AUXILIARY_PINS = {
     '0006': '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934',
     '0007': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6',
     '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
-    '0010': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7',
 }
+RAW_AUXILIARY_PINS = {'0010': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7'}
 
 HARNESS = r'''
 namespace ps2 {

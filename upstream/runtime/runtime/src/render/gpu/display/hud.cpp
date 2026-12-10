@@ -8,13 +8,13 @@ std::atomic<std::uint64_t> g_hud_accepted{0};
 
 std::atomic<std::uint64_t> g_hud_refused{0};
 
-SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &source,
+hw::SceneTextureBinding scene_sprite_image(const at1::hud_source::TextureSource &source,
                                       const std::uint32_t *setup,const std::uint32_t *mip,
                                       const at1::hd::Request &request,const screen_source::CaptionPaint *caption) {
     if (!(setup[0]&2u) || !source) return {};
-    if (source.surface) return {{},{},{},{},source.surface};
+    if (source.surface) return {{},source.surface};
     const auto texture=bind_native_image(setup,mip,source.image,source.palette);
-    return {source.image,source.palette,texture,caption_replacement(request,texture,caption),0};
+    return {texture,0,caption_replacement(request,texture,caption)};
 }
 
 bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source,
@@ -41,7 +41,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
             std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
             make_setup(state,state.prim,setup);make_mip(state,state.prim,mip);
             const auto source_image=scene_sprite_image(image_source,setup,mip,request,caption);
-            if(!source_image.texture)return refused();
+            if(!source_image.image)return refused();
             const auto clamp_axis=[](unsigned mode,unsigned lo,unsigned hi,double a,double b) {
                 if(mode==3)return false; // region-repeat needs a different sampler
                 return mode!=2 || (std::min(a,b)>=lo && std::max(a,b)<=hi+1.0);
@@ -65,7 +65,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
                 const auto bottom=std::ceil(std::max(uv.top,uv.bottom));
                 if(left<0 || top<0 || right>1024 || bottom>1024 || left>=right || top>=bottom)return refused();
                 const at1::hd::TextureRect required{unsigned(left),unsigned(top),unsigned(right-left),unsigned(bottom-top)};
-                const auto snapshot=g_hd.snapshot_native(request,*source_image.texture,required);
+                const auto snapshot=g_hd.snapshot_native(request,*source_image.image,required);
                 if(!snapshot)return refused();
                 const auto &r=snapshot->source_rect;
                 const at1::hud_canvas::TextureView texture{snapshot->pixels,snapshot->width,snapshot->height,

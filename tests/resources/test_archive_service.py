@@ -11,7 +11,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_resource_units as resource
+from aot_slices import block
+from native_compilation_fixture import compilation
 from game_source_bindings import ElfImage
 
 
@@ -19,14 +20,12 @@ def test_archive_service_at_actual_aot_entry(tmp_path):
     elf, generated = os.getenv('AT1_ELF'), os.getenv('AT1_GENERATED')
     if not elf or not generated:
         pytest.skip('set AT1_ELF and AT1_GENERATED to the original archive bindings')
-    source = (Path(generated) / 'unit_0000.cpp').read_text()
+    product = compilation('resource', raw=Path(generated), elf=Path(elf))
+    source = product.files['unit_0000.cpp'].decode()
     image = ElfImage(Path(elf).read_bytes())
-    resource.validate_archive(source, image)
-    (tmp_path / 'at1_pack_members.hpp').write_bytes(resource.packed_index(image))
-    source = resource.instrument_packed_lookup(source)
-    source = resource.instrument_archive(source)
+    (tmp_path / 'at1_pack_members.hpp').write_bytes(product.files['at1_pack_members.hpp'])
     spans = ((0x10257c, 0x102598), (0x102610, 0x102748), (0x1027c8, 0x102ef8))
-    body = ''.join(resource.block(source, lo, hi) for lo, hi in spans)
+    body = ''.join(block(source, lo, hi) for lo, hi in spans)
     labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
     cases = [m[0] for m in re.finditer(r'case \d+u: goto (L_[0-9A-F]+);', source) if m[1] in labels]
     assert not (set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels)

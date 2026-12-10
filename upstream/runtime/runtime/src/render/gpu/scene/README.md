@@ -13,12 +13,23 @@ units; they do not depend on textual inclusion of another `.cpp`.
 | Motion prefixes and visual publication | `motion.cpp` |
 | Material bindings and UV residency | `bindings.cpp` |
 | World material proofs and native draw recording | `world_material.cpp`, `world_draw.cpp` |
-| Retained history, sampling and command recording | `visual_history.cpp`, `visual_sampling.cpp`, `visual_record.cpp` |
-| Ordered source command recording | `source_record.cpp` |
+| History, sampling and shared raster program execution | `visual_history.cpp`, `visual_sampling.cpp`, `visual_record.cpp` |
+| Ordered source resource events and program admission | `source_record.cpp` |
 | Shared cache lifetime and diagnostics | `state.cpp`, `diagnostics.cpp` |
 
 Private headers describe raster, world, retained-scene, surface and recording
-types. They keep the existing ownership contracts. Namespace-scope caches are
+types. `native_targets` owns every color bank and its draw/depth proof; `SC.writer`
+selects that same owner. Retaining or resuming a writer never transfers its
+generation or copies bank metadata. The generation supplies its viewport and
+formats, while the selected picture owns publication metadata. Portrait and
+party groups derive their role from the color identity. Namespace-scope caches are
 defined once in `state.cpp`, in their original initialization order. Function-local caches retain their lazy initialization.
 Fixtures that inspect those internals include `internal.hpp` and link the same
 production translation units as PLAYER.
+
+Source raster groups and retained scenes execute the same `OwnedScene` actions.
+The ordered source lends its sealed vertex/setup upload and reuses an encoding
+scope's descriptor cache and preparation workspace. A retained scene owns its
+immutable operands and history key. Destination snapshots, Field planning,
+depth comparison, material binding and draw joining have one executor; source
+resource events and visual-time sampling retain their distinct ordering rules.

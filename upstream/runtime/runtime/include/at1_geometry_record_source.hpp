@@ -8,16 +8,7 @@
 
 namespace ps2::geometry_record_source {
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x135e0c, 0x1c0, 0x993fc8d4},
-        {0x135fcc, 0x1f0, 0x99ef6710},
-        {0x1361bc, 0xd4, 0x2844516d},
-        {0x136290, 0xf4, 0xb180d8eb},
-        {0x154d84, 0x10c, 0xba656de7},
-        {0xa770d8, 0x38, 0xbf6d9a15},
-        {0x9927a8, 0x20, 0x5a7f5bf5},
-    };
-    if (!source_witness::matches<source_witness::Proof::geometry_record, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::geometry_record>())
         throw std::runtime_error("Native projected geometry record changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {

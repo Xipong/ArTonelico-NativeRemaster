@@ -60,12 +60,12 @@ int main(){
  menu::HostView view;view.section=ps2::at1_system_menu::Section::audio;view.unchanged=true;
  namespace ui=at1::pc_settings;
  auto page=ui::build(view,0);
- assert(page.rows[0]=="> Output (restart): Default");
- for(const auto &row:page.rows)assert(row.find("volume")==std::string::npos);
+ assert(page.rows[0]==U"> Выход (рестарт): системный");
+ for(const auto &row:page.rows)assert(row.find(U"громк")==std::u32string::npos);
  assert(ui::layout(view).count==3 && ui::layout(view).actions[2]==menu::Command::basic);
  view.soundtrack_available=true;
  assert(ui::layout(view).actions[2]==menu::Command::soundtrack);
- for(const auto &row:ui::build(view,0).rows)assert(row.find("volume")==std::string::npos);
+ for(const auto &row:ui::build(view,0).rows)assert(row.find(U"громк")==std::u32string::npos);
 }
 '''
   with tempfile.TemporaryDirectory() as d:

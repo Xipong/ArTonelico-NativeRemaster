@@ -2,24 +2,20 @@
 import os, sys, hashlib
 from pathlib import Path
 from items_kernel_sources import run_items_kernel, shop_coordinator_source
+from native_compilation_fixture import compilation
 import test_shop_pointer as base
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-import instrument_recipe_pointer_units as recipe
-import instrument_pointer_units as pointer
 
 def main():
  elf,cpp=base.build_cpp();raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
- src={u:(raw/f'unit_{u}.cpp').read_text() for u in ('0005','0006','0007','0077','0082')}
+ product=compilation('recipe_pointer',raw=raw,elf=elf)
+ src={u:product.files[f'unit_{u}.cpp'].decode() for u in ('0005','0006','0007','0077','0082')}
+ pins=old.PINS|{'0077':'d70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288',
+                '0082':'0204c88621c6a6d7f6f464e7a82b821192a8304673200cc226dcaeab99af8b13'}
  for u in src:
-  expected=(recipe.UNIT_SHA256|recipe.TARGET_UNIT_SHA256).get(f'unit_{u}.cpp',old.PINS.get(u))
-  assert hashlib.sha256(src[u].encode()).hexdigest()==expected,u
- read=pointer.desktop_selector_read('ld32((c.r[15].w[0] - 5584u))')
- replacement=f'    set32(c.r[15], {read});\n'
- before=pointer.DESKTOP_INCLUDE+src['0007'].replace(pointer.READ_PREFIX+pointer.READ+pointer.AND,pointer.READ_PREFIX+replacement+pointer.AND,1)
- src['0007']=recipe.transform_unit('unit_0007.cpp',before,desktop_modal=True)
- src['0082']=recipe.transform_unit('unit_0082.cpp',src['0082'],desktop_modal=True)
+  assert hashlib.sha256(product.original[f'unit_{u}.cpp']).hexdigest()==pins[u],u
  specs=[('0077','buy_qty',0x2dc5e8,0x2dc650),('0077','sell_qty',0x2dcf9c,0x2dd004),('0082','quantity_draw',0x30944c,0x309598),('0082','quantity_input',0x3093d4,0x30944c),('0082','quantity_hide',0x3095e4,0x30961c),('0007','numeric',0x11f7e4,0x11fa80),('0007','increase',0x11fa80,0x11fb28),('0007','decrease',0x11fb28,0x11fbf0),('0007','reset_descriptors',0x11d770,0x11d94c),('0006','template_draw',0x119060,0x119088),('0005','template_loop',0x1163b0,0x116420)]
  declarations=''.join(f'void {n}(Cpu&,unsigned,unsigned);\n' for u,n,a,b in specs)
  cpp=shop_coordinator_source(cpp,declarations)

@@ -1363,6 +1363,8 @@ inline void retire_allocation(unsigned allocation) noexcept {
     const auto address=ram_address::offset(allocation);
     if(address<ram_address::kSize-stage_offset)stage_lists.retire(address+stage_offset);
 }
+inline void retire_source(unsigned stage) { stage_lists.retire(stage); }
+inline void publish_source(unsigned stage) { stage_lists.publish(stage); }
 inline void reset_source() noexcept { stage_lists.clear(); }
 inline void source_state(state::Stream &stream) { stage_lists.state(stream); }
 inline unsigned layer_count(unsigned stage) { return unsigned(stage_lists.depth_switches(stage).size()); }

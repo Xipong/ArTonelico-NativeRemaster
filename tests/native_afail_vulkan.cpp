@@ -100,17 +100,15 @@ void retained_screen_overwrite_pixels() {
     hw::scene_prepare();
     const auto encoder=at1VkBeginEncoding(g_device);
     std::array<unsigned,3*w*h> pixels{},before_clear{};
-    const auto usage=At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst;
-    const auto buffer=make_buffer(sizeof pixels,usage),before=make_buffer(sizeof before_clear,usage);
+    const vulkan_test::Readback buffer(g_device,sizeof pixels),before(g_device,sizeof before_clear);
     hw::scene_encode(encoder,1);
-    copy_native_planes(encoder,before);
+    copy_native_planes(encoder,before.get());
     hw::scene_encode(encoder,~0u);
-    copy_native_planes(encoder,buffer);
-    submit_replay(encoder,"submit retained Screen coverage");
+    copy_native_planes(encoder,buffer.get());
+    const auto producing=submit_replay(encoder,"submit retained Screen coverage");
     hw::scene_submitted();
-    need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read retained Screen coverage");
-    need(read_replay_buffer(before,sizeof before_clear,before_clear.data()),"read intervening physical writes");
-    at1VkBufferRelease(before);at1VkBufferRelease(buffer);
+    need(buffer.read(sizeof pixels,pixels.data(),producing),"read retained Screen coverage");
+    need(before.read(sizeof before_clear,before_clear.data(),producing),"read intervening physical writes");
     constexpr auto touched=4*w+42;
     need((before_clear[0]&0xffffffu)==0x7c1428u && before_clear[touched]==0xe1375359u &&
          before_clear[touched+w*h]==500 && before_clear[touched+2*w*h]==std::bit_cast<unsigned>(500.f/16777216.f),
@@ -165,17 +163,16 @@ void run_afail(const char *output) {
         hw::scene_encode(encoder, i);
 
     constexpr std::size_t plane_bytes = w * h * sizeof(unsigned);
-    const auto buf = make_buffer(plane_bytes * plane_count, At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst);
-    copy_native_planes(encoder,buf);
+    const vulkan_test::Readback buf(g_device,plane_bytes*plane_count);
+    copy_native_planes(encoder,buf.get());
     const auto commands = at1VkEncoderFinish(encoder);
-    at1VkSubmit(g_device, 1, &commands);
+    const auto producing=at1VkSubmit(g_device,1,&commands);
     hw::scene_submitted();
     at1VkCommandBufferRelease(commands);
     at1VkEncoderRelease(encoder);
 
     std::array<unsigned, 3 * w * h> actual{};
-    need(read_replay_buffer(buf, sizeof actual, actual.data()), "native attachment readback");
-    at1VkBufferRelease(buf);
+    need(buf.read(sizeof actual,actual.data(),producing), "native attachment readback");
 
     // Independent pixel oracle: coverage at sample centres, followed by
     // the GS attachment write truth table. No edge can hit the diagonal

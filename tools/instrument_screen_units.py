@@ -1,73 +1,57 @@
 #!/usr/bin/env python3
 """Final native screen stage: source values replace all retired draw transport."""
 from __future__ import annotations
-import argparse
-import json
 import re
 from pathlib import Path
 
-from instrument_graphics_boot_units import instrument_unit as boot
-from instrument_frame_finish_units import instrument_unit as frame_finish
-from instrument_animated_strip_units import instrument_unit as animated_strip
-from instrument_graphics_sdk_units import instrument_unit as sdk
-from instrument_texture_construction_units import instrument_unit as construction
-from instrument_texture_lifecycle_units import instrument_unit as texture_lifecycle
-from instrument_projected_units import instrument_unit as projected
-from instrument_capture_surface_units import instrument_unit as capture
-from instrument_screen_ui_units import instrument_unit as ui
-from instrument_screen_ui_leaf_units import instrument_unit as ui_leaf
-from instrument_screen_font_units import instrument_unit as font
-from instrument_screen_primitive_units import instrument_unit as primitive
-from instrument_hse_transform import instrument_unit as hse_transform
-from instrument_hse_pose import instrument_unit as hse_pose
-from instrument_screen_surface_geometry_units import instrument_unit as surface_geometry
-from instrument_screen_backdrop_units import instrument_unit as backdrop
-from instrument_screen_material_units import instrument_unit as material
-from instrument_screen_record_units import instrument_unit as screen_record
-from instrument_screen_ribbon_units import instrument_unit as ribbon
-from instrument_screen_callback_units import instrument_unit as callback_screen
-from instrument_geometry_record_units import instrument_unit as geometry_record
-from instrument_effect_mesh_units import instrument_unit as effect_mesh
-from instrument_retired_graphics_units import instrument_unit as retired_graphics
-from instrument_vram_retirement_units import instrument_unit as vram_retirement
-from instrument_texture_residency_units import instrument_unit as residency
-from instrument_graphics_sdk_units import RETIRED as SDK_RANGES
-from instrument_vram_retirement_units import RETIRED as VRAM_RANGES
-from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
-from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
-from instrument_retired_graphics_units import FONT_RANGES, MATERIAL_RANGES
-from aot_stage import AotProducer, ELF_SHA256, file_hashes, plain_path, require_retail_elf, sha
+import instrument_animated_strip_units as animated_strip
+import instrument_effect_mesh_units as effect_mesh
+import instrument_geometry_record_units as geometry_record
+import instrument_hse_pose as hse_pose
+import instrument_hse_transform as hse_transform
+import instrument_projected_units as projected
+import instrument_screen_backdrop_units as backdrop
+import instrument_screen_primitive_units as primitive
+import instrument_screen_ribbon_units as ribbon
+import instrument_screen_ui_leaf_units as ui_leaf
+import instrument_screen_ui_units as ui
+from native_screen_plan import SDK_RANGES, VRAM_RANGES, FONT_RANGES, MATERIAL_RANGES, PLACEMENT_RANGES, TEXTURE_EVICTION_RANGE
+from aot_stage import ELF_SHA256, plain_path, require_retail_elf, sha
 
-RECEIPT='at1-screen-instrumentation.json'
-PREDECESSOR='at1-texture-label-instrumentation.json'
-AUTHORS = (boot, frame_finish, texture_lifecycle, construction, capture, material, screen_record,
-           ribbon, callback_screen, geometry_record, animated_strip, projected, font, primitive,
-           surface_geometry, ui, ui_leaf, backdrop, effect_mesh, retired_graphics, residency, sdk,
-           vram_retirement)
+# Keep the dependency order for authors sharing a unit. Untouched units
+# never enter the text transform; the retired-call proof still reads them.
+AUTHORS = {}
+for module, units in ((ribbon, ribbon.UNITS), (geometry_record, geometry_record.SPANS),
+                      (animated_strip, animated_strip.UNITS), (projected, projected.SPANS),
+                      (primitive, primitive.UNITS), (ui, ui.SPANS), (ui_leaf, ui_leaf.UNITS),
+                      (backdrop, backdrop.SPANS), (effect_mesh, effect_mesh.SPANS),
+                      (hse_transform, hse_transform.UNITS),
+                      (hse_pose, hse_pose.UNITS)):
+    for unit in units:
+        AUTHORS.setdefault(unit, []).append(module.instrument_unit)
+
 MODULES=(
  'tools/aot_stage.py','tools/game_source_bindings.py',
- 'tools/instrument_vram_retirement_units.py','upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
- 'tools/instrument_texture_residency_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
+ 'upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
+ 'upstream/runtime/runtime/include/at1_texture_manager.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
- 'tools/instrument_frame_finish_units.py','upstream/runtime/runtime/include/at1_frame_finish_source.hpp',
+ 'upstream/runtime/runtime/include/at1_frame_finish_source.hpp',
  'upstream/runtime/runtime/include/at1_game_cadence.hpp',
  'tools/instrument_animated_strip_units.py','upstream/runtime/runtime/include/at1_animated_strip_source.hpp',
  'tools/instrument_geometry_record_units.py','upstream/runtime/runtime/include/at1_geometry_record_source.hpp',
- 'tools/instrument_screen_callback_units.py','upstream/runtime/runtime/include/at1_callback_screen_source.hpp',
+ 'upstream/runtime/runtime/include/at1_callback_screen_source.hpp',
  'tools/instrument_screen_ribbon_units.py','upstream/runtime/runtime/include/at1_ribbon_source.hpp',
- 'tools/instrument_graphics_sdk_units.py','upstream/runtime/runtime/include/at1_graphics_sdk_source.hpp',
+ 'upstream/runtime/runtime/include/at1_graphics_sdk_source.hpp',
  'tools/instrument_effect_mesh_units.py','upstream/runtime/runtime/include/at1_mesh_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_depth.hpp',
- 'tools/instrument_retired_graphics_units.py',
- 'tools/instrument_capture_surface_units.py','upstream/runtime/runtime/include/at1_capture_source.hpp',
+ 'upstream/runtime/runtime/include/at1_capture_source.hpp',
  'tools/instrument_screen_backdrop_units.py','upstream/runtime/runtime/include/at1_backdrop_source.hpp',
- 'tools/instrument_graphics_boot_units.py','upstream/runtime/runtime/include/at1_graphics_boot_source.hpp',
- 'tools/instrument_texture_construction_units.py','upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
- 'tools/instrument_texture_lifecycle_units.py',
+ 'upstream/runtime/runtime/include/at1_graphics_boot_source.hpp',
+ 'upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
  'tools/instrument_projected_units.py','upstream/runtime/runtime/include/at1_projected_source.hpp',
- 'tools/instrument_screen_record_units.py','upstream/runtime/runtime/include/at1_screen_record_source.hpp',
+ 'upstream/runtime/runtime/include/at1_screen_record_source.hpp',
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',
- 'tools/instrument_screen_surface_geometry_units.py','upstream/runtime/runtime/include/at1_surface_geometry_source.hpp',
+ 'upstream/runtime/runtime/include/at1_surface_geometry_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_surface_source.hpp','upstream/runtime/runtime/include/at1_surface_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_graph_state.hpp',
  'native/at1_surface_resources.hpp',
@@ -78,7 +62,7 @@ MODULES=(
  'upstream/runtime/engine/include/at1/effect_trig.hpp',
  'upstream/runtime/runtime/include/at1_model_transform.hpp',
  'native/at1_battle_pointer.hpp',
- 'tools/instrument_screen_ui_units.py','tools/instrument_screen_font_units.py','tools/instrument_screen_material_units.py',
+ 'tools/instrument_screen_ui_units.py',
  'upstream/runtime/runtime/include/at1_screen_source.hpp','upstream/runtime/runtime/include/at1_ui_screen.hpp',
  'upstream/runtime/runtime/include/at1_ui_texture_source.hpp','upstream/runtime/runtime/include/at1_font_source.hpp',
  'upstream/runtime/runtime/include/at1_screen_material_source.hpp',
@@ -98,64 +82,46 @@ def validate_retired_calls(files):
         ('SDK font', FONT_RANGES), ('SDK material', MATERIAL_RANGES),
         ('SDK entry', SDK_RANGES), ('VRAM owner', VRAM_RANGES),
         ('texture placement', PLACEMENT_RANGES),
-        ('texture eviction', ((EVICTION_FIRST, EVICTION_LAST),)),
+        ('texture eviction', (TEXTURE_EVICTION_RANGE,)),
     )
     retired = {}
     for family, ranges in families:
         for first, last in ranges:
             for pc in range(first, last, 4):
                 retired.setdefault(pc, family)
-    units = {name: data.decode('ascii') if isinstance(data, bytes) else data
+    # Scan the admitted ASCII directly. Only units that own a retired PC can
+    # contribute a dispatch slot; callers and scheduler PCs can occur anywhere.
+    owners = {f'unit_{(pc - 0x100000) >> 14:04X}.cpp' for pc in retired}
+    units = {name: data.encode('ascii') if isinstance(data, str) else data
              for name, data in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name)}
-    slots = {(name[:-4], slot): int(pc, 16) for name, text in units.items()
-             for slot, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', text)}
-    for name, text in units.items():
-        # Source witnesses quote pre-transform calls that no longer execute.
-        code = re.sub(r'^// AT1_SOURCE[^\n]*\n', '', text, flags=re.M) if '// AT1_SOURCE' in text else text
-        targets = {slots.get(call) for call in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u', code)}
-        targets.update(int(pc, 16) for pc in re.findall(r'\bc\.pc\s*=\s*0x([0-9a-fA-F]+)', code))
+    slots = {(name[:-4].encode(), slot): pc for name in owners & units.keys()
+             for slot, label in re.findall(rb'case (\d+)u: goto L_([0-9A-F]{8});', units[name])
+             if (pc := int(label, 16)) in retired}
+    for name, code in units.items():
+        if b'// AT1_SOURCE' in code:
+            code = re.sub(rb'^// AT1_SOURCE[^\n]*\n', b'', code, flags=re.M)
+        targets = {slots.get(call) for call in re.findall(rb'(unit_[0-9A-F]{4})\(c,\s*(\d+)u', code)}
+        targets.update(int(pc, 16) for pc in re.findall(rb'c\.pc\s*=\s*0x([0-9a-fA-F]+)', code))
         for pc in targets - {None}:
             if (family := retired.get(pc & ~3)) is not None:
                 raise ValueError(f'retired {family} still has a source caller: {name}:{pc:#x}')
 
 
-def transform(stage, elf):
+def transform(files, elf):
     data = require_retail_elf(plain_path(elf).read_bytes())
-    files = stage.inputs
-    if PREDECESSOR not in files:raise ValueError('native screen predecessor missing or stage already applied')
-    before = file_hashes(files)
-    predecessor=json.loads(files[PREDECESSOR])
-    if predecessor.get('format')!='at1-texture-label-unit-output-v3' or predecessor.get('input',{}).get('elf_sha256')!=ELF_SHA256 or \
-       {**predecessor.get('files',{}),PREDECESSOR:before[PREDECESSOR]}!=before:
-        raise ValueError('native screen complete predecessor binding drift')
     results=dict(files)
-    for name,value in files.items():
-        if not name.startswith('unit_') or not name.endswith('.cpp'):continue
-        original=value.decode('ascii')
-        source=original
-        for author in AUTHORS:
+    for name, value in files.items():
+        if not (authors := AUTHORS.get(name)):
+            continue
+        original = source = value.decode('ascii')
+        for author in authors:
             source = author(name, source, data)
-        source=hse_transform(name,source)
-        source=hse_pose(name,source)
         if source is not original:
             results[name]=source.encode('ascii')
     validate_retired_calls(results)
     project=Path(__file__).resolve().parents[1]
     record={'format':'at1-screen-unit-output-v1',
-            'input':{'elf_sha256':ELF_SHA256,'files':before},
+            'input':{'elf_sha256':ELF_SHA256},
             'instrumenter_sha256':sha(Path(__file__).read_bytes()),
-            'module_sources':module_sources(project),
-            'files':stage.output_hashes(results, before)}
-    return stage.publish(results, record)
-
-
-instrument = AotProducer(RECEIPT, transform)
-
-
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    for name in ('input','output','elf'):parser.add_argument('--'+name,required=True,type=Path)
-    args=parser.parse_args();record=instrument(args.input,args.output,args.elf)
-    print('Native screen authors:',len(record['files']))
-
-if __name__=='__main__':main()
+            'module_sources':module_sources(project)}
+    return results, record

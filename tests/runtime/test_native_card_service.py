@@ -1,11 +1,14 @@
 import hashlib
 import os
 from pathlib import Path
-import re
 import subprocess
 import zipfile
 
 import pytest
+
+from aot_slices import unit_source
+from native_compilation_fixture import compilation
+from aot_stage import source_block
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime'
@@ -60,23 +63,11 @@ def test_native_card_save_load(tmp_path, witness, kind):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_card_retail_aot(raw_aot, tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_card_units as card
-    import instrument_controller_units as controller
-
-    elf = Path(os.environ['AT1_ELF']).read_bytes()
-    card.authenticate_elf(elf)
-    raw_module = (raw_aot / 'unit_0002.cpp').read_text()
-    after_controller = controller.translate_unit('0002', raw_module)
-    module = card.omit_driver(after_controller)
-    with pytest.raises(ValueError, match='card AOT loader drift'):
-        card.omit_driver(raw_module)
-
-    raw_sdk = (raw_aot / 'unit_0094.cpp').read_text()
-    sdk = card.translate_unit(raw_sdk)
-    for name, body in [('unit_0002.cpp', module), ('unit_0094.cpp', sdk)]:
-        (tmp_path / name).write_text(body)
+def test_card_retail_aot(raw_aot, tmp_path):
+    product = compilation('card', raw=raw_aot)
+    sdk = product.files['unit_0094.cpp'].decode()
+    for name in ('unit_0002.cpp', 'unit_0094.cpp'):
+        (tmp_path / name).write_bytes(product.files[name])
     build('-fsyntax-only', '-I' + str(raw_aot), tmp_path / 'unit_0002.cpp', tmp_path / 'unit_0094.cpp')
 
     # Execute the real authored presence, directory and completion wrappers.
@@ -84,19 +75,15 @@ def test_card_retail_aot(raw_aot, tmp_path, monkeypatch):
     raw_menu = (raw_aot / 'unit_000E.cpp').read_text()
 
     def selected_unit(number, source, spans):
-        labels = [card.label(lo).strip().rstrip(':') for lo, _ in spans]
-        switch = [re.search(r'^    case \d+u: goto ' + label + r';$', source, re.M)[0]
-                  for label in labels]
-        body = [card.span(source, lo, hi) for lo, hi in spans]
-        return '\n'.join([f'void unit_{number}(Cpu &c, std::uint32_t entry, std::uint32_t depth) {{',
-                          '    switch (entry) {', *switch, '    default: std::abort();', '    }', *body, '}'])
+        body = ''.join(source_block(source, lo, hi) for lo, hi in spans)
+        return unit_source(source, number, body)
 
     menu = selected_unit('000E', raw_menu, ((0x13A504, 0x13A528), (0x13B208, 0x13B250),
                                            (0x13AE84, 0x13AF28), (0x13A60C, 0x13A654)))
     libmc2 = selected_unit('0094', sdk, ((0x351F38, 0x352068), (0x3527C8, 0x352870), (0x352870, 0x352898)))
     source = tmp_path / 'authored_card_menu.cpp'
     source.write_text('\n'.join(('#include "units.hpp"', '#include "at1_card_service.hpp"',
-                                 '#include <cstdlib>', 'namespace gen { using namespace ps2;',
+                                 '#include <stdexcept>', 'namespace gen { using namespace ps2;',
                                  menu, libmc2, '}', '')))
     executable = tmp_path / 'authored-card-menu'
     build_witness(executable, '-DAT1_CARD_MENU_WITNESS', '-Wno-unused-label', '-I' + str(raw_aot), source)

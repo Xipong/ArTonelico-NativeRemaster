@@ -1,8 +1,115 @@
 """Compile independent native fixture translation units, then link in source order."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import os
 from pathlib import Path
+import shlex
 import subprocess
 from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+ROOT = Path(__file__).resolve().parents[1]
+WARNINGS = ('-Wall', '-Wextra', '-Werror')
+SECTIONS = ('-ffunction-sections', '-fdata-sections')
+SANITIZERS = ('-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie')
+
+
+@dataclass(frozen=True)
+class NativeProgram:
+    """One executable recipe; pytest and standalone consumers use the same build.
+
+    Paths are relative to the checkout, unless already absolute. The recipe is
+    immutable and contains no build output, so unrelated tests never share a
+    writable executable or depend on the caller's working directory.
+    """
+    sources: tuple
+    includes: tuple = ()
+    flags: tuple = ()
+    link: tuple = ()
+    compiler: str = 'c++'
+    compiler_env: str | None = 'CXX'
+    sanitize_env: str | None = None
+    sdl: bool = False
+    timeout: int = 120
+
+    def build(self, binary, *, jobs=2, link_timeout=None):
+        compiler = shlex.split(os.environ.get(self.compiler_env, self.compiler)
+                               if self.compiler_env else self.compiler)
+        if not compiler:
+            raise ValueError('native fixture compiler is empty')
+        flags = ['-std=c++20', *map(str, self.flags)]
+        if self.sanitize_env and os.environ.get(self.sanitize_env) == '1':
+            flags.extend(SANITIZERS)
+        libraries = list(self.link)
+        if self.sdl:
+            from sdl_host_build import sdl_flags
+            options, dependencies = sdl_flags()
+            flags.extend(options)
+            libraries.extend(dependencies)
+        flags.extend('-I' + str(ROOT / path) for path in self.includes)
+        # Sanitizer runtimes and threading are required at both compiler and
+        # linker boundaries; linker-only switches must not reach -c with -Werror.
+        libraries[:0] = [flag for flag in flags if flag.startswith(('-fsanitize=', '-Wl,'))
+                          or flag in ('-pthread', '-no-pie')]
+        flags = [flag for flag in flags if not flag.startswith('-Wl,') and flag != '-no-pie']
+        binary = Path(binary)
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        return build_fixture(binary, [ROOT / source for source in self.sources], compiler,
+                             flags, libraries, jobs=jobs, compile_timeout=self.timeout,
+                             link_timeout=self.timeout if link_timeout is None else link_timeout)
+
+    def test(self, *, args=(), environment=(), expect=(), timeout=30):
+        """Create a normal pytest function while leaving its C++ oracle untouched."""
+        def execute(tmp_path):
+            binary = self.build(tmp_path / 'native-case')
+            arguments = args(tmp_path) if callable(args) else args
+            run_native(binary, *arguments, environment=environment, expect=expect, timeout=timeout)
+        return execute
+
+    def fixture(self):
+        """Share the immutable executable across cases in one pytest module."""
+        import pytest
+
+        @pytest.fixture(scope='module')
+        def executable(tmp_path_factory):
+            return self.build(tmp_path_factory.mktemp('native-program') / 'program')
+        return executable
+
+
+def run_native(binary, *args, environment=(), drop_prefixes=(), expect=(), timeout=30, cwd=None):
+    """One subprocess boundary for CPU and GPU oracles, with complete diagnostics."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(drop_prefixes)}
+    env.update(environment() if callable(environment) else environment)
+    result = subprocess.run([binary, *map(str, args)], capture_output=True, text=True,
+                            timeout=timeout, env=env, cwd=cwd)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for marker in expect:
+        assert marker in result.stdout, result.stdout + result.stderr
+    print(result.stdout, end='')
+    return result
+
+
+class NativeTestCase(TestCase):
+    """Keep unittest case identities while sharing their native program lifetime."""
+    environment = ()
+
+    @classmethod
+    def setUpClass(cls):
+        directory = TemporaryDirectory(prefix='native-case-')
+        cls.addClassCleanup(directory.cleanup)
+        programs = (cls.program,) if isinstance(cls.program, NativeProgram) else cls.program
+        cls.executables = tuple(program.build(Path(directory.name) / str(index))
+                                for index, program in enumerate(programs))
+        cls.executable = cls.executables[0]
+
+
+def native_case(*args, cases=None, **options):
+    def execute(self):
+        for binary in self.executables:
+            for arguments in cases if cases is not None else (args,):
+                with self.subTest(program=binary.name, arguments=arguments):
+                    run_native(binary, *arguments, environment=self.environment, **options)
+    return execute
 
 
 def compile_objects(sources, compiler, flags, objects_dir, *, jobs=2, compile_timeout=240, dependencies=False):

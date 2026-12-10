@@ -78,7 +78,7 @@ void descriptor_batch(unsigned format) {
         queue(item);
     }
     const auto encoder=encode();
-    oracle(read(encoder,SC.gen->color,SC.gen->depth),expected,format,
+    oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),expected,format,
         "distinct fog/clamp/alpha descriptors with overlapping depth ties",3);
 }
 
@@ -95,7 +95,7 @@ void descriptor_depth() {
     saturated.z=(1u<<16)-1u; // authored Z16 clamps before the common D32 conversion
     const std::array expected{saturated,full};
     queue(first);queue(second);
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT32,
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,
         "per-descriptor Z16 saturation followed by Z24 depth",2);
 }
 
@@ -113,7 +113,7 @@ void retained_descriptors() {
         expected.push_back(describe(item,40+i,2));
         queue(item);recipes.push_back(std::move(item));
     }
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT32,
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,
         "original distinct material descriptors",3);
     const auto left=take_world_capture(base.source.frame);
 
@@ -125,7 +125,7 @@ void retained_descriptors() {
         camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
         queue(item);
     }
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT32,
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,
         "next original distinct material descriptors",3,camera_shift);
     const auto right=take_world_capture(recipes.front().source.frame);
     const auto staging=make_gen(width,height,width,height);
@@ -158,7 +158,7 @@ void retained_descriptors() {
         auto &item=recipes[i];item.source.frame=3;item.source.source.camera.sample=3;
         changed.push_back(describe(item,80+i,2,replacement));queue(item);
     }
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),changed,PSMCT32,
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),changed,PSMCT32,
         "later source descriptors and image revision",3,camera_shift);
     gpu::retire_images(base.layer.image);
     hw::scene_world_retire_range(unsigned(base.source.resource),1);

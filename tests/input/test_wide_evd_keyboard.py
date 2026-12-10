@@ -9,7 +9,6 @@ from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 from sdl_host_build import sdl_flags
 
 from test_desktop_pointer_coordinator import ROOT, checked, transformed
-from test_native_pointer import HARNESS as POINTER_FIXTURE
 
 
 def part(unit, start, end):
@@ -55,9 +54,7 @@ def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed
         code = unit.read_text().split(f'L_{pc:08X}:\n', 1)[1]
         hook = next(line for line in code.splitlines()[:5] if '::session().before_instruction(' in line)
         bodies += f'void {name}(Cpu &c) {{\n{hook}\n}}\n'
-    fixture = POINTER_FIXTURE.split('void fixture() {', 1)[1].split('Event event(', 1)[0]
-    fixture = fixture.replace('std::fill(ram.begin(),ram.end(),0);', '')
-    (tmp_path / 'wide_evd_slices.inc').write_text('void fixture() {' + fixture + bodies)
+    (tmp_path / 'wide_evd_slices.inc').write_text(bodies)
     runtime = ROOT / 'upstream/runtime'
     source = ROOT / 'native'
     binary = tmp_path / 'wide-evd'

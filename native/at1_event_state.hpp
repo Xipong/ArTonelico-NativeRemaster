@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1/event.hpp"
+#include "at1_event_vm.hpp"
 #include "ps2/fpu.hpp"
 #include <array>
 #include <cstdint>
@@ -52,8 +53,6 @@ struct WaitSlot {
         return static_cast<std::int16_t>(--remaining) <= 0;
     }
 };
-
-enum class OverlayLayer : std::uint8_t { foreground, world, background };
 
 struct Overlay {
     std::uint32_t current{}, target{}, velocity{};

@@ -10,6 +10,7 @@ import re
 import subprocess
 
 import pytest
+from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -22,13 +23,13 @@ def original_model_fixture(tmp_path_factory):
     if not generated or not elf.is_file():
         pytest.skip('exact original AT1_ELF and raw AT1_GENERATED required')
     sys.path.insert(0, str(ROOT / 'tools'))
-    import instrument_text_units as text_units
-    import instrument_widescreen_units as wide
+    from aot_stage import ELF_SIZE, ELF_SHA256
+    from ui_source_oracle import wide_features
     data = elf.read_bytes()
-    assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
+    assert len(data) == ELF_SIZE and hashlib.sha256(data).hexdigest() == ELF_SHA256
     digests = {
         '000B': 'b0e6a28749830c236883a1c58ee27d0d05a161338bd8b0cb74bc99532aba1aa6',
-        '0013': wide.COMPOSITION_UNITS['unit_0013.cpp'],
+        '0013': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
         '0014': '0caf6b81a85f1db6e42d12d6c127fb5c06af2602ecb4899441ed2b2f459a8a61',
         '0015': 'dae468eb77a96afc69a7fd1f94ef6b7c83f111a2dc71bf317f309e62f72ad304',
         '0073': '04679c3553a307ad9f944d3476edbcb8d9eeca2ee2d32fc9ce280ad01e878cba',
@@ -40,10 +41,7 @@ def original_model_fixture(tmp_path_factory):
     }
     raw = {unit: (Path(generated) / f'unit_{unit}.cpp').read_text() for unit in digests}
     for unit, digest in digests.items(): assert hashlib.sha256(raw[unit].encode()).hexdigest() == digest
-    text_folder = tmp_path / 'text-aot'
-    text_units.instrument(generated, text_folder, elf, text_units.snapshot(generated, elf))
-    files = {name: (text_folder / name).read_bytes() for name in wide.COMPOSITION_UNITS}
-    transformed, _ = wide.composition_transform(files, apply=True)
+    _, transformed = wide_features(raw=Path(generated), elf=elf)
 
     def span(unit, start, end):
         text = raw[unit]

@@ -10,7 +10,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_screen_ui_leaf_units as source
-import instrument_texture_residency_units as residency
+from native_compilation_fixture import planned_sources
 
 
 def test_native_ui_leaf_source(tmp_path):
@@ -19,11 +19,13 @@ def test_native_ui_leaf_source(tmp_path):
     if not folder or not elf.is_file():pytest.skip('requires authenticated retail AT1_GENERATED and AT1_ELF')
     image=elf.read_bytes()
     assert hashlib.sha256(image).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-    old=(Path(folder)/'unit_0005.cpp').read_text();new=source.instrument_unit('unit_0005.cpp',old,image)
-    new=residency.instrument_unit('unit_0005.cpp',new,image)
+    name='unit_0005.cpp'
+    old=(Path(folder)/name).read_text()
+    ready=planned_sources(folder,elf,('texture_readiness',))
+    new=source.instrument_unit(name,ready[name],image)
     code=''
     for role,value in [('retail',old),('native',new)]:
-        for i,(first,last,_) in enumerate(source.SPANS):
+        for i,(first,last) in enumerate(source.SPANS):
             part=source.part(value,first,last)
             labels=re.findall(r'^L_([0-9A-F]+):',part,re.M)
             cases=''.join(f'case 0x{pc}:goto L_{pc};\n' for pc in labels)

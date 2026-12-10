@@ -102,4 +102,18 @@ inline bool apply_hidden(Cpu &c,unsigned context,unsigned placement,bool depth_l
     return true;
 }
 
+inline unsigned first_rejected(unsigned nested, bool depth, unsigned context) {
+    return at1_field_rooms::rooms.first_rejected(nested, depth, context);
+}
+
+inline unsigned next_rejected(unsigned placement) {
+    return at1_field_rooms::rooms.next_rejected(placement);
+}
+
+inline bool visit_hidden(Cpu& c, bool depth) {
+    if (!apply_hidden(c, c.r[17].w[0], c.r[16].w[0], depth)) return false;
+    if (!depth) set32(c.r[16], next_rejected(c.r[16].w[0]));
+    return true;
+}
+
 } // namespace ps2::at1_qmap_material

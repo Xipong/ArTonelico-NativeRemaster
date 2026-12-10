@@ -15,7 +15,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_ui_text_units as ui
+import native_ui_plan as ui
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation
+from ui_source_oracle import ui_features, observer_prefix
+from ui_retail_ranges import BATTLE_NUMBER_AOT, BATTLE_NUMBER_DATA
 
 
 def test_battle_number_font_revisions(tmp_path):
@@ -31,34 +34,28 @@ def test_battle_number_font_revisions(tmp_path):
 
 def sources(folder):
     return {f'unit_{n}.cpp': (folder / f'unit_{n}.cpp').read_text()
-            for n in {n for n, *_ in ui.BATTLE_NUMBER_AOT}|{'0001'}}
+            for n in {n for n, *_ in BATTLE_NUMBER_AOT}|{'0001'}}
 
 
-def test_battle_number_guards(raw_aot):
+def test_battle_number_guards(raw_aot, tmp_path):
     raw = sources(raw_aot)
     image = ui.PROFILE.validate(Path(os.environ['AT1_ELF']).read_bytes())
-    ui.validate_battle_numbers(raw, image)
-    for unit, lo, _, _ in ui.BATTLE_NUMBER_AOT:
+    mutations=[]
+    for unit, lo, _ in BATTLE_NUMBER_AOT:
         name = f'unit_{unit}.cpp'
         changed = dict(raw)
         changed[name] = changed[name].replace(f'L_{lo:08X}:\n', f'L_{lo:08X}:\n    c.budget -= 1;\n', 1)
-        with pytest.raises(ValueError):
-            ui.validate_battle_numbers(changed, image)
-    class Changed:
-        def __init__(self, address): self.address = address
-        def read(self, address, size):
-            data = bytearray(image.read(address, size))
-            if address == self.address: data[-1] ^= 1
-            return bytes(data)
-    for address, _, _ in ui.BATTLE_NUMBER_DATA:
-        with pytest.raises(ValueError, match='battle number source data drift'):
-            ui.validate_battle_numbers(raw, Changed(address))
-    for help_layout in (False, True):
-        original = raw['unit_0005.cpp']
-        transformed = ui.instrument_native_list(original, help_layout=help_layout)
-        assert ui.native_list_original(transformed) == original
-        with pytest.raises(ValueError):
-            ui.native_list_original(transformed.replace(ui.BATTLE_NUMBER_INCLUDE, ui.BATTLE_NUMBER_INCLUDE * 2))
+        mutations.append((name,changed[name].encode()))
+    assert_raw_mutations_rejected(tmp_path,mutations,raw=raw_aot)
+    data = Path(os.environ['AT1_ELF']).read_bytes()
+    for address, size, _ in BATTLE_NUMBER_DATA:
+        changed = bytearray(data)
+        changed[address - 0xff000 + size - 1] ^= 1
+        with pytest.raises(ValueError, match='unsupported actual ELF'):
+            ui.PROFILE.validate(bytes(changed))
+    files, metadata = ui_features(raw_aot)
+    assert metadata['hooks']['001163E4']['callee'] == 'ps2::ui_binding::numbers'
+    assert 'ps2::ui_binding::numbers' in observer_prefix(0x1163e4, files, compilation('text',raw=raw_aot).original)
 
 
 # Ranges are disjoint original basic blocks. The source guard above authenticates
@@ -78,7 +75,7 @@ RANGES = {
 }
 
 
-def extracted(raw):
+def extracted(raw, prefix):
     result, targets = [], {}
     for unit, ranges in RANGES.items():
         source = raw[f'unit_{unit}.cpp']
@@ -87,7 +84,7 @@ def extracted(raw):
         # The production insertion is tested verbatim at its resumable label.
         if unit == '0005':
             body = body.replace('L_001163E4:\n', 'L_001163E4:\n    fixture_list_entry(c);\n    if (fixture_native) {\n' +
-                                ui.native_list_insertion() + '    }\n', 1)
+                                prefix + '    }\n', 1)
         labels = set(re.findall(r'^(L_[A-F0-9]+):', body, re.M))
         entries = [(int(entry), label) for entry, label in
                    re.findall(r'case (\d+)u: goto (L_[A-F0-9]+);', source) if label in labels]
@@ -120,14 +117,16 @@ def extracted(raw):
 
 def test_native_battle_number_source(raw_aot, tmp_path):
     raw = sources(raw_aot)
-    ui.validate_battle_numbers(raw, ui.PROFILE.validate(Path(os.environ['AT1_ELF']).read_bytes()))
-    source = (ROOT / 'tests/ui/native_battle_numbers_source.cpp').read_text().replace('// GENERATED_BODIES', extracted(raw))
+    files, _ = ui_features(raw_aot)
+    (tmp_path/'at1_ui_bindings.hpp').write_bytes(files['at1_ui_bindings.hpp'])
+    prefix = observer_prefix(0x1163e4, files, compilation('text',raw=raw_aot).original)
+    source = (ROOT / 'tests/ui/native_battle_numbers_source.cpp').read_text().replace('// GENERATED_BODIES', extracted(raw, prefix))
     cpp, binary = tmp_path / 'battle-source.cpp', tmp_path / 'battle-source'
     cpp.write_text(source)
     flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1' else []
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/ui', '-mavx2', '-O1', '-g',
                     *flags, '-I' + str(ROOT / 'upstream/runtime/runtime/src/render/gpu'),
-                    '-I' + str(ROOT / 'tests'),
+                    '-I' + str(ROOT / 'tests'), '-I' + str(tmp_path),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
                     '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     '-I' + str(ROOT / 'upstream/runtime/engine/include'),

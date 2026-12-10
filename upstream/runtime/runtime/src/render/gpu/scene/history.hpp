@@ -69,12 +69,12 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
 // source-over form has unit weight. CT24 preserves destination alpha even
 // when it varies per sample. On a fresh black clear coverage is immaterial.
 bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
-                           const OwnedScene::RasterSetup &setup);
+                           std::span<const std::uint32_t,kHwSetup> setup);
 
 // Check the emitted CT24 rectangle: its projection must cover the actual
 // drawable, and its RGB must be independent of the preserved alpha and Z.
 std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
-        std::span<const Vtx> vertices,const OwnedScene::RasterSetup &setup,
+        std::span<const Vtx> vertices,std::span<const std::uint32_t,kHwSetup> setup,
         unsigned width,unsigned height,unsigned logical_w,unsigned logical_h);
 
 // A fixed selection owns its action roster and paint receipt. Its published

@@ -10,15 +10,14 @@ import pytest
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
-import instrument_menu_keyboard_units as menu
+from native_compilation_fixture import compilation, emit_features
 import instrument_screen_backdrop_units as backdrop
 
 
 def test_retail_backdrop_source(raw_aot,tmp_path):
     elf=Path(os.environ['AT1_ELF'])
-    raw={n:(raw_aot/f'unit_{n}.cpp').read_text() for n in ('000C','000D')}
-    menu.original_unit('unit_000D.cpp',raw['000D'])
-    assert hashlib.sha256(raw['000C'].encode()).hexdigest()=='0cdb320001361f4c284a4b169fb4998122697429742410763670cd10bacae09f'
+    admitted = compilation('text', raw=raw_aot, elf=elf)
+    raw = {n: admitted.original[f'unit_{n}.cpp'].decode() for n in ('000C', '000D')}
     def body(unit,spans,extra='',text=None):
         text=raw[unit] if text is None else text
         chunks = []
@@ -32,9 +31,8 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
         return f'void unit_{unit}(Cpu &c,unsigned entry,unsigned depth) {{switch(entry) {{{"".join(cases)}{extra}default: throw std::runtime_error("foreign AOT entry");}}\n{code}\n}}\n'
     constructors=body('000C',[(0x133d20,0x133e94)])
     baseline=body('000D',[(0x134590,0x1348d0),(0x134d30,0x1351ac)],'case 131u:transfer(c);return;')
-    retired={f'unit_{n}.cpp':v.encode() for n,v in raw.items()}
-    retired['unit_000D.cpp']=menu.bind_backdrop_sources(menu.transform_unit('unit_000D.cpp',raw['000D'])).encode()
-    menu.retire_backdrop_transfers(retired)
+    files, _ = emit_features(admitted, elf, ('menu_keyboard',))
+    retired = {f'unit_{n}.cpp': files[f'unit_{n}.cpp'] for n in raw}
     for name in retired:
         retired[name]=backdrop.instrument_unit(name,retired[name].decode(),elf.read_bytes()).encode()
     native_paint=body('000D',[(0x134590,0x1348d0)],text=retired['unit_000D.cpp'].decode())
@@ -89,10 +87,10 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
 def test_retail_backdrop_owner_and_rgb_pack(raw_aot,tmp_path):
     import instrument_screen_ui_units as ui
     elf=Path(os.environ['AT1_ELF']);data=elf.read_bytes()
-    raw={n:(raw_aot/f'unit_{n}.cpp').read_text() for n in ('0002','0004','000C','000D')}
-    observed={f'unit_{n}.cpp':v.encode() for n,v in raw.items()}
-    observed['unit_000D.cpp']=menu.bind_backdrop_sources(menu.transform_unit('unit_000D.cpp',raw['000D'])).encode()
-    menu.retire_backdrop_transfers(observed)
+    admitted = compilation('text', raw=raw_aot, elf=elf)
+    raw = {n: admitted.original[f'unit_{n}.cpp'].decode() for n in ('0002','0004','000C','000D')}
+    files, _ = emit_features(admitted, elf, ('menu_keyboard',))
+    observed = {f'unit_{n}.cpp': files[f'unit_{n}.cpp'] for n in raw}
     observed['unit_0004.cpp']=ui.instrument_unit('unit_0004.cpp',raw['0004'],data).encode()
     for name in observed:
         observed[name]=backdrop.instrument_unit(name,observed[name].decode(),data).encode()

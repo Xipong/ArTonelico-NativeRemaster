@@ -3,6 +3,7 @@
 #include "at1_battle_targets.hpp"
 #include "at1_battle_initiative.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 
 namespace ps2::at1_battle_targets {
@@ -196,5 +197,86 @@ inline void choose_random(std::uint32_t guest_plan, bool filtered) {
     if (id >= 0) plan.append(id);
 }
 
-inline void finish(Cpu &cpu) { cpu.pc = cpu.r[31].w[0]; }
+// A nested effect may compact the roster or reuse an ID. Retain the
+// incarnation of the actor and only the side of the finishing-blow target.
+inline void remember_action(Cpu& c) {
+    set32(c.r[20], ld32(c.r[18].w[0] + 36));
+    c.r[20].w[1] = effect_incarnation(c.r[19].w[0], c.r[20].w[0]);
+    if (c.r[21].w[0]) set32(c.r[21], 1u + (ld32(c.r[21].w[0] + 32) == 1));
+}
+
+inline bool resume_action(Cpu& c) {
+    const auto battle = c.r[19].w[0];
+    auto& id = c.r[20];
+    // Older checkpoints still carry the retail -1 sentinel.
+    if (id.sw[0] < 0) id.sd[0] = at1_battle_initiative::encounter.acting(battle);
+    if (id.w[1] && id.w[1] != effect_incarnation(battle, id.w[0])) return false;
+    set32(c.r[18], current_actor(battle, id.sw[0], c.r[18].w[0]));
+    if (!c.r[18].w[0]) return false;
+    set32(c.r[15], ld32(c.r[18].w[0] + 32));
+    return true;
+}
+
+inline unsigned target_side(unsigned actor) { return actor <= 2 ? actor - 1 : ld32(actor + 32); }
+
+inline void retain_source(Cpu& c) {
+    if (c.r[23].w[0]) c.r[23].d[0] = retain_effect_source(c.r[23].w[0]);
+}
+
+inline bool reacquire(Cpu& c, unsigned actor, unsigned lane, bool restore_result) {
+    set32(c.r[actor], effect_recipient(lane, c.r[actor].w[0]));
+    if (c.r[actor].w[0]) return true;
+    if (restore_result) c.r[2].d[0] = c.r[20].d[0];
+    return false;
+}
+
+inline void start_encounter(unsigned battle) {
+    begin(battle);
+    at1_battle_initiative::encounter.begin(battle);
+}
+
+inline void end_encounter() {
+    const auto battle = ld32(battle_pointer);
+    at1_battle_initiative::encounter.end(battle);
+    encounter.end(battle);
+}
+
+inline void clear(unsigned address) { encounter.require(address).clear(); }
+inline void clear_committed(unsigned address) { encounter.require(address).clear_committed(); }
+inline void append(unsigned address, int actor) { encounter.require(address).append(Id(actor)); }
+inline void focus(unsigned address, int actor) { encounter.require(address).focus(actor); }
+inline unsigned available(unsigned base, unsigned offset) {
+    return encounter.require(base + offset).ordered(Order::ascending_x).size();
+}
+inline unsigned count(unsigned base, unsigned offset) {
+    return encounter.require(base + offset).committed().size();
+}
+inline int committed(unsigned address, unsigned cursor) {
+    return encounter.require(address).committed_at(cursor);
+}
+inline void selected(Cpu& c) { c.r[2].sd[0] = encounter.require(c.r[4].w[0]).selected(); }
+inline void first(Cpu& c) { c.r[2].sd[0] = committed(c.r[4].w[0], 0); }
+inline void advance(Cpu& c) { set32(c.r[2], next(c.r[4].w[0], c.r[5].w[0])); }
+inline void mode(Cpu& c) { c.r[2].sd[0] = authored_mode(std::int16_t(ld16(c.r[4].w[0]))); }
+inline void current(Cpu& c, int selector) { c.r[2].d[0] = build_current(c.r[4].w[0], selector); }
+inline void team(Cpu& c) { c.r[2].d[0] = automatic_team_mask(c.r[4].w[0], c.r[5].sw[0]); }
+inline void build_source(Cpu& c, unsigned address, int mode, unsigned actor) {
+    c.r[2].d[0] = build(address, mode, actor);
+}
+inline void build_referenced(Cpu& c) { build_source(c, c.r[4].w[0], 7, ld32(c.r[18].w[0] + 16)); }
+
+inline unsigned move_source(Cpu& c, Order axis, bool forward, unsigned fallback) {
+    const auto chord = axis == Order::descending_z ? 160u : 80u;
+    if (ld32(0xadea28) & chord) {
+        if (fallback) {
+            c.r[15].sd[0] = 0xae0000;
+            return fallback;
+        }
+        c.r[2].sd[0] = int(Result::unavailable);
+        return 0x1e297c;
+    }
+    const auto result = encounter.require(c.r[4].w[0]).move(axis, forward ? 1 : -1);
+    c.r[2].sd[0] = int(result);
+    return result == Result::moved ? 0x1e2970 : 0x1e297c;
+}
 }

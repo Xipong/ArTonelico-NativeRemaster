@@ -1,5 +1,4 @@
-"""Apply relocated instrumenters to composed retail input and reject stale snapshots."""
-import hashlib
+"""Relocated SOURCE compilation preserves code and binds the current source owners."""
 import json
 import os
 from pathlib import Path
@@ -9,45 +8,38 @@ import sys
 
 import pytest
 
+from native_compilation_fixture import compilation
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('role,predecessor', [
-    ('ui_text', 'battle_pointer'),
-    ('name_text', 'ui_text'),
-    ('texture_label', 'authored_effect'),
-])
-def test_actual_snapshot_apply_rejects_changed_sources_and_preserves_aot(tmp_path, role, predecessor):
-    stage_root = os.environ.get('AT1_SNAPSHOT_STAGES')
-    elf = os.environ.get('AT1_ELF')
-    if not stage_root or not elf:
-        pytest.skip('requires actual composed AOT stages and their ELF')
+def test_relocated_compiler_preserves_aot_and_current_source_identity(tmp_path, raw_aot):
     project = tmp_path / 'relocated project'
-    for folder in ('tools', 'config', 'native'):
-        shutil.copytree(ROOT / folder, project / folder, ignore=shutil.ignore_patterns('__pycache__'))
-    source = Path(stage_root) / ('composition-' + predecessor)
-    expected = Path(stage_root) / ('composition-' + role)
-    script = project / f'tools/instrument_{role}_units.py'
-    binding = tmp_path / 'binding.json'
-    output = tmp_path / 'output'
+    for folder in ('tools', 'config', 'native', 'upstream/runtime'):
+        shutil.copytree(ROOT / folder, project / folder,
+                        ignore=shutil.ignore_patterns('__pycache__', '.git'))
+    elf = Path(os.environ['AT1_ELF'])
+    output = tmp_path / 'compiled'
+    result = subprocess.run([sys.executable, '-B', project / 'tools/native_compilation.py',
+                             '--input', raw_aot, '--elf', elf, '--output', output,
+                             '--translator', os.environ['AT1_TRANSLATOR'], '--entries', os.environ['AT1_ENTRIES']],
+                            cwd=project, capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stdout + result.stderr
+    product = compilation(raw=raw_aot, elf=elf)
+    for name, expected in product.files.items():
+        assert (output / name).read_bytes() == expected, name
 
-    def command(operation, *args):
-        return subprocess.run([sys.executable, '-B', script, operation, '--input', source,
-                               '--elf', elf, '--binding', binding, *args], cwd=project,
-                              capture_output=True, text=True, timeout=180)
-
-    result = command('snapshot')
-    assert result.returncode == 0, result.stderr
-    assert json.loads(binding.read_text())['elf_sha256'] == hashlib.sha256(Path(elf).read_bytes()).hexdigest()
-    result = command('apply', '--output', output)
-    assert result.returncode == 0, result.stderr
-    files = {p.name for p in expected.glob('*.cpp')}
-    assert files and {p.name for p in output.glob('*.cpp')} == files
-    for name in files:
-        assert (output / name).read_bytes() == (expected / name).read_bytes(), name
-
-    with script.open('ab') as modified:
-        modified.write(b'\n# locally changed producer\n')
-    refused = tmp_path / 'refused'
-    result = command('apply', '--output', refused)
-    assert result.returncode != 0 and not refused.exists()
+    import build_windows as build
+    from aot_stage import COMPILATION_RECEIPT
+    record_path = output / COMPILATION_RECEIPT
+    native = {'elf_sha256': product.raw['inputs']['elf'],
+              'native_compilation': build.file_binding(record_path)}
+    assert build.read_native_compilation(output, native, project) == json.loads(record_path.read_text())
+    for name in ('tools/native_ui_plan.py', 'native/at1_ui_text.cpp',
+                 'native/at1_name_text.cpp', 'native/at1_texture_labels.cpp'):
+        owner = project / name
+        before = owner.read_bytes()
+        owner.write_bytes(before + b'\n')
+        with pytest.raises(ValueError, match='source provenance drift'):
+            build.read_native_compilation(output, native, project)
+        owner.write_bytes(before)

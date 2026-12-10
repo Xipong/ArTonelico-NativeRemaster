@@ -42,11 +42,11 @@ int main(int argc, char **argv) {
     assert(with_walls.count==6 && with_walls.actions[4]==C::wall_textures && with_walls.actions[5]==C::packs_back);
     view.walls_available=false;
     const auto page=ui::build(view,0);
-    assert(page.rows[0]=="> Choose textures... *");
-    assert(page.rows[1]=="  Use original textures");
-    assert(page.rows[2]=="  Choose soundtrack...");
-    assert(page.rows[4]=="  Back to basic");
-    assert(page.note=="Texture change: next launch");
+    assert(page.rows[0]==U"> Выбрать текстуры... *");
+    assert(page.rows[1]==U"  Исходные текстуры");
+    assert(page.rows[2]==U"  Выбрать музыку...");
+    assert(page.rows[4]==U"  Назад");
+    assert(page.note==U"Текстуры: после перезапуска");
     std::u32string ru;
     assert(ui::russian_line(1,page,ru) && ru.ends_with(U" *"));
 

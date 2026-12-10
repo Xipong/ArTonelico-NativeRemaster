@@ -4,6 +4,7 @@
 #include "ps2/os.hpp"
 #include "ps2/vu_decode.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cctype>
 #include <cstdlib>
@@ -34,6 +35,19 @@ std::string reg(std::uint32_t r) { return std::format("c.r[{}]", r); }
 std::string f(std::uint32_t r) { return std::format("c.f[{}]", r); }
 std::string vf(std::uint32_t r) { return std::format("c.vu0.vf[{}]", r); }
 std::string vi(std::uint32_t r) { return std::format("c.vu0.vi[{}]", r); }
+
+const NativeCall *event_at(const NativePlan &plan, std::uint32_t pc, NativeEvent event) {
+    if (const auto calls = plan.calls.find(pc); calls != plan.calls.end())
+        for (const auto &call : calls->second)
+            if (call.event == event) return &call;
+    return nullptr;
+}
+
+const NativeCall *replacement_at(const NativePlan &plan, std::uint32_t pc) {
+    if (const auto call = event_at(plan, pc, NativeEvent::Replace)) return call;
+    if (const auto range = plan.range_at(pc); range && range->owner) return &*range->owner;
+    return nullptr;
+}
 
 // Integer helpers use the instruction mnemonic with its leading letter lowered.
 std::string helper_name(Op op) {
@@ -97,6 +111,30 @@ public:
         return rows;
     }
 
+    void write_fixture(std::ostream &out, const std::string &name, std::uint32_t first) {
+        const auto rows = run();
+        const auto &plan = *options_.fixture_plan;
+        for (const auto &header : native_headers_) out << "#include \"" << header << "\"\n";
+        out << "namespace " << plan.name << " { namespace group_" << name << " {\nusing namespace ps2;\n";
+        for (const auto &row : rows)
+            out << "void " << row.function << "(Cpu &, std::uint32_t, std::uint32_t);\n";
+        // Function pointer names suppress ADL into the unbounded game dispatcher.
+        out << "void route(Cpu &, std::uint32_t, std::uint32_t);\n"
+               "constexpr auto dispatch = &route;\n"
+               "constexpr auto call = +[](Cpu &c, std::uint32_t pc, std::uint32_t depth) {\n"
+               "    c.pc = pc; if (depth <= kMaxDepth) route(c, 0, depth);\n};\n"
+            << fixture_units_.str()
+            << "void route(Cpu &c, std::uint32_t, std::uint32_t depth) {\n"
+               "    if (!(c.pc & 3u)) switch (c.pc >> " << options_.unit_bits << ") {\n";
+        for (const auto &row : rows)
+            out << std::format("    case {}: if (auto entry = {}[(c.pc - {}) >> 2]) "
+                               "[[clang::musttail]] return {}(c, entry, depth); break;\n",
+                               row.base >> options_.unit_bits, row.table, hex(row.base), row.function);
+        out << "    }\n    ::" << plan.boundary << "(c, c.pc, depth);\n}\n}\n"
+            << "void " << name << "(ps2::Cpu &c, std::uint32_t pc = 0, std::uint32_t depth = 0) {\n"
+            << "    c.pc = pc ? pc : " << hex(first) << "; group_" << name << "::route(c, 0, depth);\n}\n}\n";
+    }
+
 private:
     std::string unit_name(std::uint32_t u) const { return std::format("{}unit_{:04X}", prefix_, u); }
     std::string table_name(std::uint32_t u) const { return std::format("{}entries_{:04X}", prefix_, u); }
@@ -112,9 +150,14 @@ private:
     // the fetch to the target of the branch before it, which can be the first instruction of unwalked code.
     Insn fetch(std::uint32_t a) const {
         if (p_.is_code(a)) return at(a);
+        if (options_.fixture_plan) return Insn{a, 0, Invalid};
         if ((a & 3u) == 0 && a >= p_.base && a < p_.end)
             if (const auto word = image_.word(a)) return decode(*word, a);
         return Insn{a, 0, Invalid};
+    }
+
+    void add_entry(std::uint32_t pc) {
+        if (p_.is_code(pc)) ids_[layout_.unit_of(pc)].try_emplace(pc, 0);
     }
 
     void add_required_entries() {
@@ -126,30 +169,28 @@ private:
             const Flow fl = flow(i.op);
             if (fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump || i.op == Jal) {
                 const std::uint32_t t = i.branch_target_of();
-                if (p_.is_code(t) && layout_.unit_of(t) != unit) p_.entries.insert(t);
+                if (layout_.unit_of(t) != unit) add_entry(t);
             }
             const std::uint32_t next = a + 4;
-            if (layout_.unit_of(next) != unit && p_.is_code(next)) p_.entries.insert(next);
-            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != unit && p_.is_code(a + 8))
-                p_.entries.insert(a + 8);
+            if (layout_.unit_of(next) != unit) add_entry(next);
+            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != unit) add_entry(a + 8);
             if (has_delay_slot(i.op) && p_.is_code(a + 4) && complex_slot(at(a + 4))) {
                 reach_of(i);
                 for (const std::uint32_t t : reached_)
-                    if (p_.is_code(t) && layout_.unit_of(t) != unit) p_.entries.insert(t);
+                    if (layout_.unit_of(t) != unit) add_entry(t);
                 for (const std::uint32_t t : called_)
-                    if (p_.is_code(t)) p_.entries.insert(t);
+                    add_entry(t);
                 for (const std::uint32_t t : resumes_)
-                    if (p_.is_code(t)) p_.entries.insert(t);
+                    add_entry(t);
             }
         }
     }
 
     void assign_ids() {
-        for (std::uint32_t a : p_.entries) {
-            if (!p_.is_code(a)) continue;
-            auto &unit = ids_[layout_.unit_of(a)];
-            const auto id = static_cast<std::uint16_t>(unit.size() + 1);
-            unit.emplace(a, id);
+        for (auto pc : p_.entries) add_entry(pc);
+        for (auto &unit : ids_) {
+            std::uint16_t next = 0;
+            for (auto &[pc, id] : unit) id = ++next;
         }
     }
 
@@ -161,6 +202,19 @@ private:
     }
 
     bool in_unit(std::uint32_t a) const { return a >= base_ && a < base_ + layout_.size(); }
+
+    const NativeRange *native_range(std::uint32_t pc) const {
+        return prefix_.empty() ? options_.native_plan.range_at(pc) : nullptr;
+    }
+
+    const NativeCall *replacement(std::uint32_t pc) const {
+        return prefix_.empty() ? replacement_at(options_.native_plan, pc) : nullptr;
+    }
+
+    bool live_entry(std::uint32_t pc) const {
+        const auto range = native_range(pc);
+        return !range || range->trap || replacement(pc);
+    }
 
     void write_unit(std::uint32_t u) {
         base_ = layout_.base_of(u);
@@ -182,19 +236,47 @@ private:
             }
             if (has_delay_slot(i.op) && labels_.count(a + 4) && in_unit(a + 8)) labels_.insert(a + 8);
         }
+        if (prefix_.empty()) for (const auto &[pc, calls] : options_.native_plan.calls) {
+            for (const auto &call : calls) {
+                if (call.event == NativeEvent::Replace && in_unit(pc)) labels_.insert(pc);
+                const auto target = call.result == NativeResult::CallTrue ? call.resume : call.target;
+                if (target && in_unit(target)) labels_.insert(target);
+                for (auto target : call.targets) if (in_unit(target)) labels_.insert(target);
+            }
+        }
+        if (prefix_.empty()) for (const auto &[pc, range] : options_.native_plan.ranges) {
+            if (!range.owner) continue;
+            if (in_unit(pc)) labels_.insert(pc);
+            if (range.owner->target && in_unit(range.owner->target)) labels_.insert(range.owner->target);
+            for (auto target : range.owner->targets) if (in_unit(target)) labels_.insert(target);
+        }
         label_after_slots();
 
         out_.str({});
-        out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
-        out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
-        std::vector<std::uint16_t> dense(layout_.size() / 4, 0);
-        for (const auto &[a, id] : ids_[u]) dense[(a - base_) >> 2] = id;
-        for (std::size_t k = 0; k < dense.size(); ++k) out_ << (k % 32 ? " " : "\n    ") << dense[k] << ",";
-        out_ << "\n};\n\n";
+        if (!options_.fixture_plan) native_headers_.clear();
+        if (prefix_.empty()) for (const auto &[pc, includes] : options_.native_plan.includes)
+            if (in_unit(pc)) for (const auto &[word, header] : includes) native_headers_.insert(header);
+        native_traps_ = false;
+        if (!options_.fixture_plan) out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
+        if (options_.fixture_plan) {
+            out_ << "constexpr auto " << table_name(u) << " = [] { std::array<std::uint16_t, "
+                 << layout_.size() / 4 << "> ids{};\n";
+            for (const auto &[a, id] : ids_[u])
+                if (live_entry(a)) out_ << "    ids[" << ((a - base_) >> 2) << "] = " << id << ";\n";
+            out_ << "    return ids; }();\n";
+        } else {
+            out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
+            std::vector<std::uint16_t> dense(layout_.size() / 4, 0);
+            for (const auto &[a, id] : ids_[u]) if (live_entry(a)) dense[(a - base_) >> 2] = id;
+            for (std::size_t k = 0; k < dense.size(); ++k) out_ << (k % 32 ? " " : "\n    ") << dense[k] << ",";
+            out_ << "\n};\n\n";
+        }
         out_ << "void " << unit_name(u) << "(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n";
         out_ << "dispatch_entry:\n    switch (entry) {\n";
-        for (const auto &[a, id] : ids_[u]) out_ << "    case " << id << "u: goto " << label(a) << ";\n";
-        out_ << "    default: bad_entry(c, " << hex(base_) << "); return;\n    }\n";
+        for (const auto &[a, id] : ids_[u])
+            if (live_entry(a)) out_ << "    case " << id << "u: goto " << label(a) << ";\n";
+        if (options_.fixture_plan) out_ << "    default: throw std::runtime_error(\"invalid bounded entry\");\n    }\n";
+        else out_ << "    default: bad_entry(c, " << hex(base_) << "); return;\n    }\n";
 
         pending_ = 0;
         bool falls = false, skip = false;
@@ -210,18 +292,43 @@ private:
                 continue;
             }
             skip = false;
+            const auto range = native_range(a);
+            const auto replace = replacement(a);
+            if (range && !range->trap && !replace) {
+                if (falls) throw std::runtime_error("fallthrough into removed native range: " + hex(a));
+                continue;
+            }
             if (labelled) {
                 flush();
                 out_ << label(a) << ":\n";
             }
+            if (range) {
+                if (range->owner && !labelled && !falls) {
+                    if (options_.native_plan.calls.count(a))
+                        throw std::runtime_error("native event is not an entry of its range owner: " + hex(a));
+                    continue;
+                }
+                if (replace) {
+                    if (!labelled) throw std::runtime_error("native replacement requires an original source label: " + hex(a));
+                    native_events(a, NativeEvent::Before);
+                    native_events(a, NativeEvent::Replace);
+                } else if (labelled || falls) {
+                    native_traps_ = true;
+                    line("throw std::runtime_error(\"Retired native continuation\");");
+                }
+                falls = false;
+                continue;
+            }
+            native_events(a, NativeEvent::Before);
             if (options_.probes.count(a)) line(std::format("probe(c, {});", hex(a)));
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
-                flags_dead_ = vu0_flags_unseen(i);
+                flags_dead_ = !(prefix_.empty() && options_.native_plan.calls.count(a)) && vu0_flags_unseen(i);
                 simple(i);
-                flags_dead_ = false;
                 ++pending_;
+                native_events(a, NativeEvent::After);
+                flags_dead_ = false;
                 falls = true;
             } else if (i.op == Eret) {
                 flush();
@@ -245,8 +352,14 @@ private:
             }
         }
         if (falls) exit_to(end);
+        if (options_.fixture_plan) {
+            fixture_units_ << out_.str() << "}\n\n";
+            return;
+        }
         out_ << "}\n\n}\n";
-        write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), out_.str());
+        std::string includes = native_traps_ ? "#include <stdexcept>\n" : "";
+        for (const auto &header : native_headers_) includes += "#include \"" + header + "\"\n";
+        write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), includes + out_.str());
     }
 
     // Branches skip separately addressable delay slots. Each added label
@@ -268,6 +381,119 @@ private:
         else out_ << "    " << text << "\n";
     }
 
+    std::string native_expression(std::uint32_t pc, const NativeCall &call, const std::string &loaded = {},
+                                  const std::string &continuation = {}) {
+        if (call.callee.empty()) return {};
+        native_headers_.insert(call.header);
+        std::string expression = call.callee + "(";
+        for (std::size_t n = 0; n < call.arguments.size(); ++n) {
+            if (n) expression += ", ";
+            const auto &argument = call.arguments[n];
+            switch (argument.kind) {
+            case NativeValue::Cpu: expression += "c"; break;
+            case NativeValue::Pc: expression += hex(pc); break;
+            case NativeValue::Depth: expression += "depth"; break;
+            case NativeValue::SourceRam:
+            case NativeValue::WritableSourceRam:
+                native_headers_.insert("at1_guest_source_ram.hpp");
+                expression += argument.kind == NativeValue::SourceRam ?
+                    "ps2::guest_source_ram()" : "ps2::writable_guest_source_ram()";
+                break;
+            case NativeValue::Word: expression += w(argument.value); break;
+            case NativeValue::FloatWord: expression += f(argument.value); break;
+            case NativeValue::Doubleword: expression += d(argument.value); break;
+            case NativeValue::Constant: expression += hex(argument.value); break;
+            case NativeValue::Loaded: expression += loaded; break;
+            case NativeValue::Symbol: expression += argument.symbol; break;
+            case NativeValue::GuestCall: {
+                if (!live_entry(argument.value) || !live_entry(argument.resume))
+                    throw std::runtime_error("native callable uses a retired entry");
+                if (!options_.fixture_plan || p_.is_code(argument.resume)) (void)id_of(argument.resume);
+                expression += "[&]() { c.r[31].sd[0] = static_cast<std::int32_t>(" + hex(argument.resume) +
+                    "); " + guest_call(argument.value, argument.resume) + " }";
+                break;
+            }
+            }
+        }
+        if (!continuation.empty()) {
+            if (!call.arguments.empty()) expression += ", ";
+            expression += "[&]() { " + continuation + " }";
+        }
+        return expression + ")";
+    }
+
+    std::string native_load(const Insn &i, const std::string &loaded) {
+        if (prefix_.empty())
+            if (const auto event = options_.native_plan.calls.find(i.pc); event != options_.native_plan.calls.end())
+                for (const auto &call : event->second)
+                    if (call.event == NativeEvent::Load) return native_expression(i.pc, call, loaded);
+        return loaded;
+    }
+
+    void native_events(std::uint32_t pc, NativeEvent kind) {
+        if (!prefix_.empty()) return;
+        const auto emit = [&](const NativeCall &call) {
+            const auto expression = native_expression(pc, call);
+            if (call.result != NativeResult::Continue && call.result != NativeResult::Word &&
+                call.result != NativeResult::FloatWord) flush();
+            if (call.condition_register < 32)
+                line("if (" + w(call.condition_register) + " == " + hex(call.condition_value) + ") {");
+            if (call.budget) line("c.budget -= " + std::to_string(call.budget) + ";");
+            switch (call.result) {
+            case NativeResult::Continue: if (!expression.empty()) line(expression + ";"); break;
+            case NativeResult::ReturnTrue: line("if (" + expression + ") return;"); break;
+            case NativeResult::ReturnFalse: line("if (!" + expression + ") return;"); break;
+            case NativeResult::Return: line(expression + "; return;"); break;
+            case NativeResult::GuestReturn:
+                line(expression + "; c.pc = c.r[31].w[0]; return;");
+                break;
+            case NativeResult::Alias:
+                if (!in_unit(call.target)) throw std::runtime_error("native alias crosses a unit");
+                line(p_.is_code(call.target) ? "goto " + label(call.target) + ";" : unserved(call.target));
+                break;
+            case NativeResult::Jump:
+                if (call.target <= pc && (!options_.fixture_plan || p_.is_code(call.target))) (void)id_of(call.target);
+                line((expression.empty() ? "" : expression + "; ") + jump(call.target, pc));
+                break;
+            case NativeResult::JumpTrue:
+            case NativeResult::JumpFalse:
+                if (call.target <= pc && (!options_.fixture_plan || p_.is_code(call.target))) (void)id_of(call.target);
+                line("if (" + std::string(call.result == NativeResult::JumpFalse ? "!" : "") + expression + ") { " +
+                     jump(call.target, pc) + " }");
+                break;
+            case NativeResult::CallTrue:
+                if (!options_.fixture_plan || p_.is_code(call.resume)) (void)id_of(call.resume);
+                line("if (" + expression + ") { c.r[31].sd[0] = static_cast<std::int32_t>(" + hex(call.resume) + "); " +
+                     call_to(call.target, call.resume) + " " + jump(call.resume, pc) + " }");
+                break;
+            case NativeResult::Select:
+                native_traps_ = true;
+                line("switch (" + expression + ") {");
+                line("case 0u: return;");
+                for (auto target : call.targets) {
+                    if (target <= pc && (!options_.fixture_plan || p_.is_code(target))) (void)id_of(target);
+                    line("case " + hex(target) + ": " + jump(target, pc));
+                }
+                line("default: throw std::runtime_error(\"Invalid native continuation\"); }");
+                break;
+            case NativeResult::FloatWord:
+                line(f(call.result_register) + " = " + expression + ";");
+                break;
+            case NativeResult::Word:
+                if (call.result_register) set_w(call.result_register, expression);
+                else line("(void)" + expression + ";");
+                break;
+            case NativeResult::Value: case NativeResult::NotValue:
+                throw std::runtime_error("native value filter used as native event");
+            }
+            if (call.condition_register < 32) line("}");
+        };
+        if (const auto event = options_.native_plan.calls.find(pc); event != options_.native_plan.calls.end())
+            for (const auto &call : event->second) if (call.event == kind) emit(call);
+        if (kind == NativeEvent::Replace)
+            if (const auto range = native_range(pc); range && range->owner) emit(*range->owner);
+    }
+
     void flush() {
         if (pending_) line(std::format("c.budget -= {};", pending_));
         pending_ = 0;
@@ -285,7 +511,7 @@ private:
     // The last line of defence against a goto to a label that the unit does not have, which the C++ compiler rejects and so
     // stops the build of the whole game (issue #55): code of this unit that no scan of write_unit labelled leaves through the
     // dispatcher, like any address the translation does not serve. Which one does shows in the note generate() prints.
-    bool have_label(std::uint32_t a) const { return labels_.count(a) != 0; }
+    bool have_label(std::uint32_t a) const { return labels_.count(a) != 0 && live_entry(a); }
 
     std::string unserved(std::uint32_t t) {
         ++unserved_;
@@ -298,7 +524,12 @@ private:
     }
 
     std::string jump(std::uint32_t t, std::uint32_t from) {
-        std::string check = t <= from ? std::format("if (c.budget < 0 && preempt(c)) {{ c.pc = {} | kUnwind; return; }} ", hex(t)) : "";
+        std::string check;
+        if (t <= from) {
+            const auto *scope = prefix_.empty() ? event_at(options_.native_plan, from, NativeEvent::Scope) : nullptr;
+            const auto test = scope ? "!" + native_expression(from, *scope, {}, "return !preempt(c);") : "preempt(c)";
+            check = std::format("if (c.budget < 0 && {}) {{ c.pc = {} | kUnwind; return; }} ", test, hex(t));
+        }
         if (in_unit(t) && p_.is_code(t)) {
             if (have_label(t)) return check + "goto " + label(t) + ";";
             return check + unserved(t);
@@ -306,6 +537,14 @@ private:
         if (p_.is_code(t))
             return check + std::format("[[clang::musttail]] return {}(c, {}u, depth);", unit_name(layout_.unit_of(t)), id_of(t));
         return std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", hex(t));
+    }
+
+    std::string guest_call(std::uint32_t target, std::uint32_t resume) {
+        auto invoke = p_.is_code(target) ?
+            std::format("if (depth < kMaxDepth) {}(c, {}u, depth + 1u); else {{ c.pc = {}; return false; }}",
+                        unit_name(layout_.unit_of(target)), id_of(target), hex(target)) :
+            std::format("call(c, {}, depth + 1u);", hex(target));
+        return invoke + " return c.pc == " + hex(resume) + ";";
     }
 
     std::string call_to(std::uint32_t t, std::uint32_t ret) {
@@ -319,6 +558,11 @@ private:
     }
 
     std::string condition(const Insn &i) {
+        if (prefix_.empty() && !collecting_)
+            if (const auto event = options_.native_plan.calls.find(i.pc); event != options_.native_plan.calls.end())
+                for (const auto &call : event->second)
+                    if (call.event == NativeEvent::Branch)
+                        return (call.result == NativeResult::NotValue ? "!" : "") + native_expression(i.pc, call);
         switch (i.op) {
         case Beq: case Beql: return d(i.rs()) + " == " + d(i.rt());
         case Bne: case Bnel: return d(i.rs()) + " != " + d(i.rt());
@@ -340,7 +584,9 @@ private:
         if (ds.op == Invalid) return std::format("stop(c, {}, \"unsupported delay slot\"); return;", hex(ds.pc));
         std::string text;
         capture_ = &text;
+        native_events(ds.pc, NativeEvent::Before);
         simple(ds);
+        native_events(ds.pc, NativeEvent::After);
         capture_ = nullptr;
         return text;
     }
@@ -408,12 +654,15 @@ private:
     // as if each one replaced the earlier target and took the instruction after it in memory as its delay slot.
     // A syscall in a delay slot resumes at the destination of the branch.
     void slot_flow(std::uint32_t p, const Next &next, unsigned depth) {
+        if (depth && native_range(p))
+            throw std::runtime_error("native range reached through a complex delay slot: " + hex(p));
         const std::string unsupported = std::format("stop(c, {}, \"unsupported delay slot\"); return;", hex(p));
         const Insn x = fetch(p);
         if (x.op == Invalid || depth > kMaxNesting) {
             line(unsupported);
             return;
         }
+        if (!collecting_ && depth) native_events(p, NativeEvent::Before);
         if (!has_delay_slot(x.op)) {
             if (x.op != Syscall) {
                 if (!collecting_) simple(x);
@@ -422,6 +671,7 @@ private:
             } else {
                 line(std::format("c.pc = {0}; syscall(c, {1}); if (c.pc != {0}) return;", where(next), hex(p)));
             }
+            if (!collecting_) native_events(p, NativeEvent::After);
             transfer(next, p);
             return;
         }
@@ -489,6 +739,8 @@ private:
         const std::uint32_t x = i.rt() == 0 ? i.rs() : i.rs() == 0 ? i.rt() : 0u;
         const std::uint32_t t = i.branch_target(), a = i.pc;
         if (x == 0 || t >= a || !in_unit(t) || !have_label(t)) return 0;
+        const auto native = options_.native_plan.calls.lower_bound(t);
+        if (prefix_.empty() && native != options_.native_plan.calls.end() && native->first <= a + 4) return 0;
         if (options_.probes.count(a) || options_.probes.count(a + 4)) return 0;
         int counts = 0;
         for (std::uint32_t p = t; p < a; p += 4) {
@@ -523,7 +775,14 @@ private:
         const std::uint32_t t = i.branch_target_of();
         switch (i.op) {
         case Jal:
-            line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret)));
+            if (const auto call = prefix_.empty() ? event_at(options_.native_plan, a, NativeEvent::Call) : nullptr) {
+                line(std::format("{{ {} {} {}; c.pc = {}; }}", link, slot, native_expression(a, *call), hex(ret)));
+                return;
+            }
+            if (const auto *scope = prefix_.empty() ? event_at(options_.native_plan, a, NativeEvent::Scope) : nullptr) {
+                line(std::format("{{ {} {} if (!{}) return; }}", link, slot,
+                                 native_expression(a, *scope, {}, guest_call(t, ret))));
+            } else line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret)));
             return;
         case Bltzal: case Bgezal:
             line(std::format("{{ const bool t = {}; {} {} if (t) {{ {} }} }}", condition(i), link, slot, call_to(t, ret)));
@@ -589,7 +848,8 @@ private:
     bool vu0_flags_unseen(const Insn &i) {
         if (vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
-            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a)) return false;
+            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) ||
+                    (prefix_.empty() && options_.native_plan.calls.count(a))) return false;
             next = at(a);
             return flow(next.op) == Flow::None;
         });
@@ -649,6 +909,13 @@ private:
     }
 
     void simple(const Insn &i) {
+        if (prefix_.empty() && !collecting_)
+            if (const auto event = options_.native_plan.calls.find(i.pc); event != options_.native_plan.calls.end())
+                for (const auto &call : event->second)
+                    if (call.event == NativeEvent::Instruction) {
+                        native_events(i.pc, NativeEvent::Instruction);
+                        return;
+                    }
         const auto upper = ps2::vu::macro_instruction(i.word);
         if (upper.opcode.op != ps2::vu::UpperOp::Nop) {
             vector_arithmetic(i, upper);
@@ -750,13 +1017,13 @@ private:
             else line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
             break;
         case Sq: line(std::format("st128({} & ~15u, {});", address(i), reg(rt))); break;
-        case Lb: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>(ld8({}));", rt, address(i))); else line(std::format("(void)ld8({});", address(i))); break;
-        case Lbu: if (rt) line(std::format("c.r[{}].d[0] = ld8({});", rt, address(i))); else line(std::format("(void)ld8({});", address(i))); break;
-        case Lh: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>(ld16({}));", rt, address(i))); else line(std::format("(void)ld16({});", address(i))); break;
-        case Lhu: if (rt) line(std::format("c.r[{}].d[0] = ld16({});", rt, address(i))); else line(std::format("(void)ld16({});", address(i))); break;
-        case Lw: if (rt) line(std::format("set32(c.r[{}], ld32({}));", rt, address(i))); else line(std::format("(void)ld32({});", address(i))); break;
-        case Lwu: if (rt) line(std::format("c.r[{}].d[0] = ld32({});", rt, address(i))); else line(std::format("(void)ld32({});", address(i))); break;
-        case Ld: if (rt) line(std::format("c.r[{}].d[0] = ld64({});", rt, address(i))); else line(std::format("(void)ld64({});", address(i))); break;
+        case Lb: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>({});", rt, native_load(i, "ld8(" + address(i) + ")"))); else line(std::format("(void)ld8({});", address(i))); break;
+        case Lbu: if (rt) line(std::format("c.r[{}].d[0] = {};", rt, native_load(i, "ld8(" + address(i) + ")"))); else line(std::format("(void)ld8({});", address(i))); break;
+        case Lh: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>({});", rt, native_load(i, "ld16(" + address(i) + ")"))); else line(std::format("(void)ld16({});", address(i))); break;
+        case Lhu: if (rt) line(std::format("c.r[{}].d[0] = {};", rt, native_load(i, "ld16(" + address(i) + ")"))); else line(std::format("(void)ld16({});", address(i))); break;
+        case Lw: if (rt) line(std::format("set32(c.r[{}], {});", rt, native_load(i, "ld32(" + address(i) + ")"))); else line(std::format("(void)ld32({});", address(i))); break;
+        case Lwu: if (rt) line(std::format("c.r[{}].d[0] = {};", rt, native_load(i, "ld32(" + address(i) + ")"))); else line(std::format("(void)ld32({});", address(i))); break;
+        case Ld: if (rt) line(std::format("c.r[{}].d[0] = {};", rt, native_load(i, "ld64(" + address(i) + ")"))); else line(std::format("(void)ld64({});", address(i))); break;
         case Sb: line(std::format("st8({}, static_cast<std::uint8_t>({}));", address(i), w(rt))); break;
         case Sh: line(std::format("st16({}, static_cast<std::uint16_t>({}));", address(i), w(rt))); break;
         case Sw: line(std::format("st32({}, {});", address(i), w(rt))); break;
@@ -916,7 +1183,7 @@ private:
     }
 
     const Image &image_;
-    Program &p_;
+    const Program &p_;
     std::string prefix_;
     const CodegenOptions &options_;
     Layout layout_;
@@ -924,6 +1191,8 @@ private:
     std::vector<bool> has_code_;
     std::uint32_t base_{};
     std::set<std::uint32_t> labels_;
+    std::set<std::string> native_headers_;
+    bool native_traps_{};
     bool flags_dead_{};  // the instruction simple() is writing sets vector-unit flags that nothing can see (vu0_flags_unseen)
     const bool countdown_off_ = [] { const char *e = std::getenv("PS2_EE_COUNTDOWN"); return e && std::string_view(e) == "0"; }();
     std::size_t unserved_{};  // branch targets without a label that left through the dispatcher (see unserved())
@@ -931,13 +1200,160 @@ private:
     bool collecting_{};
     std::set<std::uint32_t> reached_, called_, resumes_;
     std::uint32_t pending_{};
-    std::ostringstream out_;
+    std::ostringstream out_, fixture_units_;
 };
 
 }
 
 void generate(const std::vector<Translation> &translations, const CodegenOptions &options) {
+    const auto main = std::find_if(translations.begin(), translations.end(),
+        [](const Translation &translation) { return translation.prefix.empty(); });
+    const auto live = [&](std::uint32_t pc) {
+        return main != translations.end() && main->program->is_code(pc) &&
+            (!options.native_plan.range_at(pc) || replacement_at(options.native_plan, pc));
+    };
+    auto calls = options.native_plan.calls;
+    for (const auto &[pc, includes] : options.native_plan.includes) {
+        if (main == translations.end() || !main->program->is_code(pc))
+            throw std::runtime_error("native include instruction is not translated: " + hex(pc));
+        for (const auto &[word, header] : includes)
+            if (main->image->word(pc) != word) throw std::runtime_error("native include opcode mismatch: " + hex(pc));
+    }
+    for (const auto &[first, range] : options.native_plan.ranges) {
+        if (main == translations.end() || !main->program->is_code(first) || range.end > main->program->end)
+            throw std::runtime_error("native plan range is outside translated code: " + hex(first));
+        for (const auto boundary : {first, range.end})
+            if (main->program->is_code(boundary - 4) &&
+                    !(boundary == first ? options.native_plan.range_at(boundary - 4) : options.native_plan.range_at(boundary)) &&
+                    has_delay_slot(decode(*main->image->word(boundary - 4), boundary - 4).op))
+                throw std::runtime_error("native plan range splits a delay slot: " + hex(boundary));
+        if (range.owner) calls[first].push_back(*range.owner);
+    }
+    for (const auto &[pc, bindings] : calls) {
+        if (main == translations.end() || !main->program->is_code(pc))
+            throw std::runtime_error("native plan instruction is not translated: " + hex(pc));
+        unsigned filters = 0, branches = 0, instructions = 0, replacements = 0, native_calls = 0;
+        for (const auto &call : bindings) {
+            if (main->image->word(pc) != call.word)
+                throw std::runtime_error("native plan opcode mismatch: " + hex(pc));
+            if (call.event == NativeEvent::After && flow(decode(call.word, pc).op) != Flow::None)
+                throw std::runtime_error("native plan after event requires a simple instruction: " + hex(pc));
+            if (call.event == NativeEvent::Instruction &&
+                    (flow(decode(call.word, pc).op) != Flow::None || ++instructions > 1 ||
+                     call.budget || call.condition_register < 32 ||
+                     (call.result != NativeResult::Continue && call.result != NativeResult::Word &&
+                      call.result != NativeResult::FloatWord)))
+                throw std::runtime_error("native instruction must retain ordinary control and budget: " + hex(pc));
+            if (call.event == NativeEvent::Call || call.event == NativeEvent::Scope) {
+                const auto slot = main->image->word(pc + 4);
+                const auto instruction = decode(call.word, pc);
+                const bool backedge = call.event == NativeEvent::Scope && flow(instruction.op) == Flow::Branch &&
+                    instruction.branch_target_of() <= pc;
+                if ((!backedge && instruction.op != Jal) || !slot || !live(pc + 8) || ++native_calls > 1 ||
+                    flow(decode(*slot, pc + 4).op) != Flow::None || call.result != NativeResult::Continue ||
+                    call.budget || call.condition_register < 32 ||
+                    (main->program->is_code(pc - 4) && has_delay_slot(decode(*main->image->word(pc - 4), pc - 4).op)))
+                    throw std::runtime_error("native call requires one direct call with an ordinary delay slot: " + hex(pc));
+            }
+            const auto loaded = std::count_if(call.arguments.begin(), call.arguments.end(),
+                [](const NativeArgument &argument) { return argument.kind == NativeValue::Loaded; });
+            if (call.event == NativeEvent::Load) {
+                const auto instruction = decode(call.word, pc);
+                const bool scalar = instruction.op == Lb || instruction.op == Lbu || instruction.op == Lh ||
+                    instruction.op == Lhu || instruction.op == Lw || instruction.op == Lwu || instruction.op == Ld;
+                if (!scalar || !instruction.rt() || loaded != 1 || call.result != NativeResult::Value || call.budget ||
+                        call.condition_register < 32 || ++filters > 1)
+                    throw std::runtime_error("native plan load filter requires one scalar load value: " + hex(pc));
+            } else if (call.event == NativeEvent::Branch) {
+                const auto op = decode(call.word, pc).op;
+                const bool conditional = flow(op) == Flow::Branch || flow(op) == Flow::BranchLikely ||
+                    op == Bltzal || op == Bgezal || op == Bltzall || op == Bgezall;
+                if (!conditional || loaded || call.budget || call.condition_register < 32 || ++branches > 1 ||
+                        (call.result != NativeResult::Value && call.result != NativeResult::NotValue))
+                    throw std::runtime_error("native branch filter requires one conditional predicate: " + hex(pc));
+            } else if (loaded || call.result == NativeResult::Value || call.result == NativeResult::NotValue) {
+                throw std::runtime_error("native plan loaded value outside a load filter: " + hex(pc));
+            }
+            if (call.event == NativeEvent::Replace || call.event == NativeEvent::Owner) {
+                if (!options.native_plan.range_at(pc) || ++replacements > 1 || call.condition_register < 32 ||
+                    (call.result != NativeResult::Return && call.result != NativeResult::GuestReturn &&
+                     call.result != NativeResult::Jump && call.result != NativeResult::Alias && call.result != NativeResult::Select))
+                    throw std::runtime_error("native replacement requires an owned range and terminal result: " + hex(pc));
+                if (call.event == NativeEvent::Replace && options.native_plan.range_at(pc)->owner)
+                    throw std::runtime_error("native replacement overlaps a range owner: " + hex(pc));
+            } else if (call.result == NativeResult::GuestReturn || call.result == NativeResult::Jump || call.result == NativeResult::Select) {
+                throw std::runtime_error("native transfer result outside a replacement: " + hex(pc));
+            }
+            if (call.result == NativeResult::Alias) {
+                // A serialized entry can resume at an existing native operation.
+                // This is not an executing guest back edge or a new scheduling point.
+                const auto target = replacement_at(options.native_plan, call.target);
+                if (!target || target->callee.empty() || target->event != NativeEvent::Replace)
+                    throw std::runtime_error("native alias requires a concrete replacement");
+            }
+            if ((call.result == NativeResult::Jump || call.result == NativeResult::JumpTrue ||
+                    call.result == NativeResult::JumpFalse || call.result == NativeResult::CallTrue) && !live(call.target))
+                throw std::runtime_error("native replacement jump is not a live source instruction: " + hex(call.target));
+            if (call.result == NativeResult::CallTrue && !live(call.resume))
+                throw std::runtime_error("native call resume is not a live source instruction: " + hex(call.resume));
+            std::set<std::uint32_t> selected;
+            for (auto target : call.targets)
+                if (!live(target) || !selected.insert(target).second)
+                    throw std::runtime_error("native selection requires distinct live source targets");
+            for (const auto &argument : call.arguments)
+                if (argument.kind == NativeValue::GuestCall && (!live(argument.value) || !live(argument.resume)))
+                    throw std::runtime_error("native callable requires live source target and resume");
+            if (options.native_plan.range_at(pc) && call.event != NativeEvent::Replace && call.event != NativeEvent::Owner &&
+                    (call.event != NativeEvent::Before || !replacement_at(options.native_plan, pc)))
+                throw std::runtime_error("native event is inside a retired range: " + hex(pc));
+        }
+        if (filters && instructions) throw std::runtime_error("native load filter overlaps an instruction owner: " + hex(pc));
+    }
+    if (!options.native_plan.ranges.empty()) {
+        for (std::uint32_t pc = main->program->base; pc < main->program->end; pc += 4) {
+            if (!main->program->is_code(pc) || options.native_plan.range_at(pc)) continue;
+            const auto instruction = decode(*main->image->word(pc), pc);
+            const auto kind = flow(instruction.op);
+            if (kind != Flow::Branch && kind != Flow::BranchLikely && kind != Flow::Jump && kind != Flow::Call) continue;
+            if (event_at(options.native_plan, pc, NativeEvent::Call)) continue;
+            const auto target = instruction.branch_target_of();
+            const auto retired = options.native_plan.range_at(target);
+            if (retired && !retired->trap && !replacement_at(options.native_plan, target))
+                throw std::runtime_error("source transfer enters removed native continuation: " + hex(pc));
+        }
+    }
     fs::create_directories(ps2::os::path(options.output));
+    if (options.fixture_plan) {
+        if (translations.size() != 1 || main == translations.end())
+            throw std::runtime_error("bounded execution requires one main program");
+        std::ostringstream output;
+        output << "#pragma once\n#include \"ps2/generated.hpp\"\n#include <array>\n#include <stdexcept>\n";
+        const auto &source = *main->program;
+        for (const auto &[name, ranges] : options.fixture_plan->groups) {
+            Program group;
+            group.base = ranges.front().first;
+            group.end = ranges.back().second;
+            if (group.base < source.base || group.end > source.end)
+                throw std::runtime_error("fixture range outside program: " + name);
+            group.code.resize((group.end - group.base) / 4);
+            for (const auto &[first, end] : ranges) {
+                if (!live(first)) throw std::runtime_error("fixture entry is not live: " + hex(first));
+                group.entries.insert(first);
+                for (auto pc = first; pc < end; pc += 4) {
+                    if (!source.is_code(pc)) continue;
+                    group.code[(pc - group.base) / 4] = 1;
+                    if (source.entries.contains(pc)) group.entries.insert(pc);
+                }
+            }
+            for (const auto &[first, end] : ranges)
+                if (group.is_code(end - 4) && !group.is_code(end) && !options.native_plan.range_at(end - 4) &&
+                    has_delay_slot(decode(*main->image->word(end - 4), end - 4).op))
+                    throw std::runtime_error("fixture range splits a delay slot: " + hex(end));
+            Generator({main->image, &group, {}, {}, 0, {}}, options).write_fixture(output, name, group.base);
+        }
+        write_generated(ps2::os::path(options.output) / "fixture.hpp", output.str());
+        return;
+    }
     std::ostringstream header, table, modules;
     header << "#pragma once\n\n#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";
     table << "#include \"units.hpp\"\n\nnamespace gen {\n\n";

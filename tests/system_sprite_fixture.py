@@ -5,6 +5,8 @@ import os
 import shlex
 import subprocess
 import pytest
+from native_compilation_fixture import compilation, planned_sources
+from ui_source_oracle import ui_features
 ROOT=Path(__file__).resolve().parents[1]
 @pytest.fixture(scope="session")
 def system_sprite_player(tmp_path_factory):
@@ -12,19 +14,25 @@ def system_sprite_player(tmp_path_factory):
     generated=os.environ.get('AT1_SYSTEM_MENU_GENERATED')
     if not generated or not elf.is_file():pytest.skip('exact private ELF/AOT required')
     sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_ui_text_units as ui
+    import native_ui_plan as ui
     import instrument_screen_ui_units as screen
-    import instrument_texture_residency_units as residency
     from test_native_system_page import consumer_unit
     from native_input_link_profiles import PC_MOUSE_LINK_MODULES
 
     data=elf.read_bytes()
-    profile=ui.load_profile();image=profile.validate(data)
-    page=ui.system_page_binding(profile,image)
-    sources={f'unit_{x}.cpp':(Path(generated)/f'unit_{x}.cpp').read_text() for x in ('0001','0004','0005','0006','0007','0008','000C','0073','00B5')}
-    ui.validate_page_aot(profile,sources)
+    original=compilation('text',raw=generated,elf=elf).original
+    emitted,metadata=ui_features(raw=generated,elf=elf)
+    ready=planned_sources(generated,elf,('texture_readiness',))
+    sources={f'unit_{x}.cpp':original[f'unit_{x}.cpp'].decode() for x in ('0001','0004','0005','0006','0007','0008','000C','0073','00B5')}
     header=('#include "ps2/generated.hpp"\n#include "at1_ui_screen.hpp"\n'
-            '#include "at1_text_overlay.hpp"\n#include "at1_texture_labels.hpp"\n')+ui.system_page_prefix(page)
+            '#include "at1_text_overlay.hpp"\n#include "at1_texture_labels.hpp"\n'
+            '#include "at1_ui_bindings.hpp"\nusing ps2::ui_binding::at1_system_page_binding;\n')
+    widget=metadata['system_widgets']['binding']
+    # Historical source oracle only: production owns no guest widget table.
+    for name,values in (('root_labels',(0,7,14,21,30,39)),
+                        ('root_arrows',tuple(i+d for i in widget['layout']['arrows'] for d in (0,1))),
+                        ('root_meters',(22,31))):
+        header+='constexpr std::array<unsigned,'+str(len(values))+'> '+name+'{'+','.join(map(str,values))+'};\n'
     header+='\nnamespace gen { using namespace ps2;\n'
     header+='constexpr at1_texture_labels::Binding at1_texture_label_binding{};\n'
     header+='void fixture_external(Cpu&,unsigned,unsigned,unsigned);\n'
@@ -33,7 +41,7 @@ def system_sprite_player(tmp_path_factory):
     for u in ('0001','0003','000E'):
         header+=f'void unit_{u}(Cpu &c,std::uint32_t e,std::uint32_t d){{fixture_external(c,0x{u}u,e,d);}}\n'
     units = {
-        '0004': [(0x113e98,0x113f54)],
+        '0004': [(0x113df8,0x113f54)],
         '0005': [(0x11449c,0x114a90),(0x114ccc,0x114f44),(0x1158f0,0x115948),
                  (0x116d20,0x116dec),(0x117154,0x117164)],
         '0006': [(0x118fe4,0x119060)],
@@ -44,12 +52,12 @@ def system_sprite_player(tmp_path_factory):
         name=f'unit_{unit}.cpp'
         source=sources[name]
         if unit in ('0004','0005'):
-            source=screen.instrument_unit(name,source,data)
-            source=residency.instrument_unit(name,source,data)
-        header+=consumer_unit(source,unit,ranges,instrument_list=False)
-    header+=consumer_unit(ui.instrument_page(sources['unit_0073.cpp'],profile),'0073',[(0x2cd43c,0x2cd860)])
+            source=screen.instrument_unit(name,ready[name],data)
+        header+=consumer_unit(source,unit,ranges)
+    header+=consumer_unit(emitted['unit_0073.cpp'].decode(),'0073',[(0x2cd43c,0x2cd860)])
     header+='}\n'
     folder=tmp_path_factory.mktemp('system-controls')
+    (folder/ui.BINDINGS_HEADER).write_bytes(emitted[ui.BINDINGS_HEADER])
     (folder/'system_mouse_consumers.hpp').write_text(header)
     binary=folder/'original-system-mouse'
     runtime=ROOT/'upstream/runtime'

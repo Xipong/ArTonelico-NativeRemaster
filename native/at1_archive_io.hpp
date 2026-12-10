@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include "ps2/cpu.hpp"
+#include "ps2/memory.hpp"
 
 namespace ps2 {
 struct Cpu;
@@ -19,6 +21,21 @@ void transfer(Cpu &);
 void service_device();
 bool busy();
 bool poll();
+inline bool poll_source(Cpu &cpu) {
+    if (!poll()) return false;
+    cpu.r[2].d[0] = 1;
+    return true;
+}
+inline std::uint32_t busy_source() { return busy() ? 1u : ld32(0x40bd1c); }
+template<class FindCache> unsigned transfer_source(Cpu &cpu, FindCache find_cache) {
+    cpu.r[19].d[0] = cpu.r[2].d[0];
+    if (!cpu.r[19].w[0]) return 0x102bd0;
+    cpu.r[14].d[0] = cpu.r[19].d[0];
+    if (!ld32(cpu.r[29].w[0] + 48u)) return 0x102be4;
+    cpu.r[4].d[0] = cpu.r[20].d[0];
+    cpu.budget -= 2;
+    return find_cache() ? 0x102a88 : 0;
+}
 void wait();
 void reset();
 void source_state(state::Stream &);

@@ -7,6 +7,7 @@ namespace ps2::at1_battle_initiative {
 inline Admission &admission(std::uint32_t owner) { return encounter.admission(owner); }
 
 inline void start_admission(std::uint32_t queue) {
+    timeline(queue).clear_gauge();
     // Both bytes come from the encounter configuration.
     constexpr auto configuration = 0xd05fc8;
     admission(queue - queue_offset).start(!ld8(configuration + 8) || ld8(configuration + 40));
@@ -66,4 +67,86 @@ inline void schedule_interrupt(std::uint32_t queue, std::uint32_t actor, std::in
     order.insert(std::int32_t(ld32(actor + 36)), portrait, 0);
     order.start_forced_icon();
 }
+
+inline void script_flag(Cpu &c, bool interrupt) {
+    set32(c.r[11], ld32(battle_pointer));
+    set32(c.r[12], c.r[5].w[0] + (c.r[6].w[0] << 2));
+    auto &gate = admission(c.r[11].w[0]);
+    const bool enabled = ld8(c.r[12].w[0] + 4) & 1;
+    if (interrupt) gate.allow_interrupt(enabled);
+    else gate.show_initiative(enabled);
+}
+inline void show_initiative(unsigned owner, bool enabled) { admission(owner).show_initiative(enabled); }
+inline void song(unsigned owner, bool enabled) { admission(owner).set_song_action(enabled); }
+inline void allow(unsigned owner, bool enabled) { admission(owner).allow_interrupt(enabled); }
+inline bool singing(unsigned owner) { return admission(owner).song_action(); }
+inline bool visible(unsigned queue) { return admission(queue - queue_offset).initiative_visible(); }
+inline void finish_admission(unsigned queue) { admission(queue - queue_offset).finish_admission(); }
+inline void reset(unsigned queue) { timeline(queue).reset(); }
+inline void advance_icons(unsigned queue) { timeline(queue).advance_icons(); }
+
+// Draw through the original services. The cursor and each return PC remain
+// serializable even if either widget call yields in the middle of the strip.
+inline unsigned draw_icon(Cpu &c) {
+    const auto queue = c.r[16].w[0], index = c.r[17].w[0];
+    auto &order = timeline(queue);
+    if (index >= order.size()) return 0x1e6e44;
+    icon_descriptor(queue, index);
+    const auto &icon = order.row(index).icon;
+    if (std::int8_t(icon.alternate)) {
+        set32(c.r[5], 267u - icon.x);
+        set32(c.r[6], icon.y + 16u);
+        set32(c.r[4], queue + 848);
+        c.budget -= 5;
+        return 0x1e6df8;
+    }
+    set32(c.r[6], 267u - icon.x);
+    set32(c.r[7], icon.y + 16u);
+    c.r[4].d[0] = c.r[19].d[0];
+    c.r[5].d[0] = 0x004a0000u;
+    c.budget -= 8;
+    return 0x1e6e28;
+}
+
+inline void first_icon(Cpu &c) { c.r[17].d[0] = 0; }
+inline unsigned next_icon(Cpu &c) {
+    set32(c.r[17], c.r[17].w[0] + 1);
+    return c.r[17].w[0] < timeline(c.r[16].w[0]).size() ? 0x1e6d50 : 0x1e6e44;
+}
+
+inline unsigned prompt(unsigned queue) { return show_interrupt(queue) ? 0x1e6e98 : 0x1e6eb0; }
+inline unsigned portrait(Cpu &c) {
+    set32(c.r[2], admit_interrupt(c.r[17].w[0]));
+    return c.r[2].w[0] ? 0x1e7660 : 0x1e768c;
+}
+inline unsigned admit_turn(unsigned queue) {
+    choose_ready(queue);
+    auto &order = timeline(queue);
+    if (order.acting() >= 0) {
+        order.place_icons(false, false);
+        return 0x1e76f8;
+    }
+    tick(queue);
+    return 0x1e76c8;
+}
+
+inline void insert(Cpu &c) {
+    c.r[2].d[0] = timeline(c.r[4].w[0]).insert(c.r[5].sw[0], c.r[6].sw[0], c.r[7].sw[0]);
+}
+inline void remove(Cpu &c, bool keep_icon_positions) { c.r[2].sd[0] = timeline(c.r[4].w[0]).remove(c.r[5].sw[0], keep_icon_positions); }
+inline void rename(Cpu &c) { c.r[2].sd[0] = timeline(c.r[4].w[0]).rename(c.r[5].sw[0], c.r[6].sw[0]); }
+inline void get_actor(Cpu &c) { c.r[2].sd[0] = timeline(c.r[4].w[0]).acting(); }
+inline void force(Cpu &c) { timeline(c.r[4].w[0]).force(c.r[5].sw[0]); }
+inline void retime(Cpu &c, bool relative) {
+    c.r[2].sd[0] = timeline(c.r[4].w[0]).retime(c.r[5].sw[0], c.r[6].sw[0], relative);
+}
+inline void get_time(Cpu &c) { c.r[2].sd[0] = timeline(c.r[4].w[0]).time(c.r[5].sw[0]); }
+inline void observe(Cpu &c) { c.r[2].d[0] = observe_interrupt(c.r[4].w[0]); }
+inline void complete(Cpu &c) { timeline(c.r[4].w[0]).complete(c.r[5].sw[0]); }
+inline void actions(Cpu &c) { c.r[2].sd[0] = timeline(c.r[4].w[0]).actions(c.r[5].sw[0]); }
+inline void place(Cpu &c, bool inset) { timeline(c.r[4].w[0]).place_icons(inset, c.r[5].d[0] != 0); }
+inline void start_forced_icon(unsigned queue) { timeline(queue).start_forced_icon(); }
+inline void preview(Cpu &c) { timeline(c.r[4].w[0]).preview(c.r[5].sw[0]); }
+inline void mark(Cpu &c) { timeline(c.r[4].w[0]).mark(c.r[5].sw[0]); }
+inline void clear_marks(unsigned queue) { timeline(queue).clear_marks(); }
 }

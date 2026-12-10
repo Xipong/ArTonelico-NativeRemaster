@@ -10,7 +10,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_effect_mesh_units as source
-import instrument_texture_residency_units as residency
+from native_compilation_fixture import planned_sources
 
 
 def test_native_effect_mesh(tmp_path):
@@ -20,8 +20,8 @@ def test_native_effect_mesh(tmp_path):
     image=elf.read_bytes()
     assert hashlib.sha256(image).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
     old={n:(Path(folder)/n).read_text() for n in source.SPANS}
-    new={n:source.instrument_unit(n,v,image) for n,v in old.items()}
-    new={n:residency.instrument_unit(n,v,image) for n,v in new.items()}
+    checked=planned_sources(folder,elf,('texture_readiness',))
+    new={n:source.instrument_unit(n,checked[n],image) for n in old}
     units=sorted({n for v in old.values() for n in re.findall(r'\b(unit_[0-9A-F]{4})\(c,',v)})
     code='namespace proof {\n'+''.join(f'void {n}(ps2::Cpu&,unsigned,unsigned);\n' for n in units)+'}\n'
     code+='namespace oracle {using namespace ps2;using namespace proof;\n'

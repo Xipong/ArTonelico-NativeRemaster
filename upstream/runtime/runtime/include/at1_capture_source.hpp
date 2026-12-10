@@ -19,14 +19,7 @@ using Values=scene_source::WorldMaterialValues;
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 inline bool span(unsigned address,unsigned size) {return address>=0x100000 && size<=kRamSize && address<=kRamSize-size;}
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x182cb8, 0x1044, 0xd3b881be},
-        {0x30616c, 0xe28, 0xb911ee5d},
-        {0x33d6e0, 0x2f0, 0x547a48b1},
-        {0x10d288, 0x12c, 0xaa57f488},
-        {0x109fac, 0xb8, 0x7cae4f23},
-    };
-    if (!source_witness::matches<source_witness::Proof::capture_surface, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::capture_surface>())
         throw std::runtime_error("Native capture source changed");
 }
 inline unsigned address(unsigned at) {
@@ -213,8 +206,7 @@ inline std::uint64_t position(unsigned x,unsigned y,unsigned z=0) {
     // 16-bit screen coordinates. Preserve that overflow behavior explicitly.
     return signed32(x)|(signed32(y)<<16)|(signed32(z)<<32);
 }
-inline std::uint64_t project(Cpu &c,unsigned point) {
-    ld128(point,c.vu0.vf[4]);
+inline std::uint64_t project(Cpu &c) {
     vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);
     vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
     vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);
@@ -236,9 +228,17 @@ inline screen_source::Vertex curve_point(Cpu &c,unsigned record,unsigned setting
     std::uint64_t xy;
     if(projected) {
         const auto point=c.r[29].w[0]+16;
-        st32(point,fp::cvt_s_w(x));st32(point+4,fp::cvt_s_w(y-128));
-        st32(point+8,0);st32(point+12,ld32(0xa79a08));
-        xy=project(c,point);
+        auto &input=c.vu0.vf[4];
+        input.w[0]=fp::cvt_s_w(x);input.w[1]=fp::cvt_s_w(y-128);
+        input.w[2]=0;
+        constexpr unsigned project_w=0xa79a08;
+        // A guest frame that aliases the constant would have overwritten
+        // that word with zero before the original load.
+        input.w[3]=point+8==project_w ? 0u : ld32(project_w);
+        // Keep the guest-visible scratch value across yield without reading
+        // it back just to obtain the vector already owned by the projector.
+        st128(point,input);
+        xy=project(c);
     } else {
         const unsigned cx=(unsigned(std::int16_t(ld16(owner+8)))+1728u)*16;
         const unsigned cy=(unsigned(std::int16_t(ld16(owner+10)))+1824u)*16;
@@ -285,9 +285,14 @@ inline bool fan(Cpu &c,bool projected) {
     draw.frame=::at1::hud_source::source_frame();
     image(draw,c.r[19].w[0],owner);
     const auto center_uv=signed32(ld32(frame+44))|(signed32(ld32(frame+48))<<16);
-    const auto center_xy=projected?project(c,frame+16):
-        position((unsigned(std::int16_t(ld16(owner+8)))+1728u)*16,
-                 (unsigned(std::int16_t(ld16(owner+10)))+1824u)*16);
+    std::uint64_t center_xy;
+    if(projected) {
+        ld128(frame+16,c.vu0.vf[4]);
+        center_xy=project(c);
+    } else {
+        center_xy=position((unsigned(std::int16_t(ld16(owner+8)))+1728u)*16,
+                           (unsigned(std::int16_t(ld16(owner+10)))+1824u)*16);
+    }
     fan.vertices.reserve(end-first+2);
     fan.vertices.push_back(vertex(center_xy,center_uv,rgba));
     for(unsigned i=first;i<end;++i)
@@ -304,5 +309,21 @@ inline bool fan(Cpu &c,bool projected) {
     st32(frame+40,group+1);set32(c.r[10],end);set32(c.r[15],360);
     if(projected && group<last)c.budget-=2;
     return group<last;
+}
+inline bool curve_capture_live(unsigned curve) {
+    return allocated(curve+24);
+}
+
+// The offscreen surface has no guest page or descriptor residency to prepare.
+inline bool prepare_capture_bank(Cpu &c) {
+    if(c.r[19].w[0]!=4u)return false;
+    c.budget-=8; // Remaining source budget after the already-executed prefix.
+    return true;
+}
+
+inline unsigned fan_continuation(Cpu &c,bool projected,unsigned next,unsigned done) {
+    if(!fan(c,projected))return done;
+    if(projected)set32(c.r[13],ld32(c.r[29].w[0]+40u));
+    return next;
 }
 } // namespace ps2::at1_capture_source

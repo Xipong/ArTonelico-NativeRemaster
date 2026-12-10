@@ -76,8 +76,7 @@ void run_regional_depth_export() {
     owner.integer=at1VkDeviceCreateTexture(g_device,&desc);
     const auto encoder=at1VkBeginEncoding(g_device);
     need(owner.texture && owner.integer && encoder,"allocate depth export witness");
-    const auto raw=make_buffer(3*w*h*sizeof(unsigned),At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
-    need(raw,"allocate raw depth readback buffer");
+    const vulkan_test::Readback raw(g_device,3*w*h*sizeof(unsigned));
     constexpr Rect full{0,0,w,h},center{16,8,16,16},neighbor{24,8,16,16},change{20,12,4,4};
     const auto paint=[&](Rect area,unsigned z,bool both) {
         auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -95,7 +94,7 @@ void run_regional_depth_export() {
         at1VkRenderPassEnd(opened);
     };
     const auto capture=[&](unsigned index) {
-        copy_to_buffer(encoder,owner.integer,raw,{w,h,1},{std::uint64_t(index)*w*h*sizeof(unsigned),w*sizeof(unsigned),h});
+        copy_to_buffer(encoder,owner.integer,raw.get(),{w,h,1},{std::uint64_t(index)*w*h*sizeof(unsigned),w*sizeof(unsigned),h});
     };
     paint(full,initial_raw_z,true);
     owner.native_clear();
@@ -116,10 +115,9 @@ void run_regional_depth_export() {
     owner.ensure_integer(encoder,w,h);
     need(!owner.integer_pending(),"full observation reconciles the remaining raw plane");
     capture(2);
-    submit_replay(encoder,"submit regional depth export witness");
+    const auto producing=submit_replay(encoder,"submit regional depth export witness");
     std::array<unsigned,3*w*h> result{};
-    need(read_replay_buffer(raw,sizeof result,result.data()),"read regional depth export witness");
-    at1VkBufferRelease(raw);
+    need(raw.read(sizeof result,result.data(),producing),"read regional depth export witness");
     const auto includes=[](Rect area,unsigned x,unsigned y) {
         return x>=area.x && x<area.x+area.w && y>=area.y && y<area.y+area.h;
     };
@@ -249,7 +247,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     auto enc=at1VkBeginEncoding(g_device);
     hw::scene_encode(enc,1);
     namespace live=hw::live;
-    auto &source=*live::SC.gen;
+    auto &source=*live::SC.target().gen;
     live::LOp opening{};
     opening.g=&source;opening.after=1;opening.picture=1;opening.picture_layout=700;
     opening.motion_epoch=live::LV.motion_epoch;
@@ -264,14 +262,13 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     need(source.motion && source.motion->native,"retain the ordered field tape");
     const auto retained=source.motion->native;
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(bytes*plane_count,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
-    copy_native_planes(enc,buf);
+    const vulkan_test::Readback buf(g_device,bytes*plane_count);
+    copy_native_planes(enc,buf.get());
     const auto commands=at1VkEncoderFinish(enc);
-    at1VkSubmit(g_device,1,&commands); hw::scene_submitted();
+    const auto producing=at1VkSubmit(g_device,1,&commands); hw::scene_submitted();
     at1VkCommandBufferRelease(commands); at1VkEncoderRelease(enc);
     std::array<unsigned,3*w*h> actual{};
-    need(read_replay_buffer(buf,sizeof actual,actual.data()),"field three-plane readback");
-    at1VkBufferRelease(buf);
+    need(buf.read(sizeof actual,actual.data(),producing),"field three-plane readback");
     if (sparse) {
         need(actual[5*w+5]!=background(5,5) && actual[5*w+45]!=background(45,5) &&
              actual[5*w+33]==background(33,5),"sparse draw coverage");
@@ -357,18 +354,18 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             auto sample=at1VkBeginEncoding(g_device);
             need(prior ? mixed->record_over(*prior,time,sample,*target) :
                          mixed->record_at(time,sample,*target),"record native field sample");
-            const auto buffer=make_buffer(sizeof actual,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+            const vulkan_test::Readback buffer(g_device,sizeof actual);
             auto &depth=*live::LV.replay_scratch.planes->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
-            copy_planes(sample,buffer,std::array{target->color(),depth.integer,target->depth()},w,h,2);
+            copy_planes(sample,buffer.get(),std::array{target->color(),depth.integer,target->depth()},w,h,2);
             live::flush_world_parameters();
             auto command=at1VkEncoderFinish(sample);
-            need(command && at1VkSubmit(g_device,1,&command),"submit native field sample");
+            const auto producing=command ? at1VkSubmit(g_device,1,&command) : 0;
+            need(producing,"submit native field sample");
             mixed->recording_submitted(*target);
             at1VkCommandBufferRelease(command);at1VkEncoderRelease(sample);
             std::array<unsigned,3*w*h> sampled{};
-            need(read_replay_buffer(buffer,sizeof sampled,sampled.data()),"read native field sample");
-            at1VkBufferRelease(buffer);
+            need(buffer.read(sizeof sampled,sampled.data(),producing),"read native field sample");
             return sampled;
         };
         for(unsigned quarter=1;quarter<=3;++quarter) {

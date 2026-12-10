@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation, planned_sources
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -17,28 +18,28 @@ def test_original_actor_visibility_and_packets(tmp_path):
     if not generated or not elf.is_file():
         pytest.skip('exact original AT1_ELF and raw AT1_GENERATED required')
     sys.path.insert(0, str(ROOT / 'tools'))
-    import instrument_widescreen_units as wide
-    import instrument_scene_units as scene
-    import instrument_texture_residency_units as residency
+    from aot_stage import ELF_SIZE, ELF_SHA256
+    from ui_source_oracle import wide_features
+    from aot_stage import source_block as block
     import instrument_authored_effect_units as effects
     import instrument_hse_transform as hse_transform
     import instrument_hse_pose as hse_pose
     data = elf.read_bytes()
-    assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
-    raw = {n: (Path(generated) / n).read_text() for n in wide.VISIBILITY_UNITS}
-    modified = {n: wide.visibility_transform(s, n) for n, s in raw.items()}
-    motion = {n: scene.instrument_sprite_capture(s, n) for n, s in modified.items()}
+    assert len(data) == ELF_SIZE and hashlib.sha256(data).hexdigest() == ELF_SHA256
+    product = compilation('widescreen', raw=Path(generated), elf=elf)
+    raw = {n: product.original[n].decode() for n in ('unit_0009.cpp', 'unit_000A.cpp')}
+    _, observed = wide_features(raw=Path(generated), elf=elf)
+    modified = {n: observed[n].decode() for n in raw}
+    native = planned_sources(Path(generated), elf, ('widescreen', 'resource'))
+    motion = {n: native[n] for n in modified}
+    mutations = []
     for owner, source in raw.items():
-        assert wide.visibility_original(modified[owner], owner) == source
-        with pytest.raises(ValueError):
-            wide.visibility_transform(modified[owner], owner)
-        for change in (modified[owner].replace('!ps2::at1_widescreen::session().native_sprite_visible(', 'ps2::at1_widescreen::session().native_sprite_visible(', 1),
+        assert modified[owner] == product.files[owner].decode()
+        for change in (modified[owner], motion[owner],
+                       modified[owner].replace('!ps2::at1_widescreen::session().native_sprite_visible(', 'ps2::at1_widescreen::session().native_sprite_visible(', 1),
                        modified[owner].replace('native_sprite_visible(c,', 'native_sprite_visible(c /*drift*/,', 1),
                        modified[owner].replace('c.budget -=', 'c.budget +=', 1)):
-            with pytest.raises(ValueError):
-                wide.visibility_original(change, owner)
-        assert scene.inverse_sprite_capture(motion[owner]) == modified[owner]
-        effects.authenticate_projected_hse(owner, motion[owner])
+            mutations.append((owner, change.encode()))
     entries = {}
     for owner, source in raw.items():
         unit = owner[5:9]
@@ -56,14 +57,14 @@ def test_original_actor_visibility_and_packets(tmp_path):
     field_unit='unit_002D.cpp'
     raw_field=(Path(generated)/field_unit).read_text()
     from game_source_bindings import ElfImage
-    _, update_begin, update_end, _, update_elf = scene.ACTOR_UPDATE_SPAN
+    update_begin, update_end = 0x1b427c, 0x1b4400
+    update_elf = 'c93e71e4c67f5aca55ee2afaea3974a4b449da3913223d218907d84eaa965360'
     assert hashlib.sha256(ElfImage(data).read(update_begin, update_end-update_begin)).hexdigest()==update_elf
-    updated_field=scene.instrument_actor_update(raw_field)
+    updated_field=native[field_unit]
     for changed in (updated_field, raw_field.replace('L_001B43EC:\n','L_001B43EC:\n    c.budget -= 1;\n')):
-        with pytest.raises(ValueError,match='actor simulation update source drift'):
-            scene.instrument_actor_update(changed)
+        mutations.append((field_unit, changed.encode()))
     for name,text in (('original_actor_update',raw_field),('native_actor_update',updated_field)):
-        tick=scene.block(text,update_begin,update_end)
+        tick=block(text,update_begin,update_end)
         tick=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                     r'ps2::observe_actor_update(c, \1);',tick)
         output+='namespace '+name+' { using namespace ps2; void run(Cpu &c) {\n'+tick+'} }\n'
@@ -79,8 +80,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
                  'else if(pc==0x341f68)original_hse_transform::identity(c);\n'
                  'else ps2::observe_field_turn(c,pc);\n}\n'
                  'void run(Cpu &c) {\n'+field+'} }\n')
-    with pytest.raises(ValueError,match='HSE transform source body drift'):
-        hse_transform.instrument_unit(field_unit,raw_field.replace('L_001B5034:\n','L_001B5034:\n    // drift\n'))
+    mutations.append((field_unit, raw_field.replace('L_001B5034:\n','L_001B5034:\n    // drift\n').encode()))
     for unit,(entry,stop,_,_,_,source,_) in hse_transform.PRIVATE_PRODUCERS.items():
         original=(Path(generated)/unit).read_text()
         native=hse_transform.instrument_unit(unit,original)
@@ -93,8 +93,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
                      'if(pc==0x341f68)original_hse_transform::identity(c);\n'
                      'else observe_private_billboard_turn(c,pc);\n}\n'
                      'void run(Cpu &c) {\n'+body+'} }\n')
-        with pytest.raises(ValueError,match='HSE transform source body drift'):
-            hse_transform.instrument_unit(unit,original.replace(f'L_{entry:08X}:\n',f'L_{entry:08X}:\n    // drift\n'))
+        mutations.append((unit, original.replace(f'L_{entry:08X}:\n',f'L_{entry:08X}:\n    // drift\n').encode()))
     battle_unit='unit_0036.cpp'
     pc,first,last,witness,_=hse_transform.SHARED_PRODUCERS[battle_unit][0]
     battle_source=(Path(generated)/battle_unit).read_text()
@@ -117,7 +116,8 @@ def test_original_actor_visibility_and_packets(tmp_path):
              '\nL_00128724: c.pc=0; return; } }\n')
     authored = {n: effects.graph_unit(n, text) for n, text in motion.items()}
     authored = {n: hse_transform.instrument_unit(n,text) for n,text in authored.items()}
-    warm = {name: residency.instrument_unit(name, text, data) for name, text in motion.items()}
+    ready = planned_sources(Path(generated), elf, ('widescreen', 'resource', 'texture_readiness'))
+    warm = {name: ready[name] for name in motion}
     authored = {name: hse_pose.instrument_unit(name,text) for name,text in authored.items()}
     motion = {name: hse_pose.instrument_unit(name,hse_transform.instrument_unit(name,text)) for name,text in motion.items()}
     warm = {name: hse_pose.instrument_unit(name,hse_transform.instrument_unit(name,text)) for name,text in warm.items()}
@@ -149,7 +149,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         output += ('namespace ' + name + ' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {' +
-                   ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in ([pc for pc, _ in wide.VISIBILITY_SITES] + ([0x127ca4,0x127e84,0x127efc] if motion_owner else []))) +
+                   ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in ([0x127e40, 0x128144, 0x1284f8] + ([0x127ca4,0x127e84,0x127efc] if motion_owner else []))) +
                    'default:throw std::runtime_error("unknown actor continuation");}\n' + body + '} }\n')
     for name,text in (('original_hse',raw['unit_0009.cpp']),('resident_hse',authored['unit_0009.cpp'])):
         body=text[text.index('L_00126328:\n'):text.index('L_00126F18:\n')]
@@ -171,11 +171,11 @@ def test_original_actor_visibility_and_packets(tmp_path):
     output+=('namespace resident_clear { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
              ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x17b1dc,))+
              'default:throw std::runtime_error("unknown clear continuation");}\n'+body+'} }\n')
-    battle_source = (Path(generated) / wide.BATTLE_BURST_OWNER).read_text()
-    battle_hooked = wide.battle_burst_invocation(battle_source.encode())
-    assert wide.battle_burst_original(battle_hooked) == battle_source
-    with pytest.raises(ValueError):
-        wide.battle_burst_original(battle_hooked.replace(wide.BATTLE_CAMERA_FIT, '', 1))
+    battle_source = product.original['unit_0033.cpp'].decode()
+    battle_hooked = observed['unit_0033.cpp'].decode()
+    camera_fit = '    ps2::at1_widescreen::session().fit_battle_camera(c);\n'
+    assert battle_hooked.count(camera_fit) == 1
+    mutations.append(('unit_0033.cpp', battle_hooked.replace(camera_fit, '', 1).encode()))
     copy_view = (Path(generated) / 'unit_000B.cpp').read_text()
     copy_view = copy_view.split('L_0012CA6C:\n', 1)[1].split('\nL_', 1)[0]
     for name, source in (('original_battle_view', battle_source), ('native_battle_view', battle_hooked)):
@@ -186,6 +186,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         output += ('namespace ' + name + ' { using namespace ps2; void copy_view(Cpu &c) {\n' +
                    copy_view + '} void run(Cpu &c) {\n' + body + '} }\n')
     (tmp_path / 'actor_visibility_aot.inc').write_text(output)
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(generated), elf=elf)
     binary = tmp_path / 'actor-visibility'
     compiler = os.environ.get('AT1_VISIBILITY_CXX', os.environ.get('CXX','clang++'))
     subprocess.run([compiler, '-std=c++20', '-mavx2', '-O1', '-g', '-Wall', '-Wextra', '-Werror',

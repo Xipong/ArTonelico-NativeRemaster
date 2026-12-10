@@ -11,8 +11,8 @@ import pytest
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_authored_effect_units as effects
-import instrument_screen_surface_geometry_units as geometry
-from instrument_effect_asset_units import body
+from native_compilation_fixture import planned_sources
+from aot_stage import source_block_with_newline as body
 
 
 def test_effect_surface_source(tmp_path):
@@ -20,7 +20,8 @@ def test_effect_surface_source(tmp_path):
     if not elf or not generated:pytest.skip('requires retail ELF and original generated AOT')
     raw=Path(generated);image=Path(elf).read_bytes()
     originals={name:(raw/name).read_text() for name in ('unit_0004.cpp','unit_001E.cpp','unit_001F.cpp','unit_008F.cpp')}
-    native={name:(geometry.instrument_unit(name,source,image) if name=='unit_0004.cpp' else
+    geometry=planned_sources(raw, Path(elf), ('screen',), output=tmp_path)
+    native={name:(geometry[name] if name=='unit_0004.cpp' else
                   effects.graph_unit(name,source) if name in ('unit_001E.cpp','unit_001F.cpp') else source)
             for name,source in originals.items()}
     parts=[]

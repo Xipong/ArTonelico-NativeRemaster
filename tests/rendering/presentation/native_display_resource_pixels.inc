@@ -19,15 +19,16 @@ void native_display_resource_pixels() {
     const auto finish=[](At1VkEncoder encoder) {
         const auto command=at1VkEncoderFinish(encoder);
         need(command,"finish display surface operations");
-        need(at1VkSubmit(g_device,1,&command)!=0,"submit display surface operations");
+        const auto producing=at1VkSubmit(g_device,1,&command);
+        need(producing,"submit display surface operations");
         at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
         hw::scene_submitted();
+        return producing;
     };
     const auto read=[&](At1VkTexture color,At1VkTexture raw=nullptr,At1VkTexture depth=nullptr,std::uint64_t resource=0) {
         const unsigned planes=raw ? 3 : 1;
         Pixels result(plane*planes);
-        const auto buffer=gpu::make_buffer(result.size()*sizeof(unsigned),
-            At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback buffer(g_device,result.size()*sizeof(unsigned));
         const auto encoder=at1VkBeginEncoding(g_device);
         hw::scene_encode(encoder,~0u);
         if(resource) {
@@ -35,17 +36,16 @@ void native_display_resource_pixels() {
             raw=hw::scene_read_surface(resource).integer;
         }
         const std::array textures{color,raw,depth};
-        copy_planes(encoder,buffer,std::span(textures).first(planes),width,height,2);
-        finish(encoder);
-        need(read_replay_buffer(buffer,result.size()*sizeof(unsigned),result.data()),
+        copy_planes(encoder,buffer.get(),std::span(textures).first(planes),width,height,2);
+        const auto producing=finish(encoder);
+        need(buffer.read(result.size()*sizeof(unsigned),result.data(),producing),
              "read native display surface planes");
-        at1VkBufferRelease(buffer);
         return result;
     };
     const auto current=[&] {
         hw::scene_prepare();
-        need(SC.gen && SC.gen->w==int(width) && SC.gen->h==int(height),"display bank extent");
-        return read(SC.gen->color,SC.gen->depth_owner->integer,SC.gen->depth,SC.gen->color_resource);
+        need(SC.target().gen && SC.target().gen->w==int(width) && SC.target().gen->h==int(height),"display bank extent");
+        return read(SC.target().gen->color,SC.target().gen->depth_owner->integer,SC.target().gen->depth,SC.target().gen->color_resource);
     };
     const auto select=[&](unsigned bank,std::uint64_t resource,unsigned serial) {
         SceneDisplay request{resource,width,height,serial};
@@ -230,13 +230,14 @@ void native_display_resource_pixels() {
         state.ctx[0].test=0x30000;
         state.ctx[0].scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
         gpu::make_setup(state,state.prim,material.raster.data());
-        std::array<unsigned,kPrimWords> rectangle{};
+        fixture_data::LegacyScenePrimitive rectangle{};
         rectangle[1]=1;rectangle[3]=(width-1)|((height-1)<<16);
         rectangle[6]=std::bit_cast<unsigned>(float(width));rectangle[7]=std::bit_cast<unsigned>(float(height));
         rectangle[11]=255u<<8;rectangle[13]=rgba;
         rectangle[20]=std::bit_cast<unsigned>(1.f);rectangle[24]=z;
+        const auto primitive=fixture_data::scene_primitive(rectangle);
         SceneBatch draw{};
-        draw.prims=rectangle.data();draw.prim_count=1;draw.materials={&material,1};
+        draw.primitives={&primitive,1};draw.materials={&material,1};
         draw.width=width;draw.height=height;draw.color_format=PSMCT24;draw.depth_format=PSMZ16S;
         draw.zte=draw.zwrite=true;draw.maxx=width-1;draw.maxy=height-1;
         draw.color_resource=resources->colors[bank].value;draw.depth_resource=resources->depth.value;
@@ -277,7 +278,7 @@ void native_display_resource_pixels() {
         // legacy fields name neither native color's historical placement.
         state.ctx[0].tex0=0x70ull|(1ull<<14)|(1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
         gpu::make_setup(state,state.prim,material.raster.data());
-        std::vector<std::array<unsigned,kPrimWords>> rectangles(samples.size());
+        std::vector<fixture_data::LegacyScenePrimitive> rectangles(samples.size());
         for(unsigned i=0;i<samples.size();++i) {
             const auto &p=samples[i];auto &r=rectangles[i];
             r[1]=1;r[2]=p.x|(p.y<<16);r[3]=(p.x+p.w-1)|((p.y+p.h-1)<<16);
@@ -290,8 +291,9 @@ void native_display_resource_pixels() {
             r[11]=255u<<8;r[13]=0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
         }
         material.surface=resources->colors[source].value;
+        const auto primitives=fixture_data::scene_primitives(rectangles);
         SceneBatch draw{};
-        draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
+        draw.primitives=primitives;
         draw.materials={&material,1};draw.width=width;draw.height=height;draw.color_format=PSMCT24;
         draw.depth_format=PSMZ16S;draw.maxx=width-1;draw.maxy=height-1;
         draw.color_resource=resources->colors[destination].value;draw.depth_resource=resources->depth.value;

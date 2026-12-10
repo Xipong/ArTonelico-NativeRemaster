@@ -561,60 +561,64 @@ extern SurfaceResampler surface_resampler;
 void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &);
 extern TextureDecoder native_texture_decoder;
 
-struct Scene {
-    bool on = false, valid = false, depth = false, widescreen = false;
-    std::uint32_t width = 0, height = 0, logical_w = 0, logical_h = 0;
+struct SceneOutput {
+    std::uint32_t width{},height{},logical_w{},logical_h{};
+    bool widescreen{};
     float x_scale = ::at1::camera::classic_x_scale;
-    std::uint32_t color_format{},depth_format{},triangles{},rgba8_draws{};
-    std::uint32_t sprites = 0, canvases = 0;
-    bool non_movie_source = false;
+    bool operator==(const SceneOutput &) const = default;
+};
+extern SceneOutput scene_output;
+
+// A surface has one owner irrespective of whether it is the active writer or
+// a retained scanout. Switching roles never copies the raster proof or moves
+// its generation into a second representation.
+struct SceneTarget {
     std::unique_ptr<Gen> gen;
+    bool valid{}, depth{};
+    std::uint32_t triangles{},rgba8_draws{},sprites{},canvases{};
+    bool non_movie_source{},awaiting_source{},wide_clear{};
+    bool owned() const { return valid && bool(gen); }
+    void invalidate() {
+        valid=depth=awaiting_source=wide_clear=false;
+    }
+};
+
+struct Scene {
+    bool on=false;
+    std::uint64_t source_frame{};
+    bool non_movie_source{};
+    SceneTarget unbound;
+    SceneTarget *writer=&unbound;
+    SceneTarget &target() { return *writer; }
+    const SceneTarget &target() const { return *writer; }
+    void detach() { writer=&unbound; }
+    SceneOutput chart() const {
+        const auto *g=target().gen.get();
+        return g ? SceneOutput{unsigned(g->w),unsigned(g->h),g->logical_w,g->logical_h,g->widescreen,g->x_scale} : scene_output;
+    }
     const char *reason = "no full clear";
     std::uint32_t culprit[6] = {};
-    std::uint64_t boundary = 0;
     std::uint64_t last_wide_source = 0;
-    bool wide_clear = false;
-    bool classic_scanout = false;
     bool selection_allows_motion = false;
     bool selection_allows_pointer = false;
-    bool scanning_current = false;
-    bool selecting_waiting_bank = false;
-    bool wide_scanout = false;
-    bool prepared_back_bank = false;
+    bool selection_live=false;
     Gen *selection = nullptr;
-    bool prepared_color() const {
-        // Valid work starts with a complete overwrite. With a confirmed wide
-        // source scanning the other bank, even a clear-only bank has valid RGB.
-        return valid && widescreen && prepared_back_bank && non_movie_source &&
-            !(triangles || sprites || canvases);
-    }
 
 };
 extern Scene SC;
 
-struct DeferredScene {
-    std::unique_ptr<Gen> gen;
-    bool depth = false; // current contents of this exact Z plane, independent of RGB
-    std::uint64_t boundary = 0;
-    std::uint32_t color_format{},depth_format{},triangles{},rgba8_draws{};
-    std::uint32_t sprites = 0, canvases = 0;
-    bool non_movie_source = false;
-    bool awaiting_source = false; // ordered bank switch preceded the next source token
-    bool prepared_color = false, wide_clear = false;
-    bool owned() const { return boundary || awaiting_source; }
-    void invalidate() {
-        boundary = 0;
-        depth = false;
-        awaiting_source = prepared_color = wide_clear = false;
-    }
-};
-extern std::map<std::uint64_t, DeferredScene> native_targets;
-// A retained generation is registered under its own color identity. An
-// invalidated slot can still contain a texture leased by older commands.
-inline DeferredScene *retained_color(std::uint64_t resource) {
+extern std::map<std::uint64_t, SceneTarget> native_targets;
+// Every lookup resolves through the registry, including the selected writer.
+// Invalidated generations may remain leased by earlier queued commands.
+inline SceneTarget *surface_target(std::uint64_t resource) {
+    auto &writer=SC.target();
+    if(writer.gen && writer.gen->color_resource==resource)return writer.owned() ? &writer : nullptr;
     auto entry=native_targets.find(resource);
-    if(entry==native_targets.end() || !entry->second.owned() || !entry->second.gen)return nullptr;
-    return &entry->second;
+    return entry!=native_targets.end() && entry->second.owned() ? &entry->second : nullptr;
+}
+inline SceneTarget *retained_color(std::uint64_t resource) {
+    auto *target=surface_target(resource);
+    return target!=SC.writer ? target : nullptr;
 }
 // Bulk replacement can withdraw a registration while earlier work still owns
 // its bank. Only those withdrawn identities need a later handoff check.
@@ -626,22 +630,19 @@ extern std::map<std::uint64_t, std::shared_ptr<const SceneSurfaceValue>> saved_d
 extern std::map<std::uint64_t, std::weak_ptr<const void>> surface_owners;
 // Borrow the retained owners in the original order. Callers may update a
 // bank, but do not insert or erase targets during the traversal.
-inline auto retained_scenes() { return std::views::values(native_targets); }
-struct SceneOutput {
-    std::uint32_t width{},height{},logical_w{},logical_h{};
-    bool widescreen{};
-    float x_scale = ::at1::camera::classic_x_scale;
-    bool operator==(const SceneOutput &) const = default;
-};
-extern SceneOutput scene_output;
+inline auto retained_scenes() {
+    return std::views::values(native_targets) | std::views::filter([](const SceneTarget &target) {
+        return &target!=SC.writer;
+    });
+}
 
 // A committed batch on a shared physical Z owner updates all its color
 // banks, including those not currently selected for draws. This restores
 // only the exact same texture lease and layout, never a coincidental address.
 void publish_shared_depth();
 
-// Retire stale versions of these exact color/depth identities after a write.
-void invalidate_surface_versions(bool color,bool depth);
+// A depth writer invalidates older planes with the same shared identity.
+void publish_depth_write(bool depth);
 
 // Handles index the still-mutable scene recording; the original values stay
 // in LV. Each handle describes only the compatible shifted alternative.
@@ -669,14 +670,16 @@ inline PortraitTarget portrait_target(const Gen *g) {
     return {g->color_resource,g->depth_owner->resource,g->surface_layout.color_format,
         g->surface_layout.depth_format,g->logical_w,g->logical_h};
 }
-inline PortraitTarget portrait_target() {return portrait_target(SC.gen.get());}
+inline PortraitTarget portrait_target() {return portrait_target(SC.target().gen.get());}
 struct PortraitGroup {
     at1::hud_source::Vertex source{};
     std::uint64_t recording = 0, gen = 0;
     PortraitTarget target{};
     unsigned count = 0;
     std::size_t seal = kNoPortraitField;
-    bool retained = false;
+    bool retained() const {
+        return seal==kNoPortraitField && (!SC.target().gen || SC.target().gen->color_resource!=target.color);
+    }
     std::array<PortraitPiece,kScenePortraitLimit> pieces;
 };
 struct ScenePortraits {
@@ -703,9 +706,9 @@ struct PartyRecording {
     std::size_t end=no_party_field;
     unsigned width{}, height{};
     unsigned count{};
-    bool retained{};
+    bool retained() const { return !SC.target().gen || SC.target().gen->color_resource!=target.color; }
     std::array<PartyPiece, kScenePartyParts> parts{};
-    void discard() { count=0; retained=false; attachment=nullptr; end=no_party_field; }
+    void discard() { count=0; attachment=nullptr; end=no_party_field; }
 };
 struct PartyRecordings {
     // Current color/depth, up to two handoff banks, and one completed batch.
@@ -714,7 +717,7 @@ struct PartyRecordings {
     bool closed{};
     void discard() { for (auto &g:groups) g.discard(); }
     void discard_unfinished_picture(bool include_retained=false) {
-        for (auto &g:groups) if(!g.attachment && (include_retained || !g.retained)) g.discard();
+        for (auto &g:groups) if(!g.attachment && (include_retained || !g.retained())) g.discard();
     }
 };
 extern PartyRecordings scene_party;
@@ -742,15 +745,15 @@ enum class PortraitDiscard { Current, Unsealed, All };
 inline void scene_portrait_discard(PortraitDiscard which) {
     for (auto &g : scene_portraits.groups)
         if (which == PortraitDiscard::All || (g.seal == kNoPortraitField &&
-            (which == PortraitDiscard::Unsealed || !g.retained))) g.count = 0;
+            (which == PortraitDiscard::Unsealed || !g.retained()))) g.count = 0;
 }
 
-bool scene_portrait_retained(const PortraitGroup &g);
+SceneTarget *scene_portrait_owner(const PortraitGroup &g);
 
-inline void scene_portrait_forget_retained(const DeferredScene &s) {
+inline void scene_portrait_forget(const SceneTarget &s) {
     if (!s.gen) return;
     for (auto &g : scene_portraits.groups)
-        if (g.count && g.retained && g.gen == s.gen->id) g.count = 0;
+        if (g.count && g.gen == s.gen->id) g.count = 0;
 }
 
 void scene_portrait_record(const ScenePortrait &ticket, const PortraitPiece *piece);

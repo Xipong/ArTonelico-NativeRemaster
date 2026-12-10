@@ -1,4 +1,6 @@
 import importlib.util
+from contextlib import nullcontext
+from types import SimpleNamespace
 from pathlib import Path
 import struct
 import hashlib
@@ -93,7 +95,7 @@ def build_inputs(fixture_repo, tmp_path):
     elf.write_bytes(elf_with_sections())
     old = tmp_path / 'original-generated'
     old.mkdir()
-    (old / 'unit.cpp').write_text('#include "units.hpp"\nint game() { return 42; }\n')
+    (old / 'unit_0000.cpp').write_text('#include "units.hpp"\nint game() { return 42; }\n')
     (old / 'registry.cpp').write_text('#include "units.hpp"\n')
     (old / 'units.hpp').write_text('#pragma once\n#include "ps2/generated.hpp"\n')
     new = tmp_path / 'new-generated'
@@ -103,7 +105,7 @@ def build_inputs(fixture_repo, tmp_path):
     compiler.parent.mkdir(parents=True)
     compiler.write_bytes(b'synthetic compiler identity')
     compile_binding = {'target': module.WINDOWS_TARGET, 'basis': 'cmake-compile-commands',
-                       'units': {name: FIXTURE_FLAGS.copy() for name in ['registry.cpp', 'unit.cpp']}}
+                       'units': {name: FIXTURE_FLAGS.copy() for name in ['registry.cpp', 'unit_0000.cpp']}}
     return {'runtime': runtime, 'elf': elf, 'generated': new, 'old': old, 'compiler': compiler,
             'compile': compile_binding, 'sdk': sdk}
 
@@ -176,7 +178,7 @@ def stage_complete_native_runtime(runtime):
 
 
 def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_build=None,
-                                  real_transforms=False, translation_source=None, build_cache=False):
+                                  real_transforms=False, build_cache=False):
     """Exercise the full producer/cache/publication graph with explicit boundaries.
 
     Canonical source, cache and receipt integrity checks are real. The synthetic
@@ -196,8 +198,11 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
         path = sdk / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'shared synthetic dependency')
-    translator = tmp_path / 'eerecomp'
-    translator.write_bytes(b'synthetic translator')
+    if real_transforms:
+        translator = Path(os.environ['AT1_TRANSLATOR'])
+    else:
+        translator = tmp_path / 'eerecomp'
+        translator.write_bytes(b'synthetic translator')
     (cache['compiler'].parent / 'llvm-ar.exe').write_bytes(b'synthetic archiver')
     for name in ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll'):
         (cache['compiler'].parent / name).write_bytes(b'synthetic bundled runtime')
@@ -228,8 +233,10 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
             return subprocess.CompletedProcess(command, 0)
         if command[0] == str(translator):
             events.append('translate')
+            if real_transforms:
+                return real_run(command, **kwargs)
             translated = Path(command[command.index('--out') + 1])
-            for source in (translation_source or cache['old']).iterdir():
+            for source in cache['old'].iterdir():
                 shutil.copy2(source, translated / source.name)
         elif command[0].endswith('/cmd.exe'):
             shell = command[-1]
@@ -257,62 +264,36 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
         return subprocess.CompletedProcess(command, 0)
 
     if not real_transforms:
-        AotProducer = module.load_tool(ROOT / 'tools/aot_stage.py').AotProducer
-        def producer(script):
-            mode = script.stem.removeprefix('instrument_').removesuffix('_units')
+        monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+        import aot_stage
+        import native_plan
+        compiler = module.load_tool(ROOT / 'tools/native_compilation.py')
+        cache['native_compiler'] = compiler
+        monkeypatch.setattr(compiler, 'native_tool_imports', lambda _: nullcontext())
+        monkeypatch.setattr(aot_stage, 'require_retail_elf', lambda data: data)
+        monkeypatch.setattr(aot_stage, 'ELF_SHA256', module.digest(cache['elf']))
+        def generate_native(modes, original, provenance, elf, translator, entries, *, stages, run=None, cache=None):
+            assert provenance['inputs']['translator'] == module.digest(translator)
+            assert provenance['inputs']['entries'] == module.digest(entries)
+            def produce():
+                events.append('native-compose')
+                return original, {mode: {'format': 'at1-native-plan-v1',
+                    'translator_sha256': provenance['inputs']['translator'],
+                    'instrumenter_sha256': module.digest(ROOT / 'tools/native_plan.py')} for mode in modes}
+            return produce() if cache is None else cache.run('native', original, produce,
+                                                             producer=provenance['inputs'])
+        monkeypatch.setattr(native_plan, 'generate_native', generate_native)
+        def producer(name):
+            mode = name.removeprefix('instrument_').removesuffix('_units')
             def transform(stage, elf, **options):
                 events.append(mode + '-compose')
                 result: dict = {'fixture_receipt': True}
-                if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-                    mappings = module.RECIPE_DESKTOP_NATIVE_SOURCES if mode == 'recipe_pointer' else module.DESKTOP_NATIVE_SOURCES
-                    result.update(adapter_sources={name: module.digest(ROOT / name) for name in mappings}, desktop_modal=True)
-                    if mode == 'recipe_pointer': result['format'] = 'at1-recipe-pointer-output-v1'
-                if mode == 'battle_pointer':
-                    result['module'] = {Path(name).name: module.digest(ROOT / name) for name in module.BATTLE_NATIVE_SOURCES}
-                if mode == 'save_backgrounds':
-                    name = 'native/at1_save_phase_art.hpp'
-                    result['module_sources'] = {name: module.digest(ROOT / name)}
-                if mode in ('controller', 'card'):
-                    runtime = options['runtime']
-                    assert runtime == cache['runtime']
-                    owner = 'at1_native_controller' if mode == 'controller' else 'at1_card_service'
-                    adapters = ('sio2.cpp', 'sio2.hpp', 'card_filesystem.cpp', 'card_filesystem.hpp') if mode == 'card' else ()
-                    result['module_sources'] = {
-                        'native/' + name: module.digest(ROOT / 'native' / name)
-                        for name in (owner + '.cpp', owner + '.hpp')
-                    }
-                    result['module_sources'].update({
-                        'upstream/runtime/runtime/src/iop/' + name:
-                        module.digest(runtime / 'runtime/src/iop' / name)
-                        for name in adapters
-                    })
-                if mode == 'movie_file':
-                    runtime = options['runtime']
-                    assert runtime == cache['runtime']
-                    result['module_sources'] = {name: module.digest(ROOT / name) for name in
-                                                module._NATIVE_SOURCES.DISC_READ_NATIVE_SOURCES}
-                    result['module_sources'].update({
-                        'upstream/runtime/' + name: module.digest(runtime / name)
-                        for name in module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS
-                    })
-                if mode in ('ui_text', 'name_text', 'texture_label'):
-                    sources = (module.UI_INSTRUMENTATION_SOURCES if mode == 'ui_text' else
-                               module.NAME_NATIVE_SOURCES if mode == 'name_text' else
-                               (*module.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp'))
-                    result['module_sources'] = {name: module.digest(ROOT / name) for name in sources}
-                    if mode == 'ui_text':
-                        result['source_profile'] = module.ui_source_profile(ROOT)
-                        result['input'] = {'profile_id': result['source_profile']['id'],
-                                           'profile_sha256': result['source_profile']['sha256']}
+                assert mode not in native_plan.GENERATED_STAGES
                 result.setdefault('input', {'fixture_binding': True})
-                return stage.publish(stage.inputs, result)
-            sidecar = 'input' if mode in ('text', 'widescreen', 'fmv', 'ui_text', 'name_text',
-                                          'resource', 'audio', 'texture_label') else None
-            if mode == 'authored_effect':
-                sidecar = 'receipt'
-            return AotProducer(dict(module.NATIVE_TRANSFORMS)[mode], transform,
-                               sidecar=sidecar, require_header=False)
-        monkeypatch.setattr(module, 'load_native_producer', producer)
+                return stage, result
+            return SimpleNamespace(transform=transform)
+        monkeypatch.setattr(compiler, 'importlib', SimpleNamespace(import_module=producer))
+        monkeypatch.setattr(module, 'compile_native_sources', compiler.compile_native_sources)
 
     monkeypatch.setattr(module.subprocess, 'check_output', output)
     monkeypatch.setattr(module.subprocess, 'run', run)
@@ -355,9 +336,9 @@ def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(build_i
     assert '-DPS2_GENERATED=' + str(workspace / 'generated') in first['mapped_configure']
     assert (workspace / 'source/native/port_launcher.cpp').read_bytes() == (ROOT / 'native/port_launcher.cpp').read_bytes()
     assert not (workspace / 'source/upstream/runtime/.git').exists()
-    generated = workspace / 'generated/unit.cpp'
+    generated = workspace / 'generated/unit_0000.cpp'
     old_mtime = generated.stat().st_mtime_ns
-    objects = workspace / 'build/CMakeFiles/ps2game.dir/unit.cpp.obj'
+    objects = workspace / 'build/CMakeFiles/ps2game.dir/unit_0000.cpp.obj'
     objects.parent.mkdir(parents=True)
     objects.write_bytes(b'compiled object retained across agent runs')
     ninja_log = workspace / 'build/.ninja_log'
@@ -385,7 +366,7 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(buil
     assert module.main() == 0
     first = json.loads((destination / 'build-receipt.json').read_text())
     first_workspace = Path(first['build_workspace']['path'])
-    old_generated_mtime = (first_workspace / 'generated/unit.cpp').stat().st_mtime_ns
+    old_generated_mtime = (first_workspace / 'generated/unit_0000.cpp').stat().st_mtime_ns
     if change == 'runtime':
         changed = build_inputs['runtime'] / 'source.cpp'
         changed.write_text('updated runtime implementation\n')
@@ -393,7 +374,7 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(buil
         subprocess.run(['git', '-C', str(build_inputs['runtime']), '-c', 'user.name=Test fixture',
                         '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'runtime edit'], check=True)
     elif change == 'generated':
-        (build_inputs['old'] / 'unit.cpp').write_text('#include "units.hpp"\nint game() { return 43; }\n')
+        (build_inputs['old'] / 'unit_0000.cpp').write_text('#include "units.hpp"\nint game() { return 43; }\n')
     elif change == 'removed_generated':
         (build_inputs['old'] / 'registry.cpp').unlink()
     else:
@@ -412,23 +393,30 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(buil
         assert workspace == first_workspace
         if change == 'runtime':
             assert (workspace / 'source/upstream/runtime/source.cpp').read_text() == 'updated runtime implementation\n'
-            assert (workspace / 'generated/unit.cpp').stat().st_mtime_ns == old_generated_mtime
+            assert (workspace / 'generated/unit_0000.cpp').stat().st_mtime_ns == old_generated_mtime
         elif change == 'generated':
-            assert 'return 43' in (workspace / 'generated/unit.cpp').read_text()
+            assert 'return 43' in (workspace / 'generated/unit_0000.cpp').read_text()
         else:
             assert not (workspace / 'generated/registry.cpp').exists()
             assert 'registry.cpp' not in current['game_compile']['units']
 
 
-@pytest.mark.parametrize('mode', ['fastboot', 'menu_keyboard'])
+@pytest.mark.parametrize('mode', ['fastboot', 'menu_keyboard', 'screen'])
 def test_mandatory_transform_refusal_prevents_compilation_and_publication(build_inputs, tmp_path, monkeypatch, mode):
     _, events, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
-    load = module.load_native_producer
-    def refuse(script, *args, **kwargs):
-        if script.name == 'instrument_' + mode + '_units.py':
+    compiler = build_inputs['native_compiler']
+    load = compiler.importlib.import_module
+    def refuse(name):
+        if name == 'instrument_' + mode + '_units':
             raise ValueError('controlled mandatory transform refusal')
-        return load(script, *args, **kwargs)
-    monkeypatch.setattr(module, 'load_native_producer', refuse)
+        return load(name)
+    monkeypatch.setattr(compiler.importlib, 'import_module', refuse)
+    import native_plan
+    if mode in native_plan.GENERATED_STAGES:
+        def refuse_generation(modes, *args, **kwargs):
+            assert mode in modes
+            raise ValueError('controlled mandatory transform refusal')
+        monkeypatch.setattr(native_plan, 'generate_native', refuse_generation)
     with pytest.raises(ValueError, match='mandatory transform refusal'):
         module.main()
     assert 'build' not in events and not destination.exists()
@@ -438,7 +426,7 @@ def test_mandatory_transform_refusal_prevents_compilation_and_publication(build_
 @pytest.mark.parametrize('tamper', ['compiler', 'generated'])
 def test_main_refuses_changed_inputs_during_execution(build_inputs, tmp_path, monkeypatch, tamper):
     def change(build, generated):
-        path = build_inputs['compiler'] if tamper == 'compiler' else generated / 'unit.cpp'
+        path = build_inputs['compiler'] if tamper == 'compiler' else generated / 'unit_0000.cpp'
         path.write_bytes(path.read_bytes() + b'// racing edit\n')
     argv, events, destination, out = install_fake_windows_boundary(
         build_inputs, tmp_path, monkeypatch, tamper_on_build=change)
@@ -452,7 +440,7 @@ def test_normal_build_rejects_compile_plan_changed_after_configure(build_inputs,
     def regenerate(build, generated):
         database = build / 'compile_commands.json'
         entries = json.loads(database.read_text())
-        next(entry for entry in entries if entry['file'] == str(generated / 'unit.cpp'))['command'] += ' -DFLAG_DRIFT'
+        next(entry for entry in entries if entry['file'] == str(generated / 'unit_0000.cpp'))['command'] += ' -DFLAG_DRIFT'
         database.write_text(json.dumps(entries))
 
     _, events, destination, out = install_fake_windows_boundary(
@@ -466,56 +454,43 @@ def test_normal_build_rejects_compile_plan_changed_after_configure(build_inputs,
     assert receipt['status'] == 'failed'
 
 
-@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'compiled_source'])
-def test_widescreen_receipt_or_source_drift_prevents_publication(build_inputs, tmp_path, monkeypatch, artifact):
+@pytest.mark.parametrize('artifact', ['receipt', 'compiled_source'])
+def test_compilation_receipt_or_source_drift_prevents_publication(build_inputs, tmp_path, monkeypatch, artifact):
     def tamper(build, generated):
-        path = {'binding': generated / 'widescreen-hooks-binding.json',
-                'receipt': generated / 'at1-widescreen-instrumentation.json',
-                'compiled_source': generated / 'unit.cpp'}[artifact]
+        path = generated / ('at1-native-compilation.json' if artifact == 'receipt' else 'unit_0000.cpp')
         path.write_bytes(path.read_bytes() + b'\n')
-    argv, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch, tamper_on_build=tamper)
-    expected = 'game/header inputs changed' if artifact == 'compiled_source' else 'widescreen transform inputs changed'
-    with pytest.raises(RuntimeError, match=expected):
+    _, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch, tamper_on_build=tamper)
+    expected = 'game/header inputs changed' if artifact == 'compiled_source' else 'native compilation receipt drift'
+    with pytest.raises((RuntimeError, ValueError), match=expected):
         module.main()
     assert not destination.exists()
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
-@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'direct_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
-def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeypatch, artifact):
-    cache = build_inputs
+@pytest.mark.parametrize('source', ['at1_ui_text.hpp', 'at1_system_menu.cpp', 'at1_ui_text.cpp', 'at1_input_prompts.cpp'])
+def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeypatch, source):
     def tamper(build, generated):
-        path = {'binding': generated/'ui_text-hooks-binding.json',
-                'receipt': generated/'at1-ui-instrumentation.json',
-                'direct_header': build.parent/'source/native/at1_ui_text.hpp',
-                'direct_ui_source': build.parent/'source/native/at1_ui_text.cpp',
-                'direct_prompt_source': build.parent/'source/native/at1_input_prompts.cpp',
-                'direct_system': build.parent/'source/native/at1_system_menu.cpp'}[artifact]
-        path.write_bytes(path.read_bytes()+b'\n')
-    argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch,
-        tamper_on_build=tamper, build_cache=artifact.startswith('direct_'))
-    with pytest.raises((RuntimeError, ValueError), match='ui_text transform inputs changed|runtime source is modified|compiled native source changed'):
+        path = build.parent / 'source/native' / source
+        path.write_bytes(path.read_bytes() + b'\n')
+    _, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch,
+        tamper_on_build=tamper, build_cache=True)
+    with pytest.raises((RuntimeError, ValueError), match='runtime source is modified|compiled native source changed'):
         module.main()
     assert not destination.exists()
-    assert json.loads((out/'build-receipt.json').read_text())['status'] == 'failed'
+    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
 @pytest.mark.parametrize('drift', ['wrong_guard', 'unrelated_byte'])
-def test_pointer_refuses_unverified_upstream_edits(raw_aot, monkeypatch, drift):
-    monkeypatch.syspath_prepend(str(ROOT/'tools'))
-    import instrument_pointer_units as pointer
-    files = {name: (raw_aot/name).read_bytes() for name in pointer.UNIT_SHA256}
+def test_pointer_refuses_unverified_upstream_edits(raw_aot, tmp_path, drift):
+    from native_compilation_fixture import assert_raw_mutations_rejected
     name = 'unit_0022.cpp'
+    original = (raw_aot / name).read_bytes()
     anchor = b'L_0018BDD0:\n'
-    guard = b'    if (ps2::at1_text::observe(c, 0x0018BDD0u)) return;\n'
-    files[name] = b'#include "at1_text_overlay.hpp"\n'+files[name].replace(anchor, anchor+guard, 1)
-    assert '0018BDD0' in pointer.sites(files)
-    if drift == 'wrong_guard':
-        files[name] = files[name].replace(guard, guard.replace(b'0018BDD0', b'0018BDD4'), 1)
-    else:
-        files[name] += b'// unreviewed whole-unit change\n'
-    with pytest.raises(ValueError, match='first instruction drift|unit SHA-256 drift'):
-        pointer.sites(files)
+    guard = b'    if (ps2::at1_text::observe(c, 0x0018BDD4u)) return;\n'
+    changed = (original.replace(anchor, anchor + guard, 1) if drift == 'wrong_guard'
+               else original + b'// unreviewed whole-unit change\n')
+    assert changed != original
+    assert_raw_mutations_rejected(tmp_path, [(name, changed)], raw=raw_aot)
 
 
 @pytest.mark.parametrize('failure', [False, True])

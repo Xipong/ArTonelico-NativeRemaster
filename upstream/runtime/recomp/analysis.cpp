@@ -120,8 +120,7 @@ private:
     std::deque<std::uint32_t> queue_;
 };
 
-std::vector<std::uint32_t> address_constants(const Image &image, const Program &p) {
-    std::vector<std::uint32_t> found;
+void address_constants(const Image &image, const Program &p, const auto &candidate) {
     for (std::uint32_t pc = p.base; pc < p.end; pc += 4) {
         if (!p.is_code(pc)) continue;
         const Insn lui = decode(*image.word(pc), pc);
@@ -132,14 +131,13 @@ std::vector<std::uint32_t> address_constants(const Image &image, const Program &
             const Insn insn = decode(*image.word(next), next);
             if ((insn.op == Op::Addiu || insn.op == Op::Ori) && insn.rs() == lui.rt()) {
                 const std::uint32_t high = lui.uimm() << 16;
-                found.push_back(insn.op == Op::Addiu ? high + static_cast<std::uint32_t>(insn.simm()) : high | insn.uimm());
+                candidate(insn.op == Op::Addiu ? high + static_cast<std::uint32_t>(insn.simm()) : high | insn.uimm());
             }
             if (insn.rt() == lui.rt() && insn.op == Op::Lui) break;
             const Flow f = flow(insn.op);
             if (f == Flow::Jump || f == Flow::JumpRegister || f == Flow::Stop) stop = std::min(stop, std::max(pc + 40, next + 8));
         }
     }
-    return found;
 }
 
 std::uint32_t constant_in(const Image &image, const Program &p, std::uint32_t from, std::uint32_t reg) {
@@ -165,8 +163,7 @@ std::uint32_t scale_of(const Image &image, const Program &p, std::uint32_t from,
     return 2;
 }
 
-std::vector<std::uint32_t> computed_branches(const Image &image, const Program &p) {
-    std::vector<std::uint32_t> found;
+void computed_branches(const Image &image, const Program &p, const auto &candidate) {
     for (std::uint32_t pc = p.base; pc < p.end; pc += 4) {
         if (!p.is_code(pc)) continue;
         const Insn jr = decode(*image.word(pc), pc);
@@ -185,12 +182,11 @@ std::vector<std::uint32_t> computed_branches(const Image &image, const Program &
                     if (f == Flow::JumpRegister || f == Flow::Stop) break;
                     last += 4;
                 }
-                for (std::uint32_t slot = table; slot <= last; slot += stride) found.push_back(slot);
+                for (std::uint32_t slot = table; slot <= last; slot += stride) candidate(slot);
             }
             break;
         }
     }
-    return found;
 }
 
 // Build the static ingress index once per image, not once per switch. Scan all initialized
@@ -367,16 +363,14 @@ std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Progra
     return targets;
 }
 
-std::vector<std::uint32_t> frame_starts(const Image &image, std::uint32_t begin, std::uint32_t end) {
-    std::vector<std::uint32_t> found;
+void frame_starts(const Image &image, std::uint32_t begin, std::uint32_t end, const auto &candidate) {
     for (std::uint32_t pc = begin + 8; pc < end; pc += 4) {
         const std::uint32_t w = image.word(pc).value_or(0);
         if ((w & 0xFFFF8000u) != 0x27BD8000u && (w & 0xFFFF8000u) != 0x67BD8000u) continue;
         std::uint32_t at = pc - 4;
         while (at > begin + 4 && pc - at < 20 && image.word(at).value_or(1) == 0) at -= 4;
-        if (image.word(at).value_or(0) == 0x03E00008u || image.word(at - 4).value_or(0) == 0x03E00008u) found.push_back(pc);
+        if (image.word(at).value_or(0) == 0x03E00008u || image.word(at - 4).value_or(0) == 0x03E00008u) candidate(pc);
     }
-    return found;
 }
 
 Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra_entries,
@@ -410,21 +404,26 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
         text_end = std::max(text_end, image.text().second);
     }
 
+    // Literal pointers and frame starts are properties of the image. After
+    // round one every valid one is either registered or permanently rejected.
+    // Index by word to keep the original ascending, duplicate-free walk.
+    std::vector<bool> candidates(p.code.size());
+    const auto candidate = [&](std::uint32_t address) {
+        if (address >= text_begin && address < text_end && explorer.valid_target(address))
+            candidates[(address - p.base) >> 2] = true;
+    };
+    frame_starts(image, text_begin, text_end, candidate);
+    for (const auto &segment : image.segments())
+        for (std::size_t offset = 0; offset + 4 <= segment.bytes.size(); offset += 4)
+            candidate(*image.word(segment.address + static_cast<std::uint32_t>(offset)));
     for (int round = 0; round < 8; ++round) {
-        std::vector<std::uint32_t> candidates = address_constants(image, p);
-        const std::vector<std::uint32_t> branches = computed_branches(image, p);
-        candidates.insert(candidates.end(), branches.begin(), branches.end());
-        const std::vector<std::uint32_t> frames = frame_starts(image, text_begin, text_end);
-        candidates.insert(candidates.end(), frames.begin(), frames.end());
-        for (const auto &segment : image.segments())
-            for (std::size_t offset = 0; offset + 4 <= segment.bytes.size(); offset += 4)
-                candidates.push_back(*image.word(segment.address + static_cast<std::uint32_t>(offset)));
-        std::sort(candidates.begin(), candidates.end());
-        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
-
+        address_constants(image, p, candidate);
+        computed_branches(image, p, candidate);
         std::size_t added = 0;
-        for (std::uint32_t target : candidates) {
-            if (target < text_begin || target >= text_end || !explorer.valid_target(target)) continue;
+        for (std::size_t index = 0; index < candidates.size(); ++index) {
+            if (!candidates[index]) continue;
+            candidates[index] = false;
+            const auto target = p.base + static_cast<std::uint32_t>(index * 4);
             if (p.entries.count(target) || p.rejected.count(target)) continue;
             if (p.is_code(target) || explorer.tentative(target)) {
                 p.entries.insert(target);

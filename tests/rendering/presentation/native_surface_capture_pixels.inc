@@ -13,13 +13,13 @@ void native_surface_capture_pixels() {
         return std::array<std::uint8_t,3>{std::uint8_t(word),std::uint8_t(word>>8),std::uint8_t(word>>16)};
     };
     const auto read_sample=[&](At1VkTexture texture,unsigned x,unsigned y,bool depth=false) {
-        const auto output=gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback output(g_device,256);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,texture,output,{1,1,1},{0,256,1},
+        copy_to_buffer(encoder,texture,output.get(),{1,1,1},{0,256,1},
             depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined,{x,y,0});
-        submit_replay(encoder,"submit held capture color read");
-        unsigned word{};need(read_replay_buffer(output,sizeof word,&word),"read held capture color");
-        at1VkBufferRelease(output);return word;
+        const auto producing=submit_replay(encoder,"submit held capture color read");
+        unsigned word{};need(output.read(sizeof word,&word,producing),"read held capture color");
+        return word;
     };
     for(bool wide:{false,true}) {
         gpu::wait_idle();gpu::restore_display(nullptr);
@@ -32,7 +32,7 @@ void native_surface_capture_pixels() {
             {logical_w,logical_h,true,false});
         for(unsigned bank=0;bank<2;++bank) {
             gpu::publish_display(owner.turn(bank,{true,0x80000000u,0},true));gpu::wait_idle();
-            need(SC.gen && SC.gen->w==int(width) && SC.gen->h==int(height),"capture source physical extent");
+            need(SC.target().gen && SC.target().gen->w==int(width) && SC.target().gen->h==int(height),"capture source physical extent");
             // The patterned fixture writes directly to the physical texture.
             // Finish its preceding logical clear before injecting the samples.
             hw::scene_read_color(resources->colors[bank].value);
@@ -41,7 +41,7 @@ void native_surface_capture_pixels() {
             // the surface dirty. Give its physical samples distinct values.
             std::vector<unsigned> pixels(std::size_t(width)*height);
             for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)pixels[y*width+x]=sample(x,y,bank);
-            auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=SC.gen->color;
+            auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=SC.target().gen->color;
             auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;layout.bytesPerRow=width*4;layout.rowsPerImage=height;
             const At1VkExtent3D extent{width,height,1};
             at1VkUploadTexture(g_device,&destination,pixels.data(),pixels.size()*4,&layout,&extent);
@@ -325,19 +325,19 @@ void native_surface_capture_pixels() {
         // Independent native depth inputs: preserve float depth itself rather
         // than reconstructing it from the exact integer plane on resize/load.
         std::vector<unsigned> raw_depth(std::size_t(width)*height,0xfa009abcu);
-        auto raw_destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;raw_destination.texture=SC.gen->depth_owner->integer;
+        auto raw_destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;raw_destination.texture=SC.target().gen->depth_owner->integer;
         auto raw_layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;raw_layout.bytesPerRow=width*4;raw_layout.rowsPerImage=height;
         const At1VkExtent3D raw_extent{width,height,1};
         at1VkUploadTexture(g_device,&raw_destination,raw_depth.data(),raw_depth.size()*4,&raw_layout,&raw_extent);
         const auto depth_encoder=at1VkBeginEncoding(g_device);
         auto depth_attachment=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth_attachment.view=SC.gen->depth;depth_attachment.depthLoadOp=At1VkLoadOp_Clear;
+        depth_attachment.view=SC.target().gen->depth;depth_attachment.depthLoadOp=At1VkLoadOp_Clear;
         depth_attachment.depthStoreOp=At1VkStoreOp_Store;depth_attachment.depthClearValue=.375f;
         auto depth_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;depth_descriptor.depthStencilAttachment=&depth_attachment;
         const auto depth_pass=at1VkEncoderBeginRenderPass(depth_encoder,&depth_descriptor);
         at1VkRenderPassEnd(depth_pass);
         submit_replay(depth_encoder,"seed independent native float depth");
-        SC.gen->depth_owner->native_write(false,raw_depth.front());
+        SC.target().gen->depth_owner->native_write(false,raw_depth.front());
 
         // A resize preserves both published banks even before either has a
         // new writer. Capture must not recreate one on demand from stale RAM.

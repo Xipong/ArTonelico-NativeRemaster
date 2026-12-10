@@ -91,6 +91,10 @@ void check_admission(bool expected) {
     try { disc::require_installed_game(); }
     catch (const std::runtime_error &) { ready = false; }
     assert(ready == expected);
+    ready = true;
+    try { assert(call(movie::require_game, 0) == 0); }
+    catch (const std::runtime_error &) { ready = false; }
+    assert(ready == expected);
 }
 
 void check_source_slots(std::uint32_t bytes) {
@@ -379,6 +383,16 @@ int main(int argc, char **argv) {
     assert(argc == 4);
     const std::filesystem::path root(argv[1]);
     check_admission(false);
+    assert(call(movie::no_catalog, 0) == 0);
+    for (auto action : {movie::SourceAction::close, movie::SourceAction::seek, movie::SourceAction::tell,
+                        movie::SourceAction::stop, movie::SourceAction::status, movie::SourceAction::completed_bytes}) {
+        ps2::Cpu cpu{};
+        cpu.r[4].w[0] = cpu.r[16].w[0] = ps2::kRamSize + 4;
+        cpu.r[31].w[0] = return_to;
+        assert(movie::before_source(cpu, action) && cpu.pc == return_to && !cpu.r[2].w[0]);
+        movie::read_source_slot(cpu); // absent slots must never issue an invalid guest read
+        assert(!cpu.r[2].w[0]);
+    }
     assert(disc::open((root / "disc.at1layout").string()));
     std::ifstream plan(argv[2]), oracle(argv[3], std::ios::binary);
     assert(plan && oracle);

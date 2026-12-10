@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pytest
+from native_compilation_fixture import planned_sources
 
 from retail_render_probe import build_probe, check_case, dispatch_body, load_stage, retail_inputs
 
@@ -10,11 +11,10 @@ from retail_render_probe import build_probe, check_case, dispatch_body, load_sta
 def ribbon(tmp_path_factory):
     raw, elf = retail_inputs()
     folder=tmp_path_factory.mktemp('native-ribbon')
-    residency = load_stage('instrument_texture_residency_units').instrument_unit
     stage = load_stage('instrument_screen_ribbon_units')
     source=(Path(raw)/'unit_007C.cpp').read_text()
-    native=stage.instrument_unit('unit_007C.cpp',source,Path(elf).read_bytes())
-    native=residency('unit_007C.cpp',native,Path(elf).read_bytes())
+    planned=planned_sources(raw,elf,('texture_readiness',))
+    native=stage.instrument_unit('unit_007C.cpp',planned['unit_007C.cpp'],Path(elf).read_bytes())
     lines=[]
     for kind,text in (('raw',source),('native',native)):
         body=stage.block(text)

@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from retail_test_inputs import private_path
@@ -18,7 +19,9 @@ from retail_test_inputs import private_path
 PROJECT = Path(__file__).resolve().parents[2]
 RUNTIME = PROJECT/'upstream/runtime'
 sys.path.insert(0, str(PROJECT/'tools'))
-import instrument_dialogue_pointer_units as hooks
+from aot_stage import ELF_SHA256, publish
+from native_input_plan import DIALOGUE_UNITS, DIALOGUE_LIFETIMES
+from native_compilation_fixture import compilation, emit_features
 GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 
@@ -367,63 +370,7 @@ def wrap(name, body):
     traps = ''.join(f'{label}:throw std::runtime_error("unselected edge {label}");\n' for label in sorted(missing))
     return f'void {name}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\n{body}\nreturn;\n{traps}}}\n'
 
-class DialogueTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not os.environ.get('AGENT_OUT_DIR'):
-            raise RuntimeError('run through agent-storage; AGENT_OUT_DIR required')
-        cls.out=Path(os.environ['AGENT_OUT_DIR'])
-        cls.cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
-        if not cls.cxx or ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():
-            raise unittest.SkipTest('private exact-retail ELF/AOT or existing C++20 compiler unavailable')
-        cls.data=ELF.read_bytes()
-        if hashlib.sha256(cls.data).hexdigest()!=hooks.ELF_SHA256:
-            raise AssertionError('wrong private retail ELF')
-        for name, digest in {
-            'unit_0005.cpp': '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
-            'unit_0008.cpp': 'a83d52803315076f17d341923b2a6d2c9a44f2e7b81ad9cfee3adc287c77bbdc',
-            'unit_000C.cpp': '2b998140d4d3a91928c6cd25d1731558f7feaa15f116411f0733ab5b2d60cd68',
-        }.items():
-            if hashlib.sha256((GENERATED/name).read_bytes()).hexdigest()!=digest:
-                raise AssertionError('private auxiliary slice source drift: '+name)
-        cls.transformed=cls.out/'dialogue-generated'
-        cls.receipt=hooks.instrument(GENERATED,cls.transformed,ELF)
-
-    def test_instrumenter_binding_and_preservation(self):
-        self.assertEqual(set(self.receipt['input']),set(self.receipt['output']))
-        changed=[n for n in self.receipt['input'] if self.receipt['input'][n]!=self.receipt['output'][n]]
-        self.assertEqual(set(changed),set(hooks.UNIT_SHA256))
-        for name in changed:
-            original=(GENERATED/name).read_text()
-            transformed=(self.transformed/name).read_text()
-            self.assertEqual(transformed,hooks.transform_unit(name,original))
-            with self.assertRaises(ValueError):
-                hooks.transform_unit(name,original+'\n')
-            with self.assertRaises(ValueError):
-                hooks.transform_unit(name,transformed)
-        with self.assertRaises(ValueError):
-            hooks.instrument(GENERATED,self.transformed,ELF)
-        wrong=self.out/'wrong-elf';wrong.write_bytes(b'not retail')
-        refused=self.out/'refused'
-        with self.assertRaises(ValueError):
-            hooks.instrument(GENERATED,refused,wrong)
-        self.assertFalse(refused.exists())
-
-    def test_actual_transformed_native_and_host_contract(self):
-        # Compile complete transformed units too: a selected-slice harness alone
-        # cannot certify the real generated namespace/includes/direct call sites.
-        checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),
-                 '-I'+str(RUNTIME/'runtime/include'),'-I'+str(self.transformed),
-                 self.transformed/'unit_000F.cpp',self.transformed/'unit_0010.cpp'])
-        ram=bytearray(32*1024*1024)
-        ram[0x100000:0x100000+9938616]=self.data[0x1000:0x1000+9938616]
-        image=self.out/'dialogue-ram.bin';image.write_bytes(ram)
-        f=(self.transformed/'unit_000F.cpp').read_text()
-        g=(self.transformed/'unit_0010.cpp').read_text()
-        text=(GENERATED/'unit_000C.cpp').read_text()
-        render=(GENERATED/'unit_0005.cpp').read_text()
-        ninepatch=(GENERATED/'unit_0008.cpp').read_text()
-        source='''#include "ps2/generated.hpp"
+ENDPOINTS='''#include "ps2/generated.hpp"
 #include "at1_dialogue_pointer.hpp"
 #include "at1_guest_source_ram.hpp"
 #include <stdexcept>
@@ -465,6 +412,64 @@ void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){
  const auto ret=c.r[31].w[0];st32(c.r[29].w[0]+36,a);c.r[11].w[0]=a;native_corners(c,0,d);c.r[31].w[0]=ret;}
  else throw std::runtime_error("ninepatch edge");c.pc=c.r[31].w[0];}
 '''
+
+class DialogueTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global GENERATED
+        if not os.environ.get('AGENT_OUT_DIR'):
+            raise RuntimeError('run through agent-storage; AGENT_OUT_DIR required')
+        work = tempfile.TemporaryDirectory(prefix='dialogue-', dir=os.environ['AGENT_OUT_DIR'])
+        cls.addClassCleanup(work.cleanup)
+        cls.out = Path(work.name)
+        cls.cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
+        if not cls.cxx or ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():
+            raise unittest.SkipTest('private exact-retail ELF/AOT or existing C++20 compiler unavailable')
+        cls.data=ELF.read_bytes()
+        if hashlib.sha256(cls.data).hexdigest()!=ELF_SHA256:
+            raise AssertionError('wrong private retail ELF')
+        cls.source=compilation('text',elf=ELF)
+        GENERATED = cls.out / 'dialogue-text'
+        publish(GENERATED,cls.source.files)
+        cls.transformed=cls.out/'dialogue-generated'
+        cls.files,metadata=emit_features(cls.source,ELF,('fastboot','text','dialogue_pointer'))
+        cls.receipt=metadata['dialogue_pointer']
+        publish(cls.transformed,cls.files)
+
+    def test_instrumenter_binding_and_preservation(self):
+        changed = [path.name for path in self.transformed.iterdir()
+                   if path.read_bytes() != (GENERATED / path.name).read_bytes()]
+        self.assertEqual(set(changed), set(DIALOGUE_UNITS))
+        self.assertEqual(self.receipt['format'],'at1-native-plan-v1')
+        sites=self.receipt['hooks']
+        self.assertEqual(set(sites), {f'{pc:08X}' for pc in
+            (0x1401e0,0x1401ec,0x13e8c0,0x13e90c,0x13ebcc,*[pc for pc,_ in DIALOGUE_LIFETIMES])})
+        self.assertEqual(sites['0013EBCC']['event'],'load')
+        self.assertEqual(sites['0013EBCC']['arguments'],['cpu','source_ram','loaded'])
+        with self.assertRaises(FileExistsError):
+            publish(self.transformed,self.files)
+        wrong=self.out/'wrong-elf'; wrong.write_bytes(b'not retail')
+        refused=self.out/'refused'
+        with self.assertRaises(ValueError):
+            files,_=emit_features(self.source,wrong,('fastboot','text','dialogue_pointer'))
+            publish(refused,files)
+        self.assertFalse(refused.exists())
+
+    def test_actual_transformed_native_and_host_contract(self):
+        # Compile complete transformed units too: a selected-slice harness alone
+        # cannot certify the real generated namespace/includes/direct call sites.
+        checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),
+                 '-I'+str(RUNTIME/'runtime/include'),'-I'+str(self.transformed),
+                 self.transformed/'unit_000F.cpp',self.transformed/'unit_0010.cpp'])
+        ram=bytearray(32*1024*1024)
+        ram[0x100000:0x100000+9938616]=self.data[0x1000:0x1000+9938616]
+        image=self.out/'dialogue-ram.bin';image.write_bytes(ram)
+        f=(self.transformed/'unit_000F.cpp').read_text()
+        g=(self.transformed/'unit_0010.cpp').read_text()
+        text=(GENERATED/'unit_000C.cpp').read_text()
+        render=(GENERATED/'unit_0005.cpp').read_text()
+        ninepatch=(GENERATED/'unit_0008.cpp').read_text()
+        source=ENDPOINTS
         # Keep the authenticated text-stage call in the extracted draw. This
         # fixture uses original text with no replacement package installed.
         source+='''#include "at1_text_overlay.hpp"

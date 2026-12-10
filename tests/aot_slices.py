@@ -9,6 +9,19 @@ import re
 _ENTRY_TABLE = re.compile(r'case (\d+)u: goto (L_[0-9A-F]+);')
 
 
+def unit_file(pc):
+    return f'unit_{(pc - 0x100000) // 0x4000:04X}.cpp'
+
+
+def block(source, first, last):
+    """Select an independent fixture's half-open PC interval from an admitted unit."""
+    begin = source.index(f'L_{first:08X}:\n')
+    end = source.index(f'L_{last:08X}:\n') if last else source.rindex('\n}\n\n}')
+    if end <= begin:
+        raise ValueError(f'reversed fixture AOT span at {first:08X}')
+    return source[begin:end]
+
+
 def pc_labels(body):
     return re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
 
@@ -80,3 +93,53 @@ def dispatch_source(sources, *, signature='void sliced_dispatch(ps2::Cpu &c,std:
         parts.append(f'case 0x{base:x}: {qualifier}unit_{unit}(c,{qualifier}entries_{unit}[(c.pc-0x{base:x})>>2],depth);return;\n')
     parts.append('default: throw std::runtime_error("omitted AOT dispatch PC "+std::to_string(c.pc));}}\n')
     return ''.join(parts)
+
+
+def emit_fixture(directory, groups, *, namespace, boundary, modes=(), stages=None,
+                 elf=None, translator=None, entries=None, raw=None, raw_output=None):
+    """Emit PC-bounded EE routines; paired headers use namespace and namespace_raw."""
+    if raw_output is not None and not modes:
+        raise ValueError('paired fixtures require a native plan')
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    import tempfile
+
+    tools = str(Path(__file__).resolve().parents[1] / 'tools')
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    from aot_stage import RAW_RECEIPT, load_binding, require_retail_elf, sha
+    from native_plan import plan_for
+    from build_windows import retail_aot_args
+
+    elf, translator, entries, raw = (Path(path or os.environ[key]) for path, key in (
+        (elf, 'AT1_ELF'), (translator, 'AT1_TRANSLATOR'), (entries, 'AT1_ENTRIES'), (raw, 'AT1_GENERATED')))
+    image = require_retail_elf(elf.read_bytes())
+    inputs = load_binding(raw / RAW_RECEIPT)['inputs']
+    flags = retail_aot_args(sha(image))
+    if (inputs['translator'], inputs['elf'], inputs['entries'], inputs['flags']) != (
+            sha(translator.read_bytes()), sha(image), sha(entries.read_bytes()), list(flags)):
+        raise ValueError('fixture producer differs from raw translation')
+    rows = ['at1-fixture-plan-v1', f'namespace\t{namespace}', f'boundary\t{boundary}']
+    rows.extend(f'group\t{name}\t{first:08X}\t{end:08X}'
+                for name, ranges in groups.items() for first, end in ranges)
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        fixture = Path(work) / 'fixture.tsv'
+        fixture.write_text('\n'.join(rows) + '\n', encoding='ascii')
+        command = [translator, elf, '--entries', entries, *flags, '--fixture-plan', fixture, '--out', directory]
+        if modes:
+            encoded, _, assets = plan_for(modes, image, stages=stages or modes)
+            plan = Path(work) / 'native.tsv'
+            plan.write_bytes(encoded)
+            command.extend(('--native-plan', plan))
+            if raw_output is not None:
+                if Path(raw_output).resolve() == directory.resolve():
+                    raise ValueError('paired fixture outputs must be separate')
+                command.extend(('--raw-out', raw_output))
+            for name, data in assets.items():
+                (directory / name).write_bytes(data)
+        subprocess.run(command, check=True, timeout=90)
+    return directory / 'fixture.hpp'

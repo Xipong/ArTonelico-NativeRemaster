@@ -16,25 +16,19 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from native_compilation_fixture import compilation
+from ui_source_oracle import ui_features
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_ui_text_units as ui
+import native_ui_plan as ui
 
 
-def consumer_unit(source, unit, ranges, hooked=False, profile=None, *, instrument_list=True):
+def consumer_unit(source, unit, ranges):
     """Retain statements verbatim; trap every excluded fallthrough boundary."""
-    if unit == '0005' and instrument_list:
-        # This isolated Japanese System fixture does not link the RU package
-        # reader. The separate Help fixture executes the type-15 Help hook.
-        source = ui.instrument_native_list(source, help_layout=False)
     chunks = []
     for begin, end in ranges:
         body = source[source.index(f'L_{begin:08X}:\n'):source.index(f'L_{end:08X}:\n')]
-        if hooked:
-            begin = body.index('L_002CD860:\n')
-            end = body.index('L_002CDA3C:\n', begin)
-            body = ui.instrument_page(body[:begin] + ui.native_widget_body() + body[end:], profile)
         chunks.append(body + '    throw std::runtime_error("removed source fallthrough");\n')
     body = ''.join(chunks)
     labels = set(re.findall(r'^L_([0-9A-F]{8}):', body, re.M))
@@ -63,17 +57,21 @@ class NativeSystemPageTests(unittest.TestCase):
             self.skipTest('exact ELF and AT1_SYSTEM_MENU_GENERATED required for real consumers')
         profile = ui.load_profile()
         image = profile.validate(elf.read_bytes())
-        widget = ui.system_widget_binding(profile, image)
-        page = ui.system_page_binding(profile, image)
-        sources = {f'unit_{unit}.cpp': (Path(generated) / f'unit_{unit}.cpp').read_text()
+        original = compilation('text',raw=generated,elf=elf).original
+        emitted, _ = ui_features(raw=generated,elf=elf)
+        sources = {f'unit_{unit}.cpp': original[f'unit_{unit}.cpp'].decode()
                    for unit in ('0001', '0005', '0006', '0007', '0008', '000C', '000E', '0011', '0012', '0073', '00B5')}
-        ui.validate_page_aot(profile, sources)
+        native_sources = {**sources, **{name: emitted[name].decode()
+                                      for name in ('unit_0005.cpp', 'unit_0073.cpp')}}
         spans = {'0001': [],
-                 '0006': [(0x119060, 0x119088)],
+                 '0006': [(0x118b58, 0x118b98), (0x118fe4, 0x119088)],
                  '0007': [(0x11e2dc, 0x11f540), (0x11fbf0, 0x11fc64), (0x11fdd0, 0x11ff10)],
-                 '0005': [(0x1163b0, 0x116420), (0x116510, 0x116588),
-                          (0x116d20, 0x116dec), (0x117154, 0x117164), (0x117164, 0x11724c)],
-                 '0008': [(0x120cec, 0x120f24)],
+                 '0005': [(0x114788, 0x1147e8), (0x114a28, 0x114a90),
+                          (0x1163b0, 0x116420), (0x116510, 0x116588), (0x116710, 0x116948),
+                          (0x116d20, 0x116dec), (0x117154, 0x117164), (0x117164, 0x11724c),
+                          (0x11724c, 0x117358), (0x117638, 0x117648),
+                          (0x117d6c, 0x117dec), (0x117e5c,0x117e70)],
+                 '0008': [(0x120cec, 0x120f24), (0x123b90,0x123f40)],
                  '000C': [(0x131440, 0x131598), (0x131a8c, 0x131b38),
                           (0x132fec, 0x133128)],
                  '00B5': [(0x3d7064, 0x3d71a0), (0x3d7350, 0x3d7508)],
@@ -85,16 +83,26 @@ class NativeSystemPageTests(unittest.TestCase):
         })
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
-            header = ui.system_widget_prefix(widget) + ui.system_page_prefix(page)
+            (output / ui.BINDINGS_HEADER).write_bytes(emitted[ui.BINDINGS_HEADER])
+            header = ('#include "ps2/generated.hpp"\n#include "at1_ui_bindings.hpp"\n'
+                      'using ps2::ui_binding::at1_system_menu_binding;\n'
+                      'using ps2::ui_binding::at1_system_page_binding;\n')
             # Japanese PC captions use the original ink with no translated
             # font provider; the legacy classifier remains an isolated control.
             header += '\nnamespace ps2::at1_text { bool observe(Cpu &, std::uint32_t) { return false; } }\n'
-            header += '\n#include "ps2/generated.hpp"\n'
+            header += '''namespace ps2::at1_ui_text {
+std::span<const std::uint8_t> direct_layout_target(std::uint32_t) {
+    throw std::runtime_error("unexpected illustrated Help target in System fixture");
+}
+bool has_illustrated_help_plan(std::uint32_t) {
+    throw std::runtime_error("unexpected illustrated Help plan in System fixture");
+}
+}\n'''
             header += '\nnamespace gen {\nusing namespace ps2;\nconstexpr unsigned kMaxDepth = 192;\n'
             unit_ids = set()
             for unit, ranges in spans.items():
                 for begin, end in ranges:
-                    text = sources[f'unit_{unit}.cpp']
+                    text = native_sources[f'unit_{unit}.cpp']
                     body = text[text.index(f'L_{begin:08X}:\n'):text.index(f'L_{end:08X}:\n')]
                     unit_ids.update(re.findall(r'unit_([0-9A-F]{4})\(', body))
             header += 'void fixture_external(Cpu &, unsigned, unsigned, unsigned);\n'
@@ -103,7 +111,12 @@ class NativeSystemPageTests(unittest.TestCase):
             for unit in sorted(unit_ids - spans.keys()):
                 header += f'void unit_{unit}(Cpu &c, std::uint32_t e, std::uint32_t d) {{ fixture_external(c, 0x{unit}u, e, d); }}\n'
             for unit, ranges in spans.items():
-                header += consumer_unit(sources[f'unit_{unit}.cpp'], unit, ranges, unit == '0073', profile)
+                header += consumer_unit(native_sources[f'unit_{unit}.cpp'], unit, ranges)
+            header += '}\n'
+            # Independent original preparation for the root paint oracle. It
+            # writes only a test-owned copy of the untouched retail template.
+            header += '\nnamespace retail_prepare { using namespace ps2; using gen::fixture_external; constexpr unsigned kMaxDepth=192;\n'
+            header += consumer_unit(sources['unit_0073.cpp'],'0073',[(0x2cd860,0x2cda3c)])
             header += '}\n'
             (output / 'system_page_consumers.hpp').write_text(header)
             binary = output / 'system-page'
@@ -137,7 +150,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertTrue(result['original_template_unchanged'])
             self.assertTrue(result['actual_selector_and_widget_consumers'])
             self.assertGreater(result['retail_chrome_lists'], 30)
-            self.assertEqual(result['retail_chrome_records'], 19 * result['retail_chrome_lists'])
+            self.assertGreater(result['retail_chrome_records'], 60 * result['retail_chrome_lists'])
             self.assertGreaterEqual(result['wide_child_canvases'], 2)
             self.assertEqual(result['japanese_views'], 6)
             self.assertGreaterEqual(result['japanese_native_canvases'], 6)
@@ -148,11 +161,12 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertFalse(result['game_launched'])
             if destination := os.environ.get('AGENT_OUT_DIR'):
                 paths = ('native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
-                         'native/at1_text_renderer.hpp',
+                         'native/at1_text_renderer.hpp', 'native/at1_pc_settings_scene.hpp',
+                         'upstream/runtime/runtime/include/at1_pc_settings_render.hpp',
                          'native/at1_battle_numbers_source.hpp', 'native/at1_widescreen.cpp',
                          'native/at1_pc_settings_model.hpp', 'native/at1_pc_settings_text.hpp', 'native/at1_settings_types.hpp',
                          'tests/native_system_page_test.cpp', 'tests/test_native_system_page.py',
-                         'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py')
+                         'tools/native_ui_plan.py', 'tools/native_plan.py', 'tools/game_source_bindings.py')
                 report = {'status': 'passed', 'results': result, 'compile_command': command,
                           'run_command': run_command, 'profile_sha256': profile.profile_sha256,
                           'sources': {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in paths},

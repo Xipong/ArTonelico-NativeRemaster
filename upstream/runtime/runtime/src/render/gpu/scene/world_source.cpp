@@ -456,10 +456,10 @@ void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
             *xy=scene_edge(std::min(a&65535u,n),pixels,n);
             const auto end=scene_edge(std::min((a>>16)+1u,n),pixels,n);*wh=end>*xy ? end-*xy : 0;
         };
-        if(SC.x_scale==::at1::camera::classic_x_scale) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
-        else if(scene_full_x_scissor(s[10])) {sc[0]=0;sc[2]=SC.width;}
+        if(SC.chart().x_scale==::at1::camera::classic_x_scale) axis(s[10],SC.chart().logical_w,SC.chart().width,sc,sc+2);
+        else if(scene_full_x_scissor(s[10])) {sc[0]=0;sc[2]=SC.chart().width;}
         else {sc[0]=scene_x_edge(float(s[10]&65535u));const auto end=scene_x_edge(float((s[10]>>16)+1u));sc[2]=end>sc[0] ? end-sc[0] : 0;}
-        axis(s[11],SC.logical_h,SC.height,sc+1,sc+3);
+        axis(s[11],SC.chart().logical_h,SC.chart().height,sc+1,sc+3);
 }
 
 void scene_world_draw(SceneWorldDraw draw) {
@@ -498,8 +498,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     target.maxy=int(setup[11]>>16); target.frame=object.frame;
     target.color_resource=draw.color_resource;target.depth_resource=draw.depth_resource;
     scene_bind_target(target);
-    const auto projection=scene_x_projection(SC.x_scale);
-    const std::array<std::uint32_t,4> chart{SC.width,SC.height,SC.logical_w,SC.logical_h};
+    const auto projection=scene_x_projection(SC.chart().x_scale);
+    const std::array<std::uint32_t,4> chart{SC.chart().width,SC.chart().height,SC.chart().logical_w,SC.chart().logical_h};
     std::array<std::uint32_t,4> scissor{};
     if (known_setup && previous->second.scissor_chart==chart &&
         previous->second.material_projection==projection) {
@@ -510,10 +510,10 @@ void scene_world_draw(SceneWorldDraw draw) {
     // A depth-only motion recipe can become a new source endpoint.
     // Explicit native surface readers retain the color through their last use.
     const auto fork_reason=access.color ? SceneForkReason::world_color : SceneForkReason::world_motion_depth;
-    if ((access.color || (surface && surface.color==SC.gen->color)) && !writable_scene(SC.gen.get(),fork_reason))
+    if ((access.color || (surface && surface.color==SC.target().gen->color)) && !writable_scene(SC.target().gen.get(),fork_reason))
         throw std::runtime_error("World target lease allocation failed");
-    SC.gen->requires_visual_scene=true;
-    SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
+    SC.target().gen->requires_visual_scene=true;
+    SC.target().gen->surface_layout.color=access.color; SC.target().gen->surface_layout.depth=access.depth;
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
@@ -615,11 +615,11 @@ void scene_world_draw(SceneWorldDraw draw) {
         if(object.geometry->topology==scene_source::WorldTopology::triangles ||
            object.geometry->topology==scene_source::WorldTopology::strip ||
            object.geometry->topology==scene_source::WorldTopology::fan) {
-            std::array<std::uint32_t,kPrimWords> primitive{};
-            if(draw.static_texture)primitive[1]=kSceneStaticTexture;
+            ScenePrimitive primitive;
+            if(draw.static_texture)primitive.provenance=kSceneStaticTexture;
             const auto image=draw.replacement ? std::span<const std::uint32_t>(draw.replacement.descriptor) :
                 std::span<const std::uint32_t>{};
-            if(scene_material_af(words.data(),primitive.data(),image))words[41]|=1048576u;
+            if(scene_material_af(words.data(),primitive,image))words[41]|=1048576u;
             if (draw.native_image && !surface && !draw.replacement && !words[52] && (words[0]&2u))
                 stock_triangle_address(words);
         }
@@ -726,10 +726,10 @@ void scene_world_draw(SceneWorldDraw draw) {
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;
     instance->scissor=scissor;
-    auto &op=push_op(LOp::World,SC.gen.get());
+    auto &op=push_op(LOp::World,SC.target().gen.get());
     op.world=instance;
     op.surface_layout.color=access.color; op.surface_layout.depth=access.depth;
-    invalidate_surface_versions(access.color,access.depth);
+    publish_depth_write(access.depth);
     if (access.color) pointer_color_write(*op.g,object.frame);
     op.motion_marked=op.motion_owner_written=true;
     op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
@@ -738,6 +738,6 @@ void scene_world_draw(SceneWorldDraw draw) {
         object.source.version==scene_source::qmap_version)
         op.g->encounter_field=object.source.camera.generation;
     instance->source=std::move(draw);
-    SC.triangles+=mesh->count/3;
+    SC.target().triangles+=mesh->count/3;
 }
 } // namespace ps2::renderer::gpu::hw

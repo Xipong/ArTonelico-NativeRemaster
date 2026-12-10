@@ -11,7 +11,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_screen_primitive_units as instrument
-from instrument_effect_asset_units import body
+from aot_stage import source_block_with_newline as body
 
 
 def test_native_primitive_source(tmp_path):

@@ -63,7 +63,7 @@ build/tools/eerecomp.exe game-data/boot.elf `
 
 This is an offline inspection path, not a replacement for the source-bound
 PLAYER build. Generated C++ does not enter a running game. A shipping change
-must go through the normal `NATIVE_TRANSFORMS` pipeline and its source checks,
+must go through the [native compiler](../../tools/native_compilation.py) and its source checks,
 then be compiled and tested as a new PLAYER. Use [SOURCE-BUILD.md](../../SOURCE-BUILD.md) and the
 [execution contract](../build/native-only-pipeline.md) for that workflow.
 

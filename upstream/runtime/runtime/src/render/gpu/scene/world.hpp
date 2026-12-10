@@ -227,7 +227,8 @@ inline std::uint32_t screen_depth_upper_bound(const std::uint32_t *setup) noexce
     return setup[49] ? setup[23] : std::min(setup[48],setup[23]);
 }
 
-class SceneBindings;
+template<unsigned Ways,unsigned Sets> class DescriptorBindings;
+using SceneBindings=DescriptorBindings<8,1>;
 struct WorldFloorClip;
 
 using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;

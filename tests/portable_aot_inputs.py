@@ -38,10 +38,10 @@ def wide_stage(tmp_path, monkeypatch):
         # Only the serial portable runner supplies this fresh run-owned path;
         # a direct pytest invocation builds privately rather than writing by its inputs.
         stage = Path(os.environ.get('AT1_PORTABLE_TEXT_STAGE', tmp_path / 'text-stage'))
-        if not (stage / 'at1-text-instrumentation.json').is_file():
+        if not (stage / 'at1-native-compilation.json').is_file():
             monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'tools'))
-            import instrument_text_units as text
-            text.instrument(Path(raw), stage, Path(elf), text.snapshot(Path(raw), Path(elf)))
+            from native_compilation_fixture import compile_until
+            compile_until(stage, 'text', raw=Path(raw), elf=Path(elf))
     monkeypatch.setenv('AT1_WIDE_GENERATED', str(stage))
     return stage
 

@@ -441,7 +441,7 @@ void native_mixed_party_attachment_blend() {
         seal_submit();
 
         constexpr unsigned count=4;
-        std::array<std::uint32_t,count*kPrimWords> primitives{};
+        std::array<hw::ScenePrimitive,count> primitives{};
         std::array<hw::SceneMaterial,count> materials{};
         hw::SceneBatch batch{};
         const auto texture=seal_texture_source(0xf40317u,0x803c2864u);
@@ -449,13 +449,13 @@ void native_mixed_party_attachment_blend() {
             ++g_setup_generation;
             draw(s,vertices.data(),int(vertices.size()),{});
             auto &b=g_batch;
-            need(b.prims.size()==kPrimWords && b.materials.size()==1,"one primitive for the mixed scene batch");
-            auto *record=primitives.data()+i*kPrimWords;
-            std::copy_n(b.prims.data(),kPrimWords,record);
-            record[0]=i;
+            need(b.primitives.size()==1 && b.materials.size()==1,"one primitive for the mixed scene batch");
+            primitives[i]=b.primitives.front();
+            primitives[i].material=i;
             materials[i]=std::move(b.materials.front());
             materials[i].image=texture;
-            auto input=scene_input(b,primitives.data(),count);
+            auto input=scene_input(b);
+            input.primitives=primitives;
             if(i) {
                 input.minx=std::min(input.minx,batch.minx);input.miny=std::min(input.miny,batch.miny);
                 input.maxx=std::max(input.maxx,batch.maxx);input.maxy=std::max(input.maxy,batch.maxy);

@@ -2,16 +2,16 @@
 from pathlib import Path
 
 import pytest
+from native_compilation_fixture import planned_sources
 
 from retail_render_probe import build_probe, check_case, dispatch_body, load_stage, retail_inputs
 
 
 def extract(raw,elf,out):
-    residency = load_stage('instrument_texture_residency_units').instrument_unit
     owner=load_stage('instrument_geometry_record_units');data=elf.read_bytes()
     sources={name:(raw/name).read_text() for name in owner.SPANS}
-    native={name:owner.instrument_unit(name,text,data) for name,text in sources.items()}
-    native={name:residency(name,text,data) for name,text in native.items()}
+    planned=planned_sources(raw,elf,('texture_readiness',))
+    native={name:owner.instrument_unit(name,planned[name],data) for name in sources}
     lines=[]
     for kind,files in (('raw',sources),('native',native)):
         for name,spans in owner.SPANS.items():

@@ -4,6 +4,7 @@
 No SDL, game, GPU, audio device, desktop, user config/save or soundtrack export.
 Set AGENT_OUT_DIR to an empty work directory. Supply AT1_GENERATED, AT1_ELF and
 AT1_INSTALLED_TEST_DATA, or AT1_PRIVATE_ROOT containing the generated units and game-data.
+AT1_TRANSLATOR and AT1_ENTRIES must identify the producer admitted for that raw AOT.
 The host oracle requires clang++, g++, FFmpeg and NumPy. Windows additionally
 requires AT1_WINDOWS_CXX/AT1_SDK_ROOT and AT1_WINDOWS_PYTHON or python.exe on PATH.
 """
@@ -31,7 +32,8 @@ ELF = private_path('game-data/boot.elf', 'AT1_ELF')
 if GAME_DATA and not os.environ.get('AT1_ELF'):
     ELF = GAME_DATA / 'boot.elf'
 sys.path.insert(0, str(P/'tools'))
-import instrument_audio_units as hooks
+from native_compilation_fixture import compile_until
+from aot_stage import read_inputs, file_hashes
 from windows_toolchain import require_compiler, windows_env, winpath as wp
 
 
@@ -82,27 +84,29 @@ def reference(data, scale_bias, rounded, history):
 
 
 def instrumentation(out, evidence):
-    binding=hooks.snapshot(G, ELF)
+    binding={'files':file_hashes(read_inputs(G)),'elf_sha256':sha(ELF.read_bytes())}
     dest=out/'generated'
-    receipt=hooks.instrument(G,dest,ELF,binding)
-    changed = {name for name in binding['files'] if receipt['files'][name] != binding['files'][name]}
+    receipt=compile_until(dest,'audio',raw=G,elf=ELF)
+    outputs=file_hashes(read_inputs(dest))
+    changed = {name for name in outputs if name.endswith('.cpp') and outputs[name] != binding['files'][name]}
     try:
-        hooks.instrument(G,dest,ELF,binding)
+        compile_until(dest,'audio',raw=G,elf=ELF)
         raise AssertionError('existing output accepted')
-    except ValueError:
+    except FileExistsError:
         pass
-    bad=dict(binding); bad['elf_sha256']='0'*64
+    bad=out/'changed.elf'
+    data=bytearray(ELF.read_bytes());data[-1]^=1;bad.write_bytes(data)
     try:
-        hooks.instrument(G,out/'bad-generated',ELF,bad)
+        compile_until(out/'bad-generated','audio',raw=G,elf=bad)
         raise AssertionError('drift accepted')
     except ValueError:
         pass
     for n in sorted(changed):
-        run(['clang++','-std=c++20','-Wno-unknown-attributes','-fsyntax-only','-I'+str(R/'runtime/include'),
-             '-I'+str(P/'native'),'-I'+str(dest),dest/n],evidence)
+        run(['clang++','-std=c++20','-mavx2','-Wno-unknown-attributes','-fsyntax-only','-I'+str(R/'runtime/include'),
+             '-I'+str(P/'native'),'-I'+str(R/'engine/include'),'-I'+str(dest),dest/n],evidence)
     return {'hooks': receipt['hooks'], 'input_elf_sha256': binding['elf_sha256'],
             'input_changed_units': {n: binding['files'][n] for n in sorted(changed)},
-            'output_changed_units': {n: receipt['files'][n] for n in sorted(changed)}}, dest
+            'output_changed_units': {n: outputs[n] for n in sorted(changed)}}, dest
 
 
 def aot_execution(out, dest, evidence):
@@ -146,7 +150,9 @@ def main(argv=None):
                         help='run the host oracles and explicitly skip the Windows PCM comparison')
     args=parser.parse_args(argv)
     for name,path,directory in [('AT1_GENERATED',G,True),('AT1_ELF',ELF,False),
-                               ('AT1_INSTALLED_TEST_DATA',GAME_DATA,True)]:
+                               ('AT1_INSTALLED_TEST_DATA',GAME_DATA,True),
+                               ('AT1_TRANSLATOR',Path(os.environ.get('AT1_TRANSLATOR', '')),False),
+                               ('AT1_ENTRIES',Path(os.environ.get('AT1_ENTRIES', '')),False)]:
         if path is None or not (path.is_dir() if directory else path.is_file()):
             parser.error(f'{name} is unavailable; set it explicitly or configure AT1_PRIVATE_ROOT')
     output=os.environ.get('AGENT_OUT_DIR')
@@ -171,7 +177,7 @@ def main(argv=None):
     report={'scope':'CPU only; no live game/device or active music routing', 'commands':[]}
     bound=[P/'tests/native_music_cpu.cpp',P/'tests/native_music_aot.cpp',R/'runtime/src/iop/native_adx.cpp',
            R/'runtime/src/iop/native_adx.hpp',P/'native/at1_native_music.cpp',P/'native/at1_native_music.hpp',
-           P/'tools/instrument_audio_units.py',P/'tools/instrument_text_units.py',Path(__file__).resolve()]
+           P/'tools/native_audio_plan.py',P/'tools/native_plan.py',Path(__file__).resolve()]
     report['bound_sources']={str(p.relative_to(P)):sha(p.read_bytes()) for p in bound}
     try:
         data,report['fixture']=original_member()

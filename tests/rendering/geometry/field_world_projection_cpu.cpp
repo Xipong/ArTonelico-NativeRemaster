@@ -94,7 +94,12 @@ void exercise_registry_run() {
     at1_geometry::finish_world_placements.store(seal_registry_run);
     const auto item=[&](unsigned slot,unsigned depth=0) {
         set32(cpu.r[16],slot);
-        const auto completed=at1_qmap_atlas::route_field_scene_item<field_registry_item>(cpu,depth);
+        const auto completed=at1_qmap_atlas::route_field_scene_item(cpu,depth,[&] {
+            set32(cpu.r[31],0x1b02d8);
+            if(depth>=kMaxDepth){cpu.pc=0x15f730;return false;}
+            field_registry_item(cpu,132,depth+1);
+            return cpu.pc==0x1b02d8;
+        });
         assert(!at1_qmap_atlas::local_placement_run && cpu.r[31].w[0]==0x1b02d8);
         return completed;
     };
@@ -105,7 +110,7 @@ void exercise_registry_run() {
     assert((completed_registry_runs==std::vector<std::vector<unsigned>>{{0x1810000,0x1829f40,0x1830100}}));
     assert(item(0x1880000));
     floor_yield=true;
-    assert(at1_qmap_atlas::preempt_field_scene(cpu));
+    assert(!at1_qmap_atlas::field_preempt([&]{return !preempt(cpu);}));
     assert((completed_registry_runs.back()==std::vector<unsigned>{0x1880000}));
     assert(item(0x1890000));
     assert(!item(0x1900000,kMaxDepth) && cpu.pc==0x15f730);

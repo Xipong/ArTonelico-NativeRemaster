@@ -13,7 +13,7 @@ from input.test_native_battle_targets import extract
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
-import instrument_battle_effect_identity as identity
+from native_compilation_fixture import compilation
 from game_source_bindings import ElfImage
 from artonelico_resources import parse_evd
 
@@ -35,25 +35,25 @@ SPANS = {
 
 
 def test_summoning_keeps_action_owner_and_recipient(raw_aot, tmp_path):
-    files = {f'unit_{u}.cpp': (raw_aot/f'unit_{u}.cpp').read_bytes() for u in SPANS}
     elf = Path(os.environ['AT1_ELF'])
-    identity.verify(files, ElfImage(elf.read_bytes()))
+    product = compilation('resource', raw=raw_aot, elf=elf)
     call = re.compile(r'unit_[\dA-F]{4}\(c, \d+u, depth \+ 1u\)(?=; else \{ c.pc = (0x[\dA-F]+)u)')
     def bind(match):
         pc = int(match[1], 16)
         if any(lo <= pc < hi for spans in SPANS.values() for lo, hi in spans):
             return match[0]
         return f'service(c, {pc:#x})'
-    out = ''
+    out = '#include "at1_battle_admission_source.hpp"\n'
     for name in ('retail', 'candidate'):
         out += f'namespace {name} {{\n'
         out += ''.join(f'void unit_{u}(Cpu&, unsigned, unsigned);\n' for u in SPANS)
         out += 'void service(Cpu&, unsigned);\n'
         for u, spans in SPANS.items():
             filename = f'unit_{u}.cpp'
+            # Keep the independent roster/timeline callees from the retail
+            # replay; the four action/effect owners use admitted native code.
+            files = product.files if name == 'candidate' and u in ('0034', '0038', '0044', '0045') else product.original
             source = files[filename].decode()
-            if name == 'candidate' and filename in identity.SPANS:
-                source = identity.instrument(source, filename)
             out += call.sub(bind, extract(u, source, spans))
         out += '''void service(Cpu& c, unsigned pc) {
     if (pc == 0x1f3b84) {

@@ -19,11 +19,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_resource_units as hooks
-from aot_slices import dispatch_source, external_stubs, unit_source
+from native_compilation_fixture import compilation, assert_raw_mutations_rejected
+from aot_stage import read_inputs, file_hashes, sha
+from aot_slices import block, dispatch_source, external_stubs, unit_source
 
 
-def slices(folder, namespace):
+def slices(files, namespace):
     # Exact original allocator/free and their reached libc/interrupt bodies.
     # Unknown branches fail instead of substituting a guessed implementation.
     spans = {
@@ -34,19 +35,17 @@ def slices(folder, namespace):
         '0090': [(0x343bb0, 0x343bc0)], '0093': [(0x34c108, 0x34c170)],
     }
     units, bindings = {}, {}
-    sources = {unit: (folder/f'unit_{unit}.cpp').read_text() for unit in spans}
+    sources = {unit: files[f'unit_{unit}.cpp'].decode() for unit in spans}
     for unit, ranges in spans.items():
         source = sources[unit]
         body = ''
         for lo, hi in ranges:
-            start = source.index(f'L_{lo:08X}:\n')
-            end = source.index(f'L_{hi:08X}:\n') if hi else source.index('\n}', start)
-            part = source[start:end]
-            bindings[f'{unit}:{lo:08x}-{hi or 0:08x}'] = hooks.sha(part.encode())
+            part = block(source, lo, hi)
+            bindings[f'{unit}:{lo:08x}-{hi or 0:08x}'] = sha(part.encode())
             body += part
         for pc in (0x100388, 0x1003c0):
             body = body.replace(f'L_{pc:08X}:\n', f'L_{pc:08X}:\n    witness(0x{pc:x});\n')
-        body = body.replace('ps2::at1_native_lzr::decode(c,', 'observe_native_tokens(c,')
+        body = body.replace('ps2::at1_native_lzr::run(c,', 'observe_native_tokens(c,')
         # Keep the actual diagnostic-call instruction/frame boundary. The
         # fixture records that callback instead of running unrelated printf.
         body = body.replace('unit_00B5(c, 179u, depth + 1u)', 'report_diagnostic(c)')
@@ -68,12 +67,12 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     if not generated or not elf.is_file():
         pytest.skip('exact ELF and AT1_GENERATED required; use tests/run_portable.py --aot')
     generated = Path(generated)
-    files = hooks.read_inputs(generated)
-    binding = hooks.validate(files, elf)
-    transformed = tmp_path / 'instrumented'
-    receipt = hooks.instrument(generated, transformed, elf, binding)
-    actual, original_bindings = slices(generated, 'original')
-    native, native_bindings = slices(transformed, 'native')
+    files = read_inputs(generated)
+    binding = {'elf_sha256': sha(elf.read_bytes()), 'files': file_hashes(files)}
+    product = compilation('resource', raw=generated, elf=elf)
+    receipt = product.stages['resource']
+    actual, original_bindings = slices(product.original, 'original')
+    native, native_bindings = slices(product.files, 'native')
     header = tmp_path / 'native_lzr_actual_aot.hpp'
     # These integer-only bodies need the original set32/depth and MMI helpers,
     # not the unrelated Clang-only VU arithmetic header pulled by generated.hpp.
@@ -105,6 +104,7 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     assert results['routed_cases'] >= 50 and results['diagnostic_cases'] == 36
     assert results['ordered_memory_and_callbacks_equal'] and results['serialized_continuations_equal']
     assert not results['game_launched']
+    edits = []
     for old, new in [('c.budget -= 7;', 'c.budget -= 8;'),
                      ('case 517u: goto L_001037F0;', 'case 518u: goto L_001037F0;')]:
         bad = dict(files)
@@ -115,17 +115,17 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
         else:
             body = body.replace(old, new, 1)
         bad['unit_0000.cpp'] = body.encode()
-        with pytest.raises(ValueError, match='drift'):
-            hooks.validate(bad, elf)
-    with pytest.raises(ValueError, match='already'):
-        hooks.validate(hooks.read_inputs(transformed), elf)
+        edits.append(bad)
+    assert_raw_mutations_rejected(tmp_path,
+        [('unit_0000.cpp', candidate['unit_0000.cpp']) for candidate in [*edits, product.files]],
+        raw=generated, elf=elf)
     if report_dir := os.environ.get('AGENT_OUT_DIR'):
         report = {'format': 'at1-native-lzr-checks-v1', 'status': 'passed',
                   'scope': 'Original AOT differential with controlled preempt/interrupt boundaries; no game or GPU',
-                  'elf_sha256': hooks.sha(elf.read_bytes()), 'source_binding': binding,
+                  'elf_sha256': sha(elf.read_bytes()), 'source_binding': binding,
                   'instrumentation': receipt, 'original_slices': original_bindings,
-                  'native_slices': native_bindings, 'harness_sha256': hooks.sha(header.read_bytes()),
-                  'binary_sha256': hooks.sha(binary.read_bytes()), 'compile_command': command,
+                  'native_slices': native_bindings, 'harness_sha256': sha(header.read_bytes()),
+                  'binary_sha256': sha(binary.read_bytes()), 'compile_command': command,
                   'sanitized': os.environ.get('AT1_LZR_SANITIZE') == '1', 'results': results}
         target = Path(report_dir) / 'native-lzr-checks.json'
         target.parent.mkdir(parents=True, exist_ok=True)

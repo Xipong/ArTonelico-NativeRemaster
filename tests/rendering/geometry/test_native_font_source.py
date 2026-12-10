@@ -10,8 +10,8 @@ import pytest
 
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
-import instrument_screen_font_units as instrument
-from instrument_effect_asset_units import body
+from native_compilation_fixture import planned_sources
+from aot_stage import source_block_with_newline as body
 
 
 def test_native_font_source(tmp_path):
@@ -21,8 +21,8 @@ def test_native_font_source(tmp_path):
         pytest.skip('requires retail ELF and original generated AOT')
     raw=Path(generated)
     image=Path(elf).read_bytes()
-    units={name:(raw/name).read_text() for name in (*instrument.UNITS,'unit_00B4.cpp','unit_00B5.cpp')}
-    native={name:instrument.instrument_unit(name,source,image) for name,source in units.items()}
+    units={name:(raw/name).read_text() for name in ('unit_0003.cpp','unit_0006.cpp','unit_000C.cpp','unit_00B4.cpp','unit_00B5.cpp')}
+    native=planned_sources(raw, Path(elf), ('screen',), output=tmp_path)
     parts=[]
     for name in units:
         targets={int(entry):int(address,16) for entry,address in

@@ -78,6 +78,14 @@ EE исполняет игровые обновления и публикует 
 удерживает immutable список ресурсов. Recorded work удерживает его до
 завершения конкретной submission по timeline.
 
+`source_record.cpp` сохраняет ordered cursor, смену банков и границы feedback;
+`visual_record.cpp` выбирает время сцены, retained prefix и области повреждения.
+Оба используют `OwnedScene::record` для привязок, snapshots, Field и raster draws.
+Исходная запись заимствует готовые CPU/GPU operands и свой временный workspace;
+она сохраняет доказанную область прохода и смещения исходной Field arena.
+Удерживаемая сцена владеет своими operands и планом повторной выборки.
+Общий `RasterRecorder` исполняет проход и color/conditional-depth draws.
+
 | Память | Контракт |
 |---|---|
 | Device | Обновление явной передачей или compute. UV compute публикует данные перед raster scope |

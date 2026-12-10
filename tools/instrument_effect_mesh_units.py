@@ -2,13 +2,12 @@
 from aot_stage import replace_once as once, retired_labels
 from aot_stage import source_block as part
 from aot_stage import require_retail_elf
-from hashlib import sha256
 import re
 
 SPANS={
- 'unit_0020.cpp':((0x181418,0x18213c,'395b28ae222b15df5efdb8582c85942e605027e1ef25c6918039b59935336107'),),
- 'unit_0033.cpp':((0x1cc874,0x1ccfd0,'d515c120c335e482549d15d2569b4d7c3b71ad4e88bd7d6a7727e007ef4d2443'),),
- 'unit_0037.cpp':((0x1df3ac,0x1dfa10,'04d5e45836cc32156169235a5b96ff646085fc9d79fd9c6a3fe0ff2c8a903800'),),
+ 'unit_0020.cpp':((0x181418,0x18213c),),
+ 'unit_0033.cpp':((0x1cc874,0x1ccfd0),),
+ 'unit_0037.cpp':((0x1df3ac,0x1dfa10),),
 }
 
 
@@ -25,8 +24,6 @@ def replace(text,first,last,new):
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
     require_retail_elf(elf)
-    for a,b,pin in SPANS[name]:
-        if sha256(part(text,a,b).encode()).hexdigest()!=pin:raise ValueError(f'effect mesh AOT changed: {a:#x}')
     if name=='unit_0020.cpp':
         for first,last,cost,target in ((0x181b88,0x181bd4,15,0x181cbc),(0x181c74,0x181cbc,14,0x181cbc),
                                       (0x181e80,0x181f04,29,0x182028),(0x181fa8,0x182028,28,0x182028)):
@@ -94,6 +91,6 @@ def instrument_unit(name,text,elf):
         text=replace(text,0x1df8ec,0x1df9cc,
             'L_001DF8EC:\n    if(ps2::mesh_source::depth_effect::current(c) || ps2::mesh_source::depth_effect::tagged(c))ps2::mesh_source::depth_effect::section(c);\n'
             '    else ps2::mesh_source::sorted_section(c);\n    goto L_001DF9CC;\n')
-    for first,_,_ in SPANS[name]:
+    for first,_ in SPANS[name]:
         text=once(text,f'L_{first:08X}:\n',f'L_{first:08X}:\n    ps2::mesh_source::authenticate();\n')
     return '#include "at1_mesh_source.hpp"\n'+text

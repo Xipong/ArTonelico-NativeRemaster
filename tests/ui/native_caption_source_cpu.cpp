@@ -1,5 +1,6 @@
 // Authenticated original retail writer is the geometry/accounting oracle.
-// A synthetic embedded font is a controlled asset boundary, not a visual gate.
+// The default catalog has a controlled embedded font. Optional menu/System
+// modes require the real installed catalog; neither claims game/GPU acceptance.
 #include "../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
@@ -28,7 +29,6 @@ bool preempt(Cpu&){throw std::runtime_error("unexpected caption timeslice");}
 void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected caption division breakpoint");}
 
 }
-const ps2::at1_system_menu::PageBinding at1_system_page_binding{};
 #include "caption_source_aot.inc"
 namespace {
 using namespace ps2;
@@ -41,6 +41,8 @@ std::vector<screen_source::Draw> draws;
 bool capture(Cpu &,const screen_source::Draw &draw){draws.push_back(draw);return true;}
 unsigned result_uploads{}, charge_uploads{}, charge_atlas_uploads{}, title_uploads{}, save_empty_uploads{}, map_uploads{}, panel_uploads{};
 unsigned category_uploads{};
+bool system_root_only{};
+unsigned system_uploads{};
 bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Upload &image) {
     namespace result=at1::result_captions;
     check(context==0 && image.valid() && image.source.native() && image.format==0);
@@ -55,6 +57,17 @@ bool capture_caption_image(Cpu &,unsigned context,const at1_tim2_transfer::Uploa
         ++map_uploads;return true;
     }
     if ((image.source.object>>48)==0xca13) {
+        if(system_root_only) {
+            const auto source=std::find_if(at1_texture_label_binding.sources.begin(),at1_texture_label_binding.sources.end(),
+                [&](const auto &entry){return entry.sprite==std::uint32_t(image.source.object) &&
+                    entry.paint==at1_texture_labels::CaptionStyle::system_option;});
+            check(source!=at1_texture_label_binding.sources.end());
+            unsigned ink=0;
+            for(std::size_t i=3;i<image.pixels.size();i+=4) {
+                check(image.pixels[i]<=128);ink+=image.pixels[i]!=0;
+            }
+            check(ink>0);++system_uploads;return true;
+        }
         if (image.source.object==0xca13000000411ce0ull) {
             check(image.width==1024 && image.height==256);
             check(std::any_of(image.pixels.begin(),image.pixels.end(),[](auto value){return value!=0;}));
@@ -181,6 +194,55 @@ Cpu prepare_map(const at1::map_captions::Widget &widget,unsigned index) {
     return c;
 }
 
+void system_root_captions() {
+    const auto &page=at1_system_page_binding;
+    unsigned labels=0;
+    for(const auto &source:at1_texture_label_binding.sources) {
+        if(source.paint!=at1_texture_labels::CaptionStyle::system_option)continue;
+        unsigned widget=0;
+        for(unsigned offset=0;offset<page.widget_bytes;offset+=48) {
+            const auto address=page.widgets+offset;
+            if(ld32(address)==source.sprite && ld32(address+12)==0) {
+                check(!widget);widget=address;
+            }
+        }
+        check(widget!=0);++labels;
+        for(unsigned opacity:{128u,64u,0u}) {
+            ++cases;
+            const auto initial=prepare(widget,0,opacity);
+            auto original=initial;caption_aot::retail(original);
+            std::array<std::uint64_t,10> words;std::memcpy(words.data(),g_spr,sizeof words);
+            auto native=prepare(widget,0,opacity);caption_aot::native(native);
+            check(draws.size()==1 && draws[0].paint && !draws[0].canvas);
+            const auto &expected=draws[0];
+            check(at1_ui_screen::xyz(expected.vertices[0])==words[6] && at1_ui_screen::xyz(expected.vertices[1])==words[8]);
+            check(at1_ui_screen::uv(expected.vertices[0])==words[5] && at1_ui_screen::uv(expected.vertices[1])==words[7]);
+            check(expected.vertices[0].rgba==std::uint32_t(words[4]) && native.pc==original.pc && native.budget==original.budget);
+
+            auto direct=expected;direct.paint.reset();
+            std::array<std::byte,sizeof(screen_source::Primitive)> primitive;
+            std::memcpy(primitive.data(),static_cast<screen_source::Primitive *>(&direct),primitive.size());
+            Cpu detached{};detached.budget=1000;
+            check(at1_texture_labels::draw_system_source(detached,source.sprite,direct));
+            check(direct.paint && direct.paint->texture==expected.paint->texture && direct.paint->uv==expected.paint->uv &&
+                  direct.paint->bounds==expected.paint->bounds && !direct.paint->projective_uv && !expected.paint->projective_uv);
+            check(std::memcmp(primitive.data(),static_cast<screen_source::Primitive *>(&direct),primitive.size())==0);
+            check(detached.budget==1000 && detached.pc==0);
+            for(unsigned fault=0;fault<4;++fault) {
+                auto refused=expected;refused.paint.reset();
+                auto sprite=source.sprite;
+                if(fault==0)sprite+=1;
+                if(fault==1)refused.texture.image.object+=320;
+                if(fault==2)refused.vertices[1].u+=16;
+                if(fault==3)refused.vertices[0].rgba=(refused.vertices[0].rgba&0xffffffu)|(129u<<24);
+                check(!at1_texture_labels::draw_system_source(detached,sprite,refused) && !refused.paint);
+            }
+        }
+    }
+    check(labels==6 && system_uploads==labels);
+    std::printf("NATIVE_SYSTEM_CAPTION_SOURCE PASS labels=%u cases=%u checks=%u catalog=installed geometry=original_aot image=retained_exact\n",labels,cases,checks);
+}
+
 enum class ResultPath { names, settled, animated, stretched };
 Cpu prepare_result(ResultPath path,unsigned index,bool foreign=false) {
     namespace result=at1::result_captions;
@@ -226,13 +288,15 @@ Cpu prepare_charge(unsigned widget,unsigned caller,unsigned scale) {
 }
 }
 int main(int argc,char **argv)try {
-    check(argc==3 || (argc==4 && std::string_view(argv[3])=="menu-panels"));
+    system_root_only=argc==4 && std::string_view(argv[3])=="system-root";
+    check(argc==3 || (argc==4 && std::string_view(argv[3])=="menu-panels") || system_root_only);
     fixture::load_retail_ram(argv[1]);
     source_memory_revision::replace_ram(g_ram);std::string error;
     if (!at1_texture_labels::load_catalog(argv[2],at1_texture_label_binding,error))
         throw std::runtime_error(error);
     at1_texture_labels::startup_binding=&at1_texture_label_binding;
     at1::hud_source::frame_provider=frame;screen_source::submit=capture;at1_tim2_transfer::submit=capture_caption_image;
+    if(system_root_only) {system_root_captions();return 0;}
     std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
     std::vector<at1::native_ui::Canvas> canvases;
     for(const unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u,0x4a3a38u,0x4a2dd8u,0x4a2f88u,0x4a30a8u}) {

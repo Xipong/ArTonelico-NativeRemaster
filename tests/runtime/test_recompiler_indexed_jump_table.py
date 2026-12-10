@@ -1,6 +1,7 @@
 """EE ELF discovery and the generated switch through the real static registry."""
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import struct
@@ -144,6 +145,295 @@ def toolchain(tmp_path_factory):
                     *(src/f'{name}.cpp' for name in ('main', 'r5900', 'elf', 'analysis', 'codegen', 'eerecomp_gen')),
                     '-o', out], check=True, timeout=120)
     return compiler, out
+
+
+def call_fixture(tmp_path):
+    elf = tmp_path / 'native.elf'
+    elf_fixture(elf)
+    image = bytearray(elf.read_bytes())
+    struct.pack_into('<2I', image, 0x100 + 0x3ffc, 0x08004010, 0x24c60001)
+    struct.pack_into('<11I', image, 0x200,
+        0x03e0f02d, 0x0c004060, 0x03e0202d, 0x24a50001,
+        0x54c00003, 0x24e70001, 0x25080001, 0x25290001,
+        0x03c0f82d, 0x03e00008, 0x254a0001)
+    struct.pack_into('<3I', image, 0x280, 0x240200aa, 0x03e00008, 0)
+    elf.write_bytes(image)
+    entries = tmp_path / 'entries.txt'
+    entries.write_text('13ffc\n10100\n')
+    return elf, entries
+
+
+def test_bounded_code_uses_source_edges_and_delay_slots(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries = call_fixture(tmp_path)
+    plan = tmp_path / 'fixture.tsv'
+    target = tmp_path / 'bounded'
+    command = [translator, elf, '--entries', entries, '--fixture-plan', plan, '--out', target]
+    header = 'at1-fixture-plan-v1\nnamespace\tview\nboundary\tedge\n'
+    for rows, reason in (
+        ('group\ta\t10101\t1012c', 'unaligned'),
+        ('group\ta\t10100\t10108', 'splits a delay slot'),
+        ('group\ta\t10100\t1012c\ngroup\ta\t1010c\t10110', 'overlapping'),
+        ('group\ta\t10100\t20000', 'outside program'),
+        ('group\ta;\t10100\t1012c', 'invalid fixture plan row'),
+    ):
+        plan.write_text(header + rows + '\n')
+        failed = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert failed.returncode == 1 and reason in failed.stderr
+        assert not (target / 'fixture.hpp').exists()
+    plan.write_text(header + 'group\tpartial\t10100\t1012c\n'
+                    'group\tfull\t10100\t1012c\ngroup\tfull\t10180\t1018c\n'
+                    'group\tcrossing\t13ffc\t14004\ngroup\tcrossing\t10040\t1004c\n')
+    subprocess.run(command, check=True, timeout=30)
+    source = tmp_path / 'bounded.cpp'
+    source.write_text(r'''#include "ps2/generated.hpp"
+#include <cassert>
+namespace ps2 { bool preempt(Cpu &) { std::abort(); } }
+int edges;
+void edge(ps2::Cpu &c, unsigned pc, unsigned depth) {
+    assert(pc == 0x10180 && c.r[4].w[0] == 0x1010c && depth == 1);
+    ++edges;
+    c.pc = c.r[31].w[0];
+}
+#include "fixture.hpp"
+int main() {
+    for (auto routine : {view::full, view::partial}) {
+        ps2::Cpu c{};
+        c.budget = 100;
+        c.r[31].d[0] = 0x4242;
+        routine(c, 0, 0);
+        assert(c.pc == 0x4242 && c.r[5].w[0] == 1 && c.r[10].w[0] == 1);
+        assert(c.r[2].w[0] == (routine == view::full ? 0xaau : 0u));
+        assert(c.budget == (routine == view::full ? 86 : 89));
+    }
+    ps2::Cpu c{};
+    c.budget = 100;
+    c.r[31].d[0] = 0x4242;
+    view::crossing(c, 0x13ffc);
+    assert(c.pc == 0x4242 && c.r[6].w[0] == 1 && c.r[2].w[0] == 0x99);
+    assert(c.budget == 95 && edges == 1);
+}
+''')
+    exe = tmp_path / 'consumer'
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-I', RUNTIME/'runtime/include',
+                    '-I', target, source, '-o', exe], check=True, timeout=60)
+    subprocess.run([exe], check=True, timeout=10)
+
+
+def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries = call_fixture(tmp_path)
+    rows = [('load', BASE + 0x20, 0x8def0000, 'native_probe::loaded', 'value', 'cpu', 'loaded', 'word:15'),
+            ('before', 0x1010c, 0x24a50001, 'native_probe::add<1>', 'floatword:0', 'floatword:1'),
+            ('call', 0x10104, 0x0c004060, 'native_probe::called', 'continue', 'cpu', 'pc', 'word:4'),
+            ('before', 0x10114, 0x24e70001, 'native_probe::count_selected', 'continue', 'cpu')]
+    for pc in (FIRST + 4, LAST + 4, BASE + 0x4000):
+        word = 0x24c60001 if pc == BASE + 0x4000 else 0x24a50001
+        rows += [('before', pc, word, 'native_probe::before', 'continue', 'cpu', 'symbol:native_probe::Phase::before'),
+                 ('after', pc, word, 'native_probe::after', 'continue', 'cpu')]
+        register = 6 if pc == BASE + 0x4000 else 5
+        rows.append(('instruction', pc, word, 'native_probe::add<1>', f'word:{register}', f'word:{register}'))
+        if pc != BASE + 0x4000:
+            rows.append(('after', pc, word, 'native_probe::result', 'word:5', 'cpu', 'word:5'))
+    plan = tmp_path / 'native.tsv'
+    plan.write_text('at1-native-plan-v1\n' + ''.join(
+        '\t'.join((kind, f'{pc:08X}', f'{word:08X}', 'native_plan_probe.hpp', *call)) + '\n'
+        for kind, pc, word, *call in rows) +
+        'range\t00010180\t0001018C\tremove\n' + ''.join(
+            f'discard\t{pc:08X}\t{word:08X}\n' for pc, word in
+            ((0x1010c, 0x24a50001), (0x10114, 0x24e70001), (0x10128, 0x254a0001))))
+    generated = tmp_path / 'generated'
+    subprocess.run([translator, elf, '--entries', entries, '--discover-indexed-jump-tables',
+                    '--native-plan', plan, '--out', generated], check=True, timeout=30)
+    exe = tmp_path / 'native-consumer'
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_codegen.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
+    subprocess.run([exe], check=True, timeout=10)
+
+
+@pytest.mark.parametrize('row,reason', (
+    ('before\t00010000\t00000000\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu', 'opcode mismatch'),
+    ('before\t00070000\t00000000\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu', 'not translated'),
+    ('after\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu', 'simple instruction'),
+    ('load\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::loaded\tvalue\tcpu\tloaded', 'scalar load value'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::loaded\tcontinue\tloaded', 'outside a load filter'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu\tsymbol:native_probe::Phase()', 'invalid native plan symbol'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcall_true:00070000:00010000\tcpu', 'not a live source instruction'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcontinue\tcpu\twhen:32:00000000', 'predicate register'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcontinue\tcpu\tbudget:0', 'invalid native budget'),
+    ('branch\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::select_branch\tvalue\tcpu', 'conditional predicate'),
+    ('branch\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::select_branch\tvalue\tcpu\twhen:4:00000000', 'conditional predicate'),
+    ('include\t00010000\t00000000\tnative_plan_asset.hpp', 'include opcode mismatch'),
+    ('include\t00010000\t248EFFF9\t../native_plan_asset.hpp', 'invalid native include'),
+    ('owner\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu', 'owner range'),
+    ('instruction\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::own\tcontinue\tcpu', 'ordinary control and budget'),
+    ('range\t00010040\t0001004C\ttrap\nalias\t00010040\t24020099\t00010040', 'concrete replacement'),
+    ('discard\t00010008\t11E0000D', 'ordinary control and budget'),
+    ('discard\t00010000\t248EFFF9\ndiscard\t00010000\t248EFFF9', 'ordinary control and budget'),
+    ('call\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::called\tcontinue\tcpu', 'one direct call'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::add<1+2>\tcontinue\tcpu', 'invalid native plan binding'),
+    ('range\t00010040\t0001004C\tremove\nreplace\t00010040\t24020099\tnative_plan_probe.hpp\tnative_probe::select_resume\tselect:00070000\tcpu', 'distinct live source targets'),
+))
+def test_native_plan_rejects_unproven_events_before_publication(toolchain, tmp_path, row, reason):
+    _, translator = toolchain
+    elf = tmp_path / 'native.elf'
+    elf_fixture(elf)
+    plan = tmp_path / 'native.tsv'
+    plan.write_text('at1-native-plan-v1\n' + row + '\n')
+    generated = tmp_path / 'generated'
+    result = subprocess.run([translator, elf, '--native-plan', plan, '--out', generated],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1 and reason in result.stderr
+    assert not generated.exists()
+
+
+def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries = tmp_path / 'range.elf', tmp_path / 'entries.txt'
+    elf_fixture(elf)
+    entries.write_text('10070\n10074\n')
+    command = [translator, elf, '--entries', entries, '--discover-indexed-jump-tables']
+    raw = tmp_path / 'raw'
+    subprocess.run([*command, '--out', raw], check=True, timeout=30)
+    def slots(folder):
+        body = re.search(r'entries_0000\[4096\] = \{(.*?)\};', (folder/'unit_0000.cpp').read_text(), re.S)[1]
+        return [int(value) for value in re.findall(r'\d+', body)]
+    original = slots(raw)
+    for policy in ('trap', 'remove'):
+        plan = tmp_path / (policy + '.tsv')
+        plan.write_text('at1-native-plan-v1\nrange\t00010060\t0001007C\t' + policy + '\n'
+                        'alias\t00010074\t03E00008\t00010060\n'
+                        'replace\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::replace_case\tguest_return\tcpu\n')
+        generated = tmp_path / policy
+        subprocess.run([*command, '--native-plan', plan, '--out', generated], check=True, timeout=30)
+        expected = original.copy()
+        if policy == 'remove':
+            expected[0x64 // 4:0x7c // 4] = [0] * ((0x7c - 0x64) // 4)
+            expected[0x74 // 4] = original[0x74 // 4]
+        assert slots(generated) == expected
+        exe = tmp_path / (policy + '-consumer')
+        subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                        ROOT/'tests/runtime/native_plan_ranges.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                        *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
+        subprocess.run([exe, policy], check=True, timeout=10)
+
+
+def test_native_control_preserves_retry_unwind_and_local_label_identity(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries = tmp_path / 'control.elf', tmp_path / 'entries.txt'
+    elf_fixture(elf)
+    image = bytearray(elf.read_bytes())
+    struct.pack_into('<5I', image, 0x140, 0x24e70001, 0x25080001, 0x25290001, 0x03e00008, 0)
+    # A scoped direct call and loop: observe both delay slots and resume at
+    # the exact PC selected by the original call/branch on suspension.
+    struct.pack_into('<9I', image, 0x200, 0x03e0f02d, 0x0c004018, 0x24c60001,
+                     0x24e70001, 0x14e8fffe, 0x25290001, 0x03c0f82d, 0x03e00008, 0)
+    elf.write_bytes(image)
+    entries.write_text('10040\n10060\n10100\n14010\n14020\n')
+    rows = (
+        ('scope', 0x10104, 0x0c004018, 'watch', 'continue', 'cpu', 'pc'),
+        ('scope', 0x10110, 0x14e8fffe, 'watch', 'continue', 'cpu', 'pc'),
+        ('before', 0x10040, 0x24e70001, 'retry', 'call_true:00010060:00010040', 'cpu'),
+        ('before', 0x10040, 0x24e70001, 'skip_prefix', 'jump_true:00010048', 'cpu'),
+        ('before', 0x10048, 0x25290001, 'count_selected', 'continue', 'cpu', 'when:4:00000001'),
+        ('before', 0x1004c, 0x03e00008, 'restore_return', 'continue', 'cpu'),
+        ('replace', 0x14010, 0x10000003, 'wrapped', 'return', 'cpu', 'call:00010060:00014020', 'budget:3'),
+        ('replace', 0x14020, 0x24020022, 'finish_wrapped', 'return', 'cpu'),
+    )
+    plan = tmp_path / 'control.tsv'
+    plan.write_text('at1-native-plan-v1\nrange\t00014010\t0001402C\tremove\n' + ''.join(
+        '\t'.join((kind, f'{pc:08X}', f'{word:08X}', 'native_plan_probe.hpp',
+                   'native_probe::' + name, *call)) + '\n' for kind, pc, word, name, *call in rows))
+    generated = tmp_path / 'generated'
+    subprocess.run([translator, elf, '--entries', entries, '--native-plan', plan, '--out', generated],
+                   check=True, timeout=30)
+    executable = tmp_path / 'native-control'
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_control.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
+    subprocess.run([executable], check=True, timeout=10)
+
+
+@pytest.mark.parametrize('variant', ('branch', 'likely'))
+def test_native_branch_predicate_keeps_delay_slot_budget_and_depth(toolchain, tmp_path, variant):
+    compiler, translator = toolchain
+    elf, entries, plan = (tmp_path / name for name in ('branch.elf', 'entries.txt', 'branch.tsv'))
+    elf_fixture(elf)
+    image = bytearray(elf.read_bytes())
+    branch = 0x50800006 if variant == 'likely' else 0x14800006
+    struct.pack_into('<6I', image, 0x140, 0x24e70001, branch, 0x24a50001, 0x24c60001, 0x03e00008, 0)
+    struct.pack_into('<3I', image, 0x160, 0x25080001, 0x03e00008, 0)
+    elf.write_bytes(image)
+    entries.write_text('10040\n')
+    result = 'not_value' if variant == 'likely' else 'value'
+    plan.write_text('at1-native-plan-v1\n'
+                    'after\t00010040\t24E70001\tnative_plan_probe.hpp\tnative_probe::after_setup\tjump_true:00010044\tcpu\n'
+                    f'branch\t00010044\t{branch:08X}\tnative_plan_probe.hpp\t'
+                    f'native_probe::select_branch\t{result}\tcpu\tpc\tdepth\n')
+    generated, executable = tmp_path / 'generated', tmp_path / 'native-branch'
+    subprocess.run([translator, elf, '--entries', entries, '--native-plan', plan, '--out', generated], check=True, timeout=30)
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_branches.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
+    subprocess.run([executable, variant], check=True, timeout=10)
+
+
+def test_native_range_owner_preserves_original_entries_across_units(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries, plan = (tmp_path / name for name in ('owner.elf', 'entries.txt', 'owner.tsv'))
+    elf_fixture(elf)
+    image = bytearray(elf.read_bytes())
+    struct.pack_into('<3I', image, 0x100 + 0x3ffc, 0x24a50001, 0x03e00008, 0)
+    elf.write_bytes(image)
+    entries.write_text('10040\n10060\n10064\n10070\n100a0\n100c0\n13ffc\n14010\n')
+    plan.write_text('at1-native-plan-v1\n'
+                    'owner\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu\tpc\tdepth\tbudget:3\tend:0001007C\n'
+                    'owner\t00013FFC\t24A50001\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu\tpc\tdepth\tbudget:3\tend:00014008\n'
+                    'before\t00010040\t24020099\tnative_plan_probe.hpp\tnative_probe::skip_prefix\tjump_true:00010074\tcpu\n'
+                    'range\t000100A0\t000100BC\tremove\n'
+                    'replace\t000100A0\t10000003\tnative_plan_probe.hpp\tnative_probe::select_resume\tselect:000100C0,00014010\tcpu\tbudget:3\n'
+                    'range\t000100C0\t000100D0\ttrap\n'
+                    'transfer\t000100C0\t10000003\t000100D0\tbudget:2\n'
+                    'include\t00010060\t10000003\tnative_plan_asset.hpp\n')
+    raw, generated, executable = tmp_path / 'raw', tmp_path / 'generated', tmp_path / 'native-owner'
+    command = [translator, elf, '--entries', entries, '--discover-indexed-jump-tables']
+    subprocess.run([*command, '--out', raw], check=True, timeout=30)
+    subprocess.run([*command, '--native-plan', plan, '--out', generated], check=True, timeout=30)
+    for unit in ('unit_0000.cpp', 'unit_0001.cpp'):
+        table = lambda folder: re.search(r'entries_[0-9A-F]+\[4096\] = \{(.*?)\};', (folder/unit).read_text(), re.S)[1]
+        original = [int(value) for value in re.findall(r'\d+', table(raw))]
+        if unit == 'unit_0000.cpp':
+            original[0xa4//4:0xbc//4] = [0] * ((0xbc-0xa4)//4)
+        assert original == [int(value) for value in re.findall(r'\d+', table(generated))]
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_owners.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
+    subprocess.run([executable], check=True, timeout=10)
+
+
+@pytest.mark.parametrize('row,reason', (
+    ('range\t0001000C\t00010020\ttrap', 'splits a delay slot'),
+    ('range\t00010060\t00010064\ttrap', 'splits a delay slot'),
+    ('range\t00010040\t0001004C\tremove', 'source transfer enters removed'),
+    ('replace\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::replace_case\tguest_return\tcpu', 'owned range'),
+))
+def test_native_range_rejects_ambiguous_source_control(toolchain, tmp_path, row, reason):
+    _, translator = toolchain
+    elf = tmp_path / 'range.elf'
+    elf_fixture(elf)
+    plan, output = tmp_path / 'range.tsv', tmp_path / 'generated'
+    plan.write_text('at1-native-plan-v1\n' + row + '\n')
+    result = subprocess.run([translator, elf, '--discover-indexed-jump-tables',
+                             '--native-plan', plan, '--out', output],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1 and reason in result.stderr
+    assert not output.exists()
 
 
 @pytest.mark.parametrize('variant', ('inline', 'split', 'likely', 'scale-delay', 'other-load'))

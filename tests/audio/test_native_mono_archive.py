@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_audio_units as source
+from aot_stage import require_retail_elf
 from benchmark_native_asset_io import make_adx, make_sse
 
 
@@ -75,10 +75,8 @@ def test_native_mono_archive(tmp_path, request):
     if not aot or not media:
         pytest.skip('set AT1_GENERATED to raw retail AOT and AT1_INSTALLED_TEST_DATA to the installed layout')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-    raw = (Path(aot) / source.MONO_OWNER).read_text()
-    image = elf.read_bytes()
-    source.validate_mono(raw, image)
-    gain_table = source.mono_volume_lut(image)
+    image = require_retail_elf(elf.read_bytes())
+    gain_table = image[0x8EF350-0xFF000:0x8F02F0-0xFF000]
     assert struct.unpack('<1000I', gain_table) == tuple(int(256 * 10 ** (-i / 200)) for i in range(1000))
     gain_fixture = tmp_path / 'volume.bin'
     gain_fixture.write_bytes(gain_table)

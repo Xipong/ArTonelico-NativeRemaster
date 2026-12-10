@@ -7,7 +7,6 @@ siblings after a whole-ELF direct-call and literal-pointer census.
 from __future__ import annotations
 
 from aot_stage import require_retail_elf as validate_elf, retired_labels, source_block
-import hashlib
 import re
 
 # The complete data census has three integer collisions inside packed artwork,
@@ -15,27 +14,27 @@ import re
 # they are never interpreted as addresses or consulted by the runtime.
 SPANS = {
     'unit_0015.cpp': (
-        (0x155634,0x15573c,'line','90c0d1d32714169f855dcb9fd9d17885950af1d399b11ceb6f9b28482094fcc3'),
-        (0x15573c,0x15586c,None,'8ba921ee294e6e765cc164f78a9aaec31c90c43a83a22a17992e44ed599672b2'),
-        (0x15586c,0x155a04,None,'04236419241fa75706c1d93a16b8dd77e093ed04a739e9f333b1b7a7edfb548c'),
-        (0x155a04,0x155b64,None,'e633b03f07c756cf721c2be9d2ed92f6a54833cc6fb842c998d20950c2c668a6'),
-        (0x155b64,0x155c58,'rectangle','822a1d4484d1d6e63746502505ebb6f794ea1990eedf366f1f952f9e5a1866b8'),
-        (0x155c58,0x155eb8,'color_strip','a7bd03b528791a86586113cf55f3279a4375e123765d64c574edf3c4f1b75a7a'),
-        (0x156440,0x1566d4,None,'151c25f053e156c7c7ec4bd0499ce92e8596a4496c8f91fe184111a922a87ddd'),
-        (0x1566d4,0x156904,None,'a43ea6dd225e579503228a629020c3a1e586b87f1d5196032910dbe58621f42d'),
-        (0x156904,0x156b64,None,'4c6f2916364433c936dc9b2b93735651d845caf7ab5f1ace0c9c5ddf9e0b1179'),
-        (0x156b64,0x156d74,'projective_strip','6ff7712e797edcebc8cb8eebc680575f192e9bb07268493aae3dd522bb4fc434'),
-        (0x156d74,0x156fa0,None,'8b25040b9b7a31c07b095bf5b733e4cf13ac59695cfa4ff279ec8204832ac4d6'),
-        (0x156fa0,0x1571b4,None,'5178d113bc854e82689501dcc1bd6fd18a08215f4e28b06d3b88230a27373a39'),
-        (0x1571b4,0x157394,'textured_rectangle','b203be8334d9eb6bd446f067b9dd24f875a1638c1569c88880d53377c30c55ea'),
-        (0x157fc8,0x158000,'surface_rectangle_entry','467dd6e2fcea44889989fe7ca2fa69d78653243b8502079e96fbd1dfd9386a40'),
+        (0x155634,0x15573c,'line'),
+        (0x15573c,0x15586c,None),
+        (0x15586c,0x155a04,None),
+        (0x155a04,0x155b64,None),
+        (0x155b64,0x155c58,'rectangle'),
+        (0x155c58,0x155eb8,'color_strip'),
+        (0x156440,0x1566d4,None),
+        (0x1566d4,0x156904,None),
+        (0x156904,0x156b64,None),
+        (0x156b64,0x156d74,'projective_strip'),
+        (0x156d74,0x156fa0,None),
+        (0x156fa0,0x1571b4,None),
+        (0x1571b4,0x157394,'textured_rectangle'),
+        (0x157fc8,0x158000,'surface_rectangle_entry'),
     ),
     'unit_0016.cpp': (
-        (0x158000,0x15811c,'surface_rectangle','b8fdec8289d333e9e158ed391f1262a3566287fff7cd139348d962054037bc38'),
-        (0x15811c,0x1582e4,'surface_strip','e41427068a4996a05d2868c10c2eb40463ce1daf829f45ed263237ef70bca55d'),
-        (0x1582e4,0x158420,None,'915a4ac5e67629ca2ce3e082bd49738b588cd5f2976632aafa7477fc772a7ce8'),
-        (0x158420,0x1585c0,None,'79bf7cf32217b778d342fad30a38ac0b577e8b515d5debc940413c52af7ab6c9'),
-        (0x1585c0,0x15873c,None,'9b7804490a4c2e148531d1d10e4c66082cde29974b70d01f8d3204dc0984854d'),
+        (0x158000,0x15811c,'surface_rectangle'),
+        (0x15811c,0x1582e4,'surface_strip'),
+        (0x1582e4,0x158420,None),
+        (0x158420,0x1585c0,None),
+        (0x1585c0,0x15873c,None),
     ),
 }
 
@@ -121,9 +120,7 @@ def instrument_unit(name,text,elf):
     if name not in SPANS:return text
     if 'projected_source::' in text:raise ValueError('projected source already translated')
     validate_elf(elf)
-    for first,last,owner,expected in SPANS[name]:
+    for first,last,owner in SPANS[name]:
         old=block(text,first,last)
-        if hashlib.sha256(old.encode()).hexdigest()!=expected:
-            raise ValueError(f'complete projected source body changed: {first:#x}')
         text=text.replace(old,retired(old) if owner is None else transform(old,first,owner),1)
     return '#include "at1_projected_source.hpp"\n'+text

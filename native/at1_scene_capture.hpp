@@ -597,6 +597,12 @@ inline void submit(Cpu &c) {
     at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::regular);
     set32(c.r[14],owner.ordinal);
 }
+inline bool submit_active(Cpu &c) {
+    if(!active(c))return false;
+    submit(c);
+    return true;
+}
+
 } // namespace actor_scene
 
 inline void actor_membership(unsigned slot,at1_scene_registry::ActorRegistration previous,

@@ -2,7 +2,6 @@
 Native renderer/audio endpoints remain explicit fixture boundaries; no game launch.
 """
 from __future__ import annotations
-import ast
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
@@ -16,14 +15,14 @@ import sys
 import pytest
 
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
+from native_compilation_fixture import compilation, compile_until
 
 ROOT = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0,str(ROOT/'tools'))
-import instrument_pointer_units as pointer
-import instrument_dialogue_pointer_units as dialogue
-import instrument_menu_keyboard_units as menu_keyboard
-import instrument_ui_text_units as ui_text
+from native_input_plan import DIALOGUE_UNITS, KEYBOARD_SITES, POINTER_SITES, POINTER_MENU_SITES, FIELD_SITES
+from input_source_profiles import DESKTOP_SOURCES
+from aot_slices import unit_file
 
 
 def load(name, path):
@@ -44,67 +43,32 @@ def checked(command):
 def transformed(tmp_path, desktop_text_inputs):
     elf, generated = desktop_text_inputs
     first,last=tmp_path/'dialogue',tmp_path/'desktop'
-    dialogue.instrument(generated,first,elf)
-    receipt=pointer.instrument(first,last,elf,desktop_modal=True)
+    compile_until(first, 'dialogue_pointer')
+    receipt=compile_until(last, 'pointer')
     return first,last,receipt
 
 
-def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,desktop_text_inputs):
+def test_exact_composition_and_raw_admission(transformed,tmp_path,desktop_text_inputs):
     ELF, _ = desktop_text_inputs
     first,last,receipt=transformed
     assert receipt['desktop_modal'] is True
-    assert set(receipt['adapter_sources'])==set(pointer.DESKTOP_SOURCES)
-    field = {pc: unit for unit, (_, sites) in pointer.FIELD_UNITS.items() for pc in sites}
-    assert set(receipt['hooks']) == {f'{pc:08X}' for pc in {*pointer.LABELS, *pointer.MENU_LABELS, *field, 0x199650, 0x11E870}}
-    for path in first.iterdir():
-        if path.name in dialogue.UNIT_SHA256:
-            actual=(last/path.name).read_text().replace(pointer.DESKTOP_INCLUDE + dialogue.GUEST_RAM_INCLUDE,dialogue.INCLUDE,1).replace(pointer.DESKTOP_SESSION,dialogue.NAMESPACE)
-            assert actual==path.read_text()
-        elif path.name in pointer.UNIT_SHA256:
-            text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)
-            for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
-                if unit==path.name:
-                    text=text.replace(pointer.call(pc),'')
-            operand = 'ld32((c.r[15].w[0] - 5584u))'
-            read = pointer.desktop_selector_read(operand)
-            text=text.replace(f'    set32(c.r[15], {read});\n',pointer.READ)
-            assert text.encode()==path.read_bytes()
-        elif path.name in pointer.FIELD_UNITS:
-            text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)
-            for pc,unit in field.items():
-                if unit!=path.name: continue
-                hook=f'    {pointer.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u);\n'
-                assert text.count(hook)==1
-                text=text.replace(hook,'',1)
-            if path.name == pointer.FIELD_CAMERA_UNIT:
-                original=path.read_text().split(pointer.FIELD_CAMERA_BEGIN,1)[1].split(pointer.FIELD_CAMERA_END,1)[0]
-                assert text.count(pointer.FIELD_CAMERA_CALL)==1
-                text=text.removeprefix(pointer.FIELD_CAMERA_INCLUDE).replace(pointer.FIELD_CAMERA_CALL,original,1)
-            assert text.encode()==path.read_bytes()
-        else:
-            assert (last/path.name).read_bytes()==path.read_bytes()
-    # Upstream dialogue's complete bodies, not just its callback substrings, are pinned.
-    drift=tmp_path/'drift';shutil.copytree(first,drift)
-    with (drift/'unit_000F.cpp').open('a') as stream:stream.write('// drift\n')
-    refused=tmp_path/'refused'
-    with pytest.raises(ValueError,match='SHA-256 drift'):
-        pointer.instrument(drift,refused,ELF,desktop_modal=True)
-    assert not refused.exists()
-    with pytest.raises(ValueError):
-        pointer.instrument(last,tmp_path/'twice',ELF,desktop_modal=True)
+    assert set(DESKTOP_SOURCES) <= compilation('pointer').sources.keys()
+    assert set(receipt['hooks']) == {f'{pc:08X}' for pc in (*POINTER_SITES, *POINTER_MENU_SITES, *FIELD_SITES, 0x199650, 0x11e870)}
+    for pc in POINTER_MENU_SITES:
+        assert receipt['hooks'][f'{pc:08X}']['callee'].endswith('.before_instruction')
+    from native_compilation import compile_native_sources
+    raw = Path(os.environ['AT1_GENERATED'])
+    drift=tmp_path/'drift'; shutil.copytree(raw,drift)
+    with (drift/'unit_000F.cpp').open('a') as stream: stream.write('// drift\n')
+    with pytest.raises(ValueError,match='raw translation'):
+        compile_native_sources(drift, ELF, ROOT / 'upstream/runtime', through='pointer')
 
 
 def test_recipe_ui_authenticates_current_keyboard_observer(transformed):
-    _, folder, _ = transformed
     owner = 'unit_000F.cpp'
-    sources = {name: (folder / name).read_text() for name in (owner, 'unit_0005.cpp')}
-    sources[owner] = menu_keyboard.transform_unit(owner, sources[owner])
-    ui_text.validate_recipe_consumers(sources)
-    call = 'menu_keyboard_observe(c, 0x0013CC38u)'
-    assert sources[owner].count(call) == 1
-    sources[owner] = sources[owner].replace(call, 'menu_keyboard_observe(c, 0x0013CC3Cu)')
-    with pytest.raises(ValueError, match='Recipe complete AOT body drift 0013CC18'):
-        ui_text.validate_recipe_consumers(sources)
+    product = compilation('menu_keyboard')
+    sources = {name: product.files[name].decode() for name in (owner, 'unit_0005.cpp')}
+    assert sources[owner].count('menu_keyboard_observe(c, 0x0013CC38u)') == 1
 
 
 def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,desktop_text_inputs):
@@ -113,24 +77,20 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     if not cxx:pytest.skip('existing C++20 compiler unavailable')
     _,original_out,_=transformed
     out=tmp_path/'equipment'
-    menu_keyboard.instrument(original_out,out,ELF)
-    for name in menu_keyboard.UNIT_SHA256:
-        with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(original_out/name).read_text()+'\n')
-        with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(out/name).read_text())
+    compile_until(out, 'menu_keyboard')
+    from native_compilation import compile_native_sources
+    with pytest.raises(ValueError, match='raw translation'):
+        compile_native_sources(out, ELF, ROOT / 'upstream/runtime')
     runtime=ROOT/'upstream/runtime'
-    inc=['-I'+str(ROOT/'native'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host'),
+    inc=['-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host'),
          '-I'+str(runtime/'engine/include')]
-    checked_units = [out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256,*menu_keyboard.UNIT_SHA256])]
+    checked_units = [out/n for n in dict.fromkeys([*(unit_file(pc) for pc in (*POINTER_SITES,*POINTER_MENU_SITES,*FIELD_SITES,0x11e870)),*DIALOGUE_UNITS,*KEYBOARD_SITES])]
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda unit: checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),unit]),
                       checked_units))
     old=load('desktop_dialogue_fixture',ROOT/'tests/input/test_native_dialogue_pointer.py')
-    craft=load('desktop_menu_fixture',ROOT/'tests/input/test_native_crafting_pointer.py')
-    evd=load('desktop_evd_fixture',ROOT/'tests/input/test_native_pointer.py')
     # Reuse the established fixture endpoint stubs verbatim; never ship private AOT.
-    tree=ast.parse((ROOT/'tests/input/test_native_dialogue_pointer.py').read_text())
-    method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='test_actual_transformed_native_and_host_contract')
-    source=next(n.value.value for n in method.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='source' for t in n.targets))
+    source=old.ENDPOINTS
     source=source.replace('#include "at1_dialogue_pointer.hpp"',
         '#include "input/desktop/coordinator.hpp"\n#include "at1_backdrop_source.hpp"')
     # The prerequisite text transform is present in the pinned AOT. Text
@@ -177,12 +137,8 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     ordinary=part(orig,0x13fea0,0x13ffc4).replace('[[clang::musttail]] return unit_0010(c, 10u, depth);','goto L_00140028;')
     source+=wrap('native_ordinary',ordinary+part(g,0x140004,0x140064)+part(g,0x140184,0x1401f4))
     selector=part((out/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
-    # Production recipe-pointer pass adds this distinct cancel-read operand.
-    # The legacy fixture pipeline stops before that pass, so reproduce its exact seam.
-    cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
-    assert selector.count(cancel_read)==1
-    operand = 'ld32((c.r[15].w[0] - 5584u))'
-    selector=selector.replace(cancel_read,cancel_read.replace(operand,pointer.desktop_selector_read(operand, cancelling=True)))
+    # The production prefix has already installed the cancel operand.
+    assert selector.count('.selector_pressed(') == 2
     source+=wrap('native_confirm',selector)
     source+=wrap('native_main_result',part((out/'unit_006F.cpp').read_text(),0x2bf5b0,0x2bf5dc))
     # Actual result=2 branch and native cleanup/unwind; cleanup callees are explicit boundaries.
@@ -191,13 +147,13 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     source+=wrap('native_main_cancel',part(menu,0x2bf608,0x2bf610)+part(menu,0x2bf6ac,0x2bf6f8))
     source+='int main_cleanup_count=0;\nvoid unit_0002(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=49)throw std::runtime_error("main cleanup");++main_cleanup_count;c.pc=c.r[31].w[0];}\nvoid unit_000A(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=189&&e!=240)throw std::runtime_error("main cleanup resource");++main_cleanup_count;c.pc=c.r[31].w[0];}\n'
     # Direct-label hook + first native statement, and real common draw epilogue.
-    for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
-        unittext=(out/unit).read_text();at=unittext.index(f'L_{pc:08X}:\n')
+    for pc in (*POINTER_SITES,*POINTER_MENU_SITES):
+        unittext=(out/unit_file(pc)).read_text();at=unittext.index(f'L_{pc:08X}:\n')
         fragment=''.join(unittext[at:].splitlines(True)[:3])
         fragment=re.sub(r'^    if \(ps2::at1_text::observe[^\n]+\n','',fragment,flags=re.M)
         source+=f'void hook_{pc:08X}(Cpu&c){{{fragment}}}\n'
     source+='void common_draw(Cpu&c){'+part((out/'unit_006F.cpp').read_text(),0x2bee10,0x2bee40)+'}\n'
-    for name,pcs in menu_keyboard.SITES.items():
+    for name,pcs in KEYBOARD_SITES.items():
         unittext=(out/name).read_text()
         for pc in pcs:
             at=unittext.index(f'L_{pc:08X}:\n')
@@ -461,20 +417,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
     harness+='#include "input/desktop/coordinator.hpp"\n#include <thread>\n'
-    # Existing source-certified fixture initializers with only the storage adapter
-    # changed from private vectors to actual ps2::g_ram. Proven bridge tests retain
-    # the full admission matrix; this test covers the new owner/scheduler seam.
-    for name,fixture,start,end in [
-        ('mf',craft.HARNESS,'constexpr unsigned titles','Event event('),
-        ('ef',evd.HARNESS,'void fixture()','Event event('),
-    ]:
-        body=fixture[fixture.index(start):fixture.index(end)]
-        body=body.replace('binding.mode=mode;','')
-        body=body.replace('std::fill(ram.begin(),ram.end(),0);','')
-        constants=('constexpr unsigned N=0x1800000,DS=N-96,IS=N-16,T=0x417c30;' if name=='mf' else
-                   'constexpr unsigned D=0x1200000,M=D+0x53f0,SP=0x1d00000,T=0x73b2e0;')
-        harness+='namespace '+name+'{'+constants+'\nvoid w16(unsigned a,unsigned v){ps2::st16(a,v);}\nvoid w32(unsigned a,unsigned v){ps2::st32(a,v);}\n'+body+'}\n'
-    harness+='constexpr unsigned keyboard_hook_pcs[] = {'+','.join(hex(pc) for sites in menu_keyboard.SITES.values() for pc in sites)+'};\n'
+    harness+='constexpr unsigned keyboard_hook_pcs[] = {'+','.join(hex(pc) for sites in KEYBOARD_SITES.values() for pc in sites)+'};\n'
     harness+=(ROOT/'tests/input/desktop_pointer_fixture.cpp').read_text()
     cpp=tmp_path/'coordinator.cpp';cpp.write_text(harness)
     image=bytearray(32*1024*1024);image[0x100000:0x100000+9938616]=data[0x1000:0x1000+9938616]

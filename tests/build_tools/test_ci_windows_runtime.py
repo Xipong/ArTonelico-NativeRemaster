@@ -134,11 +134,22 @@ class CIWorkspaceIntegration(unittest.TestCase):
                         # its configure action. Stale staging now changes the
                         # delivered bytes, rather than merely a call counter.
                         generated=configured[build]
-                        content=(generated/'unit.cpp').read_text() if generated else 'translator:'+game_text[0]
+                        content=(generated/'unit_0000.cpp').read_text() if generated else 'translator:'+game_text[0]
                         write(build/(target+'.exe'),content)
                 elif args[0].endswith('eerecomp.exe'):
-                    write(Path(args[args.index('--out')+1])/'unit.cpp',game_text[0])
+                    generated = Path(args[args.index('--out')+1])
+                    write(generated/'unit_0000.cpp', game_text[0])
+                    write(generated/'units.hpp', '#pragma once\n')
                 return SimpleNamespace(stdout='--game-data --render-percent',returncode=0)
+            def compile_boundary(raw, elf, runtime, **options):
+                # This fixture exercises compiler staging; the actual admitted
+                # compilation is covered by retail and relocation tests.
+                def materialize(output):
+                    output.mkdir()
+                    for name in ('unit_0000.cpp', 'units.hpp'):
+                        shutil.copy2(raw / name, output / name)
+                    (output / 'at1-native-compilation.json').write_text('{"fixture_compilation": true}\n')
+                return SimpleNamespace(write=materialize, stages={})
             helpers=ci.build_helpers()
             with mock.patch.object(sys,'path',[str(ROOT/'tools'),*sys.path]):
                 import build_windows
@@ -146,7 +157,7 @@ class CIWorkspaceIntegration(unittest.TestCase):
                 import build_vulkan
                 with mock.patch.object(build_vulkan,'build',return_value=root/'vulkan.a'), \
                         mock.patch.object(ci,'run',side_effect=invoke), \
-                        mock.patch.object(build_windows,'NATIVE_TRANSFORMS',()), \
+                        mock.patch.object(build_windows,'compile_native_sources',side_effect=compile_boundary), \
                         mock.patch.object(build_windows,'bootstrap_entries',return_value={}), \
                         mock.patch('windows_toolchain.pe_imports', return_value={}), \
                         mock.patch.dict('os.environ',{}):
@@ -179,6 +190,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
                     self.assertTrue(all(args[args.index('--parallel')+1]=='7' for args in builds))
                     for result in results:
                         self.assertEqual(result['source_sha'],'0'*40)
+                        self.assertEqual(result['native_compilation']['stages'], [])
+                        self.assertEqual(len(result['native_compilation']['receipt_sha256']), 64)
                         self.assertTrue(result['timings_seconds'])
                         self.assertTrue(all(value>=0 for value in result['timings_seconds'].values()))
 

@@ -209,6 +209,14 @@ bool load(Cpu &c) {
                      static_cast<unsigned>(id),script.dialogue.size(),script.choices.size());
     return true;
 }
+
+unsigned load_source(Cpu &c) {
+    c.r[18].d[0] = c.r[5].d[0];
+    c.r[16].d[0] = c.r[6].d[0];
+    if (load(c)) return 0x196014;
+    c.r[2].d[0] = 0;
+    return 0x196018;
+}
 }
 
 namespace at1_event_vm {

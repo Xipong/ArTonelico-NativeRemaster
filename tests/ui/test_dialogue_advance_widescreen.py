@@ -10,8 +10,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_widescreen_units as wide
-import instrument_dialogue_pointer_units as dialogue
+from ui_source_oracle import wide_features
+from aot_stage import sha
+from native_compilation_fixture import compilation
 
 PINS = {
     '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
@@ -25,21 +26,19 @@ SPANS = {
 }
 
 
-def test_retail_dialogue_advance_packets(tmp_path):
+def test_retail_dialogue_advance_packets(tmp_path, wide_stage):
     elf_path, seed_path = os.environ.get('AT1_ELF'), os.environ.get('AT1_WIDE_GENERATED')
     if not elf_path or not seed_path:
         pytest.skip('set AT1_ELF and AT1_WIDE_GENERATED for the pinned private retail ELF/text-stage AOT')
     assert elf_path and seed_path
     elf, seed = Path(elf_path), Path(seed_path)
-    wide.elf_binding(elf)
-    originals = {name: (seed / name).read_bytes() for name in wide.COMPOSITION_UNITS}
-    transformed, _ = wide.composition_transform(originals, True)
+    originals, transformed = wide_features(elf=elf)
     units = {unit: transformed[f'unit_{unit}.cpp'].decode() for unit in ('0005', '0006')}
     for unit, digest in PINS.items():
         contents = (seed / f'unit_{unit}.cpp').read_bytes()
-        original = (dialogue.original_unit('unit_0010.cpp', contents.decode()).encode()
-                    if unit == '0010' else contents)
-        assert wide.sha(original) == digest, f'{unit} AOT drift'
+        admitted=compilation('text',elf=elf)
+        original = (admitted.original if unit=='0010' else admitted.files)[f'unit_{unit}.cpp']
+        assert sha(original) == digest, f'{unit} AOT drift'
         units[unit] = contents.decode()
 
     include = ROOT / 'upstream/runtime/runtime/include'
@@ -74,6 +73,8 @@ def test_retail_dialogue_advance_packets(tmp_path):
     source.write_text(code)
     cxx = shlex.split(os.environ.get('CXX', 'g++'))
     subprocess.run([*cxx, '-std=c++20', '-iquote', ROOT / 'tests/ui', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     '-Wno-attributes', '-no-pie', '-I' + str(ROOT / 'native'), '-I' + str(include),
+                    '-I' + str(ROOT/'upstream/runtime/engine/include'),
                     str(source), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary)], check=True, timeout=120)
     subprocess.run([str(binary), str(elf)], check=True, timeout=30)

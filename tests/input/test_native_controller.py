@@ -4,6 +4,8 @@ import subprocess
 
 import pytest
 
+from native_compilation_fixture import compilation, compile_sources
+
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / 'upstream/runtime'
 INCLUDES = (
@@ -34,21 +36,17 @@ def test_native_controller_host(tmp_path):
     run_controller(tmp_path / 'native-controller')
 
 
-def test_retail_controller_aot(raw_aot, tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_controller_units as source
-
+def test_retail_controller_aot(raw_aot, tmp_path):
     elf = Path(os.environ['AT1_ELF'])
     destination = tmp_path / 'generated'
-    record = source.instrument(raw_aot, destination, elf)
-    changed_units = [destination / name for name, digest in record['files'].items()
-                     if record['input']['files'][name] != digest and name.endswith('.cpp')]
-    assert changed_units
+    compilation('controller', raw=raw_aot, elf=elf).write(destination)
+    units = [destination / name for name in ('unit_0001.cpp', 'unit_0002.cpp', 'unit_00B5.cpp')]
+    assert all(path.read_bytes() != (raw_aot / path.name).read_bytes() for path in units[:2])
     # Other guest routines in these complete units are outside this transaction.
     # Resolve their calls lazily. Entering any unavailable routine fails the run.
     library = tmp_path / 'controller-units.so'
     compile_cpp('-O0', '-fPIC', '-shared', '-mavx2', '-ffp-contract=off',
-                '-I' + str(destination), *changed_units, '-o', library)
+                '-I' + str(destination), *units, '-o', library)
     run_controller(tmp_path / 'controller-dispatch', '-DAT1_CONTROLLER_AOT', '-I'+str(destination),
                    library, '-Wl,--allow-shlib-undefined')
 
@@ -57,6 +55,6 @@ def test_retail_controller_aot(raw_aot, tmp_path, monkeypatch):
     invalid[0x107e4c - 0xff000] ^= 1
     invalid_elf = tmp_path / 'changed.elf'
     invalid_elf.write_bytes(invalid)
-    with pytest.raises(ValueError, match='unsupported retail controller ELF'):
-        source.instrument(raw_aot, tmp_path / 'refused', invalid_elf)
+    with pytest.raises(ValueError, match='ELF'):
+        compile_sources(raw_aot, invalid_elf, through='controller').write(tmp_path / 'refused')
     assert not (tmp_path / 'refused').exists()

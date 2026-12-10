@@ -1,22 +1,9 @@
 """Packet-free, read-only AT_ENCOUNT source contract, not a renderer acceptance."""
-from pathlib import Path
-import os
-import shlex
-import subprocess
-
-ROOT=Path(__file__).resolve().parents[1]
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS
 
 
-def test_prepared_encounter_source(tmp_path):
-    include = ROOT / 'upstream/runtime/runtime/include'
-    program = tmp_path / 'encounter-source'
-    subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
-        '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
-        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-        '-I' + str(ROOT / 'native'), '-I' + str(include),
-        str(ROOT / 'tests/encounter_source_cpu.cpp'), str(ROOT / 'upstream/runtime/runtime/src/at1_encounter_gauge.cpp'),
-        '-o', str(program),
-    ], check=True, timeout=120)
-    subprocess.run([str(program)], check=True, capture_output=True, text=True, timeout=60,
-                            env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+test_prepared_encounter_source = NativeProgram(
+    ('tests/encounter_source_cpu.cpp', 'upstream/runtime/runtime/src/at1_encounter_gauge.cpp'),
+    includes=('native', 'upstream/runtime/runtime/include'),
+    flags=('-O1', '-g', *WARNINGS, '-Wno-misleading-indentation', *SANITIZERS), compiler='g++',
+).test(environment={'ASAN_OPTIONS': 'detect_leaks=0'}, timeout=60)

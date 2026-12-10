@@ -263,7 +263,7 @@ int recording_benchmark(int argc,char **argv) {
         expected.push_back(describe(item,i,2));
         left.push_back(queue(item));recipes.push_back(std::move(item));
     }
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT32,"benchmark original",3);
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,"benchmark original",3);
     for(auto &item:recipes) {
         item.source.frame=2;
         auto &camera=item.source.source.camera;
@@ -271,7 +271,7 @@ int recording_benchmark(int argc,char **argv) {
         camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
         right.push_back(queue(item));
     }
-    oracle(read(encode(),SC.gen->color,SC.gen->depth),expected,PSMCT32,"benchmark successor",3,8);
+    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,"benchmark successor",3,8);
     auto staging=make_gen(width,height,width,height);
     LOp opening{};opening.picture_layout=0x504342;
     opening.motion_clear=std::array<std::uint8_t,4>{

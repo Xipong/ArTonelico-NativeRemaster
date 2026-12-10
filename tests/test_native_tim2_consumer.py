@@ -10,6 +10,8 @@ ROOT=Path(__file__).resolve().parents[1]
 def test_actual_tim2_consumer(tmp_path):
     required=('AT1_ELF','AT1_NATIVE_DISC','AT1_NONFONT_REFERENCE_PROOF','AT1_RESOURCE_RAW_AOT')
     if not all(os.environ.get(x) for x in required):pytest.skip('private qualified inputs absent')
+    if not all(os.environ.get(x) for x in ('AT1_TRANSLATOR', 'AT1_ENTRIES')):
+        pytest.skip('admitted translator and bootstrap entries required')
     elf,disc,proof_path,raw=[Path(os.environ[x]) for x in required]
     proof=json.loads(proof_path.read_text());reference=Path(proof['decoded_path'])
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
@@ -19,12 +21,15 @@ def test_actual_tim2_consumer(tmp_path):
         assert digest(raw/name)==expected,name
     project=tmp_path/'project'
     for name in ('tools','native','config'):shutil.copytree(ROOT/name,project/name,ignore=shutil.ignore_patterns('__pycache__'))
+    for name in ('runtime/include','runtime/src','engine','recomp'):
+        shutil.copytree(ROOT/'upstream/runtime'/name, project/'upstream/runtime'/name)
     script=tmp_path/'prepare.py'
-    script.write_text('''import sys,json,struct,hashlib
+    script.write_text('''import sys,json,struct,hashlib,os
 from pathlib import Path
 sys.path.insert(0,sys.argv[1]+'/tools')
-import build_native_resources as p, edit_native_resources as edit, instrument_resource_units as hooks
-root,elf,disc,reference,raw,runtime=map(Path,sys.argv[1:])
+import build_native_resources as p, edit_native_resources as edit
+from native_compilation import compile_native_sources
+root,elf,disc,reference,raw=map(Path,sys.argv[1:])
 refs=root/'refs';name='res/TIM/battle/AT_BATTLE.tm2';dest=refs/name;dest.parent.mkdir(parents=True);dest.write_bytes(reference.read_bytes())
 r=p.produce(elf,None,refs,root/'original.at1res',root/'original.json',root_name='fpack/battle.fp',includes=[name+'.lzr'],manifest_header=root/'original.hpp',native_disc=disc)
 reader=p.iso.IsoReader(disc)
@@ -37,12 +42,15 @@ b=bytearray(reference.read_bytes());picture=edit.inspect_tim2(b)['pictures'][0];
 e=edit.produce(root/'original.at1res',root/'original.json',root/'config/native-resource-profile.json',[(0,root/'edited.tm2')],root/'edited')
 (root/'config/native-resource-package.json').write_bytes((root/'edited/native-resource-package.json').read_bytes())
 (root/'native/at1_resource_manifest.hpp').write_bytes((root/'edited/at1_resource_manifest.hpp').read_bytes())
-# Actual current apply reloads the selected manifest from this owned project.
-binding=hooks.validate(hooks.read_inputs(raw),elf)
-hooks.instrument(raw,root/'generated',elf,binding,runtime=runtime)
+# Compile the selected manifest from this owned SOURCE project.
+from aot_stage import file_hashes
+product=compile_native_sources(raw,elf,root/'upstream/runtime',project=root,through='resource',
+    translator=Path(os.environ['AT1_TRANSLATOR']),entries=Path(os.environ['AT1_ENTRIES']))
+binding={'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest(),'files':file_hashes(product.original)}
+product.write(root/'generated')
 (root/'source-binding.json').write_text(json.dumps(binding,indent=2))
 ''')
-    subprocess.run([sys.executable,str(script),str(project),str(elf),str(disc),str(reference),str(raw),str(ROOT / "upstream/runtime")],check=True,capture_output=True,text=True,timeout=120)
+    subprocess.run([sys.executable,str(script),str(project),str(elf),str(disc),str(reference),str(raw)],check=True,capture_output=True,text=True,timeout=120)
     exe=compile_consumer(tmp_path,project/'native',project/'generated')
     damaged=bytearray((project/'edited/fonts.at1res').read_bytes());damaged[-1]^=1
     (project/'corrupt.at1res').write_bytes(damaged)

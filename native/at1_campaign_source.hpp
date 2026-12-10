@@ -1,0 +1,49 @@
+#pragma once
+
+#include "at1_leaf_wallet.hpp"
+#include "ps2/cpu.hpp"
+#include "ps2/memory.hpp"
+
+namespace ps2::at1_campaign_source {
+
+inline bool require_misha(Cpu &c) {
+    if (c.r[4].w[0] != 889) return false;
+    c.r[4].sd[0] = 2;
+    return true;
+}
+
+inline std::uint32_t school_condition(std::uint32_t value, std::uint32_t base) {
+    return base == 0x74a6c0 && value == 156 ? 162 : value;
+}
+
+inline std::int32_t school_completion(std::int32_t completed, std::uint32_t address,
+                                      std::uint32_t event) {
+    constexpr unsigned history = 0xd05fc8;
+    if (completed && address == history + 8 * 822 && event >= 818 && event <= 821 &&
+            ld32(history + 8 * 823 + 4) != 0xffffffffu)
+        return static_cast<std::int8_t>(ld8(history + 8 * 823));
+    return completed;
+}
+
+inline void remember_talk(std::uint32_t menu) { st16(menu + 8308u, 1); }
+
+inline bool settle_legacy_wallet(Cpu &c) {
+    if (c.r[15].sw[0] <= at1_leaf_wallet::limit) return false;
+    const auto balance = at1_leaf_wallet::after_delta(c.r[15].sw[0], c.r[4].sw[0]);
+    if (balance <= at1_leaf_wallet::limit) return false;
+    st32(c.r[28].w[0] - 17040u, balance);
+    c.budget -= 14;
+    return true;
+}
+
+inline bool already_rewarded(Cpu &c) {
+    for (unsigned row = 0; row < c.r[21].w[0]; ++row) {
+        if (ld16(c.r[19].w[0] + 1036u + 2u * row) == c.r[16].w[0]) {
+            c.r[17].sd[0] = static_cast<std::int32_t>(c.r[17].w[0] + 1u);
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace ps2::at1_campaign_source

@@ -8,24 +8,39 @@
 namespace ps2::source_witness {
 using source_memory_revision::Proof;
 
+// Each proof selects its immutable observations from the same catalogue used
+// by the RAM write filter. There is no separately maintained coverage table.
 struct Hash {
+    Proof proof;
     unsigned address, bytes, expected;
 };
+inline constexpr Hash hashes[]{
+#define AT1_SOURCE_WATCH(kind, proof, address, bytes)
+#define AT1_SOURCE_HASH(kind, proof, address, bytes, expected) {Proof::proof, address, bytes, expected},
+#include "source_witnesses.inc"
+#undef AT1_SOURCE_HASH
+#undef AT1_SOURCE_WATCH
+};
 
-// A cached result is valid only when writes to every observed byte
-// invalidate this proof. Each immutable witness list owns its own cache.
-template<Proof proof, const auto &witnesses>
+template<Proof proof>
+inline constexpr auto witnesses = [] {
+    constexpr auto count=[] {
+        unsigned result=0;
+        for(const auto &w:hashes)result+=w.proof==proof;
+        return result;
+    }();
+    std::array<Hash,count> result{};
+    unsigned index=0;
+    for(const auto &w:hashes)if(w.proof==proof)result[index++]=w;
+    return result;
+}();
+
+template<Proof proof>
 bool matches() {
-    static_assert([] {
-        for (const auto &w : witnesses) {
-            if (!w.bytes || (!source_memory_revision::covers_code(proof, w.address, w.bytes) &&
-                             !source_memory_revision::covers_data(proof, w.address, w.bytes))) return false;
-        }
-        return true;
-    }());
+    static_assert(!witnesses<proof>.empty(), "source proof has no observations");
     static source_memory_revision::CachedCheck check;
     return check.matches(source_memory_revision::revision(ram_identity(), proof), [] {
-        for (const auto &w : witnesses)
+        for (const auto &w : witnesses<proof>)
             if (ram_source_hash(w.address, w.bytes) != w.expected) return false;
         return true;
     });

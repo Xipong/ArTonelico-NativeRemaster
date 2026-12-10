@@ -3,6 +3,7 @@
 #include "window.hpp"
 #include "window/controls_internal.hpp"
 #include "at1_pc_settings_model.hpp"
+#include "../fixtures/pc_settings_source_oracle.hpp"
 #include "window/session.hpp"
 #include "window/audio_state.hpp"
 #include "presentation.hpp"
@@ -256,7 +257,7 @@ void settings_scenario(int argc,char **argv){
     assert(!send(page::Command::apply) && !page::snapshot.preview && !page::snapshot.recovery);
     assert(at1_player_settings::read_player(g_settings.path)==concurrent);
     assert(page::snapshot.render_percent==100 && applied_render_percent==100);
-    assert(at1::pc_settings::build(page::snapshot,5).note=="Not saved; reopen PC settings");
+    assert(pc_settings_source_oracle::build(page::snapshot,5).note=="Not saved; reopen PC settings");
     assert(send(page::Command::cancel));
     // Mixed FPS + render changes roll back at 15 s.
     assert(send(page::Command::begin));
@@ -283,11 +284,11 @@ void settings_scenario(int argc,char **argv){
     for(const auto destination:{page::Command::basic,page::Command::display,page::Command::advanced,
                                page::Command::audio}) {
         assert(send(destination));
-        const auto visible=at1::pc_settings::build(page::snapshot,0);
+        const auto visible=pc_settings_source_oracle::build(page::snapshot,0);
         const auto saved=at1_player_settings::read_player(g_settings.path);
         for(const std::uint32_t id:{0xffffffffu}) {
             assert(!send(static_cast<page::Command>(id)));
-            const auto after=at1::pc_settings::build(page::snapshot,0);
+            const auto after=pc_settings_source_oracle::build(page::snapshot,0);
             assert(after.rows==visible.rows && after.note==visible.note);
             assert(!page::snapshot.preview && !page::snapshot.recovery);
             assert(at1_player_settings::read_player(g_settings.path)==saved);
@@ -301,14 +302,14 @@ void settings_scenario(int argc,char **argv){
     const auto fullscreen=[] {return (SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;};
     const auto windowed=dimensions();
     const auto before_full=at1_player_settings::read_player(g_settings.path);
-    const auto resolution=[] { return at1::pc_settings::build(page::snapshot,0).rows[0]; };
+    const auto resolution=[] { return pc_settings_source_oracle::build(page::snapshot,0).rows[0]; };
     assert(resolution()=="> Resolution: 2560 x 1440");
     assert(send(page::Command::fullscreen));
     assert(!send(page::Command::resolution) && !send(page::Command::resolution,-1));
     assert(resolution()=="> Desktop: Auto");
     assert(dimensions()==windowed);
     assert(at1_player_settings::read_player(g_settings.path)==before_full);
-    assert(at1::pc_settings::build(page::snapshot,0).note=="Turn off fullscreen to resize");
+    assert(pc_settings_source_oracle::build(page::snapshot,0).note=="Turn off fullscreen to resize");
     assert(send(page::Command::apply) && page::snapshot.preview);
     assert(resolution()=="> Desktop: 3440 x 1440");
     assert(at1_player_settings::read_player(g_settings.path)==before_full);
@@ -472,7 +473,7 @@ void text_scenario(const std::filesystem::path &directory) {
     }
     load_pc_settings_text(settings);
     assert(installed && !std::filesystem::exists(settings));
-    std::u32string line;assert(at1::pc_settings::russian_line(0,at1::pc_settings::build({},0),line,&*installed) && line==U"Native options");
+    std::u32string line;assert(at1::pc_settings::russian_line(0,pc_settings_source_oracle::build({},0),line,&*installed) && line==U"Native options");
 
     installed.reset();
     {

@@ -2,17 +2,17 @@
 from pathlib import Path
 
 import pytest
+from native_compilation_fixture import planned_sources
 
 from aot_slices import entry_pc_function, pc_function
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
 def extract(raw,elf,out):
-    residency = load_stage('instrument_texture_residency_units').instrument_unit
     module=load_stage('instrument_projected_units');data=elf.read_bytes()
     sources={name:(raw/name).read_text() for name in module.SPANS}
-    native={name:module.instrument_unit(name,text,data) for name,text in sources.items()}
-    native={name:residency(name,text,data) for name,text in native.items()}
+    planned=planned_sources(raw,elf,('texture_readiness',))
+    native={name:module.instrument_unit(name,planned[name],data) for name in sources}
     parts={}
     for kind,files in (('raw',sources),('native',native)):
         for name,spans in module.SPANS.items():

@@ -11,10 +11,7 @@ namespace ps2::ribbon_source {
 inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=832;
 
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x2f2944, 0xf00, 0x7c3d1c44},
-    };
-    if (!source_witness::matches<source_witness::Proof::ribbon_source, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::ribbon_source>())
         throw std::runtime_error("Ribbon source author changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {

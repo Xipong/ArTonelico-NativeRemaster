@@ -3,6 +3,7 @@
 #include "queue_payload.hpp"
 #include "ui_storage.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_pc_settings_render.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/at1_hitch_history.hpp"
@@ -182,6 +183,7 @@ void print_ui_storage_stats() {
 }
 
 void install_ui_consumers() {
+    at1_system_menu::chrome_submitter.store(at1_system_menu::submit_chrome,std::memory_order_release);
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
     at1::dialogue_scene::source_now.store(+[]()->std::uint64_t {
         const auto frame=frame_count();return !g_options.widescreen || frame==UINT64_MAX?0:frame+1;

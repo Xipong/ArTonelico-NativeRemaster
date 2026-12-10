@@ -53,7 +53,9 @@ void unit_0003(Cpu &c,unsigned entry,unsigned){
   c.pc=c.r[31].w[0];return;
  }
  check(entry==175 || entry==231 || entry==249,"unexpected source resource/material call");
- if(entry!=175 || ld32(settings+8)!=4)calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0]});
+ if(entry==175){
+  check(!native_execution,"native capture retained guest texture eviction");
+ }else calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0]});
  c.pc=c.r[31].w[0];
 }
 void unit_0020(Cpu &c,unsigned entry,unsigned depth){
@@ -116,6 +118,11 @@ Cpu seed(unsigned count,bool projected,int opacity,unsigned texture_index,bool p
  for(unsigned i=20;i<24;++i)for(unsigned j=0;j<4;++j)c.vu0.vf[i].w[j]=0;
  c.vu0.vf[20].f[0]=1.25f;c.vu0.vf[21].f[1]=.875f;c.vu0.vf[22].f[2]=1.f;
  c.vu0.vf[23].f[0]=2048.f;c.vu0.vf[23].f[1]=2048.f;c.vu0.vf[23].f[2]=123456.f;c.vu0.vf[23].f[3]=1.f;
+ if(texture_index!=4){
+  const std::array<std::uint8_t,2> pixel{};
+  check(at1_tim2_transfer::publish_with(c,display,{{descriptor,0,0},1,1,10,pixel},
+        [](Cpu&,unsigned,const at1_tim2_transfer::Upload &){return true;}),"source texture was not published");
+ }
  should_yield=pause;return c;
 }
 using Author=void(*)(Cpu&,unsigned);
@@ -249,6 +256,16 @@ void surface_case(unsigned width,unsigned bank){
  check(turn.resources==lease && sampled.surface_lease && lease->spec.width==width,"queued capture lost its immutable lifetime");
  run_surface(c,0x182ce8,true);check(at1_capture_source::detail::existing(owner)->color!=lease->color,"capture reallocation reused a queued identity");
 }
+void scratch_alias_case(){
+ ++cases;
+ auto c=seed(1,true,64,4,false);
+ constexpr unsigned project_w=0xa79a08;
+ set32(c.r[29],project_w-24);
+ st32(project_w,0x3f800000);
+ (void)at1_capture_source::detail::curve_point(c,curve,settings,owner,true,0x80808080);
+ check(ld32(project_w)==0 && ld32(project_w+4)==0 && c.vu0.vf[4].w[3]==0,
+       "projection read the old value of its aliased guest scratch");
+}
 void rejection_cases(){
  ++cases;auto c=surface_seed(512,0,true);st8(0x182e68,ld8(0x182e68)^1u);
  bool rejected=false;try{run_surface(c,0x183100,true);}catch(const std::runtime_error&){rejected=true;}
@@ -267,7 +284,7 @@ int main(int argc,char **argv){
    for(unsigned texture:{4u,25u})fan_case(count,projected,opacity,texture,false);
   for(bool projected:{false,true})fan_case(722,projected,64,4,true);
   for(unsigned width:{256u,512u})for(unsigned bank:{0u,1u})surface_case(width,bank);
-  rejection_cases();
+  scratch_alias_case();rejection_cases();
   std::printf("NATIVE_CAPTURE_SOURCE PASS cases=%u checks=%u geometry=actual_retail_fans scratch_writes=0\n",cases,checks);
  }catch(const std::exception &error){std::fprintf(stderr,"capture failure: %s\n",error.what());return 1;}
 }

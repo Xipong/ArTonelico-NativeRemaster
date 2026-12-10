@@ -259,10 +259,6 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
     flags = list(flags)
     command = [str(translator), str(elf), '--entries', str(entries), *flags,
                '--out', str(output)]
-    if cache is None:
-        run(command)
-        return {'mode': 'disabled'}
-
     initial = _raw_inventory(output) if output.exists() else {}
 
     def identity():
@@ -280,6 +276,22 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
         }
 
     inputs = identity()
+
+    def admit(files):
+        from aot_stage import write_raw_translation_receipt
+        record = write_raw_translation_receipt(output, inputs)
+        if record['files'] != files:
+            raise RuntimeError('raw translation changed during admission')
+        return record
+
+    if cache is None:
+        run(command)
+        files = _raw_inventory(output)
+        if not any(name.endswith('.cpp') for name in files) or identity() != inputs:
+            raise RuntimeError('raw translation produced no C++ sources or inputs changed')
+        admit(files)
+        return {'mode': 'disabled'}
+
     cache.mkdir(parents=True, exist_ok=True)
     stored = cache / 'generated'
     manifest = cache / 'receipt.json'
@@ -295,6 +307,7 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
         sync_tree(stored, output, names=record['files'])
         if _raw_inventory(output) != record['files'] or identity() != inputs:
             raise RuntimeError('raw translation inputs changed during cache restore')
+        admit(record['files'])
         return {'mode': 'hit'}
 
     # Invalidate the previous receipt before replacing its snapshot. A failed
@@ -324,18 +337,15 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
         os.replace(temporary, manifest)
     finally:
         temporary.unlink(missing_ok=True)
+    admit(files)
     return {'mode': 'miss'}
 
 
 def _transform_identity(project, elf):
-    # These producers read local Python modules and JSON profiles. Native/adapter
-    # source dependencies are declared by each producer in its own output receipt.
-    files = {}
-    for pattern in ('tools/*.py', 'config/**/*.json'):
-        for path in project.glob(pattern):
-            if path.resolve() != path:
-                raise ValueError('symlinked transform dependency: ' + str(path))
-            files[path.relative_to(project).as_posix()] = _file_sha256(path)
+    # Use the same producer graph as the AOT receipt. The cache implementation
+    # itself also defines the delta format; unrelated CLI and analysis tools do not.
+    from aot_stage import aot_tool_inventory
+    files = aot_tool_inventory(project, extra=('tools/build_workspace.py',), include_instrumenters=False)
     return {'sources': files, 'elf': _file_sha256(elf), 'python': sys.version,
             'platform': sys.platform, 'interpreter': _file_sha256(Path(sys.executable))}
 
@@ -352,6 +362,7 @@ class TransformCache:
         self.hits = []
         self.pending = {}
         self.dependencies = {}
+        self.instrumenters = {}
         self.previous_inventory = None
         self.previous_hashes = None
 
@@ -377,16 +388,13 @@ class TransformCache:
         self.dependencies.update(observed)
         return True
 
-    def run(self, mode, files, producer, produce):
+    def run(self, mode, files, produce, *, producer=None):
         """Apply one verified delta or the same producer to an immutable inventory."""
-        receipt_name = producer.receipt
-        if receipt_name in files:
-            raise ValueError('native stage already applied: ' + receipt_name)
         before = (self.previous_hashes if files is self.previous_inventory else
                   {name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
-        key = self._stage_key(mode, before, receipt_name)
+        key = self._stage_key(mode, before, producer)
         archive = self.directory / (mode + '.zip')
-        loaded = self._load_stage(mode, archive, key, receipt_name, before)
+        loaded = self._load_stage(mode, archive, key, before)
         if loaded is not None:
             after, changed, record = loaded
             next_files = MappingProxyType({name: changed[name] if name in changed else files[name]
@@ -406,18 +414,24 @@ class TransformCache:
                 for name, digest in after.items():
                     if digest != before.get(name):
                         stored.writestr('delta/' + name, next_files[name])
-                stored.writestr('stage.json', json.dumps({'key': key, 'files': after}))
+                metadata = json.dumps(record).encode()
+                stored.writestr('metadata.json', metadata)
+                stored.writestr('stage.json', json.dumps({'key': key, 'files': after,
+                    'metadata_sha256': hashlib.sha256(metadata).hexdigest()}))
             pending = archive.with_suffix('.pending')
             os.replace(candidate, pending)
             self.pending[pending] = archive
         self.previous_inventory, self.previous_hashes = next_files, after
         return next_files, record
 
-    def _stage_key(self, mode, before, receipt_name):
-        identity = [self.identity, mode, before, receipt_name]
+    def _stage_key(self, mode, before, producer=None):
+        from aot_stage import instrumenter_tool_inventory
+        if mode not in ('raw', 'native') and mode not in self.instrumenters:
+            self.instrumenters[mode] = instrumenter_tool_inventory(self.project, mode)
+        identity = [self.identity, mode, self.instrumenters.get(mode), before, producer]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
-    def _load_stage(self, mode, archive, key, receipt_name, before):
+    def _load_stage(self, mode, archive, key, before):
         """Verify the receipt and source delta before accepting the transition."""
         try:
             with zipfile.ZipFile(archive) as stored:
@@ -436,7 +450,10 @@ class TransformCache:
                         if hashlib.sha256(body).hexdigest() != digest:
                             return None
                         changed[name] = body
-                receipt = json.loads(changed[receipt_name])
+                metadata = stored.read('metadata.json')
+                if hashlib.sha256(metadata).hexdigest() != record['metadata_sha256']:
+                    return None
+                receipt = json.loads(metadata)
                 if not self._dependencies_match(mode, receipt):
                     return None
                 return files, changed, receipt
@@ -445,7 +462,10 @@ class TransformCache:
             return None
 
     def verify(self):
+        from aot_stage import instrumenter_tool_inventory
         if (_transform_identity(self.project, self.elf) != self.identity
+                or any(instrumenter_tool_inventory(self.project, mode) != sources
+                       for mode, sources in self.instrumenters.items())
                 or any(not path.is_file() or path.resolve() != path or _file_sha256(path) != digest
                        for path, digest in self.dependencies.items())):
             raise RuntimeError('native transform dependencies changed during generation')

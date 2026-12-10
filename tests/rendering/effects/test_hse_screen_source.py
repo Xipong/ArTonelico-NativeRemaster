@@ -13,7 +13,7 @@ def test_hse_source_matches_retail_simple_and_rotated_shapes(tmp_path):
     raw=Path(os.environ.get('AT1_GENERATED',''))
     if not (raw/'unit_0009.cpp').is_file():pytest.skip('requires raw retail AOT in AT1_GENERATED')
     sys.path.insert(0,str(ROOT/'tools'))
-    from instrument_effect_asset_units import body
+    from aot_stage import source_block_with_newline as body
     from instrument_hse_screen_writers import transform
     original=(raw/'unit_0009.cpp').read_text();native=transform(original)
     code=(Path(__file__).with_name('hse_screen_source_cpu.cpp')).read_text()

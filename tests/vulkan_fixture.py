@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import shlex
-import subprocess
 import sys
+
+from native_fixture_build import NativeProgram
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADERS = ROOT / 'upstream/runtime/engine/vulkan/include'
@@ -27,13 +27,11 @@ def library_path():
 def build_linux_fixture(binary, sdk, sources, *, includes=(), flags=(), wraps=(),
                         cxx=None, timeout=90):
     library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
-    subprocess.run([
-        *shlex.split(cxx or os.environ.get('CXX', 'clang++')), '-std=c++20', '-O2',
-        *flags, *('-I' + str(path) for path in (*includes, sdk / 'include')),
-        *sources, *('-Wl,--wrap=' + name for name in wraps),
-        library, f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
-    ], check=True, timeout=timeout)
-    return binary
+    return NativeProgram(tuple(sources), includes=(*includes, sdk / 'include'),
+                         flags=('-O2', *flags, '-pthread'),
+                         link=(*('-Wl,--wrap=' + name for name in wraps), library, f'-Wl,-rpath,{library.parent}'),
+                         compiler=cxx or os.environ.get('CXX', 'clang++'), compiler_env=None,
+                         timeout=timeout).build(binary)
 
 
 def linux_run_env(runtime, cache, *, drop_prefixes=(), software=False):

@@ -8,8 +8,24 @@ import sys
 
 import pytest
 
+from native_compilation_fixture import compilation
+from aot_stage import source_block as block
+from aot_slices import pc_dispatch
+
 ROOT=Path(__file__).resolve().parents[3]
 RT=ROOT/'upstream/runtime/runtime'
+
+
+def decoded_item(source):
+    # Expose the decoded dynamic jump destination to controlled callbacks.
+    body = block(source, 0x15f730, 0x15f840)
+    body, count = re.subn(r'c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\);',
+                          'c.pc = t; return true;', body)
+    assert count == 1
+    dispatch = pc_dispatch(body, 'throw std::runtime_error("unexpected Qmap item PC");')
+    return ('template<auto unit_0016, auto unit_0017, auto unit_0005>\n'
+            'bool decoded_item(Cpu &c,unsigned pc,unsigned depth) {\n' +
+            dispatch + body.replace('return;', 'return false;') + '}\n')
 
 
 def test_persistent_qmap_sources(tmp_path):
@@ -18,15 +34,11 @@ def test_persistent_qmap_sources(tmp_path):
     if not (raw/'unit_0017.cpp').is_file() or not elf.is_file():
         pytest.skip('requires exact retail ELF and raw AOT')
     sys.path.insert(0,str(ROOT/'tools'))
-    import resource_profile as profile
-    import instrument_scene_units as scene
-    import instrument_widescreen_units as wide
-    image=profile.validate_elf(elf.read_bytes(),profile.load_profile())
-    old=(raw/'unit_0017.cpp').read_text()
-    inputs={name:(raw/name).read_bytes() for name in wide.QMAP_UNITS}
-    qmap,_=wide.q38_transform(inputs)
-    (tmp_path/'unit_0016.cpp').write_bytes(qmap['unit_0016.cpp'])
-    (tmp_path/'unit_0017.cpp').write_text(scene.instrument_qmap_atlas(qmap['unit_0017.cpp'].decode(),image))
+    product = compilation('resource', raw=raw, elf=elf)
+    old = product.original['unit_0017.cpp'].decode()
+    qmap = product.files['unit_0017.cpp'].decode()
+    for name in ('unit_0016.cpp', 'unit_0017.cpp'):
+        (tmp_path / name).write_bytes(product.files[name])
 
     def rewrite(text):
         return re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'test_callee(c,0x\1,\2)',text)
@@ -34,7 +46,10 @@ def test_persistent_qmap_sources(tmp_path):
     def wrap(name,text):
         return 'static void '+name+'(ps2::Cpu &c,unsigned depth=0){\n'+rewrite(text)+'}\n'
 
-    oracle=wrap('retail_sprite_tail',scene.block(old,0x15c000,0x15c33c))
+    oracle = decoded_item(qmap)
+    oracle += ('template<auto unit_0017> void decoded_list(Cpu &c,unsigned depth) {\n' +
+               block(qmap, 0x15f63c, 0x15f6dc) + '}\n')
+    oracle+=wrap('retail_sprite_tail',block(old,0x15c000,0x15c33c))
     sprite=(raw/'unit_0016.cpp').read_text()
     sprite=sprite[sprite.index('L_0015BCB0:\n'):sprite.rfind('}\n\n}')]
     sprite=sprite.replace('[[clang::musttail]] return unit_0017(c, 1u, depth);','return retail_sprite_tail(c,depth);')
@@ -44,24 +59,24 @@ def test_persistent_qmap_sources(tmp_path):
     oracle+=wrap('retail_0',sprite)
     for kind,lo,hi in ((1,0x15c33c,0x15cad0),(2,0x15cad0,0x15d184),
                        (3,0x15d848,0x15e034),(4,0x15d184,0x15d848)):
-        oracle+=wrap(f'retail_{kind}',scene.block(old,lo,hi))
+        oracle+=wrap(f'retail_{kind}',block(old,lo,hi))
     oracle+='template<unsigned Kind> static void retail_qmap(ps2::Cpu &c){\n'
     for kind in range(5):oracle+=f'if constexpr(Kind=={kind})retail_{kind}(c);\n'
     oracle+='}\n'
-    oracle+=wrap('retail_local_bounds',scene.block(old,0x15f5c4,0x15f63c))
-    roster=scene.block(old,0x15f63c,0x15f730)
+    oracle+=wrap('retail_local_bounds',block(old,0x15f5c4,0x15f63c))
+    roster=block(old,0x15f63c,0x15f730)
     roster=roster.replace('unit_0017(c, 126u, depth + 1u)','retail_local_bounds(c,depth+1)')
     roster=roster.replace('unit_0017(c, 132u, depth + 1u)','admitted_local_item(c)')
     oracle+=wrap('retail_local_roster',roster)
-    setup=scene.block((raw/'unit_0016.cpp').read_text(),0x159e0c,0x159fb4)
+    setup=block((raw/'unit_0016.cpp').read_text(),0x159e0c,0x159fb4)
     start=setup.index('    { const std::uint32_t t = c.r[15].w[0];')
     end=setup.index('\n',start)
     setup=setup[:start]+'''    if(c.r[15].w[0]!=0x159f38u)throw std::runtime_error("Qmap static mode target");
     c.pc=c.r[15].w[0]; goto L_00159F38;'''+setup[end:]
     oracle+=wrap('retail_static_mode',setup)
     oracle+=wrap('retail_static_descriptor_tail',
-                 scene.block((raw/'unit_0018.cpp').read_text(),0x160ccc,0x160d38))
-    setup=scene.block(old,0x15f840,0x15f8a0).replace(
+                 block((raw/'unit_0018.cpp').read_text(),0x160ccc,0x160d38))
+    setup=block(old,0x15f840,0x15f8a0).replace(
         '[[clang::musttail]] return unit_0018(c, 47u, depth);',
         'throw std::runtime_error("Qmap static descriptor type");')
     start=setup.index('    { const std::uint32_t t = c.r[15].w[0];')
@@ -71,9 +86,9 @@ def test_persistent_qmap_sources(tmp_path):
     oracle+=wrap('retail_static_descriptor',setup)
     light=(raw/'unit_0027.cpp').read_text()
     probe=(raw/'unit_0030.cpp').read_text()
-    oracle+=wrap('retail_light_probe',scene.block(probe,0x1c26e8,0x1c26f0))
-    oracle+=wrap('retail_rectangle_light',scene.block(light,0x19de6c,0x19df70))
-    quad=scene.block(light,0x19df70,0x19e0c8).replace(
+    oracle+=wrap('retail_light_probe',block(probe,0x1c26e8,0x1c26f0))
+    oracle+=wrap('retail_rectangle_light',block(light,0x19de6c,0x19df70))
+    quad=block(light,0x19df70,0x19e0c8).replace(
         'unit_0030(c, 233u, depth + 1u)','retail_light_probe(c,depth+1)')
     oracle+=wrap('retail_quad_light',quad)
     (tmp_path/'retail_qmap_world_oracle.inc').write_text(oracle)
@@ -100,18 +115,14 @@ def test_qmap_field_registry_projection_matches_retail(tmp_path):
         pytest.skip('requires exact retail ELF and raw AOT')
     sys.path.insert(0,str(ROOT/'tools'))
     import resource_profile as profile
-    import instrument_scene_units as scene
-    import instrument_field_rooms as field_rooms
-
     image=profile.validate_elf(elf.read_bytes(),profile.load_profile())
-    projector=(raw/'unit_002B.cpp').read_text()
-    caller=(raw/'unit_002C.cpp').read_text()
-    scene.validate_qmap_field_projection(projector,image)
-    owned=scene.instrument_qmap_field_basis(caller,image)
-
-    lo,hi,entry,_,_=scene.QMAP_FIELD_PROJECTION
-    first,last,_,_=scene.QMAP_FIELD_PROJECTION_CALL
-    projection=scene.block(projector,lo,hi)
+    product = compilation('resource', raw=raw, elf=elf)
+    projector=product.original['unit_002B.cpp'].decode()
+    caller=product.original['unit_002C.cpp'].decode()
+    owned=product.files['unit_002C.cpp'].decode()
+    lo,hi,entry=0x1afe60,0x1afeb0,246
+    first,last=0x1b00f4,0x1b0104
+    projection=block(projector,lo,hi)
 
     def rom_bytes(name,start,end):
         values=','.join(str(i) for i in image.read(start,end-start))
@@ -122,19 +133,17 @@ def test_qmap_field_registry_projection_matches_retail(tmp_path):
              f'    check(entry=={entry},"unexpected field projection entry");\n'
              '    ++projections;\n'+projection+'}\n')
     for name,source in (('retail_call',caller),('native_call',owned)):
-        body=scene.block(source,first,last)
+        body=block(source,first,last)
         fixture+=f'void {name}(Cpu &c,unsigned depth) {{\n'+body+'}\n'
-    fixture+='void native_begin(Cpu &c) {\n'+scene.block(owned,0x1b0088,0x1b0090)+'}\n'
-    for owner in field_rooms.SPANS:
-        field_rooms.verify((raw/owner).read_text(),owner,image)
-    material_files={owner:(raw/owner).read_bytes() for owner,*_ in field_rooms.ROOM_MATERIAL_SPANS}
-    field_rooms.verify_room_material(material_files,image)
+    fixture+='void native_begin(Cpu &c) {\n'+block(owned,0x1b0088,0x1b0090)+'}\n'
+    fixture+=decoded_item(product.files['unit_0017.cpp'].decode())
+    material_files = product.original
     owner='unit_0018.cpp'
-    rejected=(raw/owner).read_text()
-    native_rejected=field_rooms.instrument(rejected,owner,image)
+    rejected=material_files[owner].decode()
+    native_rejected=product.files[owner].decode()
     for prefix,source in (('retail',rejected),('native',native_rejected)):
         for lane,lo,hi in (('depth',0x160e18,0x160e74),('field',0x160e74,0x160f0c)):
-            body=scene.block(source,lo,hi)
+            body=block(source,lo,hi)
             fixture+=f'void {prefix}_rejected_{lane}(Cpu &c,unsigned depth=0) {{\n'+body+'}\n'
     stage_material=(raw/'unit_0016.cpp').read_text()
     def replace_line(body, fragment, new):
@@ -142,28 +151,28 @@ def test_qmap_field_registry_projection_matches_retail(tmp_path):
         assert len(matching)==1
         return body.replace(matching[0],new)
 
-    sampler=scene.block(stage_material,0x159e0c,0x159e50)
+    sampler=block(stage_material,0x159e0c,0x159e50)
     sampler=replace_line(sampler,'goto dispatch_entry;',
                          '    check(c.r[15].w[0]==0x159f38u,"retail sampler table"); goto L_00159F38;')
     fixture+='void retail_sampler(Cpu &c,unsigned depth) {\n'+sampler
-    fixture+=scene.block(stage_material,0x159f38,0x159fb4)+'}\n'
+    fixture+=block(stage_material,0x159f38,0x159fb4)+'}\n'
     material=(raw/'unit_0017.cpp').read_text()
-    begin=scene.block(material,0x15f840,0x15f8a0)
+    begin=block(material,0x15f840,0x15f8a0)
     begin=replace_line(begin,'[[clang::musttail]] return unit_0018',
                        '    check(c.r[15].d[0]!=0,"retail descriptor range"); c.r[16].d[0]=c.r[5].d[0];')
     begin=replace_line(begin,'goto dispatch_entry;',
                        '    check(c.r[15].w[0]==0x160cccu,"retail material table"); goto L_00160CCC;')
     fixture+='void retail_blend_begin(Cpu &c,unsigned depth) {\n'+begin
-    fixture+=scene.block(rejected,0x160ccc,0x160d38)+'}\n'
-    body=scene.block(rejected,0x160d38,0x160e18)
+    fixture+=block(rejected,0x160ccc,0x160d38)+'}\n'
+    body=block(rejected,0x160d38,0x160e18)
     fixture+='void retail_hidden_suffix(Cpu &c,unsigned depth) {\n'+body+'}\n'
     finish=material_files['unit_0005.cpp'].decode()
     fixture+='void retail_blend_callback(Cpu &c,unsigned entry,unsigned depth) {\n'
     fixture+='    if(entry==144)goto L_001164E4;\n    check(entry==142,"retail blend callback");\n'
-    fixture+=scene.block(finish,0x1164b8,0x116510)+'}\n'
+    fixture+=block(finish,0x1164b8,0x116510)+'}\n'
     screen=material_files['unit_0003.cpp'].decode()
     fixture+='void retail_screen_blend(Cpu &c,unsigned depth) {\n'
-    fixture+=scene.block(screen,0x10ecdc,0x10ed04)+'}\n'
+    fixture+=block(screen,0x10ecdc,0x10ed04)+'}\n'
     (tmp_path/'retail_field_registry_projection.inc').write_text(fixture)
 
     exe=tmp_path/'field-registry-projector'

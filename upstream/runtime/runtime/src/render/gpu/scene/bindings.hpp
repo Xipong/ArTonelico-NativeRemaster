@@ -55,63 +55,27 @@ struct SceneBindingKeyHash {
     }
 };
 
-class SceneBindings {
-    struct Entry { SceneBindingKey key{}; At1VkDescriptorSet group{}; std::uint64_t used{}; };
-    std::array<Entry,8> entries_{};
-    std::uint64_t serial_{};
-    unsigned recent_{};
-public:
-    SceneBindings() = default;
-    SceneBindings(const SceneBindings &) = delete;
-    ~SceneBindings() { for (auto &entry:entries_) if (entry.group) at1VkDescriptorSetRelease(entry.group); }
-
-    template<class Create>
-    At1VkDescriptorSet get(const SceneBindingKey &key, Create create, bool &hit) {
-        hit=true;
-        const auto use=[&](unsigned i) {
-            recent_=i; entries_[i].used=++serial_; return entries_[i].group;
-        };
-        if (const auto &last=entries_[recent_]; last.group && last.key==key) return use(recent_);
-        unsigned victim=0;
-        for (unsigned i=0;i<entries_.size();++i) {
-            const auto &entry=entries_[i];
-            if (entry.group && entry.key==key) return use(i);
-            if (!entry.group || (entries_[victim].group && entry.used<entries_[victim].used)) victim=i;
-        }
-        hit=false;
-        const auto group=create();
-        if (!group) return nullptr;
-        auto &entry=entries_[victim];
-        if (entry.group) at1VkDescriptorSetRelease(std::exchange(entry.group,nullptr));
-        entry={key,group,0};
-        return use(victim);
-    }
-};
-
-// Output descriptors retain their storage pages and Vulkan device. Their
-// cache shares the scene lifetime, including explicit renderer restarts.
-extern std::unique_ptr<SceneBindings> world_uv_output_bindings;
-
 // Raster bindings shared by compatible resources. Decoded images stay visible
 // to TextureDecoder::cache_usage. A source descriptor that samples a real
 // depth plane is released at handoff so it cannot pin a retired attachment.
-// Fixed four-way sets avoid heap churn and a full-cache scan on every miss.
-class SourceSceneBindings {
+// Transient scopes retain eight entries. Persistent source scopes use four-way
+// sets to bound lookup cost without extending either scope's resource budget.
+template<unsigned Ways,unsigned Sets>
+class DescriptorBindings {
     struct Entry {
         SceneBindingKey key{};
         std::shared_ptr<DecodedTexture> texture;
         At1VkDescriptorSet group{};
         std::uint64_t used{};
     };
-    static constexpr unsigned ways=4, sets=8;
-    std::array<Entry,ways*sets> entries_{};
+    std::array<Entry,Ways*Sets> entries_{};
     std::uint64_t serial_{},render_gen_{};
     Entry *recent_{};
     bool has_surface_inputs_{};
 public:
-    SourceSceneBindings()=default;
-    SourceSceneBindings(const SourceSceneBindings &)=delete;
-    ~SourceSceneBindings(){clear();}
+    DescriptorBindings()=default;
+    DescriptorBindings(const DescriptorBindings &)=delete;
+    ~DescriptorBindings(){clear();}
     void clear() {
         if(!recent_)return;
         for(auto &entry:entries_) {
@@ -140,6 +104,10 @@ public:
         if(render_gen_!=render_gen) {clear();render_gen_=render_gen;}
     }
     template<class Create>
+    At1VkDescriptorSet get(const SceneBindingKey &key,Create create,bool &hit) {
+        return get(key,{},create,hit);
+    }
+    template<class Create>
     At1VkDescriptorSet get(const SceneBindingKey &key,const std::shared_ptr<DecodedTexture> &texture,
                          Create create,bool &hit,bool surface_input=false) {
         hit=true;
@@ -147,9 +115,9 @@ public:
             recent_=&entry;entry.used=++serial_;return entry.group;
         };
         if(recent_ && recent_->group && recent_->key==key)return use(*recent_);
-        auto *set=entries_.data()+(SceneBindingKeyHash{}(key)&(sets-1))*ways;
+        auto *set=entries_.data()+(SceneBindingKeyHash{}(key)&(Sets-1))*Ways;
         auto *victim=set;
-        for(unsigned i=0;i<ways;++i) {
+        for(unsigned i=0;i<Ways;++i) {
             auto &entry=set[i];
             if(entry.group && entry.key==key)return use(entry);
             if(!entry.group || (victim->group && entry.used<victim->used))victim=&entry;
@@ -165,6 +133,11 @@ public:
         return use(*victim);
     }
 };
+using SourceSceneBindings=DescriptorBindings<4,8>;
+// Each scope retains the same descriptor and operand leases. Reset and
+// texture retirement use this owner for source, World and visual programs.
+extern std::unique_ptr<SceneBindings> world_uv_output_bindings;
+
 SourceSceneBindings &source_scene_bindings();
 SourceSceneBindings &world_scene_bindings();
 // A cached descriptor is a lookup aid. Once the source retires and no

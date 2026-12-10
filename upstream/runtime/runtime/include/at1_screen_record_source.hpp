@@ -8,16 +8,7 @@
 
 namespace ps2::screen_record_source {
 inline void authenticate() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x1104e8, 0x264, 0x442d403b},
-        {0x111b00, 0x22c, 0xa507ed4a},
-        {0x123068, 0x140, 0x24c84a83},
-        {0x123408, 0x148, 0xf262627a},
-        {0x94b490, 0x10, 0x4442b21c},
-        {0x94b550, 0x10, 0x417beb6b},
-        {0x573ec0, 0x10, 0x5c2bfc2b},
-    };
-    if (!source_witness::matches<source_witness::Proof::screen_record, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::screen_record>())
         throw std::runtime_error("Native screen record source changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {
@@ -65,6 +56,13 @@ inline void textured_strip(Cpu &c) {
     }
     publish(c,draw);
 }
+inline bool captured_strip(Cpu &c) {
+    if(!screen_source::surface_index(ld32(c.r[5].w[0]+144)))return false;
+    c.r[17].d[0]=c.r[5].d[0];c.budget-=10;return true;
+}
+inline void begin_points(Cpu &c) {
+    c.r[10].d[0]=0;c.r[11].d[0]=0;c.r[15].d[0]=c.r[17].d[0];
+}
 inline void panel(Cpu &c) {
     const auto source=address(c.r[17].w[0],7480);
     auto draw=make(scene_source::WorldTopology::rectangle,2);draw.smooth=true;
@@ -84,8 +82,5 @@ inline void point(Cpu &c,unsigned source,unsigned index) {
     const auto y=std::uint64_t(std::int64_t(std::int32_t(ld32(source+4148+8*index))))<<16;
     const auto position=x|y;out.x=position&65535u;out.y=position>>16&65535u;out.z=position>>32;
     publish(c,draw);
-}
-[[noreturn]] inline void retired_continuation() {
-    throw std::runtime_error("Retired screen record graphics continuation");
 }
 } // namespace ps2::screen_record_source

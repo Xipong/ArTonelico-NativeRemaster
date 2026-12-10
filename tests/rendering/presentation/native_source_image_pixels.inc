@@ -24,17 +24,15 @@ void native_source_image_pixels() {
         gpu::wait_idle();
         hw::scene_prepare();
         Pixels result(plane*3);
-        const auto output=gpu::make_buffer(result.size()*sizeof(unsigned),
-            At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback output(g_device,result.size()*sizeof(unsigned));
         const auto encoder=at1VkBeginEncoding(g_device);
         hw::scene_encode(encoder,~0u);
         hw::scene_export_depth(encoder,resource);
         const auto surface=hw::scene_read_surface(resource);
         need(surface.color && surface.color.width==width && surface.color.height==height,"native World surface extent");
-        copy_planes(encoder,output,std::array{surface.color.color,surface.integer,surface.depth},width,height,2);
-        submit_replay(encoder,"submit source-only World pixels");hw::scene_submitted();
-        need(read_replay_buffer(output,result.size()*sizeof(unsigned),result.data()),"read source-only World planes");
-        at1VkBufferRelease(output);
+        copy_planes(encoder,output.get(),std::array{surface.color.color,surface.integer,surface.depth},width,height,2);
+        const auto producing=submit_replay(encoder,"submit source-only World pixels");hw::scene_submitted();
+        need(output.read(result.size()*sizeof(unsigned),result.data(),producing),"read source-only World planes");
         return result;
     };
     for(bool indexed:{false,true}) {

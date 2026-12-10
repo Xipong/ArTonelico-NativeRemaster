@@ -127,7 +127,7 @@ void battle_party_pixels() {
             const auto layout=ps2::renderer::authored_scene::layout.load();
             const auto publication=take_visual_scene(frame,layout,time);
             need(bool(publication)==(color==fixture_color),"only the party bank publishes a visual scene");
-            const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+            const vulkan_test::Readback buffer(g_device,std::uint64_t(pitch)*height);
             const auto encoder=at1VkBeginEncoding(g_device);
             auto source=owned.color;
             std::unique_ptr<live::Gen> output;
@@ -142,12 +142,11 @@ void battle_party_pixels() {
                 need(target && publication->scene->record_at(time,encoder,*target),"render the published party scene");
                 source=target->color();
             }
-            copy_to_buffer(encoder,source,buffer,{width,height,1},{0,pitch,height});
-            submit_replay(encoder,"copy battle party color");
+            copy_to_buffer(encoder,source,buffer.get(),{width,height,1},{0,pitch,height});
+            const auto producing=submit_replay(encoder,"copy battle party color");
             if (publication) publication->scene->recording_submitted(*target);
             std::vector<unsigned> pixels(pitch/4*height);
-            need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
-            at1VkBufferRelease(buffer);
+            need(buffer.read(std::uint64_t(pitch)*height,pixels.data(),producing),"battle party color readback");
             return pixels;
         };
         if (alternate) {
@@ -249,18 +248,18 @@ void qhd_portrait_dialogue_pixels() {
         c.test=0x30000u;
         make_setup(s,0x156u,materials[1].raster.data());
         materials[1].image=bind_native_image(materials[1].raster.data(),nullptr,{portrait_image,0,0});
-        std::array<unsigned,5*kPrimWords> prim{};
+        std::array<unsigned,5*fixture_data::kLegacySceneWords> prim{};
         make_sprite(prim.data(),0,0,640,448,base_rgb);
         // The head and stone overlap horizontally but never in Y.
-        make_sprite(prim.data()+kPrimWords,left?24.f:552.f,96,64,176,0x80808080u);
-        make_sprite(prim.data()+2*kPrimWords,left?0.f:544.f,320,96,128,0x80808080u);
+        make_sprite(prim.data()+fixture_data::kLegacySceneWords,left?24.f:552.f,96,64,176,0x80808080u);
+        make_sprite(prim.data()+2*fixture_data::kLegacySceneWords,left?0.f:544.f,320,96,128,0x80808080u);
         // On an entering slide, one tile still touches the old 4:3 inset
         // but is outside the edge-anchored drawable. An earlier tile can
         // still be fully outside both charts. Neither may undo the motion
         // of the other pieces or separate the dialogue from the portrait.
-        make_sprite(prim.data()+3*kPrimWords,left?-64.f:688.f,56,16,24,0x80808080u);
-        make_sprite(prim.data()+4*kPrimWords,left?-192.f:816.f,56,16,24,0x80808080u);
-        for (unsigned j=1;j<5;++j) prim[j*kPrimWords]=1;
+        make_sprite(prim.data()+3*fixture_data::kLegacySceneWords,left?-64.f:688.f,56,16,24,0x80808080u);
+        make_sprite(prim.data()+4*fixture_data::kLegacySceneWords,left?-192.f:816.f,56,16,24,0x80808080u);
+        for (unsigned j=1;j<5;++j) prim[j*fixture_data::kLegacySceneWords]=1;
         std::array<ScenePortrait,4> parts{};
         for (unsigned j=0;j<parts.size();++j) {
             hud::Vertex v{};
@@ -269,8 +268,9 @@ void qhd_portrait_dialogue_pixels() {
             v.portrait={invocation,static_cast<std::uint16_t>(j),1};
             parts[j]={j+1,v};
         }
+        const auto primitives=fixture_data::scene_primitives(prim);
         SceneBatch b{};
-        b.prims=prim.data();b.prim_count=5;b.materials=materials;
+        b.primitives=primitives;b.materials=materials;
         b.width=640;b.height=448;b.color_format=1;b.depth_format=0x3a;b.maxx=639;b.maxy=447;
         b.portraits=parts;b.portrait_ordinals_valid=true;
         b.color_resource=fixture_color;b.depth_resource=fixture_depth;
@@ -292,10 +292,11 @@ void qhd_portrait_dialogue_pixels() {
         const int chrome_x=fade ? at1::dialogue_scene::portrait_offset(ticket.placement,scale,ticket.portrait) : 0;
         if (!fade)need(scene_dialogue_begin(ticket),"authored placement begins a native original-chart dialogue");
         auto chrome=b;
-        std::array<unsigned,2*kPrimWords> r{};
+        std::array<unsigned,2*fixture_data::kLegacySceneWords> r{};
         make_sprite(r.data(),float(body_x+chrome_x),float(body_y),120,30,0x80000000u|body_rgb);
-        make_sprite(r.data()+kPrimWords,float(body_x-32+chrome_x),float(body_y-24),32,24,0x80000000u|body_rgb);
-        chrome.prims=r.data();chrome.prim_count=2;chrome.materials=std::span(materials).first(1);chrome.portraits={};
+        make_sprite(r.data()+fixture_data::kLegacySceneWords,float(body_x-32+chrome_x),float(body_y-24),32,24,0x80000000u|body_rgb);
+        const auto chrome_primitives=fixture_data::scene_primitives(r);
+        chrome.primitives=chrome_primitives;chrome.materials=std::span(materials).first(1);chrome.portraits={};
         scene_batch(chrome,false);
         g_commands.add(kSceneDraw); // position of the ordinary native chrome
         State text=s;
@@ -382,7 +383,7 @@ void qhd_portrait_dialogue_pixels() {
         }
         const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
-        const auto buffer=ps2::renderer::gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+        const vulkan_test::Readback buffer(g_device,std::uint64_t(pitch)*height);
         need(bool(scene_seal_texture()),"seal selected portrait texture");
         const auto painted = scene_dialogue_selected();
         need(fade ? !painted : painted.shown_at(invocation) && painted.dx == shift,
@@ -390,15 +391,15 @@ void qhd_portrait_dialogue_pixels() {
         ps2::renderer::gpu::submit();
         ps2::renderer::gpu::post::drain(); // The independent readback must follow the source encoder.
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_scene_color(encoder,buffer,pitch);
+        copy_scene_color(encoder,buffer.get(),pitch);
         const auto command=at1VkEncoderFinish(encoder);
-        need(command && at1VkSubmit(g_device,1,&command),"copy selected portrait color");
+        const auto producing=command ? at1VkSubmit(g_device,1,&command) : 0;
+        need(producing,"copy selected portrait color");
         scene_submitted();
         at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
 
         std::vector<unsigned> pixels(pitch * height / 4);
-        need(read_replay_buffer(buffer, pitch * height, pixels.data()), "portrait color readback");
-        at1VkBufferRelease(buffer);
+        need(buffer.read(pitch*height,pixels.data(),producing), "portrait color readback");
         const auto rgb = [&](unsigned x, unsigned y) { return pixels[(pitch / 4) * y + x] & 0xffffffu; };
         const unsigned edge = left ? 3u : width - 4u;
         const unsigned portrait_y = 390 * height / 448;
@@ -455,11 +456,12 @@ void retained_pointer_geometry_pixels() {
         r[6]=std::bit_cast<unsigned>(w);r[7]=std::bit_cast<unsigned>(h);
         r[11]=255u<<8;r[13]=0x80000000u|color;
     };
-    std::array<unsigned,2*kPrimWords> prim{};
+    std::array<unsigned,2*fixture_data::kLegacySceneWords> prim{};
     sprite(prim.data(),0,0,640,448,0x00112233u);
-    sprite(prim.data()+kPrimWords,160,112,80,48,fill);
+    sprite(prim.data()+fixture_data::kLegacySceneWords,160,112,80,48,fill);
+    const auto primitives=fixture_data::scene_primitives(prim);
     SceneBatch batch{};
-    batch.prims=prim.data();batch.prim_count=2;batch.materials={&material,1};
+    batch.primitives=primitives;batch.materials={&material,1};
     batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
     batch.width=640;batch.height=448;batch.color_format=1;batch.depth_format=0x3a;batch.maxx=639;batch.maxy=447;
     bool wide_source=true,classic_ui_source=false;
@@ -497,14 +499,15 @@ void retained_pointer_geometry_pixels() {
         ps2::renderer::gpu::post::drain();
         const auto x=unsigned(at1::camera::project_x(200,640,scale)*width/640);
         const auto y=136u*height/448;
-        const auto read=ps2::renderer::gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const vulkan_test::Readback read(g_device,256);
         const auto encoder=at1VkBeginEncoding(g_device);
-        copy_to_buffer(encoder,sealed.color,read,{1,1,1},{0,256,1},At1VkTextureAspect_Undefined,{x,y,0});
+        copy_to_buffer(encoder,sealed.color,read.get(),{1,1,1},{0,256,1},At1VkTextureAspect_Undefined,{x,y,0});
         const auto commands=at1VkEncoderFinish(encoder);
-        at1VkEncoderRelease(encoder);at1VkSubmit(g_device,1,&commands);at1VkCommandBufferRelease(commands);
+        at1VkEncoderRelease(encoder);
+        const auto producing=at1VkSubmit(g_device,1,&commands);at1VkCommandBufferRelease(commands);
         std::array<unsigned,64> words{};
-        need(read_replay_buffer(read,sizeof words,words.data()),"read selected pointer color");
-        at1VkBufferRelease(read);return words[0]&0xffffffu;
+        need(read.read(sizeof words,words.data(),producing),"read selected pointer color");
+        return words[0]&0xffffffu;
     };
     const auto first=draw(frame);
     need(first.geometry && first.geometry->identity.source==frame && first.geometry->image==first.generation &&

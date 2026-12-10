@@ -6,14 +6,9 @@
 #include <stdexcept>
 
 namespace ps2::graphics_sdk_source {
+inline void retain_plugin(Cpu &c) { c.r[16].d[0]=c.r[4].d[0]; }
 inline void require_source() {
-    static constexpr source_witness::Hash witnesses[]{
-        {0x14ce04, 0x12c, 0xb12d398c},
-        {0x30c098, 0x2e0, 0xf3820e16},
-        {0x14ef5c, 0x88, 0xc902e06f},
-        {0x335fb8, 0x118, 0x63a40e88},
-    };
-    if (!source_witness::matches<source_witness::Proof::graphics_sdk, witnesses>())
+    if (!source_witness::matches<source_witness::Proof::graphics_sdk>())
         throw std::runtime_error("Native graphics source lifecycle changed");
 }
 } // namespace ps2::graphics_sdk_source

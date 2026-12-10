@@ -1,7 +1,7 @@
 #pragma once
 // Pure model for the native PC settings page. No guest memory, CPU, graphics or
-// host transaction calls. Semantic fields feed every locale directly; derived
-// ASCII bytes exist only for the authenticated retail widget boundary.
+// host transaction calls. One immutable native presentation feeds text and
+// action identity; there is no intermediate guest/ASCII display model.
 #include "at1_pc_settings_text.hpp"
 #include "at1_settings_types.hpp"
 #include <algorithm>
@@ -20,10 +20,8 @@ struct Page {
     View view;
     unsigned selected{};
     bool waiting{},root{};
-    // These are the derived bytes required by the retail widget boundary.
-    // Native captions consume view/actions directly and never parse these.
-    std::array<std::string,row_count> rows;
-    std::string title,note,entry;
+    std::array<std::u32string,row_count> rows;
+    std::u32string title,note,entry;
 };
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
@@ -215,12 +213,7 @@ inline std::u32string ascii(std::string_view text) {
     for(const unsigned char c:text)out.push_back(c>=32&&c<127?char32_t(c):U'?');
     return out;
 }
-inline std::string source_text(std::u32string_view text) {
-    text=text.substr(0,source_line_glyphs);
-    std::string out;out.reserve(text.size());
-    for(const auto c:text)out.push_back(c>=32&&c<127?char(c):'?');
-    return out;
-}
+
 inline std::string_view heading_key(const View &v) {
     switch(v.section) {
     case Section::controls:return "controls.title";
@@ -413,22 +406,28 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
     default:return false;
     }
 }
-inline Page build(const View &view,unsigned selected,bool waiting=false,bool root=false) {
+inline Page build(const View &view,unsigned selected,bool waiting=false,bool root=false,
+                  const at1::pc_settings_text::Catalog *catalog=nullptr) {
     Page page{view,selected,waiting,root,{},{},{},{}};
-    std::u32string line;
-    const auto source=[&](unsigned index) {
-        if(!caption(index,page,line,Locale::source))throw std::runtime_error("invalid PC settings display model");
-        return source_text(line);
+    const auto line=[&](unsigned index,std::u32string &out) {
+        if(!caption(index,page,out,view.japanese?Locale::japanese:Locale::russian,catalog))
+            throw std::runtime_error("invalid PC settings display model");
     };
-    page.entry=source(row_count+2);
+    line(row_count+2,page.entry);
     if(!root) {
-        page.title=source(0);
-        for(unsigned i=0;i<row_count;++i)page.rows[i]=source(i+1);
-        page.note=source(row_count+1);
+        line(0,page.title);
+        for(unsigned i=0;i<row_count;++i)line(i+1,page.rows[i]);
+        line(row_count+1,page.note);
     }
     return page;
 }
-// Focus is painted by the retail chrome; native rows discard the two source
+inline const std::u32string &line(const Page &page,unsigned index) {
+    if(index==0)return page.title;
+    if(index==row_count+1)return page.note;
+    if(index==row_count+2)return page.entry;
+    return page.rows.at(index-1);
+}
+// Focus is painted by the native chrome; row layout discards the two focus
 // prefix characters. Moving that marker does not change a shown row's action
 // or value. Help/status are independent of the retained row targets too.
 inline bool same_controls(const Page &left,const Page &right) {
@@ -439,7 +438,7 @@ inline bool same_controls(const Page &left,const Page &right) {
        a.controls_page!=b.controls_page || a.key_capture!=b.key_capture ||
        a.walls_available!=b.walls_available || a.soundtrack_available!=b.soundtrack_available ||
        a.fullscreen!=b.fullscreen || layout(a)!=layout(b))return false;
-    const auto body=[](std::string_view row){return row.substr(std::min(std::size_t(2),row.size()));};
+    const auto body=[](std::u32string_view row){return row.substr(std::min(std::size_t(2),row.size()));};
     return std::equal(left.rows.begin(),left.rows.end(),right.rows.begin(),
         [&](const auto &x,const auto &y){return body(x)==body(y);});
 }

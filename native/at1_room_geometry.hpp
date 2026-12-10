@@ -105,17 +105,23 @@ inline void snapshot(std::uint32_t object, std::uint32_t destination) {
     for (unsigned i = 0; i < extent.planes.size(); ++i) st32(destination + i * 4, extent.planes[i]);
 }
 
-inline bool snapshot_before_service(Cpu& c, std::uint32_t object, unsigned stack_offset,
-                                    int virtual_cost, std::uint32_t continuation) {
-    // The source cursor distinguishes the first capture from a scheduler return.
-    // Keep the captured planes if an event advances the mover before resumption.
-    if (c.r[15].w[0] != object) return false;
-    snapshot(object, c.r[29].w[0] + stack_offset);
-    set32(c.r[15], object + 576);
-    c.budget -= virtual_cost;
-    if (c.budget >= 0 || !preempt(c)) return false;
-    c.pc = continuation | kUnwind;
-    return true;
+inline std::uint32_t snapshot_source(Cpu& c, std::uint32_t object, unsigned stack_offset,
+                                     std::uint32_t continuation, std::uint32_t next) {
+    // The cursor distinguishes a fresh capture from a scheduler return. A
+    // companion object is captured only after the first object's suspension.
+    const bool first_of_pair = continuation == 0x1c4010;
+    if (c.r[15].w[0] == object) {
+        snapshot(object, c.r[29].w[0] + stack_offset);
+        set32(c.r[15], object + 576);
+        c.budget -= first_of_pair ? 186 : 171;
+        if (c.budget < 0 && preempt(c)) {
+            c.pc = continuation | kUnwind;
+            return 0;
+        }
+    }
+    if (first_of_pair) set32(c.r[15], c.r[17].w[0]);
+    else c.budget -= 12; // Final six LD/SD pairs after the copy loop.
+    return next;
 }
 
 [[nodiscard]] inline Extent load_extent(std::uint32_t address) {
@@ -147,6 +153,10 @@ inline void construct(std::uint32_t object, std::uint32_t authored, std::uint32_
         if (use_default) upper = fp::ee::add(fcr31, extent.planes[axis], ld32(defaults + 4 + 4 * axis));
     }
     geometry.put(object, extent);
+}
+
+inline void construct_source(Cpu& c, std::uint32_t object, std::uint32_t authored) {
+    construct(object, authored, c.fcr31);
 }
 
 } // namespace ps2::at1_room_geometry

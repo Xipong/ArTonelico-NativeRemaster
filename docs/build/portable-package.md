@@ -70,7 +70,7 @@ python3 tools/package_port.py --player \
 
 Все input paths явные; SDK-каталоги служат источниками соответствующих лицензий. Полный `game-data` сначала создаётся [одноразовым импортом](../content/resources/component-data-format.md). Экспорт сверяет компоненты, logical disc identity и ELF со сборкой. Без полного каталога данных runtime-комплект нельзя запустить как самодостаточную игру.
 
-`--runtime-build` должен быть завершённой сборкой полного профиля с embedded entrypoint, полным набором native producer receipts и совпадающими исходниками. Неполные или несовпадающие producer receipts отклоняются.
+`--runtime-build` должен быть завершённой сборкой полного профиля с embedded entrypoint, единой записью `native_compilation` и совпадающими исходниками. Она выбирает `at1-native-compilation.json`: происхождение исходного EE-перевода, входной и итоговый inventory, зависимости и обязательные 20 этапов. Неполная компиляция или несовпадающие привязки отклоняются.
 
 При необходимости добавьте:
 
@@ -110,6 +110,6 @@ PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 и�
 
 ## Сборка из архива
 
-В Git-дереве полный порядок сборки описан в [SOURCE-BUILD.md](../../SOURCE-BUILD.md). Для проверки самого SOURCE ZIP запустите `python3 tools/verify_ru_source_build.py --help` в подготовленном Windows/WSL окружении. Нужны исходный ZIP (`--source-archive FILE`) и собственный matching ELF (`--elf FILE`). Verifier принимает `--source-archive` и заново выполняет все стадии `NATIVE_TRANSFORMS`, включая `fmv`. Windows CI применяет тот же список. SOURCE включает FMV-инструментатор, а PLAYER требует его `diagnostics/build/at1-fmv-instrumentation.json` в составе полного профиля.
+В Git-дереве полный порядок сборки описан в [SOURCE-BUILD.md](../../SOURCE-BUILD.md). Для проверки самого SOURCE ZIP запустите `python3 tools/verify_ru_source_build.py --help` в подготовленном Windows/WSL окружении. Нужны исходный ZIP (`--source-archive FILE`) и собственный matching ELF (`--elf FILE`). Verifier принимает `--source-archive`, заново собирает EE-переводчик и компилирует полный native-профиль из проверенного raw-перевода. Windows CI использует тот же компилятор. PLAYER содержит одну запись `diagnostics/build/at1-native-compilation.json`; её обязательный состав включает FMV, UI, ресурсы, звук и окончательную сборку screen-пути. Отдельных промежуточных generated-каталогов и receipt-файлов этапов нет.
 
 Проверенный архив означает согласованную структуру и происхождение файлов. Приёмка запуска, JP/RU, настроек, изображения, звука и сохранений выполняется отдельно на этой же собранной ревизии.

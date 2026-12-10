@@ -1,5 +1,6 @@
 // Retained visual command recording and surface materialization.
 #include "sampling.hpp"
+#include "raster_record.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -111,12 +112,13 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
 
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
-        const OwnedScene *prior,SourcePaint *source_paint) const try {
+        const OwnedScene *prior,SourcePaint *source_paint,RasterStats *stats) const try {
     const bool authored_samples=physical || authored_only();
     const bool preserve_source_depth=physical && !uses_shared_source_depth();
     const auto scene_history=authored_samples ?
         visual_state::SceneHistory::authored : visual_state::SceneHistory::visual;
-    ps2::visual_state::SceneSampleScope sample_scope(nullptr,!physical,{},camera_sources,game_time_ns,scene_history);
+    std::optional<ps2::visual_state::SceneSampleScope> sample_scope;
+    if (!source_raster) sample_scope.emplace(nullptr,!physical,std::span<const visual_state::CameraBinding>{},camera_sources,game_time_ns,scene_history);
     const auto *prior_paint=!physical && prior ? prior->paint_for(output) : nullptr;
     const auto prior_room=prior_paint && prior_paint->submitted && prior_paint->reusable ? prior_paint->room : RoomPaint{};
     const auto old_depth_revision=physical ? 0 : LV.replay_depth_revision;
@@ -141,9 +143,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // Charge its raster work to the source consuming it, independently of the
     // admission counters in the enclosing scope.
     const auto source_tick=draw_trace::current ? draw_trace::current->id().source : 0;
-    const auto draw_frame=draw_trace::open(physical ? "physical" : "visual",physical ? source_tick : picture,0,game_time_ns,0);
+    const auto draw_frame=source_raster ? std::shared_ptr<draw_trace::Frame>{} :
+        draw_trace::open(physical ? "physical" : "visual",physical ? source_tick : picture,0,game_time_ns,0);
     const bool trace_visual=draw_frame && !physical;
-    const draw_trace::Current draw_scope(draw_frame);
+    std::optional<draw_trace::Current> draw_scope;
+    if (!source_raster) draw_scope.emplace(draw_frame);
     draw_trace::watch(encoder);
     using Box=scene_snapshot_batch::Rect;
     const auto begin=tail_trace::Clock::now();
@@ -232,10 +236,17 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         last_room=source.room_visibility.get();last_sample=&*sample;
         return membership(*sample);
     };
-    WorldPose pose;
+    struct WorldRecording {
+        WorldPose pose;
+        VisualWorldUploads uploads;
+        SceneRenderPass pass;
+        WorldRecording(At1VkDevice device,At1VkEncoder encoder,std::int64_t time)
+            : uploads(device,encoder,time) {}
+    };
+    std::optional<WorldRecording> worlds;
+    if (!source_raster) worlds.emplace(device,encoder,game_time_ns);
     const WorldModelUniform empty_program{};
     auto source_copies=std::span(geometry->sampled_source_copies);
-    VisualWorldUploads uploads(device,encoder,game_time_ns);
     auto sampled=std::span(geometry->bounds);
     std::vector<Box> clipped;
     if (damage.area()) {
@@ -330,9 +341,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     }
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
     unsigned authored_depth_deferred=0;
-    const auto vb=geometry->vertices ? geometry->vertices.get() : LV.dummy_buf;
-    const auto sb=geometry->setups ? geometry->setups.get() : LV.dummy_buf;
-    const auto view=geometry->view ? geometry->view.get() : LV.dummy_buf;
+    const auto vb=source_raster ? source_raster->vertex_buffer : geometry->vertices ? geometry->vertices.get() : LV.dummy_buf;
+    const auto sb=source_raster ? source_raster->setup_buffer : geometry->setups ? geometry->setups.get() : LV.dummy_buf;
+    const auto view=source_raster ? source_raster->setup_buffer : geometry->view ? geometry->view.get() : LV.dummy_buf;
     const auto metadata=geometry->metadata ? geometry->metadata.get() : LV.dummy_buf;
 
     // Initialize all three private planes from the exact ordered prefix or
@@ -351,11 +362,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     z.view=actual.depth;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=0;
+    bool live_scope=false;
     const auto pass_descriptor=[&](bool clear_pass,bool snapshot_feedback=false,Box area={}) {
-        colors[0].loadOp=clear_pass ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
-        colors[1].loadOp=z.depthLoadOp=clear_pass && !preserve_source_depth ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
+        if (source_raster && source_raster->render_area.area()) area=source_raster->render_area;
+        colors[0].loadOp=clear_pass && (!source_raster || source_raster->clear_color) ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
+        colors[1].loadOp=z.depthLoadOp=clear_pass && (source_raster ? source_raster->clear_depth : !preserve_source_depth)
+            ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        desc.colorAttachmentCount=2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
+        desc.colorAttachmentCount=live_scope ? 1 : 2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
         desc.snapshotFeedback=snapshot_feedback;
         desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
         desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
@@ -363,6 +377,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     const auto pass=[&](bool clear_pass,bool snapshot_feedback=false,Box area={},bool local=false) {
         const auto desc=pass_descriptor(clear_pass,snapshot_feedback,area);
+        if (stats) ++stats->passes;
+        if (source_raster && g_memlog) ++memlog::interval.sub_passes;
         return local ? at1VkEncoderBeginColorInputPass(encoder,&desc) : at1VkEncoderBeginRenderPass(encoder,&desc);
     };
     const auto end_pass=[](At1VkRenderPass &rp) {
@@ -379,20 +395,48 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     RecordingBindings transient;
     auto &bindings=source_paint ? source_paint->bindings : paint ? paint->bindings : transient;
-    bindings.use(geometry);
+    if (!source_raster) bindings.use(geometry);
     const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth,At1VkTexture under=nullptr) -> At1VkDescriptorSet {
-        const SceneBindingKey key{sb,LV.dummy_buf,view,
+        if (draw.material) return draw.material;
+        SceneBindingKey key{sb,LV.dummy_buf,view,
             draw.texture ? native_texture_decoder.image(draw.texture) : LV.dummy_tex,
             native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
-            draw.self_source ? frozen_source : LV.dummy_tex,
+            draw.source ? draw.source : draw.self_source ? frozen_source : LV.dummy_tex,
             under ? under : destination ? color_snapshot : LV.dummy_tex,
-            exact_depth ? depth_snapshot : LV.dummy_depth};
+            draw.run.look.live_exact_depth ? target.depth_owner->integer : exact_depth ? depth_snapshot : LV.dummy_depth};
+        if (source_raster) {
+            key.setup_size=source_raster->setup_bytes;
+            key.view_offset=source_raster->view_offset;
+        }
         if(!key.source || !key.destination)return nullptr;
         bool hit=false;
-        return bindings.materials->get(key,[&]{++binding_creates;return create_scene_material_group(key);},hit);
+        const auto create=[&]{++binding_creates;return create_scene_material_group(key);};
+        const auto group=source_raster && !draw.source && !destination && (!draw.texture || draw.texture->bytes<=(1ull<<20))
+            ? source_scene_bindings().get(key,draw.texture,create,hit,key.depth!=LV.dummy_depth)
+            : (source_raster ? *source_raster->bindings : *bindings.materials).get(key,create,hit);
+        if (stats) stats->binding_hits+=hit;
+        return group;
     };
     At1VkDescriptorSet field_binding{};
+    std::uint32_t field_offset{};
+    unsigned field_index=~0u;
+    std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
+        source_field(nullptr,&at1VkDescriptorSetRelease);
     const auto bind_field=[&](const HeldFieldWave::Binding &range) {
+        if (field_binding && field_index==range.index) return true;
+        field_index=range.index;
+        if (source_raster) {
+            // A source turn borrows an immutable arena slice. Only a published
+            // retained plan needs its own resident metadata buffer.
+            FieldMetadata words{};
+            const auto part=std::span(*geometry->metadata_words).subspan(range.offset/4,range.size/4);
+            if (part.size()>words.size()) throw std::logic_error("Source Field exceeds its bounded metadata slice");
+            std::ranges::copy(part,words.begin());
+            const auto binding=source_field_metadata_groups().bind(words);
+            source_field.reset(binding.group);
+            field_binding=binding.group;field_offset=binding.offset;
+            return field_binding!=nullptr;
+        }
         if(range.index>=bindings.field_ranges.size())bindings.field_ranges.resize(std::size_t(range.index)+1);
         auto &group=bindings.field_ranges[range.index];
         if(!group) {
@@ -405,15 +449,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         field_binding=group.get();
         return field_binding!=nullptr;
     };
-    struct PassGuard {
-        decltype(end_pass) &close;
-        At1VkRenderPass pass{};
-        ~PassGuard() { close(pass); }
-    } render{end_pass};
-    auto &rp=render.pass;
-    NativePassCommands commands(nullptr);
+    RasterRecorder raster;
     bool local_scope=false;
-    const auto finish_pass=[&] { end_pass(rp); commands.reset();local_scope=false; };
+    const auto finish_pass=[&] { raster.finish();local_scope=false;live_scope=false; };
     const bool color_readable=g_gpu.local_color_pl && (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_InputAttachment);
     std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
         local_binding(nullptr,&at1VkDescriptorSetRelease);
@@ -425,18 +463,16 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         return local_binding.get();
     };
-    SceneRenderPass world_pass;
-    const auto start_vertices=[&](At1VkRenderPass p) {
-        commands.reset(p);
-        commands.vertices(0,vb);
-    };
     auto &replay_depth=*target.depth_owner;
     auto sprite_spans=std::span(geometry->local_sprite_spans);
     if (!color_readable)sprite_spans={};
     const auto zero_sprite_end=!initial && !applied ? geometry->zero_depth_sprite_end : 0;
     const bool starts_local=!sprite_spans.empty() && !sprite_spans.front().first;
     const Box patch=field_patch;
-    if (!applied) {
+    if (source_raster && (source_raster->clear_color || source_raster->clear_depth)) {
+        if (!raster.begin(pass(true),vb)) throw std::runtime_error("Cannot begin ordered Screen clear");
+        if (source_raster->clear_depth) replay_depth.native_clear();
+    } else if (!applied) {
         if (!initial) {
             const auto start=folded_draws;
             const auto *opening=!damage.area() && start<actions.size() ?
@@ -452,7 +488,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 // The Vulkan recorder starts rendering lazily. A compatible
                 // World consumes this clear in its own pass. Switching owners
                 // or finishing an empty scene ends it and executes the clear.
-                if (!world_pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
+                if (!worlds->pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
                         input,&colors[0].clearValue)) throw std::runtime_error("Cannot begin covered Field clear");
             } else if (damage_regions.parts().size()>1) {
                 std::array<At1VkRect2D,scene_snapshot_batch::DisjointRects::capacity> rectangles;
@@ -463,10 +499,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if (!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
                     throw std::runtime_error("Cannot clear retained Screen damage");
             } else {
-                rp=pass(true,false,damage,starts_local);
                 local_scope=starts_local;
-                if (!rp) throw std::runtime_error("Cannot begin retained Screen pass");
-                start_vertices(rp);
+                if (!raster.begin(pass(true,false,damage,starts_local),vb))
+                    throw std::runtime_error("Cannot begin retained Screen pass");
             }
             if (!preserve_source_depth) replay_depth.native_clear();
         }
@@ -581,7 +616,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (field_batch(wave_index,batch_index,j)) break;
             if (count && (first.self_source || draw->self_source || local_screen(*draw,draw->run.look))) break;
             const bool color=draw->destination;
-            const bool depth=scene_copy_exact_depth(draw->run.look) &&
+            const bool depth=!draw->run.look.live_exact_depth && scene_copy_exact_depth(draw->run.look) &&
                 !flat_attachment_compare(draw->run,paired_depth,destination_bound);
             const auto box=sampled[d];
             const unsigned reads=unsigned(color)|unsigned(depth)<<1;
@@ -618,6 +653,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         frontier_area={};
         if (ends) for (auto box:std::span(boxes).first(count))
             frontier_area=snapshot::unite(frontier_area,box);
+        if (stats && stats->snapshot) for (unsigned slot=0;slot<count;++slot) {
+            const auto &draw=std::get<Draw>(actions[i+slot]);
+            const auto compare=draw.run.look.live_exact_depth ? 3u :
+                scene_copy_exact_depth(draw.run.look) && !(planes[slot]&snapshot::depth) ? 1u : 0u;
+            stats->snapshot(i+slot,planes[slot],compare);
+        }
         if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
             feedback_planes(true,true);
             finish_pass();
@@ -625,6 +666,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
                 copy_snapshot_box(encoder,region,output.color(),color_snapshot,
                                   target.depth_owner->integer,depth_snapshot);
+                if (stats) for (unsigned plane=1;plane<=2;++plane) {
+                    ++stats->copies[plane];stats->copy_bytes[plane]+=region.area()*4;
+                }
                 cached_depth[next_depth++ % cached_depth.size()]=region;
             });
             return true;
@@ -642,17 +686,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
                     copy_box(plane ? target.depth_owner->integer : output.color(),
                              plane ? depth_snapshot : color_snapshot,region,At1VkTextureAspect_All);
+                    if (stats) {++stats->copies[plane+1];stats->copy_bytes[plane+1]+=region.area()*4;}
                     if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
                 });
             });
         }
         snapshot_groups+=count>1;
+        if (stats && count>1) stats->snapshot_shapes+=count;
         return count!=0;
     };
     std::unique_ptr<FieldPrefix> capture;
     const auto capture_world_prefix=[&]() {
         finish_pass();
-        if (!world_pass.close()) throw std::runtime_error("Cannot close World pass for prefix capture");
+        if (!worlds->pass.close()) throw std::runtime_error("Cannot close World pass for prefix capture");
         const auto captured=world_cache.capture(world_prefix.key,device,encoder,output,replay_depth,physical!=nullptr);
         if (!physical && paint && captured) {
             paint->model_capture=captured->submitted;
@@ -663,7 +709,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     for (std::size_t i=first;i<actions.size();++i) try {
         while (!sprite_spans.empty() && sprite_spans.front().end<=i) sprite_spans=sprite_spans.subspan(1);
         const auto *sprites=!sprite_spans.empty() && sprite_spans.front().first<=i ? &sprite_spans.front() : nullptr;
-        if (rp && bounded_pass_end && i>=bounded_pass_end) { finish_pass();bounded_pass_end=0; }
+        if (raster && bounded_pass_end && i>=bounded_pass_end) { finish_pass();bounded_pass_end=0; }
         if (world_prefix.capture && i==world_prefix.key->end()) capture_world_prefix();
         if(cache_prefix && !use_prefix && i==geometry->field_prefix) {
             // No time-varying owner or source-copy operand precedes this
@@ -708,7 +754,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (std::holds_alternative<Copy>(action) &&
             (source_copies.empty() || source_copies.front()!=i)) continue;
         if (!std::holds_alternative<World>(action) && !std::holds_alternative<Authored>(action) &&
-            !world_pass.close()) throw std::runtime_error("Cannot close the current World pass");
+            worlds && !worlds->pass.close()) throw std::runtime_error("Cannot close the current World pass");
 
         if (const auto *canvas=std::get_if<Canvas>(&action)) {
             const auto event=canvas->sample(game_time_ns,authored_samples);
@@ -753,10 +799,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const SceneAuthoredDepth depth(replay_depth,actual.depth,width,height,writes);
             const auto exact_view=replay_depth.integer;
             const bool share=selected.shares_scene_pass() && (depth.exact_attachment() ||
-                (depth.write==SceneAuthoredDepth::Write::none && world_pass.has_pass(encoder,actual.color,exact_view,actual.depth)));
-            if (!share && !world_pass.close()) throw std::runtime_error("Cannot close the current World pass");
+                (depth.write==SceneAuthoredDepth::Write::none && worlds->pass.has_pass(encoder,actual.color,exact_view,actual.depth)));
+            if (!share && !worlds->pass.close()) throw std::runtime_error("Cannot close the current World pass");
             depth.before(encoder);
-            const auto shared=share ? world_pass.open_effects(encoder,actual.color,exact_view,actual.depth,writes) : nullptr;
+            const auto shared=share ? worlds->pass.open_effects(encoder,actual.color,exact_view,actual.depth,writes) : nullptr;
             if (share && !shared) throw std::runtime_error("Cannot open shared effect pass");
             const auto exact=share ? exact_view : depth.exact_attachment();
             const char *invariant{};
@@ -776,10 +822,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto index=world_prefix.key ? i-world_prefix.key->screen.size() : 0;
             const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
                 ? &world_prefix.samples[index] : nullptr;
-            const auto sample=saved ? saved->sample() : sample_world(pose,*world,node,game_time_ns,bool(physical));
+            const auto sample=saved ? saved->sample() : sample_world(worlds->pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.program && !sample.program->uv && &sample.pose==&node.source.object;
-            if(sample.program && !source_program)computed_program=world_model_uniform(sample.model(),game_time_ns,&pose.model_camera);
+            if(sample.program && !source_program)computed_program=world_model_uniform(sample.model(),game_time_ns,&worlds->pose.model_camera);
             const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
@@ -807,8 +853,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             const auto field_samples_in_use=batch_index ? waves[wave_index].pixels : 0;
-            if (!record_world_instance(encoder,world_pass,*bindings.materials,node,sample,target,
-                    output.color(),actual.depth,attachment_compare,program,uploads,&content_bounds,
+            if (!record_world_instance(encoder,worlds->pass,*bindings.materials,node,sample,target,
+                    output.color(),actual.depth,attachment_compare,program,worlds->uploads,&content_bounds,
                     membership==RoomMember::visible,suffix && i>=suffix_begin ? &*suffix : nullptr,physical!=nullptr,
                     field_samples_in_use)) throw std::runtime_error("Cannot record World instance");
             continue;
@@ -835,12 +881,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.zwrite=look.ct24_depth_sprite=false;
             look.ct24_sprite=true;
         }
-        look.hardware_z=flat_attachment_compare(run,replay_depth.exact_float_view,replay_depth.raw_upper_bound());
+        look.hardware_z=!look.live_exact_depth && flat_attachment_compare(run,replay_depth.exact_float_view,replay_depth.raw_upper_bound());
         if (look.hardware_z && run.snapshot_afail==2) {
             look.fused_afail=true;
             look.two_pass=false;
         }
-        const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
+        const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z && !look.live_exact_depth;
         const bool local=!under && (sprites || local_screen(draw,look) || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
             (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[51]));
         const bool snapshots=(draw.destination && !local && !under) || exact_depth;
@@ -884,7 +930,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     if (!bind_field(wave.binding))throw std::runtime_error("Cannot bind Field gather metadata");
                     at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*sizeof(std::uint32_t));
                     std::size_t next_batch=0;
-                    record_field_gather(encoder,width,height,field_binding,0,inputs.get(),raster_depth,vb,wave.shapes.size(),
+                    record_field_gather(encoder,width,height,field_binding,field_offset,inputs.get(),raster_depth,vb,wave.shapes.size(),
                         [&](unsigned index) {
                             while(index>=wave.batches[next_batch].first+wave.batches[next_batch].count)++next_batch;
                             const auto &b=wave.batches[next_batch];
@@ -893,11 +939,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     ++gather_passes;
                 }
                 if (!bind_field(batch->binding))throw std::runtime_error("Cannot bind Field resolve metadata");
-                record_field_resolve(encoder,rd,field_binding,0,inputs.get(),raster_depth,
+                record_field_resolve(encoder,rd,field_binding,field_offset,inputs.get(),raster_depth,
                                      actual.color,replay_depth.integer,batch->bounds);
             }
             cached_depth={};
             ++field_groups;field_members+=batch->count;
+            if (stats) {
+                stats->passes+=1+unsigned(!g_gpu.field_ordered && !batch_index);
+                stats->draws+=g_gpu.field_ordered ? batch->count : 1+(!batch_index ? wave.shapes.size() : 0);
+                for (const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
+                    stats->field_bytes+=std::uint64_t(shape[2])*shape[3]*8;
+                if (stats->snapshot) for (unsigned slot=0;slot<batch->count;++slot)
+                    stats->snapshot(i+slot,0,0);
+            }
             i+=batch->count-1;n+=batch->count;
             advance_field(wave_index,batch_index);
             continue;
@@ -913,49 +967,41 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (snapshots && i>=copied_until) {
             if (!snapshot_frontier(i,draw)) throw std::logic_error("No snapshot covers the current Screen reader");
         }
-        if (rp && local_scope!=local) finish_pass();
+        if (!snapshots && stats && stats->snapshot)
+            stats->snapshot(i,0,look.live_exact_depth ? 3u : look.hardware_z ? 1u : 0u);
+        if (raster && (local_scope!=local || live_scope!=look.live_exact_depth)) finish_pass();
+        if (look.live_exact_depth && replay_depth.integer_pending()) {
+            finish_pass();
+            replay_depth.ensure_integer(encoder,width,height,actual.depth,
+                replay_depth.authority==DepthAuthority::raster ? draw_bounds : Box{});
+        }
         const auto bind=bind_for(draw,draw.destination && !local,exact_depth,under);
         if (!bind) throw std::runtime_error("Cannot create Screen material descriptor");
-        if (!rp) {
+        if (!raster) {
             const auto area=snapshots && frontier_area.area() ? frontier_area :
                 suffix_area.area() ? suffix_area : sprites ? sprites->area : Box{};
-            rp=pass(false,snapshots,area,local);
             local_scope=local;
-            if (!rp) throw std::runtime_error("Cannot begin retained Screen pass");
+            live_scope=look.live_exact_depth;
+            if (!raster.begin(pass(false,snapshots,area,local),vb))
+                throw std::runtime_error("Cannot begin retained Screen pass");
             bounded_pass_end=snapshots && frontier_area.area() ? copied_until : sprites ? sprites->end : 0;
-            start_vertices(rp);
         }
-        commands.binding(0,bind);
-        if (local) {
-            const auto group=bind_local();
-            if (!group) throw std::runtime_error("Cannot create local Screen input attachment descriptor");
-            commands.binding(1,group);
-        }
-        if (!damage.area() && !snapshots) commands.scissor(run.scissor);
-        bool valid=true;
-        const auto paint=[&](At1VkRenderPipeline pipeline,const Look &,bool,std::uint32_t first,std::uint32_t count) {
-            if (pipeline) {
-                commands.pipeline(pipeline);
-                if (damage.area() || snapshots) for_replay(draw_bounds,[&](Box part) {
-                    commands.scissor(part.x,part.y,part.w,part.h);
-                    commands.draw(count,first);
-                });
-                else commands.draw(count,first);
-            } else valid=false;
-        };
+        const auto local_group=local ? bind_local() : nullptr;
+        if (local && !local_group) throw std::runtime_error("Cannot create local Screen input attachment descriptor");
         const auto at=run.first_vertex;
         ++n;
         after_draw_depth(look,draw);
-        if (look.two_pass) {
-            record_split_shapes(run,look,at,paint);
-        } else {
-            auto count=run.vertices;
+        auto count=run.vertices;
+        Look shader=look;
+        if (!look.two_pass) {
             if (!under && !damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
                 if (!next || (omit_depth && i+1>=zero_sprite_end) || !sampled[n].area() || next->destination!=draw.destination ||
-                    (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
+                    (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture || next->source!=draw.source || next->material!=draw.material ||
                     !(next->run.look==(omit_depth ? run.look : look)) || next->run.first_vertex!=at+count ||
+                    next->run.look.live_exact_depth!=look.live_exact_depth ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
+                if (stats && stats->snapshot) stats->snapshot(i+1,0,look.live_exact_depth ? 3u : 0u);
                 after_draw_depth(look,*next);
                 raw_depth_write(next->run,sampled[n]);
                 count+=next->run.vertices;
@@ -964,7 +1010,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // untextured CT24 source-over draw therefore has the same shader
             // inputs and signed arithmetic as the CT24 HUD program. Choose
             // the program here, after the shape and snapshot decisions.
-            Look shader=look;
             if (local && !look.ct24_sprite && !look.ct24_depth_sprite && !look.direct_color &&
                 !look.zwrite && !look.ztest && !look.hardware_z && !look.sloped_depth && look.native_compose &&
                 look.mask==7 && (!look.blend || (look.src==kOne && look.dst==kZero && look.op==0))) {
@@ -975,9 +1020,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 shader.ct24_sprite=w[3]==PSMCT24 && !w[4] && !w[40] && !w[51] &&
                     (w[0]&~irrelevant)==(8u|512u|2048u) && (w[7]&0xf0ffffffu)==0x44100u;
             }
-            paint(pipeline_for(shader,false,WorldPath::none,local),shader,false,at,count);
         }
-        if (!valid) throw std::runtime_error("Cannot create sampled Screen pipeline");
+        std::array<Box,scene_snapshot_batch::DisjointRects::capacity> regions;
+        std::size_t region_count=0;
+        const bool clipped=damage.area() || snapshots;
+        if (clipped) for_replay(draw_bounds,[&](Box part) {regions[region_count++]=part;});
+        const auto recorded=raster.record({run,shader,bind,count,nullptr,local_group,std::span(regions).first(region_count),clipped});
+        if (!recorded.complete)
+            throw std::runtime_error("Cannot create sampled Screen pipeline");
+        if (stats) stats->draws+=recorded.draws;
         raw_depth_write(run,draw_bounds);
         if (i+1==bounded_pass_end) finish_pass();
     } catch (const std::exception &error) {
@@ -987,8 +1038,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     }
     if (world_prefix.capture && actions.size()==world_prefix.key->end()) capture_world_prefix();
     finish_pass();
-    if (!world_pass.finish()) throw std::runtime_error("Cannot finish World pass or publish indirect inputs");
-    if (!uploads.finish()) throw std::runtime_error("Cannot seal World pose upload");
+    if (worlds && !worlds->pass.finish()) throw std::runtime_error("Cannot finish World pass or publish indirect inputs");
+    if (worlds && !worlds->uploads.finish()) throw std::runtime_error("Cannot seal World pose upload");
+    if (stats) {
+        stats->joined+=joined;stats->snapshot_groups+=snapshot_groups;
+        stats->field_groups+=field_groups;stats->field_shapes+=field_members;
+        stats->binding_creates+=binding_creates;
+    }
     if (draw_frame) draw_frame->sealed=true;
     const auto content_key=content_known ? content.key() : 0;
     if(scene_trace::observing())
@@ -1030,29 +1086,31 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (!paint_owner.lifetime)paint_owner.lifetime=std::make_shared<const unsigned char>(0);
         paint->lifetime=paint_owner.lifetime;
     }
-    if (trace) {
+    if (trace && !source_raster) {
         const auto ms=std::chrono::duration<double,std::milli>(tail_trace::Clock::now()-begin).count();
         std::fprintf(stderr,"[visual-render] source=%llu game_ns=%llu actions=%zu bindings=%u field_groups=%u field_shapes=%u gathers=%u disjoint_groups=%u joined=%u world_passes=%u world_runs=%u record_ms=%.3f world_native_direct_draws=%u world_effect_draws=%u world_color_copies=%u world_depth_copies=%u world_copy_bytes=%llu seed_z16=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(game_time_ns),actions.size(),
-            binding_creates,field_groups,field_members,gather_passes,snapshot_groups,joined,world_pass.pass_count,world_pass.draw_count,ms,
-            world_pass.native_draws,world_pass.effect_draws,world_pass.color_copies,world_pass.depth_copies,
-            static_cast<unsigned long long>(world_pass.copied_bytes),unsigned(seed_z16));
+            binding_creates,field_groups,field_members,gather_passes,snapshot_groups,joined,worlds->pass.pass_count,worlds->pass.draw_count,ms,
+            worlds->pass.native_draws,worlds->pass.effect_draws,worlds->pass.color_copies,worlds->pass.depth_copies,
+            static_cast<unsigned long long>(worlds->pass.copied_bytes),unsigned(seed_z16));
         std::fprintf(stderr,"[visual-uploads] source=%llu game_ns=%llu pose_slices=%u pose_payload=%llu pose_copy=%llu prepared_worlds=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(game_time_ns),
-            uploads.poses.slices(),static_cast<unsigned long long>(uploads.poses.payload_bytes()),
-            static_cast<unsigned long long>(uploads.poses.copy_bytes()),uploads.prepared_worlds);
-        if (authored_depth_deferred || world_pass.mixed_passes)
+            worlds->uploads.poses.slices(),static_cast<unsigned long long>(worlds->uploads.poses.payload_bytes()),
+            static_cast<unsigned long long>(worlds->uploads.poses.copy_bytes()),worlds->uploads.prepared_worlds);
+        if (authored_depth_deferred || worlds->pass.mixed_passes)
             std::fprintf(stderr,"[visual-authored-depth] source=%llu game_ns=%llu deferred=%u shared_passes=%u\n",
                 static_cast<unsigned long long>(picture),static_cast<unsigned long long>(game_time_ns),
-                authored_depth_deferred,world_pass.mixed_passes);
+                authored_depth_deferred,worlds->pass.mixed_passes);
         std::fprintf(stderr,"[world-indirect] route=visual frame=%llu candidates=%u buckets=%u dispatches=%u count=%u\n",
-            static_cast<unsigned long long>(picture),world_pass.indirect_candidates,world_pass.indirect_buckets,
-            world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count));
-        world_pass.binding_audit.trace("visual",picture);
+            static_cast<unsigned long long>(picture),worlds->pass.indirect_candidates,worlds->pass.indirect_buckets,
+            worlds->pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count));
+        worlds->pass.binding_audit.trace("visual",picture);
     }
-    canvas_replay_params.flush();
-    field_params.flush();
-    flush_world_parameters();
+    if (!source_raster) {
+        canvas_replay_params.flush();
+        field_params.flush();
+        flush_world_parameters();
+    }
     return true;
 } catch (const std::exception &error) {
     char detail[768];

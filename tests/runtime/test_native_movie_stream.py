@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_component_disc_reader import SECTOR, layout_bytes, named_package
 from test_native_file_io import ROOT, RUNTIME, compile_fixture
+from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 
 sys.path.insert(0, str(ROOT / 'tools'))
 from build_component_data import _disc_plan
@@ -116,23 +117,16 @@ def test_retail_movies_and_captured_opening(movie_stream, tmp_path):
 
 
 def test_movie_retail_aot(raw_aot, tmp_path):
-    import instrument_movie_file_units as movie
-
-    movie.authenticate_elf(Path(os.environ['AT1_ELF']).read_bytes())
-    original = (raw_aot / movie.UNIT).read_bytes()
-    native = movie.translate_unit(original)
-    boot = movie.translate_boot((raw_aot / movie.BOOT_UNIT).read_bytes())
-    catalog = movie.translate_catalog((raw_aot / movie.CATALOG_UNIT).read_bytes())
-    with pytest.raises(ValueError, match='DVCI AOT unit drift'):
-        movie.translate_unit(original + b'\n')
-    rpc = movie.translate_rpc((raw_aot / movie.RPC_UNIT).read_bytes())
-    assert b'::bind_source_request(ld32(c.r[29].w[0]), c.r[17].w[0]);' in native
-    assert b'== 0x003B1EE8u ? ld32(c.r[29].w[0] + 32u) : 0u' in rpc
+    product = compilation('movie_file', raw=raw_aot)
+    original = (raw_aot / 'unit_00AC.cpp').read_bytes()
+    assert_raw_mutations_rejected(tmp_path, [('unit_00AC.cpp', original + b'\n')], raw=raw_aot)
+    hooks = product.stages['movie_file']['hooks']
+    assert hooks['003B18C4']['event'] == 'after'
+    assert hooks['0035B9E0']['callee'] == 'ps2::at1_movie_file::select_source_request'
     units = []
-    for name, body in ((movie.UNIT, native), (movie.BOOT_UNIT, boot),
-                       (movie.CATALOG_UNIT, catalog), (movie.RPC_UNIT, rpc)):
+    for name in ('unit_00AC.cpp', 'unit_0000.cpp', 'unit_00AD.cpp', 'unit_0096.cpp'):
         unit = tmp_path / name
-        unit.write_bytes(body)
+        unit.write_bytes(product.files[name])
         units.append(unit)
     includes = (raw_aot, ROOT / 'native', RUNTIME / 'include', RUNTIME.parent / 'engine/include')
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))

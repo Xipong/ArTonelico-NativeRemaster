@@ -173,53 +173,31 @@ def compile_contract(native, runtime, generated):
             'cmake_cache': bound(native / 'CMakeCache.txt'), 'ninja_plan': bound(native / 'build.ninja')}
 
 
-def instrument_sources(build, source, runtime, raw, elf, obj, native, *, completed=None):
-    """Rebuild the mandatory producer chain and retain its authenticated inputs.
-
-    Snapshot bindings are published only after the last transform. Inserting
-    them into an intermediate tree changes the next producer's input identity.
-    The final tree and its hooks use the same receipt/sidecar contract as the
-    ordinary Windows builder, including the authored-effect stage.
-    """
+def instrument_sources(build, source, runtime, raw, elf, obj, native, *, translator, entries,
+                       run=None, completed=None):
+    """Publish the same immutable compilation as the ordinary native builder."""
     if native.get('build_profile') != 'at1-native-pc-v1' or native.get('elf_sha256') != sha(elf):
         raise ValueError('SOURCE transforms require the bound native PC profile')
-
     final = obj / 'generated'
-    interpreter = {'path': sys.executable, **bound(sys.executable)}
-    for mode, receipt_name, destination, binding, receipt in build.generate_native_sources(
-            raw, final, elf, runtime, project=source):
-        script = source / ('tools/instrument_' + mode + '_units.py')
-        hooks = {'script': {'path': str(script), **bound(script)},
-                 'interpreter': interpreter}
-        if binding is not None:
-            hooks['binding'] = {'path': str(binding), **bound(binding)}
-        if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-            build.validate_pointer_sources(runtime, receipt, mode=mode)
-        receipt_path = destination / receipt_name
-        hooks['receipt'] = {'path': str(receipt_path), **bound(receipt_path)}
-        if mode == 'authored_effect':
-            hooks.update(build.authored_source_bindings(source))
-        if mode == 'ui_text':
-            hooks['source_profile'] = build.ui_source_profile(source)
-        if mode == 'texture_label':
-            mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
-                        'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
-            hooks['source_files'] = build.texture_label_source_files(source)
-            hooks['staged_module_sources'] = {
-                mirror: native['canonical_native_sources'][name] for name, mirror in mappings.items()}
-        native[mode + '_hooks'] = hooks
-        if completed:
-            completed(mode, hooks, None)
-    build.validate_transform_inputs(native)
+    compilation = build.compile_native_sources(raw, elf, runtime, project=source,
+        translator=translator, entries=entries, run=run)
+    compilation.write(final)
+    receipt = final / 'at1-native-compilation.json'
+    native['generated'] = str(final)
+    native['native_compilation'] = {'path': str(receipt), **bound(receipt)}
+    if completed:
+        for mode, metadata in compilation.stages.items():
+            completed(mode, metadata)
+    build.read_native_compilation(final, native, source)
     return final
 
 
 def write_evidence_archive(out, report):
-    """Archive the selected receipts and sidecars directly from the final tree."""
-    producer_evidence = {
-        Path(record[field]['path']): {k: v for k, v in record[field].items() if k != 'path'}
-        for key, record in report.items() if key.endswith('_hooks') and isinstance(record, dict)
-        for field in ('receipt', 'binding') if isinstance(record.get(field), dict) and 'path' in record[field]}
+    """Archive one selected compilation; generated game code stays private."""
+    selected_compilation = report.get('native_compilation')
+    producer_evidence = ({Path(selected_compilation['path']):
+                         {k: v for k, v in selected_compilation.items() if k != 'path'}}
+                        if selected_compilation else {})
     with zipfile.ZipFile(out / 'source-verification.zip', 'w', zipfile.ZIP_DEFLATED) as evidence:
         selected = [out / 'source-verification.json', out / 'frozen-source-hashes.json',
                     *out.glob('*.tail.txt'), *out.glob('*-input.json'), *out.glob('*-transform.json')]
@@ -321,12 +299,13 @@ def main():
             baseline_bytes = args.baseline_receipt.read_bytes()
             baseline = json.loads(baseline_bytes)
             comparisons = {}
-            for key, value in baseline.items():
-                if key.endswith('_hooks') and isinstance(value, dict) and 'script' in value:
-                    script = value['script']
-                    name = Path(script['path']).name
-                    comparisons[name] = {'baseline': script['sha256'], 'frozen': frozen.get(name),
-                                         'matches': frozen.get(name) == script['sha256']}
+            compilation_path = baseline.get('native_compilation', {}).get('path')
+            if compilation_path and Path(compilation_path).is_file():
+                compilation = json.loads(Path(compilation_path).read_bytes())
+                for name, value in compilation.get('sources', {}).items():
+                    if name.startswith('tools/'):
+                        comparisons[name] = {'baseline': value, 'frozen': frozen.get(Path(name).name),
+                                             'matches': frozen.get(Path(name).name) == value}
             report['baseline_tool_comparison'] = {
                 'metadata_only_no_artifact_reuse': True, 'status': baseline.get('status'),
                 'receipt_sha256': hashlib.sha256(baseline_bytes).hexdigest(), 'tools': comparisons}
@@ -367,31 +346,41 @@ def main():
         entries.write_text(''.join(f'{value:x}\n' for value in seeds.values()))
         report['bootstrap_entries'] = {k: hex(v) for k, v in seeds.items()}
         raw = obj / 'raw-generated'
+        flags = build.retail_aot_args(sha(args.elf))
+        def raw_inputs():
+            return {'translator': sha(translator / 'eerecomp.exe'), 'elf': sha(args.elf),
+                    'entries': sha(entries), 'flags': flags, 'initial_files': {},
+                    'environment': {name: os.environ.get(name) for name in
+                                    ('PS2_EE_COUNTDOWN', 'LD_LIBRARY_PATH', 'LD_PRELOAD')}}
+        producer_inputs = raw_inputs()
         batch('source-generate', translator, [[win(translator / 'eerecomp.exe'), win(args.elf),
-              '--entries', win(entries), *build.retail_aot_args(sha(args.elf)), '--out', win(raw)]])
+              '--entries', win(entries), *flags, '--out', win(raw)]])
+        if raw_inputs() != producer_inputs:
+            raise ValueError('raw translation producer changed during invocation')
+        build.load_tool(source / 'tools/aot_stage.py').write_raw_translation_receipt(raw, producer_inputs)
         count = len(list(raw.glob('*.cpp')))
         if count != args.expected_units:
             raise ValueError(f'generated unit count {count}, expected {args.expected_units}')
         report['fresh_generated_cpp'] = count
-        report['instrumentation_stages'] = [mode for mode, _ in build.NATIVE_TRANSFORMS]
+        report['instrumentation_stages'] = list(build.load_tool(source / 'tools/aot_stage.py').NATIVE_STAGES)
         slice_native = {'canonical_native_sources': report['validated_native_sources'],
                         'resource_manifest': build.resource_manifest_binding(source),
                         'elf_sha256': sha(args.elf), 'build_profile': 'at1-native-pc-v1'}
 
-        def completed_transform(mode, hooks, log):
-            if log is not None:
-                logs.append(log)
-            report[mode + '_hooks'] = hooks
-            report['stages'].append({'name': 'transform-' + mode, 'status': 'passed',
-                                     'script': hooks['script'], 'receipt': hooks['receipt']})
-            save()
+        def completed_transform(mode, metadata):
+            report['stages'].append({'name': 'transform-' + mode, 'status': 'passed'})
             print('PASS transform-' + mode, flush=True)
 
         prior = instrument_sources(build, source, runtime, raw, args.elf, obj, slice_native,
+                                   translator=translator / 'eerecomp.exe', entries=entries,
+                                   run=lambda command: batch('source-native-generate', translator,
+                                       [[win(Path(value)) if index == 0 or command[index - 1] in
+                                          ('--entries', '--native-plan', '--out') or index == 1 else value
+                                         for index, value in enumerate(command)]]),
                                    completed=completed_transform)
+        report['native_compilation'] = slice_native['native_compilation']
         report['ui_source_profile'] = build.validate_ui_profile_receipt(prior, slice_native, source)
-        report['native_slices'], report['texture_label_validation'] = build.validate_pipeline_receipts(
-            prior, runtime, slice_native, source)
+        save()
         native = obj / 'n'
         report['compiled_game_inputs'] = build.game_inputs(prior, runtime)
         batch('source-native', native, [configure + ['-DPS2_GENERATED=' + win(prior)],

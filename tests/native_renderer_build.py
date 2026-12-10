@@ -1,21 +1,17 @@
 """Compile Linux Vulkan fixtures against the production scene and material implementations."""
-from native_fixture_build import build_fixture
+from native_fixture_build import NativeProgram
 from native_display_build import display_sources
 from native_renderer_sources import ENGINE_SOURCES, painter_boundary, painter_support_sources, scene_sources
-import os
 from pathlib import Path
-import shlex
 
 TESTS = Path(__file__).resolve().parent
 
 
 def link_fixture(binary, sources, library, flags, link_flags, *, jobs, compile_timeout, link_timeout):
-    compiler = shlex.split(os.environ.get('CXX', 'clang++'))
-    common = ['-std=c++20', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread']
-
-    return build_fixture(binary, sources, compiler, [*common, *flags],
-                         ['-Wl,--gc-sections', *link_flags, '-pthread', library, '-Wl,-rpath,' + str(library.parent)],
-                         jobs=jobs, compile_timeout=compile_timeout, link_timeout=link_timeout)
+    common = ('-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread')
+    return NativeProgram(tuple(sources), flags=(*common, *flags), compiler='clang++',
+                         link=('-Wl,--gc-sections', *link_flags, library, '-Wl,-rpath,' + str(library.parent)),
+                         timeout=compile_timeout).build(binary, jobs=jobs, link_timeout=link_timeout)
 
 
 def build_painter(binary, fixture, library, headers, *, flags=(), wraps=(),

@@ -1,9 +1,8 @@
 """Compose authenticated AOT inventories and materialize them at filesystem boundaries."""
-import argparse
+import ast
 from collections import deque
 from functools import lru_cache
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -93,83 +92,192 @@ def read_inputs(folder, *, require_header=True):
     return {path.name: path.read_bytes() for path in members}
 
 
-def file_hashes(files):
-    return {name: sha(data) for name, data in files.items()}
+COMPILATION_RECEIPT = 'at1-native-compilation.json'
+RAW_RECEIPT = 'at1-raw-ee-translation.json'
+NATIVE_STAGES = (
+    'fastboot', 'text', 'widescreen', 'fmv', 'movie_file', 'controller', 'card',
+    'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer',
+    'ui_text', 'name_text', 'save_backgrounds', 'resource', 'audio', 'authored_effect',
+    'texture_label', 'screen',
+)
 
 
-class AotStage:
-    """One immutable source inventory and its complete successor.
-
-    Transform algorithms never own directories. CLI, build and cache consumers
-    share this operation; only the outer caller materializes the final tree.
-    """
-
-    def __init__(self, inputs, receipt, *, require_header=True):
-        self.inputs = MappingProxyType(dict(inputs))
-        self.receipt = receipt
-        if require_header and ('units.hpp' not in inputs or not any(
-                re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name) for name in inputs)):
-            raise ValueError('missing generated units.hpp/unit sources')
-        if receipt in inputs:
-            raise ValueError(f'AOT stage already applied: {receipt}')
-
-    def output_hashes(self, files, input_hashes):
-        # Unchanged immutable bytes retain their independently checked digest.
-        return {name: input_hashes[name] if self.inputs.get(name) is data else sha(data)
-                for name, data in files.items()}
-
-    def publish_native(self, files, *, format_name, elf_sha256, producer, module_sources):
-        before = file_hashes(self.inputs)
-        return self.publish(files, {
-            'format': format_name,
-            'input': {'elf_sha256': elf_sha256, 'files': before},
-            'instrumenter_sha256': sha(Path(producer).read_bytes()),
-            'module_sources': module_sources,
-            'files': self.output_hashes(files, before),
-        })
-
-    def publish(self, files, record):
-        if self.receipt in files:
-            raise ValueError(f'AOT receipt collides with an input: {self.receipt}')
-        receipt = (json.dumps(record, indent=2) + '\n').encode('utf-8')
-        return MappingProxyType({**files, self.receipt: receipt}), record
+@lru_cache(maxsize=96)
+def _imports(data):
+    """Parse identical tool bytes once. Resolve paths and reread files on every pass."""
+    modules = set()
+    for node in ast.walk(ast.parse(data)):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name.split('.')[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module.split('.')[0])
+    return frozenset(modules)
 
 
-class AotProducer:
-    """A transform plus its filesystem entry point and receipt-owned sidecar.
+AOT_TOOL_ROOTS = (
+    'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/compile_native_ui_text.py',
+    'tools/build_native_resources.py', 'tools/at1_lzr.py', 'tools/at1_iso_root.py',
+    # native_sources loads the input profiles by path rather than importing them.
+    'tools/input_source_profiles.py',
+)
 
-    compose() is the sole execution path. Calling the producer as the existing
-    instrument(folder, output, elf, ...) API only admits and publishes files.
-    """
 
-    def __init__(self, receipt, transform, *, sidecar=None, require_header=True):
-        self.receipt = receipt
-        self.transform = transform
-        self.sidecar = sidecar
-        self.require_header = require_header
+def _tool_inventory(project, pending):
+    files = {}
+    while pending:
+        path = pending.pop()
+        name = path.relative_to(project).as_posix()
+        if name in files:
+            continue
+        data = plain_path(path).read_bytes()
+        files[name] = sha(data)
+        pending.extend(candidate for module in _imports(data)
+                       if (candidate := project / 'tools' / (module + '.py')).is_file())
+    return files
 
-    def compose(self, files, elf, *args, **options):
-        stage = AotStage(files, self.receipt, require_header=self.require_header)
-        return self.transform(stage, elf, *args, **options)
 
-    def sidecar_bytes(self, record):
-        if self.sidecar is None:
-            return None
-        binding = record if self.sidecar == 'receipt' else record[self.sidecar]
-        return (json.dumps(binding, indent=2) + '\n').encode('utf-8')
+def aot_tool_inventory(project, *, extra=(), include_instrumenters=True):
+    """Bind the production Python graph and its non-imported configuration."""
+    project = plain_path(project).resolve()
+    pending = list((project / 'tools').glob('instrument*.py')) if include_instrumenters else []
+    pending.extend(project / name for name in (*AOT_TOOL_ROOTS, *extra))
+    # An edited package selects a different producer without importing it.
+    from resource_profile import PACKAGE_FILE, EDIT_INPUTS, selected_package
+    if (project / PACKAGE_FILE).exists() and selected_package(project)['format'] == 'at1-native-resources-edited-v1':
+        pending.extend(project / name for name in EDIT_INPUTS)
+    files = _tool_inventory(project, pending)
+    for path in project.glob('config/**/*.json'):
+        if path.is_file():
+            files[path.relative_to(project).as_posix()] = sha(plain_path(path).read_bytes())
+    return files
 
-    def __call__(self, folder, output, elf, *args, **options):
-        folder, output = plain_path(folder).resolve(), plain_path(output).resolve()
+
+def instrumenter_tool_inventory(project, mode):
+    """The remaining textual transform and its local helper modules."""
+    return _tool_inventory(project, [project / 'tools' / f'instrument_{mode}_units.py'])
+
+
+def source_inventory(project):
+    """One dependency owner for code generation and its native consumers."""
+    project = plain_path(project).resolve()
+    files = aot_tool_inventory(project)
+    for pattern in ('native/**/*',
+                    'upstream/runtime/runtime/include/**/*', 'upstream/runtime/runtime/src/**/*',
+                    'upstream/runtime/engine/**/*', 'upstream/runtime/recomp/**/*'):
+        for path in project.glob(pattern):
+            if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.rs', '.toml') or not path.is_file():
+                continue
+            plain_path(path)
+            files[path.relative_to(project).as_posix()] = sha(path.read_bytes())
+    return dict(sorted(files.items()))
+
+
+def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, complete=True):
+    """Validate the same portable receipt in a build tree and a SOURCE archive."""
+    if not isinstance(record, dict) or set(record) != {
+            'format', 'raw', 'input', 'output', 'sources', 'stages'} or record['format'] != 'at1-native-compilation-v1':
+        raise ValueError('native compilation format/fields drift')
+    for field in ('input', 'output', 'sources'):
+        values = record[field]
+        if not isinstance(values, dict) or not values:
+            raise ValueError('native compilation missing ' + field)
+        for name, value in values.items():
+            if (not isinstance(name, str) or not name or Path(name).is_absolute()
+                    or '..' in Path(name).parts or '\\' in name
+                    or (field != 'sources' and '/' in name)
+                    or not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value)):
+                raise ValueError('native compilation invalid ' + field + ' member')
+        if COMPILATION_RECEIPT in values or RAW_RECEIPT in values:
+            raise ValueError('native compilation recursive inventory')
+    stages = record['stages']
+    if not isinstance(stages, dict) or not stages or list(stages) != list(NATIVE_STAGES[:len(stages)]):
+        raise ValueError('native compilation stage order/inventory drift')
+    if complete and len(stages) != len(NATIVE_STAGES):
+        raise ValueError('incomplete native compilation')
+    if any(not isinstance(value, dict) for value in stages.values()):
+        raise ValueError('native compilation stage metadata drift')
+    raw = record['raw']
+    if (not isinstance(raw, dict) or raw.get('format') != 'at1-raw-ee-translation-v1'
+            or raw.get('files') != record['input'] or not isinstance(raw.get('inputs'), dict)
+            or raw['inputs'].get('elf') != (elf_sha or ELF_SHA256)):
+        raise ValueError('native compilation raw producer/inventory drift')
+    from native_plan import GENERATED_STAGES, PLANNED_STAGES
+    for mode, metadata in stages.items():
+        producer = ('tools/native_plan.py' if mode in GENERATED_STAGES else
+                    'tools/instrument_' + mode + '_units.py')
+        if producer not in record['sources'] or ('instrumenter_sha256' in metadata and
+                metadata['instrumenter_sha256'] != record['sources'][producer]):
+            raise ValueError('native compilation instrumenter provenance drift: ' + mode)
+        if mode in PLANNED_STAGES:
+            generated = metadata if mode in GENERATED_STAGES else metadata.get('native_plan', {})
+            if (generated.get('format') != 'at1-native-plan-v1' or
+                    generated.get('translator_sha256') != raw['inputs'].get('translator') or
+                    generated.get('instrumenter_sha256') != record['sources'].get('tools/native_plan.py')):
+                raise ValueError('native compilation generator provenance drift: ' + mode)
+        assets = metadata.get('assets', {})
+        if not isinstance(assets, dict) or any(name not in record['output'] or record['output'][name] != value
+                                               for name, value in assets.items()):
+            raise ValueError('native compilation asset provenance drift: ' + mode)
+        for field in ('module_sources', 'adapter_sources', 'module'):
+            values = metadata.get(field, {})
+            if not isinstance(values, dict):
+                raise ValueError('native compilation invalid consumer metadata: ' + field)
+            for name, value in values.items():
+                path = 'native/' + name if field == 'module' else name
+                if record['sources'].get(path) != value:
+                    raise ValueError('native compilation consumer provenance drift: ' + path)
+    if source_hashes is not None:
+        expected = {name: value.get('sha256') if isinstance(value, dict) else value
+                    for name, value in source_hashes.items()}
+        if any(expected.get(name) != value for name, value in record['sources'].items()):
+            raise ValueError('native compilation source provenance drift')
+    return record
+
+
+def write_raw_translation_receipt(output, inputs):
+    """Record the stable translator invocation at its actual production boundary."""
+    output = plain_path(output)
+    files = read_inputs(output)
+    if RAW_RECEIPT in files:
+        raise ValueError('raw translation already admitted')
+    record = {'format': 'at1-raw-ee-translation-v1', 'inputs': dict(inputs),
+              'files': file_hashes(files)}
+    with (output / RAW_RECEIPT).open('x', encoding='utf-8') as stream:
+        stream.write(json.dumps(record, indent=2) + '\n')
+    return record
+
+
+class Compilation:
+    """One original source view, one evolving result, and one publication."""
+
+    def __init__(self, original, raw, sources, *, origin=None):
+        self.original = MappingProxyType(dict(original))
+        self.files = self.original
+        self.origin = origin
+        self.raw = raw
+        self.sources = sources
+        self.stages = {}
+
+    @property
+    def record(self):
+        return {'format': 'at1-native-compilation-v1', 'raw': self.raw,
+                'input': file_hashes(self.original), 'output': file_hashes(self.files),
+                'sources': self.sources, 'stages': self.stages}
+
+    def write(self, output):
+        output = plain_path(output).resolve()
+        if self.origin is not None and (output.is_relative_to(self.origin) or self.origin.is_relative_to(output)):
+            raise ValueError('input/output overlap: fresh disjoint output required')
         if output.exists():
             raise ValueError('existing output refused: fresh disjoint output required')
-        if folder.is_relative_to(output) or output.is_relative_to(folder):
-            raise ValueError('input/output overlap: fresh disjoint output required')
-        before = read_inputs(folder, require_header=self.require_header)
-        files, record = self.compose(before, elf, *args, **options)
-        if before != read_inputs(folder, require_header=False):
-            raise ValueError('generated input changed during translation')
-        publish(output, files)
+        record = validate_compilation_record(self.record, complete=False)
+        publish(output, {**self.files, COMPILATION_RECEIPT:
+            (json.dumps(record, indent=2) + '\n').encode()})
         return record
+
+
+def file_hashes(files):
+    return {name: sha(data) for name, data in files.items()}
 
 
 def load_binding(path):
@@ -201,29 +309,6 @@ def publish(output, files):
         raise
 
 
-def retire_dispatch_entries(source, unit, retired, *, check_unit_calls=False):
-    """Remove local jumps and entry slots made unreachable by a native replacement."""
-    removed = set()
-
-    def remove_case(match):
-        if match[2] not in retired:
-            return match[0]
-        removed.add(match[1])
-        return ''
-
-    source = re.sub(r'^    case (\d+)u: goto L_([0-9A-F]{8});\n', remove_case, source, flags=re.M)
-    if retired.intersection(re.findall(r'goto L_([0-9A-F]{8});', source)):
-        raise ValueError(f'live branch to a retired continuation in unit {unit}')
-    if check_unit_calls and removed.intersection(re.findall(rf'\bunit_{unit}\(c, (\d+)u,', source)):
-        raise ValueError(f'live dispatch to a retired continuation in unit {unit}')
-    table = re.search(rf'const std::uint16_t entries_{unit}\[4096\] = \{{(.*?)\n\}};', source, re.S)
-    values = re.findall(r'\b\d+\b', table[1]) if table else []
-    if len(values) != 4096 or not removed.issubset(values):
-        raise ValueError(f'continuation table drift in unit {unit}')
-    cleared = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in removed else match[0], table[1])
-    return source[:table.start(1)] + cleared + source[table.end(1):]
-
-
 def source_block(text, first, last, *, leading_newline=False):
     """Select a complete half-open interval of labels, or the tail of a unit."""
     def position(pc):
@@ -242,23 +327,6 @@ def source_block(text, first, last, *, leading_newline=False):
 
 def source_block_with_newline(text, first, last):
     return source_block(text, first, last, leading_newline=True)
-
-
-def source_sites(sources, tokens):
-    """Index all occurrences of exact labels or hook expressions in one pass."""
-    sites = {token: [] for token in tokens}
-    if sites:
-        separator = b'|' if isinstance(next(iter(sites)), bytes) else '|'
-        pattern = re.compile(separator.join(map(re.escape, sites)))
-        for name, text in sources.items():
-            for hit in pattern.finditer(text):
-                sites[hit[0]].append((name, hit.start(), hit.end()))
-    return sites
-
-
-def skip_probe(text, offset, pc):
-    probe = f'    probe(c, 0x{pc:08X}u);\n'
-    return offset + len(probe) if text.startswith(probe, offset) else offset
 
 
 def replace_once(text, old, new):
@@ -280,42 +348,6 @@ def replace_retired_span(text, first, last, new, statement):
     old = source_block(text, first, last)
     keep = {int(pc, 16) for pc in re.findall(r'^L_([0-9A-F]{8}):$', new, re.M)}
     return replace_once(text, old, new + retired_labels(old, keep, statement))
-
-
-def bound_stage_cli(description, snapshot, instrument, *, binding_required=True):
-    """Run the snapshot/apply interface shared by the retail AOT producers."""
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument('operation', choices=('snapshot', 'apply'))
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--binding', type=Path, required=binding_required)
-    parser.add_argument('--output', type=Path)
-    args = parser.parse_args()
-    binding = plain_path(args.binding) if args.binding else None
-    if binding and binding.resolve().is_relative_to(plain_path(args.input).resolve()):
-        parser.error('binding must be outside input')
-    if args.operation == 'apply':
-        if args.output is None:
-            parser.error('apply requires --output')
-        return instrument(args.input, args.output, args.elf, load_binding(binding) if binding else None)
-    if binding is None:
-        parser.error('snapshot requires --binding')
-    record = snapshot(args.input, args.elf)
-    with binding.open('x', encoding='utf-8') as stream:
-        json.dump(record, stream, indent=2)
-        stream.write('\n')
-    return None
-
-
-def load_sibling(owner, module):
-    """Load a checked-out producer dependency relative to its caller."""
-    path = Path(owner).with_name(module + '.py')
-    if not path.is_file() or path.is_symlink():
-        raise ValueError(f'missing or symlinked AOT dependency: {path.name}')
-    spec = importlib.util.spec_from_file_location(module, path)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
 
 
 def retail_word_sites(image, words, offset=0):

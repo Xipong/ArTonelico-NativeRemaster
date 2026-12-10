@@ -9,6 +9,7 @@
 #include "at1_native_capture_source.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_screen_source.hpp"
+#include "at1_texture_labels.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_geometry.hpp"
 #include "at1_guest_source_ram.hpp"
@@ -60,6 +61,10 @@ void native_pointer_presented(std::uint64_t source,bool success,bool,desktop_inp
 namespace kernel {unsigned pictures{};void pace_picture(){++pictures;}}
 namespace hw {unsigned crt_mode(){return 2;}void intc_raise(unsigned){std::abort();}}
 namespace at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){std::abort();}}
+namespace at1_texture_labels {
+// Source journal cases must not enter the separate System caption producer.
+bool draw_system_source(Cpu &,std::uint32_t,screen_source::Draw &){std::abort();}
+}
 namespace at1_scene_capture {void reset_battle_hse(){std::abort();}}
 }
 

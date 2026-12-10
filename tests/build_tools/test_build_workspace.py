@@ -160,7 +160,8 @@ def test_raw_translation_failure_cannot_publish_partial_cache(tmp_path):
 def native_chain(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     import build_windows as build
-    from aot_stage import AotProducer, file_hashes, sha
+    import aot_stage as stage_api
+    from aot_stage import Compilation, RAW_RECEIPT, read_inputs, sha
 
     project, runtime, raw, cache = (tmp_path / name for name in ('project', 'runtime', 'raw', 'cache'))
     for path in (project, runtime, raw):
@@ -171,7 +172,8 @@ def native_chain(tmp_path, monkeypatch):
         (native / (mode + '.hpp')).write_bytes(mode.encode())
     elf = tmp_path / 'boot.elf'
     elf.write_bytes(b'retail')
-    (raw / 'untouched.cpp').write_bytes(b'unchanged')
+    (raw / 'units.hpp').write_bytes(b'header')
+    (raw / 'unit_0000.cpp').write_bytes(b'unchanged')
     (raw / 'edited.cpp').write_bytes(b'before')
     (raw / 'deleted.cpp').write_bytes(b'removed entirely')
     events, fault = [], {}
@@ -182,26 +184,45 @@ def native_chain(tmp_path, monkeypatch):
             if fault.get('fail') == mode:
                 raise ValueError('controlled stage failure')
             content = (native / (mode + '.hpp')).read_bytes()
-            files = {**stage.inputs, 'edited.cpp': content}
+            files = {**stage, 'edited.cpp': content}
             if mode == 'two':
                 del files['deleted.cpp']
-            if fault.get('receipt') == mode:
-                files['one.json'] += b' '
             if fault.get('raw') == mode:
                 (raw / 'edited.cpp').write_bytes(b'racing edit')
-            return stage.publish(files, {
-                'input': {'files': file_hashes(stage.inputs)},
-                'module_sources': {'native/' + mode + '.hpp': sha(content)},
-                'files': file_hashes(files),
-            })
-        return AotProducer(mode + '.json', transform,
-                           sidecar='input' if mode == 'one' else None, require_header=False)
-    monkeypatch.setattr(build, 'load_native_producer', producer)
-    monkeypatch.setattr(build, 'NATIVE_TRANSFORMS', (('one', 'one.json'), ('two', 'two.json')))
+            if fault.get('helper') == mode:
+                (project / 'tools/helper.py').write_text('VALUE = 2')
+            return files, {'module_sources': {'native/' + mode + '.hpp': sha(content)}}
+        return transform
+    (project / 'tools').mkdir()
+    for path in (*stage_api.AOT_TOOL_ROOTS, 'tools/build_workspace.py'):
+        (project / path).write_text('# test entry point')
+    (project / 'tools/instrument_one_units.py').write_text('import helper\n')
+    (project / 'tools/helper.py').write_text('VALUE = 1\n')
+    (project / 'tools/independent.py').write_text('# manual diagnostic')
+    (project / 'config').mkdir()
+    (project / 'config/source.json').write_text('{"value": 1}')
+    (project / 'tools/instrument_two_units.py').write_text('# test producer')
+    monkeypatch.setattr(stage_api, 'NATIVE_STAGES', ('one', 'two'))
+    monkeypatch.setattr(stage_api, 'ELF_SHA256', sha(elf.read_bytes()))
+    monkeypatch.setattr(stage_api, 'require_retail_elf', lambda data: data)
+    monkeypatch.setattr(stage_api, 'source_inventory', lambda project: {
+        path.relative_to(project).as_posix(): sha(path.read_bytes())
+        for path in project.rglob('*') if path.is_file()})
+    stage_api.write_raw_translation_receipt(raw, {'elf': sha(elf.read_bytes())})
     def generate(name):
         cached = workspace.TransformCache(cache, project, runtime, elf)
         output = tmp_path / name
-        list(build.generate_native_sources(raw, output, elf, runtime, cached, project=project))
+        before = read_inputs(raw)
+        original = {name: data for name, data in before.items() if name != RAW_RECEIPT}
+        product = Compilation(original, json.loads(before[RAW_RECEIPT]), stage_api.source_inventory(project))
+        for mode in ('one', 'two'):
+            edit = producer(Path('instrument_' + mode + '_units.py'))
+            product.files, product.stages[mode] = cached.run(mode, product.files,
+                lambda: edit(product.files, elf))
+        if read_inputs(raw) != before:
+            raise ValueError('generated input changed during translation')
+        cached.verify()
+        product.write(output)
         return cached, {p.name: p.read_bytes() for p in output.iterdir()}
     return generate, events, fault, native, raw, cache
 
@@ -211,9 +232,10 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
     cold, first = generate('cold')
     assert events == ['one', 'two'] and not cold.hits
     assert 'deleted.cpp' not in first
-    assert first['untouched.cpp'] == b'unchanged'
-    assert json.loads(first['one-hooks-binding.json']) == json.loads(first['one.json'])['input']
-    assert 'one-hooks-binding.json' not in json.loads(first['two.json'])['input']['files']
+    assert first['unit_0000.cpp'] == b'unchanged'
+    record = json.loads(first['at1-native-compilation.json'])
+    assert list(record['stages']) == ['one', 'two']
+    assert not any(name.endswith('-hooks-binding.json') for name in first)
     events.clear()
     warm, second = generate('warm')
     assert not events and warm.hits == ['one', 'two'] and first == second
@@ -223,7 +245,7 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
     partial, changed = generate('selective')
     assert events == ['two'] and partial.hits == ['one']
     assert changed['edited.cpp'] == b'edited adapter'
-    assert changed['one-hooks-binding.json'] == first['one-hooks-binding.json']
+    assert json.loads(changed['at1-native-compilation.json'])['stages']['one'] == record['stages']['one']
     events.clear()
     (cache / 'two.zip').write_bytes(b'partial write')
     repaired, final = generate('repaired')
@@ -235,7 +257,7 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
     with zipfile.ZipFile(archive) as source:
         members = {name: source.read(name) for name in source.namelist()}
     assert 'binding' not in members and 'binding' not in json.loads(members['stage.json'])
-    members['delta/one.json'] += b' '
+    members['metadata.json'] += b' '
     with zipfile.ZipFile(archive, 'w') as destination:
         for name, body in members.items():
             destination.writestr(name, body)
@@ -255,13 +277,40 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
     assert events == ['one'] and malformed.hits == ['two'] and verified == changed
 
 
+@pytest.mark.parametrize('name,contents,misses', (
+    ('tools/independent.py', '# harmless diagnostic change', []),
+    ('tools/helper.py', 'VALUE = 2', ['one']),
+    ('config/source.json', '{"value": 2}', ['one', 'two']),
+    ('tools/build_workspace.py', '# changed delta implementation', ['one', 'two']),
+))
+def test_native_stage_cache_tracks_producers_not_the_tools_directory(native_chain, name, contents, misses):
+    generate, events, _, native, _, _ = native_chain
+    _, first = generate('cold')
+    events.clear()
+    (native.parent / name).write_text(contents)
+    cache, second = generate('edited')
+    assert events == misses
+    assert cache.hits == [mode for mode in ('one', 'two') if mode not in misses]
+    assert {k: v for k, v in second.items() if not k.endswith('.json')} == {
+        k: v for k, v in first.items() if not k.endswith('.json')}
+
+
 @pytest.mark.parametrize('fault_name,message', [('fail', 'controlled stage failure'),
-                                               ('receipt', 'producer receipt changed in a successor'),
                                                ('raw', 'generated input changed during translation')])
 def test_failed_chain_publishes_neither_final_tree_nor_pending_cache(native_chain, tmp_path, fault_name, message):
     generate, events, fault, native, raw, cache = native_chain
     fault[fault_name] = 'two'
     with pytest.raises(ValueError, match=message):
+        generate('failed')
+    assert events == ['one', 'two']
+    assert not (tmp_path / 'failed').exists()
+    assert not list(cache.glob('*.zip'))
+
+
+def test_changed_instrumenter_dependency_cannot_publish_new_archives(native_chain, tmp_path):
+    generate, events, fault, _, _, cache = native_chain
+    fault['helper'] = 'two'
+    with pytest.raises(RuntimeError, match='dependencies changed during generation'):
         generate('failed')
     assert events == ['one', 'two']
     assert not (tmp_path / 'failed').exists()

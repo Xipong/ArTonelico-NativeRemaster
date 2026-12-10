@@ -5,6 +5,7 @@
 #include "at1_texture_manager.hpp"
 
 namespace ps2::screen_source {
+inline constexpr bool surface_index(unsigned index) {return index-2u<3u;}
 // Reserved entries name owned render surfaces. All other entries use the
 // image and palette published for their source descriptor.
 inline void bind_texture(Draw &draw, unsigned index) {

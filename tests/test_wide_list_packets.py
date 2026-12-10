@@ -4,24 +4,13 @@ import os,sys,tempfile
 from shop_packet_sources import compile_and_run
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-import instrument_widescreen_units as wide
+from ui_source_oracle import wide_features
 
 def main(generated=None):
     def part(text,a,b):return text[text.index(f'L_{a:08X}:'):text.index(f'L_{b:08X}:')]
     elf=Path(os.environ['AT1_ELF'])
-    wide.elf_binding(elf)
+    files,out=wide_features(elf=elf)
     with tempfile.TemporaryDirectory() as tmp:
-        p=Path(tmp)
-        if generated is None and os.environ.get('AT1_AOT_RECEIPT'):
-            # --aot regenerates raw units. Reproduce the authenticated text
-            # stage before checking the existing full-unit widescreen pins.
-            import instrument_text_units as text_stage  # pyright: ignore[reportMissingImports]
-            raw,generated=Path(os.environ['AT1_GENERATED']),p/'text-stage'
-            text_stage.instrument(raw,generated,elf,text_stage.snapshot(raw,elf))
-        elif generated is None:
-            generated=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
-        files={n:(generated/n).read_bytes() for n in wide.COMPOSITION_UNITS}
-        out,_=wide.composition_transform(files,True)
         s5=out['unit_0005.cpp'].decode();s8=files['unit_0008.cpp'].decode()
         bodies=''
         for name,s,a,b in [('caps',s5,0x1147e8,0x114a28),('fill',s5,0x114ccc,0x114f44),('strip',s8,0x123bd8,0x123f40)]:

@@ -1,8 +1,7 @@
 """Translate the authenticated UI authors into native screen draw values."""
-from hashlib import sha256
 import re
 from aot_stage import retired_labels
-from instrument_effect_asset_units import body
+from aot_stage import source_block_with_newline as body
 
 # Complete authored portions, split only at the generated 16-KiB unit seam.
 SPANS={
@@ -10,36 +9,12 @@ SPANS={
  'unit_0005.cpp':((0x114000,0x114764),(0x1147e8,0x114a28),(0x114ccc,0x114f44),(0x115a28,0x115cbc)),
  'unit_0008.cpp':((0x120000,0x120f24),),
 }
-PINS={
-    0x111844: '3a59dc821133481c0f7cfca5417c2485a51cd0ac6a75015ecf580b90812a89bf',
-    0x113e98: '020eb51900557e6432fcb2128a7798ea67c00060e1d8b1072132fc94af3e601c',
-    0x114000: 'f2c845a0036b87607a9eb6e323bd0b449357eaf2565f492eecce25ba7b118f88',
-    0x1147e8: '66ec1efcb9e95d850b56e50c43a881467b7b3ac767d5d206189e9353dd879f65',
-    0x114ccc: '9d25ba054afec95819cf2683128a78418193abc383f394888a81b338514e2093',
-    0x115a28: 'ecebfd38e981a79f9fec26f878d29ef4628cadfa634402998ced55edfac41c04',
-    0x120000: '4ad97c60ec74c10e7e37eafe958d44c0f516be75a6a3b3515f2fd5f40e124cd3',
-}
+
 
 def section(text,lo,hi):
     if hi is not None:return body(text,lo,hi)
     start=text.index(f'\nL_{lo:08X}:\n')
     return text[start:text.rindex('\n}\n\n}')]
-
-def original(text):
-    # Earlier producers already authenticate their own observations. Remove
-    # only those exact non-owning hooks to bind the complete source program.
-    patterns=(
-      r'    \(void\)ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz)\([^\n]*\);\n',
-      r'    if \(ps2::at1_ui_texture_source::prepare_record_sprite\(c\)\) goto L_00111900;\n',
-    )
-    for pattern in patterns:text=re.sub(pattern,'',text)
-    return re.sub(r'\s+','',text)
-
-def validate(name,text,elf):
-    for lo,hi in SPANS.get(name,()):
-        part=section(text,lo,hi)
-        if sha256(original(part).encode()).hexdigest()!=PINS[lo]:
-            raise ValueError(f'native screen complete source AOT drift: {lo:#x}')
 
 
 def retired(text,keep):
@@ -114,7 +89,6 @@ def capture_resources(name,text):
 
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
-    validate(name,text,elf)
     if name=='unit_0004.cpp':
         # 111844's tag copy was local transport scaffolding, never source data.
         for statement in (
@@ -145,15 +119,12 @@ def instrument_unit(name,text,elf):
     goto L_00114720;
 '''
         text=replace(text,0x114010,0x11449c,new,(0x114010,))
-        text=simple(text,0x11464c,0x114674,0x114720,'mirrored(c)','ld32(c.r[29].w[0]+16u)',3,48,
-            '     ps2::at1_system_menu::observe_root_arrow(c,at1_system_page_binding,draw);\n')
+        text=simple(text,0x11464c,0x114674,0x114720,'mirrored(c)','ld32(c.r[29].w[0]+16u)',3,48)
         text=simple(text,0x1148ec,0x114914,0x114a04,'sprite(c,ps2::at1_ui_screen::Writer::sprite)','c.r[17].w[0]',0,65,
             '     ps2::at1_text::observe_screen(c,draw);\n'
-            '     ps2::at1_texture_labels::draw_source(c,at1_texture_label_binding,draw);\n'
-            '     ps2::at1_system_menu::observe_root_sprite(c,at1_system_page_binding,draw);\n')
+            '     ps2::at1_texture_labels::draw_source(c,at1_texture_label_binding,draw);\n')
         text=simple(text,0x114dd8,0x114e00,0x114f18,'sprite(c,ps2::at1_ui_screen::Writer::stretched)','c.r[17].w[0]',1,75,
-            '     ps2::at1_texture_labels::draw_stretched_source(c,at1_texture_label_binding,draw);\n'
-            '     ps2::at1_system_menu::observe_root_meter(c,at1_system_page_binding,draw);\n')
+            '     ps2::at1_texture_labels::draw_stretched_source(c,at1_texture_label_binding,draw);\n')
         new='\nL_00115B3C:\n'+'\nL_00115B64:\n'
         new+=draw_source('sprite(c,ps2::at1_ui_screen::Writer::burst)','c.r[16].w[0]',6)
         new+='''    c.budget-=74+2*(std::int16_t(ld16(c.r[16].w[0]+10u))>=c.r[20].sd[0])+2*(std::int16_t(ld16(c.r[16].w[0]+12u))>=c.r[21].sd[0]);

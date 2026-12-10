@@ -116,7 +116,7 @@ class PromptTests(unittest.TestCase):
         # separate compiler gate and needs no private authoring workbook here.
         payload=shared.CANONICAL_UI.read_bytes()
         package=out/'ui.at1ui';package.write_bytes(payload)
-        staged=out/'staged';shared.ins.instrument(shared.GENERATED,staged,shared.ELF,shared.ins.snapshot(shared.GENERATED,shared.ELF))
+        staged=out/'staged';shared.write_ui_text_fixture(staged,raw=shared.GENERATED,elf=shared.ELF)
         slices=out/'prompt-slices.cpp';slice_hashes=add_producer_witnesses(staged,slices)
         project=shared.PROJECT
         modules=['native/at1_input_prompts.cpp','native/at1_input_prompts.hpp','tests/native_input_prompt_checks.hpp',

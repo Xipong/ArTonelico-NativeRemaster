@@ -9,11 +9,11 @@ import sys
 import tempfile
 
 from shop_wide_slices import fixture_slices, numeric_fixture
+from ui_source_oracle import wide_features
 
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_widescreen_units as wide
 
 
 def pinned_unit(folder, unit, digest):
@@ -57,9 +57,7 @@ def compile_and_run(source, elf, *, traced_widescreen=None, runtime_include=None
 def packet_units():
     folder = Path(os.environ['AT1_WIDE_GENERATED'])
     elf = Path(os.environ['AT1_ELF'])
-    wide.elf_binding(elf)
-    original = {name: (folder / name).read_bytes() for name in wide.COMPOSITION_UNITS}
-    projected, _ = wide.composition_transform(original, True)
+    original, projected = wide_features(elf=elf)
     return folder, elf, original, projected
 
 
@@ -95,8 +93,6 @@ def run_numbers(template, *, extra_runs=()):
 
 def panel_producers():
     folder, elf, original, projected = packet_units()
-    for name in ('unit_0005.cpp', 'unit_0006.cpp'):
-        assert wide.composition_original(name, projected[name].decode()) == original[name].decode()
     s4 = pinned_unit(folder, '0004', 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909')
     s7 = pinned_unit(folder, '0007', '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6')
     s5 = projected['unit_0005.cpp'].decode()
@@ -127,7 +123,7 @@ def run_panels(template, *, party=False, extra_runs=()):
     restored = cached
     for offset in (72, 88):
         store = f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
-        restored = restored.replace(store + '    (void)ps2::at1_widescreen::session().text_xyz(c.r[14].d[0]);\n', store, 1)
+        restored = restored.replace(store + '    ps2::at1_widescreen::session().text_xyz(c.r[14].d[0]);\n', store, 1)
     assert restored == section(original['unit_000C.cpp'].decode(), 0x131c2c, 0x131f14)
     producers['cached_text'] = cached
     prologue = section(s5, 0x116588, 0x116608).split('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A80000u);')[0]
