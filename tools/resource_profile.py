@@ -35,7 +35,7 @@ BUILD_INPUTS = (
     'tools/instrument_battle_targets.py',
     'tools/instrument_battle_initiative.py',
     'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
-    'tools/instrument_battle_pointer_units.py', 'tools/native_plan.py', 'tools/input_source_profiles.py',
+    'tools/native_input_plan.py', 'tools/native_plan.py', 'tools/input_source_profiles.py',
     PROFILE_FILE,
 )
 DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/install_rpk_assets.py', 'tools/asset_filesystem.py')

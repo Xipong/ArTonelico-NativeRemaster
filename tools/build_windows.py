@@ -126,9 +126,9 @@ TEXTURE_LABEL_DEPENDENCIES = (
     'tools/resource_profile.py', 'tools/native_sources.py', 'config/native-resource-profile.json',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
     'tools/instrument_ui_text_units.py', 'tools/instrument_name_text_units.py', 'tools/game_source_bindings.py',
-    'config/game-bindings/slps-25604-ui.json', 'tools/instrument_recipe_pointer_units.py',
-    'tools/instrument_pointer_units.py', 'tools/native_input_plan.py',
-    'tools/instrument_widescreen_units.py', 'tools/instrument_battle_pointer_units.py',
+    'config/game-bindings/slps-25604-ui.json',
+    'tools/native_input_plan.py',
+    'tools/instrument_widescreen_units.py',
     'tools/native_plan.py', 'tools/input_source_profiles.py',
 )
 
@@ -165,29 +165,6 @@ def validate_native_sources(runtime: Path) -> dict:
     for name in (*_NATIVE_SOURCES.SCENE_CAMERA_HEADERS, *ADX_SOURCES, 'host/game_data_boot.hpp'):
         _NATIVE_SOURCES.source_file(runtime, name)
     return bind_native_sources(Path(__file__).resolve().parents[1], runtime, native_profile_sources())
-
-
-def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'pointer',
-                             project: Path | None = None) -> dict:
-    """Authenticate the actual direct C++ and runtime header inputs."""
-    project = project or Path(__file__).resolve().parents[1]
-    sources = transformed.get('adapter_sources', {})
-    if mode not in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-        raise ValueError('unknown pointer adapter profile: ' + mode)
-    if mode == 'recipe_pointer':
-        if transformed.get('format') != 'at1-recipe-pointer-output-v1' or transformed.get('desktop_modal') is not True:
-            raise ValueError('recipe desktop adapter profile drift')
-        expected = RECIPE_DESKTOP_NATIVE_SOURCES
-    else:
-        expected = DESKTOP_NATIVE_SOURCES
-    if set(sources) != set(expected):
-        raise ValueError('pointer adapter source binding set drift')
-    for public, staged in expected.items():
-        path = (_NATIVE_SOURCES.source_file(project, public)
-                if public == staged else runtime / staged)
-        if not path.is_file() or path.is_symlink() or digest(path) != sources[public]:
-            raise ValueError('pointer staged adapter source binding drift: ' + staged)
-    return {staged: sources[public] for public, staged in expected.items()}
 
 
 def resource_profile(project: Path | None = None):

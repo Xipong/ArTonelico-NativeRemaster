@@ -93,13 +93,16 @@ DESKTOP_SESSION = 'ps2::at1_desktop_pointer::session().'
 def pointer(plan, image, *, desktop_modal):
     for pc in POINTER_SITES + (POINTER_MENU_SITES if desktop_modal else ()):
         plan.before(pc, instruction(image, pc), DESKTOP_HEADER,
-                    DESKTOP_SESSION + 'before_instruction', 'cpu', 'pc', 'source_ram')
+                    DESKTOP_SESSION + 'before_instruction', 'cpu', 'pc', 'source_ram',
+                    first=pc in (0x18bdd0, 0x195d74))
     plan.load(0x11e870, instruction(image, 0x11e870), DESKTOP_HEADER,
               DESKTOP_SESSION + 'selector_pressed', 'cpu', 'writable_source_ram', 'loaded')
     if desktop_modal:
         for pc in FIELD_SITES:
             plan.before(pc, instruction(image, pc), DESKTOP_HEADER,
                         DESKTOP_SESSION + 'field_observe', 'cpu', 'pc')
+        plan.replace(0x199650, 0x199754, instruction(image, 0x199650), 'at1_qmap_atlas.hpp',
+                     'ps2::at1_qmap_atlas::prepare_field_world_camera', 'cpu', result='jump:00199754')
 
 
 RECIPE_SITES = (

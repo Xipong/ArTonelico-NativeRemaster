@@ -15,7 +15,6 @@ import re
 import resource_profile as profiles
 import instrument_display_units as display_source
 import instrument_hip_texture_units as hip_textures
-import instrument_pointer_units as pointer_source
 import instrument_room_objects as room_objects
 import instrument_room_geometry as room_geometry
 import instrument_room_tick as room_tick

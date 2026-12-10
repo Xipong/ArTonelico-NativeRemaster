@@ -86,7 +86,7 @@ def transform(stage, elf):
     from instrument_native_capture_units import instrument_unit as native_capture
     result['unit_000D.cpp'] = native_capture(result['unit_000D.cpp'].decode(), data).encode()
     project=Path(__file__).resolve().parents[1]
-    from instrument_pointer_units import DESKTOP_SOURCES
+    from input_source_profiles import DESKTOP_SOURCES
     receipt = {'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES}, 'format': 'at1-menu-keyboard-v1', 'elf_sha256': ELF_SHA256,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'desktop_modal': True, 'keyboard_only': True, 'native_actions_replaced': False}

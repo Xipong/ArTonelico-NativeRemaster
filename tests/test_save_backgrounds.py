@@ -12,8 +12,6 @@ sys.path.insert(0,str(ROOT/'tools'))
 import build_windows as build
 from native_compilation_fixture import compilation, compile_until
 import instrument_menu_keyboard_units as menu
-import instrument_pointer_units as pointer
-import instrument_recipe_pointer_units as recipe
 import instrument_save_backgrounds_units as save
 
 

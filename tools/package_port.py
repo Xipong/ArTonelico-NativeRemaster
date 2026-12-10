@@ -101,7 +101,7 @@ SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_textur
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
                'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py',
-               'tools/instrument_battle_pointer_units.py', 'tools/instrument_battle_targets.py',
+               'tools/native_input_plan.py', 'tools/instrument_battle_targets.py',
                'tools/instrument_battle_initiative.py',
                'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
                'tools/input_source_profiles.py', 'tools/at1_iso_root.py', RPK_TOOL)
@@ -1675,7 +1675,7 @@ def verify_archive(path: Path) -> dict:
             if any(non_source_member(n) or (n.casefold().startswith('localization/') and Path(n).suffix != '.md'
                                             and n not in authored_catalogs) for n in names):
                 fail('non-source archive member')
-            required.update(('tools/instrument_battle_pointer_units.py', *COMPONENT_TOOLS))
+            required.update(('tools/native_input_plan.py', *COMPONENT_TOOLS))
             for name in COMPONENT_CONSUMERS:
                 member = 'upstream/runtime/' + name
                 required.add(member)
