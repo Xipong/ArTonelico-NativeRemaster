@@ -12,9 +12,13 @@ def compare_field(tmp_path, name, groups, boundary, marker, *, installed_groups=
     elf = Path(os.environ.get('AT1_ELF', Path(__file__).resolve().parents[2] / 'game-data/boot.elf'))
     if not elf.is_file() or any(not os.getenv(key) for key in ('AT1_GENERATED', 'AT1_TRANSLATOR', 'AT1_ENTRIES')):
         pytest.skip('authenticated retail translation required')
-    emit_fixture(tmp_path / 'stock', groups, namespace='oracle', boundary=boundary, elf=elf)
+    stock = tmp_path / 'stock'
+    if installed_groups:
+        # Some stock helpers disappear entirely when the native owner takes over.
+        emit_fixture(stock, groups, namespace='installed_raw', boundary=boundary, elf=elf)
+        stock = None
     installed = emit_fixture(tmp_path / 'installed', installed_groups or groups, namespace='installed',
-                             boundary=boundary, modes=('resource',), elf=elf)
+                             boundary=boundary, modes=('resource',), elf=elf, raw_output=stock)
     if installed_owner:
         assert installed_owner in installed.read_bytes()
 

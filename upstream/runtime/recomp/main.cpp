@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
         else return usage();
     }
 
-    if (!raw_out.empty() && (native_plan.empty() || !fixture_plan.empty() || out.empty() || raw_out == out)) return usage();
+    if (!raw_out.empty() && (native_plan.empty() || out.empty() || raw_out == out)) return usage();
 
     try {
         const Image image = Image::load(elf_path);
@@ -203,15 +203,18 @@ int main(int argc, char **argv) {
             CodegenOptions options;
             if (!probes_path.empty())
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
+            if (!fixture_plan.empty()) options.fixture_plan = read_fixture_plan(fixture_plan);
             // Both products consume immutable reachability. Emit the reference
             // before reading the native plan, with a fresh generator per pass.
             if (!raw_out.empty()) {
-                options.output = raw_out;
-                generate(translations, options);
+                auto reference = options;
+                reference.output = raw_out;
+                // Both fixture headers may coexist in the same translation unit.
+                if (reference.fixture_plan) reference.fixture_plan->name += "_raw";
+                generate(translations, reference);
             }
             options.output = out;
             if (!native_plan.empty()) options.native_plan = read_native_plan(native_plan);
-            if (!fixture_plan.empty()) options.fixture_plan = read_fixture_plan(fixture_plan);
             generate(translations, options);
         }
     } catch (const std::exception &error) {

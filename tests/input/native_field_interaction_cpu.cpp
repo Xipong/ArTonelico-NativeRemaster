@@ -32,7 +32,7 @@ void interaction_call(ps2::Cpu& c, unsigned pc, unsigned depth) {
     case 0x19c714: break;
     default: throw std::runtime_error("unexpected interaction call " + std::to_string(pc));
     }
-    oracle::run(c, pc, depth);
+    installed_raw::run(c, pc, depth);
 }
 
 namespace fixture {
@@ -72,7 +72,7 @@ unsigned original_direction(float dx, float dz) {
     set32(c.r[31], ret);
     c.f[12] = std::bit_cast<unsigned>(dx);
     c.f[13] = std::bit_cast<unsigned>(dz);
-    oracle::run(c, c.pc);
+    installed_raw::run(c, c.pc);
     check(c.pc == ret, "authored atan2 return");
     constexpr std::array sectors{6u, 7u, 8u, 1u, 2u, 3u, 4u, 5u};
     for (unsigned i = 0; i < sectors.size(); ++i) {
@@ -169,7 +169,7 @@ Result run(bool native, const Setup &scenario) {
     c.budget = 1'000'000;
     accepted_actions = 0;
     use_native = native;
-    oracle::caller(c);
+    installed_raw::caller(c);
     Result result{{}, c.pc, 0, accepted_actions};
     for (unsigned i = 0; i < scene.size(); ++i) {
         std::memcpy(result.actors[i].data(), g_ram + scene[i], registry::actor_bytes);

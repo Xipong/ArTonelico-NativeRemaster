@@ -123,7 +123,7 @@ void room_call(ps2::Cpu& c, unsigned pc, unsigned depth) {
         return;
     default: throw std::runtime_error("unexpected room call " + std::to_string(pc));
     }
-    (installed_contact ? installed::contact : stock::contact)(c, pc, depth);
+    (installed_contact ? installed::contact : installed_raw::contact)(c, pc, depth);
 }
 
 namespace {
@@ -142,7 +142,7 @@ void assign(std::initializer_list<std::pair<unsigned, std::uint32_t>> records) {
     for (unsigned i = 0; i < 256; ++i) st32(Room + 4 + 4 * i, 0);
     for (auto [slot, object] : records) st32(Room + 4 + slot * 4, object);
     auto c = cpu(Room);
-    stock::membership(c, 0x1B2DA8);
+    installed_raw::membership(c, 0x1B2DA8);
     auto n = cpu(Room);
     installed::membership(n, 0x1B2DA8);
     check(n.pc == Return, "native room activation did not return to the room loader");
@@ -152,7 +152,7 @@ std::vector<std::uint32_t> support(bool host, bool suspend = false) {
     auto c = cpu(Actor);
     st32(Actor + 24, std::bit_cast<std::uint32_t>(80000.f));
     visits.clear();
-    auto caller = host ? installed::membership : stock::membership;
+    auto caller = host ? installed::membership : installed_raw::membership;
     if (suspend) {
         c.budget = 40;
         yield_once = true;
@@ -190,7 +190,7 @@ std::pair<unsigned, unsigned> interaction_cell(bool host, unsigned address, bool
         move_on_refill = move;
     }
     visits.clear();
-    auto run = host ? installed::membership : stock::membership;
+    auto run = host ? installed::membership : installed_raw::membership;
     run(c, address, 0);
     if (suspend) {
         check(c.pc == (address | kUnwind), "room interaction passed its scheduler boundary");
@@ -293,7 +293,7 @@ Work scripted_volume_query(unsigned entry, bool host) {
     }
     visits.clear();
     callbacks.clear();
-    (host ? installed::membership : stock::membership)(c, entry, 0);
+    (host ? installed::membership : installed_raw::membership)(c, entry, 0);
     check(c.pc == Return && c.r[29].w[0] == Stack, "room volume query did not return");
     Work work{callbacks, {}, unsigned(visits.size())};
     if (entry == 0x1B16A8) {
@@ -345,7 +345,7 @@ int main(int argc, char** argv) {
     assign({{1, A}, {20, C}, {135, A}});
     for (auto key : {0u, A, B, C}) {
         auto a = cpu(key), b = cpu(key);
-        stock::membership(a, 0x1B23E4);
+        installed_raw::membership(a, 0x1B23E4);
         installed::membership(b, 0x1B23E4);
         check(b.r[2].d[0] == a.r[2].d[0], "script lookup changed the first matching slot");
     }

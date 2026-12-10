@@ -103,8 +103,8 @@ def test_retail_room_object_membership(tmp_path):
                        (0x1b23e4, 0x1b2420), (0x1b2da8, 0x1b2df8)],
         'contact': [(0x1bca88, 0x1bcf9c), (0x1bd1f8, 0x1bd6ac)],
     }
-    for name, modes in (('stock', ()), ('installed', ('resource',))):
-        emit_fixture(tmp_path / name, groups, namespace=name, boundary='room_call', modes=modes, elf=elf)
+    emit_fixture(tmp_path / 'installed', groups, namespace='installed', boundary='room_call',
+                 modes=('resource',), elf=elf, raw_output=tmp_path / 'stock')
     cpp_consumer(Path(__file__).with_name('room_objects_oracle.cpp'), tmp_path, elf)
 
 

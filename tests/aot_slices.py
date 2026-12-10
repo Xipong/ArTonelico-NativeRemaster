@@ -96,8 +96,10 @@ def dispatch_source(sources, *, signature='void sliced_dispatch(ps2::Cpu &c,std:
 
 
 def emit_fixture(directory, groups, *, namespace, boundary, modes=(), stages=None,
-                 elf=None, translator=None, entries=None, raw=None):
-    """Generate bounded EE routines with source-PC edges and the production decoder."""
+                 elf=None, translator=None, entries=None, raw=None, raw_output=None):
+    """Emit PC-bounded EE routines; paired headers use namespace and namespace_raw."""
+    if raw_output is not None and not modes:
+        raise ValueError('paired fixtures require a native plan')
     import os
     from pathlib import Path
     import subprocess
@@ -133,6 +135,10 @@ def emit_fixture(directory, groups, *, namespace, boundary, modes=(), stages=Non
             plan = Path(work) / 'native.tsv'
             plan.write_bytes(encoded)
             command.extend(('--native-plan', plan))
+            if raw_output is not None:
+                if Path(raw_output).resolve() == directory.resolve():
+                    raise ValueError('paired fixture outputs must be separate')
+                command.extend(('--raw-out', raw_output))
             for name, data in assets.items():
                 (directory / name).write_bytes(data)
         subprocess.run(command, check=True, timeout=90)
