@@ -122,6 +122,8 @@ production owners; объектные файлы от другой ревизи�
 ```bash
 cp "$FIXTURE/tests/rendering/materials/native_rigid_recording_bench.cpp" \
   "$SRC/tests/rendering/materials/native_rigid_recording_bench.cpp"
+cp "$FIXTURE/tests/rendering/materials/native_pc_materials_pixels.inc" \
+  "$SRC/tests/rendering/materials/native_pc_materials_pixels.inc"
 cp "$FIXTURE/tests/rendering/presentation/native_motion_prefix_vulkan.cpp" \
   "$SRC/tests/rendering/presentation/native_motion_prefix_vulkan.cpp"
 ```
@@ -188,6 +190,8 @@ depth-сценариев явно проверяют исполнение prepar
 slopes, wrap, saturation, read-only depth, clip, Z16/16S и Z24/32 fallback.
 Проверены rollover геометрических страниц, исходный W, отличный от единицы,
 texture/address/material modes и lifetime удерживаемой поверхности.
+Финальный полный `native-pc-materials` использовал тестовый main с `-O0`
+и production-объекты с `-O2`. Benchmark целиком собран с `-O2`.
 
 Полный PLAYER-маршрут не запускался: в среде нет установленных ресурсов/RPK.
 Для проверки на RX 6800 XT используйте
