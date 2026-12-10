@@ -97,15 +97,19 @@ def validate_retired_calls(files):
         for first, last in ranges:
             for pc in range(first, last, 4):
                 retired.setdefault(pc, family)
-    units = {name: data.decode('ascii') if isinstance(data, bytes) else data
+    # Scan the admitted ASCII directly. Only units that own a retired PC can
+    # contribute a dispatch slot; callers and scheduler PCs can occur anywhere.
+    owners = {f'unit_{(pc - 0x100000) >> 14:04X}.cpp' for pc in retired}
+    units = {name: data.encode('ascii') if isinstance(data, str) else data
              for name, data in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name)}
-    slots = {(name[:-4], slot): int(pc, 16) for name, text in units.items()
-             for slot, pc in re.findall(r'case (\d+)u: goto L_([0-9A-F]{8});', text)}
-    for name, text in units.items():
-        # Source witnesses quote pre-transform calls that no longer execute.
-        code = re.sub(r'^// AT1_SOURCE[^\n]*\n', '', text, flags=re.M) if '// AT1_SOURCE' in text else text
-        targets = {slots.get(call) for call in re.findall(r'\b(unit_[0-9A-F]{4})\(c,\s*(\d+)u', code)}
-        targets.update(int(pc, 16) for pc in re.findall(r'\bc\.pc\s*=\s*0x([0-9a-fA-F]+)', code))
+    slots = {(name[:-4].encode(), slot): pc for name in owners & units.keys()
+             for slot, label in re.findall(rb'case (\d+)u: goto L_([0-9A-F]{8});', units[name])
+             if (pc := int(label, 16)) in retired}
+    for name, code in units.items():
+        if b'// AT1_SOURCE' in code:
+            code = re.sub(rb'^// AT1_SOURCE[^\n]*\n', b'', code, flags=re.M)
+        targets = {slots.get(call) for call in re.findall(rb'(unit_[0-9A-F]{4})\(c,\s*(\d+)u', code)}
+        targets.update(int(pc, 16) for pc in re.findall(rb'c\.pc\s*=\s*0x([0-9a-fA-F]+)', code))
         for pc in targets - {None}:
             if (family := retired.get(pc & ~3)) is not None:
                 raise ValueError(f'retired {family} still has a source caller: {name}:{pc:#x}')
