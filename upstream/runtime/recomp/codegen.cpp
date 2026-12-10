@@ -203,6 +203,13 @@ private:
             }
             if (has_delay_slot(i.op) && labels_.count(a + 4) && in_unit(a + 8)) labels_.insert(a + 8);
         }
+        if (prefix_.empty()) for (const auto &[pc, calls] : options_.native_plan.calls) {
+            for (const auto &call : calls) {
+                if (call.event == NativeEvent::Replace && in_unit(pc)) labels_.insert(pc);
+                const auto target = call.result == NativeResult::CallTrue ? call.resume : call.target;
+                if (target && in_unit(target)) labels_.insert(target);
+            }
+        }
         label_after_slots();
 
         out_.str({});
@@ -334,6 +341,16 @@ private:
             case NativeValue::Constant: expression += hex(argument.value); break;
             case NativeValue::Loaded: expression += loaded; break;
             case NativeValue::Symbol: expression += argument.symbol; break;
+            case NativeValue::GuestCall:
+                if (!live_entry(argument.value) || !live_entry(argument.resume))
+                    throw std::runtime_error("native callable uses a retired entry");
+                (void)id_of(argument.resume);
+                expression += std::format("[&]() {{ c.r[31].sd[0] = static_cast<std::int32_t>({}); "
+                    "if (depth < kMaxDepth) {}(c, {}u, depth + 1u); "
+                    "else {{ c.pc = {}; return false; }} return c.pc == {}; }}",
+                    hex(argument.resume), unit_name(layout_.unit_of(argument.value)), id_of(argument.value),
+                    hex(argument.value), hex(argument.resume));
+                break;
             }
         }
         return expression + ")";
@@ -354,6 +371,10 @@ private:
         for (const auto &call : event->second) {
             if (call.event != kind) continue;
             const auto expression = native_expression(pc, call);
+            if (call.result != NativeResult::Continue && call.result != NativeResult::Word) flush();
+            if (call.condition_register < 32)
+                line("if (" + w(call.condition_register) + " == " + hex(call.condition_value) + ") {");
+            if (call.budget) line("c.budget -= " + std::to_string(call.budget) + ";");
             switch (call.result) {
             case NativeResult::Continue: line(expression + ";"); break;
             case NativeResult::ReturnTrue: line("if (" + expression + ") return;"); break;
@@ -363,9 +384,19 @@ private:
                 line(expression + "; c.pc = c.r[31].w[0]; return;");
                 break;
             case NativeResult::Jump:
-                if (in_unit(call.target) && !have_label(call.target))
-                    throw std::runtime_error("native jump requires an original source label: " + hex(call.target));
+                if (call.target <= pc) (void)id_of(call.target);
                 line(expression + "; " + jump(call.target, pc));
+                break;
+            case NativeResult::JumpTrue:
+            case NativeResult::JumpFalse:
+                if (call.target <= pc) (void)id_of(call.target);
+                line("if (" + std::string(call.result == NativeResult::JumpFalse ? "!" : "") + expression + ") { " +
+                     jump(call.target, pc) + " }");
+                break;
+            case NativeResult::CallTrue:
+                (void)id_of(call.resume);
+                line("if (" + expression + ") { c.r[31].sd[0] = static_cast<std::int32_t>(" + hex(call.resume) + "); " +
+                     call_to(call.target, call.resume) + " " + jump(call.resume, pc) + " }");
                 break;
             case NativeResult::Word:
                 if (call.result_register) set_w(call.result_register, expression);
@@ -373,6 +404,7 @@ private:
                 break;
             case NativeResult::Value: throw std::runtime_error("load filter used as native event");
             }
+            if (call.condition_register < 32) line("}");
         }
     }
 
@@ -1058,6 +1090,10 @@ private:
 void generate(const std::vector<Translation> &translations, const CodegenOptions &options) {
     const auto main = std::find_if(translations.begin(), translations.end(),
         [](const Translation &translation) { return translation.prefix.empty(); });
+    const auto live = [&](std::uint32_t pc) {
+        return main != translations.end() && main->program->is_code(pc) &&
+            (!options.native_plan.range_at(pc) || replacement_at(options.native_plan, pc));
+    };
     for (const auto &[first, range] : options.native_plan.ranges) {
         if (main == translations.end() || !main->program->is_code(first) || range.end > main->program->end)
             throw std::runtime_error("native plan range is outside translated code: " + hex(first));
@@ -1082,21 +1118,27 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
                 const auto instruction = decode(call.word, pc);
                 const bool scalar = instruction.op == Lb || instruction.op == Lbu || instruction.op == Lh ||
                     instruction.op == Lhu || instruction.op == Lw || instruction.op == Lwu || instruction.op == Ld;
-                if (!scalar || !instruction.rt() || loaded != 1 || call.result != NativeResult::Value || ++filters > 1)
+                if (!scalar || !instruction.rt() || loaded != 1 || call.result != NativeResult::Value || call.budget ||
+                        call.condition_register < 32 || ++filters > 1)
                     throw std::runtime_error("native plan load filter requires one scalar load value: " + hex(pc));
             } else if (loaded || call.result == NativeResult::Value) {
                 throw std::runtime_error("native plan loaded value outside a load filter: " + hex(pc));
             }
             if (call.event == NativeEvent::Replace) {
-                if (!options.native_plan.range_at(pc) || ++replacements > 1 ||
+                if (!options.native_plan.range_at(pc) || ++replacements > 1 || call.condition_register < 32 ||
                     (call.result != NativeResult::Return && call.result != NativeResult::GuestReturn && call.result != NativeResult::Jump))
                     throw std::runtime_error("native replacement requires an owned range and terminal result: " + hex(pc));
             } else if (call.result == NativeResult::GuestReturn || call.result == NativeResult::Jump) {
                 throw std::runtime_error("native transfer result outside a replacement: " + hex(pc));
             }
-            if (call.result == NativeResult::Jump && (!main->program->is_code(call.target) ||
-                    (options.native_plan.range_at(call.target) && !replacement_at(options.native_plan, call.target))))
+            if ((call.result == NativeResult::Jump || call.result == NativeResult::JumpTrue ||
+                    call.result == NativeResult::JumpFalse || call.result == NativeResult::CallTrue) && !live(call.target))
                 throw std::runtime_error("native replacement jump is not a live source instruction: " + hex(call.target));
+            if (call.result == NativeResult::CallTrue && !live(call.resume))
+                throw std::runtime_error("native call resume is not a live source instruction: " + hex(call.resume));
+            for (const auto &argument : call.arguments)
+                if (argument.kind == NativeValue::GuestCall && (!live(argument.value) || !live(argument.resume)))
+                    throw std::runtime_error("native callable requires live source target and resume");
             if (options.native_plan.range_at(pc) && call.event != NativeEvent::Replace &&
                     (call.event != NativeEvent::Before || !replacement_at(options.native_plan, pc)))
                 throw std::runtime_error("native event is inside a retired range: " + hex(pc));

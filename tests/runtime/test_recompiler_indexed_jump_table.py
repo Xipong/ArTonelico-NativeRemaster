@@ -185,6 +185,9 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     ('load\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::loaded\tvalue\tcpu\tloaded', 'scalar load value'),
     ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::loaded\tcontinue\tloaded', 'outside a load filter'),
     ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu\tsymbol:native_probe::Phase()', 'invalid native plan symbol'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcall_true:00070000:00010000\tcpu', 'not a live source instruction'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcontinue\tcpu\twhen:32:00000000', 'predicate register'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcontinue\tcpu\tbudget:0', 'invalid native budget'),
 ))
 def test_native_plan_rejects_unproven_events_before_publication(toolchain, tmp_path, row, reason):
     _, translator = toolchain
@@ -227,6 +230,37 @@ def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(
                         ROOT/'tests/runtime/native_plan_ranges.cpp', RUNTIME/'runtime/src/dispatch.cpp',
                         *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
         subprocess.run([exe, policy], check=True, timeout=10)
+
+
+def test_native_control_preserves_retry_unwind_and_local_label_identity(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries = tmp_path / 'control.elf', tmp_path / 'entries.txt'
+    elf_fixture(elf)
+    image = bytearray(elf.read_bytes())
+    struct.pack_into('<5I', image, 0x140, 0x24e70001, 0x25080001, 0x25290001, 0x03e00008, 0)
+    elf.write_bytes(image)
+    entries.write_text('10040\n10060\n14010\n14020\n')
+    rows = (
+        ('before', 0x10040, 0x24e70001, 'retry', 'call_true:00010060:00010040', 'cpu'),
+        ('before', 0x10040, 0x24e70001, 'skip_prefix', 'jump_true:00010048', 'cpu'),
+        ('before', 0x10048, 0x25290001, 'count_selected', 'continue', 'cpu', 'when:4:00000001'),
+        ('before', 0x1004c, 0x03e00008, 'restore_return', 'continue', 'cpu'),
+        ('replace', 0x14010, 0x10000003, 'wrapped', 'return', 'cpu', 'call:00010060:00014020', 'budget:3'),
+        ('replace', 0x14020, 0x24020022, 'finish_wrapped', 'return', 'cpu'),
+    )
+    plan = tmp_path / 'control.tsv'
+    plan.write_text('at1-native-plan-v1\nrange\t00014010\t0001402C\tremove\n' + ''.join(
+        '\t'.join((kind, f'{pc:08X}', f'{word:08X}', 'native_plan_probe.hpp',
+                   'native_probe::' + name, *call)) + '\n' for kind, pc, word, name, *call in rows))
+    generated = tmp_path / 'generated'
+    subprocess.run([translator, elf, '--entries', entries, '--native-plan', plan, '--out', generated],
+                   check=True, timeout=30)
+    executable = tmp_path / 'native-control'
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_control.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
+    subprocess.run([executable], check=True, timeout=10)
 
 
 @pytest.mark.parametrize('row,reason', (

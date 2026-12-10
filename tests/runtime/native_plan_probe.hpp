@@ -32,4 +32,21 @@ inline void replace_case(ps2::Cpu &cpu) {
     cpu.r[2].d[0] = 0x11;
     cpu.budget -= 5;
 }
+inline bool retry(ps2::Cpu &cpu) {
+    if (!cpu.r[20].w[0]) cpu.r[30] = cpu.r[31];
+    ++cpu.r[20].d[0];
+    return cpu.r[5].w[0] < 2;
+}
+inline bool skip_prefix(ps2::Cpu &cpu) { return cpu.r[4].w[0] == 1; }
+inline void count_selected(ps2::Cpu &cpu) { ++cpu.r[21].d[0]; }
+inline void restore_return(ps2::Cpu &cpu) { cpu.r[31] = cpu.r[30]; }
+inline void finish_wrapped(ps2::Cpu &cpu) {
+    restore_return(cpu);
+    cpu.pc = cpu.r[31].w[0];
+}
+inline void wrapped(ps2::Cpu &cpu, auto guest) {
+    cpu.r[30] = cpu.r[31];
+    ++cpu.r[24].d[0];
+    if (guest()) finish_wrapped(cpu);
+}
 }

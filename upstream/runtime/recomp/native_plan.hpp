@@ -16,12 +16,13 @@ namespace recomp {
 // Native integration names guest instructions and ABI values. It never names
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
 enum class NativeEvent { Before, After, Load, Replace };
-enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, Word, Value };
-enum class NativeValue { Cpu, Pc, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol };
+enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, JumpTrue, JumpFalse, CallTrue, Word, Value };
+enum class NativeValue { Cpu, Pc, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol, GuestCall };
 struct NativeArgument {
     NativeValue kind;
     std::uint32_t value{};
     std::string symbol{};
+    std::uint32_t resume{};
 };
 struct NativeCall {
     NativeEvent event;
@@ -31,6 +32,10 @@ struct NativeCall {
     std::vector<NativeArgument> arguments;
     std::uint32_t result_register{};
     std::uint32_t target{};
+    std::uint32_t resume{};
+    std::uint32_t condition_register = 32;
+    std::uint32_t condition_value{};
+    std::uint32_t budget{};
 };
 struct NativeRange {
     std::uint32_t end;
@@ -102,10 +107,21 @@ inline NativePlan read_native_plan(const std::string &path) {
         else if (values[5] == "return_false") call.result = NativeResult::ReturnFalse;
         else if (values[5] == "return") call.result = NativeResult::Return;
         else if (values[5] == "guest_return") call.result = NativeResult::GuestReturn;
-        else if (values[5].starts_with("jump:")) {
-            call.result = NativeResult::Jump;
-            call.target = number(values[5].substr(5), 16);
+        else if (values[5].starts_with("jump:") || values[5].starts_with("jump_true:") ||
+                 values[5].starts_with("jump_false:") || values[5].starts_with("call_true:")) {
+            const auto colon = values[5].find(':');
+            const auto kind = values[5].substr(0, colon);
+            const auto target = values[5].substr(colon + 1);
+            const auto split = target.find(':');
+            call.result = kind == "jump" ? NativeResult::Jump : kind == "jump_true" ? NativeResult::JumpTrue :
+                kind == "jump_false" ? NativeResult::JumpFalse : NativeResult::CallTrue;
+            call.target = number(target.substr(0, split), 16);
             if (call.target & 3u) throw std::runtime_error("unaligned native plan jump");
+            if (call.result == NativeResult::CallTrue) {
+                if (split == std::string::npos) throw std::runtime_error("native call requires a source resume");
+                call.resume = number(target.substr(split + 1), 16);
+                if (call.resume & 3u) throw std::runtime_error("unaligned native call resume");
+            } else if (split != std::string::npos) throw std::runtime_error("invalid native jump target");
         }
         else if (values[5] == "value") call.result = NativeResult::Value;
         else if (values[5].starts_with("word:")) {
@@ -121,6 +137,26 @@ inline NativePlan read_native_plan(const std::string &path) {
             else if (value == "source_ram") call.arguments.push_back({NativeValue::SourceRam});
             else if (value == "writable_source_ram") call.arguments.push_back({NativeValue::WritableSourceRam});
             else if (value == "loaded") call.arguments.push_back({NativeValue::Loaded});
+            else if (value.starts_with("budget:")) {
+                if (call.budget) throw std::runtime_error("duplicate native budget");
+                call.budget = number(value.substr(7), 10);
+                if (!call.budget || call.budget > 0x7fffffffu) throw std::runtime_error("invalid native budget");
+            }
+            else if (value.starts_with("when:")) {
+                const auto split = value.find(':', 5);
+                if (call.condition_register != 32 || split == std::string::npos)
+                    throw std::runtime_error("invalid native predicate");
+                call.condition_register = number(value.substr(5, split - 5), 10);
+                call.condition_value = number(value.substr(split + 1), 16);
+                if (call.condition_register >= 32) throw std::runtime_error("invalid native predicate register");
+            }
+            else if (value.starts_with("call:")) {
+                const auto split = value.find(':', 5);
+                if (split == std::string::npos) throw std::runtime_error("native callable requires a source resume");
+                const auto target = number(value.substr(5, split - 5), 16), resume = number(value.substr(split + 1), 16);
+                if ((target | resume) & 3u) throw std::runtime_error("unaligned native callable");
+                call.arguments.push_back({NativeValue::GuestCall, target, {}, resume});
+            }
             else if (value.starts_with("symbol:")) {
                 const auto name = value.substr(7);
                 if (!symbol(name)) throw std::runtime_error("invalid native plan symbol");

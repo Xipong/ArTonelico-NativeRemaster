@@ -39,7 +39,10 @@ class NativePlan:
         self.events.insert(at, event)
         self.feature_events.append(event)
 
-    def before(self, pc, word, header, callee, *arguments, result='continue', first=False):
+    def before(self, pc, word, header, callee, *arguments, result='continue', first=False, when=None):
+        if when is not None:
+            register, value = when
+            arguments += (f'when:{register}:{value:08X}',)
         self.add(('before', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments), first=first)
 
     def after(self, pc, word, header, callee, *arguments, result='continue'):
@@ -53,12 +56,14 @@ class NativePlan:
         self.ranges.append(region)
         self.feature_ranges.append(region)
 
-    def entry(self, pc, word, header, callee, *arguments, result='return'):
+    def entry(self, pc, word, header, callee, *arguments, result='return', budget=0):
+        if budget:
+            arguments += (f'budget:{budget}',)
         self.add(('replace', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
 
-    def replace(self, pc, end, word, header, callee, *arguments, result='return', retired='trap'):
+    def replace(self, pc, end, word, header, callee, *arguments, result='return', retired='trap', budget=0):
         self.retire(pc, end, retired=retired)
-        self.entry(pc, word, header, callee, *arguments, result=result)
+        self.entry(pc, word, header, callee, *arguments, result=result, budget=budget)
 
     def encode(self):
         return ('at1-native-plan-v1\n' + ''.join('\t'.join(event) + '\n'
