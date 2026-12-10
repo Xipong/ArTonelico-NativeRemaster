@@ -304,6 +304,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
             (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
         ]).from_source("raster_map_ordered.frag", STOCK),
+        shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
+        ]).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),
         shader("fs_map_ordered_read_only", "raster_map_ordered_read_only.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
             (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),

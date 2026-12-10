@@ -22,15 +22,17 @@ void main() {
     ivec3 source_term=source*factor;
     int destination_factor=128-factor;
     beginInvocationInterlockARB();
-    uint previous_depth=imageLoad(field_live_depth,at).r;
-    if (z>=previous_depth) {
-        if (alpha!=0u) {
-            vec4 previous=imageLoad(field_live_color,at);
-            ivec3 rgb=clamp((source_term+ivec3(roundEven(previous.rgb*255.0))*destination_factor)>>7,ivec3(0),ivec3(255));
-            imageStore(field_live_color,at,vec4(vec3(rgb)/255.0,previous.a));
-        }
-        if (accepts_depth && z!=previous_depth) {
-            imageStore(field_live_depth,at,uvec4(z,0u,0u,0u));
+    if (alpha!=0u || accepts_depth) {
+        uint previous_depth=imageLoad(field_live_depth,at).r;
+        if (z>=previous_depth) {
+            if (alpha!=0u) {
+                vec4 previous=imageLoad(field_live_color,at);
+                ivec3 rgb=clamp((source_term+ivec3(roundEven(previous.rgb*255.0))*destination_factor)>>7,ivec3(0),ivec3(255));
+                imageStore(field_live_color,at,vec4(vec3(rgb)/255.0,previous.a));
+            }
+            if (accepts_depth && z!=previous_depth) {
+                imageStore(field_live_depth,at,uvec4(z,0u,0u,0u));
+            }
         }
     }
     endInvocationInterlockARB();

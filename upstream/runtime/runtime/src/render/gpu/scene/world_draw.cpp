@@ -500,10 +500,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const auto stock_pipeline=field_feedback_material ? g_gpu.field_feedback_stock :
             unlit_model ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
         const bool stock=stock_pipeline && routes.stock_level_zero;
-        const bool repeat_over=g_gpu.map_ordered_local && stock && routes.repeat_over && unlit_model && !node.sampled_surface &&
+        const bool repeat_over=g_gpu.unlit_ordered_repeat_over && stock && routes.repeat_over && unlit_model && !node.sampled_surface &&
             node.sampled_texture()==node.material->texture;
         acquire_raw_depth();
-        const bool roster=repeat_over && routes.repeat_roster && can_share_paired_roster(depth);
+        const bool roster=g_gpu.map_ordered_local && repeat_over && routes.repeat_roster && can_share_paired_roster(depth);
         if (roster) {
             prepare_vertices();
             if (!prepare_local_roster(paint,node,uniform,uploads.materials,pc_plan,PairedMaterial::signed_over))
@@ -515,7 +515,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,paint.count,1,
-            field_feedback_material ? "field_ordered_feedback" : roster ? "map_ordered_paired" : repeat_over ? "map_ordered_local_repeat_over" : stock ?
+            field_feedback_material ? "field_ordered_feedback" : roster ? "map_ordered_paired" : repeat_over ?
+                (g_gpu.map_ordered_local ? "map_ordered_local_repeat_over" : "map_ordered_interlock_repeat_over") : stock ?
                 "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
         if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint,roster)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);

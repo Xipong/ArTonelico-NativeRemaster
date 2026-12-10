@@ -304,8 +304,8 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
         fragment.entryPoint=sv(local ? "fs_map_local_stock" : "fs_map_ordered_stock");
         auto &stock=field ? g_gpu.field_feedback_stock : unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
         stock=raster_material(desc,parameters,use);
-        if (local && unlit) {
-            fragment.entryPoint=sv("fs_map_local_repeat_over");
+        if (unlit) {
+            fragment.entryPoint=sv(local ? "fs_map_local_repeat_over" : "fs_map_ordered_repeat_over");
             g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,use);
         }
         if(!local && field) {
