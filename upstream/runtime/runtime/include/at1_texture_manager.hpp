@@ -4,6 +4,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_glyph_cache.hpp"
+#include "at1_surface_source.hpp"
 #include "ps2/generated.hpp"
 #include "source_memory_revision.hpp"
 #include <stdexcept>
@@ -62,14 +63,28 @@ inline scene_source::ImageSource image_source(unsigned address) noexcept {
     return address==at1_glyph_cache::descriptor ? at1_glyph_cache::image_source() :
         scene_source::ImageSource{address,0,0};
 }
+// Only slots 2..4 are GPU-owned display/capture textures. Their former
+// placement and payload fields are not a RAM source, even on a cache miss.
+inline constexpr unsigned surface_index(unsigned address) noexcept {
+    const auto delta=address-(descriptors+2u*stride);
+    return delta<=2u*stride && delta%stride==0 ? 2u+delta/stride : 0u;
+}
+inline bool surface_ready(unsigned address) {
+    return at1_surface_source::texture_ready(surface_index(address));
+}
 inline bool image_ready(unsigned address) {
-    const auto source=image_source(ram_address::offset(address));
+    address=ram_address::offset(address);
+    if(surface_ready(address))return true;
+    const auto source=image_source(address);
     return at1_tim2_transfer::published({source.object,source.part,source.bank});
 }
 inline void resume_image_author(Cpu &c,std::uint64_t source) {c.r[4].d[0]=source;}
 inline void resume_image_from_stack(Cpu &c) {set32(c.r[4],ld32(c.r[29].w[0]+240u));}
 inline bool palette_ready(unsigned address) {
     address=ram_address::offset(address);
+    // Display and capture colors are direct-color surfaces, with no CLUT
+    // publication to wait for. Never enter the retired placement/upload path.
+    if(surface_ready(address))return true;
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
     return at1_tim2_transfer::published({address==at1_glyph_cache::descriptor ?
         at1_glyph_cache::object : address,1,ld16(address+304)});
@@ -105,6 +120,8 @@ inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t
 
 inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,unsigned bank) {
     using namespace at1_tim2_transfer;
+    if(surface_index(ram_address::offset(address)))
+        throw std::runtime_error("Native surface texture has no RAM payload");
     if(address==at1_glyph_cache::descriptor) {
         if(bank)throw std::runtime_error("Invalid glyph palette bank");
         return {at1_glyph_cache::image(palette)};
@@ -147,6 +164,7 @@ inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
 }
 
 inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned display=0) {
+    if(surface_ready(ram_address::offset(address)))return;
     const auto owner=image_source(address);
     const at1_tim2_transfer::SourceIdentity identity{owner.object,unsigned(palette),palette?bank:0u};
     if(!at1_tim2_transfer::published(identity)) {

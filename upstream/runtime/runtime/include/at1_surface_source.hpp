@@ -52,6 +52,25 @@ inline const Selection &selection() {
         throw std::runtime_error("Native surface texture was not selected by its source");
     return selected;
 }
+// The capture slot is a selected offscreen color lease, never an EE image.
+inline const Selection &capture_selection() {
+    const auto &source=selection();
+    if(!source.offscreen || source.offscreen->color.value!=source.surface)
+        throw std::runtime_error("Captured texture has no explicit offscreen owner");
+    return source;
+}
+inline bool texture_ready(unsigned index) {
+    if(index==2 || index==3) {
+        if(!at1_display_source::texture_descriptor(index))
+            throw std::runtime_error("Display texture has no explicit native owner");
+        return true;
+    }
+    if(index==4) {
+        (void)capture_selection();
+        return true;
+    }
+    return false;
+}
 inline void texture(screen_source::Draw &draw,std::uint64_t policy) {
     const auto &source=selection();
     draw.texture={};

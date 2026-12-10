@@ -145,10 +145,7 @@ inline void capture(Cpu &c) {
 // offscreen lease before entering the shared quad writer; guest addresses and
 // descriptor residency never participate in resource selection.
 inline std::uint64_t texture_policy() {
-    const auto &selected=at1_surface_source::selection();
-    const auto &lease=selected.offscreen;
-    if(!lease || lease->color.value!=selected.surface)
-        throw std::runtime_error("Captured texture has no explicit offscreen owner");
+    const auto &lease=at1_surface_source::capture_selection().offscreen;
     const auto &spec=lease->spec;
     if(!std::has_single_bit(spec.width) || !std::has_single_bit(spec.height))
         throw std::runtime_error("Captured source texture extent is not a power of two");
