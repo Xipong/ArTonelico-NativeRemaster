@@ -35,10 +35,19 @@ MapFeedback prepare_map_feedback(uint b, ivec4 rgba) {
 vec4 apply_map_feedback(MapFeedback blend, vec4 previous_color) {
     // Both ordered inputs are RGBA8 UNORM, so their components are finite
     // and already clamped. No destination work precedes the interlock.
+#ifdef AT1_MAP_REPEAT_OVER
+    // The certified CT24 repeat route writes all RGB channels and preserves
+    // alpha. Keep that alpha directly, without generic packed masks or its
+    // float-to-byte-to-float round trip in the critical section.
+    ivec3 previous=ivec3(roundEven(previous_color.rgb*255.0));
+    ivec3 rgb=clamp((blend.source_term+previous*blend.destination_factor)>>7,ivec3(0),ivec3(255));
+    return vec4(vec3(rgb)/255.0,previous_color.a);
+#else
     uvec4 previous=uvec4(roundEven(previous_color*255.0));
     ivec3 rgb=clamp((blend.source_term+ivec3(previous.rgb)*blend.destination_factor)>>7,ivec3(0),ivec3(255));
     uvec4 value=(uvec4(rgb,blend.alpha)&~blend.preserve)|(previous&blend.preserve);
     return vec4(value)/255.0;
+#endif
 }
 
 vec4 map_feedback_color(uint b, ivec4 rgba, vec4 previous_color) {
