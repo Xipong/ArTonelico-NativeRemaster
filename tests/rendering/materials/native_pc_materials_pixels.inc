@@ -2021,6 +2021,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
     // Only the incoming plane changes from exact equality to all occluded.
     constexpr unsigned visibility_depth=450;
     const auto ordered_pipeline=g_gpu.map_ordered_pipeline;
+    const auto unlit_pipeline=g_gpu.unlit_ordered_pipeline;
     const bool local=g_gpu.map_ordered_local;
     const auto gather=g_gpu.world_feedback_gather;
     const auto stock_gather=g_gpu.world_feedback_gather_stock;
@@ -2054,6 +2055,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                                   unsigned incoming_z=0) {
             initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
+            g_gpu.unlit_ordered_pipeline=ordered ? unlit_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
             Layer material;material.blend=blend;
             material.alpha_test=true;material.alpha_fail=1;material.reference=aref;
@@ -2227,8 +2229,9 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             measure_world=false;
             if (mixed) {
                 const auto &scene=SC.target().gen->pending_visual;
-                need(scene && scene->geometry->fields.size()==1 && scene->geometry->fields.front().batches.size()==2,
-                    "two Screen batches share one outstanding field gather across the map mesh");
+                unsigned batches=0;
+                if(scene)for(const auto &wave:scene->geometry->fields)batches+=unsigned(wave.batches.size());
+                need(scene && batches==2,"both Screen batches remain ordered across the intervening map mesh");
             }
             auto read_encoder=enc;
             if (benchmark_tiled) {
@@ -2287,6 +2290,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             }
             g_gpu.world_feedback_gather=gather;
             g_gpu.map_ordered_pipeline=ordered_pipeline;
+            g_gpu.unlit_ordered_pipeline=unlit_pipeline;
             at1VkFinishQueueTiming(g_device);
             return;
         }
@@ -2463,8 +2467,10 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     need(bool(world_repeat_over_draws)==(address==16),
                         "only exact bilinear repeat draws select the signed source-over program");
                     const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
+                    const auto unlit_stock=std::exchange(g_gpu.unlit_ordered_stock,nullptr);
                     const auto general=render_map(true,false,false,false,false,{width,height},address);
                     g_gpu.map_ordered_stock=stock;
+                    g_gpu.unlit_ordered_stock=unlit_stock;
                     need(drew_general_map_feedback && tested==general,"ordered stock texture addressing must preserve every color and depth word");
                     different|=tested.color!=actual.color;
                 }
@@ -2472,8 +2478,10 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             }
             if (local && series) {
                 const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
+                const auto unlit_stock=std::exchange(g_gpu.unlit_ordered_stock,nullptr);
                 const auto general=render_map(true);
                 g_gpu.map_ordered_stock=stock;
+                g_gpu.unlit_ordered_stock=unlit_stock;
                 need(drew_general_map_feedback && !world_stock_feedback_draws && general==actual,
                     "general and stock ordered attachments agree at every pixel");
                 const auto independent_depth=render_map(true,false,false,false,true);
@@ -2486,6 +2494,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             <<" route="<<(!ordered_pipeline ? "portable" : local ? "ordered-local-read" : "fragment-interlock")<<'\n';
     }
     g_gpu.map_ordered_pipeline=ordered_pipeline;
+    g_gpu.unlit_ordered_pipeline=unlit_pipeline;
     g_gpu.world_feedback_gather=gather;
 }
 
@@ -2740,13 +2749,15 @@ void atlas_framebuffer_only_coverage() {
         const auto qualified=draw;
         draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
         const auto before_reference=world_raster_draws,reference_copies=world_color_copies;
+        drew_field_full_feedback=false;
         measure_world=true;
         queue(draw);
         const auto baseline=read_exact_planes(encode(),*SC.target().gen);
         measure_world=false;
         const auto reference_draws=world_raster_draws-before_reference;
         if(overbright_elsewhere)
-            need(world_color_copies>reference_copies,"unqualified atlas reference keeps signed framebuffer feedback");
+            need(world_color_copies>reference_copies || drew_field_full_feedback,
+                 "unqualified atlas reference keeps signed destination feedback");
         if(block==3)need(!draws,"fully transparent atlas cell issued raster work");
         need(actual==baseline,"atlas metadata must not change RGBA8, R32 or D32");
         if(overbright_elsewhere && format==0x1bu && !block) {
@@ -2756,11 +2767,13 @@ void atlas_framebuffer_only_coverage() {
             moved.source.frame=2;
             moved.source.uv_transform[2]=24.f;
             const auto copies=world_color_copies;
+            drew_field_full_feedback=false;
             measure_world=true;
             queue(moved);
             const auto changed=read_exact_planes(encode(),*SC.target().gen);
             measure_world=false;
-            need(world_color_copies>copies,"moving the UV chart revokes its bounded attachment material");
+            need(world_color_copies>copies || drew_field_full_feedback,
+                 "moving the UV chart revokes its bounded attachment material");
             moved.source.resource=1003;moved.source.instance=1003;moved.source.atlas_cell.reset();
             queue(moved);
             const auto unqualified=read_exact_planes(encode(),*SC.target().gen);
@@ -2814,7 +2827,11 @@ void clipped_direct_field_coverage() {
 void hip_snapshot_bounds() {
     // Qualify the snapshot route even on devices supporting ordered feedback.
     const auto interlock=std::exchange(g_gpu.map_ordered_pipeline,nullptr);
-    struct RestoreOrdered { At1VkRenderPipeline saved; ~RestoreOrdered() { g_gpu.map_ordered_pipeline=saved; } } restore{interlock};
+    const auto unlit=std::exchange(g_gpu.unlit_ordered_pipeline,nullptr);
+    struct RestoreOrdered {
+        At1VkRenderPipeline saved,unlit;
+        ~RestoreOrdered() { g_gpu.map_ordered_pipeline=saved;g_gpu.unlit_ordered_pipeline=unlit; }
+    } restore{interlock,unlit};
     constexpr unsigned depth_format=0x3au;
     initialize(PSMCT24,width,height,depth_format);
     Layer leaf;
@@ -4424,12 +4441,169 @@ void field_coverage_bench(bool moving_tail=false,bool moving_masks=false) {
     at1VkFinishQueueTiming(g_device);
 }
 
+void interlock_depth_publication(auto &sync) {
+    using Sync=std::remove_reference_t<decltype(sync)>;
+    if constexpr (requires(typename Sync::CachedGroup &cache) {
+        sync.prepare_interlock();
+        sync.sync_raster_depth(At1VkEncoder{},At1VkTexture{},At1VkTexture{},scene_snapshot_batch::Rect{},cache);
+    }) {
+        initialize(PSMCT24,width,height,PSMZ16);
+        need(sync.prepare_interlock(),"prepare depth publication without requiring fragment interlock");
+        SceneSurfaceValue seed;
+        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+        constexpr std::array<unsigned,4> pattern{0,1,32767,65535};
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            seed.color.push_back(background);seed.integer.push_back(pattern[x%pattern.size()]);
+            seed.depth.push_back(std::bit_cast<unsigned>((123.25f+float(y))*depth_unit));
+        }
+        scene_restore_surface_values({std::move(seed)});
+        const auto surface=scene_read_surface(fixture_color);
+        need(surface && surface.integer,"retain imported raw and raster depth for publication test");
+        typename Sync::CachedGroup cache;
+        constexpr scene_snapshot_batch::Rect first{11,7,19,17},second{20,15,31,19};
+        // Restoring a surface does not select it as the current draw target.
+        // Encode the read queued above, then publish against retained views.
+        hw::scene_prepare();
+        auto encoder=at1VkBeginEncoding(g_device);
+        hw::scene_encode(encoder,~0u);
+        sync.sync_raster_depth(encoder,surface.integer,surface.depth,first,cache);
+        const auto published=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
+        const auto contains=[](auto box,unsigned x,unsigned y) {
+            return x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h;
+        };
+        const auto check=[&](const Pixels &pixels,bool switched) {
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+                const auto at=y*width+x;
+                const auto raw=pattern[x%pattern.size()];
+                const float expected=switched && contains(second,x,y) ? 65535.f :
+                    contains(first,x,y) ? float(raw) : 123.25f+float(y);
+                need(pixels.color[at]==background && pixels.exact[at]==raw && pixels.depth[at]==expected*depth_unit,
+                    "bounded publication changes only D32 inside its rectangle and preserves raw Z and fractional surroundings");
+            }
+        };
+        check(published,false);
+        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        desc.size={width,height,1};desc.format=At1VkTextureFormat_R32Uint;
+        desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_ColorAttachment;
+        using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+        Texture replacement(at1VkDeviceCreateTexture(g_device,&desc),at1VkTextureRelease);
+        need(bool(replacement),"allocate replacement publication source");
+        encoder=at1VkBeginEncoding(g_device);
+        auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        attachment.view=replacement.get();attachment.clearValue.r=65535;
+        attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
+        auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        pass_desc.colorAttachmentCount=1;pass_desc.colorAttachments=&attachment;
+        const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
+        need(pass,"clear replacement raw depth");at1VkRenderPassEnd(pass);
+        sync.sync_raster_depth(encoder,replacement.get(),surface.depth,second,cache);
+        sync.sync_raster_depth(encoder,replacement.get(),surface.depth,{},cache);
+        check(read(encoder,surface.color.color,surface.depth,width,height,surface.integer),true);
+        std::puts("PASS interlock depth publication: bounded raw-to-D32, exact zero/max Z16, fractional surroundings, source replacement and empty region.");
+    } else std::puts("SKIP interlock depth publication: baseline has no publication helper.");
+}
+
+void interlock_depth_publication_pixels() {interlock_depth_publication(native_depth_sync);}
+
+void field_feedback_extrapolated_pixels() {
+    struct LayerValue { unsigned color,z; int dx,dy; };
+    constexpr LayerValue layers[]{
+        {0xc12525e0u,400,0,0}, {0x3fca0473u,450,6,2},
+        {0x400082e7u,425,-3,8}, {0xb4ffff00u,424,7,-2},
+        {0xd304d020u,425,4,0}, {0x000b91cdu,426,-1,-3},
+    };
+    const auto pipelines=field_feedback_pipelines(g_gpu);
+    const std::array saved{pipelines[0] ? *pipelines[0] : nullptr,pipelines[1] ? *pipelines[1] : nullptr};
+    for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S})
+    for (const bool fractional:{false,true}) {
+        const auto run=[&](bool enabled,bool stock=true) {
+            initialize(format,width,height,zfmt);
+            if (pipelines[0])*pipelines[0]=enabled ? saved[0] : nullptr;
+            if (pipelines[1])*pipelines[1]=enabled && stock ? saved[1] : nullptr;
+            if (fractional) {
+                SceneSurfaceValue seed;
+                seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+                seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+                for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+                    const float prior=400.f+(x<width/2 ? .5f : -.5f);
+                    seed.color.push_back(background);seed.integer.push_back(unsigned(prior));
+                    seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
+                }
+                scene_restore_surface_values({std::move(seed)});
+            }
+            Layer effect;effect.blend=Blend::over;effect.alpha_test=true;effect.alpha_fail=1;effect.reference=64;
+            auto item=recipe(effect,format,0x6840,zfmt);
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            const auto corner=mesh->vertices;
+            mesh->count=3*std::size(layers);mesh->vertices.resize(mesh->count);
+            for(unsigned n=0;n<std::size(layers);++n) for(unsigned i=0;i<3;++i) {
+                auto &vertex=mesh->vertices[3*n+i];vertex=corner[i];
+                vertex.local[0]+=layers[n].dx;vertex.local[1]+=layers[n].dy;
+                vertex.local[2]=float(layers[n].z);vertex.rgba=layers[n].color;
+            }
+            item.source.geometry=std::move(mesh);queue(item);
+            // This ordinary attachment draw must observe depth published by
+            // the preceding storage interlock run in the same submission.
+            Layer observer;observer.x=28;observer.y=8;observer.w=24;observer.h=20;
+            observer.z=425;observer.color=0x80e21b56u;
+            auto next=recipe(observer,format,0x6841,zfmt);queue(next);
+            drew_field_full_feedback=false;measure_world=true;
+            const auto encoder=encode(!fractional);measure_world=false;
+            const auto pixels=read_exact_planes(encoder,*SC.target().gen);
+            need(drew_field_full_feedback==(enabled && saved[0] && !fractional),
+                 "Field ordered feedback requires paired integer/D32 depth and an eligible pipeline");
+            return pixels;
+        };
+        const auto reference=run(false),ordered=run(true);
+        need(ordered==reference,"Field FB_ONLY ordered feedback preserves every RGBA8/R32/D32 bit");
+        if (saved[1] && !fractional)
+            need(run(true,false)==ordered,"general and stock Field feedback agree");
+        for (int y=0;y<int(height);++y) for (int x=0;x<int(width);++x) {
+            unsigned rgba=background;
+            float z=fractional ? 400.f+(x<int(width/2) ? .5f : -.5f) : 0.f;
+            unsigned raw=unsigned(z);
+            for(const auto layer:layers) {
+                const int u=2*(x-8-layer.dx)+1,v=2*(y-4-layer.dy)+1;
+                // This material's fallback compares the authored integer Z.
+                // D32 remains independently fractional on alpha failure.
+                if(u<0 || v<0 || 40*u+48*v>=2*48*40 || layer.z<raw)continue;
+                unsigned result=format==PSMCT24 ? rgba&0xff000000u : layer.color&0xff000000u;
+                const int alpha=int(layer.color>>24);
+                for(const unsigned shift:{0u,8u,16u}) {
+                    const int source=int((layer.color>>shift)&255u),destination=int((rgba>>shift)&255u);
+                    result|=unsigned(std::clamp(destination+(((source-destination)*alpha)>>7),0,255))<<shift;
+                }
+                rgba=result;if(alpha>=64) {raw=layer.z;z=float(layer.z);}
+            }
+            if(x>=28 && x<52 && y>=8 && y<28 && 425.f>=z) {
+                rgba=format==PSMCT24 ? (rgba&0xff000000u)|0xe21b56u : 0x80e21b56u;z=425.f;
+            }
+            const auto at=unsigned(y)*width+unsigned(x);
+            if(reference.color[at]!=rgba || reference.depth[at]!=z*depth_unit ||
+               (!fractional && reference.exact[at]!=unsigned(z))) {
+                std::fprintf(stderr,"Field feedback oracle format=%u zfmt=%u fractional=%u at=%d,%d expected=%08x/%g/%u got=%08x/%g/%u\n",
+                    format,zfmt,unsigned(fractional),x,y,rgba,z,unsigned(z),reference.color[at],
+                    reference.depth[at]/depth_unit,reference.exact[at]);
+                throw std::runtime_error("Field overlap, FB_ONLY or later hardware depth disagrees with independent oracle");
+            }
+        }
+        std::printf("PASS Field extrapolated feedback format=%u zfmt=%u fractional=%u ordered=%u; signed overlap, FB_ONLY, occlusion and later attachment depth\n",
+            format,zfmt,unsigned(fractional),unsigned(saved[0] && !fractional));
+    }
+    if(pipelines[0])*pipelines[0]=saved[0];
+    if(pipelines[1])*pipelines[1]=saved[1];
+}
+
 void field_local_feedback_pixels() {
     initialize(PSMCT24,width,height,PSMZ16S);
     const auto local_pipeline=g_gpu.field_ordered_read_only;
-    if (!local_pipeline) {
+    const auto interlock=field_color_interlock_pipeline(g_gpu);
+    const auto interlock_pipeline=interlock ? *interlock : nullptr;
+    if (!local_pipeline && !interlock_pipeline) {
         need(!at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead),
              "expected Field destination-color pipeline on this device");
+        std::puts("SKIP Field destination feedback: no ordered local-read or storage-interlock pipeline.");
         return;
     }
     Layer blocker;blocker.x=25;blocker.y=9;blocker.w=6;blocker.h=27;blocker.z=900;
@@ -4444,6 +4618,7 @@ void field_local_feedback_pixels() {
         const auto run=[&](bool local) {
             initialize(PSMCT24,width,height,PSMZ16S);
             g_gpu.field_ordered_read_only=local ? local_pipeline : nullptr;
+            if(interlock)*interlock=local ? interlock_pipeline : nullptr;
             auto current=effect;
             current.zwrite=variant==Case::write_depth;
             auto item=recipe(current,PSMCT24,14,PSMZ16S);
@@ -4471,7 +4646,8 @@ void field_local_feedback_pixels() {
              "signed Field test must shade visible pixels and retain its occluder");
     }
     g_gpu.field_ordered_read_only=local_pipeline;
-    std::cout<<"Field local color matches snapshots for overlapping, clipped, masked and Z-writing effects.\n";
+    if(interlock)*interlock=interlock_pipeline;
+    std::cout<<"PASS Field destination color matches snapshots for overlapping, clipped, masked and Z-writing effects.\n";
 }
 
 void rectangle_feedback_pixels() {

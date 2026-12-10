@@ -25,6 +25,19 @@
 
 namespace {
 bool measure_world{};
+// The same harness also builds against the baseline before Field acquired
+// these pipelines. Keep the optional production fields in a dependent context.
+auto field_feedback_pipelines(auto &gpu) {
+    if constexpr (requires { gpu.field_feedback_ordered; gpu.field_feedback_stock; })
+        return std::array{&gpu.field_feedback_ordered,&gpu.field_feedback_stock};
+    else return std::array<At1VkRenderPipeline *,2>{};
+}
+auto field_color_interlock_pipeline(auto &gpu) {
+    if constexpr (requires { gpu.field_color_interlock; })return &gpu.field_color_interlock;
+    else return static_cast<At1VkRenderPipeline *>(nullptr);
+}
+bool drew_field_full_feedback{};
+std::uint64_t interlock_storage_draws{};
 bool pc_track_materials{};
 bool check_unlit_triangles{},reference_unlit_triangles{};
 std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
@@ -384,7 +397,18 @@ static unsigned world_local_feedback_passes{},world_repeat_over_draws{};
 // against itself. Observe a real draw, without prescribing a draw/pass count.
 static bool drew_general_map_feedback{},drew_local_field_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
-    if (!measure_world || !state || !state->pipeline) return;
+    if (!state || !state->pipeline) return;
+    const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+    const auto color_interlock=field_color_interlock_pipeline(gpu);
+    const bool field_color=color_interlock && *color_interlock && state->pipeline==*color_interlock;
+    bool field_feedback=false;
+    for (const auto pipeline:field_feedback_pipelines(gpu))
+        field_feedback|=pipeline && *pipeline && state->pipeline==*pipeline;
+    interlock_storage_draws+=state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
+        (field_feedback || state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.map_ordered_stock ||
+         state->pipeline==gpu.unlit_ordered_pipeline || state->pipeline==gpu.unlit_ordered_stock));
+    if (!measure_world)return;
+    drew_field_full_feedback|=field_feedback;
     stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
     covered_repeat_draws+=covered_repeat_pipelines.contains(state->pipeline);
     repeat_modulate_draws+=repeat_modulate_pipelines.contains(state->pipeline);
@@ -406,9 +430,8 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     }
     if (const auto opaque=opaque_repeat_attachment_masks.find(state->pipeline);opaque!=opaque_repeat_attachment_masks.end())
         ++opaque_repeat_attachment_draws.at(opaque->second);
-    const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
     world_stock_feedback_gathers+=state->pipeline==gpu.world_feedback_gather_stock;
-    drew_local_field_feedback|=state->pipeline==gpu.field_ordered_read_only;
+    drew_local_field_feedback|=state->pipeline==gpu.field_ordered_read_only || field_color;
     drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
     world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock ||
         state->pipeline==gpu.unlit_ordered_repeat_over;
@@ -454,7 +477,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
     if (measure_world && desc && desc->label.data) {
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
-        world_passes+=name=="native resident world";
+        world_passes+=name=="native resident world" || name=="native HiP ordered feedback" ||
+            name=="native World ordered feedback" || name=="native interlock depth publication";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve" ||
             name=="native ordered field fold" || name=="native ordered field";
         world_feedback_gathers+=name=="native World feedback gather";
@@ -2921,6 +2945,8 @@ constexpr PixelFixture pixel_fixtures[]{
     {"field-coverage-moving", [] { pc::field_coverage_bench(true, false); }},
     {"field-coverage-masks", [] { pc::field_coverage_bench(false, true); }},
     {"native-pc-field-local-feedback", pc::field_local_feedback_pixels},
+    {"native-field-extrapolated-feedback", pc::field_feedback_extrapolated_pixels},
+    {"native-interlock-depth-publication", pc::interlock_depth_publication_pixels},
     {"native-pc-rectangle-feedback", pc::rectangle_feedback_pixels},
 #ifndef AT1_NATIVE_PC_ONLY
     {"native-pc-batching", hw::pc_batching_test::pixels},
@@ -3014,6 +3040,10 @@ int main(int argc,char **argv) try {
     struct RendererLifetime {
         ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
     } renderer_lifetime;
+    struct InterlockWitness {
+        ~InterlockWitness() { std::printf("INTERLOCK_DRAW_WITNESS storage_draws=%llu\n",
+            static_cast<unsigned long long>(interlock_storage_draws)); }
+    } interlock_witness;
     using namespace ps2::renderer::gpu;
     namespace pc = hw::pc_material_test;
     const std::string_view mode = argc > 1 ? argv[1] : "";
@@ -3036,6 +3066,16 @@ int main(int argc,char **argv) try {
         if(mode=="native-program-init-failure")return pso::required_failure();
     }
     need(init(nullptr) && g_pc_scene,"headless renderer initialization");
+    if (mode=="native-interlock-capabilities") {
+        auto info=AT1_VK_DEVICE_INFO_INIT;
+        need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"query benchmark device identity");
+        const auto field=field_feedback_pipelines(hw::g_gpu);
+        std::printf("INTERLOCK_CAPS device_type=%u vendor_id=%u device_id=%u api_version=%u interlock=%u local_read=%u map_pipeline=%u field_pipeline=%u screen_pipeline=%u\n",
+            unsigned(info.deviceType),info.vendorID,info.deviceID,info.apiVersion,
+            unsigned(at1VkDeviceHasOrderedFragmentInterlock(g_device)),unsigned(hw::g_gpu.map_ordered_local),
+            unsigned(bool(hw::g_gpu.map_ordered_pipeline)),unsigned(field[0] && *field[0]),unsigned(bool(hw::g_gpu.field_ordered)));
+        return 0;
+    }
     if (check_unlit_triangles) {
         pc::unlit_triangle_planes();
         return 0;
