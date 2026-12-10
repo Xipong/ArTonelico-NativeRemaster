@@ -10,7 +10,7 @@ from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_menu_keyboard_units as menu
+from aot_stage import sha, ELF_SHA256
 import instrument_native_capture_units as native_capture
 
 
@@ -53,7 +53,7 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
     admitted = compilation('text', raw=raw_dir, elf=elf_path)
     all_units = {n: admitted.original[f'unit_{n}.cpp'].decode() for n in ('0074', '0073', '000D', '008F', '0024', '006F')}
     elf = elf_path.read_bytes()
-    assert menu.sha(elf) == menu.ELF_SHA256
+    assert sha(elf) == ELF_SHA256
     assert int.from_bytes(elf[0xa63f64-0xff000:0xa63f68-0xff000], 'little') == 0x33e594
 
     def compile_units(patched):

@@ -5,13 +5,13 @@ import re
 def write_ui_text_fixture(output, *, raw, elf, dialogue=False):
     """Keep the UI CPU fixture's selected owners and controlled input boundary."""
     from aot_stage import publish
-    from native_compilation_fixture import compilation, transform_stage
+    from native_compilation_fixture import compilation, emit_features, transform_stage
     import instrument_ui_text_units as ui
     source=compilation('text',raw=raw,elf=elf)
-    files,metadata=transform_stage(ui,source.files,elf,original=source.original)
+    files=source.files
     if dialogue:
-        import instrument_dialogue_pointer_units as pointer
-        files,_=transform_stage(pointer,files,elf,original=source.original)
+        files,_=emit_features(source,elf,('text','dialogue_pointer'))
+    files,metadata=transform_stage(ui,files,elf,original=source.original)
     publish(output,files)
     return metadata
 

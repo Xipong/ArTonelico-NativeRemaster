@@ -16,14 +16,13 @@ import sys
 import pytest
 
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
-from native_compilation_fixture import compilation, compile_until, write_stage_fixture
+from native_compilation_fixture import compilation, compile_until
 
 ROOT = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_pointer_units as pointer
-import instrument_dialogue_pointer_units as dialogue
-import instrument_menu_keyboard_units as menu_keyboard
+from native_input_plan import DIALOGUE_UNITS, KEYBOARD_SITES
 import instrument_ui_text_units as ui_text
 
 
@@ -88,7 +87,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     runtime=ROOT/'upstream/runtime'
     inc=['-I'+str(ROOT/'native'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host'),
          '-I'+str(runtime/'engine/include')]
-    checked_units = [out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256,*menu_keyboard.UNIT_SHA256])]
+    checked_units = [out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*DIALOGUE_UNITS,*KEYBOARD_SITES])]
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda unit: checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),unit]),
                       checked_units))
@@ -162,7 +161,7 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
         fragment=re.sub(r'^    if \(ps2::at1_text::observe[^\n]+\n','',fragment,flags=re.M)
         source+=f'void hook_{pc:08X}(Cpu&c){{{fragment}}}\n'
     source+='void common_draw(Cpu&c){'+part((out/'unit_006F.cpp').read_text(),0x2bee10,0x2bee40)+'}\n'
-    for name,pcs in menu_keyboard.SITES.items():
+    for name,pcs in KEYBOARD_SITES.items():
         unittext=(out/name).read_text()
         for pc in pcs:
             at=unittext.index(f'L_{pc:08X}:\n')
@@ -439,7 +438,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
         constants=('constexpr unsigned N=0x1800000,DS=N-96,IS=N-16,T=0x417c30;' if name=='mf' else
                    'constexpr unsigned D=0x1200000,M=D+0x53f0,SP=0x1d00000,T=0x73b2e0;')
         harness+='namespace '+name+'{'+constants+'\nvoid w16(unsigned a,unsigned v){ps2::st16(a,v);}\nvoid w32(unsigned a,unsigned v){ps2::st32(a,v);}\n'+body+'}\n'
-    harness+='constexpr unsigned keyboard_hook_pcs[] = {'+','.join(hex(pc) for sites in menu_keyboard.SITES.values() for pc in sites)+'};\n'
+    harness+='constexpr unsigned keyboard_hook_pcs[] = {'+','.join(hex(pc) for sites in KEYBOARD_SITES.values() for pc in sites)+'};\n'
     harness+=(ROOT/'tests/input/desktop_pointer_fixture.cpp').read_text()
     cpp=tmp_path/'coordinator.cpp';cpp.write_text(harness)
     image=bytearray(32*1024*1024);image[0x100000:0x100000+9938616]=data[0x1000:0x1000+9938616]

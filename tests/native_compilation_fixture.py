@@ -40,6 +40,14 @@ def compile_until(output, through, *, raw=None, elf=None):
     return deepcopy(product.stages[through])
 
 
+def emit_features(source, elf, modes, *, stages=None):
+    """Use production instruction plans with bounded CPU fixture consumers."""
+    from native_plan import generate_native
+    return generate_native(modes, source.original, source.raw, elf,
+        Path(os.environ['AT1_TRANSLATOR']), Path(os.environ['AT1_ENTRIES']),
+        stages=stages or modes)
+
+
 def transform_stage(module, files, elf, *, original=None, **options):
     """Exercise an edit algorithm in isolation; this is never an admitted product."""
     from aot_stage import Compilation, SourceEdit

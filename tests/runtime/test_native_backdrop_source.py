@@ -33,7 +33,7 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
     constructors=body('000C',[(0x133d20,0x133e94)])
     baseline=body('000D',[(0x134590,0x1348d0),(0x134d30,0x1351ac)],'case 131u:transfer(c);return;')
     retired={f'unit_{n}.cpp':v.encode() for n,v in raw.items()}
-    retired['unit_000D.cpp']=menu.bind_backdrop_sources(menu.transform_unit('unit_000D.cpp',raw['000D'])).encode()
+    retired['unit_000D.cpp']=menu.bind_backdrop_sources(raw['000D']).encode()
     menu.retire_backdrop_transfers(retired)
     for name in retired:
         retired[name]=backdrop.instrument_unit(name,retired[name].decode(),elf.read_bytes()).encode()
@@ -91,7 +91,7 @@ def test_retail_backdrop_owner_and_rgb_pack(raw_aot,tmp_path):
     elf=Path(os.environ['AT1_ELF']);data=elf.read_bytes()
     raw={n:(raw_aot/f'unit_{n}.cpp').read_text() for n in ('0002','0004','000C','000D')}
     observed={f'unit_{n}.cpp':v.encode() for n,v in raw.items()}
-    observed['unit_000D.cpp']=menu.bind_backdrop_sources(menu.transform_unit('unit_000D.cpp',raw['000D'])).encode()
+    observed['unit_000D.cpp']=menu.bind_backdrop_sources(raw['000D']).encode()
     menu.retire_backdrop_transfers(observed)
     observed['unit_0004.cpp']=ui.instrument_unit('unit_0004.cpp',raw['0004'],data).encode()
     for name in observed:

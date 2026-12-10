@@ -19,7 +19,9 @@ from retail_test_inputs import private_path
 PROJECT = Path(__file__).resolve().parents[2]
 RUNTIME = PROJECT/'upstream/runtime'
 sys.path.insert(0, str(PROJECT/'tools'))
-import instrument_dialogue_pointer_units as hooks
+from aot_stage import ELF_SHA256, publish
+from native_input_plan import DIALOGUE_UNITS, DIALOGUE_LIFETIMES
+from native_compilation_fixture import compilation, emit_features
 GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 
@@ -381,31 +383,33 @@ class DialogueTests(unittest.TestCase):
         if not cls.cxx or ELF is None or GENERATED is None or not ELF.is_file() or not GENERATED.is_dir():
             raise unittest.SkipTest('private exact-retail ELF/AOT or existing C++20 compiler unavailable')
         cls.data=ELF.read_bytes()
-        if hashlib.sha256(cls.data).hexdigest()!=hooks.ELF_SHA256:
+        if hashlib.sha256(cls.data).hexdigest()!=ELF_SHA256:
             raise AssertionError('wrong private retail ELF')
-        from native_compilation_fixture import compile_until
+        cls.source=compilation('text',elf=ELF)
         GENERATED = cls.out / 'dialogue-text'
-        compile_until(GENERATED, 'text', elf=ELF)
+        publish(GENERATED,cls.source.files)
         cls.transformed=cls.out/'dialogue-generated'
-        from native_compilation_fixture import write_stage_fixture
-        cls.receipt=write_stage_fixture(hooks,GENERATED,cls.transformed,ELF)
+        cls.files,metadata=emit_features(cls.source,ELF,('text','dialogue_pointer'))
+        cls.receipt=metadata['dialogue_pointer']
+        publish(cls.transformed,cls.files)
 
     def test_instrumenter_binding_and_preservation(self):
-        from native_compilation_fixture import write_stage_fixture
         changed = [path.name for path in self.transformed.iterdir()
                    if path.read_bytes() != (GENERATED / path.name).read_bytes()]
-        self.assertEqual(set(changed), set(hooks.UNIT_SHA256))
-        for name in changed:
-            original = (GENERATED/name).read_text()
-            transformed = (self.transformed/name).read_text()
-            self.assertEqual(transformed, hooks.transform_unit(name, original))
-            self.assertEqual(transformed.count(hooks.INCLUDE), 1)
+        self.assertEqual(set(changed), set(DIALOGUE_UNITS))
+        self.assertEqual(self.receipt['format'],'at1-native-plan-v1')
+        sites=self.receipt['hooks']
+        self.assertEqual(set(sites), {f'{pc:08X}' for pc in
+            (0x1401e0,0x1401ec,0x13e8c0,0x13e90c,0x13ebcc,*[pc for pc,_ in DIALOGUE_LIFETIMES])})
+        self.assertEqual(sites['0013EBCC']['event'],'load')
+        self.assertEqual(sites['0013EBCC']['arguments'],['cpu','source_ram','loaded'])
         with self.assertRaises(FileExistsError):
-            write_stage_fixture(hooks, GENERATED, self.transformed, ELF)
+            publish(self.transformed,self.files)
         wrong=self.out/'wrong-elf'; wrong.write_bytes(b'not retail')
         refused=self.out/'refused'
         with self.assertRaises(ValueError):
-            write_stage_fixture(hooks, GENERATED, refused, wrong)
+            files,_=emit_features(self.source,wrong,('text','dialogue_pointer'))
+            publish(refused,files)
         self.assertFalse(refused.exists())
 
     def test_actual_transformed_native_and_host_contract(self):
