@@ -83,3 +83,14 @@ def assert_raw_mutations_rejected(tmp_path, mutations, *, raw=None, elf=None):
                 compile_native_sources(source, elf, ROOT / 'upstream/runtime')
         finally:
             path.write_bytes(before)
+
+
+def planned_sources(raw, elf, modes, *, output=None, stages=None):
+    """Use production decoder plans while preserving raw for independent oracles."""
+    source = compilation('text', raw=raw, elf=elf)
+    files, _ = emit_features(source, elf, modes, stages=stages)
+    if output is not None:
+        for name, value in files.items():
+            if name.endswith('.hpp') and name != 'units.hpp':
+                (Path(output) / name).write_bytes(value)
+    return {name: value.decode('ascii') for name, value in files.items() if name.endswith('.cpp')}

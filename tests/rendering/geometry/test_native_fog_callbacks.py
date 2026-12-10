@@ -7,7 +7,6 @@ import subprocess
 import sys
 
 import pytest
-from aot_slices import block
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
@@ -22,6 +21,7 @@ def test_native_fog_rgb_matches_retail_aot(tmp_path):
         pytest.skip('run_portable.py --aot supplies the verified retail AOT and ELF')
     sys.path.insert(0, str(ROOT / 'tools'))
     import resource_profile
+    from aot_stage import source_block as block
     image = resource_profile.validate_elf(elf.read_bytes(), resource_profile.load_profile())
     assert hashlib.sha256(image.read(0x135644, 0x135bdc-0x135644)).hexdigest() == \
         'd08642a1ee32891a5885a71e5fdfbef7c67bf7a6333066e3eee3df903712d47f'

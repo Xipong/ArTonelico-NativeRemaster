@@ -54,7 +54,7 @@ def test_scripted_stand_ins_receive_one_reward(raw_aot, tmp_path):
         '0035': ((0x1d632c, 0x1d6628),),
         '0082': ((0x308240, 0x3082b8), (0x3090c4, 0x3090ec)),
     }
-    code = ''.join(extract(unit, (raw_aot / f'unit_{unit}.cpp').read_text(), spans)
+    code = '#include "at1_campaign_source.hpp"\n' + ''.join(extract(unit, (raw_aot / f'unit_{unit}.cpp').read_text(), spans)
                    for unit, spans in ranges.items())
     for name, source in (('retail', original), ('candidate', patched)):
         # Stop at the level-up service after all per-actor XP writes.
@@ -67,6 +67,6 @@ def test_scripted_stand_ins_receive_one_reward(raw_aot, tmp_path):
     exe = tmp_path / 'results'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-mavx2',
                     '-O1', '-Wno-attributes', '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-                    '-I'+str(tmp_path), str(Path(__file__).with_name('battle_result_roster.cpp')),
+                    '-I'+str(tmp_path), '-I'+str(ROOT/'native'), str(Path(__file__).with_name('battle_result_roster.cpp')),
                     '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

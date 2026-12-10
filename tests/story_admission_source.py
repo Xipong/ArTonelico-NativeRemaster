@@ -27,7 +27,7 @@ def source(raw_aot, candidate_data=None, extra_regions=None):
     }
     if extra_regions:
         regions.update(extra_regions)
-    cpp = (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+    cpp = '#include "at1_campaign_source.hpp"\n' + (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
     cpp += 'void unexpected(Cpu&, unsigned) { throw std::runtime_error("unexpected retail service"); }\n'
     cpp += ''.join(f'void {name}(Cpu&, unsigned);\n' for name, _, _ in regions.values())
     for pc, (name, unit, end) in regions.items():

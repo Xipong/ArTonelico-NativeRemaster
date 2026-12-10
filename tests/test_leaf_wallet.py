@@ -13,7 +13,7 @@ from native_compilation_fixture import compilation
 
 def test_shop_and_ordinary_wallet_transactions(raw_aot, tmp_path):
     product = compilation('resource', raw=raw_aot)
-    cpp = '#include "at1_leaf_wallet.hpp"\n'
+    cpp = '#include "at1_campaign_source.hpp"\n'
     cpp += (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
     cpp += r"""
 int ready, sold, sounds;

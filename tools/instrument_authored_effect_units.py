@@ -640,7 +640,7 @@ def particle_source_unit(text):
 
 def surface_source_unit(text):
     """All effect modes select explicit attachments, including mode 36/37."""
-    from instrument_screen_font_units import retired
+    from aot_stage import retired_labels
     wrappers=(
         (0x1799b0,0x179ea0,'3b7299689779685dbb4f5c4faa74ff783a94a7ccdb19c418844c948878ca7185',0x179b30,22,21,0x179e3c,0x179e68),
         (0x179ea0,0x17a418,'94492f1ada8a5b488e7091ddbb8cb2f52f278fd4c2510bea43f02d43cf81970f',0x179fc4,30,18,0x17a3b4,0x17a3e0),
@@ -648,7 +648,7 @@ def surface_source_unit(text):
         (0x17abd8,0x17b1dc,'872fadc01dd872a0bee63357f08afc5bc64db8b368b5e6c0731728d6ab6e9c08',0x17acf8,22,20,0x17b178,0x17b1a4),
     )
     def removed(block,keep=()):
-        return retired(block,set(keep)).replace('Retired font graphics continuation','Retired effect surface continuation')
+        return retired_labels(block, set(keep), 'throw std::runtime_error("Retired effect surface continuation");', leading_newline=True)
     for lo,hi,pin,clear,allocation,writer,end,done in wrappers:
         whole=body(text,lo,hi)
         # The source actor, effect flags and coordinates stay in place. The

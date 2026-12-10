@@ -30,27 +30,11 @@ LOADER_SHA256 = LOADER['loader_sha256']
 ALLOCATOR_SHA256 = LOADER['allocator_sha256']
 from instrument_scene_units import (
     QMAP_OWNER, QMAP_SPANS, instrument_qmap_atlas, QMAP_FIELD_BASIS, instrument_qmap_field_basis,
-    validate_qmap_field_projection,
-    WORLD_FREE_OWNER, WORLD_FREE_SPAN, instrument_world_free,
-    FIELD_CAMERA_OWNER, FIELD_CAMERA_SPANS, FIELD_CAMERA_HOOKS, LOOK_AT_CAMERA_OWNER,
-    instrument_field_camera, instrument_look_at_camera, validate_field_camera,
-    SCENE_OWNER, SCENE_QUERIES, ACTOR_DEBUG_OWNER, ACTOR_INDEX_CALLER, ACTOR_MEMBERSHIP_SPANS,
-    FIELD_INTERACTION_SPANS, instrument_field_interaction, validate_field_interaction,
-    QMAP_FIELD_OWNER, ACTOR_SOURCE_SPANS, SPRITE_SPANS, ACTOR_UPDATE_OWNER,
-    block, sprite_block, instrument_sprite_capture,
-    instrument_actor_update,
-    instrument_scene_registry, validate_actor_membership,
+    validate_qmap_field_projection, QMAP_FIELD_OWNER, block,
+
 )
 
 
-def instrument_rest_talk_completion(source):
-    # The durable status/affection mutation is owned by 18ADB8. The rest
-    # modal's sole reader of its local history (2EDDC4) tests "any selected".
-    # Keep that bit in the existing frame. Its ten unused row IDs previously
-    # overwrote the count on selection 11, then wrote into the caller.
-    completion = block(source, 0x2edc10, 0x2edc34)
-    consumer = block(source, 0x2eddc4, 0x2eddf4)
-    return source.replace(completion, 'L_002EDC10:\n    st16(c.r[16].w[0] + 8308u, 1);\n    c.budget -= 9;\n', 1)
 
 
 # Wallet setter and both independent shop sale continuations in SLPS-25604.
@@ -61,30 +45,6 @@ LEAF_TRANSACTIONS = {
 }
 
 
-def instrument_leaf_wallet(source, owner):
-    start, end, expected = LEAF_TRANSACTIONS[owner]
-    original = block(source, start, end)
-    if start == 0x2bfcfc:
-        # Preserve the stock notification, return value, and guest budget.
-        # Only the old unchecked shop can produce a legitimate over-limit
-        # starting value. Keep the original setter for ordinary balances.
-        after_load = '    set32(c.r[15], ld32((c.r[28].w[0] - 17040u)));\n'
-        legacy = """    if (c.r[15].sw[0] > ps2::at1_leaf_wallet::limit) {
-        const auto balance = ps2::at1_leaf_wallet::after_delta(c.r[15].sw[0], c.r[4].sw[0]);
-        if (balance > ps2::at1_leaf_wallet::limit) {
-            st32(c.r[28].w[0] - 17040u, balance);
-            c.budget -= 14;
-            goto L_002BFD38;
-        }
-    }
-"""
-        fixed = original.replace(after_load, after_load + legacy)
-    else:
-        # The two shop UIs debit stock and inventory independently. Share
-        # only the wallet arithmetic, without the general setter's sound.
-        fixed = original.replace('set32(c.r[15], c.r[15].w[0] + c.r[14].w[0]);',
-                                 'set32(c.r[15], ps2::at1_leaf_wallet::after_delta(c.r[14].sw[0], c.r[15].sw[0]));')
-    return '#include "at1_leaf_wallet.hpp"\n' + source.replace(original, fixed, 1)
 
 
 EVENT_VM_OWNER = 'unit_0025.cpp'
@@ -95,42 +55,8 @@ def replace_bound_span(text, unit, lo, hi, replacement, *public_entries):
     return retire_dispatch_entries(text.replace(original, replacement, 1), unit, retired)
 
 
-def instrument_hotaru_admission(text):
-    # EVD 889 stages Misha even between her departure and return. The five
-    # authored alternatives check only Shurelia's membership. The final event
-    # predicate can tail-call the same party query as condition opcode 0x0f.
-    body = block(text, 0x1963f4, 0x1963fc)
-    label = 'L_001963F4:\n'
-    gate = ('    if (c.r[4].w[0] == 889u) {\n'
-            '        set32(c.r[4], 2u);\n'
-            '        return unit_0021(c, 377u, depth);\n'
-            '    }\n')
-    return text.replace(body, body.replace(label, label + gate), 1)
 
 
-def instrument_event_loader(text):
-    text = replace_bound_span(text, '0025', 0x195D28, 0x195D74,
-                              'L_00195D4C:\n    ps2::at1_event::size(c);\n    return;\n', 0x195D4C)
-    original = block(text, 0x195D74, 0x196014)
-    # Text and pointer ownership observe the dispatch entry and the successful
-    # epilogue. Retain the frame binding used by those existing consumers.
-    prologue = original[:original.index('    c.r[15].d[0] = c.r[4].d[0] + 0ull;\n')]
-    native = (
-        '    c.r[18].d[0] = c.r[5].d[0];\n'
-        '    c.r[16].d[0] = c.r[6].d[0];\n'
-        '    c.budget -= 11;\n'
-        '    if (ps2::at1_event::load(c)) goto L_00196014;\n'
-        '    set32(c.r[2], 0u);\n'
-        '    goto L_at1_event_return;\n')
-    text = replace_bound_span(text, '0025', 0x195D74, 0x196014, prologue + native, 0x195D74)
-    tail_start = text.index('L_00196014:\n')
-    tail = text[tail_start:]
-    success = '    set32(c.r[2], 0u + 1u);\n'
-    observer = '    if (ps2::at1_text::observe(c, 0x00196014u)) return;\n'
-    if not tail.removeprefix('L_00196014:\n').removeprefix(observer).startswith(success):
-        raise ValueError('native event loader epilogue drift')
-    return '#include "at1_event_script.hpp"\n' + text[:tail_start] + tail.replace(
-        success, success + 'L_at1_event_return:\n', 1)
 
 
 ARCHIVE_SPANS = (
@@ -171,158 +97,12 @@ def validate_archive(text, image):
             raise ValueError(f'native archive caller drift at {pc:08X}')
 
 
-def instrument_shurelia_school(text, image):
-    # Node 162 owns the only 1220-DP offer for EVD 822. Its Hama branch
-    # already names 162; the Don Leon branch names the level-four school.
-    # Resolve the original operand at the read so old RAM checkpoints work too.
-    group = image.u32(0x74ca50 + 28 * 822 + 12)
-    if (group != 0x74a6b0 or image.u32(group + 16) != 0x7fffff44 or
-            image.u32(group + 20) != 156 or image.u32(0x7182fc) != 822):
-        raise ValueError('Shurelia school event binding drift')
-    original = block(text, 0x196e6c, 0x196e70)
-    load = '    set32(c.r[15], ld32((c.r[15].w[0] + 4u)));'
-    if original.count(load) != 1 or image.u32(0x196e6c) != 0x8def0004:
-        raise ValueError('event condition operand read drift')
-    corrected = ('    { const auto operand = c.r[15].w[0] + 4u;\n'
-                 '      const auto value = ld32(operand);\n'
-                 f'      set32(c.r[15], operand == 0x{group + 20:x}u && value == 156u ? 162u : value); }}')
-    text = text.replace(original, original.replace(load, corrected), 1)
-
-    # Both unsuccessful EVD 823 endings clear their own completion byte with
-    # opcode 0x44. The retail event-start stamp survives that command and is
-    # part of the EventList save section. It distinguishes a retry from a first visit.
-    absent = block(text, 0x1964c0, 0x1964e4)
-    read = 'static_cast<std::int8_t>(ld8((c.r[14].w[0])))'
-    if absent.count(read) != 1 or image.u32(0x1964e0) != 0x81cf0000:
-        raise ValueError('event absence predicate drift')
-    retry = """[&] {
-        constexpr unsigned history = 0xd05fc8;
-        const auto address = c.r[14].w[0];
-        const auto event = c.r[10].w[0];
-        const auto completed = static_cast<std::int8_t>(ld8(address));
-        if (completed && address == history + 8 * 822 && event >= 818 && event <= 821 &&
-            ld32(history + 8 * 823 + 4) != 0xffffffffu)
-            return static_cast<std::int8_t>(ld8(history + 8 * 823));
-        return completed;
-    }()"""
-    return text.replace(absent, absent.replace(read, retry), 1)
 
 
-def packed_index(image):
-    # The first occurrence of a name wins in the retail directory, including
-    # members repeated in different FP packs. Keep only its ABI addresses.
-    members = {}
-    for pack in range(671):
-        descriptor = 0x409da8 + 12 * pack
-        table, count = image.u32(descriptor + 4), image.u32(descriptor + 8)
-        for ordinal in range(count):
-            row = table + 12 * ordinal
-            name = image.u32(row)
-            key = image.cstring(name, 64)[:-1]
-            if key.endswith(b'.gz'):
-                raise ValueError('unexpected gzip member in the bound retail FP directory')
-            members.setdefault(key, (name, row, pack))
-    for index in range(2805):
-        if image.cstring(image.u32(0x3e6d88 + 12 * index), 64)[:-1].endswith(b'.gz'):
-            raise ValueError('unexpected gzip member in the bound retail root directory')
-    rows = ''.join(f'    {{0x{name:X}, 0x{row:X}, {pack}}},\n'
-                   for _, (name, row, pack) in sorted(members.items()))
-    return ('#pragma once\n#include "at1_archive_io.hpp"\n'
-            'namespace ps2::at1_archive_io {\ninline constexpr PackedMember packed_members[] = {\n'
-            + rows + '};\n}\n').encode()
 
 
-def instrument_packed_lookup(text):
-    owner = 'ps2::at1_archive_io'
-    # Old serialized searches may be suspended before or after strcmp. The
-    # saved frame contains both original arguments, so the pure query can restart.
-    complete = block(text, 0x10271c, 0x102748)
-    body = f"""L_00102684:
-    {owner}::lookup_packed(c, {owner}::packed_members, c.r[4].w[0], c.r[5].w[0]);
-    c.budget -= 14;
-    c.pc = c.r[31].w[0];
-    return;
-L_001026C8:
-L_001026DC:
-L_001026E8:
-    {owner}::lookup_packed(c, {owner}::packed_members, c.r[20].w[0], c.r[23].w[0]);
-""" + complete
-    return '#include "at1_pack_members.hpp"\n' + replace_bound_span(
-        text, '0000', 0x102684, 0x102748, body, 0x102684, 0x1026c8, 0x1026dc, 0x1026e8)
 
 
-def instrument_archive(text):
-    owner = 'ps2::at1_archive_io'
-    text = replace_bound_span(text, '0000', 0x102610, 0x102684,
-                             f'L_00102610:\n    {owner}::lookup(c);\n    return;\n', 0x102610)
-    # Keep the actual 0x104FB4 allocation and only ask the guest cache index
-    # for its row when the cache reported a miss requiring publication.
-    transfer = f'''L_00102A70:
-    c.r[19].d[0] = c.r[2].d[0];
-    if (!c.r[19].w[0]) goto L_00102BD0;
-    c.r[14].d[0] = c.r[19].d[0];
-    if (!ld32(c.r[29].w[0] + 48u)) goto L_00102BE4;
-    c.r[4].d[0] = c.r[20].d[0];
-    c.budget -= 2;
-    {{ c.r[31].sd[0] = 0x00102A88u; if (depth < kMaxDepth) unit_0001(c, 135u, depth + 1u); else {{ c.pc = 0x001054D0u; return; }} if (c.pc != 0x00102A88u) [[unlikely]] return; }}
-L_00102A88:
-    {owner}::transfer(c);
-    goto L_00102BE4;
-'''
-    text = replace_bound_span(text, '0000', 0x102A70, 0x102BD0, transfer, 0x102A70, 0x102A88)
-
-    # The other raw-RPK readers and disk-copy routines form two isolated
-    # subgraphs in SLPS-25604: no outside calls, stored entry points or
-    # address-taking instructions. Keep the intervening live size queries.
-    for lo, hi in ((0x102C0C, 0x102EF8), (0x10301C, 0x103774)):
-        text = replace_bound_span(text, '0000', lo, hi, '')
-
-    # Existing queue policy and the other DVD/FILEIO users retain their own
-    # busy state. A named job is observed at the same pump or wait boundaries.
-    def insert(pc, code):
-        nonlocal text
-        label = f'L_{pc:08X}:\n'
-        if text.count(label) != 1:
-            raise ValueError(f'native archive completion label drift at {pc:08X}')
-        text = text.replace(label, label + code, 1)
-
-    insert(0x1028D0, f'    if ({owner}::poll()) {{ set32(c.r[2], 1u); goto L_00102930; }}\n')
-    insert(0x102944, f'    {owner}::wait();\n')
-    insert(0x1029F0, f'    {owner}::wait();\n')
-    insert(0x102978, f'    {owner}::wait();\n')
-    insert(0x1029BC, f'    {owner}::wait();\n')
-    src = block(text, 0x1027C8, 0x1028B8)
-    busy = r'set32\(c.r\[15\], ld32\(\(c.r\[\d+\].w\[0\] - 17124u\)\)\);'
-    dst, count = re.subn(busy, f'set32(c.r[15], {owner}::busy() ? 1u : ld32(0x40bd1cu));', src)
-    if count != 2:
-        raise ValueError('native archive queue admission drift')
-    text = text.replace(src, dst, 1)
-    return '#include "at1_archive_io.hpp"\n' + text
-
-
-FADE_OWNER = 'unit_000C.cpp'
-
-
-def instrument_scene_fade(source, image=None):
-    lo, hi = 0x130fd4, 0x1311e0
-    if (source.count('case 91u: goto L_00131158;') != 1 or (image is not None and sha(image.read(lo, hi - lo)) != '9fc53d8f75e6c88383eb1f35ef7616f85fe47c1f07b96ceceec0ac26e535f6b1')):
-        raise ValueError('retail full-screen fade writer or flush continuation drift')
-    if image is not None and image.read(0x58ddf0,16) != bytes.fromhex('018000000040233051f5ffffffffffff'):
-        raise ValueError('retail full-screen fade source template drift')
-    # Keep the source fade math and material setters. Resource owners already
-    # publish into the ordered native scene; no scratch cursor or drain remains.
-    start = source.index('    set32(c.r[15], ld32((c.r[16].w[0] + 48u)));',
-                         source.index('L_00131110:'))
-    tail = '    c.r[4].d[0] = c.r[16].d[0] + 0ull;\n    set32(c.r[5], 0u + 1u);'
-    end = source.index(tail, source.index('L_00131180:'))
-    replacement = (
-        '    c.budget -= 23;\n'
-        '    goto L_00131180;\n'
-        'L_00131158:\nL_00131164:\n'
-        '    throw std::runtime_error("Retired fade transport continuation");\n'
-        'L_00131180:\n'
-        '    ps2::screen_fade::publish(c);\n')
-    return '#include "at1_scene_fade.hpp"\n' + source[:start] + replacement + source[end:]
 
 
 def validate(files, elf):
@@ -337,12 +117,8 @@ def input_binding(files, data, image):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
     profiles.validate_manifest(Path(__file__).resolve().parents[1])
-    if any(any(marker in b for marker in (b'at1_native_resources', b'at1_scene_registry', b'at1_scene_capture'))
-                              for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
-        raise ValueError('already resource-instrumented')
     loader_labels = (LOADER['loader_start'], LOADER['continuation'], LOADER['epilogue'], 0x1037f0, 0x1039ac)
-    labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in
-              (*SCENE_QUERIES, *loader_labels)}
+    labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in loader_labels}
     sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
     validate_archive(files[OWNER].decode(), image)
     for unit in room_objects.SPANS:
@@ -350,12 +126,8 @@ def input_binding(files, data, image):
     room_tick.validate(files, image)
     room_geometry.validate(files, image)
     text = files[OWNER].decode('utf-8')
-    instrument_actor_update(files[ACTOR_UPDATE_OWNER].decode('utf-8'))
-    instrument_scene_fade(files[FADE_OWNER].decode(), image)
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
-    instrument_world_free(files[WORLD_FREE_OWNER].decode(),image)
-    validate_field_camera(files,image)
-    validate_qmap_field_projection(files[SCENE_OWNER].decode(),image)
+    validate_qmap_field_projection(files['unit_002B.cpp'].decode(),image)
     instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode(),image)
     for owner in field_rooms.SPANS:
         field_rooms.verify(files[owner].decode(),owner,image)
@@ -365,19 +137,6 @@ def input_binding(files, data, image):
     battle_initiative.verify(files, image)
     battle_admission.verify(files, image)
     battle_effect_identity.verify(files, image)
-    for owner, lo, hi, aot_hash, elf_hash in ACTOR_SOURCE_SPANS:
-        if sha(image.read(lo, hi - lo)) != elf_hash:
-            raise ValueError('actor draw source/ELF drift')
-    for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
-        instrument_sprite_capture(files[owner].decode(),owner)
-        if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
-    validate_actor_membership(files, image)
-    validate_field_interaction(files, image)
-    for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
-        if sha(image.read(pc, end-pc)) != elf_hash:
-            raise ValueError('native scene registry ELF body drift')
-        if len(sites[labels[pc]]) != 1:
-            raise ValueError('duplicate native scene registry label')
     # Dialogue actor-position and script secondary-key consumers remain real JALs.
     for caller, word in ((0x13e610, 0x0c06bc41), (0x13f048, 0x0c06bc41), (0x1935a0, 0x0c06bc53)):
         if image.u32(caller) != word:
@@ -398,38 +157,12 @@ def input_binding(files, data, image):
     return dict(format='at1-resource-aot-input-v1',elf_sha256=PROFILE['elf_sha256'],
         loader_sha256=LOADER_SHA256,
         allocator_sha256=ALLOCATOR_SHA256,
-        scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in ACTOR_SOURCE_SPANS+SPRITE_SPANS},
-        world_free={'aot_sha256':WORLD_FREE_SPAN[2], 'elf_sha256':WORLD_FREE_SPAN[3]},
         qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
-        field_camera={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
-                      for _,lo,_,aot,code in FIELD_CAMERA_SPANS},
         qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
-        scene_registry={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
-                        for _, lo, _, aot, elf in (*ACTOR_MEMBERSHIP_SPANS, ACTOR_INDEX_CALLER)},
-        field_interaction={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
-                           for _, lo, _, aot, elf in FIELD_INTERACTION_SPANS},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
-def instrument_battle_result_roster(source, image):
-    # The results owner collects the battle party first, then appends reserves
-    # from the persistent formation. A scripted stand-in can be in both.
-    lo, hi = 0x1e39d4, 0x1e3cbc
-    original = block(source, lo, hi)
-    if (sha(image.read(lo, hi - lo)) != 'b7e1d3ba4db2af520de634f84f949fbe74a758ab800369a647ec5ad60ee5e2d5'):
-        raise ValueError('battle result roster source drift')
-    reserve = block(original, 0x1e3c00, 0x1e3c30)
-    append = '    set32(c.r[15], c.r[21].w[0] << 1);'
-    membership = """    for (unsigned row = 0; row < c.r[21].w[0]; ++row) {
-        const auto actor = ld16(c.r[19].w[0] + 1036u + 2u * row);
-        if (actor == c.r[16].w[0]) {
-            set32(c.r[17], c.r[17].w[0] + 1u);
-            goto L_001E3C38;
-        }
-    }
-"""
-    return source.replace(reserve, reserve.replace(append, membership + append))
 
 
 RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical resource or active package before the real allocation',
@@ -448,8 +181,8 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     '00103A4C':'LZR allocation failure returns without writing output',
     '0033EF60':'source-owned color/depth surfaces and explicit draw/present bank; complete display MMIO and GIF publisher retired',
     **{f'{lo:08X}':'native field actor membership, source callback ordering and registration lifetime'
-       for _, lo, _, _, _ in ACTOR_MEMBERSHIP_SPANS},
-    **{f'{pc:08X}':'first matching actor in native registration order' for pc in SCENE_QUERIES},
+       for lo in (0x1ab3ac, 0x1aed48, 0x1aee1c)},
+    **{f'{pc:08X}':'first matching actor in native registration order' for pc in (0x1af104, 0x1af14c)},
     '001C7934':'native NPC interaction search and action setup after original room-trigger priority',
     '001D3674':'record a new combatant for an automatically assigned effect row',
     '001D3700':'record a new combatant for a script-assigned effect row',
@@ -501,8 +234,6 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     **{f'{pc:08X}':'query spatial candidates before the authored room callback'
        for pc, *_ in room_objects.SCRIPT_VOLUME_QUERIES},
     '003DBF5C':'retire native room and stage ownership at SDK allocation free before coalescing',
-    **{f'{pc:08X}':'source-owned field camera publication/cut; original simulation and view stores retained'
-       for pc,_,_ in FIELD_CAMERA_HOOKS},
     '00342308':'exact battle camera world pose publication after original look-at constructor',
     '001B248C':'opt-in source actor and camera observation begin',
     '001B24B0':'opt-in source actor and camera observation completion',
@@ -516,60 +247,6 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
 
 
 
-def instrument_resource_loader(text):
-    original = block(text, LOADER['loader_start'], LOADER['loader_end'])
-    start = 'L_00102298:\n'
-    frame = original.split(start, 1)[1].split('    c.r[4].d[0] = c.r[29].d[0] + 0ull;', 1)[0]
-    # Retain the existing EE allocation, cache and decode return addresses. Names
-    # are resolved once before entering any of those potentially yielding calls.
-    body = start + '    {\n        const auto bytes = ps2::at1_native_resources::session().prepare(c);\n' + frame
-    body += """        if (bytes) {
-            set32(c.r[4], 16u);
-            set32(c.r[5], bytes);
-            c.budget -= 14;
-            c.r[31].sd[0] = 0x0010243Cu;
-            if (depth >= kMaxDepth) { c.pc = 0x00100388u; return; }
-            unit_0000(c, 69u, depth + 1u);
-            if (c.pc != 0x0010243Cu) return;
-            goto L_0010243C;
-        }
-    }
-"""
-    # A snapshot can resume inside a completed name copy, append or lookup from
-    # the previous loader. Its saved logical name and out-size are still live.
-    probes = (0x1022c0, 0x1022d0, 0x1022dc, 0x102334, 0x10233c, 0x10234c,
-              0x102358, 0x102398, 0x1023a4, 0x1023e4, 0x1023f0, 0x102400,
-              0x102410, 0x102488, 0x102490, 0x1024a0)
-    body += ''.join(f'L_{pc:08X}:\n' for pc in probes)
-    body += """    {
-        const auto source = ps2::at1_archive_io::resolve(ps2::at1_archive_io::packed_members, c.r[17].w[0]);
-        set32(c.r[4], source.root_name);
-        c.r[5].d[0] = c.r[18].d[0];
-        set32(c.r[6], 0u);
-        set32(c.r[16], source.member_row);
-        const auto resume = source.member_row ? (source.compressed ? 0x00102388u : 0x001023D4u)
-                                              : (source.compressed ? 0x001024B0u : 0x001024D8u);
-        c.budget -= 10;
-        c.r[31].sd[0] = resume;
-        if (depth >= kMaxDepth) { c.pc = 0x0010257Cu; return; }
-        unit_0000(c, 334u, depth + 1u);
-        if (c.pc != resume) return;
-        switch (resume) {
-        case 0x00102388u: goto L_00102388;
-        case 0x001023D4u: goto L_001023D4;
-        case 0x001024B0u: goto L_001024B0;
-        default: goto L_001024D8;
-        }
-    }
-L_0010243C:
-    if (!ps2::at1_native_resources::session().finish(c))
-        throw std::runtime_error("missing native resource allocator continuation");
-    goto L_001024D8;
-"""
-    body += block(text, 0x102388, 0x102398) + block(text, 0x1023d4, 0x1023e4)
-    body += block(text, 0x1024b0, 0x1024f0)
-    entries = [int(pc, 16) for pc in re.findall(r'^L_([0-9A-F]{8}):', body, re.M)]
-    return replace_bound_span(text, '0000', 0x102298, 0x1024f0, body, *entries)
 
 
 def transform(stage, elf, *, runtime=None):
@@ -580,41 +257,15 @@ def transform(stage, elf, *, runtime=None):
     data = elf.read_bytes()
     image = profiles.validate_elf(data, PROFILE)
     actual = input_binding(files, data, image)
-    text=files[OWNER].decode('utf-8')
     allocator_unit = Path(OWNER).stem
-    text = instrument_resource_loader(text)
     transformed=dict(files)
-    transformed['at1_pack_members.hpp'] = packed_index(image)
-    text = instrument_packed_lookup(text)
-    transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n'+text).encode()
-    transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
     transformed[QMAP_FIELD_OWNER]=instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode()).encode()
-    transformed[ACTOR_UPDATE_OWNER]=instrument_actor_update(transformed[ACTOR_UPDATE_OWNER].decode()).encode()
     for owner in field_rooms.SPANS:
         transformed[owner]=field_rooms.instrument(
             transformed[owner].decode(),owner,verify_text=False).encode()
     transformed[QMAP_OWNER]=instrument_qmap_atlas(files[QMAP_OWNER].decode()).encode()
-    transformed[WORLD_FREE_OWNER]=instrument_world_free(files[WORLD_FREE_OWNER].decode()).encode()
-    transformed[FIELD_CAMERA_OWNER]=instrument_field_camera(files[FIELD_CAMERA_OWNER].decode()).encode()
-    transformed[LOOK_AT_CAMERA_OWNER]=instrument_look_at_camera(files[LOOK_AT_CAMERA_OWNER].decode()).encode()
-    for owner,*_ in SPRITE_SPANS:
-        transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
-    event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
-    event_source = instrument_hotaru_admission(event_source)
-    transformed[EVENT_VM_OWNER] = event_source.encode()
-    transformed[EVENT_VM_OWNER] = instrument_shurelia_school(
-        transformed[EVENT_VM_OWNER].decode(), image).encode()
     for unit in room_objects.SPANS:
         transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, image).encode()
-    # The room-object proof covers the debug range in unit 002A before the
-    # distinct NPC author is replaced. Keep both substitutions on that unit.
-    for owner in (SCENE_OWNER, ACTOR_DEBUG_OWNER):
-        transformed[owner]=instrument_scene_registry(transformed[owner].decode(), owner).encode()
-    owner = ACTOR_INDEX_CALLER[0]
-    transformed[owner] = instrument_field_interaction(transformed[owner].decode()).encode()
-    transformed['unit_007B.cpp'] = instrument_rest_talk_completion(transformed['unit_007B.cpp'].decode()).encode()
-    for owner in LEAF_TRANSACTIONS:
-        transformed[owner] = instrument_leaf_wallet(transformed[owner].decode(), owner).encode()
     for unit in room_tick.SPANS:
         transformed[unit] = room_tick.instrument_unit(transformed[unit].decode(), unit).encode()
     for unit in room_geometry.SPANS:
@@ -627,13 +278,12 @@ def transform(stage, elf, *, runtime=None):
         transformed[unit] = battle_admission.instrument(transformed[unit].decode(), unit).encode()
     for unit in battle_effect_identity.SPANS:
         transformed[unit] = battle_effect_identity.instrument(transformed[unit].decode(), unit).encode()
-    battle_result_owner = 'unit_0038.cpp'
-    transformed[battle_result_owner] = instrument_battle_result_roster(
-        transformed[battle_result_owner].decode(), image).encode()
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
-        assets={name: sha(transformed[name]) for name in ('at1_pack_members.hpp', 'at1_display_bindings.hpp', 'at1_field_coverage_bindings.hpp')},
+        assets={name: sha(transformed[name]) for name in (
+            'at1_pack_members.hpp', 'at1_resource_binding.hpp', 'at1_display_bindings.hpp',
+            'at1_field_coverage_bindings.hpp')},
         hooks=RESOURCE_HOOKS,
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},

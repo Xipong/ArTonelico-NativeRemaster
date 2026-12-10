@@ -1,7 +1,7 @@
 """Bind HSE scaling and the original private billboard authors."""
 from hashlib import sha256
 
-from instrument_screen_font_units import exact
+from aot_stage import replace_once as exact
 
 
 PRIVATE_PRODUCERS = {

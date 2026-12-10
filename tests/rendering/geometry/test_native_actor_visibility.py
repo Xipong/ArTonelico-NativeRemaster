@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import pytest
-from native_compilation_fixture import assert_raw_mutations_rejected, compilation
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation, planned_sources
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -20,7 +20,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
     sys.path.insert(0, str(ROOT / 'tools'))
     from aot_stage import ELF_SIZE, ELF_SHA256
     from ui_source_oracle import wide_features
-    import instrument_scene_units as scene
+    from aot_stage import source_block as block
     import instrument_texture_residency_units as residency
     import instrument_authored_effect_units as effects
     import instrument_hse_transform as hse_transform
@@ -31,7 +31,8 @@ def test_original_actor_visibility_and_packets(tmp_path):
     raw = {n: product.original[n].decode() for n in ('unit_0009.cpp', 'unit_000A.cpp')}
     _, observed = wide_features(raw=Path(generated), elf=elf)
     modified = {n: observed[n].decode() for n in raw}
-    motion = {n: scene.instrument_sprite_capture(s, n) for n, s in modified.items()}
+    native = planned_sources(Path(generated), elf, ('widescreen', 'resource'))
+    motion = {n: native[n] for n in modified}
     mutations = []
     for owner, source in raw.items():
         assert modified[owner] == product.files[owner].decode()
@@ -57,13 +58,14 @@ def test_original_actor_visibility_and_packets(tmp_path):
     field_unit='unit_002D.cpp'
     raw_field=(Path(generated)/field_unit).read_text()
     from game_source_bindings import ElfImage
-    _, update_begin, update_end, _, update_elf = scene.ACTOR_UPDATE_SPAN
+    update_begin, update_end = 0x1b427c, 0x1b4400
+    update_elf = 'c93e71e4c67f5aca55ee2afaea3974a4b449da3913223d218907d84eaa965360'
     assert hashlib.sha256(ElfImage(data).read(update_begin, update_end-update_begin)).hexdigest()==update_elf
-    updated_field=scene.instrument_actor_update(raw_field)
+    updated_field=native[field_unit]
     for changed in (updated_field, raw_field.replace('L_001B43EC:\n','L_001B43EC:\n    c.budget -= 1;\n')):
         mutations.append((field_unit, changed.encode()))
     for name,text in (('original_actor_update',raw_field),('native_actor_update',updated_field)):
-        tick=scene.block(text,update_begin,update_end)
+        tick=block(text,update_begin,update_end)
         tick=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                     r'ps2::observe_actor_update(c, \1);',tick)
         output+='namespace '+name+' { using namespace ps2; void run(Cpu &c) {\n'+tick+'} }\n'

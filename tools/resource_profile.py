@@ -31,7 +31,7 @@ BUILD_INPUTS = (
     'native/at1_resource_identity.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/aot_stage.py', PRODUCER_FILE, 'tools/game_source_bindings.py', 'tools/native_sources.py',
-    'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/native_graphics_plan.py', 'tools/instrument_native_capture_units.py',
+    'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py', 'tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 'tools/instrument_native_capture_units.py',
     'tools/instrument_battle_targets.py',
     'tools/instrument_battle_initiative.py',
     'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
@@ -45,7 +45,7 @@ EDIT_INPUTS = ('tools/edit_native_resources.py',)
 RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
     'native/at1_event_script.hpp', 'native/at1_event_script.cpp', 'native/at1_event_executor.cpp',
-    'native/at1_event_state.hpp',
+    'native/at1_event_state.hpp', 'native/at1_campaign_source.hpp',
     'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp', 'native/at1_movie_read_source.hpp',
     'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
     'native/at1_leaf_wallet.hpp',

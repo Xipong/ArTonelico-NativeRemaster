@@ -3,6 +3,7 @@
 #include "at1_resource_manifest.hpp"
 #include "at1_resource_identity.hpp"
 #include "at1_resource_package.hpp"
+#include "at1_archive_io.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -53,4 +54,24 @@ private:
     std::array<Pending, 64> pending_{};
 };
 Session &session();
+std::uint32_t begin_source(Cpu &);
+void finish_source(Cpu &);
+
+template<class Allocate, class PackedLzr, class Packed, class RootLzr, class Root>
+unsigned load_source(Cpu &cpu, unsigned entry, std::span<const at1_archive_io::PackedMember> members,
+                     Allocate allocate, PackedLzr packed_lzr, Packed packed, RootLzr root_lzr, Root root) {
+    if (entry == 0x102298 && begin_source(cpu)) return allocate() ? 0x10243c : 0;
+    const auto source = at1_archive_io::resolve(members, cpu.r[17].w[0]);
+    cpu.r[4].sd[0] = static_cast<std::int32_t>(source.root_name);
+    cpu.r[5].d[0] = cpu.r[18].d[0];
+    cpu.r[6].d[0] = 0;
+    cpu.r[16].sd[0] = static_cast<std::int32_t>(source.member_row);
+    cpu.budget -= 10;
+    if (source.member_row) {
+        if (source.compressed) return packed_lzr() ? 0x102388 : 0;
+        return packed() ? 0x1023d4 : 0;
+    }
+    if (source.compressed) return root_lzr() ? 0x1024b0 : 0;
+    return root() ? 0x1024d8 : 0;
+}
 }

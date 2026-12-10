@@ -20,18 +20,16 @@ PINS = {
 
 def battle_stage_binding(tmp_path, elf_path, generated):
     sys.path.insert(0, str(ROOT / 'tools'))
-    from instrument_field_rooms import instrument
-    from instrument_scene_units import block, instrument_world_free
-    import resource_profile as profile
-
-    image = profile.validate_elf(Path(elf_path).read_bytes(), profile.load_profile())
+    from native_compilation_fixture import compilation
+    from aot_stage import source_block as block
     root = Path(generated)
     battle = (root / 'unit_0033.cpp').read_bytes()
     assert hashlib.sha256(battle).hexdigest() == 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b'
     battle = battle.decode()
     scene = (root / 'unit_0037.cpp').read_text()
-    owned = instrument(scene, 'unit_0037.cpp', image)
-    free = instrument_world_free((root / 'unit_00B6.cpp').read_text(), image)
+    product = compilation('resource', raw=root, elf=Path(elf_path))
+    owned = product.files['unit_0037.cpp'].decode()
+    free = product.files['unit_00B6.cpp'].decode()
 
     def body(unit, first, last):
         return block(unit, first, last).split('\n', 1)[1]
@@ -128,9 +126,8 @@ def test_field_camera_pose_matches_raw_constructor(tmp_path):
     # Keep both real writers and their target setter, with the production
     # hooks in place at the two continuations seen in the Viola trace.
     sys.path.insert(0, str(ROOT / 'tools'))
-    from instrument_scene_units import instrument_field_camera
-    field = instrument_field_camera(units['unit_0028.cpp'])
-    from native_compilation_fixture import compilation
+    from native_compilation_fixture import compilation, planned_sources
+    field = planned_sources(Path(generated), Path(elf), ('resource',))['unit_0028.cpp']
     product = compilation('resource', raw=Path(generated), elf=Path(elf))
     for first, last in ((0x1a271c, 0x1a27c4), (0x1a3024, 0x1a30d0), (0x1a31a4, 0x1a3264)):
         assert span('unit_0028.cpp', first, last, instrumented=field) == span(

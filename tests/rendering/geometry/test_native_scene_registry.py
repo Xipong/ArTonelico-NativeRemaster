@@ -5,8 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from aot_slices import block, unit_file
-from native_compilation_fixture import assert_raw_mutations_rejected, compilation
+from native_compilation_fixture import assert_raw_mutations_rejected, planned_sources
 ROOT=Path(__file__).resolve().parents[3]
 
 def test_native_scene_registry_actual_aot(tmp_path):
@@ -15,14 +14,15 @@ def test_native_scene_registry_actual_aot(tmp_path):
     if not generated or not elf.is_file():
         import pytest
         pytest.skip('original AT1_GENERATED and AT1_ELF required')
-    product = compilation('resource', raw=Path(generated), elf=elf)
-    caller, owner = unit_file(0x1c7bc8), unit_file(0x1aed48)
-    files = product.original
+    sys.path.insert(0,str(ROOT/'tools'))
+    from aot_stage import source_block as block
+    caller, owner = 'unit_0031.cpp', 'unit_002B.cpp'
+    files = {name: (Path(generated) / name).read_bytes() for name in (owner, caller)}
     bad_caller = files[caller].replace(b'L_001C7BC8:\n', b'L_001C7BC8:\n    c.budget -= 1;\n', 1)
     assert bad_caller != files[caller]
     mutations = [(caller, bad_caller)]
     source = files[owner].decode()
-    transformed=product.files[owner].decode()
+    transformed = planned_sources(Path(generated), elf, ('resource',))[owner]
     for bad in (transformed,source.replace('L_001AF104:\n','L_001AF104:\n    c.budget -= 1;\n')):
         mutations.append((owner, bad.encode()))
     assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(generated), elf=elf)

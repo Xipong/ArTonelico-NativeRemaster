@@ -10,6 +10,26 @@
 #include <stdexcept>
 
 namespace ps2::at1_native_resources {
+std::uint32_t begin_source(Cpu &c) {
+    const auto bytes = session().prepare(c);
+    c.r[29].sd[0] = static_cast<std::int32_t>(c.r[29].w[0] - 304u);
+    for (unsigned i = 0; i < 3; ++i) st64(c.r[29].w[0] + 272u + 8u * i, c.r[16 + i].d[0]);
+    st64(c.r[29].w[0] + 296u, c.r[31].d[0]);
+    c.r[17].d[0] = c.r[4].d[0];
+    c.r[18].d[0] = c.r[5].d[0];
+    if (bytes) {
+        c.r[4].d[0] = 16;
+        c.r[5].sd[0] = static_cast<std::int32_t>(bytes);
+        c.budget -= 14;
+    }
+    return bytes;
+}
+
+void finish_source(Cpu &c) {
+    if (!session().finish(c))
+        throw std::runtime_error("missing native resource allocator continuation");
+}
+
 namespace {
 bool ram(std::uint32_t p,std::uint32_t n) { return p && p<kRamSize && n<=kRamSize-p; }
 bool overlap(std::uint32_t a,std::uint32_t an,std::uint32_t b,std::uint32_t bn) {

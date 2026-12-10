@@ -1,7 +1,7 @@
 """Transfer the complete projected HSE part loop after its material owners bind."""
 from hashlib import sha256
 
-from instrument_screen_font_units import exact, retired
+from aot_stage import replace_once as exact, retired_labels
 
 
 def label(pc):
@@ -16,7 +16,7 @@ def scope(text, first, last):
 
 
 def dead(source,live):
-    return retired(source, live).replace('Retired font graphics continuation','Retired HSE part continuation')
+    return retired_labels(source, live, 'throw std::runtime_error("Retired HSE part continuation");', leading_newline=True)
 
 
 def instrument_unit(name,text):

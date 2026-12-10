@@ -77,4 +77,14 @@ inline void indexed_quad(Cpu &c,unsigned record,bool captured) {
     }
     at1_primitive_source::detail::publish(c,result);c.budget-=113;
 }
+inline bool captured_indexed_quad(Cpu &c) {
+    if(std::int16_t(ld16(c.r[5].w[0]+4))!=4)return false;
+    indexed_quad(c,c.r[5].w[0],true);c.pc=c.r[31].w[0];return true;
+}
+inline void finish_indexed_quad(Cpu &c) {
+    indexed_quad(c,c.r[17].w[0],false);
+    c.r[16].d[0]=ld64(c.r[29].w[0]);c.r[17].d[0]=ld64(c.r[29].w[0]+8);
+    c.r[31].d[0]=ld64(c.r[29].w[0]+16);
+    c.r[29].sd[0]=std::int32_t(c.r[29].w[0]+32);c.pc=c.r[31].w[0];
+}
 } // namespace ps2::at1_surface_geometry_source

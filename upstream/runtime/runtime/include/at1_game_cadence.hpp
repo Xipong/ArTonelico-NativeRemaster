@@ -168,6 +168,12 @@ inline unsigned scanlines() noexcept {
     if(!clock.scan_started)return 0;
     return unsigned(((now()-clock.scan_origin)/hblank_cycles())&0xffffu);
 }
+inline void publish_scan_interrupt(Cpu &c) {
+    frame_finish_source::authenticate();st32(c.r[28].w[0]-17236u,scanlines());
+}
+inline void seed_scan_counter(Cpu &c) {
+    frame_finish_source::authenticate();set32(c.r[4],scanlines());
+}
 
 inline void increment_campaign() noexcept {
     constexpr unsigned max_ticks=0x0cdfe5c4;

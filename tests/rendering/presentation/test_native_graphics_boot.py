@@ -4,25 +4,24 @@ import re
 
 import pytest
 
-from aot_slices import block, entry_pc_function, pc_function
-from native_compilation_fixture import compilation
+from aot_slices import entry_pc_function, pc_function
+from native_compilation_fixture import planned_sources
 from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
 
 
 def extract(raw, elf, out):
     boot = load_stage('instrument_graphics_boot_units')
-    cadence = load_stage('instrument_frame_finish_units')
+    cadence = planned_sources(raw, elf, ('resource', 'screen'), output=out.parent)
     data = elf.read_bytes()
-    product = compilation('resource', raw=raw, elf=elf)
-    sources = {name: product.original[name].decode() for name in set(boot.SPANS)|{'unit_008F.cpp','unit_0002.cpp'}}
+    sources = {name: (raw/name).read_text() for name in set(boot.SPANS)|{'unit_008F.cpp','unit_0002.cpp'}}
     transformed = {name: boot.instrument_unit(name, source, data) for name, source in sources.items()}
-    transformed[boot.OWNER] = cadence.instrument_unit(boot.OWNER, transformed[boot.OWNER], data)
+    transformed[boot.OWNER] = boot.instrument_unit(boot.OWNER, cadence[boot.OWNER], data)
     sdk = sources['unit_008F.cpp']
     material = sources['unit_008D.cpp']
     parts = {
         'main': boot.block(transformed[boot.OWNER], 0x106320, 0x10694c),
-        'publish': block(product.files['unit_008F.cpp'].decode(), 0x33ef60, 0x33efc0),
-        'crt': block(sdk, 0x33cff0, 0x33d190),
+        'publish': boot.block(cadence['unit_008F.cpp'], 0x33ef60, 0x33efc0),
+        'crt': boot.block(sdk, 0x33cff0, 0x33d190),
         'allocation': boot.block(transformed['unit_0000.cpp'], 0x10063c, 0x100940),
         'release': boot.block(transformed['unit_0014.cpp'], 0x1509d0, 0x150a08),
         'descriptors': boot.block(transformed['unit_0003.cpp'], 0x10d1ec, 0x10d3b4),
@@ -36,7 +35,6 @@ def extract(raw, elf, out):
         name=f'unit_{unit}.cpp'
         parts['retired_'+unit] = ''.join(boot.block(transformed[name],a,b) for a,b,*_ in boot.SPANS[name])
     callees = sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,', ''.join(parts.values()))))
-    (out.parent / 'at1_display_bindings.hpp').write_bytes(product.files['at1_display_bindings.hpp'])
     lines = [boot.prefix(data), '#include "at1_display_bindings.hpp"', 'namespace proof {']
     lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in callees]
     lines += ['}', 'namespace oracle { using namespace ps2;using namespace proof;']

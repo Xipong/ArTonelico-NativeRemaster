@@ -9,6 +9,8 @@ import shutil
 import subprocess
 
 import pytest
+from aot_slices import block, unit_file
+from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[2]
 INCLUDE = ROOT / 'upstream/runtime/runtime/include'
@@ -67,14 +69,11 @@ def test_field_retail_decoder(tmp_path):
     cpp_consumer(src,tmp_path,elf)
 
 
-def test_field_collision_retail_queries(tmp_path, monkeypatch):
+def test_field_collision_retail_queries(tmp_path):
     elf, raw = private_inputs()
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_resource_units as resources
-
-    original = (raw / resources.COLLISION_OWNER).read_text()
-    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
-    resources.instrument_field_collision(original, image)
+    product = compilation('resource', raw=raw, elf=elf)
+    original = product.original['unit_0027.cpp'].decode()
+    assert b'at1_field_collision_source::point_height' in product.files['unit_0027.cpp']
     height = part((raw / 'unit_0029.cpp').read_text(), 0x1A6320, 0x1A64F4)
     queries = part(original, 0x19F818, 0x19FBA8)
     template = (ROOT / 'tests/input/field_collision_oracle.cpp.in').read_text()
@@ -83,15 +82,11 @@ def test_field_collision_retail_queries(tmp_path, monkeypatch):
     cpp_consumer(src, tmp_path, elf)
 
 
-def test_field_collision_retail_support(tmp_path, monkeypatch):
+def test_field_collision_retail_support(tmp_path):
     elf, raw = private_inputs()
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_resource_units as resources
-
-    original = (raw / resources.FIELD_SUPPORT_OWNER).read_text()
-    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
-    resources.instrument_field_support(original, image)
-
+    product = compilation('resource', raw=raw, elf=elf)
+    original = product.original['unit_0029.cpp'].decode()
+    assert b'at1_field_collision_source::support' in product.files['unit_0029.cpp']
     source = ''.join(part(original, lo, hi) for lo, hi in (
         (0x1A5E74, 0x1A6010), (0x1A6060, 0x1A64F4), (0x1A6668, 0x1A76BC),
     ))
@@ -111,17 +106,9 @@ def test_field_collision_retail_support(tmp_path, monkeypatch):
                    .replace('@TRIGONOMETRY@', trig))
     cpp_consumer(src, tmp_path, elf, avx=True)
 
-def test_retail_room_object_membership(tmp_path, monkeypatch):
+def test_retail_room_object_membership(tmp_path):
     elf, raw = private_inputs()
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_resource_units as resources
-
-    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
-    units = resources.room_objects
-    native = {}
-    for name in units.SPANS:
-        native[name] = units.instrument_unit((raw / name).read_text(), name, image)
-
+    product = compilation('resource', raw=raw, elf=elf)
     spans = ((0x1B16A8, 0x1B18DC), (0x1B1B74, 0x1B1FD8), (0x1B23E4, 0x1B2420),
              (0x1B2DA8, 0x1B2DF8), (0x1B0B04, 0x1B0B40))
     original = (raw / 'unit_002C.cpp').read_text()
@@ -129,19 +116,19 @@ def test_retail_room_object_membership(tmp_path, monkeypatch):
     src = tmp_path / 'room-objects-retail.cpp'
     room_unit = 'unit_002F.cpp'
     stock_geometry = (raw / room_unit).read_text()
-    native_geometry = resources.room_geometry.instrument_unit(stock_geometry, room_unit)
+    native_geometry = product.files[room_unit].decode()
     leaves = ((0x1BCA88, 0x1BCF9C), (0x1BD1F8, 0x1BD6AC))
     leaf = ''.join(part(stock_geometry, *span) for span in leaves)
     native_leaf = ''.join(part(native_geometry, *span) for span in leaves).replace('L_', 'native_')
     src.write_text(template.replace('@CELL_CONTACT@', leaf)
                    .replace('@NATIVE_CELL_CONTACT@', native_leaf)
                    .replace('@ORIGINAL@', ''.join(part(original, *span) for span in spans))
-                   .replace('@NATIVE@', ''.join(part(native['unit_002C.cpp'], *span) for span in spans)))
+                   .replace('@NATIVE@', ''.join(part(product.files['unit_002C.cpp'].decode(), *span) for span in spans)))
     cpp_consumer(src, tmp_path, elf)
 
 
 @pytest.mark.parametrize('hotaru', [False, True], ids=['movement', 'hotaru-refusal'])
-def test_retail_field_movement(tmp_path, monkeypatch, hotaru):
+def test_retail_field_movement(tmp_path, hotaru):
     elf, raw = private_inputs()
     extra_args, extra_sources = [], []
     if hotaru:
@@ -168,27 +155,12 @@ def test_retail_field_movement(tmp_path, monkeypatch, hotaru):
         grid_path.write_bytes(grid)
         extra_args = [event, grid_path]
         extra_sources = [ROOT / 'native/at1_event_script.cpp', ROOT / 'upstream/runtime/engine/event.cpp']
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_resource_units as resources
-
-    image = resources.profiles.validate_elf(elf.read_bytes(), resources.PROFILE)
-    movement = resources.field_movement
-    files = {name: (raw / name).read_bytes() for name in movement.SPANS}
-    rules = movement.validate(files, image)
-    for unit, encoded in files.items():
-        source = encoded.decode()
-        if unit in (resources.SCENE_OWNER, resources.ACTOR_DEBUG_OWNER):
-            source = resources.instrument_scene_registry(source, unit)
-        if unit == resources.FIELD_SUPPORT_OWNER:
-            source = resources.instrument_field_support(source, image)
-        if unit in resources.room_objects.SPANS:
-            source = resources.room_objects.instrument_unit(source, unit, image)
-        result = movement.instrument_unit(source, unit, rules)
-        for lo, _, adapter in movement.SPANS[unit]:
-            if adapter:
-                assert f'{movement.API}::{adapter}(c);' in result
-            else:
-                assert f'L_{lo:08X}:\n    set32' not in result
+    from native_field_plan import COVERAGE
+    product = compilation('resource', raw=raw, elf=elf)
+    for pc, method in ((0x1A3B4C, 'sweep'), (0x1A4954, 'strict_terrain_obstacle'),
+                       (0x1A4CAC, 'attempt_step'), (0x1A504C, 'classify'), (0x1A5D00, 'edge_displacement'),
+                       (0x1A64F4, 'ramp_join'), (0x1B1434, 'wall_covered'), (0x1B268C, 'overlaps_dynamic_volumes')):
+        assert f'ps2::at1_field_movement_source::{method}(c);'.encode() in product.files[unit_file(pc)]
 
     spans = {
         '0028': [(0x1A3B4C, 0x1A4000)],
@@ -211,7 +183,7 @@ def test_retail_field_movement(tmp_path, monkeypatch, hotaru):
 
     def replay_unit(unit, intervals):
         source = (raw / f'unit_{unit}.cpp').read_text()
-        body = ''.join(movement.original_span(source, lo, hi) for lo, hi in intervals)
+        body = ''.join(block(source, lo, None if hi == 0x1A4000 else hi) for lo, hi in intervals)
         labels = set(re.findall(r'^L_[0-9A-F]{8}:', body, re.M))
         cases = ''.join(line + '\n' for line in source.splitlines()
                         if (match := re.fullmatch(r'    case \d+u: goto (L_[0-9A-F]{8});', line))
@@ -245,7 +217,7 @@ def test_retail_field_movement(tmp_path, monkeypatch, hotaru):
         template = template[:template.index('int main(int argc')] + Path(__file__).with_name('hotaru_refusal.cpp.in').read_text()
     src = tmp_path / 'field-motion-retail.cpp'
     src.write_text(template.replace('@ORIGINAL_UNITS@', original)
-                   .replace('@RULES@', movement.native_rules_source(rules)))
+                   .replace('@RULES@', product.files[COVERAGE].decode()))
     cpp_consumer(src, tmp_path, elf, *extra_args, avx=True, extra_sources=extra_sources)
 
 

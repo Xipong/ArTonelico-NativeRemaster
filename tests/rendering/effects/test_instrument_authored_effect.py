@@ -9,7 +9,6 @@ from native_compilation_fixture import assert_raw_mutations_rejected, compilatio
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_authored_effect_units as effects
-from instrument_scene_units import ACTOR_SCENE_HOOKS
 
 
 def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path, raw_aot):
@@ -91,7 +90,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     moved = moved.replace(visibility(0x1284f8), visibility(0x128144), 1)
     mutations.append(('unit_000A.cpp', moved))
     changed('unit_000A.cpp', b'::actor_scene::finish_part(c)', b'::actor_scene::begin(c)', source=projected)
-    actor_hook = ACTOR_SCENE_HOOKS[0x127ca4].encode()
+    actor_hook = b'ps2::at1_scene_capture::actor_scene::prepare(c)'
     assert actor_hook in before['unit_0009.cpp'] and actor_hook in after['unit_0009.cpp']
     changed('unit_0009.cpp', actor_hook, actor_hook.replace(b'::actor_scene::prepare(c)', b'::actor_scene::submit(c)'),
             source=before['unit_0009.cpp'])

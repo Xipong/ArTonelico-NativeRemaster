@@ -2,7 +2,7 @@
 
 from hashlib import sha256
 
-from instrument_screen_font_units import retired
+from aot_stage import retired_labels
 
 
 PLAYBACK = (
@@ -30,8 +30,7 @@ def transform(name, text):
             operation = (f'\nL_{start:08X}:\n'
                          f'    ps2::at1_hse_timeline::run<ps2::at1_hse_timeline::Action::{action}>(c);\n'
                          '    return;\n')
-            obsolete = retired(authored, {start}).replace(
-                'Retired font graphics continuation', 'Retired HSE animation continuation')
+            obsolete = retired_labels(authored, {start}, 'throw std::runtime_error("Retired HSE animation continuation");', leading_newline=True)
             text = text.replace(authored, operation + obsolete, 1)
         return header + text
     if name != 'unit_000A.cpp':

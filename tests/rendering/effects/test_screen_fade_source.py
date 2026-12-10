@@ -6,8 +6,6 @@ import shlex
 import subprocess
 import sys
 import pytest
-from aot_slices import block
-from native_compilation_fixture import compilation
 
 ROOT=Path(__file__).resolve().parents[3]
 
@@ -15,9 +13,11 @@ def test_source_fades_match_retail_values(tmp_path):
     raw=Path(os.environ.get('AT1_GENERATED',''))
     if not (raw/'unit_000C.cpp').is_file():
         pytest.skip('requires raw retail AOT in AT1_GENERATED')
-    product = compilation('resource', raw=raw)
-    source=product.original['unit_000C.cpp'].decode()
-    native=product.files['unit_000C.cpp'].decode()
+    sys.path.insert(0,str(ROOT/'tools'))
+    from native_compilation_fixture import planned_sources
+    from aot_stage import source_block as block
+    source=(raw/'unit_000C.cpp').read_text()
+    native=planned_sources(raw, Path(os.environ['AT1_ELF']), ('resource',))['unit_000C.cpp']
     def body(text):
         text=block(text,0x130fd4,0x1311e0)
         text=re.sub(r'unit_0003\(c,\s*249u,\s*depth\s*\+\s*1u\)', 'material(c)',text)

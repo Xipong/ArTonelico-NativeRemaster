@@ -225,6 +225,7 @@ inline void rectangle(Cpu &c) {
 inline void bar(Cpu &c) {
     using namespace detail;
     authenticate(Author::bar);
+    c.r[17].d[0]=c.r[5].d[0];
     const auto source=c.r[17].w[0];
     require(span(source,16),"Native bar source exceeds RAM");
     const auto rgba=ld32(source);

@@ -1,5 +1,5 @@
 """Native renderer ownership at decoded retail source instructions."""
-from aot_stage import ELF_VMA_BIAS
+from native_screen_plan import guard_asset
 from native_service_plan import instruction
 
 
@@ -16,21 +16,9 @@ DISPLAY_SCOPES = (
 DISPLAY_BINDINGS = 'at1_display_bindings.hpp'
 
 
-def display_bindings(image):
-    rows = ['#pragma once', '#include "at1_display_source.hpp"',
-            'namespace ps2::display_binding {']
-    for index, (_, first, last) in enumerate(DISPLAY_SCOPES[1:]):
-        data = image[first - ELF_VMA_BIAS:last - ELF_VMA_BIAS]
-        rows.append(f'inline constexpr std::uint8_t code_{index}[]={{' + ','.join(map(str, data)) + '};')
-    rows += ['inline constexpr at1_display_source::Guard guards[]{']
-    rows += [f'{{0x{first:x}u,code_{index}}},'
-             for index, (_, first, _) in enumerate(DISPLAY_SCOPES[1:])]
-    rows += ['};', 'inline constexpr at1_display_source::Binding binding{guards};', '}']
-    return ('\n'.join(rows) + '\n').encode()
-
-
 def display(plan, image):
-    plan.assets[DISPLAY_BINDINGS] = display_bindings(image)
+    plan.assets[DISPLAY_BINDINGS] = guard_asset(image, 'at1_display_source.hpp', 'display_binding',
+        'at1_display_source', [(first, last) for _, first, last in DISPLAY_SCOPES[1:]])
     plan.replace(0x33ef60, 0x33efc0, instruction(image, 0x33ef60), DISPLAY_BINDINGS,
                  'ps2::at1_display_source::publish', 'cpu', 'symbol:ps2::display_binding::binding')
     plan.before(0x10d21c, instruction(image, 0x10d21c), 'at1_display_source.hpp',
@@ -40,6 +28,8 @@ def display(plan, image):
 def resource_graphics(plan, image):
     display(plan, image)
     hip_textures(plan, image)
+    from native_scene_plan import scene
+    scene(plan, image)
 
 
 def hip_textures(plan, image):
