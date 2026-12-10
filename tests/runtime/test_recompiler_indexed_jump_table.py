@@ -153,10 +153,17 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     elf_fixture(elf)
     image = bytearray(elf.read_bytes())
     struct.pack_into('<2I', image, 0x100 + 0x3ffc, 0x08004010, 0x24c60001)
+    struct.pack_into('<11I', image, 0x200,
+        0x03e0f02d, 0x0c004060, 0x03e0202d, 0x24a50001,
+        0x54c00003, 0x24e70001, 0x25080001, 0x25290001,
+        0x03c0f82d, 0x03e00008, 0x254a0001)
+    struct.pack_into('<3I', image, 0x280, 0x240200aa, 0x03e00008, 0)
     elf.write_bytes(image)
     entries = tmp_path / 'entries.txt'
-    entries.write_text('13ffc\n')
-    rows = [('load', BASE + 0x20, 0x8def0000, 'native_probe::loaded', 'value', 'cpu', 'loaded', 'word:15')]
+    entries.write_text('13ffc\n10100\n')
+    rows = [('load', BASE + 0x20, 0x8def0000, 'native_probe::loaded', 'value', 'cpu', 'loaded', 'word:15'),
+            ('call', 0x10104, 0x0c004060, 'native_probe::called', 'continue', 'cpu', 'pc', 'word:4'),
+            ('before', 0x10114, 0x24e70001, 'native_probe::count_selected', 'continue', 'cpu')]
     for pc in (FIRST + 4, LAST + 4, BASE + 0x4000):
         word = 0x24c60001 if pc == BASE + 0x4000 else 0x24a50001
         rows += [('before', pc, word, 'native_probe::before', 'continue', 'cpu', 'symbol:native_probe::Phase::before'),
@@ -168,7 +175,10 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     plan = tmp_path / 'native.tsv'
     plan.write_text('at1-native-plan-v1\n' + ''.join(
         '\t'.join((kind, f'{pc:08X}', f'{word:08X}', 'native_plan_probe.hpp', *call)) + '\n'
-        for kind, pc, word, *call in rows))
+        for kind, pc, word, *call in rows) +
+        'range\t00010180\t0001018C\tremove\n' + ''.join(
+            f'discard\t{pc:08X}\t{word:08X}\n' for pc, word in
+            ((0x1010c, 0x24a50001), (0x10114, 0x24e70001), (0x10128, 0x254a0001))))
     generated = tmp_path / 'generated'
     subprocess.run([translator, elf, '--entries', entries, '--discover-indexed-jump-tables',
                     '--native-plan', plan, '--out', generated], check=True, timeout=30)
@@ -196,6 +206,9 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     ('include\t00010000\t248EFFF9\t../native_plan_asset.hpp', 'invalid native include'),
     ('owner\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu', 'owner range'),
     ('instruction\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::own\tcontinue\tcpu', 'ordinary control and budget'),
+    ('discard\t00010008\t11E0000D', 'ordinary control and budget'),
+    ('discard\t00010000\t248EFFF9\ndiscard\t00010000\t248EFFF9', 'ordinary control and budget'),
+    ('call\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::called\tcontinue\tcpu', 'one direct call'),
     ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::add<1+2>\tcontinue\tcpu', 'invalid native plan binding'),
     ('range\t00010040\t0001004C\tremove\nreplace\t00010040\t24020099\tnative_plan_probe.hpp\tnative_probe::select_resume\tselect:00070000\tcpu', 'distinct live source targets'),
 ))

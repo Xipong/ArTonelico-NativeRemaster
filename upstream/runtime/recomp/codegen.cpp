@@ -36,10 +36,15 @@ std::string f(std::uint32_t r) { return std::format("c.f[{}]", r); }
 std::string vf(std::uint32_t r) { return std::format("c.vu0.vf[{}]", r); }
 std::string vi(std::uint32_t r) { return std::format("c.vu0.vi[{}]", r); }
 
-const NativeCall *replacement_at(const NativePlan &plan, std::uint32_t pc) {
+const NativeCall *event_at(const NativePlan &plan, std::uint32_t pc, NativeEvent event) {
     if (const auto calls = plan.calls.find(pc); calls != plan.calls.end())
         for (const auto &call : calls->second)
-            if (call.event == NativeEvent::Replace) return &call;
+            if (call.event == event) return &call;
+    return nullptr;
+}
+
+const NativeCall *replacement_at(const NativePlan &plan, std::uint32_t pc) {
+    if (const auto call = event_at(plan, pc, NativeEvent::Replace)) return call;
     if (const auto range = plan.range_at(pc); range && range->owner) return &*range->owner;
     return nullptr;
 }
@@ -390,7 +395,7 @@ private:
                 line("if (" + w(call.condition_register) + " == " + hex(call.condition_value) + ") {");
             if (call.budget) line("c.budget -= " + std::to_string(call.budget) + ";");
             switch (call.result) {
-            case NativeResult::Continue: line(expression + ";"); break;
+            case NativeResult::Continue: if (!expression.empty()) line(expression + ";"); break;
             case NativeResult::ReturnTrue: line("if (" + expression + ") return;"); break;
             case NativeResult::ReturnFalse: line("if (!" + expression + ") return;"); break;
             case NativeResult::Return: line(expression + "; return;"); break;
@@ -705,6 +710,10 @@ private:
         const std::uint32_t t = i.branch_target_of();
         switch (i.op) {
         case Jal:
+            if (const auto call = prefix_.empty() ? event_at(options_.native_plan, a, NativeEvent::Call) : nullptr) {
+                line(std::format("{{ {} {} {}; c.pc = {}; }}", link, slot, native_expression(a, *call), hex(ret)));
+                return;
+            }
             line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret)));
             return;
         case Bltzal: case Bgezal:
@@ -1155,7 +1164,7 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     for (const auto &[pc, bindings] : calls) {
         if (main == translations.end() || !main->program->is_code(pc))
             throw std::runtime_error("native plan instruction is not translated: " + hex(pc));
-        unsigned filters = 0, branches = 0, instructions = 0, replacements = 0;
+        unsigned filters = 0, branches = 0, instructions = 0, replacements = 0, native_calls = 0;
         for (const auto &call : bindings) {
             if (main->image->word(pc) != call.word)
                 throw std::runtime_error("native plan opcode mismatch: " + hex(pc));
@@ -1166,6 +1175,14 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
                      call.budget || call.condition_register < 32 ||
                      (call.result != NativeResult::Continue && call.result != NativeResult::Word)))
                 throw std::runtime_error("native instruction must retain ordinary control and budget: " + hex(pc));
+            if (call.event == NativeEvent::Call) {
+                const auto slot = main->image->word(pc + 4);
+                if (decode(call.word, pc).op != Jal || !slot || !live(pc + 8) || ++native_calls > 1 ||
+                    flow(decode(*slot, pc + 4).op) != Flow::None || call.result != NativeResult::Continue ||
+                    call.budget || call.condition_register < 32 ||
+                    (main->program->is_code(pc - 4) && has_delay_slot(decode(*main->image->word(pc - 4), pc - 4).op)))
+                    throw std::runtime_error("native call requires one direct call with an ordinary delay slot: " + hex(pc));
+            }
             const auto loaded = std::count_if(call.arguments.begin(), call.arguments.end(),
                 [](const NativeArgument &argument) { return argument.kind == NativeValue::Loaded; });
             if (call.event == NativeEvent::Load) {
@@ -1219,6 +1236,7 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
             const auto instruction = decode(*main->image->word(pc), pc);
             const auto kind = flow(instruction.op);
             if (kind != Flow::Branch && kind != Flow::BranchLikely && kind != Flow::Jump && kind != Flow::Call) continue;
+            if (event_at(options.native_plan, pc, NativeEvent::Call)) continue;
             const auto target = instruction.branch_target_of();
             const auto retired = options.native_plan.range_at(target);
             if (retired && !retired->trap && !replacement_at(options.native_plan, target))

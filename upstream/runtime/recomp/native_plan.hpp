@@ -16,7 +16,7 @@ namespace recomp {
 
 // Native integration names guest instructions and ABI values. It never names
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
-enum class NativeEvent { Before, After, Load, Branch, Instruction, Replace, Owner };
+enum class NativeEvent { Before, After, Load, Branch, Instruction, Call, Replace, Owner };
 enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, JumpTrue, JumpFalse, CallTrue, Select, Word, Value, NotValue };
 enum class NativeValue { Cpu, Pc, Depth, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol, GuestCall };
 struct NativeArgument {
@@ -116,6 +116,12 @@ inline NativePlan read_native_plan(const std::string &path) {
             plan.includes[pc].emplace_back(word, values[3]);
             continue;
         }
+        if (values.size() == 3 && values[0] == "discard") {
+            const auto pc = number(values[1], 16);
+            if (pc & 3u) throw std::runtime_error("unaligned native discard");
+            plan.calls[pc].push_back({NativeEvent::Instruction, number(values[2], 16), {}, {}, NativeResult::Continue, {}});
+            continue;
+        }
         if (values.size() == 4 && values[0] == "range") {
             const auto first = number(values[1], 16), end = number(values[2], 16);
             if ((first | end) & 3u || end <= first || (values[3] != "trap" && values[3] != "remove") ||
@@ -137,7 +143,7 @@ inline NativePlan read_native_plan(const std::string &path) {
             continue;
         }
         if (values.size() < 6 || (values[0] != "before" && values[0] != "after" &&
-                                values[0] != "load" && values[0] != "branch" && values[0] != "instruction" &&
+                                values[0] != "load" && values[0] != "branch" && values[0] != "instruction" && values[0] != "call" &&
                                 values[0] != "owner" && values[0] != "replace"))
             throw std::runtime_error("invalid native plan event");
         const auto pc = number(values[1], 16);
@@ -145,6 +151,7 @@ inline NativePlan read_native_plan(const std::string &path) {
                         values[0] == "after" ? NativeEvent::After :
                         values[0] == "branch" ? NativeEvent::Branch :
                         values[0] == "instruction" ? NativeEvent::Instruction :
+                        values[0] == "call" ? NativeEvent::Call :
                         values[0] == "owner" ? NativeEvent::Owner :
                         values[0] == "load" ? NativeEvent::Load : NativeEvent::Replace,
                         number(values[2], 16), values[3], values[4], NativeResult::Continue, {}};

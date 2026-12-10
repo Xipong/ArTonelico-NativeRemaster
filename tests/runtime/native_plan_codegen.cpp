@@ -45,4 +45,19 @@ int main() {
     assert(crossing.pc == kHandlerReturn && crossing.r[2].w[0] == 0x99);
     assert(crossing.r[6].w[0] == 1 && crossing.budget == 95);
     assert(crossing.r[20].w[0] == 1 && crossing.r[21].w[0] == 1);
+    assert(!has_code(0x10180)); // replaced direct call cannot execute its retired callee
+    for (unsigned depth : {0u, kMaxDepth}) for (unsigned taken : {0u, 1u}) {
+        Cpu cpu{};
+        cpu.pc = 0x10100;
+        cpu.r[6].w[0] = taken;
+        cpu.r[31].d[0] = kHandlerReturn;
+        cpu.budget = 100;
+        dispatch(cpu, 0, depth);
+        assert(cpu.pc == kHandlerReturn && cpu.r[2].w[0] == 0x55);
+        assert(cpu.r[4].w[0] == 0x1010c); // source delay sees the newly written link
+        assert(cpu.budget == (taken ? 91 : 89));
+        assert(!cpu.r[5].w[0] && !cpu.r[7].w[0] && !cpu.r[10].w[0]);
+        assert(cpu.r[8].w[0] == !taken && cpu.r[9].w[0] == !taken);
+        assert(cpu.r[21].w[0] == taken); // a discarded likely slot still annuls its observers
+    }
 }

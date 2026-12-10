@@ -62,6 +62,12 @@ class NativePlan:
     def instruction(self, pc, word, header, callee, *arguments, result='continue'):
         self.add(('instruction', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
 
+    def discard(self, pc, word):
+        self.add(('discard', f'{pc:08X}', f'{word:08X}'))
+
+    def call(self, pc, word, header, callee, *arguments):
+        self.add(('call', f'{pc:08X}', f'{word:08X}', header, callee, 'continue', *arguments))
+
     def include(self, pc, word, header):
         self.add(('include', f'{pc:08X}', f'{word:08X}', header))
 
@@ -175,6 +181,8 @@ def plan_for(modes, image, *, stages):
         for event in plan.feature_events:
             if event[0] == 'include':
                 hook = {'event': 'include', 'header': event[3]}
+            elif event[0] == 'discard':
+                hook = {'event': 'discard'}
             elif event[0] == 'transfer':
                 hook = {'event': 'transfer', 'target': event[3], 'arguments': list(event[4:])}
             else:

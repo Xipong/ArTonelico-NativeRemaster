@@ -39,6 +39,11 @@ inline bool retry(ps2::Cpu &cpu) {
 }
 inline bool skip_prefix(ps2::Cpu &cpu) { return cpu.r[4].w[0] == 1; }
 inline void count_selected(ps2::Cpu &cpu) { ++cpu.r[21].d[0]; }
+inline void called(ps2::Cpu &cpu, unsigned pc, unsigned value) {
+    assert(pc == 0x10104 && cpu.r[31].w[0] == 0x1010c && value == 0x1010c);
+    assert(cpu.budget == 97); // link and delay are visible after the original debit
+    cpu.r[2].w[0] = 0x55;
+}
 inline void restore_return(ps2::Cpu &cpu) { cpu.r[31] = cpu.r[30]; }
 inline void finish_wrapped(ps2::Cpu &cpu) {
     restore_return(cpu);
