@@ -751,7 +751,7 @@ void exercise_subpixel_hse_translation(At1VkDevice device) {
     pose->parts={{.offset=28,.image=8,.width=2,.height=side,.x=128,.y=128,.x_scale=4096,.y_scale=4096},
                  {.offset=36,.image=9,.width=2,.height=side,.x=130,.y=128,.x_scale=4096,.y_scale=4096}};
     author::Group source;
-    source.owner=0xcafe32;source.lifetime=1;source.generation=1;source.visual_epoch=1;
+    source.owner=0xcafe32;source.lifetime=1;source.generation=1;source.visual_epoch=1;source.time_ns=0;
     source.surfaces.push_back({{0,0,side,side}});
     source.images={{8,author::Image::Indexed{atlas},1},{9,author::Image::Indexed{green},1}};
     author::Material material;material.depth_write=true;
@@ -777,8 +777,16 @@ void exercise_subpixel_hse_translation(At1VkDevice device) {
         for(unsigned y=0;y<extent;++y)for(unsigned x=0;x<extent;++x) {
             const auto i=y*extent+x;
             const auto expected=x<first || x>=last ? black : x<split ? indexed_red : indexed_green;
-            assert(result.color[i]==expected);
-            assert(result.depth[i]==(x>=first && x<last ? covered : uncovered));
+            if(result.color[i]!=expected || result.depth[i]!=(x>=first && x<last ? covered : uncovered)) {
+                std::cerr<<"subpixel HSE phase="<<phase<<" x="<<x<<" y="<<y
+                    <<" actual RGBA="<<unsigned(result.color[i][0])<<','<<unsigned(result.color[i][1])
+                    <<','<<unsigned(result.color[i][2])<<','<<unsigned(result.color[i][3])
+                    <<" expected RGBA="<<unsigned(expected[0])<<','<<unsigned(expected[1])
+                    <<','<<unsigned(expected[2])<<','<<unsigned(expected[3])
+                    <<" actual depth="<<result.depth[i]<<" expected depth="
+                    <<(x>=first && x<last ? covered : uncovered)<<'\n';
+                throw std::runtime_error("subpixel HSE translation differs from independent coverage");
+            }
         }
         if(phase==0)assert(result.color==original_left.color && result.depth==original_left.depth);
         if(phase==4)assert(result.color==original_right.color && result.depth==original_right.depth);
