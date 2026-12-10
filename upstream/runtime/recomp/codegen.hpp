@@ -17,6 +17,7 @@ struct CodegenOptions {
     std::uint32_t unit_bits = 14;
     std::set<std::uint32_t> probes;
     NativePlan native_plan;
+    std::optional<FixturePlan> fixture_plan;
     bool quiet = false;  // no line on stdout
 };
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include "ps2/os.hpp"
 
 #include <cstdint>
@@ -57,31 +59,83 @@ struct NativePlan {
     }
 };
 
+namespace plan_detail {
+inline std::uint32_t number(const std::string &value, int base) {
+    if (value.empty() || value.size() > 8 || value.find_first_not_of(
+        base == 16 ? "0123456789abcdefABCDEF" : "0123456789") != std::string::npos)
+        throw std::runtime_error("invalid native plan number");
+    return static_cast<std::uint32_t>(std::stoul(value, nullptr, base));
+}
+
+inline bool symbol(const std::string &value) {
+    std::size_t first = 0;
+    while (first < value.size()) {
+        const auto end = value.find("::", first);
+        const auto part = value.substr(first, end - first);
+        if (part.empty() || !(std::isalpha(static_cast<unsigned char>(part[0])) || part[0] == '_') ||
+            part.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
+            return false;
+        if (end == std::string::npos) return true;
+        first = end + 2;
+    }
+    return false;
+}
+
+} // namespace plan_detail
+
+// Diagnostic consumers select source instructions, not generated C++ spans.
+// Each group is an independently bounded program. Edges outside its ranges
+// belong to the fixture's explicit callback, expressed in original guest PCs.
+struct FixturePlan {
+    std::string name, boundary;
+    std::map<std::string, std::vector<std::pair<std::uint32_t, std::uint32_t>>> groups;
+};
+
+inline FixturePlan read_fixture_plan(const std::string &path) {
+    std::ifstream input(ps2::os::path(path));
+    std::string row;
+    if (!input || !std::getline(input, row) || row != "at1-fixture-plan-v1")
+        throw std::runtime_error("invalid fixture plan version");
+    FixturePlan plan;
+    unsigned rows = 0;
+    while (std::getline(input, row)) {
+        if (++rows > 4096 || row.size() > 512) throw std::runtime_error("fixture plan size bound");
+        std::istringstream fields(row);
+        std::vector<std::string> values;
+        for (std::string value; std::getline(fields, value, '\t');) values.push_back(value);
+        if (values.size() == 2 && (values[0] == "namespace" || values[0] == "boundary")) {
+            auto &name = values[0] == "namespace" ? plan.name : plan.boundary;
+            if (!name.empty() || !plan_detail::symbol(values[1])) throw std::runtime_error("invalid fixture symbol");
+            name = values[1];
+        } else if (values.size() == 4 && values[0] == "group" && plan_detail::symbol(values[1]) &&
+                   values[1].find(':') == std::string::npos) {
+            const auto first = plan_detail::number(values[2], 16), end = plan_detail::number(values[3], 16);
+            if ((first | end) & 3u) throw std::runtime_error("unaligned fixture source address");
+            if (first >= end) throw std::runtime_error("reversed fixture source range");
+            plan.groups[values[1]].emplace_back(first, end);
+        } else throw std::runtime_error("invalid fixture plan row");
+    }
+    if (!input.eof() || plan.name.empty() || plan.boundary.empty() || plan.groups.empty())
+        throw std::runtime_error("incomplete fixture plan");
+    for (auto &[name, ranges] : plan.groups) {
+        std::sort(ranges.begin(), ranges.end());
+        std::uint32_t last = 0;
+        for (const auto &[first, end] : ranges) {
+            if (first < last) throw std::runtime_error("overlapping fixture source ranges");
+            last = end;
+        }
+    }
+    return plan;
+}
+
 inline NativePlan read_native_plan(const std::string &path) {
     std::ifstream input(ps2::os::path(path));
     std::string row;
     if (!input || !std::getline(input, row) || row != "at1-native-plan-v1")
         throw std::runtime_error("invalid native plan version");
+    using plan_detail::number;
+    using plan_detail::symbol;
     NativePlan plan;
-    auto number = [](const std::string &value, int base) {
-        if (value.empty() || value.size() > 8 || value.find_first_not_of(
-                base == 16 ? "0123456789abcdefABCDEF" : "0123456789") != std::string::npos)
-            throw std::runtime_error("invalid native plan number");
-        return static_cast<std::uint32_t>(std::stoul(value, nullptr, base));
-    };
-    auto symbol = [](const std::string &value) {
-        std::size_t first = 0;
-        while (first < value.size()) {
-            const auto end = value.find("::", first);
-            const auto part = value.substr(first, end - first);
-            if (part.empty() || !(std::isalpha(static_cast<unsigned char>(part[0])) || part[0] == '_') ||
-                    part.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
-                return false;
-            if (end == std::string::npos) return true;
-            first = end + 2;
-        }
-        return false;
-    };
     auto valid_header = [](const std::string &header) {
         return !header.empty() && header.find("..") == std::string::npos && header.front() != '/' &&
             header.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.") == std::string::npos;

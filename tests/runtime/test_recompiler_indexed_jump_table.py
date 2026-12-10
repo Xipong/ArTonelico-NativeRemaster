@@ -147,8 +147,7 @@ def toolchain(tmp_path_factory):
     return compiler, out
 
 
-def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolchain, tmp_path):
-    compiler, translator = toolchain
+def call_fixture(tmp_path):
     elf = tmp_path / 'native.elf'
     elf_fixture(elf)
     image = bytearray(elf.read_bytes())
@@ -161,6 +160,69 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     elf.write_bytes(image)
     entries = tmp_path / 'entries.txt'
     entries.write_text('13ffc\n10100\n')
+    return elf, entries
+
+
+def test_bounded_code_uses_source_edges_and_delay_slots(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries = call_fixture(tmp_path)
+    plan = tmp_path / 'fixture.tsv'
+    target = tmp_path / 'bounded'
+    command = [translator, elf, '--entries', entries, '--fixture-plan', plan, '--out', target]
+    header = 'at1-fixture-plan-v1\nnamespace\tview\nboundary\tedge\n'
+    for rows, reason in (
+        ('group\ta\t10101\t1012c', 'unaligned'),
+        ('group\ta\t10100\t10108', 'splits a delay slot'),
+        ('group\ta\t10100\t1012c\ngroup\ta\t1010c\t10110', 'overlapping'),
+        ('group\ta\t10100\t20000', 'outside program'),
+        ('group\ta;\t10100\t1012c', 'invalid fixture plan row'),
+    ):
+        plan.write_text(header + rows + '\n')
+        failed = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert failed.returncode == 1 and reason in failed.stderr
+        assert not (target / 'fixture.hpp').exists()
+    plan.write_text(header + 'group\tpartial\t10100\t1012c\n'
+                    'group\tfull\t10100\t1012c\ngroup\tfull\t10180\t1018c\n'
+                    'group\tcrossing\t13ffc\t14004\ngroup\tcrossing\t10040\t1004c\n')
+    subprocess.run(command, check=True, timeout=30)
+    source = tmp_path / 'bounded.cpp'
+    source.write_text(r'''#include "ps2/generated.hpp"
+#include <cassert>
+namespace ps2 { bool preempt(Cpu &) { std::abort(); } }
+int edges;
+void edge(ps2::Cpu &c, unsigned pc, unsigned depth) {
+    assert(pc == 0x10180 && c.r[4].w[0] == 0x1010c && depth == 1);
+    ++edges;
+    c.pc = c.r[31].w[0];
+}
+#include "fixture.hpp"
+int main() {
+    for (auto routine : {view::full, view::partial}) {
+        ps2::Cpu c{};
+        c.budget = 100;
+        c.r[31].d[0] = 0x4242;
+        routine(c, 0, 0);
+        assert(c.pc == 0x4242 && c.r[5].w[0] == 1 && c.r[10].w[0] == 1);
+        assert(c.r[2].w[0] == (routine == view::full ? 0xaau : 0u));
+        assert(c.budget == (routine == view::full ? 86 : 89));
+    }
+    ps2::Cpu c{};
+    c.budget = 100;
+    c.r[31].d[0] = 0x4242;
+    view::crossing(c, 0x13ffc);
+    assert(c.pc == 0x4242 && c.r[6].w[0] == 1 && c.r[2].w[0] == 0x99);
+    assert(c.budget == 95 && edges == 1);
+}
+''')
+    exe = tmp_path / 'consumer'
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-I', RUNTIME/'runtime/include',
+                    '-I', target, source, '-o', exe], check=True, timeout=60)
+    subprocess.run([exe], check=True, timeout=10)
+
+
+def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries = call_fixture(tmp_path)
     rows = [('load', BASE + 0x20, 0x8def0000, 'native_probe::loaded', 'value', 'cpu', 'loaded', 'word:15'),
             ('call', 0x10104, 0x0c004060, 'native_probe::called', 'continue', 'cpu', 'pc', 'word:4'),
             ('before', 0x10114, 0x24e70001, 'native_probe::count_selected', 'continue', 'cpu')]

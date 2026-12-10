@@ -111,6 +111,30 @@ public:
         return rows;
     }
 
+    void write_fixture(std::ostream &out, const std::string &name, std::uint32_t first) {
+        const auto rows = run();
+        const auto &plan = *options_.fixture_plan;
+        for (const auto &header : native_headers_) out << "#include \"" << header << "\"\n";
+        out << "namespace " << plan.name << " { namespace group_" << name << " {\nusing namespace ps2;\n";
+        for (const auto &row : rows)
+            out << "void " << row.function << "(Cpu &, std::uint32_t, std::uint32_t);\n";
+        // Function pointer names suppress ADL into the unbounded game dispatcher.
+        out << "void route(Cpu &, std::uint32_t, std::uint32_t);\n"
+               "constexpr auto dispatch = &route;\n"
+               "constexpr auto call = +[](Cpu &c, std::uint32_t pc, std::uint32_t depth) {\n"
+               "    c.pc = pc; if (depth <= kMaxDepth) route(c, 0, depth);\n};\n"
+            << fixture_units_.str()
+            << "void route(Cpu &c, std::uint32_t, std::uint32_t depth) {\n"
+               "    if (!(c.pc & 3u)) switch (c.pc >> " << options_.unit_bits << ") {\n";
+        for (const auto &row : rows)
+            out << std::format("    case {}: if (auto entry = {}[(c.pc - {}) >> 2]) "
+                               "[[clang::musttail]] return {}(c, entry, depth); break;\n",
+                               row.base >> options_.unit_bits, row.table, hex(row.base), row.function);
+        out << "    }\n    ::" << plan.boundary << "(c, c.pc, depth);\n}\n}\n"
+            << "void " << name << "(ps2::Cpu &c, std::uint32_t pc = 0, std::uint32_t depth = 0) {\n"
+            << "    c.pc = pc ? pc : " << hex(first) << "; group_" << name << "::route(c, 0, depth);\n}\n}\n";
+    }
+
 private:
     std::string unit_name(std::uint32_t u) const { return std::format("{}unit_{:04X}", prefix_, u); }
     std::string table_name(std::uint32_t u) const { return std::format("{}entries_{:04X}", prefix_, u); }
@@ -126,6 +150,7 @@ private:
     // the fetch to the target of the branch before it, which can be the first instruction of unwalked code.
     Insn fetch(std::uint32_t a) const {
         if (p_.is_code(a)) return at(a);
+        if (options_.fixture_plan) return Insn{a, 0, Invalid};
         if ((a & 3u) == 0 && a >= p_.base && a < p_.end)
             if (const auto word = image_.word(a)) return decode(*word, a);
         return Insn{a, 0, Invalid};
@@ -226,21 +251,30 @@ private:
         label_after_slots();
 
         out_.str({});
-        native_headers_.clear();
+        if (!options_.fixture_plan) native_headers_.clear();
         if (prefix_.empty()) for (const auto &[pc, includes] : options_.native_plan.includes)
             if (in_unit(pc)) for (const auto &[word, header] : includes) native_headers_.insert(header);
         native_traps_ = false;
-        out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
-        out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
-        std::vector<std::uint16_t> dense(layout_.size() / 4, 0);
-        for (const auto &[a, id] : ids_[u]) if (live_entry(a)) dense[(a - base_) >> 2] = id;
-        for (std::size_t k = 0; k < dense.size(); ++k) out_ << (k % 32 ? " " : "\n    ") << dense[k] << ",";
-        out_ << "\n};\n\n";
+        if (!options_.fixture_plan) out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
+        if (options_.fixture_plan) {
+            out_ << "constexpr auto " << table_name(u) << " = [] { std::array<std::uint16_t, "
+                 << layout_.size() / 4 << "> ids{};\n";
+            for (const auto &[a, id] : ids_[u])
+                if (live_entry(a)) out_ << "    ids[" << ((a - base_) >> 2) << "] = " << id << ";\n";
+            out_ << "    return ids; }();\n";
+        } else {
+            out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
+            std::vector<std::uint16_t> dense(layout_.size() / 4, 0);
+            for (const auto &[a, id] : ids_[u]) if (live_entry(a)) dense[(a - base_) >> 2] = id;
+            for (std::size_t k = 0; k < dense.size(); ++k) out_ << (k % 32 ? " " : "\n    ") << dense[k] << ",";
+            out_ << "\n};\n\n";
+        }
         out_ << "void " << unit_name(u) << "(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n";
         out_ << "dispatch_entry:\n    switch (entry) {\n";
         for (const auto &[a, id] : ids_[u])
             if (live_entry(a)) out_ << "    case " << id << "u: goto " << label(a) << ";\n";
-        out_ << "    default: bad_entry(c, " << hex(base_) << "); return;\n    }\n";
+        if (options_.fixture_plan) out_ << "    default: throw std::runtime_error(\"invalid bounded entry\");\n    }\n";
+        else out_ << "    default: bad_entry(c, " << hex(base_) << "); return;\n    }\n";
 
         pending_ = 0;
         bool falls = false, skip = false;
@@ -316,6 +350,10 @@ private:
             }
         }
         if (falls) exit_to(end);
+        if (options_.fixture_plan) {
+            fixture_units_ << out_.str() << "}\n\n";
+            return;
+        }
         out_ << "}\n\n}\n";
         std::string includes = native_traps_ ? "#include <stdexcept>\n" : "";
         for (const auto &header : native_headers_) includes += "#include \"" + header + "\"\n";
@@ -363,16 +401,19 @@ private:
             case NativeValue::Constant: expression += hex(argument.value); break;
             case NativeValue::Loaded: expression += loaded; break;
             case NativeValue::Symbol: expression += argument.symbol; break;
-            case NativeValue::GuestCall:
+            case NativeValue::GuestCall: {
                 if (!live_entry(argument.value) || !live_entry(argument.resume))
                     throw std::runtime_error("native callable uses a retired entry");
-                (void)id_of(argument.resume);
+                if (!options_.fixture_plan || p_.is_code(argument.resume)) (void)id_of(argument.resume);
+                const auto invoke = p_.is_code(argument.value) ?
+                    std::format("{}(c, {}u, depth + 1u)", unit_name(layout_.unit_of(argument.value)), id_of(argument.value)) :
+                    std::format("call(c, {}, depth + 1u)", hex(argument.value));
                 expression += std::format("[&]() {{ c.r[31].sd[0] = static_cast<std::int32_t>({}); "
-                    "if (depth < kMaxDepth) {}(c, {}u, depth + 1u); "
+                    "if (depth < kMaxDepth) {}; "
                     "else {{ c.pc = {}; return false; }} return c.pc == {}; }}",
-                    hex(argument.resume), unit_name(layout_.unit_of(argument.value)), id_of(argument.value),
-                    hex(argument.value), hex(argument.resume));
+                    hex(argument.resume), invoke, hex(argument.value), hex(argument.resume));
                 break;
+            }
             }
         }
         return expression + ")";
@@ -403,17 +444,17 @@ private:
                 line(expression + "; c.pc = c.r[31].w[0]; return;");
                 break;
             case NativeResult::Jump:
-                if (call.target <= pc) (void)id_of(call.target);
+                if (call.target <= pc && (!options_.fixture_plan || p_.is_code(call.target))) (void)id_of(call.target);
                 line((expression.empty() ? "" : expression + "; ") + jump(call.target, pc));
                 break;
             case NativeResult::JumpTrue:
             case NativeResult::JumpFalse:
-                if (call.target <= pc) (void)id_of(call.target);
+                if (call.target <= pc && (!options_.fixture_plan || p_.is_code(call.target))) (void)id_of(call.target);
                 line("if (" + std::string(call.result == NativeResult::JumpFalse ? "!" : "") + expression + ") { " +
                      jump(call.target, pc) + " }");
                 break;
             case NativeResult::CallTrue:
-                (void)id_of(call.resume);
+                if (!options_.fixture_plan || p_.is_code(call.resume)) (void)id_of(call.resume);
                 line("if (" + expression + ") { c.r[31].sd[0] = static_cast<std::int32_t>(" + hex(call.resume) + "); " +
                      call_to(call.target, call.resume) + " " + jump(call.resume, pc) + " }");
                 break;
@@ -422,7 +463,7 @@ private:
                 line("switch (" + expression + ") {");
                 line("case 0u: return;");
                 for (auto target : call.targets) {
-                    if (target <= pc) (void)id_of(target);
+                    if (target <= pc && (!options_.fixture_plan || p_.is_code(target))) (void)id_of(target);
                     line("case " + hex(target) + ": " + jump(target, pc));
                 }
                 line("default: throw std::runtime_error(\"Invalid native continuation\"); }");
@@ -1132,7 +1173,7 @@ private:
     bool collecting_{};
     std::set<std::uint32_t> reached_, called_, resumes_;
     std::uint32_t pending_{};
-    std::ostringstream out_;
+    std::ostringstream out_, fixture_units_;
 };
 
 }
@@ -1244,6 +1285,37 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
         }
     }
     fs::create_directories(ps2::os::path(options.output));
+    if (options.fixture_plan) {
+        if (translations.size() != 1 || main == translations.end())
+            throw std::runtime_error("bounded execution requires one main program");
+        std::ostringstream output;
+        output << "#pragma once\n#include \"ps2/generated.hpp\"\n#include <array>\n#include <stdexcept>\n";
+        const auto &source = *main->program;
+        for (const auto &[name, ranges] : options.fixture_plan->groups) {
+            Program group;
+            group.base = ranges.front().first;
+            group.end = ranges.back().second;
+            if (group.base < source.base || group.end > source.end)
+                throw std::runtime_error("fixture range outside program: " + name);
+            group.code.resize((group.end - group.base) / 4);
+            for (const auto &[first, end] : ranges) {
+                if (!live(first)) throw std::runtime_error("fixture entry is not live: " + hex(first));
+                group.entries.insert(first);
+                for (auto pc = first; pc < end; pc += 4) {
+                    if (!source.is_code(pc)) continue;
+                    group.code[(pc - group.base) / 4] = 1;
+                    if (source.entries.contains(pc)) group.entries.insert(pc);
+                }
+            }
+            for (const auto &[first, end] : ranges)
+                if (group.is_code(end - 4) && !group.is_code(end) && !options.native_plan.range_at(end - 4) &&
+                    has_delay_slot(decode(*main->image->word(end - 4), end - 4).op))
+                    throw std::runtime_error("fixture range splits a delay slot: " + hex(end));
+            Generator({main->image, &group, {}, {}, 0, {}}, options).write_fixture(output, name, group.base);
+        }
+        write_generated(ps2::os::path(options.output) / "fixture.hpp", output.str());
+        return;
+    }
     std::ostringstream header, table, modules;
     header << "#pragma once\n\n#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";
     table << "#include \"units.hpp\"\n\nnamespace gen {\n\n";
