@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import resource_profile as profiles
-import instrument_room_objects as room_objects
+from native_field_plan import INTERACTION_CELLS, SCRIPT_VOLUME_QUERIES
 import instrument_room_geometry as room_geometry
 import instrument_room_tick as room_tick
 import instrument_field_rooms as field_rooms
@@ -121,8 +121,6 @@ def input_binding(files, data, image):
     labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in loader_labels}
     sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
     validate_archive(files[OWNER].decode(), image)
-    for unit in room_objects.SPANS:
-        room_objects.instrument_unit(files[unit].decode(), unit, image)
     room_tick.validate(files, image)
     room_geometry.validate(files, image)
     text = files[OWNER].decode('utf-8')
@@ -230,9 +228,9 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     '001BCA88':'query actor clearance against native room geometry',
     '001BD1F8':'query obstruction against native room geometry',
     **{f'{pc:08X}':'query room-volume candidates in the authored interaction cell'
-       for pc, _ in room_objects.INTERACTION_CELLS},
+       for pc, _ in INTERACTION_CELLS},
     **{f'{pc:08X}':'query spatial candidates before the authored room callback'
-       for pc, *_ in room_objects.SCRIPT_VOLUME_QUERIES},
+       for pc, *_ in SCRIPT_VOLUME_QUERIES},
     '003DBF5C':'retire native room and stage ownership at SDK allocation free before coalescing',
     '00342308':'exact battle camera world pose publication after original look-at constructor',
     '001B248C':'opt-in source actor and camera observation begin',
@@ -264,8 +262,6 @@ def transform(stage, elf, *, runtime=None):
         transformed[owner]=field_rooms.instrument(
             transformed[owner].decode(),owner,verify_text=False).encode()
     transformed[QMAP_OWNER]=instrument_qmap_atlas(files[QMAP_OWNER].decode()).encode()
-    for unit in room_objects.SPANS:
-        transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, image).encode()
     for unit in room_tick.SPANS:
         transformed[unit] = room_tick.instrument_unit(transformed[unit].decode(), unit).encode()
     for unit in room_geometry.SPANS:

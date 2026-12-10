@@ -54,6 +54,12 @@ inline bool skip_to_candidate(Cpu& c, unsigned cursor, unsigned empty_cost, std:
     return false;
 }
 
+inline bool finished_volume(Cpu& c, unsigned cursor) {
+    if (cursor != ActiveRoomObjects::slot_count) return false;
+    c.budget += 3; // The exit branch already debits the final cursor advance.
+    return true;
+}
+
 inline bool skip_outside_actor_support(Cpu& c) {
     // The authored receiver rejects outside the disk's rectangular envelope
     // dilated by A104A8 before it projects onto the volume footprint.
