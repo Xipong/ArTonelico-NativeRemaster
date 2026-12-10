@@ -14,7 +14,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_screen_ui_units as native
 import instrument_texture_label_units as labels
-import instrument_ui_text_units as ui
+import native_ui_plan as ui
 
 
 @pytest.fixture(scope='module')

@@ -27,7 +27,8 @@ PROJECT = Path(__file__).resolve().parents[1]
 from native_ui_text_build import ui_text_sources
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_ui_text as comp
-import instrument_ui_text_units as ins
+import native_ui_plan as ins
+from ui_retail_ranges import ITEM_NAMES_AOT
 import compile_native_text_overlay as story
 
 
@@ -69,8 +70,8 @@ def make_slices(folder, output, *, elf_path=ELF):
         '00B5': [(0x3d6f50,0x3d71a0),(0x3d7350,0x3d7508)],
     }
     parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "at1_help_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n']
-    elf = ins.PROFILE.validate(elf_path.read_bytes())
-    parts.append(ins.menu_draw_prefix(ins.PROFILE, elf, ins.system_widget_binding(ins.PROFILE, elf)))
+    ins.PROFILE.validate(elf_path.read_bytes())
+    parts.append('#include "at1_ui_bindings.hpp"\n')
     parts.append('#include "at1_dialogue_pointer.hpp"\n')
     parts.append('namespace gen { using namespace ps2; void fixture_dialogue_packet(Cpu &);\n'
                  'void fixture_balloon_return(Cpu &c,unsigned pc) { '
@@ -535,9 +536,11 @@ class NativeUIConsumerTests(unittest.TestCase):
         product=compilation('ui_text',raw=GENERATED,elf=ELF)
         staged=self.out/'staged'
         receipt=compile_until(staged,'ui_text',raw=GENERATED,elf=ELF)
-        self.assertEqual(receipt['delegated_copies'],['0013F2E8'])
+        self.assertEqual(product.stages['text']['hooks']['0013F2E8']['event'], 'before')
+        self.assertEqual(receipt['assets']['at1_ui_bindings.hpp'],
+                         hashlib.sha256(product.files['at1_ui_bindings.hpp']).hexdigest())
         card_units = {f'unit_{unit}.cpp': predecessor.original[f'unit_{unit}.cpp'].decode()
-                      for unit, *_ in ins.ITEM_NAMES_AOT}
+                      for unit, *_ in ITEM_NAMES_AOT}
         mutations=[]
         for unit, lo, hi, old, new in (
             ('0070', '002C0624', '002C07C8', '+ 332u), c.r[2].w[0]);', '+ 328u), c.r[2].w[0]);'),
@@ -551,39 +554,12 @@ class NativeUIConsumerTests(unittest.TestCase):
                 self.assertNotEqual(original, changed)
                 mutations.append((name,changed.encode()))
         assert_raw_mutations_rejected(self.out,mutations,raw=GENERATED,elf=ELF)
-        # Missing/reordered source-copy observer cannot silently produce an AOT
-        # stage that only passes synthetic direct-C-string tests.
-        marker='    if (ps2::at1_text::observe(c, 0x0013F2E8u)) return;\n'
-        store='    st32((c.r[17].w[0] + 64u), c.r[16].w[0]);\n'
-        for case in ('missing','after-store'):
-            src=predecessor.files['unit_000F.cpp'].decode()
-            changed=src.replace(marker,'',1) if case=='missing' else src.replace(marker+store,store+marker,1)
-            self.assertNotEqual(src,changed)
-            reason = ('missing/duplicate UI delegated source-copy/metric observer/label' if case == 'missing'
-                      else 'requires existing source-copy/metric observer before original instruction')
-            with self.assertRaisesRegex(ValueError, reason):
-                transform_stage(ins,dict(predecessor.files)|{'unit_000F.cpp':changed.encode()},
-                                ELF,original=predecessor.original)
-        # Removing only the specified UI additions must leave every preceding
-        # text, pointer and widescreen statement byte-for-byte intact.
-        original=predecessor.files['unit_000C.cpp']
-        transformed=(staged/'unit_000C.cpp').read_text()
-        inverse=transformed.replace('#include "at1_text_layout.hpp"\n','',1)
-        inverse=inverse.replace(ins.LAYOUT_CALL,'',1).replace('L_00132E24:\n','',1)
-        inverse=inverse.replace('#include "at1_ui_text.hpp"\n','',1)
-        image=ins.PROFILE.validate(self.elf)
-        inverse=inverse.replace(ins.menu_draw_prefix(ins.PROFILE,image,receipt['system_widgets']['binding']),'',1)
-        inverse=inverse.replace(ins.MENU_DRAW,'',1)
-        for _,insertion in ins.DIALOGUE_EDITS.values():
-            self.assertEqual(inverse.count(insertion),1)
-            inverse=inverse.replace(insertion,'',1)
-        for pc in ins.HOOKS:
-            inverse=inverse.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
-        inverse=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', inverse, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
-        self.assertEqual(inverse.encode(),original)
+        # These consumers now share decoded events; there is no mutable
+        # predecessor with a separately ordered UI patch pass.
+        copy = product.stages['text']['hooks']['0013F2E8']
+        self.assertEqual(copy['callee'], 'ps2::at1_text::observe')
+        self.assertEqual(copy['result'], 'return_true')
         with self.assertRaisesRegex(ValueError,'existing output'):product.write(staged)
-        with self.assertRaisesRegex(ValueError,'already'):
-            transform_stage(ins,product.files,ELF,original=product.original)
         command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged/'unit_000C.cpp'])
         consumer=self.out/'ui-consumer'
         write_ui_text_fixture(consumer,raw=GENERATED,elf=ELF)

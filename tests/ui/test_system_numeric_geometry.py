@@ -26,7 +26,7 @@ def test_original_system_number_packets_and_persistent_state(tmp_path):
     if not raw or not elf.is_file():
         pytest.skip('exact private ELF and raw AOT required for the original numeric producer')
     sys.path.insert(0, str(ROOT / 'tools'))
-    import instrument_ui_text_units as ui
+    import native_ui_plan as ui
 
     profile = ui.load_profile()
     image = profile.validate(elf.read_bytes())
@@ -59,7 +59,7 @@ def test_original_system_number_packets_and_persistent_state(tmp_path):
         header += (f'void unit_{unit}(Cpu &c, std::uint32_t e, std::uint32_t d) '
                    f'{{ fixture_external(c, 0x{unit}u, e, d); }}\n')
     for unit, ranges in spans.items():
-        header += consumer_unit(sources[unit], unit, ranges, instrument_list=False)
+        header += consumer_unit(sources[unit], unit, ranges)
     header += '}\n'
     (tmp_path / 'system_numeric_original.hpp').write_text(header)
     program = NativeProgram(

@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_texture_label_units as labels
 import instrument_name_text_units as names
-import instrument_ui_text_units as ui
 import instrument_widescreen_units as wide
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
+from ui_source_oracle import observer_prefix
 
 
 @pytest.fixture(scope='module')
@@ -47,7 +47,7 @@ def test_composed_caption_binding_authenticates_current_sources(predecessor):
 def test_changed_actual_packet_or_owner_is_refused(predecessor, change, tmp_path):
     sources, _, _, product = predecessor
     source = sources['unit_0005.cpp']
-    observer = ui.native_list_insertion()
+    observer = observer_prefix(0x1163e4, product.files, product.original)
     assert source.count(observer) == 1
     if change == 'missing-ui':
         changed = source.replace(observer, '', 1)

@@ -22,7 +22,7 @@ from ui_source_oracle import write_ui_text_fixture
 ELF = Path(os.environ.get("AT1_ELF", ROOT / "game-data/boot.elf"))
 RAW = Path(os.environ.get("AT1_GENERATED", ROOT / "generated"))
 sys.path.insert(0, str(ROOT / "tools"))
-import instrument_ui_text_units as ui
+import native_ui_plan as ui
 from test_native_ui_text import make_slices
 from compile_native_text_overlay import BINDING
 

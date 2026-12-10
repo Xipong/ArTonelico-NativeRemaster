@@ -23,7 +23,6 @@ sys.path.insert(0,str(ROOT/'tools'))
 from native_input_plan import DIALOGUE_UNITS, KEYBOARD_SITES, POINTER_SITES, POINTER_MENU_SITES, FIELD_SITES
 from input_source_profiles import DESKTOP_SOURCES
 from aot_slices import unit_file
-import instrument_ui_text_units as ui_text
 
 
 def load(name, path):
@@ -69,7 +68,6 @@ def test_recipe_ui_authenticates_current_keyboard_observer(transformed):
     owner = 'unit_000F.cpp'
     product = compilation('menu_keyboard')
     sources = {name: product.files[name].decode() for name in (owner, 'unit_0005.cpp')}
-    ui_text.validate_recipe_consumers(sources)
     assert sources[owner].count('menu_keyboard_observe(c, 0x0013CC38u)') == 1
 
 

@@ -931,7 +931,7 @@ class ExportTests(unittest.TestCase):
 root = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(root / 'tools'))
 module = importlib.import_module('instrument_name_text_units')
-ui = importlib.import_module('instrument_ui_text_units')
+ui = importlib.import_module('native_ui_plan')
 compiler = importlib.import_module('native_compilation')
 for imported in (module, ui, compiler):
     assert pathlib.Path(imported.__file__).resolve() == root / 'tools' / (imported.__name__ + '.py')

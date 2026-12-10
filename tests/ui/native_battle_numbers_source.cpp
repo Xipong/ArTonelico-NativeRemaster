@@ -1,4 +1,4 @@
-#include "at1_battle_numbers_source.hpp"
+#include "at1_ui_bindings.hpp"
 #include "at1_text_overlay.hpp"
 #include "ps2/generated.hpp"
 #include "native_image_source_fixture.hpp"
@@ -58,8 +58,7 @@ bool observe(Cpu&,std::uint32_t pc) {
     return false;
 }
 }
-namespace at1_system_menu { int draw_native_list(Cpu&,int){return 0;} }
-constexpr int at1_system_page_binding=0;
+namespace at1_system_menu { int draw_native_list(Cpu&,const PageBinding&){return 0;} }
 void fixture_list_entry(const Cpu &c) {
     if(c.r[16].w[0]==scenario.first() && !ready_captured) {
         ready_ram.assign(g_ram,g_ram+kRamSize);ready_captured=true;

@@ -45,23 +45,19 @@ SPANS = {
 }
 
 
-def caption_inputs(instrument):
-    owner = GENERATED / instrument.ATTACK_CAPTION_UNIT if GENERATED else None
-    composed = (GENERATED if owner and owner.is_file() and
-                instrument.ATTACK_CAPTION_PUBLISH in owner.read_text() else None)
-    raw = RAW or (GENERATED if not composed else None) or RETAIL_RAW
-    return composed, raw
+def caption_inputs():
+    return RAW or GENERATED or RETAIL_RAW
 
 
 def compose_ui_stage(raw, output):
     destination = output / 'ui_text'
     receipt = compile_until(destination, 'ui_text', raw=raw, elf=ELF)
-    assert receipt['attack_caption']['unit'] == 'unit_006E.cpp'
+    assert receipt['ranges']['002B99B4']['end'] == '002B99DC'
     return destination
 
 
 def slices(composed, retail):
-    parts = ['#include "units.hpp"\n#include "at1_ui_text.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n',
+    parts = ['#include "units.hpp"\n#include "at1_ui_text.hpp"\n#include "at1_ui_bindings.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n',
              'void caption_sink(Cpu &, unsigned); void chrome_sink(Cpu &);\n']
     units = {}
     for unit, ranges in SPANS.items():
@@ -96,45 +92,37 @@ class AttackCaption(unittest.TestCase):
 
     @unittest.skipUnless(ELF is not None and ELF.is_file(), 'requires retail ELF and raw AOT fixture')
     def test_changed_original_caption_producers_are_refused(self):
-        instrument = importlib.import_module('instrument_ui_text_units')
-        _, raw = caption_inputs(instrument)
-        owner = raw / instrument.ATTACK_CAPTION_UNIT if raw else None
+        raw = caption_inputs()
+        owner = raw / 'unit_006E.cpp' if raw else None
         if owner is None or not owner.is_file():
             self.skipTest('requires raw AOT fixture')
-        image = instrument.active_profile().validate(ELF.read_bytes())
         stock = owner.read_text()
-        output = instrument.instrument_attack_caption(stock, image)
-        edge = instrument.ATTACK_CAPTION_EDGE
+        edge = '    set32(c.r[16], c.r[16].w[0] + 54u);\n'
         update = 'L_002B9980:\n    set32(c.r[29], c.r[29].w[0] - 32u);'
         mutations=[stock.replace(edge, edge.replace('+ 54u', '+ 55u'), 1),
                    stock.replace(update, update.replace('- 32u', '- 48u'), 1)]
         with tempfile.TemporaryDirectory() as directory:
             for drift in mutations:self.assertNotEqual(drift,stock)
             assert_raw_mutations_rejected(Path(directory),
-                [(instrument.ATTACK_CAPTION_UNIT,drift.encode()) for drift in mutations],raw=raw,elf=ELF)
-        with self.assertRaisesRegex(ValueError, 'duplicate'):
-            instrument.instrument_attack_caption(output,image)
+                [('unit_006E.cpp',drift.encode()) for drift in mutations],raw=raw,elf=ELF)
 
     @unittest.skipUnless(shutil.which('clang++') and ELF is not None and ELF.is_file() and GENERATED,
                          'requires clang++, retail ELF and raw or post-UI AT1_GENERATED')
     def test_retail_caption_producer_and_consumer(self):
         assert GENERATED is not None
-        instrument = importlib.import_module('instrument_ui_text_units')
-        composed, raw = caption_inputs(instrument)
+        raw = caption_inputs()
         self.assertEqual(hashlib.sha256(ELF.read_bytes()).hexdigest(), ELF_SHA256)
         if raw is None or not (raw/'units.hpp').is_file():
             self.skipTest('requires raw AOT consumer inputs')
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            if composed is None:
-                composed = compose_ui_stage(raw, out)
-            owner = (composed/instrument.ATTACK_CAPTION_UNIT).read_text()
+            composed = compose_ui_stage(raw, out)
             code = out / 'caption_aot.cpp'
             code.write_text(slices(composed, raw))
             exe = out / 'caption'
             subprocess.run(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                             '-DCAPTION_AOT', '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
-                            '-I', raw, PROJECT/'tests/ui/native_attack_caption_cpu.cpp', *ui_text_sources(PROJECT), code,
+                            '-I', raw, '-I', composed, PROJECT/'tests/ui/native_attack_caption_cpu.cpp', *ui_text_sources(PROJECT), code,
                             PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_font_raster.cpp',
                             '-Wl,--gc-sections', '-o', exe], check=True, timeout=90)
             subprocess.run([exe, ELF], check=True, timeout=20)

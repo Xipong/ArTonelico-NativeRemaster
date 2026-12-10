@@ -96,7 +96,7 @@ def source_export(tmp_path, monkeypatch):
             shutil.copytree(old, target, dirs_exist_ok=True)
             shutil.rmtree(old)
             setattr(test, label, target)
-        for name in ('tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
+        for name in ('tools/native_ui_plan.py', 'tools/game_source_bindings.py',
                      'tools/source_tree_binding.py', 'tools/input_source_profiles.py',
                      'config/game-bindings/slps-25604-ui.json'):
             ep.put(test.project, name, (ROOT / name).read_bytes())
