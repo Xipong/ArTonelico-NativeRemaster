@@ -1114,14 +1114,14 @@ public:
             // by an assumed 60 Hz update. A repeated cursor is a known hold;
             // forward cursor updates can coalesce before the next hierarchy
             // publication. Traverse exactly the observed number of steps.
-            // Keep the existing event policy for seeks, clip switches, clock
-            // mode changes and topology cuts, and the unbounded clip reader
-            // for samples outside a pair of observed keys.
+            // A clock rate change alone does not invalidate two observed
+            // cursor endpoints. Keep seeks, clip switches and topology cuts
+            // discrete, and the existing clip reader outside a known pair.
             if(event==numeric && !numeric->discrete && numeric!=events_.begin() &&
                numeric->pose && (numeric-1)->pose && game_time_ns<numeric->activation.time_ns) {
                 const auto &left=*(numeric-1);
                 const auto &a=left.pose->clock(),&b=numeric->pose->clock();
-                if(a.clip && a.clip==b.clip && a.start_ns==b.start_ns && a.rate==b.rate &&
+                if(a.clip && a.clip==b.clip && a.start_ns==b.start_ns &&
                    b.frame>=a.frame &&
                    visual_state::ordered(left.activation,numeric->activation) &&
                    game_time_ns>=left.activation.time_ns) {
@@ -1156,7 +1156,10 @@ public:
         // Several authors can run before the EE clock advances. Their final
         // value replaces this key, not the preceding distinct root key.
         parent_=same_time ? ParentMotion{parent_.begin,time,parent_.from,parent.to} : parent;
-        const bool event=cut || clock_.clip!=clock.clip || clock_.start_ns!=clock.start_ns || clock_.rate!=clock.rate;
+        // A hold/resume changes the nominal extrapolation rate, not the
+        // identity of the clip. A known interval must still connect its two
+        // actual cursor values; extrapolating through a hold invents motion.
+        const bool event=cut || clock_.clip!=clock.clip || clock_.start_ns!=clock.start_ns;
         if(events_.empty() || time.time_ns>events_.back().activation.time_ns)
             events_.push_back({time,std::move(pose),parent_,event});
         else {
