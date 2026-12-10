@@ -885,15 +885,39 @@ struct ParentMotion {
     }
 };
 
-// Immutable pose differences, calculated once at a compatible clip switch.
-// The render reader evaluates only the incoming hierarchy. Retained events
-// own offsets rather than an outgoing hierarchy or a chain of blends.
+// Inertial corrections in translation, quaternion logarithm and log-scale.
+// Fit the observed outgoing and incoming local velocities at the switch,
+// then join the incoming trajectory with zero residual value and derivative.
+// The render reader evaluates only one hierarchy; no outgoing clip is kept.
 struct JointPoseOffset {
-    Vector translation{},rotation{origin},scale{1,1,1,0};
+    Vector translation{},rotation{},scale{};
+    Vector translation_tangent{},rotation_tangent{},scale_tangent{};
     unsigned fields{};
 };
+inline Vector inverse_orientation(Vector q) noexcept {
+    for(unsigned axis=0;axis<3;++axis)q[axis]=-q[axis];
+    return q;
+}
+inline std::optional<Vector> normalized_orientation(Vector q) noexcept {
+    if(!scene_camera::detail::finite(q) || scene_camera::detail::dot(q,q,4)<=0)return {};
+    return scene_camera::detail::normalize(q);
+}
+// Log and exp use half-angle coordinates. In a neighborhood of the
+// relative orientation they preserve angular velocity, not Euler rates.
+inline Vector orientation_log(Vector q) noexcept {
+    const auto length=std::sqrt(scene_camera::detail::dot(q,q));
+    const auto factor=length>1.e-8 ? std::atan2(length,double(q[3]))/length : 1.;
+    return {float(q[0]*factor),float(q[1]*factor),float(q[2]*factor),0};
+}
+inline Vector orientation_exp(const Vector &v) noexcept {
+    const auto angle=std::sqrt(scene_camera::detail::dot(v,v));
+    const auto factor=angle>1.e-8 ? std::sin(angle)/angle : 1.;
+    return {float(v[0]*factor),float(v[1]*factor),float(v[2]*factor),float(std::cos(angle))};
+}
 struct PoseTransition {
     static constexpr std::int64_t duration_ns=50'000'000;
+    static constexpr std::int64_t velocity_probe_ns=1'000'000;
+    static constexpr float tangent_scale=float(duration_ns)/velocity_probe_ns;
     scene_source::VisualTime activation;
     std::vector<JointPoseOffset> joints;
     float weight(std::int64_t time) const noexcept {
@@ -901,6 +925,17 @@ struct PoseTransition {
         const auto t=float(double(time-activation.time_ns)/duration_ns);
         const auto rest=1.f-t;
         return rest*rest*(1.f+2.f*t);
+    }
+    float tangent_weight(std::int64_t time) const noexcept {
+        if(time<activation.time_ns || time-activation.time_ns>=duration_ns)return 0.f;
+        const auto t=float(double(time-activation.time_ns)/duration_ns);
+        const auto rest=1.f-t;
+        return t*rest*rest;
+    }
+    static Vector correction(const Vector &delta,const Vector &tangent,float w,float dw) noexcept {
+        Vector out{};
+        for(unsigned axis=0;axis<3;++axis)out[axis]=w*delta[axis]+dw*tangent[axis];
+        return out;
     }
 };
 struct SkeletonSample : JointPathCache {
@@ -914,7 +949,7 @@ struct SkeletonSample : JointPathCache {
     JointTransform root;
     std::optional<double> cursor;
     const PoseTransition *transition{};
-    float transition_weight{};
+    float transition_weight{},transition_tangent{};
 
     std::uint64_t timeline{};
     std::int64_t event_time{};
@@ -1012,9 +1047,19 @@ public:
            !visual_state::ordered(old.source_time_,time) || time!=source_time_ ||
            time.time_ns-old.source_time_.time_ns>scene_source::visual_history_ns ||
            source_->size()!=old.source_->size())return {};
-        SkeletonSample scratch;
-        scratch.time=time.time_ns;scratch.phase=1.f;
-        scratch.transition=prior;scratch.transition_weight=prior ? prior->weight(time.time_ns) : 0.f;
+        // Probe the outgoing curve on its left and the incoming curve on
+        // its right. Reuse each clock/track interval across all joints.
+        const auto scratch_at=[](std::int64_t ns,const PoseTransition *transition=nullptr) {
+            SkeletonSample scratch;
+            scratch.time=ns;scratch.phase=1.f;
+            scratch.transition=transition;
+            scratch.transition_weight=transition ? transition->weight(ns) : 0.f;
+            scratch.transition_tangent=transition ? transition->tangent_weight(ns) : 0.f;
+            return scratch;
+        };
+        auto scratch=scratch_at(time.time_ns,prior);
+        auto before=scratch_at(time.time_ns-PoseTransition::velocity_probe_ns,prior);
+        auto after=scratch_at(time.time_ns+PoseTransition::velocity_probe_ns);
         auto out=std::make_shared<PoseTransition>();
         out->activation=time;out->joints.resize(source_->size());
         bool any=false;
@@ -1030,38 +1075,68 @@ public:
             };
             const bool translation=eligible(0),rotation_channel=eligible(1),scale=eligible(2);
             if(!translation && !rotation_channel && !scale)continue;
-            std::optional<Matrix> old_rotation;
+            std::optional<Matrix> old_rotation,previous_rotation,next_rotation;
             const auto from=old.local_at(scratch,joint,old_rotation);
+            const auto previous=old.local_at(before,joint,previous_rotation);
+            const auto next=local_at(after,joint,next_rotation);
             auto &offset=out->joints[joint];
-            if(translation && scene_camera::detail::finite(from.translation) &&
-               scene_camera::detail::finite(to.translation)) {
-                for(unsigned axis=0;axis<3;++axis)offset.translation[axis]=from.translation[axis]-to.translation[axis];
-                if(offset.translation!=Vector{} && scene_camera::detail::finite(offset.translation))offset.fields|=1u;
-            }
-            if(rotation_channel && scene_camera::detail::finite(from.euler) &&
-               scene_camera::detail::finite(to.euler)) {
-                const auto before=old_rotation ? scene_camera::detail::quaternion(
-                    scene_source::Basis{(*old_rotation)[0],(*old_rotation)[1],(*old_rotation)[2]}) :
-                    joint_orientation(from.euler,rotation_order_);
-                auto after=joint_orientation(to.euler,rotation_order_);
-                if(scene_camera::detail::finite(before) && scene_camera::detail::finite(after) &&
-                   scene_camera::detail::dot(before,before,4)>0 && scene_camera::detail::dot(after,after,4)>0) {
-                    after=scene_camera::detail::normalize(after);
-                    for(unsigned axis=0;axis<3;++axis)after[axis]=-after[axis];
-                    offset.rotation=scene_camera::detail::normalize(compose(scene_camera::detail::normalize(before),after));
-                    if(offset.rotation[3]<0)for(auto &v:offset.rotation)v=-v;
-                    if(offset.rotation[0]!=0 || offset.rotation[1]!=0 || offset.rotation[2]!=0)offset.fields|=2u;
+            const auto fit=[](Vector &delta,Vector &tangent,const Vector &past,const Vector &from,
+                              const Vector &to,const Vector &next) noexcept {
+                if(!scene_camera::detail::finite(past) || !scene_camera::detail::finite(from) ||
+                   !scene_camera::detail::finite(to) || !scene_camera::detail::finite(next))return false;
+                for(unsigned axis=0;axis<3;++axis) {
+                    delta[axis]=from[axis]-to[axis];
+                    tangent[axis]=((from[axis]-past[axis])-(next[axis]-to[axis]))*PoseTransition::tangent_scale;
+                }
+                return scene_camera::detail::finite(delta) && scene_camera::detail::finite(tangent) &&
+                    (delta!=Vector{} || tangent!=Vector{});
+            };
+            if(translation && fit(offset.translation,offset.translation_tangent,
+                                  previous.translation,from.translation,to.translation,next.translation))
+                offset.fields|=1u;
+            if(rotation_channel) {
+                const auto orientation=[&](const LocalJoint &local,const std::optional<Matrix> &basis) {
+                    if(!scene_camera::detail::finite(local.euler))return std::optional<Vector>{};
+                    return normalized_orientation(basis ? scene_camera::detail::quaternion(
+                        scene_source::Basis{(*basis)[0],(*basis)[1],(*basis)[2]}) :
+                        joint_orientation(local.euler,rotation_order_));
+                };
+                const auto qa=orientation(from,old_rotation),qp=orientation(previous,previous_rotation);
+                const auto qb=orientation(to,{}),qn=orientation(next,next_rotation);
+                if(qa && qp && qb && qn) {
+                    auto delta=compose(*qa,inverse_orientation(*qb));
+                    if(delta[3]<0)for(auto &v:delta)v=-v;
+                    // Continue the measured outgoing angular velocity for
+                    // one probe interval. The relative correction derivative
+                    // also accounts for the incoming clip's changing basis.
+                    auto advanced=compose(compose(*qa,inverse_orientation(*qp)),*qa);
+                    auto next_delta=scene_camera::detail::normalize(compose(advanced,inverse_orientation(*qn)));
+                    if(scene_camera::detail::dot(delta,next_delta,4)<0)for(auto &v:next_delta)v=-v;
+                    offset.rotation=orientation_log(delta);
+                    const auto log_next=orientation_log(next_delta);
+                    for(unsigned axis=0;axis<3;++axis)
+                        offset.rotation_tangent[axis]=(log_next[axis]-offset.rotation[axis])*PoseTransition::tangent_scale;
+                    // Refuse ambiguous half-turn/large one-probe winding
+                    // instead of producing an unbounded correction.
+                    if(scene_camera::detail::finite(offset.rotation) &&
+                       scene_camera::detail::finite(offset.rotation_tangent) &&
+                       scene_camera::detail::dot(offset.rotation_tangent,offset.rotation_tangent)<16. &&
+                       (offset.rotation!=Vector{} || offset.rotation_tangent!=Vector{}))offset.fields|=2u;
                 }
             }
             if(scale) {
-                bool valid=true,changed=false;
-                for(unsigned axis=0;axis<3;++axis) {
-                    if(!(from.scale[axis]>0 && to.scale[axis]>0)) {valid=false;break;}
-                    const auto ratio=from.scale[axis]/to.scale[axis];
-                    if(!std::isfinite(ratio) || ratio<=0) {valid=false;break;}
-                    offset.scale[axis]=ratio;changed|=ratio!=1.f;
-                }
-                if(valid && changed)offset.fields|=4u;
+                const auto logarithm=[](const Vector &v)->std::optional<Vector> {
+                    Vector out{};
+                    for(unsigned axis=0;axis<3;++axis) {
+                        if(!(v[axis]>0) || !std::isfinite(v[axis]))return {};
+                        out[axis]=std::log(v[axis]);
+                    }
+                    return out;
+                };
+                const auto p=logarithm(previous.scale),a=logarithm(from.scale);
+                const auto b=logarithm(to.scale),n=logarithm(next.scale);
+                if(p && a && b && n && fit(offset.scale,offset.scale_tangent,*p,*a,*b,*n))
+                    offset.fields|=4u;
             }
             any|=offset.fields!=0;
         }
@@ -1090,6 +1165,7 @@ public:
             cache.pose=publication_;
             cache.cursor=cursor;
             cache.transition=transition;cache.transition_weight=weight;
+            cache.transition_tangent=transition ? transition->tangent_weight(game_time_ns) : 0.f;
             const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
             const auto time=std::max(game_time_ns,first);
             cache.phase=visual_state::phase(previous_time_,source_time_,game_time_ns);
@@ -1166,20 +1242,28 @@ private:
         // takes ownership after activation immediately regains its exact channel.
         if(cache.transition && cache.transition_weight>0 && joint<cache.transition->joints.size()) {
             const auto &offset=cache.transition->joints[joint];
-            const auto weight=cache.transition_weight;
-            if((offset.fields&1u) && !fields[0])
-                for(unsigned axis=0;axis<3;++axis)local.translation[axis]+=weight*offset.translation[axis];
+            const auto w=cache.transition_weight,dw=cache.transition_tangent;
+            const auto correction=[&](const Vector &delta,const Vector &tangent) {
+                return PoseTransition::correction(delta,tangent,w,dw);
+            };
+            if((offset.fields&1u) && !fields[0]) {
+                const auto delta=correction(offset.translation,offset.translation_tangent);
+                for(unsigned axis=0;axis<3;++axis)local.translation[axis]+=delta[axis];
+            }
             if((offset.fields&2u) && !fields[1] && scene_camera::detail::finite(local.euler)) {
-                const auto q=joint_orientation(local.euler,rotation_order_);
-                if(scene_camera::detail::finite(q) && scene_camera::detail::dot(q,q,4)>0) {
-                    const auto delta=visual_state::rotation(origin,offset.rotation,weight);
+                if(const auto q=normalized_orientation(joint_orientation(local.euler,rotation_order_))) {
+                    const auto delta=orientation_exp(correction(offset.rotation,offset.rotation_tangent));
                     sampled_rotation=visual_state::basis_matrix(scene_camera::detail::basis(
-                        scene_camera::detail::normalize(compose(delta,scene_camera::detail::normalize(q)))));
+                        scene_camera::detail::normalize(compose(delta,*q))));
                 }
             }
-            if((offset.fields&4u) && !fields[2])
-                for(unsigned axis=0;axis<3;++axis)if(local.scale[axis]>0)
-                    local.scale[axis]*=std::lerp(1.f,offset.scale[axis],weight);
+            if((offset.fields&4u) && !fields[2]) {
+                const auto delta=correction(offset.scale,offset.scale_tangent);
+                for(unsigned axis=0;axis<3;++axis)if(local.scale[axis]>0) {
+                    const auto result=local.scale[axis]*std::exp(delta[axis]);
+                    if(std::isfinite(result) && result>0)local.scale[axis]=result;
+                }
+            }
         }
         return local;
     }
