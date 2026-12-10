@@ -719,6 +719,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             !(s[11]&65535u) && (s[11]>>16)>=SC.chart().logical_h-1 &&
             r.rectangle().origin[0]<=0 && r.rectangle().origin[1]<=0 && r.rectangle().origin[0]+r.rectangle().extent[0]>=SC.chart().logical_w && r.rectangle().origin[1]+r.rectangle().extent[1]>=SC.chart().logical_h &&
             (feedback || bank_copy || !(s[0]&(2u|4u)));
+        const bool authored_viewport = (r.provenance & kSceneViewportSpace) &&
+            SC.chart().logical_w==640 && SC.chart().logical_h==448 && scene_full_x_scissor(s[10]);
+        const bool viewport_space=full_surface || authored_viewport;
         const bool overwrite = full_clear(r, s, l);
         if (overwrite) { scene_portrait_discard(PortraitDiscard::Current); scene_party.discard_unfinished_picture(); }
         // The authenticated portrait/stone packets set PRIM.ABE. Their
@@ -736,7 +739,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         std::size_t first_snapshot{};
         if (snapshot) {
             std::uint32_t destination[4]{};
-            if (!l.native_compose && !scene_primitive_destination(r,full_surface,sc,destination)) {
+            if (!l.native_compose && !scene_primitive_destination(r,viewport_space,sc,destination)) {
                 if (!dx) continue;
                 std::fill_n(destination,4,0u);
             }
@@ -785,7 +788,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         w[40] = 0;
         w[48]=r.depth;
         w[49]=l.sloped_depth;
-        w[50]=scene_x_projection(SC.chart().x_scale);
+        w[50]=authored_viewport ? 0u : scene_x_projection(SC.chart().x_scale);
         w[51]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
         w[52] = material.mip_policy;
         if(replacement)std::ranges::copy(replacement.descriptor,w+kHwReplacement);
@@ -947,7 +950,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             discard_primitive();
             continue;
         }
-        if (SC.chart().x_scale!=::at1::camera::classic_x_scale && !full_surface) {
+        if (SC.chart().x_scale!=::at1::camera::classic_x_scale && !viewport_space) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
         if ((feedback || bank_copy) && primitive_kind==1 && !scene_feedback_target_edges(vertex_begin,r,full_surface)) {

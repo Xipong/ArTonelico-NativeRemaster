@@ -703,7 +703,7 @@ bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
 bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
                       std::uint32_t sample_u,
                       const ::at1::display_resources::RasterBand &band={},
-                      const screen_source::CaptionPaint *caption=nullptr) {
+                      const screen_source::CaptionPaint *caption=nullptr,bool viewport_space=false) {
     if (draw_original_hud(st,v,count,image,caption))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -801,6 +801,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         return false;
     }
 
+    if(viewport_space)rec.provenance|=hw::kSceneViewportSpace;
     minx = std::max(minx, 0);
     miny = std::max(miny, 0);
     maxx = std::min(maxx, 2047);
@@ -864,8 +865,8 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
 }
 
 void draw(const State &st,const Vertex *v,int count,const at1::hud_source::TextureSource &image,std::uint32_t sample_u,
-          const screen_source::CaptionPaint *caption) {
-    draw_impl(st,v,count,image,sample_u,{},caption);
+          const screen_source::CaptionPaint *caption,bool viewport_space) {
+    draw_impl(st,v,count,image,sample_u,{},caption,viewport_space);
 }
 
 void publish_band_image(const ::at1::display_resources::BandImage &image) {

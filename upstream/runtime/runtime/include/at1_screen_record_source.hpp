@@ -42,6 +42,10 @@ inline void colored_strip(Cpu &c) {
         const auto position=x|y|z;
         out.x=position&65535u;out.y=position>>16&65535u;out.z=position>>32;
     }
+    // 2CEFB4 authors a 640×448 display gradient, after the world draws.
+    // The other caller of this shared strip writer is not a viewport effect.
+    draw.viewport_space=c.r[31].w[0]==0x2cf810 && source==ram_address::offset(c.r[29].w[0]) &&
+        ld32(0x2cf808)==0x0c04413au && ld32(0x2cf80c)==0x03a0282du;
     publish(c,draw);c.budget-=149;c.pc=c.r[31].w[0];
 }
 inline void textured_strip(Cpu &c) {

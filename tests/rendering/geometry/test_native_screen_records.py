@@ -31,6 +31,6 @@ def records(tmp_path_factory):
     return build_probe(binary, elf, Path(__file__).with_name('native_screen_records_cpu.cpp'))
 
 
-@pytest.mark.parametrize('case',['geometry','resources','suspend','guards'])
+@pytest.mark.parametrize('case',['geometry','resources','suspend','guards','viewport-gradient'])
 def test_native_screen_records(records,case):
     check_case(records, case)

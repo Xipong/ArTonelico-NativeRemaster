@@ -37,5 +37,6 @@ inline constexpr std::uint32_t kSceneUpscaledSource=0x100u;
 inline constexpr std::uint32_t kSceneStaticTexture=0x800u;
 inline constexpr std::uint32_t kSceneStaticSprite=0x1000u;
 inline constexpr std::uint32_t kSceneRenderedTexture=0x2000u;
+inline constexpr std::uint32_t kSceneViewportSpace=0x4000u;
 
 } // namespace ps2::renderer::gpu::hw
