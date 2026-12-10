@@ -195,6 +195,7 @@ inline void normalize_palette(Cpu &c,const UploadBinding &binding) {
     if(!value.publish(c,0))
         throw std::runtime_error("Source normalized palette publication failed");
     set32(c.r[2],0);
+    c.r[15].d[0]=ld64(c.r[16].w[0]+32u);
 }
 
 // Enter after the original CPU loader completes. The descriptor identifies
@@ -227,4 +228,12 @@ inline void retire(Cpu &c,unsigned address) {
     } else at1_tim2_transfer::invalidate(object);
     consume(c,object);
 }
+inline void finish_source_reset(Cpu &c) {
+    c.r[31].d[0]=ld64(c.r[29].w[0]);c.budget-=3;
+    set32(c.r[29],c.r[29].w[0]+16u);c.pc=c.r[31].w[0];
+}
+inline void retire_indexed_source(Cpu &c) {
+    require_manager_source();retire(c,indexed_descriptor(c.r[4].w[0]));
+}
+inline void source_loaded(Cpu &c) {set32(c.r[2],1);}
 } // namespace ps2::at1_texture_manager

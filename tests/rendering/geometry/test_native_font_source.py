@@ -11,7 +11,7 @@ import pytest
 ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 from native_compilation_fixture import planned_sources
-from instrument_effect_asset_units import body
+from aot_stage import source_block_with_newline as body
 
 
 def test_native_font_source(tmp_path):

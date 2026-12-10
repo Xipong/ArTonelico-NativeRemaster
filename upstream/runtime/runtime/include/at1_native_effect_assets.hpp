@@ -70,6 +70,7 @@ private:
 };
 
 Session &session() noexcept;
+inline void reset() noexcept {session().reset();}
 // Direct callback adapter for the HSE author Feed. context must be a Session*.
 // Pure memory lookup: no seek, hash, TIM decode, or alpha/material policy.
 Image author_image(void *context, std::uint16_t id) noexcept;

@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <string>
 #include <vector>
-#include "preload_binding.inc"
+#include "at1_texture_upload_binding.hpp"
 
 #define AT1_FIXTURE_ABORT_MMIO
 #include "../../fixtures/ee_ram_only.hpp"

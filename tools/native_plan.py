@@ -10,10 +10,10 @@ from aot_stage import ELF_VMA_BIAS, file_hashes, plain_path, read_inputs, retail
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
                     'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio', 'texture_label', 'save_backgrounds',
                     'widescreen', 'menu_keyboard', 'fmv')
-PLANNED_STAGES = (*GENERATED_STAGES, 'resource', 'screen')
+PLANNED_STAGES = (*GENERATED_STAGES, 'resource', 'authored_effect', 'screen')
 PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
                 'tools/native_ui_plan.py', 'tools/native_audio_plan.py', 'tools/native_visual_plan.py', 'tools/native_resource_plan.py', 'tools/native_field_plan.py', 'tools/native_battle_plan.py',
-                'tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 'tools/native_screen_plan.py')
+                'tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 'tools/native_screen_plan.py', 'tools/native_effect_plan.py')
 TEXT_WORDS = {
     0x195d74: 0x27bdfed0, 0x196014: 0x24020001, 0x1321d4: 0x01cf7021,
     0x132cd8: 0x01af6821, 0x13f2e8: 0xae300040, 0x13f444: 0x27bdffe0,
@@ -195,6 +195,11 @@ def plan_for(modes, image, *, stages):
         elif mode == 'save_backgrounds':
             from native_ui_plan import save_backgrounds
             record = save_backgrounds(plan, image)
+        elif mode == 'authored_effect':
+            from native_effect_plan import effect_assets
+            effect_assets(plan, image, stages=stages)
+            words = {int(event[1], 16): int(event[2], 16) for event in plan.feature_events}
+            record = {'elf': retail_elf_binding(image, words)}
         elif mode == 'screen':
             from native_screen_plan import screen
             screen(plan, image)

@@ -22,8 +22,12 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         assert before[name] != after[name]
         assert binding == {'before': sha256(before[name]).hexdigest(),
                            'after': sha256(after[name]).hexdigest()}
-    for name in before.keys() - changes.keys():
-        assert after[name] == before[name]
+    # TIM source observers are emitted by the same decoder, before graph assembly.
+    decoded = {'unit_0002.cpp', 'unit_0003.cpp'}
+    assert after.keys() - before.keys() == {'at1_texture_upload_binding.hpp'}
+    assert {name for name in before if after[name] != before[name]} == changes.keys() | decoded
+    assert b'ps2::at1_native_effect_assets::pre_tim(c)' in after['unit_0002.cpp']
+    assert b'ps2::at1_native_effect_assets::finish_tim2(c)' in after['unit_0003.cpp']
     assert after['unit_0001.cpp'] == before['unit_0001.cpp']
     assert predecessor.original == product.original
 

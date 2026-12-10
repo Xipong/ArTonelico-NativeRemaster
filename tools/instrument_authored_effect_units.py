@@ -13,7 +13,8 @@ import re
 from pathlib import Path
 from struct import unpack
 
-from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
+from aot_stage import source_block_with_newline as body
+from native_effect_plan import authenticate_elf
 import instrument_glyph_cache_units as glyph_cache
 
 HIP_SDK_UNIT = 'unit_008B.cpp'
@@ -158,7 +159,7 @@ FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
 EFFECT_UNITS = {'unit_000B.cpp', 'unit_0018.cpp', 'unit_001E.cpp', 'unit_001F.cpp', 'unit_001D.cpp', 'unit_0009.cpp', 'unit_000A.cpp', *RETIRED_VU1_WRITERS, HIP_SHAPE_UNIT, HIP_PREPARE_UNIT, *HIP_POSE_UNITS, *MODEL_EVENT_UNITS}
 
-PRODUCTION_UNITS = frozenset(SITES.keys() | EFFECT_UNITS | set(glyph_cache.UNITS))
+PRODUCTION_UNITS = frozenset(EFFECT_UNITS | set(glyph_cache.UNITS))
 
 
 
@@ -809,7 +810,7 @@ def plan_units(inputs, elf):
     for name in sorted(PRODUCTION_UNITS):
         before = inputs[name]
         text=before.decode('ascii')
-        after=graph_unit(name,text) if name in SCOPES else instrument_unit(name,text,raw)
+        after=graph_unit(name,text) if name in SCOPES else text
         after=glyph_cache.instrument_unit(name,after,raw).encode('ascii')
         files[name]=(before,after)
     return {'format':FORMAT,'slice':PRODUCTION,'elf_sha256':digest(raw),

@@ -186,7 +186,7 @@ def install(test, port, project, put, json_put):
                 path = put(generated, name, '// invented authored wave transform\n')
                 units[name] = {'before': inputs[name], 'after': port.digest(path)}
             record = {'format': authored.FORMAT, 'slice': authored.PRODUCTION,
-                      'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units}
+                      'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units, 'native_plan': emitted}
         elif mode == 'screen':
             import importlib.util
             spec = importlib.util.spec_from_file_location('_fixture_screen', project/'tools/instrument_screen_units.py')

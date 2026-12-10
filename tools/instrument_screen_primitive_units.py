@@ -7,7 +7,7 @@ from aot_stage import original_unit as _raw_unit
 from hashlib import sha256
 import re
 
-from instrument_effect_asset_units import body
+from aot_stage import source_block_with_newline as body
 from aot_stage import replace_once as exact
 from aot_stage import require_retail_elf, retired_labels
 

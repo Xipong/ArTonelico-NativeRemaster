@@ -82,7 +82,23 @@ inline void converted_palette(Cpu &c,unsigned address,unsigned source_colors) {
         throw std::runtime_error("Invalid converted source palette ownership");
     palette(c,address,colors,banks);
 }
-[[noreturn]] inline void retired_continuation() {
-    throw std::runtime_error("Retired texture constructor graphics continuation");
+inline unsigned conversion_target(unsigned colors,unsigned converted,unsigned plain) {
+    return colors==256?converted:plain;
+}
+inline void configure_sampler(unsigned address) {st64(address+32,sampler_policy(address));}
+inline void constructed_image(Cpu &c) {
+    st32(c.r[16].w[0]+96,c.r[20].w[0]);image(c,c.r[16].w[0]);
+}
+inline void begin_palette_conversion(Cpu &c) {
+    c.r[21].d[0]=c.r[2].d[0];c.r[23].d[0]=begin_conversion(c.r[17].w[0]);
+}
+inline void grow_palette(unsigned address) {
+    st16(address+28,std::uint16_t(ld16(address+28)*2u));
+}
+inline void adopt_converted_palette(Cpu &c) {
+    c.r[21].d[0]=c.r[2].d[0];st32(c.r[17].w[0]+100,c.r[21].w[0]);
+}
+inline void finish_palette_conversion(Cpu &c) {
+    if(c.r[23].w[0])converted_palette(c,c.r[17].w[0],c.r[18].w[0]);
 }
 } // namespace ps2::texture_construction_source

@@ -1,5 +1,6 @@
 #include "../../fixtures/retail_ee_image.hpp"
 #include "at1_texture_manager.hpp"
+#include "at1_native_effect_assets.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>

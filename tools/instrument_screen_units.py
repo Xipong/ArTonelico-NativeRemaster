@@ -5,8 +5,6 @@ import re
 from pathlib import Path
 
 from instrument_animated_strip_units import instrument_unit as animated_strip
-from instrument_texture_construction_units import instrument_unit as construction
-from instrument_texture_lifecycle_units import instrument_unit as texture_lifecycle
 from instrument_projected_units import instrument_unit as projected
 from instrument_capture_surface_units import instrument_unit as capture
 from instrument_screen_ui_units import instrument_unit as ui
@@ -21,12 +19,11 @@ from instrument_screen_callback_units import instrument_unit as callback_screen
 from instrument_geometry_record_units import instrument_unit as geometry_record
 from instrument_effect_mesh_units import instrument_unit as effect_mesh
 from instrument_texture_residency_units import instrument_unit as residency
-from instrument_texture_lifecycle_units import RETIRED as PLACEMENT_RANGES
 from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
-from native_screen_plan import SDK_RANGES, VRAM_RANGES, FONT_RANGES, MATERIAL_RANGES
+from native_screen_plan import SDK_RANGES, VRAM_RANGES, FONT_RANGES, MATERIAL_RANGES, PLACEMENT_RANGES
 from aot_stage import ELF_SHA256, plain_path, require_retail_elf, sha
 
-AUTHORS = (texture_lifecycle, construction, capture, screen_record,
+AUTHORS = (capture, screen_record,
            ribbon, callback_screen, geometry_record, animated_strip, projected, primitive,
            ui, ui_leaf, backdrop, effect_mesh, residency)
 MODULES=(
@@ -46,8 +43,7 @@ MODULES=(
  'tools/instrument_capture_surface_units.py','upstream/runtime/runtime/include/at1_capture_source.hpp',
  'tools/instrument_screen_backdrop_units.py','upstream/runtime/runtime/include/at1_backdrop_source.hpp',
  'upstream/runtime/runtime/include/at1_graphics_boot_source.hpp',
- 'tools/instrument_texture_construction_units.py','upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
- 'tools/instrument_texture_lifecycle_units.py',
+ 'upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
  'tools/instrument_projected_units.py','upstream/runtime/runtime/include/at1_projected_source.hpp',
  'tools/instrument_screen_record_units.py','upstream/runtime/runtime/include/at1_screen_record_source.hpp',
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',

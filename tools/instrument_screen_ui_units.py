@@ -3,7 +3,7 @@ from aot_stage import original_unit as _raw_unit
 from hashlib import sha256
 import re
 from aot_stage import retired_labels
-from instrument_effect_asset_units import body
+from aot_stage import source_block_with_newline as body
 
 # Complete authored portions, split only at the generated 16-KiB unit seam.
 SPANS={

@@ -20,7 +20,7 @@ def movie_source(tmp_path_factory):
     sys.path.insert(0,str(ROOT/'tools'))
     import instrument_glyph_cache_units as glyph
     import instrument_screen_ui_units as screen
-    from instrument_effect_asset_units import body
+    from aot_stage import source_block_with_newline as body
     units={n:(aot/f'unit_{n}.cpp').read_text() for n in ('0013','0004','0090','0002','0003','0020')}
     data=elf.read_bytes()
     from native_compilation_fixture import compilation, emit_features

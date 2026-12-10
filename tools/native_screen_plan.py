@@ -116,6 +116,10 @@ def boot(plan, image):
 # Direct and constructed callers of these retail SDK components are closed
 # under the pinned source inventory. Keep the original live vblank callbacks,
 # file I/O DMA, and vector math adjoining these ranges.
+# The only code pointer table in the placement closure (94AFA4..94B058)
+# is read at 10C084, inside the closure. 10C8D4 still owns descriptor retirement.
+PLACEMENT_RANGES = ((0x10b248, 0x10c5d8), (0x10c7a0, 0x10c8d4), (0x10c9e4, 0x10ca18),
+                    (0x10cf40, 0x10d0b0), (0x10d148, 0x10d1ec))
 FONT_RANGES = ((0x14d7f4, 0x14db60), (0x14e0ec, 0x14e794), (0x14edbc, 0x14eea0),
                (0x340360, 0x341c40), (0x342988, 0x342ce0))
 MATERIAL_RANGES = ((0x33d6e0, 0x33d9d0), (0x33ebf0, 0x33ec78),
@@ -136,7 +140,7 @@ CLOSED_AUTHORS = ((0x1102f4, 0x1104e8), (0x11074c, 0x1115e8), (0x111788, 0x11184
 
 
 def retire_graphics(plan, image):
-    for first, last in FONT_RANGES + MATERIAL_RANGES + VRAM_RANGES + SDK_RANGES + CLOSED_AUTHORS:
+    for first, last in FONT_RANGES + MATERIAL_RANGES + VRAM_RANGES + SDK_RANGES + CLOSED_AUTHORS + PLACEMENT_RANGES:
         plan.retire(first, last, retired='trap')
     # Only the profiling thread's private background-color MMIO disappears.
     for pc, opcode in ((0x39f02c, 0x3c121200), (0x39f040, 0x365200e0),
@@ -161,6 +165,60 @@ def retire_graphics(plan, image):
         plan.instruction(pc, 0xdce20038, header, 'ps2::graphics_boot_source::model_attributes', result='word:2')
 
 
+def texture_lifetime(plan, image):
+    header, owner = 'at1_texture_manager.hpp', 'ps2::at1_texture_manager::'
+    plan.before(0x10c5d8, instruction(image, 0x10c5d8), header, owner + 'require_manager_source', first=True)
+    plan.replace(0x10c5f8, 0x10c638, instruction(image, 0x10c5f8), header,
+                 owner + 'finish_source_reset', 'cpu')
+    plan.replace(0x10c8d4, 0x10c9e4, instruction(image, 0x10c8d4), header,
+                 owner + 'retire_indexed_source', 'cpu', result='guest_return', budget=12)
+    for first, last, budget in ((0x10cbb8, 0x10cbc0, 2), (0x113c28, 0x113c30, 2),
+                                (0x19ee3c, 0x19ee48, 3)):
+        plan.replace(first, last, instruction(image, first), header, owner + 'source_loaded',
+                     'cpu', result=f'jump:{last:08X}', budget=budget)
+    plan.skip(0x183cf4, 0x183cfc, instruction(image, 0x183cf4), 0x183cfc, budget=2)
+    for pc in (0x113e74, 0x113e88):
+        plan.instruction(pc, instruction(image, pc), header, owner + 'select_palette', 'word:12', 'word:5')
+
+
+def texture_construction(plan, image):
+    header, owner = 'at1_texture_construction_source.hpp', 'ps2::texture_construction_source::'
+    for first in (0x109a8c, 0x109c24, 0x109d88, 0x109e94, 0x10a064, 0x10a234):
+        plan.before(first, instruction(image, first), header, owner + 'begin', 'word:5',
+                    f'constant:{int(first < 0x109f70)}')
+    plan.before(0x10ae48, instruction(image, 0x10ae48), header, owner + 'authenticate')
+    plan.retire(0x10ca18, 0x10caa8, retired='trap')
+    plan.discard(0x109b0c, instruction(image, 0x109b0c))
+    for first in (0x109b04, 0x109de4, 0x10a124):
+        plan.skip(first, first + 8, instruction(image, first), first + 8, budget=2)
+    for first, last, register, converted, plain, budget in (
+            (0x109b60, 0x109b90, 18, 0x109b90, 0x109bf8, 2),
+            (0x109cec, 0x109d24, 17, 0x109d24, 0x109d5c, 3)):
+        plan.replace(first, last, instruction(image, first), header, owner + 'conversion_target',
+                     f'word:{register}', f'constant:{converted:X}', f'constant:{plain:X}',
+                     result=f'select:{converted:08X},{plain:08X}', budget=budget)
+    for first, last, budget in ((0x109ba0, 0x109bf8, 0), (0x109d34, 0x109d5c, 0),
+                                (0x109dec, 0x109e74, 1), (0x109ef0, 0x109f50, 1)):
+        plan.skip(first, last, instruction(image, first), last, budget=budget)
+    for first, last, register, budget in ((0x10a12c, 0x10a1dc, 16, 32),
+                                         (0x10a2f4, 0x10a388, 16, 26),
+                                         (0x10b07c, 0x10b0d8, 17, 23)):
+        plan.replace(first, last, instruction(image, first), header, owner + 'configure_sampler',
+                     f'word:{register}', result=f'jump:{last:08X}', budget=budget)
+    for first, last, method, args, budget in (
+            (0x10a1dc, 0x10a214, 'constructed_image', ('cpu',), 3),
+            (0x10ae9c, 0x10aee8, 'begin_palette_conversion', ('cpu',), 3),
+            (0x10b050, 0x10b078, 'grow_palette', ('word:17',), 4),
+            (0x10b0e0, 0x10b144, 'adopt_converted_palette', ('cpu',), 3)):
+        plan.replace(first, last, instruction(image, first), header, owner + method, *args,
+                     result=f'jump:{last:08X}', budget=budget)
+    plan.after(0x109bfc, instruction(image, 0x109bfc), header, owner + 'palette',
+               'cpu', 'word:16', 'word:18', 'word:20')
+    plan.after(0x109e74, instruction(image, 0x109e74), header, owner + 'palette',
+               'cpu', 'word:16', 'word:18', 'constant:1')
+    plan.after(0x10b144, instruction(image, 0x10b144), header, owner + 'finish_palette_conversion', 'cpu')
+
+
 def screen(plan, image):
     materials(plan, image)
     font(plan, image)
@@ -168,3 +226,5 @@ def screen(plan, image):
     cadence(plan, image)
     boot(plan, image)
     retire_graphics(plan, image)
+    texture_lifetime(plan, image)
+    texture_construction(plan, image)

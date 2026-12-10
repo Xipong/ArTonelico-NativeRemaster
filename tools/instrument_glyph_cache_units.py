@@ -3,7 +3,7 @@ from aot_stage import original_unit as _raw_unit
 from aot_stage import replace_once as exact, require_retail_elf, retired_labels
 from hashlib import sha256
 
-from instrument_effect_asset_units import body
+from aot_stage import source_block_with_newline as body
 
 UNITS={'unit_0004.cpp','unit_000B.cpp','unit_000C.cpp'}
 AOT=(

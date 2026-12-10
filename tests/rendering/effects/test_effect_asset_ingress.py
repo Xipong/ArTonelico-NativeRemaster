@@ -11,12 +11,15 @@ import sys
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from install_rpk_assets import ARCHIVE_BYTES
-from native_compilation_fixture import assert_raw_mutations_rejected
+from native_compilation_fixture import assert_raw_mutations_rejected, planned_sources
 from retail_test_inputs import private_path
 from rendering.effects.test_effect_hse_source import ASSETS, ROOT, ar, fp_tables, load_profile
 from test_native_battle_pointer import wrap
 
-from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
+from aot_stage import source_block_with_newline as body
+from native_effect_plan import authenticate_elf
+
+INGRESS_UNITS = ('unit_0002.cpp', 'unit_0003.cpp', 'unit_0027.cpp')
 
 
 def test_retail_tim_loader_ingress(tmp_path):
@@ -25,7 +28,7 @@ def test_retail_tim_loader_ingress(tmp_path):
     if data is None or aot is None:
         pytest.skip('requires AT1_EFFECT_DATA and AT1_GENERATED, or AT1_PRIVATE_ROOT')
     pack_path = data / 'assets/rpk/fpack/M21B.fp'
-    if not all(path.is_file() for path in (data/'boot.elf',pack_path,*(aot/name for name in (*SITES,'unit_0027.cpp')))):
+    if not all(path.is_file() for path in (data/'boot.elf',pack_path,*(aot/name for name in INGRESS_UNITS))):
         pytest.skip('exact retail RPK/ELF and original generated AOT unavailable')
     elf = (data/'boot.elf').read_bytes()
     image = authenticate_elf(elf)
@@ -45,8 +48,8 @@ def test_retail_tim_loader_ingress(tmp_path):
             inputs.append(tmp_path/name)
             inputs[-1].write_bytes(tim)
 
-    original = {name:(aot/name).read_text() for name in (*SITES,'unit_0027.cpp')}
-    hooked = {name:instrument_unit(name, source, elf) for name,source in original.items()}
+    original = {name:(aot/name).read_text() for name in INGRESS_UNITS}
+    hooked = planned_sources(aot, data/'boot.elf', ('authored_effect',))
     # Keep all producer instructions, including delay slots and original
     # branches. Substitute only a callee dispatcher at direct calls.
     slices = []
@@ -63,8 +66,9 @@ def test_retail_tim_loader_ingress(tmp_path):
         code = re.sub(r'unit_[A-Z0-9]+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+)u;',
                       r'callee(c, \1); else { c.pc = \1u;', code)
         slices.append(wrap(name,code))
-    for name, unit, index in (('entry_tim','unit_0002.cpp',0),('entry_foreign','unit_0003.cpp',2)):
-        lo, hi, _, hook = SITES[unit][index]
+    for name, unit, lo, hi, hook in (
+            ('entry_tim', 'unit_0002.cpp', 0x10a3a8, 0x10a534, 'pre_tim(c)'),
+            ('entry_foreign', 'unit_0003.cpp', 0x10d520, 0x10d840, 'foreign_tim(c)')):
         line = body(hooked[unit],lo,hi).splitlines()[2]
         assert line.strip()==f'ps2::at1_native_effect_assets::{hook};'
         slices.append(f'void {name}(Cpu &c) {{ {line} }}\n')

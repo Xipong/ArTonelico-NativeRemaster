@@ -12,7 +12,7 @@ ROOT=Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_authored_effect_units as effects
 from native_compilation_fixture import planned_sources
-from instrument_effect_asset_units import body
+from aot_stage import source_block_with_newline as body
 
 
 def test_effect_surface_source(tmp_path):
