@@ -973,7 +973,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
 }
 
 /// Optional material programs can recover from a returned creation error.
-/// Device loss still follows pipeline_result's ordinary notification path.
+/// Device loss still follows the ordinary notification and error paths.
 #[no_mangle]
 pub unsafe extern "C" fn at1VkDeviceTryCreateRenderPipeline(
     device: At1VkDevice,
@@ -1363,7 +1363,7 @@ unsafe fn create_render_pipeline(
                 }),
             }))
         })();
-    if optional {
+    if optional && !device.lost.load(Ordering::Acquire) {
         match result {
             Ok(pipeline) => arc_handle(pipeline),
             Err(error) => {
