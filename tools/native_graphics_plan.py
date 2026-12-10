@@ -67,6 +67,7 @@ def hip_textures(plan, image):
             (0x33b088, 16, 0x33b0c4, 0x33b090),
             (0x33b144, 16, 0x33b15c, 0x33b14c)):
         replace(pc, pc + 8, 'allocation_continuation', f'doubleword:{register}',
+                f'constant:{ready:X}', f'constant:{failed:X}',
                 result=f'select:{ready:08X},{failed:08X}', budget=2)
     for first, last in ((0x336e1c, 0x336e88), (0x336f88, 0x337098), (0x33b0a0, 0x33b0c4)):
         plan.retire(first, last, retired='trap')
@@ -79,6 +80,7 @@ def hip_textures(plan, image):
             (0x336ec0, 0x336f04, 18, 17, 0x336f60, 0x336f10),
             (0x33b0ec, 0x33b140, 17, 16, 0x33b198, 0x33b14c)):
         replace(first, last, f'enqueue_plugin<{plugin},{handle}>', 'cpu',
+                f'constant:{done:X}', f'constant:{failed:X}',
                 result=f'select:{done:08X},{failed:08X}', budget=3)
     replace(0x336f20, 0x336f50, 'release_embedded', 'cpu', result='jump:00336F50')
     replace(0x33b15c, 0x33b178, 'release', 'cpu', 'word:16', result='jump:0033B178')
