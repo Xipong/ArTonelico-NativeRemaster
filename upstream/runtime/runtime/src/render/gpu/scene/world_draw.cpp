@@ -27,6 +27,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     using Box=scene_snapshot_batch::Rect;
     const auto &clip=node.scissor;
     const Box full{clip[0],clip[1],clip[2],clip[3]};
+    std::optional<Box> rigid_footprint;
     const scene_source::Matrix *triangle_chart=nullptr;
     if (rigid_unlit && !particle && !state.parameters[2] && !state.floor_info[0] &&
         (state.xy_kind[3]==0.f || state.xy_kind[3]==2.f)) {
@@ -44,7 +45,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
             triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
             if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
-                const auto bounds=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
+                rigid_footprint=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
+                const auto &bounds=*rigid_footprint;
                 if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
                         *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";
             }
@@ -472,6 +474,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
     if (ordered_targets || field_input) {
+        // The visibility proof already projected rigid HiP bounds. Reuse it
+        // for R32 publication; other paths use their conservative write chart.
+        // The authored scissor and fragment derivatives stay unchanged.
+        if(ordered_targets && !g_gpu.map_ordered_local && !interlock_color_only)
+            paint.bounds=rigid_footprint ? *rigid_footprint : write_bounds();
         bool hit=false;
         paint.material=transient_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         world_pass.binding_audit.record(hit);
