@@ -142,8 +142,8 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,const WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
-        const scene_source::Camera &sample_camera,const WorldCameraLease &camera,
-        bool room_visible,bool physical,const auto &write_bounds,const auto &own_raster) {
+        const scene_source::Camera &sample_camera,bool share_charts,bool room_visible,bool physical,
+        const auto &write_bounds,const auto &own_raster) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
     qmap_alpha_support::RasterCoverage coverage;
@@ -173,9 +173,11 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         paint.material=prepared.sample_group;
     }
     world_pass.binding_audit.record(hit);
-    paint.camera=camera.group.get();
-    paint.camera_offset=static_cast<std::uint32_t>(camera.slice.offset);
-    if(paint.indirect)paint.camera_page=camera.slice.buffer;
+    const auto *camera=world_camera_parameters(sample_camera,preparation.state,share_charts);
+    if(!camera)return false;
+    paint.camera=camera->group.get();
+    paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
+    if(paint.indirect)paint.camera_page=camera->slice.buffer;
     // The prepared contract is the compiled material of a resident plan. Later
     // proofs of another instance may have replaced both variants; the contract
     // then becomes the alternate plan again, without a proof of its own.
