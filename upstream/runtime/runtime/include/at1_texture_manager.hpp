@@ -8,6 +8,7 @@
 #include "ps2/generated.hpp"
 #include "source_memory_revision.hpp"
 #include <stdexcept>
+#include <string>
 
 namespace ps2::at1_texture_manager {
 inline constexpr unsigned descriptors=0xadeae0,stride=320,count=4181;
@@ -129,7 +130,8 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     Upload upload;
     upload.source={address,unsigned(palette),palette ? bank : 0u};
     upload.format=ld16(address+(palette ? 10 : 8));
-    auto pixels=std::uint64_t(ram_address::offset(ld32(address+(palette ? 100 : 96))));
+    const auto source_pointer=ld32(address+(palette ? 100 : 96));
+    auto pixels=std::uint64_t(ram_address::offset(source_pointer));
     if(palette) {
         const auto indexed=ld16(address+8);
         const bool eight=indexed==0x13 || indexed==0x1b;
@@ -152,7 +154,12 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     // upload is not an immutable whole image and cannot acquire this owner.
     if(bytes&15u)throw std::runtime_error("Incomplete source texture-manager image");
     if(pixels>kRamSize || !span(unsigned(pixels),bytes))
-        throw std::runtime_error("Source texture-manager payload exceeds RAM");
+        throw std::runtime_error("Source texture-manager payload exceeds RAM: descriptor="+
+            std::to_string(address)+" pointer="+std::to_string(source_pointer)+
+            " offset="+std::to_string(pixels)+" part="+std::to_string(unsigned(palette))+
+            " bank="+std::to_string(bank)+" format="+std::to_string(upload.format)+
+            " width="+std::to_string(upload.width)+" height="+std::to_string(upload.height)+
+            " bytes="+std::to_string(bytes));
     if(!upload.valid(bytes))throw std::runtime_error("Invalid source texture-manager image");
     return {upload,unsigned(pixels),std::size_t(bytes)};
 }
