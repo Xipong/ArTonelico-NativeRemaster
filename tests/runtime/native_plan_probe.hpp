@@ -4,7 +4,9 @@
 #include <cassert>
 
 namespace native_probe {
-inline void before(ps2::Cpu &cpu) {
+enum class Phase { before = 7 };
+inline void before(ps2::Cpu &cpu, Phase phase) {
+    assert(phase == Phase::before);
     assert(cpu.r[20].w[0] == cpu.r[21].w[0]);
     ++cpu.r[20].d[0];
 }

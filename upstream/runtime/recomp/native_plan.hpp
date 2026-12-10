@@ -3,6 +3,7 @@
 #include "ps2/os.hpp"
 
 #include <cstdint>
+#include <cctype>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -16,10 +17,11 @@ namespace recomp {
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
 enum class NativeEvent { Before, After, Load };
 enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, Word, Value };
-enum class NativeValue { Cpu, Pc, SourceRam, Word, Doubleword, Constant, Loaded };
+enum class NativeValue { Cpu, Pc, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol };
 struct NativeArgument {
     NativeValue kind;
     std::uint32_t value{};
+    std::string symbol;
 };
 struct NativeCall {
     NativeEvent event;
@@ -42,6 +44,19 @@ inline NativePlan read_native_plan(const std::string &path) {
                 base == 16 ? "0123456789abcdefABCDEF" : "0123456789") != std::string::npos)
             throw std::runtime_error("invalid native plan number");
         return static_cast<std::uint32_t>(std::stoul(value, nullptr, base));
+    };
+    auto symbol = [](const std::string &value) {
+        std::size_t first = 0;
+        while (first < value.size()) {
+            const auto end = value.find("::", first);
+            const auto part = value.substr(first, end - first);
+            if (part.empty() || !(std::isalpha(static_cast<unsigned char>(part[0])) || part[0] == '_') ||
+                    part.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
+                return false;
+            if (end == std::string::npos) return true;
+            first = end + 2;
+        }
+        return false;
     };
     while (std::getline(input, row)) {
         std::istringstream fields(row);
@@ -74,7 +89,13 @@ inline NativePlan read_native_plan(const std::string &path) {
             if (value == "cpu") call.arguments.push_back({NativeValue::Cpu});
             else if (value == "pc") call.arguments.push_back({NativeValue::Pc});
             else if (value == "source_ram") call.arguments.push_back({NativeValue::SourceRam});
+            else if (value == "writable_source_ram") call.arguments.push_back({NativeValue::WritableSourceRam});
             else if (value == "loaded") call.arguments.push_back({NativeValue::Loaded});
+            else if (value.starts_with("symbol:")) {
+                const auto name = value.substr(7);
+                if (!symbol(name)) throw std::runtime_error("invalid native plan symbol");
+                call.arguments.push_back({NativeValue::Symbol, 0, name});
+            }
             else {
                 const auto colon = value.find(':');
                 if (colon == std::string::npos) throw std::runtime_error("invalid native plan argument");

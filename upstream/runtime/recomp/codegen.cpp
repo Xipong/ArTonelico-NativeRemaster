@@ -284,13 +284,16 @@ private:
             case NativeValue::Cpu: expression += "c"; break;
             case NativeValue::Pc: expression += hex(pc); break;
             case NativeValue::SourceRam:
+            case NativeValue::WritableSourceRam:
                 native_headers_.insert("at1_guest_source_ram.hpp");
-                expression += "ps2::guest_source_ram()";
+                expression += argument.kind == NativeValue::SourceRam ?
+                    "ps2::guest_source_ram()" : "ps2::writable_guest_source_ram()";
                 break;
             case NativeValue::Word: expression += w(argument.value); break;
             case NativeValue::Doubleword: expression += d(argument.value); break;
             case NativeValue::Constant: expression += hex(argument.value); break;
             case NativeValue::Loaded: expression += loaded; break;
+            case NativeValue::Symbol: expression += argument.symbol; break;
             }
         }
         return expression + ")";

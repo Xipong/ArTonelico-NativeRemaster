@@ -158,7 +158,7 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     rows = [('load', BASE + 0x20, 0x8def0000, 'native_probe::loaded', 'value', 'cpu', 'loaded', 'word:15')]
     for pc in (FIRST + 4, LAST + 4, BASE + 0x4000):
         word = 0x24c60001 if pc == BASE + 0x4000 else 0x24a50001
-        rows += [('before', pc, word, 'native_probe::before', 'continue', 'cpu'),
+        rows += [('before', pc, word, 'native_probe::before', 'continue', 'cpu', 'symbol:native_probe::Phase::before'),
                  ('after', pc, word, 'native_probe::after', 'continue', 'cpu')]
         if pc != BASE + 0x4000:
             rows.append(('after', pc, word, 'native_probe::result', 'word:5', 'cpu', 'word:5'))
@@ -183,6 +183,7 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     ('after\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu', 'simple instruction'),
     ('load\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::loaded\tvalue\tcpu\tloaded', 'scalar load value'),
     ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::loaded\tcontinue\tloaded', 'outside a load filter'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu\tsymbol:native_probe::Phase()', 'invalid native plan symbol'),
 ))
 def test_native_plan_rejects_unproven_events_before_publication(toolchain, tmp_path, row, reason):
     _, translator = toolchain
