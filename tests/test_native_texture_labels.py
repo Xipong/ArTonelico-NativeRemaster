@@ -26,12 +26,13 @@ class NativeLabelTests(unittest.TestCase):
                        extent_sha256='c6621a4787311f0178ebbfb0c458d9e45fe3686f79793e7c54cf450183f9edc3')
         result3 = dict(result2, member_ordinal=8, member_name='res/TIM/battle/A7_RESULT3.tm2.lzr',
                        extent_sha256='f5a8de8c117a4e9f722b62032950d7c332b543e8e07ba9c341a1962a8299062c')
+        speakers = tuple({'member_name': f'res/TIM/chara_name/AT_NAME{i:02}.tim.lzr'} for i in range(1,10))
         rows = []
-        for index, identity in enumerate((menu, menu, result2, result2, result3, result3, result3,
+        for index, identity in enumerate((menu, menu, *speakers, result2, result2, result3, result3, result3,
                                           dict(result2, extent_sha256='0'*64),
                                           dict(result3, member_ordinal=9),
                                           {'member_name': 'res/TIM/title/AT_LOGO1_1.tim.lzr'})):
-            key = f'{index}-0-00000013'
+            key = f'{index:x}-0-00000013'
             rows.append(dict(key=key, path=f'textures/{key}.dds', size=len(body),
                              sha256=hashlib.sha256(body).hexdigest(),
                              source=identity, text_regions=[{}]))
@@ -46,7 +47,7 @@ class NativeLabelTests(unittest.TestCase):
                             elf_sha256=elf_sha, textures=rows, counts={})
             manifest.write_text(json.dumps(document))
             self.assertEqual(labels.remaining_locale(source, dest, elf_sha),
-                             dict(removed_dds=7, converted_dds=2, unused_dds=5, remaining_dds=3))
+                             dict(removed_dds=16, converted_dds=11, unused_dds=5, remaining_dds=3))
             filtered = json.loads((dest/manifest.name).read_text())
             self.assertEqual(filtered['textures'], rows[-3:])
             self.assertEqual(filtered['counts']['physical_dds_variants'], 3)
@@ -57,8 +58,8 @@ class NativeLabelTests(unittest.TestCase):
             manifest.write_text(json.dumps(dict(document, elf_sha256=foreign_sha)))
             foreign = root/'foreign'
             self.assertEqual(labels.remaining_locale(source, foreign, foreign_sha),
-                             dict(removed_dds=2, converted_dds=2, unused_dds=0, remaining_dds=8))
-            self.assertEqual(json.loads((foreign/manifest.name).read_text())['textures'], rows[2:])
+                             dict(removed_dds=11, converted_dds=11, unused_dds=0, remaining_dds=8))
+            self.assertEqual(json.loads((foreign/manifest.name).read_text())['textures'], rows[11:])
             manifest.write_text(json.dumps(document))
             (source/rows[-1]['path']).write_bytes(body[::-1])
             invalid = root/'invalid'

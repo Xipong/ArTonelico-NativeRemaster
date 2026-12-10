@@ -95,12 +95,12 @@ void load_label_edits() {
 }
 const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int x,int y,
                                 coordinates::Rect clip,std::uint32_t color,unsigned opacity,
-                                ui::Canvas &scratch,int cell,bool *speaker_width_exceeded,bool speaker_extended) {
+                                ui::Canvas &scratch,int cell,bool *speaker_width_exceeded,bool speaker_extended,bool fit_speaker) {
     if(color>0xffffffu || !opacity || opacity>128)return nullptr;
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
     const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
-    const auto clip_key=speaker_extended
+    const auto clip_key=(speaker_extended || fit_speaker)
         ? std::array{clip.left-origin_x,clip.top-origin_y,clip.right-origin_x,clip.bottom-origin_y}
         : std::array<int,4>{};
     const auto visible=[&]{
@@ -113,7 +113,7 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     };
     if(reusable) {
         const auto found=std::find_if(prepared_labels.begin(),prepared_labels.end(),[&](const auto &entry){
-            return entry.matches(text,role,phase_x,phase_y,cell,clip_key);
+            return entry.matches(text,role,phase_x,phase_y,cell,clip_key,fit_speaker);
         });
         if(found!=prepared_labels.end()) {
             scratch=found->local;scratch.x+=origin_x;scratch.y+=origin_y;
@@ -122,12 +122,12 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
             return visible()?&scratch:nullptr;
         }
     }
-    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable,speaker_width_exceeded) ||
+    if(!::at1::text_renderer::make_label_ink(text,role,x,y,clip,color,label_font,scratch,cell,reusable,speaker_width_exceeded,fit_speaker) ||
        !visible())return nullptr;
     scratch.ink_opacity=opacity;
     if(reusable) {
         auto local=scratch;local.x-=origin_x;local.y-=origin_y;local.ink_rgb=0;local.ink_opacity=128;
-        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell,clip_key,
+        prepared_labels.emplace_front(PreparedLabel{std::u32string(text),role,phase_x,phase_y,cell,clip_key,fit_speaker,
             std::move(local),label_renderer.generation()});
         while(prepared_labels.size()>32)prepared_labels.pop_back();
     }
@@ -216,7 +216,7 @@ const ui::Canvas *prepare_setting_value(const LabelText &text,int x16,int y16,un
 
 const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
                                        std::uint32_t rgb,unsigned opacity,ui::Canvas &scratch,bool *width_exceeded,
-                                       int extend_left,int extend_right,::at1::ui_coordinates::Edge dock) {
+                                       int extend_left,int extend_right,::at1::ui_coordinates::Edge dock,SpeakerFit fit) {
     constexpr int width=ui::speaker_box_width;
     if(width_exceeded)*width_exceeded=false;
     if(!label_font_ready() || x16<0 || x16>(coordinates::width-width)*16 ||
@@ -228,7 +228,7 @@ const ui::Canvas *prepare_speaker_name(unsigned id,std::u32string_view translate
                                  std::min(int(coordinates::width),left+width+extend_right),top+31};
     const auto paint=[&](std::u32string_view value,bool *out=nullptr) {
         const auto *canvas=prepare_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,opacity,
-            scratch,0,out,extend_left||extend_right);
+            scratch,0,out,extend_left||extend_right,fit==SpeakerFit::fit_width);
         using ::at1::ui_coordinates::Edge;
         if (canvas && dock!=Edge::center) {
             // Leard and Lyner's original outlined names start/end 38 source
