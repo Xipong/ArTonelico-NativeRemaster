@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from artonelico_resources import parse_evd
 from game_source_bindings import ElfImage
-from instrument_resource_units import instrument_battle_result_roster
+from native_compilation_fixture import compilation
 
 
 SILVER_HORN = [0, 3, 7, 5]
@@ -44,9 +44,9 @@ def test_silver_horn_stages_the_scripted_party():
 
 
 def test_scripted_stand_ins_receive_one_reward(raw_aot, tmp_path):
-    original = (raw_aot / 'unit_0038.cpp').read_text()
-    image = ElfImage(Path(os.environ['AT1_ELF']).read_bytes())
-    patched = instrument_battle_result_roster(original, image)
+    product = compilation('resource', raw=raw_aot)
+    original = product.original['unit_0038.cpp'].decode()
+    patched = product.files['unit_0038.cpp'].decode()
     ranges = {
         '0021': ((0x184a3c, 0x184a64), (0x185844, 0x1858ac),
                  (0x186cd8, 0x186d74), (0x186dbc, 0x186e24)),

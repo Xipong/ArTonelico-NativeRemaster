@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 from story_admission_source import run_fixture, source
-from instrument_resource_units import instrument_hotaru_admission
+from native_compilation_fixture import compilation
 
 
 @pytest.mark.parametrize('candidate', [False, True], ids=['retail', 'fixed'])
 def test_hotaru_scene_waits_for_misha(raw_aot, tmp_path, candidate):
-    unit = (raw_aot / 'unit_0025.cpp').read_text()
-    cpp = source(raw_aot, instrument_hotaru_admission(unit) if candidate else None)
+    native = compilation('resource', raw=raw_aot).files['unit_0025.cpp'].decode() if candidate else None
+    cpp = source(raw_aot, native)
     cpp += 'constexpr bool fixed = ' + ('true' if candidate else 'false') + ';\n'
     cpp += r"""
 int main(int argc, char** argv) {

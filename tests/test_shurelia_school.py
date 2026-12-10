@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from story_admission_source import run_fixture, source
-from game_source_bindings import ElfImage
 from artonelico_resources import parse_evd
-from instrument_resource_units import block, instrument_shurelia_school
+from aot_slices import block
+from native_compilation_fixture import compilation
 
 
 def test_chapel_failure_commands():
@@ -31,7 +31,7 @@ def test_level_five_school_offer(raw_aot, tmp_path, fixed):
     elf = Path(os.environ['AT1_ELF'])
     event = (raw_aot / 'unit_0025.cpp').read_text()
     dive = (raw_aot / 'unit_007A.cpp').read_text()
-    transform = instrument_shurelia_school(event, ElfImage(elf.read_bytes())) if fixed else None
+    transform = compilation('resource', raw=raw_aot, elf=elf).files['unit_0025.cpp'].decode() if fixed else None
     state = (raw_aot / 'unit_0022.cpp').read_text()
     next_event = (raw_aot / 'unit_0026.cpp').read_text()
     # The retail classifier crosses the unit boundary for its fifth alternative.

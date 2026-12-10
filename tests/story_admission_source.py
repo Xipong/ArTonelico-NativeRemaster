@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from instrument_resource_units import block
+from aot_slices import block
 
 
 def source(raw_aot, candidate_data=None, extra_regions=None):

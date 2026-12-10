@@ -13,6 +13,15 @@ def unit_file(pc):
     return f'unit_{(pc - 0x100000) // 0x4000:04X}.cpp'
 
 
+def block(source, first, last):
+    """Select an independent fixture's half-open PC interval from an admitted unit."""
+    begin = source.index(f'L_{first:08X}:\n')
+    end = source.index(f'L_{last:08X}:\n') if last else source.rindex('\n}\n\n}')
+    if end <= begin:
+        raise ValueError(f'reversed fixture AOT span at {first:08X}')
+    return source[begin:end]
+
+
 def pc_labels(body):
     return re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
 

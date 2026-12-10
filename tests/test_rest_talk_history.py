@@ -6,10 +6,12 @@ import sys
 from story_admission_source import ROOT, run_fixture
 
 sys.path.insert(0, str(ROOT / 'tools'))
-from instrument_resource_units import block, instrument_rest_talk_completion
+from aot_slices import block
+from native_compilation_fixture import compilation
 
 
 def test_rest_session_keeps_all_selected_talk_matters(raw_aot, tmp_path):
+    native = compilation('resource', raw=raw_aot).files['unit_007B.cpp'].decode()
     event = (raw_aot / 'unit_007B.cpp').read_text()
     flags = (raw_aot / 'unit_0022.cpp').read_text()
     cpp = (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
@@ -20,7 +22,7 @@ void unit_0026(Cpu&,unsigned,unsigned) { throw std::runtime_error("unexpected cl
 """
     for name, unit, lo, hi in [
         ('stock', event, 0x2edbd0, 0x2edc4c),
-        ('fixed', instrument_rest_talk_completion(event), 0x2edbd0, 0x2edc4c),
+        ('fixed', native, 0x2edbd0, 0x2edc4c),
         ('next_page', event, 0x2edc4c, 0x2edc7c),
         ('close_rest', event, 0x2eddc4, 0x2eddf4),
         ('pending', event, 0x2ee310, 0x2ee398),

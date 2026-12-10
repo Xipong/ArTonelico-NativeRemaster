@@ -7,10 +7,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from instrument_resource_units import block, instrument_leaf_wallet
+from aot_slices import block
+from native_compilation_fixture import compilation
 
 
 def test_shop_and_ordinary_wallet_transactions(raw_aot, tmp_path):
+    product = compilation('resource', raw=raw_aot)
     cpp = '#include "at1_leaf_wallet.hpp"\n'
     cpp += (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
     cpp += r"""
@@ -36,8 +38,7 @@ void unit_0011(Cpu& c, unsigned entry, unsigned) {
         ('unit_0077.cpp', 'shop', 0x2dd2bc, 0x2dd340),
         ('unit_0078.cpp', 'second_shop', 0x2e35c8, 0x2e364c),
     ):
-        original = (raw_aot / owner).read_text()
-        for variant, source in [('retail', original), ('fixed', instrument_leaf_wallet(original, owner))]:
+        for variant, source in [('retail', product.original[owner].decode()), ('fixed', product.files[owner].decode())]:
             cpp += f'void {variant}_{name}(Cpu& c, unsigned depth) {{\n{block(source, begin, end)}}}\n'
     cpp += r"""
 constexpr unsigned money = 0xa7a7e0, shop_object = 0x1000000, stack = 0x1800000, caller = 0x123450;
