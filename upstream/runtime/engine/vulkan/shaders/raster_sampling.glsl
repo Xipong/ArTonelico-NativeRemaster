@@ -810,8 +810,11 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         // GEQUAL alpha coverage always needs the exact GS bilinear taps.
         const bool exact_texel_filter=true;
 #else
-        bool exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
-            (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
+        // Check the uniform native-pass contract before fetching the alpha
+        // test operands. Unconditional RGB-only passes need no exact taps.
+        bool exact_texel_filter=field || ((raster.pc_material==0u ||
+            ((raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u) && (flags&F_TCC)!=0u)) &&
+            source_texture_has_alpha_test(b));
 #endif
 #ifndef AT1_STOCK_LEVEL_ZERO
         // The admitted native level-zero program needs only decoded point or
