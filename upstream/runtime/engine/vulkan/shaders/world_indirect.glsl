@@ -32,7 +32,10 @@ bool indirect_visible(WorldIndirectCandidate candidate) {
     bool billboard=(uint(world_view.xy_kind.z)&1u)==0u;
     bool separate=billboard || world_view.floor_info.y!=0u;
     precise mat4 chart;
-    if (billboard) {
+    const bool packed=world_has_field_chart();
+    if (packed) {
+        chart=world_view.billboard;
+    } else if (billboard) {
         precise mat4 basis=world_view.billboard;
         basis[3]=model_product(world_camera.view,basis[3]);
         chart=model_compose(world_camera.projection,basis);
@@ -57,17 +60,23 @@ bool indirect_visible(WorldIndirectCandidate candidate) {
         if(all(greaterThanEqual(point,start)) && all(lessThanEqual(point,end))) {return true;}
     }
     precise mat4 magnitude_model=indirect_abs_matrix(model);
-    precise mat4 magnitude_view=indirect_abs_matrix(world_camera.view);
-    precise mat4 magnitude_projection=indirect_abs_matrix(world_camera.projection);
     precise mat4 magnitude_chart;
-    if (billboard) {
-        precise mat4 basis=indirect_abs_matrix(world_view.billboard);
-        basis[3]=model_product(magnitude_view,basis[3]);
-        magnitude_chart=model_compose(magnitude_projection,basis);
-    } else if (separate) {
-        magnitude_chart=model_compose(magnitude_projection,magnitude_view);
+    if (packed) {
+        // Raster consumes these exact stored coefficients, so the error
+        // envelope only has to bound the remaining vertex products.
+        magnitude_chart=indirect_abs_matrix(chart);
     } else {
-        magnitude_chart=model_compose(magnitude_projection,model_compose(magnitude_view,magnitude_model));
+        precise mat4 magnitude_view=indirect_abs_matrix(world_camera.view);
+        precise mat4 magnitude_projection=indirect_abs_matrix(world_camera.projection);
+        if (billboard) {
+            precise mat4 basis=indirect_abs_matrix(world_view.billboard);
+            basis[3]=model_product(magnitude_view,basis[3]);
+            magnitude_chart=model_compose(magnitude_projection,basis);
+        } else if (separate) {
+            magnitude_chart=model_compose(magnitude_projection,magnitude_view);
+        } else {
+            magnitude_chart=model_compose(magnitude_projection,model_compose(magnitude_view,magnitude_model));
+        }
     }
     bvec4 outside=bvec4(true);
     // The upper and lower faces of a flat mesh have the same corners.

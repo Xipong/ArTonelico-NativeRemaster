@@ -16,6 +16,8 @@ struct WorldView {
 struct WorldCamera { mat4 view; mat4 projection; };
 WorldView world_view;
 WorldCamera world_camera;
+const uint WORLD_FIELD_CHART_BIT=512u;
+bool world_has_field_chart() { return (uint(world_view.xy_kind.z)&WORLD_FIELD_CHART_BIT)!=0u; }
 
 float model_number(uint raw) {
     uint magnitude=min(raw&0x7fffffffu,0x7f7fffffu);

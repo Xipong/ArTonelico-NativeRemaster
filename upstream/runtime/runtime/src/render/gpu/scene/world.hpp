@@ -444,6 +444,8 @@ extern std::map<WorldMaterialWords, WorldMaterialSlot> world_material_buffers;
 extern NativeParameterArena<kHwSetup, At1VkBufferUsage_Storage, At1VkMemory_Upload, 1024> world_materials;
 extern WorldMaterialWords world_material_cursor;
 extern At1VkDevice world_material_device;
+// The ordinary Field raster can carry its composed chart in the billboard slot.
+inline constexpr unsigned world_field_chart_bit=512u;
 struct WorldUniform {
     std::array<float,4> rect{};
     scene_source::Matrix model{},billboard{};
@@ -586,6 +588,7 @@ struct WorldDrawPreparation {
     std::optional<scene_source::Matrix> uploaded_chart;
     std::unique_ptr<WorldPanoramaSample> panorama;
     float uploaded_edge{};
+    bool uploaded_field_chart{};
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;

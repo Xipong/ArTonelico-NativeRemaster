@@ -75,6 +75,7 @@ bool world_is_particle() {
 }
 
 mat4 world_billboard_chart() {
+    if(world_has_field_chart()) return world_view.billboard;
     precise vec4 camera_anchor=model_product(world_camera.view,world_view.billboard[3]);
     precise mat4 basis=mat4(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
     return model_compose(world_camera.projection,basis);
@@ -87,7 +88,8 @@ mat4 world_field_chart;
 bool separate_field_model;
 void prepare_field_chart() {
     separate_field_model=(uint(world_view.xy_kind.z)&1u)==0u || world_view.floor_info.y!=0u;
-    if ((uint(world_view.xy_kind.z)&1u)==0u) world_field_chart=world_billboard_chart();
+    if (world_has_field_chart()) world_field_chart=world_view.billboard;
+    else if ((uint(world_view.xy_kind.z)&1u)==0u) world_field_chart=world_billboard_chart();
     else if (world_view.floor_info.y!=0u) world_field_chart=model_compose(world_camera.projection,world_camera.view);
     else world_field_chart=model_compose(world_camera.projection,model_compose(world_camera.view,world_view.model));
 }

@@ -146,12 +146,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if(moving_panel)panel=&*moving_panel;
         }
     }
+    // Do not turn tiny held quads into camera-dependent pose uploads.
+    // Amortize the CPU chart on larger geometry, or a pose already changing
+    // this sample. Panorama, particle and floor programs keep their ABI.
+    const auto *field_chart=uploads.precompose_field && !sample.program && !sampled_program.info[1] &&
+        !particle && !state.parameters[2] && !state.floor_info[0] && !state.floor_info[1] &&
+        state.xy_kind[3]<2.f && (node.mesh->count>=12 || (!held && node.mesh->count>=6)) ?
+        uploads.field_chart.sample(state,sample_camera) : nullptr;
+    const auto *packed_chart=triangle_chart ? triangle_chart : field_chart;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f && (!panel || panel->parameters[2]!=-3.f));
     if(prepared) {
-        if(state.parameters[2]) {
-            world_source_parameters(preparation,triangle_chart,panel);
-            preparation.prepared_native->instances=instances;
-        }
+        world_source_parameters(preparation,packed_chart,panel,field_chart!=nullptr);
+        if(state.parameters[2])preparation.prepared_native->instances=instances;
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
             color,depth_view,sample_camera,room_visible,physical,write_bounds,own_raster);
@@ -245,7 +251,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         return true;
     }
     const NativeBufferSlice *floor_corners=nullptr;
-    auto uniform=!clipped && held ? world_source_parameters(preparation,triangle_chart,panel).slice : NativeBufferSlice{};
+    auto uniform=!clipped && held ? world_source_parameters(preparation,packed_chart,panel,field_chart!=nullptr).slice : NativeBufferSlice{};
     const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
     // Multi-pass recorders address original primitive ranges. The single-pass
     // rigid shader restores those ordinals from the packed mesh before shading.
@@ -276,9 +282,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool dirty_program=!program_uniform.buffer || (&program!=&node.program_state && program!=node.program_state);
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
-        if(dirty_state && triangle_chart) {
+        if(dirty_state && packed_chart) {
             WorldUniform packed=state;
-            packed.billboard=*triangle_chart;
+            packed.billboard=*packed_chart;
+            if(field_chart)packed.xy_kind[2]+=float(world_field_chart_bit);
             uniform=uploads.poses.append(packed);
         } else if(dirty_state)uniform=uploads.poses.append(panel ? *panel : pose());
         if(dirty_program)program_uniform=uploads.sampled_program(program);

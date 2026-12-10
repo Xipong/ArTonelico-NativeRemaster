@@ -236,7 +236,7 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
 void resolve_world_texture(const WorldInstance &node);
 
 const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
-        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr);
+        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr,bool field_chart=false);
 
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
