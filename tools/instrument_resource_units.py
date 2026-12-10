@@ -19,20 +19,13 @@ import instrument_battle_targets as battle_targets
 import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
-from aot_stage import file_hashes, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
+from aot_stage import file_hashes, load_binding, plain_path, read_inputs, sha, source_sites
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
 OWNER = LOADER['owner']
 LOADER_SHA256 = LOADER['loader_sha256']
 ALLOCATOR_SHA256 = LOADER['allocator_sha256']
-from instrument_scene_units import (
-    QMAP_OWNER, QMAP_SPANS, instrument_qmap_atlas, QMAP_FIELD_BASIS, instrument_qmap_field_basis,
-    validate_qmap_field_projection, QMAP_FIELD_OWNER, block,
-
-)
-
-
 
 
 # Wallet setter and both independent shop sale continuations in SLPS-25604.
@@ -41,18 +34,6 @@ LEAF_TRANSACTIONS = {
     'unit_0077.cpp': (0x2dd2d0, 0x2dd310, '241fa7ce8037a2202b7218ad60e88b1612070a337af2062d14604ff3a77255d7'),
     'unit_0078.cpp': (0x2e35dc, 0x2e361c, '7b45d86228f6485e3dab72b3b4e9bbf449f14775f5e1af8c91ea85f54bf22cdf'),
 }
-
-
-
-
-EVENT_VM_OWNER = 'unit_0025.cpp'
-def replace_bound_span(text, unit, lo, hi, replacement, *public_entries):
-    original = block(text, lo, hi)
-    labels = set(re.findall(r'^L_([0-9A-F]{8}):', original, re.M))
-    retired = labels - {f'{pc:08X}' for pc in public_entries}
-    return retire_dispatch_entries(text.replace(original, replacement, 1), unit, retired)
-
-
 
 
 
@@ -120,9 +101,6 @@ def input_binding(files, data, image):
     sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
     validate_archive(files[OWNER].decode(), image)
     text = files[OWNER].decode('utf-8')
-    instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
-    validate_qmap_field_projection(files['unit_002B.cpp'].decode(),image)
-    instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode(),image)
     for owner in field_rooms.SPANS:
         field_rooms.verify(files[owner].decode(),owner,image)
     field_rooms.verify_stage_material(files['unit_0016.cpp'].decode(),image)
@@ -151,8 +129,6 @@ def input_binding(files, data, image):
     return dict(format='at1-resource-aot-input-v1',elf_sha256=PROFILE['elf_sha256'],
         loader_sha256=LOADER_SHA256,
         allocator_sha256=ALLOCATOR_SHA256,
-        qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
-        qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
@@ -253,11 +229,9 @@ def transform(stage, elf, *, runtime=None):
     actual = input_binding(files, data, image)
     allocator_unit = Path(OWNER).stem
     transformed=dict(files)
-    transformed[QMAP_FIELD_OWNER]=instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode()).encode()
     for owner in field_rooms.SPANS:
         transformed[owner]=field_rooms.instrument(
             transformed[owner].decode(),owner,verify_text=False).encode()
-    transformed[QMAP_OWNER]=instrument_qmap_atlas(files[QMAP_OWNER].decode()).encode()
     for unit in battle_targets.SPANS:
         transformed[unit] = battle_targets.instrument(transformed[unit].decode(), unit).encode()
     for unit in battle_initiative.UNITS:

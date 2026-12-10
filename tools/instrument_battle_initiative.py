@@ -1,7 +1,7 @@
 """Move the retail battle turn and initiative lane to encounter ownership."""
 
 from instrument_field_rooms import replace_body, replace_once
-from instrument_scene_units import block, sha
+from aot_stage import source_block as block, sha
 
 OWNER = 'ps2::at1_battle_initiative::'
 SOURCE = '#include "at1_battle_initiative_source.hpp"\n'

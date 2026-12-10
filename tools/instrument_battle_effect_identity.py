@@ -1,6 +1,6 @@
 """Keep the identities admitted by action and effect owners across roster mutation."""
 from instrument_field_rooms import replace_once
-from instrument_scene_units import block, sha
+from aot_stage import source_block as block, sha
 
 OWNER = 'ps2::at1_battle_targets::'
 SPANS = {

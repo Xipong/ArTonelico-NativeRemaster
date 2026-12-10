@@ -4,7 +4,7 @@ import re
 import struct
 
 from instrument_field_rooms import replace_body, replace_once
-from instrument_scene_units import block, sha
+from aot_stage import source_block as block, sha
 
 OWNER = 'ps2::at1_battle_targets::'
 SOURCE = '#include "at1_battle_targets_source.hpp"\n'

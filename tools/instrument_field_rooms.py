@@ -3,7 +3,7 @@
 import re
 
 from aot_stage import replace_once
-from instrument_scene_units import block, sha
+from aot_stage import source_block as block, sha
 
 OWNER = 'ps2::at1_field_rooms::'
 ROOMS = OWNER + 'rooms'

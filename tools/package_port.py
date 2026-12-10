@@ -100,7 +100,7 @@ SLICE_TOOLS = ('tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 't
                'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
-               'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py',
+               'tools/instrument_field_rooms.py',
                'tools/native_input_plan.py', 'tools/instrument_battle_targets.py',
                'tools/instrument_battle_initiative.py',
                'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
