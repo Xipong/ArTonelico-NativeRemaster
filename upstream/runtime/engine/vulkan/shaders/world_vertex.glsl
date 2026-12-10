@@ -35,6 +35,13 @@ RasterVertex vertex_in_rect(VIn v,float clip_z,vec2 size) {
     result.col=v.col;result.st=v.st;result.fog=v.fog;result.si=v.si;result.depth_delta=v.z;
     return result;
 }
+#ifdef AT1_INTERLOCK_DEPTH
+float interlock_depth_bound(uint maximum) {
+    // The ordered fragment clamps every source code to Z16. Keep the
+    // existing 32-code raster margin; the exact comparison stays in storage.
+    return (float(min(maximum,65535u))+32.0)*(1.0/16777216.0);
+}
+#endif
 vec4 unpack_source_color(uint c) {
     return vec4(uvec4(c&255u,(c>>8u)&255u,(c>>16u)&255u,c>>24u));
 }
@@ -420,8 +427,14 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
         precise float cv=world_vertex_alpha(indices.z);
         if(av!=bv || av!=cv) pose.si|=TRUNCATE_TEST_ALPHA;
     }
-    float clip_z=1.0;
     vec4 repeat_bounds=vec4(0.0);
+#ifdef AT1_INTERLOCK_DEPTH
+    // Equal authored codes make the interpolated delta identically zero.
+    // Sloped triangles retain the full Z16 bound, including raster-edge
+    // extrapolation where a corner-only maximum would not prove coverage.
+    float clip_z=interlock_depth_bound(all(equal(codes,uvec3(origin))) ? origin : 65535u);
+#else
+    float clip_z=1.0;
     if (raster.pc_material==2u || repeat_material) {
         // An ordinary D32 material always writes min(interpolated GS Z,
         // setup limit, Z24). Float and raw feedback can retain an unrelated
@@ -444,6 +457,7 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
         // Use the same conservative margin as the field triangle raster.
         clip_z=min(1.0,(float(maximum)+32.0)*(1.0/16777216.0));
     }
+#endif
     RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result.world_uv_bounds=repeat_bounds;
     result.world_depth_origin_plus_one=origin+1u;
@@ -478,7 +492,11 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // The full-range bound is also valid for clipped/sloped/discrete geometry.
     // Keep Z proportional to W across homogeneous clipping; rejected
     // primitives retain their original out-of-volume sentinel.
+#ifdef AT1_INTERLOCK_DEPTH
+    precise float default_z=interlock_depth_bound(65535u);
+#else
     precise float default_z=(conservative_depth?1.0:0.5);
+#endif
 #ifndef MODEL_VERTEX
     if(!PARTICLE_VERTEX && !AT1_MODEL_TRIANGLES && world_view.parameters.z<0.0) {
         return panorama_vertex(v.source,instance,conservative_depth);
@@ -577,12 +595,21 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // clipping. Equal Z and W prove a zero depth delta over the entire
     // triangle. Reuse that depth to reject hidden layers before shading.
     bool flat_field=!modeled && !particle && all(equal(first.zw,second.zw)) && all(equal(first.zw,third.zw));
+#ifdef AT1_INTERLOCK_DEPTH
+    // Clipped rigid models already fetched these three source projections.
+    // The skinned/unknown paths do not prove all corner depths here.
+    bool flat_model=model_clip && all(equal(first.zw,second.zw)) && all(equal(first.zw,third.zw));
+    if(conservative_depth && in_front && (rectangle || flat_field || flat_model)) {
+        clip_z=interlock_depth_bound(z_origin);
+    }
+#else
     if(conservative_depth && in_front && (rectangle || flat_field)) {
         // Leave 32 native codes of headroom for raster interpolation.
         // The fragment still applies its exact material depth mask, so
         // using the unmasked origin here needs no extra storage read.
         clip_z=min(1.0,(float(z_origin)+32.0)*(1.0/16777216.0));
     }
+#endif
     RasterVertex result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result_vertex.pos*=(in_front?1.0:source.clip.w);
     result_vertex.world_depth_origin_plus_one=z_origin+1u;

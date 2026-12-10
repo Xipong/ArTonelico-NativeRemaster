@@ -88,6 +88,9 @@ Tile processing can continue in pass finalization.
 
 ## Fixtures
 
+For ordered materials, see the [Pixel Interlock ownership contract](../scene/pixel-interlock.md)
+and the [main/candidate comparison runner](pixel-interlock-comparison.md).
+
 ```sh
 python -m pytest -q tests/rendering/presentation/test_gpu_pass_timing.py tests/rendering/presentation/test_diagnose_present_stall.py
 cargo test --locked --manifest-path upstream/runtime/engine/vulkan/Cargo.toml pass_timing::tests

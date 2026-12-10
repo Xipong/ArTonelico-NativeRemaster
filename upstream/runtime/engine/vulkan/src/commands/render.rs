@@ -34,11 +34,14 @@ impl DepthAttachment<'_> {
     fn attachments(&self, layout: vk::ImageLayout) -> [Option<vk::RenderingAttachmentInfo<'static>>; 2] {
         let aspects = self.view.range().aspect_mask;
         [
-            (vk::ImageAspectFlags::DEPTH, self.depth_load, self.depth_store),
-            (vk::ImageAspectFlags::STENCIL, self.stencil_load, self.stencil_store),
-        ].map(|(aspect, load, store)| aspects.contains(aspect).then(|| {
+            (vk::ImageAspectFlags::DEPTH, self.depth_load, self.depth_store, self.depth_readonly),
+            (vk::ImageAspectFlags::STENCIL, self.stencil_load, self.stencil_store, self.stencil_readonly),
+        ].map(|(aspect, load, store, readonly)| aspects.contains(aspect).then(|| {
             vk::RenderingAttachmentInfo::default().image_view(self.view.image_view()).image_layout(layout)
-                .load_op(load_op(load)).store_op(store_op(store))
+                // STORE may write even a read-only attachment and would need
+                // a late-test WRITE dependency. NONE preserves its existing
+                // contents without writeback, matching access()'s read scope.
+                .load_op(load_op(load)).store_op(if readonly { vk::AttachmentStoreOp::NONE } else { store_op(store) })
                 .clear_value(vk::ClearValue { depth_stencil: self.clear })
         }))
     }

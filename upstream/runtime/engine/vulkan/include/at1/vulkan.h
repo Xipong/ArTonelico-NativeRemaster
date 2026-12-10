@@ -693,6 +693,7 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_RasterMapLocal = 18,
     At1VkShaderProgram_FieldSignedColor = 19,
     At1VkShaderProgram_MaterialColorLocal = 20,
+    At1VkShaderProgram_DepthImport = 21,
     /* SDK-only conformance programs; not present in the shipped registry. */
     At1VkShaderProgram_FixtureComputeStep = 1000,
     At1VkShaderProgram_FixtureComputeGrouped = 1001,
@@ -1051,6 +1052,9 @@ At1VkEncoder at1VkBeginDeferredEncoding(At1VkDevice device);
 At1VkComputePipeline at1VkDeviceCreateComputePipeline(At1VkDevice device, At1VkComputePipelineDescriptor const * descriptor);
 At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPipelineLayoutDescriptor const * descriptor);
 At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
+/* Optional programs return null with a diagnostic on creation failure instead
+ * of invoking the uncaptured-error callback. Device loss is still notified. */
+At1VkRenderPipeline at1VkDeviceTryCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
 At1VkRenderPipeline at1VkCreateRasterMaterial(At1VkRenderPipeline program, At1VkRasterMaterialState const * state);
 At1VkSampler at1VkDeviceCreateSampler(At1VkDevice device, At1VkSamplerDescriptor const * descriptor);
 At1VkShaderModule at1VkLoadShaderProgram(At1VkDevice device, At1VkShaderProgram program);

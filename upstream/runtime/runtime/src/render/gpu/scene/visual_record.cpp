@@ -899,7 +899,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             ++n;
             continue;
         }
-        if (const auto *batch=field_batch(wave_index,batch_index,i)) {
+        const auto *batch=field_batch(wave_index,batch_index,i);
+        if(batch && g_gpu.field_ordered && (!replay_depth.exact_float_view || !replay_depth.z16_range)) {
+            // A depth import can retain a fractional D32 value independent of
+            // raw R32. Keep its original per-primitive snapshot route instead
+            // of reconstructing those untouched values after Interlock.
+            advance_field(wave_index,batch_index);
+            batch=nullptr;
+        }
+        if (batch) {
             finish_pass();
             const auto &wave=waves[wave_index];
             // Hoisted gathers cross intervening scene writers. Only an immediate
@@ -923,8 +931,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             };
             const auto rd=pass_descriptor(false,true,batch->bounds);
             if (g_gpu.field_ordered) {
+                if(!bindings.field_depth_import)bindings.field_depth_import=std::make_shared<NativeDepthSync::CachedGroup>();
                 record_field_ordered(encoder,rd,inputs.get(),actual.color,replay_depth.integer,vb,batch->count,
-                    [&](unsigned index) {return draw_at(batch->action+index);});
+                    [&](unsigned index) {return draw_at(batch->action+index);},batch->bounds,*bindings.field_depth_import);
             } else {
                 if (!batch_index) {
                     if (!bind_field(wave.binding))throw std::runtime_error("Cannot bind Field gather metadata");
@@ -945,10 +954,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             cached_depth={};
             ++field_groups;field_members+=batch->count;
             if (stats) {
-                stats->passes+=1+unsigned(!g_gpu.field_ordered && !batch_index);
-                stats->draws+=g_gpu.field_ordered ? batch->count : 1+(!batch_index ? wave.shapes.size() : 0);
-                for (const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
-                    stats->field_bytes+=std::uint64_t(shape[2])*shape[3]*8;
+                stats->passes+=1+unsigned(g_gpu.field_ordered || !batch_index);
+                stats->draws+=g_gpu.field_ordered ? batch->count+1 : 1+(!batch_index ? wave.shapes.size() : 0);
+                if(!g_gpu.field_ordered)
+                    for (const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
+                        stats->field_bytes+=std::uint64_t(shape[2])*shape[3]*8;
                 if (stats->snapshot) for (unsigned slot=0;slot<batch->count;++slot)
                     stats->snapshot(i+slot,0,0);
             }

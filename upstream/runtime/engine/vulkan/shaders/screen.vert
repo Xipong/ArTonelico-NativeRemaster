@@ -1,7 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "raster_vertex_output.glsl"
+#ifdef AT1_INTERLOCK_DEPTH
+#include "screen_setup.glsl"
+#else
 layout(std140,set=0,binding=2) uniform ScreenView { vec4 view; };
+#endif
 layout(location=0) in vec2 position;
 layout(location=1) in float depth;
 layout(location=2) in vec4 color;
@@ -17,7 +21,16 @@ void screen_vertex(float clip_z, uint shape) {
     emit_raster_vertex(v);
 }
 void main() {
-#ifdef AT1_SCREEN_FIELD
+#ifdef AT1_INTERLOCK_DEPTH
+    uint b=setup_base(setup_index);
+    uint maximum=setups[b+23u];
+    // A flat source ignores the interpolated delta entirely. A sloped
+    // source keeps its full clamp bound rather than assuming that a vertex
+    // value bounds every covered raster sample.
+    if(setups[b+49u]==0u) maximum=min(maximum,setups[b+48u]);
+    precise float clip_z=min(1.0,(float(maximum)+32.0)*(1.0/16777216.0));
+    screen_vertex(clip_z,0u);
+#elif defined(AT1_SCREEN_FIELD)
     screen_vertex(0.5,uint(gl_InstanceIndex));
 #elif defined(AT1_SCREEN_DEPTH)
     screen_vertex(0.5,0u);

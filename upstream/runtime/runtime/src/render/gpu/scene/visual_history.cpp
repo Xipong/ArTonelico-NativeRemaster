@@ -7,6 +7,9 @@ namespace local {
 
 bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
         const OwnedScene &tape,scene_snapshot_batch::Rect box) {
+    // Optional Interlock compilation can fail after layout preparation. The
+    // ordinary snapshot recorder remains available without Field scratch.
+    if(!g_gpu.field_ordered && !g_gpu.field_gather)return false;
     const auto &words=tape.setup_for(draw);
     if (!draw.destination || draw.self_source || draw.source || draw.material || ((words[0]&2u) && !draw.texture) || draw.run.shapes!=1 ||
         words[51] || !std::ranges::all_of(vertices,[](const Vtx &v) {
@@ -34,9 +37,14 @@ bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> verti
 }
 
 std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> actions,
-        std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted,bool transient) {
-    const unsigned max_stack=transient ? field_batch_max : 128; // bound per-fragment resolve work
-    constexpr auto max_samples=field_sample_bytes/8;
+        std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted,
+        bool transient,bool ordered) {
+    // Interlock never allocates per-shape samples or loops over a fold stack.
+    // One contiguous run can share its read-only D32 and publish depth once.
+    // Keep the density proof below so a sparse union does not inflate that
+    // publication. Intervening scene commands still end the run.
+    const unsigned max_stack=ordered ? std::numeric_limits<unsigned>::max() : transient ? field_batch_max : 128;
+    const auto max_samples=ordered ? std::numeric_limits<std::uint64_t>::max() : field_sample_bytes/8;
     std::vector<HeldFieldWave> waves;
     std::vector<HeldFieldWave::Box> run;
     for (std::size_t i=0,n=0;i<actions.size();) {
@@ -61,13 +69,17 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
             if (j>=3 && bounds.area()<=pixels && bounds.area()*(j+1)<=pixels*8) {
                 members=j+1; accepted_pixels=pixels; accepted=bounds;
             }
+            // A sparse suffix may never satisfy the publication-density proof.
+            // Bound rejected lookahead so advancing one draw cannot repeatedly
+            // rescan the entire tape; accepted dense runs remain unlimited.
+            if(ordered && j+1-members>=128)break;
         }
         if (!members) { ++i; ++n; continue; }
-        auto &dest=transient || waves.empty() || accepted_pixels>max_samples-waves.back().pixels
+        auto &dest=ordered || transient || waves.empty() || accepted_pixels>max_samples-waves.back().pixels
             ? waves.emplace_back() : waves.back();
         dest.batches.push_back({i,dest.shapes.size(),members,accepted,{}});
         for (auto box:std::span(run).first(members)) {
-            dest.shapes.push_back({box.x,box.y,box.w,box.h,static_cast<std::uint32_t>(dest.pixels)});
+            dest.shapes.push_back({box.x,box.y,box.w,box.h,ordered ? 0u : static_cast<std::uint32_t>(dest.pixels)});
             dest.pixels+=box.area();
         }
         i+=members; n+=members;
@@ -614,7 +626,8 @@ void OwnedScene::prepare_source() const {
             if (!candidate->vertices || !candidate->setups || !candidate->view)
                 throw std::runtime_error("Cannot upload retained Screen vertices, setups or view");
         }
-        candidate->fields=plan_held_fields(actions,candidate->bounds,admission.first(admitted),bool(source_raster));
+        candidate->fields=plan_held_fields(actions,candidate->bounds,admission.first(admitted),
+            bool(source_raster),g_gpu.field_ordered!=nullptr);
         const auto first_other=std::ranges::find_if_not(actions,[&](const Action &action) {
             const auto *draw=std::get_if<Draw>(&action);
             if (!draw || draw->self_source || !draw->texture) return false;
