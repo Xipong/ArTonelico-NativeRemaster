@@ -30,12 +30,14 @@ int main(int argc,char **argv) try {
     const unsigned warmup=argc>2 ? std::stoul(argv[2]) : 12;
     const unsigned meshes=argc>3 ? std::stoul(argv[3]) : 128;
     const std::string_view mode=argc>4 ? argv[4] : "perspective";
-    const bool shadow=mode=="shadow" || mode=="shadow-occluded";
-    const bool map=mode=="map" || mode=="map-occluded" || shadow;
+    const bool visible=mode=="map-visible" || mode=="shadow-visible";
+    const bool shadow=mode=="shadow" || mode=="shadow-occluded" || mode=="shadow-visible";
+    const bool map=mode=="map" || mode=="map-occluded" || shadow || visible;
     const bool occluded=mode=="occluded" || mode=="map-occluded" || mode=="shadow-occluded";
+    const bool affine=occluded || visible;
     need(samples && samples<=1000 && warmup<=100 && meshes && meshes<=512 &&
          (occluded || map || mode=="perspective"),
-         "rigid-bench [samples [warmup [meshes [perspective|occluded|map|map-occluded|shadow|shadow-occluded]]]]");
+         "rigid-bench [samples [warmup [meshes [perspective|occluded|map|map-occluded|shadow|shadow-occluded|map-visible|shadow-visible]]]]");
     need(init(nullptr) && g_pc_scene,"headless rigid benchmark initialization");
     need(g_gpu.paired_vertex_layout && g_gpu.map_ordered_local,"paired local-read capability");
     constexpr unsigned physical_w=1280,physical_h=960,quads=32;
@@ -79,9 +81,11 @@ int main(int argc,char **argv) try {
         for(unsigned j=0;j<quads;++j)for(const auto &corner:corners) {
             const auto [u,v]=corner;
             auto &vertex=table->emplace_back();
-            vertex.local={float((j+(occluded ? 0u : i))%16)*3.5f+.125f+u*3.f,
-                float((j/16+(occluded ? 0u : i/16))%12)*3.5f+.125f+v*3.f,
-                occluded ? 10000.f-8.f*i : 100.f+float(i+j),float(j+2)};
+            // In the visible control every later layer is strictly nearer.
+            // Flat affine Z stays exact and below 65536 for all 512 meshes.
+            vertex.local={float((j+(affine ? 0u : i))%16)*3.5f+.125f+u*3.f,
+                float((j/16+(affine ? 0u : i/16))%12)*3.5f+.125f+v*3.f,
+                visible ? 100.f+64.f*i : occluded ? 10000.f-8.f*i : 100.f+float(i+j),float(j+2)};
             vertex.extra={120.f+float(i%7),100.f+float(j%17),130.f,material==1 ? 64.f : 128.f};
             vertex.uv={u*2.f,v*2.f};vertex.q=.75f+float(j%4)*.0625f;
             vertex.rgba=0x80808080u;
@@ -101,7 +105,7 @@ int main(int argc,char **argv) try {
     const auto record=[&](unsigned phase,unsigned program,bool timed) {
         auto model=std::make_shared<scene_source::WorldModelState>();
         model->program=program;model->camera=model->normal=identity;model->clip={0,0,0,1000000};
-        if(!occluded) {model->camera[0][3]=.00017f;model->camera[1][3]=-.00006f;}
+        if(!affine) {model->camera[0][3]=.00017f;model->camera[1][3]=-.00006f;}
         model->camera[3][0]=float(phase)*.0625f;model->camera[3][1]=float(phase)*.09375f;
         const auto prepared_before=prepared_vertex_draws;
         const auto passes_before=world_passes,color_copies_before=world_color_copies,depth_copies_before=world_depth_copies;
@@ -140,7 +144,9 @@ int main(int argc,char **argv) try {
         const auto reference=read_exact_planes(at1VkBeginEncoding(g_device),*SC.target().gen,physical_w,physical_h);
         record(phase,6,false);
         const auto actual=read_exact_planes(at1VkBeginEncoding(g_device),*SC.target().gen,physical_w,physical_h);
-        need(actual==reference,"rigid benchmark differs from general Model RGBA8/R32/D32");
+        need(actual.color==reference.color && actual.exact==reference.exact &&
+             std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(reference.depth))),
+             "rigid benchmark differs from general Model RGBA8/R32/D32");
         need(std::ranges::count(actual.color,background)<std::ptrdiff_t(actual.color.size()-16),
              "rigid benchmark must shade visible pixels after each target clear");
         const auto hash=[](const auto &values) {
