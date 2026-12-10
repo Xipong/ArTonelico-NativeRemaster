@@ -283,47 +283,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
             def transform(stage, elf, **options):
                 events.append(mode + '-compose')
                 result: dict = {'fixture_receipt': True}
-                if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-                    mappings = module.RECIPE_DESKTOP_NATIVE_SOURCES if mode == 'recipe_pointer' else module.DESKTOP_NATIVE_SOURCES
-                    result.update(adapter_sources={name: module.digest(ROOT / name) for name in mappings}, desktop_modal=True)
-                    if mode == 'recipe_pointer': result['format'] = 'at1-recipe-pointer-output-v1'
-                if mode == 'battle_pointer':
-                    result['module'] = {Path(name).name: module.digest(ROOT / name) for name in module.BATTLE_NATIVE_SOURCES}
-                if mode == 'save_backgrounds':
-                    name = 'native/at1_save_phase_art.hpp'
-                    result['module_sources'] = {name: module.digest(ROOT / name)}
-                if mode in ('controller', 'card'):
-                    runtime = options['runtime']
-                    assert runtime == cache['runtime']
-                    owner = 'at1_native_controller' if mode == 'controller' else 'at1_card_service'
-                    adapters = ('sio2.cpp', 'sio2.hpp', 'card_filesystem.cpp', 'card_filesystem.hpp') if mode == 'card' else ()
-                    result['module_sources'] = {
-                        'native/' + name: module.digest(ROOT / 'native' / name)
-                        for name in (owner + '.cpp', owner + '.hpp')
-                    }
-                    result['module_sources'].update({
-                        'upstream/runtime/runtime/src/iop/' + name:
-                        module.digest(runtime / 'runtime/src/iop' / name)
-                        for name in adapters
-                    })
-                if mode == 'movie_file':
-                    runtime = options['runtime']
-                    assert runtime == cache['runtime']
-                    result['module_sources'] = {name: module.digest(ROOT / name) for name in
-                                                module._NATIVE_SOURCES.DISC_READ_NATIVE_SOURCES}
-                    result['module_sources'].update({
-                        'upstream/runtime/' + name: module.digest(runtime / name)
-                        for name in module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS
-                    })
-                if mode in ('ui_text', 'name_text', 'texture_label'):
-                    sources = (module.UI_INSTRUMENTATION_SOURCES if mode == 'ui_text' else
-                               module.NAME_NATIVE_SOURCES if mode == 'name_text' else
-                               (*module.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp'))
-                    result['module_sources'] = {name: module.digest(ROOT / name) for name in sources}
-                    if mode == 'ui_text':
-                        result['source_profile'] = module.ui_source_profile(ROOT)
-                        result['input'] = {'profile_id': result['source_profile']['id'],
-                                           'profile_sha256': result['source_profile']['sha256']}
+                assert mode not in native_plan.GENERATED_STAGES
                 result.setdefault('input', {'fixture_binding': True})
                 return stage.publish(stage.inputs, result)
             return SimpleNamespace(transform=transform)
@@ -436,7 +396,7 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(buil
             assert 'registry.cpp' not in current['game_compile']['units']
 
 
-@pytest.mark.parametrize('mode', ['fastboot', 'menu_keyboard'])
+@pytest.mark.parametrize('mode', ['fastboot', 'menu_keyboard', 'screen'])
 def test_mandatory_transform_refusal_prevents_compilation_and_publication(build_inputs, tmp_path, monkeypatch, mode):
     _, events, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch)
     compiler = build_inputs['native_compiler']
@@ -446,9 +406,10 @@ def test_mandatory_transform_refusal_prevents_compilation_and_publication(build_
             raise ValueError('controlled mandatory transform refusal')
         return load(name)
     monkeypatch.setattr(compiler.importlib, 'import_module', refuse)
-    if mode == 'fastboot':
-        import native_plan
-        def refuse_generation(*args, **kwargs):
+    import native_plan
+    if mode in native_plan.GENERATED_STAGES:
+        def refuse_generation(modes, *args, **kwargs):
+            assert mode in modes
             raise ValueError('controlled mandatory transform refusal')
         monkeypatch.setattr(native_plan, 'generate_native', refuse_generation)
     with pytest.raises(ValueError, match='mandatory transform refusal'):

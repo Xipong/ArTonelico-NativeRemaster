@@ -289,7 +289,7 @@ def test_fmv_compiled_slots_and_raw_admission(composed, tmp_path):
     receipts, stages, report = composed
     elf = Path(report['elf'])
     code = (stages['screen'] / 'unit_0013.cpp').read_text()
-    callees = [site['callee'] for site in receipts['fmv']['input']['hooks'].values() if 'callee' in site]
+    callees = [site['callee'] for site in receipts['fmv']['hooks'].values() if 'callee' in site]
     assert {name.split('::')[-1] for name in callees} == {
         'initialize_native_descriptor', 'begin_native', 'bind_native_column'}
     for callee in callees:

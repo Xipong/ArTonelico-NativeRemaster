@@ -33,7 +33,8 @@ def test_relocated_source_compiles_actual_admitted_raw(source_export, tmp_path, 
         archive.extractall(relocated)
     output = tmp_path / 'native-product'
     result = subprocess.run([sys.executable, '-B', relocated / 'tools/native_compilation.py',
-                             '--input', raw_aot.resolve(), '--elf', elf.resolve(), '--output', output],
+                             '--input', raw_aot.resolve(), '--elf', elf.resolve(), '--output', output,
+                             '--translator', os.environ['AT1_TRANSLATOR'], '--entries', os.environ['AT1_ENTRIES']],
                             cwd=relocated, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
     record = json.loads((output / 'at1-native-compilation.json').read_text())

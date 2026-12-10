@@ -13,8 +13,7 @@ from native_compilation_fixture import compilation
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('role', ['ui_text', 'name_text', 'texture_label'])
-def test_relocated_compiler_preserves_aot_and_current_source_identity(tmp_path, raw_aot, role):
+def test_relocated_compiler_preserves_aot_and_current_source_identity(tmp_path, raw_aot):
     project = tmp_path / 'relocated project'
     for folder in ('tools', 'config', 'native', 'upstream/runtime'):
         shutil.copytree(ROOT / folder, project / folder,
@@ -22,7 +21,8 @@ def test_relocated_compiler_preserves_aot_and_current_source_identity(tmp_path, 
     elf = Path(os.environ['AT1_ELF'])
     output = tmp_path / 'compiled'
     result = subprocess.run([sys.executable, '-B', project / 'tools/native_compilation.py',
-                             '--input', raw_aot, '--elf', elf, '--output', output],
+                             '--input', raw_aot, '--elf', elf, '--output', output,
+                             '--translator', os.environ['AT1_TRANSLATOR'], '--entries', os.environ['AT1_ENTRIES']],
                             cwd=project, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
     product = compilation(raw=raw_aot, elf=elf)
@@ -35,8 +35,11 @@ def test_relocated_compiler_preserves_aot_and_current_source_identity(tmp_path, 
     native = {'elf_sha256': product.raw['inputs']['elf'],
               'native_compilation': build.file_binding(record_path)}
     assert build.read_native_compilation(output, native, project) == json.loads(record_path.read_text())
-    script = project / f'tools/instrument_{role}_units.py'
-    with script.open('ab') as modified:
-        modified.write(b'\n# changed source owner after compilation\n')
-    with pytest.raises(ValueError, match='source provenance drift'):
-        build.read_native_compilation(output, native, project)
+    for name in ('tools/native_ui_plan.py', 'native/at1_ui_text.cpp',
+                 'native/at1_name_text.cpp', 'native/at1_texture_labels.cpp'):
+        owner = project / name
+        before = owner.read_bytes()
+        owner.write_bytes(before + b'\n')
+        with pytest.raises(ValueError, match='source provenance drift'):
+            build.read_native_compilation(output, native, project)
+        owner.write_bytes(before)
