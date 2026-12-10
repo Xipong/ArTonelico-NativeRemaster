@@ -155,7 +155,7 @@ inline constexpr unsigned world_indirect_limit=128;
 // Ambiguous quantization still executes the same device arithmetic without
 // uploading all three object-space positions again at each emitted vertex.
 struct PairedWorldVertex {
-    std::array<std::uint32_t,4> sources;
+    std::array<std::uint32_t,4> sources; // three local addresses, conservative Z16 ceiling
     std::array<std::uint32_t,4> color;
     std::array<float,4> stq;
     std::array<std::uint32_t,4> data;

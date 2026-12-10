@@ -31,7 +31,7 @@ void main() {
     world_view=view;
     uint corner=data.y&3u;
     si=data.x;
-    uint z,origin;
+    uint z,origin,maximum=sources.w;
     float inverse;
     uvec2 xy;
     if((data.y&64u)!=0u) {gl_Position=vec4(-2.0,-2.0,-1.0,1.0);return;}
@@ -57,14 +57,17 @@ void main() {
             if(((data.y&8u)!=0u ? -area:area)<0.0) {gl_Position=vec4(-2.0,-2.0,-1.0,1.0);return;}
         }
         xy=uvec2(ivec2(vec2(x[corner],y[corner])*16.0))&uvec2(65535u);
-        origin=(uint(int(max(zrow.x,0.0)*16.0))>>4u)&0xffffffu;
-        z=(uint(int(max(zrow[corner],0.0)*16.0))>>4u)&0xffffffu;
+        uvec3 codes=(uvec3(ivec3(max(zrow,vec3(0.0))*16.0))>>4u)&uvec3(0xffffffu);
+        origin=codes.x;z=codes[corner];
+        maximum=all(equal(codes,uvec3(origin))) ? min(origin,65535u) : 65535u;
         inverse=inv[corner];
     }
     precise vec2 logical=(vec2(xy)-view.xy_kind.xy)/16.0;
     precise vec2 screen=world_aperture(logical)/view.rect.xy;
-    // Every admitted source writes or preserves an exact Z16 at or below its GS Z.
-    gl_Position=vec4(screen*2.0-vec2(1.0),65567.0/16777216.0,1.0);
+    // Equal quantized corners have an exactly zero depth delta. Use the same
+    // flat-triangle ceiling and raster margin as the ordinary model shader.
+    // Read-only coverage writes min(source, previous), also below this bound.
+    gl_Position=vec4(screen*2.0-vec2(1.0),(float(maximum)+32.0)*(1.0/16777216.0),1.0);
     origin_plus_one=origin+1u;delta=float(int(z)-int(origin));
     uvec4 rgba=(uvec4(material_color.x)>>uvec4(0,8,16,24))&uvec4(255);
     precise vec4 encoded=vec4(rgba)/255.0;

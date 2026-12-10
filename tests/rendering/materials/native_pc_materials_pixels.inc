@@ -1368,6 +1368,66 @@ void unlit_depth_bound_pixels() {
     std::puts("PASS HiP native-depth bounds retain signed deltas, Z16 saturation, fractional occlusion and alpha failure.");
 }
 
+void prepared_depth_bound_pixels() {
+    struct Case {float left,right;bool clipped;};
+    // Include a certified flat code, an uncertain integer boundary, slopes,
+    // saturation, equal wrapped codes, a wrap crossing and a rejected clip.
+    constexpr std::array<Case,7> cases{{{200.125f,200.875f,false},{200.f,200.f,false},
+        {200.f,280.125f,false},{65537.25f,65537.75f,false},{16777216.f,16777216.f,false},
+        {16777214.f,16777218.f,false},{200.125f,200.875f,true}}};
+    for(unsigned format:{PSMZ16,PSMZ16S,PSMZ24,PSMZ32})for(bool writes:{false,true})for(const auto c:cases) {
+        Layer layer;layer.x=8.129f;layer.y=4.231f;layer.w=47.123f;layer.h=39.234f;
+        layer.z=c.left;layer.dx=c.right-c.left;layer.zwrite=writes;
+        auto item=recipe(layer,PSMCT24,0x444550u,format);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(unsigned i=0;i<geometry->count;++i) {
+            geometry->vertices[i].extra={77,98,123,128};
+            geometry->vertices[i].local[3]=float(i+2);
+        }
+        item.source.geometry=geometry;
+        const auto draw=[&](unsigned program) {
+            // The reference export establishes the resident R32 replay owner.
+            // Keep it for the prepared draw; encode() clears all three planes.
+            if(program==8)initialize(PSMCT24,width,height,format);
+            auto seed_model=std::make_shared<scene_source::WorldModelState>();
+            seed_model->program=6;seed_model->camera=seed_model->normal=identity;
+            seed_model->clip={0,0,0,1000000};seed_model->color={1,1,1,1};
+            // Author four ordinary depth writers in this same pass. A restored
+            // composition may copy D32 into a new output and defer its R32
+            // export, which correctly prevents prepared-pair admission.
+            for(unsigned band=0;band<4;++band) {
+                Layer base;base.x=0;base.y=float(band*(height/4));base.w=width;base.h=height/4;
+                base.z=float(std::array{0u,200u,232u,1000u}[band]);
+                auto seed=recipe(base,PSMCT24,0x444600u+band,format);
+                auto mesh=std::make_shared<scene_source::WorldGeometry>(*seed.source.geometry);
+                for(auto &v:mesh->vertices)v.extra={float(background&255u),float((background>>8)&255u),
+                    float((background>>16)&255u),128.f};
+                seed.source.geometry=mesh;seed.source.program=seed_model;queue(seed);
+            }
+            auto model=std::make_shared<scene_source::WorldModelState>();
+            model->program=program;model->camera=model->normal=identity;
+            model->clip={0,0,0,c.clipped ? .5f : 1000000.f};model->color={1,1,1,1};
+            item.source.program=model;item.source.instance=0x444500+program;
+            queue(item);std::vector<unsigned> sizes;captured_prepared_sizes=&sizes;measure_world=true;
+            const auto encoder=encode();measure_world=false;captured_prepared_sizes=nullptr;
+            if(program==6 && g_gpu.paired_vertex_layout && g_gpu.map_ordered_local && g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                unsigned vertices=0;for(auto size:sizes)vertices+=size;
+                const unsigned expected=(format==PSMZ16 || format==PSMZ16S) ? 24u+6u*unsigned(!c.clipped) : 0u;
+                if(vertices!=expected)std::fprintf(stderr,"prepared bound route format=%x writes=%u left=%g right=%g clipped=%u program=%u vertices=%u expected=%u\n",
+                    format,unsigned(writes),c.left,c.right,unsigned(c.clipped),program,vertices,expected);
+                need(vertices==expected,
+                     "flat depth bound exercises the prepared Z16 route and other depth formats retain their path");
+            }
+            return read_exact_planes(encoder,*SC.target().gen);
+        };
+        const auto reference=draw(8),actual=draw(6);
+        need(actual==reference,"prepared flat, sloped, saturated, wrapped and clipped depth matches Model in all three planes");
+        if(c.clipped)need(std::ranges::all_of(actual.color,[](auto color){return color==background;}),
+                          "clipped prepared triangles do not reach attachments");
+    }
+    std::puts("PASS prepared flat-depth ceilings preserve RGBA8/R32/D32, read-only depth, wrap, slopes and clip rejection.");
+}
+
 void model_pixels() {
     constexpr unsigned source_color_program=6,material_fade_program=9;
     for (unsigned program:{source_color_program,material_fade_program}) for (bool textured:{false,true}) {
@@ -3703,6 +3763,7 @@ void pixels() {
     for (auto depth:{PSMZ16,PSMZ24,PSMZ32}) repeat_modulate_pixels(depth);
     opaque_repeat_over_snapshot();
     unlit_depth_bound_pixels();
+    prepared_depth_bound_pixels();
     stock_model_address_pixels();
     stock_model_address_pixels(true);
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");

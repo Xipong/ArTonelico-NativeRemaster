@@ -258,6 +258,12 @@ struct VisualWorldUploads {
                 const auto &pa=projected[idx[0]];
                 PairedWorldVertex v{};
                 for(unsigned i=0;i<3;++i)v.sources[i]=node.mesh->local_words/4u+idx[i];
+                // A constant quantized Z has no interpolated delta. Match the
+                // ordinary model shader's tighter ceiling only in this case;
+                // sloped and wrapped triangles retain the full Z16 bound.
+                v.sources[3]=65535u;
+                if((control&32u) && pa.codes[2]==projected[idx[1]].codes[2] && pa.codes[2]==projected[idx[2]].codes[2])
+                    v.sources[3]=std::min(pa.codes[2],65535u);
                 v.color={0u,(projected[idx[0]].rgba>>24u)|((projected[idx[1]].rgba>>24u)<<8u)|
                     ((projected[idx[2]].rgba>>24u)<<16u),size,texel};
                 for(unsigned i=0;i<3;++i) {
