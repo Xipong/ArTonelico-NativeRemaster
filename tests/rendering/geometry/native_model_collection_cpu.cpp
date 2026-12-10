@@ -523,6 +523,34 @@ void lazy_shape_order() {
         require(v.local==second.sections[0].vertex_table()[reverse_order[i]].local &&
                 v.uv==second.sections[0].vertex_table()[i].uv,"depth order changed authored appearance slots");
     }
+
+    // Expand the box in Y only. Once another part has read the new bounds,
+    // the same effective X range can reuse the already-published geometry.
+    const auto reverse_revision=first.revision;
+    const auto reverse_view=changed.vertex_window(0,10,false);
+    auto expanded=bounds;
+    expanded.upper[1]=bits(10.f);
+    shape.update(expanded,reverse.row);
+    require(shape.resolve_part(1).sections[0].order_indices()==reverse_order,
+            "unprojected Y bounds changed the reverse depth order");
+    require(shape.resolve_part(0).revision==reverse_revision &&
+            reverse_view->identical(*changed.vertex_window(0,10,false)),
+            "already-resolved equivalent bounds replaced a geometry view");
+
+    // Different constant W projections put every face in bucket zero.
+    // Their equivalence does not require either depth range to be computed.
+    shape.update(bounds,{0,0,0,bits(4.f)});
+    const auto flat_revision=shape.resolve_part(0).revision;
+    const auto flat=changed.vertex_window(0,10,false);
+    shape.update(bounds,{0,0,0,bits(8.f)});
+    require(shape.resolve_part(0).revision==flat_revision &&
+            flat->identical(*changed.vertex_window(0,10,false)) && !flat->ready() &&
+            !shape.buckets->parameters.ready(),"new constant W replaced or evaluated a deferred order");
+    require(changed.order_indices()==std::vector<VertexIndex>{6,7,8,3,4,5,0,1,2,9},
+            "flat order lost reverse insertion or the authored tail");
+    shape.update(reverse);
+    require(shape.resolve_part(0).revision==flat_revision+1 && changed.order_indices()==reverse_order &&
+            flat->vertex(0).local[0]==1.f,"nonflat depth reused or rewrote the retained flat order");
 }
 
 void roundtrip() {

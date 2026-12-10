@@ -465,6 +465,25 @@ struct OrderBuckets {
     struct Parameters {std::uint32_t upper,scale;};
     scene_source::DeferredResult<Parameters> parameters;
     explicit OrderBuckets(const OrderBounds &source):input(source) {}
+    bool known_flat(const Parameters *known) const {
+        if(known)return !fp::exponent(known->scale);
+        if(const auto *ends=std::get_if<OrderBounds::Endpoints>(&input.limits))
+            return fp::key((*ends)[0])==fp::key((*ends)[1]);
+        // The spatial terms flush to zero. A constant homogeneous term
+        // then gives the same depth key for every corner and the center.
+        const auto &row=input.row;
+        if(fp::exponent(row[0]|row[1]|row[2]))return false;
+        const auto &bounds=std::get<at1_model_collection::Bounds>(input.limits);
+        return !fp::exponent(row[3]) || (bounds.lower[3]==bounds.upper[3] && bounds.lower[3]==bounds.center[3]);
+    }
+    bool same_order(const OrderBuckets &other) const {
+        if(this==&other || input==other.input)return true;
+        // Publication must not project new bounds or divide the range.
+        // Reuse only what the inputs prove or a reader already resolved.
+        const auto *a=parameters.ready(),*b=other.parameters.ready();
+        if(known_flat(a) && other.known_flat(b))return true;
+        return a && b && input.row==other.input.row && a->upper==b->upper && a->scale==b->scale;
+    }
     const Parameters &get() const {
         return parameters.get([&] {
             const auto range=input.projected();
@@ -601,10 +620,6 @@ struct OrderedSection {
     std::shared_ptr<const OrderedSource> frozen;
     std::shared_ptr<const OrderedDepthRow> depth;
     std::shared_ptr<const scene_source::DeferredIndexOrder> frozen_order;
-    // Inputs that fully determine frozen_order. A repeated key keeps the
-    // published order, so unchanged sections keep their view identity.
-    struct OrderKey {DepthRow row;std::uint32_t upper{},scale{};};
-    std::optional<OrderKey> order_key;
     bool source_vertices_valid{};
 
     const VertexView::Table &vertex_table() const noexcept {return frozen ? *frozen->vertices : vertices;}
@@ -625,7 +640,7 @@ struct OrderedSection {
         source->authored=std::make_shared<const VertexView::Order>(std::move(authored_order));
         source->triangles=std::move(triangles);
         frozen=std::move(source);source_vertices_valid=validated;
-        frozen_order.reset();order_key.reset();
+        depth.reset();frozen_order.reset();
     }
     const VertexView::Order &order_indices() const {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
@@ -649,18 +664,14 @@ struct OrderedSection {
     bool project(const std::shared_ptr<const OrderBuckets> &buckets) {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         if(frozen->triangles.empty())return false;
-        // Bucket parameters are one EE division over the bounds; the order
-        // itself stays deferred. A zero-exponent scale ignores row and bounds.
-        const auto [upper,scale]=buckets->get();
         const auto &row=buckets->input.row;
-        const auto flat=!fp::exponent(scale);
-        if(frozen_order && order_key && (flat ? !fp::exponent(order_key->scale) :
-            order_key->row==row && order_key->upper==upper && order_key->scale==scale))return false;
         if(!depth || depth->source!=frozen || depth->row!=row)
             depth=std::make_shared<const OrderedDepthRow>(frozen,row);
         frozen_order=std::make_shared<const scene_source::DeferredIndexOrder>(logical_count(),
-            [depth=depth,upper,scale] {return depth->order(upper,scale);});
-        order_key=OrderKey{row,upper,scale};
+            [depth=depth,buckets] {
+                const auto [upper,scale]=buckets->get();
+                return depth->order(upper,scale);
+            });
         return true;
     }
 };
@@ -675,9 +686,11 @@ struct OrderedPart {
     std::shared_ptr<const OrderBuckets> applied_projection;
 
     void resolve(const std::shared_ptr<const OrderBuckets> &buckets) {
-        bool changed=false;
-        for(auto &section:sections)changed=section.project(buckets)||changed;
-        revision+=unsigned(changed);
+        if(!applied_projection || !applied_projection->same_order(*buckets)) {
+            bool changed=false;
+            for(auto &section:sections)changed=section.project(buckets)||changed;
+            revision+=unsigned(changed);
+        }
         applied_projection=buckets;
     }
 };
