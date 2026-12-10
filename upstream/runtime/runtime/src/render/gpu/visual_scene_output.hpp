@@ -150,10 +150,13 @@ public:
 
     // Preparation reserves writable capacity before drawable acquisition;
     // sampling chooses the image only after the presentation clock is read.
-    struct Reservation { Slot *target{}; };
+    struct Reservation {
+        Slot *target{};
+        Fence completed{};
+    };
     std::optional<Reservation> reserve(Fence completed,auto &&make_group) {
         if (!scene_ && !has_source())return {};
-        Reservation reservation{};
+        Reservation reservation{nullptr,completed};
         if (needs_sample()) {
             reservation.target=prepare(completed,make_group);
             if (!reservation.target)return {};
@@ -178,6 +181,11 @@ public:
     };
     SampledImage sample(Reservation reservation,Fence completed,std::int64_t time,bool allow_reuse,
                         At1VkEncoder encoder,std::uint64_t paint_serial) {
+        // Reservation may have observed the native timeline without retiring
+        // the queue ledger. Preserve that proof for incremental recording;
+        // never carry it across a device/queue epoch.
+        if (reservation.completed.epoch==completed.epoch && reservation.completed.index>completed.index)
+            completed=reservation.completed;
         std::optional<Reuse> source_sample;
         if (allow_reuse && scene_ && source_.recording)
             source_sample=scene_->reuse_recording(*scene_,*source_.recording,time);
