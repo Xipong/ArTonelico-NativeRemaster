@@ -22,8 +22,7 @@ RPK=private_path('retail-files/RPK.BIN', 'AT1_RPK')
 FONT_REFERENCES=private_path('localization/retail-fonts', 'AT1_FONT_REFERENCES')
 sys.path.insert(0,str(P/'tools'))
 import build_native_resources as producer
-import instrument_resource_units as instrumenter
-from native_compilation_fixture import write_stage_fixture
+from native_compilation_fixture import compilation, compile_until
 from aot_stage import read_inputs, file_hashes
 
 
@@ -49,7 +48,7 @@ def winpath(p): return run(['wslpath','-w',Path(p).absolute()])
 
 def slices(folder,out):
     # Original bodies, not a synthetic loader/allocator implementation. The
-    # instrumented 102298/10243c producer is taken from ACTUAL apply() output.
+    # native 102298/10243c producer comes from the admitted compilation.
     ranges={
         '0000':[(0x100388,0x100404),(0x102298,0x1024f0),(0x10257c,0x102598),
                 (0x102610,0x102748),(0x102a1c,0x102ef8),(0x103774,0x103ac4)],
@@ -84,7 +83,7 @@ def test_logical_resource_ownership_at_retail_entry(tmp_path):
     if not (ELF and ELF.is_file() and G and G.is_dir()):
         raise unittest.SkipTest('retail ELF and original generated units required')
     generated = tmp_path / 'resource'
-    write_stage_fixture(instrumenter, G, generated, ELF)
+    compile_until(generated, 'resource', raw=G, elf=ELF)
     slices(generated, tmp_path / 'native_resources_slices.hpp')
     binary = tmp_path / 'resources'
     sources = ['at1_native_resources.cpp', 'at1_resource_package.cpp', 'at1_resource_file.cpp',
@@ -120,14 +119,17 @@ class NativeResourcesTests(unittest.TestCase):
             f.seek(producer.ROOT_SECTOR*2048);cls.fp.write_bytes(f.read(producer.ROOT_SIZE))
         cls.generated=cls.obj/'generated'
         cls.snapshot={'elf_sha256':sha(ELF),'files':file_hashes(read_inputs(G))}
-        cls.aot=write_stage_fixture(instrumenter,G,cls.generated,ELF)
+        product=compilation('resource',raw=G,elf=ELF)
+        product.write(cls.generated)
+        cls.aot=product.stages['resource']
         (cls.out/'resource-transform.json').write_text(json.dumps(cls.aot,indent=2)+'\n')
         # Compact exact modified producer retained; all other units temporary.
         shutil.copyfile(cls.generated/'unit_0000.cpp',cls.out/'unit_0000.resource.cpp')
         bindings=slices(cls.generated,cls.obj/'native_resources_slices.hpp')
         cls.receipt=dict(scope='actual instrumented AOT caller/loader/allocator/free; controlled interrupt/cache-IO boundaries; no game boot',
             elf_sha256=producer.ELF_SHA256,blob_sha256=sha(cls.blob),aot_input=cls.snapshot,
-            sources={str(p.relative_to(P)):sha(p) for p in [P/'native/at1_native_resources.hpp',P/'native/at1_native_resources.cpp',P/'native/at1_resource_package.cpp',P/'native/at1_resource_file.cpp',P/'native/at1_resource_file.hpp',P/'native/at1_native_lzr.hpp',P/'native/at1_native_lzr.cpp',P/'tools/build_native_resources.py',P/'tools/instrument_resource_units.py',Path(__file__),P/'tests/native_resources_fixture.cpp']},
+            sources={**product.sources, **{str(p.relative_to(P)):sha(p) for p in
+                (Path(__file__),P/'tests/native_resources_fixture.cpp')}},
             original_aot_slices=bindings,
             runtime_headers={str(p.relative_to(R)):sha(p) for p in (R/'include/ps2').glob('*.hpp') if p.name in ('cpu.hpp','generated.hpp','memory.hpp','mmi.hpp','fpu.hpp','vu.hpp')},
             platforms={})

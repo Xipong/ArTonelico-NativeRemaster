@@ -6,6 +6,8 @@ import shlex
 import subprocess
 import sys
 import pytest
+from aot_slices import block
+from native_compilation_fixture import compilation
 
 ROOT=Path(__file__).resolve().parents[3]
 
@@ -13,12 +15,11 @@ def test_source_fades_match_retail_values(tmp_path):
     raw=Path(os.environ.get('AT1_GENERATED',''))
     if not (raw/'unit_000C.cpp').is_file():
         pytest.skip('requires raw retail AOT in AT1_GENERATED')
-    sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_resource_units as resource
-    source=(raw/'unit_000C.cpp').read_text()
-    native=resource.instrument_scene_fade(source)
+    product = compilation('resource', raw=raw)
+    source=product.original['unit_000C.cpp'].decode()
+    native=product.files['unit_000C.cpp'].decode()
     def body(text):
-        text=resource.block(text,0x130fd4,0x1311e0)
+        text=block(text,0x130fd4,0x1311e0)
         text=re.sub(r'unit_0003\(c,\s*249u,\s*depth\s*\+\s*1u\)', 'material(c)',text)
         text=re.sub(r'unit_0001\(c,\s*259u,\s*depth\s*\+\s*1u\)', 'flush(c)',text)
         return re.sub(r'unit_00B4\(c,\s*132u,\s*depth\s*\+\s*1u\)', 'integer(c)',text)

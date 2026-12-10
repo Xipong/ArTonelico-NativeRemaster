@@ -1,31 +1,28 @@
 """Real source bank author, retired SDK publication and native surface lifetimes."""
-import os
 from pathlib import Path
 import re
 
 import pytest
 
-from aot_slices import entry_pc_function, pc_function
-from native_compilation_fixture import assert_raw_mutations_rejected
-from retail_render_probe import build_probe, check_case, load_stage, retail_inputs
+from aot_slices import block, entry_pc_function, pc_function
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation
+from retail_render_probe import build_probe, check_case, retail_inputs
 
 
 def extract(raw, elf, out):
-    module = load_stage('instrument_display_units')
-    data = elf.read_bytes()
-    sources = {name: (raw/name).read_bytes() for name in {row[0] for row in module.SPANS}}
-    module.validate(sources, data)
-    main = module.block(sources['unit_0001.cpp'].decode(), 0x106320, 0x10694c)
-    sdk = sources[module.OWNER].decode()
-    original = '\n'.join(module.block(sdk, first, last) for first, last in (
+    product = compilation('resource', raw=raw, elf=elf)
+    sources = product.original
+    main = block(sources['unit_0001.cpp'].decode(), 0x106320, 0x10694c)
+    sdk = sources['unit_008F.cpp'].decode()
+    original = '\n'.join(block(sdk, first, last) for first, last in (
         (0x33cff0, 0x33d190), (0x33d2a8, 0x33d9d0), (0x33ec78, 0x33f350)))
-    native = module.block(module.instrument_unit(sdk, data), 0x33ef60, 0x33efc0)
-    descriptor_source = sources[module.TEXTURE_OWNER].decode()
-    descriptor = module.block(descriptor_source, 0x10d1ec, 0x10d3b4)
-    native_descriptor = module.block(module.instrument_texture_descriptors(descriptor_source), 0x10d1ec, 0x10d3b4)
-    dimensions = module.block((raw/'unit_0002.cpp').read_text(), 0x109f70, 0x10a064)
+    native = block(product.files['unit_008F.cpp'].decode(), 0x33ef60, 0x33efc0)
+    descriptor = block(sources['unit_0003.cpp'].decode(), 0x10d1ec, 0x10d3b4)
+    native_descriptor = block(product.files['unit_0003.cpp'].decode(), 0x10d1ec, 0x10d3b4)
+    dimensions = block(sources['unit_0002.cpp'].decode(), 0x109f70, 0x10a064)
     callees = sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,', main+original+descriptor+dimensions)))
-    lines = [module.prefix(data), 'namespace proof {']
+    (out.parent / 'at1_display_bindings.hpp').write_bytes(product.files['at1_display_bindings.hpp'])
+    lines = ['#include "at1_display_bindings.hpp"', 'namespace proof {']
     lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in callees]
     lines += ['}', 'namespace oracle { using namespace ps2;using namespace proof;']
     for name, body in (('main_run', main), ('sdk_run', original), ('native_run', native),
@@ -36,7 +33,6 @@ def extract(raw, elf, out):
     lines += entry_pc_function('sdk_pc', sdk, 'return 0;', admitted_body=original)
     lines += ['}']
     out.write_text('\n'.join(lines)+'\n')
-    return module, sources, data
 
 
 @pytest.fixture(scope='module')
@@ -54,23 +50,20 @@ def test_source_display_result(display_source, case):
 
 
 def test_changed_display_author_is_rejected(raw_aot, tmp_path):
-    module = load_stage('instrument_display_units')
-    sources = {name: (raw_aot/name).read_bytes() for name in {row[0] for row in module.SPANS}}
-    data = Path(os.environ['AT1_ELF']).read_bytes()
-    module.validate(sources, data)
+    sources = compilation('resource', raw=raw_aot).original
     mutations = []
-    for name, before, after in (
-        ('unit_0001.cpp', b'c.r[15].w[0] + 2048u', b'c.r[15].w[0] + 2049u'),
-        ('unit_0020.cpp', b'0u + 640u', b'0u + 641u'),
-        ('unit_0003.cpp', b'c.r[16].d[0] ^ 3ull', b'c.r[16].d[0] ^ 2ull'),
-        ('unit_008F.cpp', b'c.r[5].d[0] & 1ull', b'c.r[5].d[0] & 0ull'),
+    for name, first, last, before, after in (
+        ('unit_0001.cpp', 0x106320, 0x10694c, 'c.r[15].w[0] + 2048u', 'c.r[15].w[0] + 2049u'),
+        ('unit_0020.cpp', 0x183cfc, 0x183d30, '0u + 640u', '0u + 641u'),
+        ('unit_0003.cpp', 0x10d1ec, 0x10d3b4, 'c.r[16].d[0] ^ 3ull', 'c.r[16].d[0] ^ 2ull'),
+        ('unit_008F.cpp', 0x33ec78, 0x33f350, 'c.r[5].d[0] & 1ull', 'c.r[5].d[0] & 0ull'),
     ):
         # Restrict the mutation to the authenticated author span, even when
         # another unrelated routine has an identical arithmetic expression.
-        first, last = next((a,b) for n,a,b,*_ in module.SPANS if n == name and before in module.block(sources[n].decode(),a,b).encode())
         source = sources[name].decode()
-        body = module.block(source, first, last)
-        changed = source.replace(body, body.replace(before.decode(),after.decode(),1),1).encode()
+        body = block(source, first, last)
+        assert before in body
+        changed = source.replace(body, body.replace(before,after,1),1).encode()
         assert changed != sources[name]
         mutations.append((name, changed))
     assert_raw_mutations_rejected(tmp_path, mutations, raw=raw_aot)

@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from native_compilation_fixture import assert_raw_mutations_rejected
+from aot_slices import block, unit_file
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation
 ROOT=Path(__file__).resolve().parents[3]
 
 def test_native_scene_registry_actual_aot(tmp_path):
@@ -14,20 +15,16 @@ def test_native_scene_registry_actual_aot(tmp_path):
     if not generated or not elf.is_file():
         import pytest
         pytest.skip('original AT1_GENERATED and AT1_ELF required')
-    sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_resource_units as hooks
-    from game_source_bindings import ElfImage
-    caller = hooks.ACTOR_INDEX_CALLER[0]
-    files = {name: (Path(generated)/name).read_bytes() for name in (hooks.SCENE_OWNER, hooks.ACTOR_DEBUG_OWNER, caller)}
-    image = ElfImage(elf.read_bytes())
-    hooks.validate_actor_membership(files, image)
+    product = compilation('resource', raw=Path(generated), elf=elf)
+    caller, owner = unit_file(0x1c7bc8), unit_file(0x1aed48)
+    files = product.original
     bad_caller = files[caller].replace(b'L_001C7BC8:\n', b'L_001C7BC8:\n    c.budget -= 1;\n', 1)
     assert bad_caller != files[caller]
     mutations = [(caller, bad_caller)]
-    source = files[hooks.SCENE_OWNER].decode()
-    transformed=hooks.instrument_scene_registry(source)
+    source = files[owner].decode()
+    transformed=product.files[owner].decode()
     for bad in (transformed,source.replace('L_001AF104:\n','L_001AF104:\n    c.budget -= 1;\n')):
-        mutations.append((hooks.SCENE_OWNER, bad.encode()))
+        mutations.append((owner, bad.encode()))
     assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(generated), elf=elf)
     header = ''
     for name,text in [('original_aot',source),('native_aot',transformed)]:
@@ -35,7 +32,7 @@ def test_native_scene_registry_actual_aot(tmp_path):
         # their interface are controlled to expose callback order and yields.
         spans = ((0x1aed48,0x1aed8c),(0x1aee1c,0x1aef68),(0x1af104,0x1af444),
                  (0x1afa44,0x1afae0))
-        body = '\n'.join(hooks.block(text, a, b) for a,b in spans)
+        body = '\n'.join(block(text, a, b) for a,b in spans)
         body = re.sub(
             r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
             r'call(c, \1);', body)
