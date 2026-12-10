@@ -8,10 +8,10 @@ from aot_stage import ELF_VMA_BIAS, plain_path, read_inputs, retail_elf_binding,
 
 
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
-                    'controller', 'card', 'movie_file', 'ui_text')
+                    'controller', 'card', 'movie_file', 'ui_text', 'audio')
 PLANNED_STAGES = (*GENERATED_STAGES, 'menu_keyboard')
 PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
-                'tools/native_ui_plan.py')
+                'tools/native_ui_plan.py', 'tools/native_audio_plan.py')
 TEXT_WORDS = {
     0x195d74: 0x27bdfed0, 0x196014: 0x24020001, 0x1321d4: 0x01cf7021,
     0x132cd8: 0x01af6821, 0x13f2e8: 0xae300040, 0x13f444: 0x27bdffe0,
@@ -130,6 +130,14 @@ def plan_for(modes, image, *, stages):
         elif mode == 'ui_text':
             from native_ui_plan import ui
             record = ui(plan, image, stages=stages)
+        elif mode == 'audio':
+            from native_audio_plan import audio, AUDIO_ADAPTERS
+            audio(plan, image)
+            words = {int(event[1], 16): int(event[2], 16) for event in plan.feature_events}
+            binding = retail_elf_binding(image, words)
+            project = Path(__file__).resolve().parents[1]
+            record = {'elf': binding, 'input': {'elf_sha256': binding['sha256']},
+                      'adapter_sources': {name: sha((project / name).read_bytes()) for name in AUDIO_ADAPTERS}}
         else:
             raise ValueError('unknown native plan: ' + mode)
         record.update(format='at1-native-plan-v1', hooks={

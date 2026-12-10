@@ -1,13 +1,12 @@
 """Differential checks for the retail ADX pair decoder."""
 import pytest
 
-from adx_differential import MONO, hooks, leaf, receipt
+from adx_differential import MONO, leaf, receipt
 
 
 def test_native_adx_pair_production_binding_and_cpu(tmp_path):
     result = leaf(tmp_path, 'native_adx_pair', MONO)
     assert result['cases']==1323 and result['native_pairs']>1307 and result['preemptions']==30
-    result.update(elf_leaf_sha256=hooks.ADX_PAIR_ELF_SHA256)
     receipt('native_adx_pair', result)
 
 
@@ -46,7 +45,7 @@ def test_native_adx_pair_receipt_consumers(audio_archive):
                    {'hooks': dict(list(roster.items())[:-1])},
                    {'hooks': {**roster, 'FFFFFFFF': {}}},
                    {'hooks': list(roster)}):
-        with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: audio'):
+        with pytest.raises(ValueError, match='native (slice archive transform receipt mismatch|compilation generator provenance drift): audio'):
             verify({**record, **change})
 
 

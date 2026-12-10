@@ -6,17 +6,19 @@ The fixture supplies controlled CPU/RAM at the already source-bound hook sites.
 """
 from __future__ import annotations
 import argparse
-import ast
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import zipfile
 
 P = Path(__file__).resolve().parents[1]
 W = P.parents[1]
 R = P / 'upstream/runtime'
+sys.path.insert(0, str(P / 'tools'))
+from native_audio_plan import HOOKS
 MODES = ('flood', 'variants', 'clock', 'poll-pressure', 'reclaim', 'invalid', 'reset', 'disabled', 'max-json', 'dispatch')
 POLL_PCS = {0x3A7A58, 0x3A7A74, 0x3A7DD8, 0x3A7E0C, 0x3A81A8, 0x3A81C4,
             0x3A9120, 0x3A913C, 0x3A93C0, 0x3A93DC}
@@ -76,10 +78,7 @@ def consume(mode, raw):
     if mode == 'dispatch':
         # The guarded instrumentation owns the hook inventory independently
         # of the C++ observer. Every hooked PC must reach the public trace.
-        source = ast.parse((P / 'tools/instrument_audio_units.py').read_text())
-        hooks = next(ast.literal_eval(node.value) for node in source.body
-                     if isinstance(node, ast.Assign) and any(
-                         isinstance(target, ast.Name) and target.id == 'HOOKS' for target in node.targets))
+        hooks = HOOKS
         assert {e['pc'] for e in es} == set(hooks)
         assert t['observed'] == 2 * len(hooks) and t['dropped'] == len(POLL_PCS)
         assert loss['poll_coalesced'] == len(POLL_PCS)

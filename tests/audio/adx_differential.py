@@ -11,8 +11,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_audio_units as hooks
-from native_compilation_fixture import write_stage_fixture, assert_raw_mutations_rejected
+from aot_stage import sha
+from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 
 
 @dataclass(frozen=True)
@@ -24,12 +24,18 @@ class Channel:
     block_end: str
     epilogue: str
     decoder: str
+    pair_elf_sha: str
+    block_elf_sha: str
 
 
 MONO = Channel('unit_00AF.cpp', '003BFEB8', '003BFF68', '003BFE58', '003BFF98',
-               '    set32(c.r[10], c.r[10].w[0] + 1u);', 'decode_adx_pair')
+               '    set32(c.r[10], c.r[10].w[0] + 1u);', 'decode_adx_pair',
+               '09913dd07d2c09eba9d3925d1f73eae988c571874c920ae6fe6570e05d703e0f',
+               'f6660438e26bb456f89d34c45679e5ff4ca0e0db7146b5cc60d69adae5c4b547')
 STEREO = Channel('unit_00B0.cpp', '003C04E8', '003C0658', '003C0418', '003C06AC',
-                 '    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));', 'decode_adx_stereo_pair')
+                 '    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));', 'decode_adx_stereo_pair',
+                 '493dcbc8bf4c3ec8d17126edaa803594e244778943c0e4c15e14a8a8db844c9d',
+                 'eae380a0a21f55f5e3e6269566d7ea928d612cc6e1dd31355ae60f7c5069c947')
 
 
 def instrumented(work):
@@ -39,7 +45,7 @@ def instrumented(work):
         pytest.skip('requires retail ELF and generated EE units')
     raw = Path(raw)
     output = work / 'instrumented'
-    write_stage_fixture(hooks, raw, output, elf)
+    compilation('audio', raw=raw, elf=elf).write(output)
     return raw, elf, output
 
 
@@ -85,7 +91,8 @@ def leaf(work, fixture, channel, *, block=False):
             stream.write('namespace ' + name + ' {using namespace ps2;void run(Cpu &c){' + instructions + '}}\n')
     result = run_cpu(work, fixture, elf)
     stop = 'L_' + (channel.block_end if block else channel.pair_end) + ':\n'
-    result['aot_sha256'] = hooks.sha(original[original.index(start):original.index(stop)].encode())
+    result['aot_sha256'] = sha(original[original.index(start):original.index(stop)].encode())
+    result['elf_leaf_sha256'] = channel.block_elf_sha if block else channel.pair_elf_sha
 
     assert_raw_mutations_rejected(work, [(channel.unit,
         original.replace(start, start + '    c.budget -= 1;\n').encode())], raw=raw, elf=elf)

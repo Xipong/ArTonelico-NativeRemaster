@@ -178,7 +178,8 @@ def install(test, port, project, put, json_put):
             pcs = (port.resource_hook_pcs()
                    if mode == 'resource' else port.audio_hook_pcs())
             record.update(format=build.SLICE_FORMATS[mode], adapter_sources=adapters,
-                          hooks={pc: 'unit_0000.cpp' for pc in pcs})
+                          hooks={pc: 'unit_0000.cpp' for pc in pcs},
+                          input={'elf_sha256': port.RESOURCE_ELF_SHA})
         elif mode == 'authored_effect':
             units = {}
             for name in sorted(wave_units):

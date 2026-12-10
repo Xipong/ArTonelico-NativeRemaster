@@ -95,7 +95,7 @@ NATIVE_LABEL_PROVENANCE = 'at1-native-label-package-v3'
 BATTLE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.BATTLE_NATIVE_SOURCES)
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
-SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_geometry.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/native_service_plan.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_geometry.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/native_audio_plan.py', 'tools/native_service_plan.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/native_plan.py',
                'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -149,12 +149,8 @@ def resource_hook_pcs() -> frozenset[str]:
 @cache
 def audio_hook_pcs() -> frozenset[str]:
     """Resolve the admitted audio owners and resumable ADX decoders."""
-    producer = native_transform('audio')
-    pcs = {*producer.HOOKS, *producer.MONO_HOOKS,
-           *(spec[0] for spec in producer.ADX_PAIRS.values())}
-    pcs.update(begin for spans in producer.SEQUENCE_SPANS.values()
-               for begin, _, owner, _ in spans if owner)
-    return frozenset(f'{pc:08X}' for pc in pcs)
+    producer = build_helper().load_tool(Path(__file__).with_name('native_audio_plan.py'))
+    return producer.hook_pcs()
 
 
 RESOURCE_ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
