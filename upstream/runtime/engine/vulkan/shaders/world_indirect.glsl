@@ -32,8 +32,8 @@ bool indirect_visible(WorldIndirectCandidate candidate) {
     bool billboard=(uint(world_view.xy_kind.z)&1u)==0u;
     bool separate=billboard || world_view.floor_info.y!=0u;
     precise mat4 chart;
-    const bool packed=world_has_field_chart();
-    if (packed) {
+    const bool precomposed=world_has_field_chart();
+    if (precomposed) {
         chart=world_view.billboard;
     } else if (billboard) {
         precise mat4 basis=world_view.billboard;
@@ -61,7 +61,7 @@ bool indirect_visible(WorldIndirectCandidate candidate) {
     }
     precise mat4 magnitude_model=indirect_abs_matrix(model);
     precise mat4 magnitude_chart;
-    if (packed) {
+    if (precomposed) {
         // Raster consumes these exact stored coefficients, so the error
         // envelope only has to bound the remaining vertex products.
         magnitude_chart=indirect_abs_matrix(chart);
