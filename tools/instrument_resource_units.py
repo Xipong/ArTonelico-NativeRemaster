@@ -21,7 +21,6 @@ import instrument_battle_targets as battle_targets
 import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
 import instrument_battle_effect_identity as battle_effect_identity
-import instrument_field_movement as field_movement
 from aot_stage import file_hashes, load_binding, plain_path, read_inputs, retire_dispatch_entries, sha, source_sites
 
 PROFILE = profiles.load_profile()
@@ -86,93 +85,6 @@ def instrument_leaf_wallet(source, owner):
         fixed = original.replace('set32(c.r[15], c.r[15].w[0] + c.r[14].w[0]);',
                                  'set32(c.r[15], ps2::at1_leaf_wallet::after_delta(c.r[14].sw[0], c.r[15].sw[0]));')
     return '#include "at1_leaf_wallet.hpp"\n' + source.replace(original, fixed, 1)
-
-
-COLLISION_OWNER = 'unit_0027.cpp'
-COLLISION_FUNCTIONS = (
-    (0x19F818, 0x19F980, 352, 'point_height(c, true)',
-     'cc6062b02d4d2c9a594b7408cd67a198d3c38130756fdadd3d5046d37ff32b88',
-     'afad9ae135fb5f1ef441fd0ece89c738d8d795fba48ccf6e596ed5e350d588f0'),
-    (0x19F980, 0x19FAC4, 356, 'point_height(c, false)',
-     'ced535b3d7ba2f82a890bc79ca83f25e3b0dabf977e0b50e601e9af074bdb62a',
-     'c29404e4e549b6870a54f29621601677776861d656ecbd80581e434ae95a04d0'),
-    (0x19FAC4, 0x19FBA8, 361, 'obstacle(c)',
-     '0581da9d8802178522e95bd70f01c6f3212051ebc4f218c335db0cc5363eb05d',
-     '0cb488ec0566e4cfa15bc53602da3616aa13b0bde12ea7c377477a7068bdf7eb'),
-)
-COLLISION_LIFETIME = (
-    (0x19E388, 0x19E3D8, 201, 'retire(c.r[4].w[0])',
-     '84bc0fe70a1d332c4b3770db821082543ca6f8434b7550a855d4f3597d021532',
-     'ec353b8f852b8628d122e9855323baac1fe0920cbb7e47250fda347994b94cda'),
-    (0x19F360, 0x19F75C, 322, 'retire(c.r[4].w[0])',
-     '474d172476ec74c652d60d56d510c62781b023947323abe149486e6f90ce1f9c',
-     '2e4461e5fcec130f15ad59692ad5639ead9c571db78d687e18d74a9d8e2a37f1'),
-)
-COLLISION_IMPORT_COMPLETE = 'L_0019F730:\n'
-FIELD_SUPPORT_OWNER = 'unit_0029.cpp'
-FIELD_SUPPORT_FUNCTIONS = (
-    (0x1A6668, 0x1A69A8, 98, 'support(c)',
-     'a06791da3106b24b44c27d8c65a3fb80c8b6424dd6fb8b50d8f2cb33dfaf96b3',
-     '01ed07f36106680e1f105065323b7f5af7931f2a0fca8f1547fe42a64100db8b'),
-    (0x1A6F50, 0x1A720C, 128, None,
-     'e087d6d535a64e57da4f22d7b78ac2780913ff5fe247ad940480a7d8ba04e6b2',
-     '05ac7d9bd9d25976dffb14f070904217b76391fa31ed5bf78f14f9eef5450638'),
-)
-
-
-def replace_field_query(source, pc, end, call):
-    original = block(source, pc, end)
-    entry = f'L_{pc:08X}:'
-    replacement = ''
-    if call:
-        replacement = f'{entry}\n    ps2::at1_field_collision_source::{call};\n    return;\n'
-    # Keep retired dispatch labels as refusals for a stored mid-function PC.
-    remainder = source.replace(original, '')
-    for label in re.findall(r'^L_[0-9A-F]{8}:', original, re.MULTILINE):
-        if call and label == entry:
-            continue
-        if f'goto {label[:-1]};' in remainder:
-            replacement += label + '\n'
-    return source.replace(original, replacement +
-                          '    throw std::runtime_error("Retired field collision continuation");\n', 1)
-
-
-def instrument_field_support(source, image):
-    for pc, end, entry, _, aot_hash, elf_hash in FIELD_SUPPORT_FUNCTIONS:
-        if (sha(image.read(pc, end - pc)) != elf_hash or source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
-            raise ValueError(f'native field support source drift at {pc:08X}')
-    # The initialized residual 0 selects table [0][0], which returns empty
-    # (shape 21). The first accepted layer therefore terminates that cell.
-    for pc, word in ((0x19AE34, 0x0C06999A), (0xA0BBEC, 0x1A7234), (0xA0BC40, 0x1A7518),
-                     (0x1A7518, 0x03E00008), (0x1A751C, 0x24020015)):
-        if image.u32(pc) != word:
-            raise ValueError(f'native field support binding drift at {pc:08X}')
-    for pc, end, _, call, _, _ in FIELD_SUPPORT_FUNCTIONS:
-        source = replace_field_query(source, pc, end, call)
-    return '#include "at1_field_collision_source.hpp"\n#include <stdexcept>\n' + source
-
-
-def instrument_field_collision(source, image):
-    if 'at1_field_collision_source' in source or source.count(COLLISION_IMPORT_COMPLETE) != 1:
-        raise ValueError('field collision owner is missing or already instrumented')
-    for pc, end, entry, _, aot_hash, elf_hash in COLLISION_FUNCTIONS + COLLISION_LIFETIME:
-        original = block(source, pc, end)
-        if (sha(image.read(pc, end - pc)) != elf_hash or source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
-            raise ValueError(f'native field collision source drift at {pc:08X}')
-    for pc, word in ((0x19AC8C, 0x0C067E06), (0x19AD30, 0x0C067E60),
-                     (0x19AFE4, 0x0C067EB1), (0x19B0B0, 0x0C067EB1)):
-        if image.u32(pc) != word:
-            raise ValueError(f'native field collision caller drift at {pc:08X}')
-
-    for pc, end, _, call, _, _ in COLLISION_FUNCTIONS:
-        source = replace_field_query(source, pc, end, call)
-
-    for pc, _, _, call, _, _ in COLLISION_LIFETIME:
-        label = f'L_{pc:08X}:\n'
-        source = source.replace(label, label + f'    ps2::at1_field_collision_source::{call};\n', 1)
-    source = source.replace(COLLISION_IMPORT_COMPLETE, COLLISION_IMPORT_COMPLETE +
-        '    ps2::at1_field_collision_source::publish(c.r[17].w[0]);\n', 1)
-    return '#include "at1_field_collision_source.hpp"\n#include <stdexcept>\n' + source
 
 
 EVENT_VM_OWNER = 'unit_0025.cpp'
@@ -433,11 +345,8 @@ def input_binding(files, data, image):
               (*SCENE_QUERIES, *loader_labels)}
     sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
     validate_archive(files[OWNER].decode(), image)
-    instrument_field_collision(files[COLLISION_OWNER].decode(), image)
-    instrument_field_support(files[FIELD_SUPPORT_OWNER].decode(), image)
     for unit in room_objects.SPANS:
         room_objects.instrument_unit(files[unit].decode(), unit, image)
-    field_movement.validate(files, image)
     room_tick.validate(files, image)
     room_geometry.validate(files, image)
     text = files[OWNER].decode('utf-8')
@@ -492,9 +401,6 @@ def input_binding(files, data, image):
         scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in ACTOR_SOURCE_SPANS+SPRITE_SPANS},
         world_free={'aot_sha256':WORLD_FREE_SPAN[2], 'elf_sha256':WORLD_FREE_SPAN[3]},
         qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
-        field_collision={f'{pc:08X}': {'aot_sha256':aot, 'elf_sha256':code}
-                         for pc, _, _, _, aot, code in
-                         COLLISION_FUNCTIONS + COLLISION_LIFETIME + FIELD_SUPPORT_FUNCTIONS},
         field_camera={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in FIELD_CAMERA_SPANS},
         qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
@@ -594,8 +500,6 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
        for pc, _ in room_objects.INTERACTION_CELLS},
     **{f'{pc:08X}':'query spatial candidates before the authored room callback'
        for pc, *_ in room_objects.SCRIPT_VOLUME_QUERIES},
-    **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
-       COLLISION_FUNCTIONS + COLLISION_LIFETIME},
     '003DBF5C':'retire native room and stage ownership at SDK allocation free before coalescing',
     **{f'{pc:08X}':'source-owned field camera publication/cut; original simulation and view stores retained'
        for pc,_,_ in FIELD_CAMERA_HOOKS},
@@ -700,10 +604,6 @@ def transform(stage, elf, *, runtime=None):
     transformed[EVENT_VM_OWNER] = event_source.encode()
     transformed[EVENT_VM_OWNER] = instrument_shurelia_school(
         transformed[EVENT_VM_OWNER].decode(), image).encode()
-    transformed[COLLISION_OWNER] = instrument_field_collision(
-        transformed[COLLISION_OWNER].decode(), image).encode()
-    transformed[FIELD_SUPPORT_OWNER] = instrument_field_support(
-        transformed[FIELD_SUPPORT_OWNER].decode(), image).encode()
     for unit in room_objects.SPANS:
         transformed[unit] = room_objects.instrument_unit(transformed[unit].decode(), unit, image).encode()
     # The room-object proof covers the debug range in unit 002A before the
@@ -715,9 +615,6 @@ def transform(stage, elf, *, runtime=None):
     transformed['unit_007B.cpp'] = instrument_rest_talk_completion(transformed['unit_007B.cpp'].decode()).encode()
     for owner in LEAF_TRANSACTIONS:
         transformed[owner] = instrument_leaf_wallet(transformed[owner].decode(), owner).encode()
-    movement_rules = field_movement.coverage_rules(image)
-    for unit in field_movement.SPANS:
-        transformed[unit] = field_movement.instrument_unit(transformed[unit].decode(), unit, movement_rules).encode()
     for unit in room_tick.SPANS:
         transformed[unit] = room_tick.instrument_unit(transformed[unit].decode(), unit).encode()
     for unit in room_geometry.SPANS:
@@ -736,7 +633,7 @@ def transform(stage, elf, *, runtime=None):
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
-        assets={name: sha(transformed[name]) for name in ('at1_pack_members.hpp', 'at1_display_bindings.hpp')},
+        assets={name: sha(transformed[name]) for name in ('at1_pack_members.hpp', 'at1_display_bindings.hpp', 'at1_field_coverage_bindings.hpp')},
         hooks=RESOURCE_HOOKS,
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},

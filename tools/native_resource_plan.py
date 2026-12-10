@@ -6,6 +6,7 @@ from aot_stage import ELF_VMA_BIAS, sha
 
 def resource(plan, image):
     from native_graphics_plan import resource_graphics
+    from native_field_plan import field
     previous_assets = set(plan.assets)
     word = lambda pc: struct.unpack_from('<I', image, pc - ELF_VMA_BIAS)[0]
     for first, end, owner, method, entries in (
@@ -42,6 +43,7 @@ def resource(plan, image):
             plan.entry(pc, word(pc), 'at1_event_vm.hpp', 'ps2::at1_event_vm::' + method, *arguments)
     resource_graphics(plan, image)
     event_waits(plan, image)
+    field(plan, image)
     return {'assets': {name: sha(body) for name, body in plan.assets.items() if name not in previous_assets}}
 
 

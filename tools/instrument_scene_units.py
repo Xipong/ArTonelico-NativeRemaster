@@ -349,8 +349,6 @@ def instrument_scene_registry(source, owner=SCENE_OWNER):
         (0x1af478, 0x1af514, 17, 16, 2),
         (0x1af524, 0x1af59c, 17, 16, 2),
         (0x1af5d8, 0x1af650, 17, 16, 2),
-        (0x1af694, 0x1af714, 17, 16, 2),
-        (0x1af748, 0x1af7c0, 17, 16, 2),
         (0x1af804, 0x1af884, 17, 16, 2),
         (0x1af8d0, 0x1af94c, 17, 16, 2),
         (0x1af978, 0x1af9e8, 17, 16, 2),
