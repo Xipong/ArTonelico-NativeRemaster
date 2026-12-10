@@ -15,11 +15,14 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 from retail_test_inputs import private_path
 
 PROJECT = Path(__file__).resolve().parents[1]
 from native_ui_text_build import ui_text_sources
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation
+from ui_source_oracle import ui_features
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
 RECIPE = private_path('localization/ru-campaign/candidates/ui-recipe-messages.json', 'AT1_RECIPE_CANDIDATE')
@@ -41,8 +44,11 @@ PIN = {
 }
 
 
-def get_unit(unit):
-    b = (GENERATED / f'unit_{unit}.cpp').read_bytes()
+def get_unit(unit, product):
+    # Keep the original text/copy observers used by this witness; the other
+    # consumers, including the independent font/cache oracle, stay raw.
+    files = product.files if unit in ('000C', '000F', '0022') else product.original
+    b = files[f'unit_{unit}.cpp']
     if hashlib.sha256(b).hexdigest() != PIN[unit]:
         raise ValueError(f'untested complete AOT unit: {unit}')
     return b.decode()
@@ -61,7 +67,6 @@ def main():
         raise SystemExit('set AT1_ELF, AT1_GENERATED and AT1_RECIPE_CANDIDATE, or AT1_PRIVATE_ROOT')
     sys.path.insert(0, str(PROJECT / 'tools'))
     import compile_native_ui_text as compiler  # pyright: ignore[reportMissingImports]
-    import instrument_ui_text_units as instrumenter  # pyright: ignore[reportMissingImports]
 
     out = Path(os.environ['AGENT_OUT_DIR'])
     elf = ELF.read_bytes()
@@ -104,36 +109,22 @@ def main():
     print(f'AT1UI01 {len(rows)} rows/9 templates; '
           f'{len(calls)} retail .text direct edges; author package {report["package_sha256"]}', flush=True)
 
-    sources = {u: get_unit(u) for u in PIN}
-    instrumenter.validate_recipe_consumers({f'unit_{u}.cpp': code for u,code in sources.items()})
+    admitted = compilation('text', raw=GENERATED, elf=ELF)
+    sources = {u: get_unit(u, admitted) for u in PIN}
+    emitted, _ = ui_features(raw=GENERATED, elf=ELF)
     # Original staged branch resumes only at the real window-call return. A
     # single observation after its delay slot records the untouched operand.
-    image = instrumenter.PROFILE.validate(elf)
-    stock = sources['0085']
-    patched = instrumenter.instrument_recipe_message(stock, image)
-    recovered = re.sub(r'    ps2::at1_ui_text::observe\(c, 0x[0-9A-F]{8}u\);\n| ps2::at1_ui_text::observe\(c, 0x[0-9A-F]{8}u\);',
-                       '', patched.removeprefix('#include "at1_ui_text.hpp"\n'))
-    assert recovered == stock, 'other calls/instructions changed'
-    for bad in (stock.replace(' - 1456u);', ' - 1455u);', 1), patched):
-        try:
-            instrumenter.instrument_recipe_message(bad, image)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError('Recipe AOT drift or duplicate instrumentation admitted')
-    crafting = instrumenter.instrument_crafting_headings(
-        {f'unit_{u}.cpp': code for u, code in sources.items()}, image)
-    assert re.sub(r'    ps2::at1_ui_text::observe\(c, 0x[0-9A-F]{8}u\);\n| ps2::at1_ui_text::observe\(c, 0x[0-9A-F]{8}u\);',
-                  '', crafting.removeprefix('#include "at1_ui_text.hpp"\n')) == sources['0087']
-    wrong = {f'unit_{u}.cpp': code for u, code in sources.items()}
-    wrong['unit_0087.cpp'] = wrong['unit_0087.cpp'].replace('c.r[18].w[0] + 1100u',
-                                                         'c.r[18].w[0] + 1101u', 1)
-    try:
-        instrumenter.instrument_crafting_headings(wrong, image)
-    except ValueError as why:
-        assert 'Recipe complete AOT body drift' in str(why)
-    else:
-        raise AssertionError('Changed crafting formatter destination passed the AOT check')
+    patched = emitted['unit_0085.cpp'].decode()
+    crafting = emitted['unit_0087.cpp'].decode()
+    mutations = []
+    for name, old, new in (('unit_0085.cpp', b' - 1456u);', b' - 1455u);'),
+                           ('unit_0087.cpp', b'c.r[18].w[0] + 1100u', b'c.r[18].w[0] + 1101u')):
+        stock = admitted.original[name]
+        changed = stock.replace(old, new, 1)
+        assert changed != stock
+        mutations.append((name, changed))
+    with tempfile.TemporaryDirectory(dir=out) as directory:
+        assert_raw_mutations_rejected(Path(directory), mutations, raw=GENERATED, elf=ELF)
     announce = part(patched, 0x3144e0, 0x314554)
     finish = '    c.r[4].d[0] = 0ull | 59808ull;'
     if finish not in announce:
@@ -276,8 +267,8 @@ def test_recipe_format_source():
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         pytest.skip('private authored Recipe catalog / pinned retail AOT unavailable: ' + ', '.join(missing))
-    # Execute the original formatter/call-site witness with all hash, package,
-    # source round-trip and runtime assertions intact once its inputs exist.
+    # Execute the original formatter/call-site witness with its independent
+    # hash, package and runtime assertions once the authored inputs exist.
     main()
 
 

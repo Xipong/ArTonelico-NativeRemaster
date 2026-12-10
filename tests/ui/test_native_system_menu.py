@@ -12,16 +12,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+from native_compilation_fixture import compilation
+from ui_source_oracle import ui_features
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_ui_text_units as instrumenter
+import native_ui_plan as ui
 
 
 class NativeSystemMenuTests(unittest.TestCase):
@@ -30,27 +31,29 @@ class NativeSystemMenuTests(unittest.TestCase):
         generated = os.environ.get('AT1_SYSTEM_MENU_GENERATED') or os.environ.get('AT1_GENERATED')
         if not generated or not elf.is_file():
             self.skipTest('exact ELF and generated AOT required for real AOT differential')
-        profile = instrumenter.load_profile()
+        profile = ui.load_profile()
         image = profile.validate(elf.read_bytes())
-        binding = instrumenter.system_widget_binding(profile, image)
-        source = (Path(generated) / 'unit_0073.cpp').read_text()
+        binding = ui.system_widget_binding(profile, image)
+        admitted = compilation('text', raw=generated, elf=elf)
+        source = admitted.original['unit_0073.cpp'].decode()
+        emitted, _ = ui_features(raw=generated, elf=elf)
         body = source[source.index('L_002CD860:\n'):source.index('L_002CDA3C:\n')]
         proof = profile.menu_evidence['system_menu']['native_widget_prepare']
         self.assertEqual(hashlib.sha256(body.encode()).hexdigest(), proof['aot_sha256'])
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
-            generated_header = (ROOT / 'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
-            set32 = re.search(r'^inline void set32\([^\n]+\n', generated_header, re.M).group()
             # The unchanged AOT loop has its own resumable entry. Model unit
             # dispatch here; the C++ harness supplies a controlled preempt
             # callback. Both functions execute the actual body, but production
             # event scheduling, budget refill and thread switching are not run.
             dispatch = ('using namespace ps2;\n'
                         'if ((c.pc & ~kUnwind) == 0x002CD898u) goto L_002CD898;\n')
-            hooked_body = instrumenter.native_widget_body()
+            native = emitted['unit_0073.cpp'].decode()
+            hooked_body = native[native.index('L_002CD860:\n'):native.index('L_002CDA3C:\n')]
+            (output / ui.BINDINGS_HEADER).write_bytes(emitted[ui.BINDINGS_HEADER])
             (output / 'system_menu_actual_aot.hpp').write_text(
-                instrumenter.system_widget_prefix(binding) +
-                '\nnamespace ps2 {\n' + set32 + '}\n' +
+                '#include "ps2/generated.hpp"\n#include "at1_ui_bindings.hpp"\n'
+                'using ps2::ui_binding::at1_system_menu_binding;\n' +
                 '\nvoid actual_system_widgets(ps2::Cpu &c) {\n' + dispatch + body + '}\n' +
                 '\nvoid hooked_system_widgets(ps2::Cpu &c) {\n' + dispatch + hooked_body + '}\n')
             executable = output / 'native-system-menu'
@@ -90,7 +93,7 @@ class NativeSystemMenuTests(unittest.TestCase):
                     'native/at1_system_menu.hpp', 'native/at1_system_menu.cpp',
                     'native/at1_native_ui.hpp', 'native/at1_text_renderer.hpp',
                     'tests/ui/native_system_menu_test.cpp', 'tests/ui/test_native_system_menu.py',
-                    'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
+                    'tools/native_ui_plan.py', 'tools/native_plan.py', 'tools/game_source_bindings.py',
                     *('upstream/runtime/runtime/include/ps2/' + name
                       for name in ('cpu.hpp', 'memory.hpp', 'mmi.hpp', 'generated.hpp')),
                 ]
@@ -99,7 +102,7 @@ class NativeSystemMenuTests(unittest.TestCase):
                     'scope': 'CPU component differential; no game, GPU or visual acceptance',
                     'elf_sha256': digest(elf),
                     'profile': {'id': profile.name, 'sha256': profile.profile_sha256,
-                                'path': instrumenter.UI_PROFILE_PATH.relative_to(ROOT).as_posix()},
+                                'path': ui.UI_PROFILE_PATH.relative_to(ROOT).as_posix()},
                     'original_aot': {'unit_sha256': digest(Path(generated) / 'unit_0073.cpp'),
                                      'body_sha256': proof['aot_sha256'],
                                      'source_function_sha256': proof['source_sha256']},

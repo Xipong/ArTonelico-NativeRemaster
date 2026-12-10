@@ -16,6 +16,8 @@
 #include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 
+std::uint64_t frame_count() { throw std::runtime_error("unexpected native page frame in widget fixture"); }
+std::uint64_t frames_run() { throw std::runtime_error("unexpected native page scheduler in widget fixture"); }
 bool allow_preemption = false;
 unsigned preemptions = 0;
 bool preempt(Cpu &) {
