@@ -2,9 +2,7 @@
 Private AOT slices stay in agent-storage; no full game, OS desktop or GPU.
 """
 from __future__ import annotations
-import ast
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 import re
@@ -19,10 +17,9 @@ from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers shipped with it.
-GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 sys.path.insert(0, str(ROOT/'tools'))
-import instrument_battle_pointer_units as battle
+import test_native_battle_pointer as fixture
 import instrument_battle_targets as targets
 
 
@@ -659,54 +656,23 @@ def sdl_host_fixture():
 
 
 def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
-    global ELF, GENERATED
+    global ELF
     assert os.environ.get('AGENT_OUT_DIR'), 'run through agent-storage'
-    # The shared witnesses consume the authenticated text stage. Accept the
-    # portable runner's raw AOT by creating that stage through its real author.
     ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
     if ELF is None or not ELF.is_file():
         pytest.skip('private exact retail ELF unavailable; NOT native/game PASS')
-    if os.environ.get('AT1_WIDE_GENERATED'):
-        GENERATED = Path(os.environ['AT1_WIDE_GENERATED'])
-    elif os.environ.get('AT1_GENERATED'):
-        from native_compilation_fixture import compile_until
-        raw_stage = Path(os.environ['AT1_GENERATED'])
-        GENERATED = Path(os.environ.get('AT1_PORTABLE_TEXT_STAGE', tmp_path / 'text-stage'))
-        if not (GENERATED / 'at1-native-compilation.json').is_file():
-            compile_until(GENERATED, 'text', raw=raw_stage, elf=ELF)
-    if GENERATED is None or not GENERATED.is_dir():
-        pytest.skip('private exact retail unavailable; NOT native/game PASS')
     cxx = os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:
         pytest.skip('existing Clang C++20 unavailable')
-    battle.elf_binding(ELF)
-    spec = importlib.util.spec_from_file_location('battle_fixture', ROOT/'tests/test_native_battle_pointer.py')
-    fixture = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(fixture)
-    # Reuse established endpoint boundaries and original consumer slices, but
-    # substitute the PRODUCTION kernel/coordinator for the module-only adapter.
-    tree = ast.parse((ROOT/'tests/test_native_battle_pointer.py').read_text())
-    method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'test_transformed_native_chain')
-    values = {n.targets[0].id: n.value for n in method.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
-    raw = {n: (GENERATED/n).read_text() for n in battle.UNIT_SHA256}
-    transformed = {n: battle.transform_unit(n, t) for n, t in raw.items()}
-    u7, u6e, ub, u34 = [transformed[n] for n in ['unit_0007.cpp','unit_006E.cpp','unit_000B.cpp','unit_0034.cpp']]
-    u37 = (GENERATED/'unit_0037.cpp').read_text()
-    u0f = (GENERATED/'unit_000F.cpp').read_text()
-    assert hashlib.sha256(u0f.encode()).hexdigest() == '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85'
-    assert hashlib.sha256(u37.encode()).hexdigest() == 'c38d595c157d2da945a30fccd6aa1144b95d3313b3d2f19e318032c1be9e837d'
-    u4=fixture.native_writer(GENERATED,ELF,'unit_0004.cpp')
-    ub=fixture.native_writer(GENERATED,ELF,'unit_000B.cpp')
+    transformed = fixture.battle_sources(ELF)
+    u7, u34 = transformed['unit_0007.cpp'], transformed['unit_0034.cpp']
+    ub = fixture.native_writer(transformed, ELF, 'unit_000B.cpp')
+    # The same command boundaries run against the production kernel/coordinator.
+    headers, bodies = fixture.command_slices(transformed, ELF, projection=ub)
     part, wrap = fixture.part, fixture.wrap
-    attack = part(u37, 0x1dfd28, 0x1dfdc0)+part(u37, 0x1dffa4, 0x1dffac)
-    attack, count = re.subn(r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}',
-                           'if(c.r[15].w[0]!=0x1dfd88)throw std::runtime_error("unselected command");goto L_001DFD88;', attack)
-    assert count == 1
-    bodies = eval(compile(ast.Expression(values['bodies']), '<private battle bodies>', 'eval'), {}, locals())
     start, end = bodies.index('void input_native(Cpu &c,'), bodies.index('void accepted_native(Cpu &c,')
     bodies = bodies[:start]+wrap('input_native', part(u7, 0x11e830, 0x11efbc))+bodies[end:]
     bodies += wrap('colored_project_native',part(ub,0x12cd90,0x12d158))
-    headers = ast.literal_eval(values['headers'])
     headers = headers.replace('if(e==160){st16(c.r[4].w[0]+1026,c.r[5].w[0]);st16(c.r[4].w[0]+1024,c.r[6].w[0]);c.pc=c.r[31].w[0];return;}',
                               'if(e==160){init_native(c,0,d);return;}if(e==162){dimensions_native(c,0,d);return;}if(e==158){clear_native(c,0,d);return;}')
     lo, hi = headers.index('void unit_0090('), headers.index('void unit_0011(')
@@ -714,9 +680,8 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
  if(e==165){identity_native(c,0,d);return;}if(e==166){sincos_native(c,0,d);return;}if(e==173){rotate_native(c,0,d);return;}
  throw std::runtime_error("unselected matrix dependency");}
 '''+headers[hi:]
-    # Pin the complete newly exercised matrix unit; original selector already
-    # authenticated by transform_unit. Do not trust a tiny callback substring.
-    matrix = (GENERATED/'unit_0090.cpp').read_text()
+    # Keep the independent complete matrix-unit pin beside the actual source.
+    matrix = transformed['unit_0090.cpp']
     assert hashlib.sha256(matrix.encode()).hexdigest() == 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f'
     for name, text, lo, hi in [
         ('init_native', u7, 0x11f3fc, 0x11f420), ('dimensions_native', u7, 0x11f420, 0x11f540),

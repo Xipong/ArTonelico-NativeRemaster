@@ -1,8 +1,6 @@
 """Focused exact-retail target body/selector/commit consumer. CPU only, no game/GPU."""
 from __future__ import annotations
-import ast
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 import re
@@ -14,10 +12,9 @@ from retail_test_inputs import private_path
 
 P = Path(__file__).resolve().parents[1]
 RUNTIME = P / 'upstream/runtime'
-G = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 sys.path.insert(0, str(P/'tools'))
-import instrument_battle_pointer_units as ins
+import test_native_battle_pointer as command_fixture
 import instrument_battle_targets as targets
 
 TARGET = r'''
@@ -175,24 +172,11 @@ int main(int argc,char**argv){try{
 
 
 def build_source():
-    spec = importlib.util.spec_from_file_location('command_fixture', P/'tests/test_native_battle_pointer.py')
-    f = importlib.util.module_from_spec(spec); spec.loader.exec_module(f)
-    tree = ast.parse((P/'tests/test_native_battle_pointer.py').read_text())
-    method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'test_transformed_native_chain')
-    values = {n.targets[0].id: n.value for n in method.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
-    source = {n: ins.transform_unit(n, (G/n).read_text()) for n in ins.UNIT_SHA256}
-    u7,u6e,ub,u34 = [source[n] for n in ['unit_0007.cpp','unit_006E.cpp','unit_000B.cpp','unit_0034.cpp']]
-    u4=f.native_writer(G,ELF,'unit_0004.cpp')
-    u37 = (G/'unit_0037.cpp').read_text(); u0f = (G/'unit_000F.cpp').read_text()
-    assert hashlib.sha256(u37.encode()).hexdigest() == 'c38d595c157d2da945a30fccd6aa1144b95d3313b3d2f19e318032c1be9e837d'
-    assert hashlib.sha256(u0f.encode()).hexdigest() == '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85'
-    part,wrap = f.part,f.wrap
-    attack = part(u37,0x1dfd28,0x1dfdc0)+part(u37,0x1dffa4,0x1dffac)
-    attack,count = re.subn(r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}',
-                         'if(c.r[15].w[0]!=0x1dfd88)throw std::runtime_error("foreign Attack branch");goto L_001DFD88;',attack)
-    assert count == 1
-    bodies = eval(compile(ast.Expression(values['bodies']), '<command bodies>', 'eval'), {}, locals())
-    headers = ast.literal_eval(values['headers'])
+    f = command_fixture
+    source = f.battle_sources(ELF)
+    u34 = source['unit_0034.cpp']
+    part, wrap = f.part, f.wrap
+    headers, bodies = f.command_slices(source, ELF)
     headers = headers.replace('if(e!=92&&e!=175&&e!=205&&e!=209&&e!=108)', 'if(e!=92&&e!=175&&e!=205&&e!=209&&e!=108&&e!=231&&e!=249&&e!=227&&e!=225)')
     headers = re.sub(r'void unit_0038\([^\n]+\n', '', headers)
     headers = headers.replace('if(e==337){', 'if(e==433){iterate(c,0,d);return;}if(e==425){actor_index(c,0,d);return;}if(e==429){actor_lookup(c,0,d);return;}if(e==337){')
@@ -229,9 +213,9 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     import instrument_hse_transform as hse_transform
     import instrument_hse_pose as hse_pose
     u36=hse_transform.instrument_unit('unit_0036.cpp',u36)
-    ua=primitive.instrument_unit('unit_000A.cpp',(G/'unit_000A.cpp').read_text(),ELF.read_bytes())
+    ua=primitive.instrument_unit('unit_000A.cpp',source['unit_000A.cpp'],ELF.read_bytes())
     ua=hse_pose.instrument_unit('unit_000A.cpp',hse_transform.instrument_unit('unit_000A.cpp',ua))
-    u9=(G/'unit_0009.cpp').read_text()
+    u9=source['unit_0009.cpp']
     assert hashlib.sha256(u9.encode()).hexdigest() == '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818'
     u9=primitive.instrument_unit('unit_0009.cpp',u9,ELF.read_bytes())
     u9=hse_pose.instrument_unit('unit_0009.cpp',hse_transform.instrument_unit('unit_0009.cpp',u9))
@@ -250,7 +234,7 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     u38=targets.instrument(u38,'unit_0038.cpp')
     target_builder=part(u38,0x1e1b5c,0x1e2214)
     indirect=r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
-    u3c=(G/'unit_003C.cpp').read_text()
+    u3c=source['unit_003C.cpp']
     assert hashlib.sha256(u3c.encode()).hexdigest() == 'a99d5909adbd71e143646845d69d20205a71460f7fed9ec521a670510d0f3776'
     data=ELF.read_bytes()
     assert int.from_bytes(data[0xa23e9c-0xff000:0xa23ea0-0xff000], 'little')==0x1e17c8
@@ -276,9 +260,9 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
 
 class TargetTests(unittest.TestCase):
     def test_original_target_consumer(self):
-        if ELF is None or G is None or not ELF.is_file() or not G.is_dir():
+        if ELF is None or not ELF.is_file():
             self.skipTest('private exact retail unavailable; NOT native/game PASS')
-        out=Path(os.environ['AGENT_OUT_DIR']);ins.elf_binding(ELF)
+        out=Path(os.environ['AGENT_OUT_DIR'])
         cxx=os.environ.get('CXX') or shutil.which('clang++')
         if not cxx:self.skipTest('existing Clang unavailable')
         source=out/'target-private.cpp';source.write_text(build_source());binary=out/'target-private'
