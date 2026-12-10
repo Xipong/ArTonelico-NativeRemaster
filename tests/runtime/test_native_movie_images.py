@@ -18,14 +18,15 @@ def movie_source(tmp_path_factory):
     if not (aot/'unit_0013.cpp').is_file() or not elf.is_file():
         pytest.skip('requires retail ELF and original AOT')
     sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_fmv_units as fmv
     import instrument_glyph_cache_units as glyph
     import instrument_screen_ui_units as screen
     from instrument_effect_asset_units import body
     units={n:(aot/f'unit_{n}.cpp').read_text() for n in ('0013','0004','0090','0002','0003','0020')}
     data=elf.read_bytes()
-    from native_compilation_fixture import compilation
-    native = compilation('fmv', raw=aot, elf=elf).files[fmv.UNIT].decode()
+    from native_compilation_fixture import compilation, emit_features
+    source = compilation('text', raw=aot, elf=elf)
+    files, _ = emit_features(source, elf, ('fmv',))
+    native = files['unit_0013.cpp'].decode()
     sprite=screen.instrument_unit('unit_0004.cpp',glyph.instrument_unit('unit_0004.cpp',units['0004'],data),data)
     def wrap(name,text,lo,hi):
         value=body(text,lo,hi)

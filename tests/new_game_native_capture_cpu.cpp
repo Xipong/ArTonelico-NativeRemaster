@@ -1,7 +1,7 @@
 // Runs the authenticated New Game, event and scene-transition callsites, common
 // capture, old-copy and SDK StoreImage. Only MMIO/library leaves and the GPU byte
 // provider are test boundaries; each source retains its original continuation.
-#include "at1_native_capture_source.hpp"
+#include "at1_native_capture_binding.hpp"
 #include "ps2/generated.hpp"
 
 #include <array>
@@ -172,8 +172,8 @@ int main(int argc,char **argv) {
     refill=mode=="refill";
     if(alternate)split=563; // also take a scheduler boundary inside a tile row
     st32(saved,base);
-    std::memcpy(g_ram+0x134420,gen::native_capture_code,sizeof(gen::native_capture_code));
-    std::memcpy(g_ram+0x1348d0,gen::native_bank_copy_code,sizeof(gen::native_bank_copy_code));
+    std::memcpy(g_ram+0x134420,capture_binding::native_capture_code,sizeof(capture_binding::native_capture_code));
+    std::memcpy(g_ram+0x1348d0,capture_binding::bank_copy_code,sizeof(capture_binding::bank_copy_code));
     ps2::source_memory_revision::replace_ram(g_ram);
     if(native) {
         ps2::at1_display_source::owner.initialize(ng::display,

@@ -74,3 +74,18 @@ def movie_file(plan, image):
                  'cpu', result='jump:003B358C', retired='remove', budget=1)
     plan.after(0x3b18c4, instruction(image, 0x3b18c4), header, owner + 'bind_source_request', 'cpu')
     before(0x35b9e0, 'select_source_request', 'cpu')
+
+
+def fmv(plan, image):
+    header, owner = 'at1_fmv_hooks.hpp', 'ps2::renderer::at1_fmv::'
+    for first, end, budget in (
+            (0x14cd64, 0x14cdd8, 0), (0x14cf7c, 0x14cfb4, 0),
+            (0x14d458, 0x14d460, 2), (0x14d460, 0x14d480, 0),
+            (0x14d4c4, 0x14d524, 0), (0x14d554, 0x14d55c, 2),
+            (0x14d578, 0x14d598, 0), (0x14d598, 0x14d5a0, 0)):
+        plan.skip(first, end, instruction(image, first), end, budget=budget)
+    plan.retire(0x14d078, 0x14d230, retired='trap')
+    plan.replace(0x14d480, 0x14d4b0, instruction(image, 0x14d480), header,
+                 owner + 'initialize_native_descriptor', 'cpu', result='jump:0014D4B0')
+    for pc, method in ((0x14d4b0, 'begin_native'), (0x14d548, 'bind_native_column')):
+        plan.before(pc, instruction(image, pc), header, owner + method, 'cpu')

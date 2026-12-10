@@ -8,8 +8,9 @@ from aot_stage import ELF_VMA_BIAS, file_hashes, plain_path, read_inputs, retail
 
 
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
-                    'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio', 'texture_label', 'save_backgrounds', 'widescreen')
-PLANNED_STAGES = (*GENERATED_STAGES, 'menu_keyboard', 'resource', 'screen')
+                    'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio', 'texture_label', 'save_backgrounds',
+                    'widescreen', 'menu_keyboard', 'fmv')
+PLANNED_STAGES = (*GENERATED_STAGES, 'resource', 'screen')
 PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
                 'tools/native_ui_plan.py', 'tools/native_audio_plan.py', 'tools/native_visual_plan.py', 'tools/native_resource_plan.py', 'tools/native_field_plan.py',
                 'tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 'tools/native_screen_plan.py')
@@ -134,7 +135,7 @@ def text(plan, image):
 
 
 def plan_for(modes, image, *, stages):
-    from native_input_plan import dialogue, keyboard, pointer, recipe, battle, DIALOGUE_WORDS, KEYBOARD_WORDS
+    from native_input_plan import dialogue, pointer, recipe, battle, DIALOGUE_WORDS
     plan, records = NativePlan(), {}
     for mode in modes:
         plan.feature_events, plan.feature_ranges = [], []
@@ -147,8 +148,13 @@ def plan_for(modes, image, *, stages):
             dialogue(plan, desktop_modal=desktop)
             record = {'elf': retail_elf_binding(image, DIALOGUE_WORDS), 'desktop_modal': desktop}
         elif mode == 'menu_keyboard':
-            keyboard(plan)
-            record = {'elf': retail_elf_binding(image, KEYBOARD_WORDS), 'desktop_modal': True}
+            from native_ui_plan import menu
+            record = menu(plan, image, stages=stages)
+        elif mode == 'fmv':
+            from native_service_plan import fmv
+            fmv(plan, image)
+            words = {int(event[1], 16): int(event[2], 16) for event in plan.feature_events}
+            record = {'elf': retail_elf_binding(image, words)}
         elif mode in ('pointer', 'recipe_pointer', 'battle_pointer'):
             desktop = 'pointer' in stages
             features = {'pointer': pointer, 'recipe_pointer': recipe, 'battle_pointer': battle}

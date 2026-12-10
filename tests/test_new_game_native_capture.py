@@ -11,7 +11,6 @@ from retail_test_inputs import private_path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot_stage import sha, ELF_SHA256
-import instrument_native_capture_units as native_capture
 
 
 @pytest.fixture
@@ -49,17 +48,21 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
         return (f'void unit_{name}(Cpu &c, unsigned entry, unsigned depth) {{\n{edges}'
                 f'switch(entry) {{ {" ".join(cases)} {peripheral} default: check(false,"unexpected entry in {name}"); }}\n{body}\n}}\n')
 
-    from native_compilation_fixture import compilation
+    from native_compilation_fixture import compilation, emit_features
     admitted = compilation('text', raw=raw_dir, elf=elf_path)
     all_units = {n: admitted.original[f'unit_{n}.cpp'].decode() for n in ('0074', '0073', '000D', '008F', '0024', '006F')}
     elf = elf_path.read_bytes()
     assert sha(elf) == ELF_SHA256
     assert int.from_bytes(elf[0xa63f64-0xff000:0xa63f68-0xff000], 'little') == 0x33e594
 
+    files, _ = emit_features(admitted, elf_path, ('menu_keyboard',))
+    binding = 'at1_native_capture_binding.hpp'
+    (tmp_path / binding).write_bytes(files[binding])
+
     def compile_units(patched):
         source = dict(all_units)
         if patched:
-            source['000D'] = native_capture.instrument_unit(source['000D'], elf)
+            source['000D'] = files['unit_000D.cpp'].decode()
         src = source['0074']
         slices = ['void unit_0074(Cpu &c, unsigned, unsigned depth) {'
                   + bounds(src,'002D3C74','002D3C84').split('L_002D3C7C:')[0] + 'check(false,"title returned without forced yield");}']
@@ -79,7 +82,7 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
                    wrapper('008F', source['008F'], [('0033E200','0033E340'), ('0033E4C0','0033EB50')],
                            ('0033E200','0033E4C0','0033E594'), 'dispatch_entry:\n',
                            'case 132u: case 253u: c.pc=c.r[31].w[0]; return;')]
-        (tmp_path / 'at1_new_game_readback_slice.inc').write_text(native_capture.binding(elf) + '\n'.join(slices))
+        (tmp_path / 'at1_new_game_readback_slice.inc').write_text('\n'.join(slices))
         exe = tmp_path/('marked' if patched else 'original')
         run = subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1',
                               '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie',
@@ -116,8 +119,10 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
         'L_00134538:', 'L_00134538: // changed').encode())], raw=raw_dir, elf=elf_path)
     changed = bytearray(elf)
     changed[0x1344ac-0xff000] ^= 1
-    with pytest.raises(ValueError, match='capture ELF source drift'):
-        native_capture.instrument_unit(all_units['000D'], changed)
+    foreign = tmp_path / 'foreign.elf'
+    foreign.write_bytes(changed)
+    with pytest.raises(ValueError, match='ELF'):
+        emit_features(admitted, foreign, ('menu_keyboard',))
 
 
 def test_retained_raster_tracks_guest_edits(tmp_path):

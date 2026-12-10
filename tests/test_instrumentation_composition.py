@@ -287,11 +287,13 @@ def test_complete_final_screen_units_compile_against_native_runtime(composed, ch
 
 def test_fmv_compiled_slots_and_raw_admission(composed, tmp_path):
     receipts, stages, report = composed
-    import instrument_fmv_units as fmv
     elf = Path(report['elf'])
-    code = (stages['screen'] / fmv.UNIT).read_text()
-    for site in receipts['fmv']['input']['hooks'].values():
-        assert code.count(site['hook']) == 1
+    code = (stages['screen'] / 'unit_0013.cpp').read_text()
+    callees = [site['callee'] for site in receipts['fmv']['input']['hooks'].values() if 'callee' in site]
+    assert {name.split('::')[-1] for name in callees} == {
+        'initialize_native_descriptor', 'begin_native', 'bind_native_column'}
+    for callee in callees:
+        assert code.count(callee + '(') == 1
     import build_windows as build
     foreign = tmp_path / 'foreign.elf'
     data = elf.read_bytes()

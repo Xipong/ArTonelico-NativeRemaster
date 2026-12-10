@@ -685,3 +685,50 @@ def save_backgrounds(plan, image):
     binding.update(decode_seam=f'{pc:08X}', owners=[f'res/IPU/SAVE_BG{i}.ipu' for i in (1, 2, 3)])
     header = 'native/at1_save_phase_art.hpp'
     return {'elf': binding, 'module_sources': {header: sha((Path(__file__).resolve().parents[1] / header).read_bytes())}}
+
+
+def menu(plan, image, *, stages):
+    from native_input_plan import keyboard
+    from native_service_plan import instruction
+    from input_source_profiles import DESKTOP_SOURCES
+    keyboard(plan)
+    plan.branch(0x2d390c, 0x15e00008, 'input/desktop/coordinator.hpp',
+                'ps2::at1_desktop_pointer::session().title_idle_complete', 'cpu')
+
+    # Screen owns complete native authors in the final build. Prefix products
+    # keep the original drawing loops and replace only their image calls.
+    if 'screen' not in stages:
+        header, owner = 'at1_backdrop_source.hpp', 'ps2::at1_backdrop_source::'
+        plan.call(0x133c40, instruction(image, 0x133c40), header, owner + 'require_source')
+        plan.call(0x1345d0, instruction(image, 0x1345d0), header, owner + 'publish_surface', 'cpu')
+        for pc, register, old in ((0x1346ec, 19, True), (0x13474c, 19, False), (0x13484c, 16, False)):
+            plan.call(pc, instruction(image, pc), header, owner + 'publish_band',
+                      'cpu', f'word:{register}', f'constant:{int(old):08X}')
+    for first, end in ((0x133d20, 0x133e94), (0x134d30, 0x13520c)):
+        plan.retire(first, end, retired='trap')
+
+    # These bytes are runtime self-modification witnesses, shared by every
+    # native capture entry, rather than a second parser of generated C++.
+    header = 'at1_native_capture_binding.hpp'
+    lines = ['#pragma once', '#include "at1_native_capture_source.hpp"', 'namespace ps2::capture_binding {']
+    for name, first, end in (('native_capture', 0x134420, 0x134590), ('bank_copy', 0x1348d0, 0x134964)):
+        code = image[first - 0xff000:end - 0xff000]
+        lines += [f'inline constexpr std::uint8_t {name}_code[]{{' + ','.join(map(str, code)) + '};',
+                  f'inline constexpr ps2::at1_native_capture_source::CaptureGuard {name}_guards[]{{{{0x{first:x}u,{name}_code}}}};',
+                  f'inline constexpr ps2::at1_native_capture_source::CaptureBinding {name}_binding{{{name}_guards}};']
+    lines += ['}', 'using ps2::capture_binding::native_capture_binding;', 'using ps2::capture_binding::bank_copy_binding;']
+    plan.assets[header] = ('\n'.join(lines) + '\n').encode()
+    owner = 'ps2::at1_native_capture_source::'
+    binding = 'symbol:ps2::capture_binding::'
+    plan.replace(0x1344ac, 0x134538, instruction(image, 0x1344ac), header,
+                 owner + 'capture_native_span', 'cpu', binding + 'native_capture_binding', result='jump:00134538')
+    plan.before(0x1348ec, instruction(image, 0x1348ec), header,
+                owner + 'copy_bank_prefix', 'cpu', binding + 'bank_copy_binding', 'constant:00000001')
+    plan.before(0x134900, instruction(image, 0x134900), header,
+                owner + 'copy_bank_chunk', 'cpu', binding + 'bank_copy_binding', result='jump_true:00134920')
+    words = {int(event[1], 16): int(event[2], 16) for event in plan.feature_events}
+    project = Path(__file__).resolve().parents[1]
+    return {'elf': retail_elf_binding(image, words), 'desktop_modal': True, 'keyboard_only': True,
+            'native_actions_replaced': False, 'native_screen': 'screen' in stages,
+            'adapter_sources': {name: sha((project / name).read_bytes()) for name in DESKTOP_SOURCES},
+            'assets': {header: sha(plan.assets[header])}}
