@@ -146,6 +146,26 @@ void compare(unsigned owner,unsigned variation) {
     for(unsigned i=16;i<24;++i)check(a.r[i].d[0]==b.r[i].d[0],"source callee register changed");
     check(ld32(env)==output && !ld32(env+48),"native source advanced retired output storage");
 }
+void viewport_gradient_case() {
+    // The map's shared strip call at 2CF808 receives the completed stack record.
+    for(const bool gradient:{false,true}) {
+        auto c=seed(0x1104e8,0,true);
+        const auto src=gradient ? stack : record;
+        set32(c.r[5],src);set32(c.r[31],gradient ? 0x2cf810u : 0x152ce0u);
+        for(unsigned i=0;i<4;++i) {
+            st32(src+10*i,std::array{0x28c89696u,0x1ec86464u,0u,0u}[i]);
+            st16(src+10*i+4,(i&1u)*640);st16(src+10*i+6,(i>>1)*448);
+            st16(src+10*i+8,0);
+        }
+        run(c,0x1104e8,true);
+        check(draws.size()==1 && draws[0].draw.viewport_space==gradient,"wrong screen projection for the strip's author");
+        for(unsigned i=0;i<4;++i) {
+            const auto &v=draws[0].draw.vertices[i];
+            check(v.x==(1728u+(i&1u)*640)*16 && v.y==(1824u+(i>>1)*448)*16 &&
+                v.z==0 && v.rgba==ld32(src+10*i),"viewport intent must not rewrite the authored strip");
+        }
+    }
+}
 void geometry_case() {
     for(auto owner:{0x1104e8u,0x111b00u,0x123068u,0x123408u})for(unsigned variation=0;variation<16;++variation)compare(owner,variation);
 }
@@ -210,6 +230,7 @@ int main(int argc,char **argv) {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string test=argv[2];
         if(test=="geometry")geometry_case();else if(test=="resources")resources_case();
+        else if(test=="viewport-gradient")viewport_gradient_case();
         else if(test=="suspend")suspend_case();else if(test=="guards")guards_case();
         else throw std::runtime_error("unknown case");
         std::printf("PASS %s\n",test.c_str());return 0;

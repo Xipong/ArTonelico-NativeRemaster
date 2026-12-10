@@ -16,7 +16,8 @@ inline Column movie_column(const Cpu &c,const screen_source::Primitive &draw) {
 inline bool extend_rectangle(screen_source::Primitive &prior,const screen_source::Primitive &next) {
     const auto &material=next.material;
     if(prior.frame!=next.frame || prior.texture!=next.texture || prior.context!=next.context ||
-       prior.sample_u!=next.sample_u || prior.material.second_context!=material.second_context ||
+       prior.sample_u!=next.sample_u || prior.viewport_space!=next.viewport_space ||
+       prior.material.second_context!=material.second_context ||
        material.fields || material.contexts[0].fields || material.contexts[1].fields)return false;
     const auto &a=prior.vertices[0],&b=prior.vertices[1],&c=next.vertices[0],&d=next.vertices[1];
     if(b.x!=c.x || b.u!=c.u || a.x>=b.x || c.x>=d.x || a.u>=b.u || c.u>=d.u)return false;

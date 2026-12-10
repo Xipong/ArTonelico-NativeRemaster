@@ -42,7 +42,7 @@ env:
     native-pc-no-indirect native-pc-indirect-minimum native-pc-batching
     native-pc-sections native-draw-frame native-draw-physical native-draw-sample
   MOTION_SURFACE_CASES: >-
-    scheduled-picture world-uv-endpoints native-source-sprites native-screen-damage
+    scheduled-picture world-uv-endpoints native-source-sprites native-viewport-gradient native-screen-damage
     native-surface-capture native-surface-capture-2x
   MOTION_MATERIAL_CASES: >-
     native-pc-materials native-pc-field-local-feedback native-map-interlock

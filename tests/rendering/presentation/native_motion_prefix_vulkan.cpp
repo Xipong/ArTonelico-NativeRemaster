@@ -2010,6 +2010,57 @@ void partial_replay_snapshot_pixels() {
     std::puts("PASS 3200x1800 private replay snapshots: partial RGBA/R32Uint copies preserve nonzero untouched sentinels across submissions.");
 }
 
+void viewport_gradient_pixels() {
+    constexpr unsigned logical_w=640,logical_h=448;
+    constexpr unsigned background=0xff203870;
+    const auto render=[=](unsigned width,unsigned height,float scale,bool viewport) {
+        gpu::wait_idle();scene_reset(true);
+        scene_extent(width,height,logical_w,logical_h,scale!=1.f,scale);
+        auto state=gpu::state(0,PSMCT24,logical_w,logical_h);
+        const auto clear=gpu::make_sprite({0,0,logical_w,logical_h},background);
+        gpu::queue_state(state,clear,0);
+        state.prim=3u|8u|64u; // Gouraud triangles, source-over
+        state.ctx[0].alpha=0x44;
+        std::array<Vertex,4> corners{};
+        constexpr std::array rgba{0x28c89696u,0x1ec86464u,0u,0u};
+        for(unsigned i=0;i<4;++i) {
+            auto &v=corners[i];
+            v.x=(i&1u)*logical_w*16;v.y=(i>>1)*logical_h*16;
+            v.r=rgba[i];v.g=rgba[i]>>8;v.b=rgba[i]>>16;v.a=rgba[i]>>24;v.q=1.f;
+        }
+        ++g_setup_generation;
+        for(unsigned i=0;i<2;++i)gpu::draw(state,corners.data()+i,3,{},0,nullptr,viewport);
+        auto &batch=gpu::detail::g_batch;
+        gpu::detail::record_scene_input(batch,gpu::detail::scene_input(batch));
+        gpu::detail::reset_batch();
+        scene_prepare();
+        const vulkan_test::Readback output(g_device,std::uint64_t(width)*height*4);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        gpu::copy_scene_color(encoder,output.get(),width*4);
+        const auto producing=submit_replay(encoder,"submit display-space map gradient");
+        scene_submitted();
+        std::vector<unsigned> pixels(std::size_t(width)*height);
+        need(output.read(pixels.size()*4,pixels.data(),producing),"read authored gradient");
+        return pixels;
+    };
+    for(const auto &[width,height,scale]:{std::tuple{640u,360u,.75f},std::tuple{560u,360u,6.f/7.f}}) {
+        const auto unprojected=render(width,height,1.f,false);
+        need(render(width,height,1.f,true)==unprojected,"classic rendering must not change");
+        const auto wide=render(width,height,scale,true);
+        const auto ordinary=render(width,height,scale,false);
+        if (wide!=unprojected) {
+            const auto [a,b]=std::mismatch(wide.begin(),wide.end(),unprojected.begin());
+            std::fprintf(stderr,"gradient %ux%u scale=%g first difference pixel=%zu actual=%08x expected=%08x control=%08x first=[%08x,%08x,%08x]\n",
+                width,height,scale,std::size_t(a-wide.begin()),*a,*b,ordinary[a-wide.begin()],wide.front(),unprojected.front(),ordinary.front());
+        }
+        need(wide==unprojected,"viewport gradient must cover the same colors on the whole drawable");
+        need((ordinary[0]&0xffffffu)==(background&0xffffffu) &&
+             (wide[0]&0xffffffu)!=(background&0xffffffu) && wide[width-1]!=ordinary[width-1],
+             "both side bands must receive the gradient only for a viewport author");
+    }
+    std::puts("PASS authored display gradient at 16:9 and 14:9, with camera-space control.");
+}
+
 void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snapshots) {
     using namespace live;
     constexpr unsigned rgb0=0x4f32a175, rgb1=0xc84d12e9, rgb2=0x8276df13;
@@ -3013,6 +3064,7 @@ constexpr PixelFixture pixel_fixtures[]{
         world_uv_endpoint_parity(g_device);
         std::fputs("[uv-endpoints] fixture resources released, shutting down\n", stderr);
     }},
+    {"native-viewport-gradient", hw::viewport_gradient_pixels},
     {"native-source-sprites", [] {
         staged_source_during_visual_submit();
         hw::native_source_sprite_pixels();
