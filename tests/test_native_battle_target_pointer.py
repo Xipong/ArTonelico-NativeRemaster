@@ -15,7 +15,7 @@ RUNTIME = P / 'upstream/runtime'
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 sys.path.insert(0, str(P/'tools'))
 import test_native_battle_pointer as command_fixture
-import instrument_battle_targets as targets
+from native_compilation_fixture import compilation
 
 TARGET = r'''
 namespace ps2::kernel { int current_thread() { return 1; } }
@@ -208,7 +208,7 @@ void unit_00B5(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected coun
 void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);return;}if(e==506){attack_receipt(c,0,d);return;}throw std::runtime_error("unselected attack consumer");}
 '''
     # Existing unit0039 sound/counter boundary is sufficient until execution fixtures extend it.
-    u38=source['unit_0038.cpp']; u35=source['unit_0035.cpp']; u36=source['unit_0036.cpp']
+    u35=source['unit_0035.cpp']; u36=source['unit_0036.cpp']
     import instrument_screen_primitive_units as primitive
     import instrument_hse_transform as hse_transform
     import instrument_hse_pose as hse_pose
@@ -231,7 +231,7 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
         return re.sub(r'\[\[clang::musttail\]\] return unit_([0-9A-F]+)\(c, (\d+)u, depth\);',sub,body)
     sprite=join_units((part(u9,0x127abc,0x128000) if 'L_00128000:' in u9 else u9[u9.index('L_00127ABC:'):u9.index('\n}\n\n}',u9.index('L_00127ABC:'))])+'\n'+part(ua,0x128000,0x1287d8))
     # Stop at the actual next function 1287d8; no omitted fallthrough is executable.
-    u38=targets.instrument(u38,'unit_0038.cpp')
+    u38=compilation('resource',elf=ELF).files['unit_0038.cpp'].decode()
     target_builder=part(u38,0x1e1b5c,0x1e2214)
     indirect=r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
     u3c=source['unit_003C.cpp']

@@ -20,7 +20,7 @@ RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 sys.path.insert(0, str(ROOT/'tools'))
 import test_native_battle_pointer as fixture
-import instrument_battle_targets as targets
+from native_compilation_fixture import compilation
 
 
 def checked(args):
@@ -689,7 +689,7 @@ def run_battle_desktop(tmp_path, sdl=None, source_faults=False):
         ('sincos_native', matrix, 0x341f90, 0x342008), ('rotate_native', matrix, 0x342158, 0x342200),
     ]:
         bodies += wrap(name, part(text, lo, hi))
-    target_unit = targets.instrument(transformed['unit_0038.cpp'],'unit_0038.cpp')
+    target_unit = compilation('resource',elf=ELF).files['unit_0038.cpp'].decode()
     headers = headers.replace('void unit_0038(Cpu &c,unsigned e,unsigned)', 'void unit_0038(Cpu &c,unsigned e,unsigned d)')
     headers = headers.replace('if(e!=304)throw', 'if(e==322){target_input_native(c,0,d);return;}if(e==272){target_query_native(c,0,d);return;}if(e==294){target_commit_native(c,0,d);return;}if(e!=304)throw')
     headers = headers.replace('if(e!=430)throw', 'if(e==429||e==447){c.pc=c.r[31].w[0];return;}if(e!=430)throw')
