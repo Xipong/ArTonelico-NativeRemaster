@@ -1706,7 +1706,7 @@ def verify_archive(path: Path) -> dict:
                 ui_profile['sources'][builder.UI_PROFILE_VALIDATOR].get('sha256')!=profile['validator_sha256']):
             fail('UI source profile archive binding mismatch')
         if manifest['kind']=='source':
-            required.update((*expected_paths,'tools/instrument_ui_text_units.py'))
+            required.update((*expected_paths,'tools/native_ui_plan.py'))
             for name, value in ui_profile['sources'].items():
                 if name in names and manifest['files'][name]!=value:
                     fail('UI source profile SOURCE binding mismatch: '+name)

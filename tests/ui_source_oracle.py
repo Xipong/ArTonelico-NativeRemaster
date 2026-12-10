@@ -1,29 +1,40 @@
-"""Bounded UI CPU fixtures and byte preservation against admitted retail source."""
+"""Bounded UI execution fixtures share the production decoded feature compiler."""
+from functools import lru_cache
+from pathlib import Path
+import os
 import re
 
 
+@lru_cache(maxsize=None)
+def ui_features(raw=None, elf=None, dialogue=False):
+    from native_compilation_fixture import compilation, emit_features
+    elf = Path(elf or os.environ['AT1_ELF'])
+    source = compilation('text', raw=raw, elf=elf)
+    modes = ('fastboot', 'text', *(('dialogue_pointer',) if dialogue else ()), 'ui_text')
+    files, metadata = emit_features(source, elf, modes)
+    return files, metadata['ui_text']
+
+
 def write_ui_text_fixture(output, *, raw, elf, dialogue=False):
-    """Keep the UI CPU fixture's selected owners and controlled input boundary."""
     from aot_stage import publish
-    from native_compilation_fixture import compilation, emit_features, transform_stage
-    import instrument_ui_text_units as ui
-    source=compilation('text',raw=raw,elf=elf)
-    files=source.files
-    if dialogue:
-        files,_=emit_features(source,elf,('fastboot','text','dialogue_pointer'))
-    files,metadata=transform_stage(ui,files,elf,original=source.original)
-    publish(output,files)
+    files, metadata = ui_features(raw, elf, dialogue)
+    publish(output, files)
     return metadata
 
 
-def assert_native_list_preserves_source(original, observed, ui, *, help_layout):
-    additions = [ui.BATTLE_NUMBER_INCLUDE, ui.native_list_insertion()]
-    if help_layout:
-        additions += [ui.HELP_INCLUDE, ui.HELP_MEASURE]
-    for addition in additions:
-        assert observed.count(addition) == 1
-        observed = observed.replace(addition, '', 1)
-    assert observed == original
+def observer_prefix(pc, files, original):
+    """Slice actual emitted observers before a retained original instruction.
+
+    This is only a fixture boundary for controlling native versus raw execution;
+    it does not author an alternative observer or accept a modified producer.
+    """
+    from aot_slices import unit_file
+    name = unit_file(pc)
+    label = f'L_{pc:08X}:\n'
+    stock = original[name].decode().split(label, 1)[1].splitlines(keepends=True)[0]
+    native = files[name].decode().split(label, 1)[1]
+    assert stock.strip() and stock in native
+    return native[:native.index(stock)]
 
 
 def assert_wide_screen_preserves_source(name, original, observed, wide):

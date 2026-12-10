@@ -115,7 +115,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                     plan = ('invented native plan\\n' + '\\n'.join(modes) + '\\n').encode()
                     return plan, {mode: {'format': 'at1-native-plan-v1',
                                         'elf_sha256': sha(image), 'plan_sha256': sha(plan)}
-                                  for mode in modes}
+                                  for mode in modes}, {}
                 '''))
 
         def emit(command):

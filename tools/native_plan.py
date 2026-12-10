@@ -8,9 +8,10 @@ from aot_stage import ELF_VMA_BIAS, plain_path, read_inputs, retail_elf_binding,
 
 
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
-                    'controller', 'card', 'movie_file')
+                    'controller', 'card', 'movie_file', 'ui_text')
 PLANNED_STAGES = (*GENERATED_STAGES, 'menu_keyboard')
-PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py')
+PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
+                'tools/native_ui_plan.py')
 TEXT_WORDS = {
     0x195d74: 0x27bdfed0, 0x196014: 0x24020001, 0x1321d4: 0x01cf7021,
     0x132cd8: 0x01af6821, 0x13f2e8: 0xae300040, 0x13f444: 0x27bdffe0,
@@ -30,6 +31,7 @@ FASTBOOT_WORDS = {
 
 class NativePlan:
     def __init__(self):
+        self.assets = {}
         self.events = []
         self.ranges = []
         self.feature_events = []
@@ -125,6 +127,9 @@ def plan_for(modes, image, *, stages):
             sources = tuple('native/' + stem + suffix for suffix in ('.cpp', '.hpp'))
             record = {'elf': retail_elf_binding(image, words),
                       'module_sources': {name: sha((project / name).read_bytes()) for name in sources}}
+        elif mode == 'ui_text':
+            from native_ui_plan import ui
+            record = ui(plan, image, stages=stages)
         else:
             raise ValueError('unknown native plan: ' + mode)
         record.update(format='at1-native-plan-v1', hooks={
@@ -137,12 +142,12 @@ def plan_for(modes, image, *, stages):
     encoded = plan.encode()
     for record in records.values():
         record['plan_sha256'] = sha(encoded)
-    return encoded, records
+    return encoded, records, plan.assets
 
 
 def generate_native(modes, original, provenance, elf, translator, entries, *, stages, run=None, cache=None):
     """Replay the admitted producer with a native plan; raw stays an independent oracle."""
-    plan, receipts = plan_for(modes, plain_path(elf).read_bytes(), stages=stages)
+    plan, receipts, assets = plan_for(modes, plain_path(elf).read_bytes(), stages=stages)
     if translator is None or entries is None:
         raise ValueError('native generation requires the admitted translator and entries')
     translator, entries = plain_path(translator), plain_path(entries)
@@ -182,10 +187,12 @@ def generate_native(modes, original, provenance, elf, translator, entries, *, st
             emitted = read_inputs(output)
         if set(emitted) != {name for name in original if name.endswith(('.cpp', '.hpp'))}:
             raise ValueError('native generation unit inventory differs from raw translation')
-        return {**original, **emitted}, receipts
+        if assets.keys() & emitted.keys() or any(Path(name).name != name or not name.endswith('.hpp') for name in assets):
+            raise ValueError('native asset inventory conflicts with translation')
+        return {**original, **emitted, **assets}, receipts
 
     result = produce() if cache is None else cache.run('native', original, produce,
-        producer={'inputs': inputs, 'environment': environment, 'plan': sha(plan)})
+        producer={'inputs': inputs, 'environment': environment, 'plan': sha(plan), 'assets': {name: sha(data) for name, data in assets.items()}})
     if (identity() != admitted or
             environment != {name: os.environ.get(name) for name in environment}):
         raise ValueError('native generation producer changed during invocation')

@@ -47,10 +47,6 @@ def transform(stage, elf):
     binding = actual
     files = stage.inputs
     sources = {n: b.decode() for n,b in files.items() if n.endswith('.cpp')}
-    for pc in (0x13233c,0x1324fc):
-        marker = f'if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;'
-        if sum(t.count(marker) for t in sources.values()) != 1:
-            raise ValueError('name stage requires existing native UI hooks')
     src = sources['unit_0005.cpp']
     label='L_00116588:\n'
     if src.count(label)!=1: raise ValueError('name entry label drift')
