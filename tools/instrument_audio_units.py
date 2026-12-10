@@ -4,7 +4,6 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import struct
-from instrument_card_units import CARD_GATE, CONTROLLER_GATE
 from native_sources import AUDIO_PROJECT_ADAPTERS, AUDIO_RUNTIME_ADAPTERS
 from aot_stage import ELF_SHA256, read_inputs, require_retail_elf, retire_dispatch_entries, sha, skip_probe, source_sites
 
@@ -135,14 +134,7 @@ def mono_span(source, start, end):
 def authenticate_sequences(source, owners, elf):
     require_retail_elf(elf)
     for lo, hi, _, aot in owners:
-        current = mono_span(source, lo, hi)
-        if lo == 0x108c30:
-            label = f'L_{lo:08X}:\n'
-            controller = label + CONTROLLER_GATE
-            previous = next((prefix for prefix in (controller + CARD_GATE, controller)
-                             if current.startswith(prefix)), None)
-            if previous is not None:
-                current = label + current[len(previous):]
+        mono_span(source, lo, hi)
 
 
 def instrument_sequences(name, source, elf):

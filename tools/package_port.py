@@ -95,7 +95,7 @@ NATIVE_LABEL_PROVENANCE = 'at1-native-label-package-v3'
 BATTLE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.BATTLE_NATIVE_SOURCES)
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
-SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_geometry.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/instrument_card_units.py', 'tools/instrument_controller_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_geometry.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/native_service_plan.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/native_plan.py',
                'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -131,7 +131,7 @@ COMPILATION_RECEIPT = compilation_tools().COMPILATION_RECEIPT
 @cache
 def native_compiler_tools():
     plan = build_helper().load_tool(Path(__file__).with_name('native_plan.py'))
-    return ('tools/native_compilation.py', 'tools/native_plan.py', 'tools/native_input_plan.py',
+    return ('tools/native_compilation.py', *plan.PLAN_SOURCES,
             *('tools/instrument_' + mode + '_units.py' for mode in compilation_tools().NATIVE_STAGES
               if mode not in plan.GENERATED_STAGES))
 

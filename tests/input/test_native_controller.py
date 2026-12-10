@@ -40,8 +40,8 @@ def test_retail_controller_aot(raw_aot, tmp_path):
     elf = Path(os.environ['AT1_ELF'])
     destination = tmp_path / 'generated'
     compilation('controller', raw=raw_aot, elf=elf).write(destination)
-    units = [destination / name for name in ('unit_0001.cpp', 'unit_0002.cpp')]
-    assert all(path.read_bytes() != (raw_aot / path.name).read_bytes() for path in units)
+    units = [destination / name for name in ('unit_0001.cpp', 'unit_0002.cpp', 'unit_00B5.cpp')]
+    assert all(path.read_bytes() != (raw_aot / path.name).read_bytes() for path in units[:2])
     # Other guest routines in these complete units are outside this transaction.
     # Resolve their calls lazily. Entering any unavailable routine fails the run.
     library = tmp_path / 'controller-units.so'

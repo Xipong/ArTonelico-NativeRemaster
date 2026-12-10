@@ -1,5 +1,6 @@
 #include "at1_native_controller.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/generated.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -123,6 +124,25 @@ void set_motors(Cpu &cpu) {
     const bool accepted = ld32(opened) && ld32(was_ready) && drive_motors(
         0, (packed & 1u) != 0, static_cast<std::uint8_t>(packed >> 1));
     cpu.r[2].sd[0] = accepted;
+}
+
+void complete_motor_request(Cpu &cpu) {
+    set_motors(cpu);
+    cpu.r[2].d[0] ^= 1u;
+}
+
+Update begin_tick(Cpu &cpu) {
+    set32(cpu.r[29], cpu.r[29].w[0] - 16u);
+    st64(cpu.r[29].w[0], cpu.r[31].d[0]);
+    const auto update = refresh();
+    cpu.r[4].d[0] = 0;
+    return update;
+}
+
+void finish_tick(Cpu &cpu) {
+    cpu.r[31].d[0] = ld64(cpu.r[29].w[0]);
+    set32(cpu.r[29], cpu.r[29].w[0] + 16u);
+    cpu.pc = cpu.r[31].w[0];
 }
 
 void omit_controller_module(Cpu &cpu) {

@@ -127,7 +127,7 @@ TEXTURE_LABEL_DEPENDENCIES = (
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
     'tools/instrument_ui_text_units.py', 'tools/instrument_name_text_units.py', 'tools/game_source_bindings.py',
     'config/game-bindings/slps-25604-ui.json',
-    'tools/native_input_plan.py',
+    'tools/native_input_plan.py', 'tools/native_service_plan.py',
     'tools/instrument_widescreen_units.py',
     'tools/native_plan.py', 'tools/input_source_profiles.py',
 )

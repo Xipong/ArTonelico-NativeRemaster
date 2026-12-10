@@ -106,6 +106,42 @@ int main() {
     st32(modules+12,0);
     call(0x108c30,gen::entries_0002,gen::unit_0002);
     assert(ld32(modules+12)==UINT32_MAX && ld32(modules+8)==17 && ld32(modules+16)==19);
+
+    std::array<std::int64_t, 4> costs{};
+    for (unsigned depth : {0u, kMaxDepth}) {
+        cpu = {};
+        cpu.r[29].d[0] = 0x1e00000;
+        cpu.r[28].d[0] = 0x100000;
+        cpu.r[31].d[0] = caller;
+        pad0 = input::Sample{.buttons = 0x2208, .connected = true};
+        input::publish(0, pad0);
+        input::open(cpu);
+        for (unsigned phase = 0; phase < 4; ++phase) {
+            if (phase == 2) connect(false);
+            if (phase == 3) input::close(cpu);
+            cpu.pc = 0x107e4c;
+            cpu.budget = 100000;
+            unsigned next_depth = depth;
+            for (unsigned step = 0; cpu.pc != caller && step < 32; ++step) {
+                const auto pc = cpu.pc;
+                if (pc >= 0x104000 && pc < 0x108000)
+                    gen::unit_0001(cpu, gen::entries_0001[(pc-0x104000)/4], next_depth);
+                else if (pc >= 0x108000 && pc < 0x10c000)
+                    gen::unit_0002(cpu, gen::entries_0002[(pc-0x108000)/4], next_depth);
+                else if (pc >= 0x3d4000 && pc < 0x3d8000)
+                    gen::unit_00B5(cpu, gen::entries_00B5[(pc-0x3d4000)/4], next_depth);
+                else assert(false);
+                next_depth = 0;
+            }
+            assert(cpu.pc == caller && cpu.r[29].w[0] == 0x1e00000 && cpu.r[31].w[0] == caller);
+            if (phase == 1) assert((ld32(0xadea28)&0xffffu) == pad0.buttons);
+            else assert(ld32(0xadea28) == 0);
+            const auto used = 100000-cpu.budget;
+            if (!depth) costs[phase] = used;
+            else assert(costs[phase] == used);
+        }
+        assert(costs[0] > 0 && costs[1] > 0 && costs[2] > 0 && costs[3] == 0);
+    }
 #endif
 
 }
