@@ -228,6 +228,66 @@ void deferred_upload(bool palette) {
     assert(ld8(before)==1 && completed==std::vector<unsigned>{before});
 }
 
+// Enter the same decoded manager upload tail as the PLAYER, not just
+// the readiness predicate. The former RAM pointers of a display/capture
+// resource need never be valid, even if a caller requests it cold.
+void surface_uploads() {
+    const auto previous_texture=texture;
+    namespace model=at1::display_resources;
+    const auto epoch=scene_source::world_epoch.load();
+    for(unsigned index:{2u,3u,4u}) {
+        texture=index;
+        const auto d=at1_texture_manager::indexed_descriptor(index);
+        auto c=seed({0,32,8,0,0,0,false},false,false);
+        if(index==4) {
+            const auto lease=at1::surface_resources::create(display,epoch,
+                {256,256,model::ColorFormat::rgba5551,model::DepthFormat::unsigned32});
+            at1_surface_source::select_texture(lease);
+        } else {
+            at1_display_source::owner.initialize(display,epoch,
+                {640,448,model::ColorFormat::rgb8,model::DepthFormat::unsigned16},{640,448});
+            at1_display_source::owner.bind_texture_color(index-2,index-2);
+        }
+        st32(d+96,~0u);st32(d+100,~0u);
+        const auto policy=ld64(d+32);
+        run(c,false,true,false);
+        assert(images.empty() && events.empty() && !graphics_calls);
+        assert(!at1_tim2_transfer::published({d,0,0}));
+        assert(ld32(d+96)==~0u && ld32(d+100)==~0u && ld64(d+32)==policy);
+        at1_surface_source::clear();at1::surface_resources::retire(display);
+        at1_display_source::owner.reset();
+    }
+    texture=previous_texture;
+}
+
+void payload_bounds() {
+    const Case test{0x13,64,16,0,4,2,false};
+    const auto d=at1_texture_manager::indexed_descriptor(texture);
+    // Bank 2 adds 2048 bytes. A null/aliased-null base previously passed the
+    // final-span check and silently read unrelated low RAM.
+    for(unsigned pointer:{0u,0x80000000u,0x70000000u,kRamSize-1024u}) {
+        auto c=seed(test,true,false);
+        st32(d+100,pointer);
+        bool refused=false;
+        try {run(c,true,true,false);}
+        catch(const std::runtime_error &error) {
+            const std::string message=error.what();
+            refused=message.find("Source texture-manager payload exceeds RAM")!=std::string::npos &&
+                message.find("pointer="+std::to_string(pointer)+" ")!=std::string::npos &&
+                message.find("source_pc="+std::to_string(0x10cdc0u)+" ")!=std::string::npos;
+        }
+        assert(refused && images.empty() && ld16(d+306)==0xffff);
+        assert(!at1_tim2_transfer::published({d,1,test.bank}));
+    }
+    // A real last-bank interval ending exactly at the RAM boundary remains valid.
+    auto c=seed(test,true,false);
+    st32(d+100,kRamSize-3072u);
+    std::fill_n(PS2_RAM+kRamSize-1024u,1024,0x6a);
+    run(c,true,true,false);
+    assert(images.size()==1 && images.front().pixels==std::vector<std::uint8_t>(1024,0x6a));
+    assert(ld16(d+306)==test.bank);
+}
+
 void reuse() {
     const Case test{0x13,64,16,0,4,2,false};
     const auto d=at1_texture_manager::descriptors+320*texture;
@@ -276,6 +336,7 @@ int main(int argc,char **argv) {
             if(test.format>=0x13)exercise(test,true,pending,pause,unloaded);
         }
     lifetimes();reuse();deferred_upload(false);deferred_upload(true);
+    surface_uploads();payload_bounds();
     auto invalid=seed({1,17,7,0,1,0,false},false,false);
     bool refused=false;
     try {run(invalid,false,true,false);}catch(const std::runtime_error&){refused=true;}
