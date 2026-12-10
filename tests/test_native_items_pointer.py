@@ -6,18 +6,20 @@ from items_list_sources import original_list_bodies
 
 class Items(unittest.TestCase):
  def test_exact_items_instrumentation(self):
-    from native_compilation_fixture import compilation
-    import instrument_recipe_pointer_units as instrument
+    from native_compilation_fixture import compilation, compile_sources
     product = compilation('recipe_pointer')
     source = product.files['unit_0071.cpp'].decode()
-    for pc in instrument.ITEM_SITES['unit_0071.cpp']:
-        self.assertIn(f'L_{pc:08X}:\n    ps2::at1_desktop_pointer::session().items_observe(c, 0x{pc:x}u,', source)
+    hooks = product.stages['recipe_pointer']['hooks']
+    for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0):
+        self.assertEqual(hooks[f'{pc:08X}'], {
+            'event': 'before', 'callee': 'ps2::at1_desktop_pointer::session().items_observe',
+            'result': 'continue', 'arguments': ['cpu', 'pc', 'source_ram']})
+    self.assertEqual(source.count('.items_observe('), 6)
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / 'items'
         product.write(output)
-        from native_compilation import compile_native_sources
         with self.assertRaisesRegex(ValueError, 'raw translation'):
-            compile_native_sources(output, Path(os.environ['AT1_ELF']), ROOT / 'upstream/runtime')
+            compile_sources(output, Path(os.environ['AT1_ELF']))
 
  def test_original_list_consumers(self):
     elf=Path(os.environ.get('AT1_ELF','game-data/boot.elf'));generated=Path(os.environ.get('AT1_SYSTEM_MENU_GENERATED', os.environ.get('AT1_GENERATED', 'missing')))
