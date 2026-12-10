@@ -535,8 +535,9 @@ void check_depth_bucket_quantization() {
         source->vertices=vertices;source->authored=authored;
         const hip_scene::DepthRow row{word(),word(),word(),word()};
         hip_scene::OrderedDepthRow projection(source,row);
-        for(const auto scale:scales) {
-            const auto upper=word();
+        const std::array<std::uint32_t,9> uppers{word(),0u,0x80000000u,1u,0x807fffffu,
+            0x7f7fffffu,0xff7fffffu,0x7fffffffu,0xffffffffu};
+        for(const auto scale:scales)for(const auto upper:uppers) {
             std::vector<std::pair<unsigned,unsigned>> sorted;
             for(unsigned i=0;i<source->triangles.size();++i) {
                 std::array<std::uint32_t,3> values;
