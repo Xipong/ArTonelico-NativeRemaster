@@ -152,24 +152,45 @@ def map_feedback_queue_summary(output, journal):
         if submit in timestamps:
             raise RuntimeError(f'duplicate GPU timestamp for submission {submit}')
         timestamps[submit] = int(elapsed)
-    samples = {0: [], 450: [], 451: []}
+    devices = [line for line in output.splitlines() if line.startswith('MAP_FEEDBACK_DEVICE ')]
+    if len(devices) != 1:
+        raise RuntimeError('map feedback benchmark needs one device capability receipt')
+    device = dict(word.split('=', 1) for word in devices[0].split()[1:])
+    timing = 'physical-gpu' if int(device['device_type']) in (1, 2) else 'software-or-unknown'
+    samples = {}
     seen = set()
     for line in output.splitlines():
-        if not line.startswith('MAP_FEEDBACK mode=tiled '):
+        if not line.startswith('MAP_FEEDBACK '):
             continue
         row = dict(word.split('=', 1) for word in line.split()[1:])
         submit, incoming = row['submit'], int(row['initial_z'])
-        if incoming not in samples or submit in seen or submit not in timestamps:
-            raise RuntimeError(f'invalid or missing tiled GPU timestamp: {line}')
+        mode, route = row['mode'], row['route']
+        storage, local, gathers = (int(row[key]) for key in ('storage_draws', 'local_passes', 'gathers'))
+        witnessed = ('pixel-interlock' if storage else 'ordered-local-read' if local else
+                     'gather-fold' if gathers else 'snapshot')
+        if (incoming not in (0, 450, 451) or submit in seen or submit not in timestamps or
+                route != witnessed or mode not in ('reference', 'tiled', 'ordered') or
+                (mode == 'ordered') != bool(storage or local) or
+                (mode == 'tiled') != bool(gathers) or
+                (storage and device['interlock'] != '1') or (local and device['local_read'] != '1')):
+            raise RuntimeError(f'invalid route witness or missing GPU timestamp: {line}')
         seen.add(submit)
-        samples[incoming].append(timestamps[submit])
-    for incoming, times in samples.items():
+        samples.setdefault((mode, route, incoming), []).append(timestamps[submit])
+    modes = {key[0] for key in samples}
+    for mode in ('reference', 'tiled', 'ordered'):
+        if mode not in modes and (mode == 'reference' or f'SKIP {mode} map benchmark:' not in output):
+            raise RuntimeError(f'map benchmark omitted {mode} without a capability skip')
+    for mode in modes:
+        if len([key for key in samples if key[0] == mode]) != 3:
+            raise RuntimeError(f'map benchmark needs all visibility cohorts and one stable route for {mode}')
+    for (mode, route, incoming), times in samples.items():
         if len(times) != 6:
-            raise RuntimeError(f'expected one initial and five warm GPU samples at Z={incoming}, got {len(times)}')
+            raise RuntimeError(f'expected one initial and five warm samples for {mode}/{route} at Z={incoming}, got {len(times)}')
     return ''.join(
-        f'MAP_FEEDBACK_QUEUE initial_z={incoming} first_ns={times[0]} warm_p50_ns={median(times[1:])} '
+        f'MAP_FEEDBACK_QUEUE mode={mode} route={route} timing={timing} initial_z={incoming} '
+        f'first_ns={times[0]} warm_p50_ns={median(times[1:])} '
         f'warm_min_ns={min(times[1:])} warm_max_ns={max(times[1:])}\n'
-        for incoming, times in samples.items()
+        for (mode, route, incoming), times in sorted(samples.items())
     )
 
 
@@ -211,6 +232,8 @@ def main():
         env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
     if os.environ.get('AT1_VK_VALIDATION') == '1':
         env['AT1_VK_VALIDATION'] = '1'
+    if 'AT1_VK_PIXEL_INTERLOCK' in os.environ:
+        env['AT1_VK_PIXEL_INTERLOCK'] = os.environ['AT1_VK_PIXEL_INTERLOCK']
     def execute(command, environment):
         return subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120)
 

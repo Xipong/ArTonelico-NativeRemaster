@@ -2006,8 +2006,8 @@ void unlit_triangle_planes() {
     g_gpu.world_indirect=supports_indirect;
 }
 
-void map_ordered_feedback(bool benchmark_tiled=false) {
-    if (!benchmark_tiled) check_triangle_slices();
+void map_ordered_feedback(bool benchmark_feedback=false) {
+    if (!benchmark_feedback) check_triangle_slices();
     struct LayerValue { unsigned color,z; int dx,dy; };
     constexpr LayerValue layers[]{
         {0xc12525e0u,400,0,0},
@@ -2031,13 +2031,20 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
     const bool supported=at1VkDeviceHasOrderedFragmentInterlock(g_device) || local_supported;
     need(local==local_supported,"World prefers ordered local reads independently of Field interlock");
     need(!supported || ordered_pipeline,"a device advertising ordered support must compile the map pipeline");
+    if (benchmark_feedback) {
+        auto info=AT1_VK_DEVICE_INFO_INIT;
+        need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"query map benchmark device identity");
+        std::printf("MAP_FEEDBACK_DEVICE device_type=%u vendor_id=%u device_id=%u interlock=%u local_read=%u\n",
+            unsigned(info.deviceType),info.vendorID,info.deviceID,
+            unsigned(at1VkDeviceHasOrderedFragmentInterlock(g_device)),unsigned(local));
+    }
     if (!at1VkDeviceHasOrderedFragmentInterlock(g_device))
         std::puts("SKIP fragment interlock: device lacks ordered fragment interlock.");
     if (!supported) std::puts("SKIP ordered map feedback: no eligible device feature; checking portable pixels.");
     for (const bool additional_equation:{false,true})
     for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
-        if (benchmark_tiled && (additional_equation || !paletted || format!=PSMCT24 || zfmt!=PSMZ16)) continue;
+        if (benchmark_feedback && (additional_equation || !paletted || format!=PSMCT24 || zfmt!=PSMZ16)) continue;
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
         // Fully protected color lanes are legal on the ordered route. A
@@ -2115,7 +2122,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     vertex.local[0]+=layers[primitive].dx;
                     vertex.local[1]+=layers[primitive].dy;
                 }
-                vertex.local[2]=benchmark_tiled && incoming_z ? visibility_depth : layers[primitive].z;
+                vertex.local[2]=benchmark_feedback && incoming_z ? visibility_depth : layers[primitive].z;
                 // Half weight on the first joint translates the model. The
                 // other half exercises its separately bound normal prefix.
                 if (masked_reverse) {
@@ -2193,11 +2200,14 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             if (mixed) draw_screen_layers(10,419);
             // The explicit wait and subsequent observation are fixture-only.
             // Drain initialization so its completion cannot enter this sample.
-            if (benchmark_tiled) fence();
+            if (benchmark_feedback) fence();
             const auto start=std::chrono::steady_clock::now();
             request_pc_readback();
             hw::scene_prepare();
             const auto enc=at1VkBeginEncoding(g_device);
+            BattleGpuWork work;
+            auto *prior_work=battle_gpu_work;
+            if (benchmark_feedback) battle_gpu_work=&work;
             clear(enc,*SC.target().gen,background,incoming_z);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
@@ -2206,6 +2216,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             world_local_feedback_passes=world_stock_feedback_draws=world_repeat_over_draws=0;
             world_fold_pixels=0;
             drew_general_map_feedback=false;
+            const auto prior_interlock_draws=interlock_storage_draws;
             measure_world=true;
             if (pause_device) {
                 using Clock=std::chrono::steady_clock;
@@ -2234,14 +2245,29 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 need(scene && batches==2,"both Screen batches remain ordered across the intervening map mesh");
             }
             auto read_encoder=enc;
-            if (benchmark_tiled) {
+            if (benchmark_feedback) {
                 const auto recorded=std::chrono::steady_clock::now();
                 submit(enc);
                 fence();
                 const auto completed=std::chrono::steady_clock::now();
-                std::printf("MAP_FEEDBACK mode=%s submit=%llu gathers=%u copies=%u record_ms=%.6f complete_ms=%.6f initial_z=%u\n",
-                    fold ? "tiled" : "reference",static_cast<unsigned long long>(last_submission),
-                    world_feedback_gathers,world_color_copies+world_depth_copies,
+                battle_gpu_work=prior_work;
+                const auto storage_draws=interlock_storage_draws-prior_interlock_draws;
+                const char *route=storage_draws ? "pixel-interlock" : world_local_feedback_passes ?
+                    "ordered-local-read" : world_feedback_gathers ? "gather-fold" : "snapshot";
+                need(ordered==bool(storage_draws || world_local_feedback_passes),
+                     "ordered benchmark requires an observed ordered draw, not a fallback timing");
+                need(!fold || world_feedback_gathers>1,"tiled benchmark must execute gather/fold");
+                std::printf("MAP_FEEDBACK mode=%s route=%s submit=%llu passes=%llu draws=%llu indirect_calls=%llu "
+                    "gathers=%u copies=%llu copy_bytes=%llu fold_pixels=%llu storage_draws=%llu local_passes=%u "
+                    "record_ms=%.6f complete_ms=%.6f initial_z=%u\n",
+                    ordered ? "ordered" : fold ? "tiled" : "reference",route,
+                    static_cast<unsigned long long>(last_submission),
+                    static_cast<unsigned long long>(work.passes),static_cast<unsigned long long>(work.direct_draws),
+                    static_cast<unsigned long long>(work.indirect_calls),world_feedback_gathers,
+                    static_cast<unsigned long long>(work.image_copies),
+                    static_cast<unsigned long long>(work.attachment_copy_bytes),
+                    static_cast<unsigned long long>(world_fold_pixels),static_cast<unsigned long long>(storage_draws),
+                    world_local_feedback_passes,
                     std::chrono::duration<double,std::milli>(recorded-start).count(),
                     std::chrono::duration<double,std::milli>(completed-start).count(),incoming_z);
                 read_encoder=at1VkBeginEncoding(g_device);
@@ -2251,10 +2277,15 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
         };
-        if (benchmark_tiled) {
-            need(gather,"tiled map benchmark requires the portable gather pipeline");
-            const auto render=[&](bool fold,unsigned initial) {
-                return render_map(false,false,fold,false,false,{3200,1800},-1,false,initial);
+        if (benchmark_feedback) {
+            struct Mode { bool ordered,fold; };
+            std::vector<Mode> modes{{false,false}};
+            if (gather) modes.push_back({false,true});
+            else std::puts("SKIP tiled map benchmark: gather pipeline is absent; rerun with AT1_VK_PIXEL_INTERLOCK=0.");
+            if (ordered_pipeline) modes.push_back({true,false});
+            else std::puts("SKIP ordered map benchmark: no active ordered pipeline.");
+            const auto render=[&](Mode mode,unsigned initial) {
+                return render_map(mode.ordered,false,mode.fold,false,false,{3200,1800},-1,false,initial);
             };
             const std::array<unsigned,3> cohort{0u,visibility_depth,visibility_depth+1};
             const auto digest=[](const char *name,const auto &plane,unsigned initial) {
@@ -2264,18 +2295,20 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 for (auto byte:hash) std::printf("%02x",static_cast<unsigned>(byte));
                 std::printf(" initial_z=%u\n",initial);
             };
-            // Cold use, then five warm rounds. Rotate the cohort order so
-            // progressively changing clocks cannot favor one input.
-            const std::array<Pixels,3> first{render(true,cohort[0]),render(true,cohort[1]),render(true,cohort[2])};
-            for (unsigned round=0;round<5;++round) for (unsigned slot=0;slot<cohort.size();++slot) {
-                const auto i=(round+slot)%cohort.size();
-                const auto next=render(true,cohort[i]);
-                need(world_feedback_gathers>1 && first[i]==next,
-                    "tiled benchmark preserves RGBA8/R32/D32 on every warm repeat");
+            // The first reference round supplies independent per-draw pixels.
+            // Rotate both route and visibility order for five warm rounds.
+            std::array<Pixels,3> first;
+            for (unsigned round=0;round<6;++round) for (unsigned route=0;route<modes.size();++route) {
+                const auto mode_index=(round+route)%modes.size();
+                for (unsigned slot=0;slot<cohort.size();++slot) {
+                    const auto i=(round+slot)%cohort.size();
+                    auto next=render(modes[mode_index],cohort[i]);
+                    if (!round && !mode_index) first[i]=std::move(next);
+                    else need(first[i]==next,
+                              "every feedback route preserves reference RGBA8/R32/D32 on every repeat");
+                }
             }
             for (unsigned i=0;i<cohort.size();++i) {
-                need(first[i]==render(false,cohort[i]),
-                    "tiled benchmark matches the per-draw reference");
                 if(i) {
                     const auto &pixels=first[i];
                     const auto changed=std::ranges::any_of(pixels.color,[](unsigned rgba){return rgba!=background;});
@@ -2291,6 +2324,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             g_gpu.world_feedback_gather=gather;
             g_gpu.map_ordered_pipeline=ordered_pipeline;
             g_gpu.unlit_ordered_pipeline=unlit_pipeline;
+            std::puts("PASS map feedback benchmark: observed routes match reference color and both depth planes.");
             at1VkFinishQueueTiming(g_device);
             return;
         }

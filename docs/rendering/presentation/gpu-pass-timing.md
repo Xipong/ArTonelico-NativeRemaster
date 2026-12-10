@@ -110,10 +110,21 @@ The original mixed workload is `initial_z=0`. The two controls fix every
 triangle at Z=450: `initial_z=450` admits them all at equal depth, while
 `initial_z=451` rejects them all. For each input compare all three plane
 hashes and the five warmed, per-submission GPU timestamps in
-`MAP_FEEDBACK_QUEUE`; do not compare the two different inputs as if they were
-before and after. The first sample of each input is reported separately
-(the original mixed case first touches the pipeline). Reference drawing
-and plane readbacks are separate submissions. Queue time includes the normal
-clear; `record_ms` and `complete_ms` are host spans, not GPU time.
+`MAP_FEEDBACK_QUEUE`. The benchmark runs the per-draw reference, portable
+gather/fold and the selected ordered route, rotating route and input order.
+Every repeat must match the reference RGBA8/R32/D32. A missing route reports
+an explicit capability skip; when Interlock initialization omits the gather
+pipeline, run `AT1_VK_PIXEL_INTERLOCK=0` for that control and `1` for the
+ordered case. The runner preserves this flag. Ordered local read remains
+preferred when supported and is reported as its own route.
+
+Each `MAP_FEEDBACK` row reports actual passes, draws, copies, fold pixels,
+storage Interlock draws and local-read passes for its submission. The runner
+rejects an ordered timing without an executed ordered witness. Match both
+`route` and `initial_z` across revisions; different visibility inputs are
+separate controls. The first sample is reported separately from the five
+warm samples. Reference drawing and plane readbacks are separate submissions.
+Queue time includes the normal clear; `record_ms` and `complete_ms` are host
+spans. `timing=software-or-unknown` never establishes physical GPU performance.
 Use llvmpipe to verify pixels, not to infer the Radeon speedup.
 [Original captures and fixture measurements](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/c2959a9cdb2577360f754fb937be908ee842001c/docs/rendering/presentation/gpu-pass-timing.md).
