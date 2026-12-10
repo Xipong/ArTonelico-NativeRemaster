@@ -3,11 +3,18 @@ from pathlib import Path
 import struct
 
 from aot_stage import retail_elf_binding, sha
-from compile_native_text_overlay import BINDING
+from compile_native_text_overlay import BINDING, exact_keys
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
 from native_sources import UI_INSTRUMENTATION_SOURCES
 
 PROFILE = load_profile()
+
+PAGE_BODY_NAMES = frozenset((
+    'system_initializer', 'system_update', 'system_draw', 'system_wrapper',
+    'selector_initializer', 'selector_reset', 'selector_dimensions', 'selector_cells',
+    'selector_update', 'selector_runtime', 'widget_runtime', 'widget_attach', 'text_widget_constructor', 'text_widget_case',
+    'widget_list_draw', 'widget_pixel_wrapper', 'glyph_packet',
+))
 
 DIALOGUE_DECLARATIONS = '''namespace ps2::at1_ui_text {
 bool begin_dialogue(Cpu &, std::span<const MenuCodepoint>);
