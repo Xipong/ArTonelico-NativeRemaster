@@ -122,17 +122,16 @@ int main(int argc,char **argv)try {
         unsigned width=26;
         for(std::size_t i=0;i+1<text.size();++i)width+=40+unsigned(text[i]%8);
         const bool fits=width*24<=114*96;
-        for(bool right:{false,true}) {
-            ++cases;auto instance=prepare(index,right,128);const auto before=submissions;
-            const auto original=instance;
-            if(fits) {
-                check(names::draw_high(instance)==2 && instance.pc==0x1163f4 && submissions==before+1);
-                check(captured.width<=116 && captured.height<=24 && captured.ink);
-                for(const auto &glyph:captured.ink->glyphs)
-                    check(glyph.cell_x==24*16 && glyph.cell_y==24*16);
-            } else {
-                check(names::draw_high(instance)==0 && submissions==before &&
-                      !std::memcmp(&instance,&original,sizeof(instance)));
+        for(bool fixed:{false,true})for(bool right:{false,true}) {
+            if(fixed && right)continue;
+            ++cases;auto instance=prepare(index,right,128,fixed);const auto before=submissions;
+            check(names::draw_high(instance)==2 && instance.pc==0x1163f4 && submissions==before+1);
+            const auto left=fixed?199:right?203:61;
+            const auto right_edge=fixed?333:left+116;
+            check(captured.x>=left && captured.x+int(captured.width)<=right_edge && captured.height<=24 && captured.ink);
+            for(const auto &glyph:captured.ink->glyphs) {
+                check(glyph.cell_x==glyph.cell_y);
+                if(!fixed)check(fits ? glyph.cell_x==24*16 : glyph.cell_x<24*16);
             }
         }
         oversized+=!fits;
@@ -154,8 +153,8 @@ int main(int argc,char **argv)try {
     const auto authentic_anchor=ld32(header_child+4);
     st32(header_child+4,authentic_anchor+1);
     widened=authentic;
-    check(names::draw_high(widened)==0 && submissions==before_fixed+1 &&
-          !std::memcmp(&widened,&authentic,sizeof(widened)));
+    check(names::draw_high(widened)==2 && submissions==before_fixed+2 && widened.pc==0x1163f4);
+    check(captured.x>=199 && captured.x+int(captured.width)<=315 && captured.ink->glyphs.front().cell_x<24*16);
     st32(header_child+4,authentic_anchor);
     const auto long_name=unsigned(std::find_if(names::state.rows.begin(),names::state.rows.end(),
         [](const auto &row){return row.id==140;})-names::state.rows.begin());
@@ -172,8 +171,8 @@ int main(int argc,char **argv)try {
         // A contradictory frame must not reuse an extended canvas for the
         // same exact text and fractional anchor.
         st32(names::name_frame+16,292);instance=original;
-        check(names::draw_high(instance)==0 && submissions==before+1 &&
-              !std::memcmp(&instance,&original,sizeof(instance)));
+        check(names::draw_high(instance)==2 && submissions==before+2 && instance.pc==0x1163f4);
+        check(captured.width<=116 && captured.ink->glyphs.front().cell_x<24*16);
         st32(names::name_frame+16,frame_width);
     }
     // The width instruction substitutes one register value. The ordinary
@@ -193,7 +192,8 @@ int main(int argc,char **argv)try {
         const auto packet_before=writer;
         const std::vector<std::uint8_t> ram(g_ram,g_ram+kRamSize);
         auto replay=instance;
-        check(names::draw_high(replay)==0 && !std::memcmp(&replay,&instance,sizeof(replay)));
+        check(names::draw_high(replay)==2 && replay.pc==0x1163f4);
+        check(captured.width<=138 && captured.ink->glyphs.front().cell_x<24*16);
         const auto actual=names::frame_width_pixels(writer,173);
         check(actual>173 && actual<=632-40-5 && std::equal(ram.begin(),ram.end(),g_ram));
         check(!std::memcmp(&writer,&packet_before,sizeof(writer)));
@@ -202,7 +202,13 @@ int main(int argc,char **argv)try {
         check(captured.width>116 && captured.x>=61 && captured.x+int(captured.width)<=40+5+int(actual)-19);
         check(std::equal(ram.begin(),ram.end(),g_ram));
         for(const auto &glyph:captured.ink->glyphs)check(glyph.cell_x==24*16 && glyph.cell_y==24*16);
-        check(names::draw_high(replay)==0 && submissions==before+1); // a previous width is not reusable
+        replay=prepare(long_name,right,128);
+        st32(names::panel+16,180);st32(names::name_frame+16,173);
+        st16(names::record+4,right?43:21);
+        replay.r[6].d[0]=replay.r[18].d[0]=(1728+40)*16;
+        replay.r[7].d[0]=replay.r[17].d[0]=(1824+90)*16;
+        check(names::draw_high(replay)==2 && submissions==before+2); // a previous width is not reusable
+        check(captured.width<=138 && captured.ink->glyphs.front().cell_x<24*16);
         const auto tail=names::panel+3*48;
         st32(tail+8,0);st16(tail+4,181);st16(tail+6,10);
         check(names::frame_width_pixels(writer,173)==173); // active tail meets the added strip
@@ -215,8 +221,9 @@ int main(int argc,char **argv)try {
     // The chosen face supplies the width; a different face cannot inherit a
     // successful admission for an identical translated string.
     check(labels::label_renderer.bind(wide_font,80));
-    auto wide=prepare(0,false,128);const auto wide_before=wide;const auto before_wide=submissions;
-    check(names::draw_high(wide)==0 && submissions==before_wide && !std::memcmp(&wide,&wide_before,sizeof(wide)));
+    auto wide=prepare(0,false,128);const auto before_wide=submissions;
+    check(names::draw_high(wide)==2 && submissions==before_wide+1 && wide.pc==0x1163f4);
+    check(captured.width<=116 && captured.ink->glyphs.front().cell_x<24*16);
     check(labels::label_renderer.bind(font,80));
     accepted(0,false,128);
     auto c=prepare(0,false,128);const auto retained=ink_reference::raster(captured);
