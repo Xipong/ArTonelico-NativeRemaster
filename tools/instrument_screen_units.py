@@ -13,9 +13,7 @@ from instrument_screen_primitive_units import instrument_unit as primitive
 from instrument_hse_transform import instrument_unit as hse_transform
 from instrument_hse_pose import instrument_unit as hse_pose
 from instrument_screen_backdrop_units import instrument_unit as backdrop
-from instrument_screen_record_units import instrument_unit as screen_record
 from instrument_screen_ribbon_units import instrument_unit as ribbon
-from instrument_screen_callback_units import instrument_unit as callback_screen
 from instrument_geometry_record_units import instrument_unit as geometry_record
 from instrument_effect_mesh_units import instrument_unit as effect_mesh
 from instrument_texture_residency_units import instrument_unit as residency
@@ -23,8 +21,8 @@ from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as 
 from native_screen_plan import SDK_RANGES, VRAM_RANGES, FONT_RANGES, MATERIAL_RANGES, PLACEMENT_RANGES
 from aot_stage import ELF_SHA256, plain_path, require_retail_elf, sha
 
-AUTHORS = (capture, screen_record,
-           ribbon, callback_screen, geometry_record, animated_strip, projected, primitive,
+AUTHORS = (capture,
+           ribbon, geometry_record, animated_strip, projected, primitive,
            ui, ui_leaf, backdrop, effect_mesh, residency)
 MODULES=(
  'tools/aot_stage.py','tools/game_source_bindings.py',
@@ -35,7 +33,7 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_game_cadence.hpp',
  'tools/instrument_animated_strip_units.py','upstream/runtime/runtime/include/at1_animated_strip_source.hpp',
  'tools/instrument_geometry_record_units.py','upstream/runtime/runtime/include/at1_geometry_record_source.hpp',
- 'tools/instrument_screen_callback_units.py','upstream/runtime/runtime/include/at1_callback_screen_source.hpp',
+ 'upstream/runtime/runtime/include/at1_callback_screen_source.hpp',
  'tools/instrument_screen_ribbon_units.py','upstream/runtime/runtime/include/at1_ribbon_source.hpp',
  'upstream/runtime/runtime/include/at1_graphics_sdk_source.hpp',
  'tools/instrument_effect_mesh_units.py','upstream/runtime/runtime/include/at1_mesh_source.hpp',
@@ -45,7 +43,7 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_graphics_boot_source.hpp',
  'upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
  'tools/instrument_projected_units.py','upstream/runtime/runtime/include/at1_projected_source.hpp',
- 'tools/instrument_screen_record_units.py','upstream/runtime/runtime/include/at1_screen_record_source.hpp',
+ 'upstream/runtime/runtime/include/at1_screen_record_source.hpp',
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',
  'upstream/runtime/runtime/include/at1_surface_geometry_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_surface_source.hpp','upstream/runtime/runtime/include/at1_surface_source.hpp',

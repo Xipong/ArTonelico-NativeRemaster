@@ -12,7 +12,6 @@ inline void authenticate() {
     if (!source_witness::matches<source_witness::Proof::callback_screen>())
         throw std::runtime_error("Callback screen source changed");
 }
-[[noreturn]] inline void retired() {throw std::runtime_error("Retired callback screen continuation");}
 inline unsigned address(unsigned at,unsigned size) {
     at=ram_address::offset(at);
     if(!at || at>kRamSize-size)throw std::runtime_error("Invalid callback screen record");

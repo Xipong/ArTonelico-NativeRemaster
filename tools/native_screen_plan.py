@@ -219,6 +219,43 @@ def texture_construction(plan, image):
     plan.after(0x10b144, instruction(image, 0x10b144), header, owner + 'finish_palette_conversion', 'cpu')
 
 
+def callback_lines(plan, image):
+    for first, last, vertical in ((0x1115e8, 0x1116b8, False), (0x1116b8, 0x111788, True)):
+        plan.replace(first, last, instruction(image, first), 'at1_callback_screen_source.hpp',
+                     'ps2::callback_screen_source::line', 'cpu', f'constant:{int(vertical)}')
+
+
+def screen_records(plan, image):
+    header, owner = 'at1_screen_record_source.hpp', 'ps2::screen_record_source::'
+    for pc in (0x1104e8, 0x111b00, 0x123068, 0x123408):
+        plan.before(pc, instruction(image, pc), header, owner + 'authenticate')
+    plan.replace(0x1104e8, 0x11074c, instruction(image, 0x1104e8), header, owner + 'colored_strip', 'cpu')
+    plan.skip(0x111b14, 0x111b2c, instruction(image, 0x111b14), 0x111b2c)
+    plan.before(0x111b2c, instruction(image, 0x111b2c), header, owner + 'captured_strip',
+                'cpu', result='jump_true:00111BEC')
+    for first, last, method, args, budget in (
+            (0x111bec, 0x111d18, 'textured_strip', ('cpu',), 56),
+            (0x1230b8, 0x123170, 'panel', ('cpu',), 41),
+            (0x123430, 0x1234b8, 'begin_points', ('cpu',), 31),
+            (0x1234c4, 0x12351c, 'point', ('cpu', 'word:17', 'word:11'), 22)):
+        plan.replace(first, last, instruction(image, first), header, owner + method, *args,
+                     result=f'jump:{last:08X}', budget=budget)
+    for pc in (0x111bc0, 0x111bdc, 0x111be8):
+        plan.discard(pc, instruction(image, pc))
+
+
+def callback_rectangle(plan, image):
+    header, owner = 'at1_callback_screen_source.hpp', 'ps2::callback_screen_source::'
+    plan.before(0x110080, instruction(image, 0x110080), header, owner + 'authenticate')
+    plan.skip(0x110094, 0x1100ac, instruction(image, 0x110094), 0x1100ac, budget=6)
+    plan.before(0x1100b0, instruction(image, 0x1100b0), 'at1_screen_texture_source.hpp',
+                'ps2::screen_source::surface_index', 'word:5', result='jump_true:0011013C')
+    plan.replace(0x11013c, 0x1102e0, instruction(image, 0x11013c), header, owner + 'rectangle',
+                 'cpu', result='jump:001102E0', budget=100)
+    for pc in (0x110110, 0x11012c, 0x110138):
+        plan.discard(pc, instruction(image, pc))
+
+
 def screen(plan, image):
     materials(plan, image)
     font(plan, image)
@@ -228,3 +265,6 @@ def screen(plan, image):
     retire_graphics(plan, image)
     texture_lifetime(plan, image)
     texture_construction(plan, image)
+    callback_lines(plan, image)
+    callback_rectangle(plan, image)
+    screen_records(plan, image)
