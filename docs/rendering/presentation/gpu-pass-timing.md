@@ -42,6 +42,17 @@ special panorama/floor/particle programs and uncertain matrix products keep
 the general shader. A moving camera may still refresh a larger held pose's
 packed slice, so compare CPU recording/upload traffic as well as GPU timing.
 
+The shared camera chart is independently controlled by
+`AT1_VK_CAMERA_CHART=0`. It keeps the 224-byte object pose and shares
+a 256-byte camera block (128 bytes of raw view/projection plus certified
+projection columns and flags). An identity World model consumes the entire
+camera chart; a translation-only model or a billboard with canonical/camera
+axes consumes its first three columns and evaluates the remaining anchor
+products in the original order. Camera changes do not rewrite small held
+object poses. At most two common billboard bases are retained per numeric
+camera; other axes use the original path. Disable both switches to compare
+against entirely GPU-composed matrices.
+
 For a matched A/B, use the same PLAYER and driver, route and settings with
 the flag set to 0 and 1. Compare ordinary World graphics scopes and indirect
 culling, then total GPU work per present. Run the
