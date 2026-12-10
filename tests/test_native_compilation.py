@@ -51,7 +51,7 @@ def test_cached_compilation_has_identical_complete_result(compilation):
     cache = workspace.TransformCache(root / 'cache', ROOT, ROOT / 'upstream/runtime', elf)
     reused = compile_sources(raw, elf, cache=cache)
     from native_plan import GENERATED_STAGES
-    assert cache.hits == ['native', *(mode for mode in stage.NATIVE_STAGES if mode not in GENERATED_STAGES)]
+    assert cache.hits == ['raw', 'native', *(mode for mode in stage.NATIVE_STAGES if mode not in GENERATED_STAGES)]
     assert reused.record == compiled.record
     assert reused.files == compiled.files
 
@@ -73,6 +73,29 @@ def test_raw_inventory_and_final_product_mutations_are_refused(compilation, tmp_
     unit.write_bytes(unit.read_bytes() + b'// changed after generation\n')
     with pytest.raises(ValueError, match='final generated inventory'):
         build.read_native_compilation(output, bound)
+
+
+@pytest.mark.parametrize('before,after', (
+    (b'case 299u: goto L_00102298;', b'case 299u: goto L_0010229C;'),
+    (b'    c.budget -= 7;', b'    c.budget -= 8;'),
+))
+def test_rehashed_raw_is_checked_against_the_actual_producer(compilation, tmp_path, before, after):
+    raw, elf, root, compiled, _ = compilation
+    changed = tmp_path / 'raw'
+    shutil.copytree(raw, changed)
+    unit = changed / 'unit_0000.cpp'
+    body = unit.read_bytes()
+    assert before in body
+    unit.write_bytes(body.replace(before, after, 1))
+    proof = changed / stage.RAW_RECEIPT
+    record = json.loads(proof.read_bytes())
+    record['files'][unit.name] = stage.sha(unit.read_bytes())
+    proof.write_text(json.dumps(record))
+    # Even a populated cache cannot certify different bytes with reissued hashes.
+    cache = workspace.TransformCache(root / 'cache', ROOT, ROOT / 'upstream/runtime', elf)
+    with pytest.raises(ValueError, match='raw translation source authenticity'):
+        compile_sources(changed, elf, through='text', cache=cache)
+    assert not cache.hits
 
 
 @pytest.mark.parametrize('mutation', ('missing-stage', 'reordered-stage', 'raw-inventory', 'producer', 'consumer', 'asset'))

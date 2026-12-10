@@ -118,15 +118,18 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                                   for mode in modes}, {}
                 '''))
 
+        raw_inventory = {path.name: path.read_bytes() for path in raw.iterdir() if path.suffix in ('.cpp', '.hpp')}
         def emit(command):
-            self.native_invocations += 1
             self.assertEqual(command[:4], [str(translator), str(elf), '--entries', str(entries)])
-            self.assertEqual(Path(command[command.index('--native-plan') + 1]).read_bytes(),
-                             ('invented native plan\n' + '\n'.join(self.planned_modes) + '\n').encode())
+            native = '--native-plan' in command
+            if native:
+                self.native_invocations += 1
+                self.assertEqual(Path(command[command.index('--native-plan') + 1]).read_bytes(),
+                                 ('invented native plan\n' + '\n'.join(self.planned_modes) + '\n').encode())
             generated = Path(command[command.index('--out') + 1])
             generated.mkdir()
-            (generated / 'units.hpp').write_bytes((raw / 'units.hpp').read_bytes())
-            (generated / 'unit_0000.cpp').write_bytes((raw / 'unit_0000.cpp').read_bytes() + emitted)
+            for name, body in raw_inventory.items():
+                (generated / name).write_bytes(body + (emitted if native and name == 'unit_0000.cpp' else b''))
         self.generation_options = {'translator': translator, 'entries': entries, 'run': emit}
         script = textwrap.dedent('''\
             from aot_stage import sha

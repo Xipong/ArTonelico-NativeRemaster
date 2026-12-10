@@ -4,7 +4,7 @@ import os
 import subprocess
 import tempfile
 
-from aot_stage import ELF_VMA_BIAS, plain_path, read_inputs, retail_elf_binding, sha
+from aot_stage import ELF_VMA_BIAS, file_hashes, plain_path, read_inputs, retail_elf_binding, sha
 
 
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
@@ -210,7 +210,26 @@ def plan_for(modes, image, *, stages):
 
 def generate_native(modes, original, provenance, elf, translator, entries, *, stages, run=None, cache=None):
     """Replay the admitted producer with a native plan; raw stays an independent oracle."""
+    verify_raw(original, provenance, elf, translator, entries, run=run, cache=cache)
     plan, receipts, assets = plan_for(modes, plain_path(elf).read_bytes(), stages=stages)
+    for receipt in receipts.values():
+        receipt['translator_sha256'] = provenance['inputs']['translator']
+        receipt['instrumenter_sha256'] = sha(Path(__file__).read_bytes())
+    return _translation(original, provenance, elf, translator, entries, plan=plan,
+                        receipts=receipts, assets=assets, run=run, cache=cache)
+
+
+def verify_raw(original, provenance, elf, translator, entries, *, run=None, cache=None):
+    """Prove the entire original inventory using its bound unmodified producer."""
+    if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
+            provenance.get('files') != file_hashes(original)):
+        raise ValueError('raw translation producer/inventory binding drift')
+    return _translation(original, provenance, elf, translator, entries, run=run, cache=cache)[1]
+
+
+def _translation(original, provenance, elf, translator, entries, *, plan=None, receipts=None,
+                 assets=None, run=None, cache=None):
+    mode = 'raw' if plan is None else 'native'
     if translator is None or entries is None:
         raise ValueError('native generation requires the admitted translator and entries')
     translator, entries = plain_path(translator), plain_path(entries)
@@ -224,23 +243,22 @@ def generate_native(modes, original, provenance, elf, translator, entries, *, st
     if identity() != admitted:
         raise ValueError('native generation producer differs from admitted raw translator/entries/ELF')
     flags = inputs.get('flags')
-    if not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags):
+    if (not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags) or
+            any(flag in ('--entries', '--out', '--native-plan') for flag in flags)):
         raise ValueError('native generation requires admitted translator flags')
     environment = {name: os.environ.get(name) for name in ('PS2_EE_COUNTDOWN', 'LD_LIBRARY_PATH', 'LD_PRELOAD')}
     if 'environment' in inputs and inputs['environment'] != environment:
         raise ValueError('native generation environment differs from admitted raw translator')
-    for receipt in receipts.values():
-        receipt['translator_sha256'] = admitted['translator']
-        receipt['instrumenter_sha256'] = sha(Path(__file__).read_bytes())
-
     def produce():
-        with tempfile.TemporaryDirectory(prefix='at1-native-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='at1-' + mode + '-') as temporary:
             root = Path(temporary)
-            plan_path = root / 'native-plan.tsv'
-            plan_path.write_bytes(plan)
             output = root / 'generated'
-            command = [str(translator), str(elf), '--entries', str(entries), *flags,
-                       '--native-plan', str(plan_path), '--out', str(output)]
+            command = [str(translator), str(elf), '--entries', str(entries), *flags]
+            if plan is not None:
+                plan_path = root / 'native-plan.tsv'
+                plan_path.write_bytes(plan)
+                command += ['--native-plan', str(plan_path)]
+            command += ['--out', str(output)]
             if run is None:
                 result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 if result.returncode:
@@ -248,14 +266,26 @@ def generate_native(modes, original, provenance, elf, translator, entries, *, st
             else:
                 run(command)
             emitted = read_inputs(output)
+        if plan is None:
+            # The bootstrap file is the sole non-emitted member of portable raw
+            # output. Its contents are independently bound as the entries input.
+            if entries.name in original:
+                if entries.name in emitted:
+                    raise ValueError('raw producer entries collide with emitted inventory')
+                emitted[entries.name] = entries.read_bytes()
+            if emitted != original:
+                raise ValueError('raw translation source authenticity drift')
+            return original, {'format': 'at1-raw-source-proof-v1', 'inputs': inputs,
+                              'files': file_hashes(original)}
         if set(emitted) != {name for name in original if name.endswith(('.cpp', '.hpp'))}:
             raise ValueError('native generation unit inventory differs from raw translation')
         if assets.keys() & emitted.keys() or any(Path(name).name != name or not name.endswith('.hpp') for name in assets):
             raise ValueError('native asset inventory conflicts with translation')
         return {**original, **emitted, **assets}, receipts
 
-    result = produce() if cache is None else cache.run('native', original, produce,
-        producer={'inputs': inputs, 'environment': environment, 'plan': sha(plan), 'assets': {name: sha(data) for name, data in assets.items()}})
+    result = produce() if cache is None else cache.run(mode, original, produce,
+        producer={'inputs': inputs, 'environment': environment, 'plan': sha(plan) if plan is not None else None,
+                  'assets': {name: sha(data) for name, data in (assets or {}).items()}})
     if (identity() != admitted or
             environment != {name: os.environ.get(name) for name in environment}):
         raise ValueError('native generation producer changed during invocation')
