@@ -315,7 +315,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto prepare_vertices=[&] {
         if (!g_gpu.paired_vertex_layout) return;
         paint.literal=uploads.prepare_vertices(node,*triangle_chart,program,setup_words,setup,uniform_texel);
-        if (paint.literal.buffer) uploads.bind_vertices(paint,key,state,*triangle_chart,program);
+        if (!paint.literal.buffer) return;
+        // The same resources the World material set may retain across recordings.
+        const bool resident=!node.sampled_surface && node.sampled_texture()==node.material->texture;
+        const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
+        uploads.bind_vertices(paint,key,state,*triangle_chart,program,resident ? &texture : nullptr);
     };
 #ifdef _WIN32
     bool observe_rgb=false;
