@@ -196,6 +196,36 @@ inline Rect horizontal_slice(const Footprint &shape, Rect tile) {
     return {x,box.y,end-x,box.h};
 }
 
+// One scratch rectangle per authored primitive, followed by one pixel-local
+// fold over their bounding rectangle. Joining exact, disjoint tiles does not
+// admit new pixels or allocate more scratch than the separate tiles did.
+template<std::size_t MaxShapes>
+struct FieldTile {
+    std::array<Rect,MaxShapes> shapes{};
+    Rect covered{};
+    std::uint64_t samples{};
+
+    void include(unsigned shape,Rect box) {
+        shapes[shape]=box;
+        covered=unite(covered,box);
+        samples+=box.area();
+    }
+
+    bool join(const FieldTile &next,unsigned shape_count,std::uint64_t available) {
+        if (samples+next.samples>available || intersection(covered,next.covered).area()) return false;
+        const auto bounds=unite(covered,next.covered);
+        if (bounds.area()!=covered.area()+next.covered.area()) return false;
+        for (unsigned i=0;i<shape_count;++i) {
+            if (unite(shapes[i],next.shapes[i]).area()!=shapes[i].area()+next.shapes[i].area())
+                return false;
+        }
+        for (unsigned i=0;i<shape_count;++i) shapes[i]=unite(shapes[i],next.shapes[i]);
+        samples+=next.samples;
+        covered=bounds;
+        return true;
+    }
+};
+
 inline Point delta(Point a, Point b) { return {b.x-a.x,b.y-a.y}; }
 inline double norm1(Point a) { return std::abs(a.x)+std::abs(a.y); }
 inline double cross(Point a, Point b) { return a.x*b.y-a.y*b.x; }

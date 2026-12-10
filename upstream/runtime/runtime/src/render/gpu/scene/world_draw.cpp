@@ -658,28 +658,33 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                         auto gather=paint;gather.material=gather_material.get();
                         world_pass.audit_object(node,depth,pc,&gather,draw_count,instances,"map_gather_fold");
                     }
-                    const auto record_tile=[&](scene_snapshot_batch::Rect tile) {
+                    using Tile=scene_snapshot_batch::FieldTile<field_batch_max>;
+                    const auto plan_tile=[&](scene_snapshot_batch::Rect bounds) {
+                        Tile tile;
+                        for (unsigned i=0;i<size;++i)
+                            tile.include(i,scene_snapshot_batch::horizontal_slice(shapes[i].footprint,bounds));
+                        return tile;
+                    };
+                    const auto record_tile=[&](const Tile &plan) {
+                        if (!plan.samples) return;
+                        const auto tile=plan.covered;
                         FieldMetadata metadata{};
                         metadata[0]=size;metadata[1]=first;metadata[2]=raster.color_format==PSMCT32;
-                        scene_snapshot_batch::Rect covered{};
                         std::uint64_t samples=0;
                         for (unsigned i=0;i<size;++i) {
-                            const auto box=scene_snapshot_batch::horizontal_slice(shapes[i].footprint,tile);
-                            covered=scene_snapshot_batch::unite(covered,box);
+                            const auto box=plan.shapes[i];
                             auto *row=metadata.data()+8+8*i;
                             row[0]=box.x;row[1]=box.y;row[2]=box.w;row[3]=box.h;
                             row[4]=static_cast<std::uint32_t>(field_samples_in_use+samples);
                             samples+=box.area();
                         }
-                        if (!samples) return;
-                        tile=covered;
                         metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
+                        metadata[3]=world_pass.prepare_world_field_samples(encoder,field_samples_in_use,samples);
                         fold.metadata=source_field_metadata_groups().bind(metadata);
                         if (!fold.metadata || !fold.bind_live(color,depth.integer,LV.dummy_tex))
                             throw std::runtime_error("Cannot bind World feedback fold");
                         auto gather=paint;gather.material=gather_material.get();
                         gather.scissor={tile.x,tile.y,tile.w,tile.h};
-                        at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,field_samples_in_use*sizeof(std::uint32_t),samples*sizeof(std::uint32_t));
                         record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,gather,first*3,size*3);
                         std::array<At1VkRenderPassColorAttachment,2> colors{
                             AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -691,11 +696,28 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                         world_pass.pass_count+=2;world_pass.effect_draws+=2;++world_pass.draw_count;
                         fold.reset();
                     };
-                    if (total<=available) record_tile(area);
+                    if (total<=available) record_tile(plan_tile(area));
                     else {
                         const auto w=static_cast<unsigned>(tile_width),h=static_cast<unsigned>(tile_height);
-                        for (unsigned y=0;y<area.h;y+=h) for (unsigned x=0;x<area.w;x+=w)
-                            record_tile({area.x+x,area.y+y,std::min(w,area.w-x),std::min(h,area.h-y)});
+                        // Keep the original fragment-quad boundaries for
+                        // materials that may observe texture derivatives.
+                        const bool join_tiles=node.material->routes.stock_level_zero;
+                        Tile pending;
+                        // The fixed grid guarantees capacity but assumes that
+                        // each primitive owns the full tile. Join original
+                        // disjoint tiles only where their actual scratch and
+                        // fold pixels still fit without any padding.
+                        for (unsigned y=0;y<area.h;y+=h) for (unsigned x=0;x<area.w;x+=w) {
+                            const auto next=plan_tile({area.x+x,area.y+y,std::min(w,area.w-x),std::min(h,area.h-y)});
+                            if (!next.samples) continue;
+                            if (!join_tiles) record_tile(next);
+                            else if (!pending.samples) pending=next;
+                            else if (!pending.join(next,size,available)) {
+                                record_tile(pending);
+                                pending=next;
+                            }
+                        }
+                        record_tile(pending);
                     }
                 } else for (unsigned i=0;i<size;++i)
                     if (!append((first+i)*3,std::move(shapes[i]))) throw std::runtime_error("Cannot close World snapshot batch");

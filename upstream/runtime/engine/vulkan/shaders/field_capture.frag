@@ -10,11 +10,12 @@ void main() {
     RasterVertex frag=raster_fragment();
     uint at=field_address(frag.field_index,uvec2(frag.pos.xy));
     if (at==0xffffffffu) return;
-    uint z=source_depth(frag);
+    // Screen records use tag zero: only Z16 and the two gate bits are stored.
+    uint z=source_depth(frag)&0xffffu;
     if (raster.hardware_z!=0u) {
         float value=texelFetch(field_raster_depth,ivec2(frag.pos.xy),0).r;
         uint initial=uint(clamp(roundEven(value*16777216.0),0.0,16777215.0))&0xffffu;
-        if ((z&0xffffu)<initial) return;
+        if (z<initial) return;
     }
     uint b=setup_base(frag.si);
     uvec4 c=uvec4(source_rgba(frag,b,vec3(0),vec3(0),true,false));

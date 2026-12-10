@@ -37,6 +37,43 @@ struct FieldBatch {
     ~FieldBatch() { reset(); if (live_inputs) at1VkDescriptorSetRelease(live_inputs); }
 };
 
+// World gather/fold pairs can reuse gate words from an earlier pair without
+// clearing holes. The low 18 bits are Z16 and the color/depth write flags;
+// Screen waves still clear their prefix and use tag zero.
+class WorldFieldScratch {
+    std::uint32_t begin_{}, end_{}, epoch_{};
+public:
+    std::uint32_t prepare(At1VkEncoder encoder,std::uint32_t base,std::uint32_t count) {
+        constexpr std::uint32_t last_epoch=(1u<<14)-1;
+        constexpr std::uint32_t capacity=field_sample_bytes/8;
+        if (!count || base>capacity || count>capacity-base)
+            throw std::logic_error("Invalid World field scratch span");
+        // The known interval is local to this recording and to this epoch
+        // cycle. At first use or wrap, even a previously used word must be
+        // cleared before it can participate in another cycle.
+        if (epoch_==last_epoch) begin_=end_=epoch_=0;
+        const auto limit=base+count;
+        const auto clear=[&](std::uint32_t first,std::uint32_t last) {
+            at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,first*sizeof(std::uint32_t),
+                (last-first)*sizeof(std::uint32_t));
+        };
+        if (begin_==end_ || base>end_ || limit<begin_) {
+            clear(base,limit);
+            begin_=base;end_=limit;
+        } else {
+            // [0,base) may still contain live Screen records, even if a
+            // previous World pair could use it. Never clear that prefix.
+            if (base<begin_) { clear(base,begin_);begin_=base; }
+            if (limit>end_) {
+                const auto grown=std::min(capacity,std::max(limit,end_+(end_-begin_)));
+                clear(end_,grown);
+                end_=grown;
+            }
+        }
+        return ++epoch_;
+    }
+};
+
 // One command-state owner per native render pass, shared by source and
 // retained scene execution. A new pass starts with no inherited state.
 class NativePassCommands {

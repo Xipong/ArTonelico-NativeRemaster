@@ -2030,7 +2030,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         // Leave the separate fork/resume control at its original threshold.
         const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
         const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false,
-                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1) {
+                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1,bool sparse_tiles=false) {
             initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
@@ -2082,7 +2082,13 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             for (unsigned primitive=0;primitive<std::size(layers);++primitive) for(unsigned i=0;i<3;++i) {
                 auto &vertex=geometry->vertices[3*primitive+i];
                 vertex=corner[i];
-                if (!series) {
+                if (sparse_tiles) {
+                    // The clipped/padded bounding rectangles remain stable
+                    // across consecutive tiles. Three overlapping triangles
+                    // reach each band; none reaches both bands.
+                    vertex.local[0]=i==1 ? 63.96875f : .03125f;
+                    vertex.local[1]=primitive<3 ? (i==2 ? 23.f : .03125f) : (i==2 ? 47.96875f : 25.f);
+                } else if (!series) {
                     vertex.local[0]+=layers[primitive].dx;
                     vertex.local[1]+=layers[primitive].dy;
                 }
@@ -2320,6 +2326,20 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 "tiled map feedback preserves every RGBA8, R32 and D32 sample");
             std::cout<<"3200x1800 map feedback: "<<world_feedback_gathers<<" tile gathers, copies "<<copies<<" -> "
                 <<world_color_copies+world_depth_copies<<'\n';
+
+            // With six full-width scratch slots the QHD fixed grid needs
+            // six gather/fold pairs. Only three slots in each outer band are
+            // used; exact joins can remove pairs without touching the gap.
+            constexpr std::array<unsigned,2> qhd{2560,1440};
+            const auto sparse_reference=render_map(false,false,false,false,false,qhd,-1,true);
+            const auto sparse_fold=render_map(false,false,true,false,false,qhd,-1,true);
+            const auto half=qhd[0]*qhd[1]/2;
+            const auto written=[](auto z){return z!=0;};
+            need(std::ranges::any_of(std::span(sparse_reference.exact).first(half),written) &&
+                 std::ranges::any_of(std::span(sparse_reference.exact).last(half),written),
+                 "both disjoint QHD bands contribute ordered depth");
+            need(world_feedback_gathers>0 && world_feedback_gathers<6 && sparse_fold==sparse_reference,
+                 "joined World tiles remove gather/fold pairs without changing RGBA8, R32 or D32");
         }
         if (series) {
             const auto resumed=render_map(false,true);

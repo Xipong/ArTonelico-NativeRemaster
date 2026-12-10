@@ -399,6 +399,9 @@ class SceneRenderPass {
     At1VkEncoder pass_encoder_{};
     At1VkDescriptorSet ordered_targets_{};
     NativePassCommands commands_;
+    // One recorder per scene encoding; ordinary attachment pass splits do
+    // not end its ownership of the tagged World scratch interval.
+    WorldFieldScratch field_scratch_;
     std::array<At1VkTexture,3> views_{};
     scene_snapshot_batch::Rect render_area_{};
     bool contains_world_{},contains_effects_{},traced_visible_on_cpu_{};
@@ -810,6 +813,10 @@ public:
 
     SceneRenderPass() {
         if (draw_trace::current) draw_audit_.emplace();
+    }
+    std::uint32_t prepare_world_field_samples(At1VkEncoder encoder,std::uint64_t base,std::uint64_t count) {
+        if (base>UINT32_MAX || count>UINT32_MAX) throw std::logic_error("Invalid World field scratch size");
+        return field_scratch_.prepare(encoder,static_cast<std::uint32_t>(base),static_cast<std::uint32_t>(count));
     }
     void audit_object(const WorldInstance &node,const SceneDepth &depth,const pc_material::Material &material,
                       WorldPaint *paint,unsigned vertices,unsigned instances,const char *decision) const {
