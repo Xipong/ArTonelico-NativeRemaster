@@ -2,9 +2,7 @@
 from pathlib import Path
 
 import instrument_battle_admission as admission
-import instrument_battle_effect_identity as effects
 import instrument_battle_initiative as initiative
-import instrument_battle_targets as targets
 import resource_profile as profiles
 from aot_stage import plain_path, sha
 from native_field_plan import INTERACTION_CELLS, SCRIPT_VOLUME_QUERIES
@@ -118,7 +116,7 @@ def transform(stage, elf, *, runtime=None):
 
     transformed = dict(stage.inputs)
     passes = {}
-    for adapter in (targets, initiative, admission, effects):
+    for adapter in (initiative, admission):
         for unit in adapter.UNITS:
             passes.setdefault(unit, []).append(adapter.instrument)
     for unit, edits in passes.items():

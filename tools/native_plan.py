@@ -12,7 +12,7 @@ GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_p
                     'widescreen', 'menu_keyboard', 'fmv')
 PLANNED_STAGES = (*GENERATED_STAGES, 'resource', 'screen')
 PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
-                'tools/native_ui_plan.py', 'tools/native_audio_plan.py', 'tools/native_visual_plan.py', 'tools/native_resource_plan.py', 'tools/native_field_plan.py',
+                'tools/native_ui_plan.py', 'tools/native_audio_plan.py', 'tools/native_visual_plan.py', 'tools/native_resource_plan.py', 'tools/native_field_plan.py', 'tools/native_battle_plan.py',
                 'tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 'tools/native_screen_plan.py')
 TEXT_WORDS = {
     0x195d74: 0x27bdfed0, 0x196014: 0x24020001, 0x1321d4: 0x01cf7021,

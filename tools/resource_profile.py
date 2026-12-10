@@ -31,10 +31,9 @@ BUILD_INPUTS = (
     'native/at1_resource_identity.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/aot_stage.py', PRODUCER_FILE, 'tools/game_source_bindings.py', 'tools/native_sources.py',
-    'tools/native_graphics_plan.py', 'tools/native_scene_plan.py',
-    'tools/instrument_battle_targets.py',
+    'tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 'tools/native_battle_plan.py',
     'tools/instrument_battle_initiative.py',
-    'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
+    'tools/instrument_battle_admission.py',
     'tools/native_input_plan.py', 'tools/native_plan.py', 'tools/native_resource_plan.py', 'tools/input_source_profiles.py',
     PROFILE_FILE,
 )

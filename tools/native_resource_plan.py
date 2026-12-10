@@ -5,6 +5,7 @@ from aot_stage import ELF_VMA_BIAS, sha
 
 
 def resource(plan, image):
+    from native_battle_plan import battle
     from native_field_plan import field
     from native_graphics_plan import resource_graphics
     previous_assets = set(plan.assets)
@@ -47,6 +48,7 @@ def resource(plan, image):
     archives(plan, image)
     resource_graphics(plan, image)
     field(plan, image)
+    battle(plan, image)
     return {'assets': {name: sha(body) for name, body in plan.assets.items() if name not in previous_assets}}
 
 

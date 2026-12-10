@@ -1,12 +1,27 @@
 """Move the retail battle turn and initiative lane to encounter ownership."""
 
-from instrument_battle_targets import replace_body
+import re
 from aot_stage import source_block as block, replace_once
 
 OWNER = 'ps2::at1_battle_initiative::'
 SOURCE = '#include "at1_battle_initiative_source.hpp"\n'
 
-UNITS = ('unit_0033.cpp', 'unit_0039.cpp')
+UNITS = ('unit_0039.cpp',)
+
+
+def replace_body(source, lo, hi, new):
+    old = block(source, lo, hi)
+    old_labels = set(re.findall(r'^L_[0-9A-F]{8}(?=:)', old, re.M))
+    live_labels = set(re.findall(r'^L_[0-9A-F]{8}(?=:)', new, re.M))
+    source = replace_once(source, old, new)
+    retired = old_labels - live_labels
+    if retired:
+        pattern = r'^    case \d+u: goto (L_[0-9A-F]{8});\n'
+        source = re.sub(pattern, lambda m: '' if m[1] in retired else m[0], source, flags=re.M)
+        live = retired.intersection(re.findall(r'\bgoto (L_[0-9A-F]{8});', source))
+        if live:
+            raise ValueError(f'battle continuation remains reachable at {min(live)}')
+    return source
 
 
 def timeline(reg=4):
@@ -118,13 +133,4 @@ def operations(src):
 
 
 def instrument(src, unit):
-    if unit == 'unit_0033.cpp':
-        begin = '    ps2::at1_battle_targets::begin(c.r[2].w[0]);\n'
-        end = '    ps2::at1_battle_targets::encounter.end(ld32(ps2::at1_battle_targets::battle_pointer));\n'
-        src = replace_once(src, begin, begin + f'    {OWNER}encounter.begin(c.r[2].w[0]);\n')
-        src = replace_once(src, end, f'    {OWNER}encounter.end(ld32({OWNER}battle_pointer));\n' + end)
-    elif unit == 'unit_0039.cpp':
-        src = operations(authored_actions(icon_lane(src)))
-    else:
-        raise ValueError(f'unknown battle initiative unit {unit}')
-    return SOURCE + src
+    return SOURCE + operations(authored_actions(icon_lane(src)))

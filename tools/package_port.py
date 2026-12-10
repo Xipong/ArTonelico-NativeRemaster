@@ -100,9 +100,9 @@ SLICE_TOOLS = ('tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 't
                'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
-               'tools/native_input_plan.py', 'tools/instrument_battle_targets.py',
+               'tools/native_input_plan.py', 'tools/native_battle_plan.py',
                'tools/instrument_battle_initiative.py',
-               'tools/instrument_battle_admission.py', 'tools/instrument_battle_effect_identity.py',
+               'tools/instrument_battle_admission.py',
                'tools/input_source_profiles.py', 'tools/at1_iso_root.py', RPK_TOOL)
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
