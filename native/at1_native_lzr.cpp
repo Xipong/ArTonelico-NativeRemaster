@@ -94,14 +94,32 @@ bool decode_tokens(Cpu &c) noexcept {
     bool have_run = false;
     while (index < tokens && planned < plan.size()) {
         const auto mode = (encoded[16 + index / 4] >> (6 - 2 * (index & 3))) & 3;
-        const auto token = read_token(mode, {encoded + (cursor - source), payload_end - cursor},
-                                      output - destination, output_end - output);
+        auto token = read_token(mode, {encoded + (cursor - source), payload_end - cursor},
+                                output - destination, output_end - output);
         if (!token) return false;
-        const auto cost = cycles(token->mode, index & 3, token->count);
+        auto cost = cycles(token->mode, index & 3, token->count);
+        unsigned consumed_tokens = 1;
+        if (!mode && !(index & 3) && !encoded[16 + index / 4]) {
+            // Four literal tokens consume four adjacent bytes. Their complete
+            // flag cycle costs 29+29+29+31 instructions and changes neither
+            // run register. Bound the scan by the current timeslice, retaining
+            // the exact original preemption and continuation after the prefix.
+            constexpr unsigned group_cost = 118, maximum_groups = UINT16_MAX / 4;
+            const auto groups = std::min({(tokens - index) / 4, maximum_groups,
+                                           (unsigned(c.budget) - charge) / group_cost});
+            const auto *first = encoded + 16 + index / 4;
+            const auto *last = std::find_if(first, first + groups, [](auto v) { return v != 0; });
+            if (const auto count = unsigned(last - first) * 4) {
+                if (count > payload_end - cursor || count > output_end - output) return false;
+                token->count = token->consumed = static_cast<std::uint16_t>(count);
+                consumed_tokens = count;
+                cost = count / 4 * group_cost;
+            }
+        }
         // Crossing a possible preemption stays with the general native token
         // engine, which owns the exact partially copied continuation.
         if (cost > unsigned(c.budget) - charge) break;
-        cursor += token->consumed; output += token->count; ++index;
+        cursor += token->consumed; output += token->count; index += consumed_tokens;
         if (index == tokens && (cursor != payload_end || output != output_end)) return false;
         plan[planned++] = *token; charge += cost;
         if (token->mode) { run_count = token->count; have_run = true; }
@@ -116,7 +134,10 @@ bool decode_tokens(Cpu &c) noexcept {
     scene_registry_revision::written(to, output - to);
     for (unsigned i = 0; i < planned; ++i) {
         const auto &token = plan[i];
-        if (token.count) write_token(token, encoded + (from - source), decoded + (to - destination), output - to);
+        if (!token.mode && token.count > 1)
+            std::memcpy(decoded + (to - destination), encoded + (from - source), token.count);
+        else if (token.count)
+            write_token(token, encoded + (from - source), decoded + (to - destination), output - to);
         from += token.consumed;
         to += token.count;
     }
