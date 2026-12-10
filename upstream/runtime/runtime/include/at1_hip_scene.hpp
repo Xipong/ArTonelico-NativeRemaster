@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <variant>
@@ -542,14 +543,24 @@ struct OrderedDepthRow {
         });
     }
     OrderedSource::VertexView::Order order(std::uint32_t upper,std::uint32_t scale) const {
-        auto result=*source->authored; // preserves incomplete authored tails
-        auto target=result.begin();
+        const auto &authored=*source->authored;
+        if(source->triangles.size()*3>authored.size())
+            throw std::logic_error("HiP ordered triangles exceed the authored extent");
+        OrderedSource::VertexView::Order result;
+        result.reserve(authored.size());
+        auto target=std::back_inserter(result);
+        // Sorted triangles replace the authored prefix; incomplete authored
+        // tails follow them unchanged.
+        const auto finish=[&] {
+            result.insert(result.end(),authored.begin()+std::ptrdiff_t(result.size()),authored.end());
+            return std::move(result);
+        };
         if(!fp::exponent(scale)) {
             // Every product flushes to zero. The source prepends all triangles
             // to bucket zero; no projected position can affect that order.
             for(auto triangle=source->triangles.rbegin();triangle!=source->triangles.rend();++triangle)
                 target=std::ranges::copy(*triangle,target).out;
-            return result;
+            return finish();
         }
         const auto &layout=source->depth_layout();
         const auto &values=project();
@@ -577,7 +588,7 @@ struct OrderedDepthRow {
         },[&](auto i) {
             target=std::ranges::copy(source->triangles[i],target).out;
         });
-        return result;
+        return finish();
     }
 };
 struct OrderedSection {
@@ -590,6 +601,10 @@ struct OrderedSection {
     std::shared_ptr<const OrderedSource> frozen;
     std::shared_ptr<const OrderedDepthRow> depth;
     std::shared_ptr<const scene_source::DeferredIndexOrder> frozen_order;
+    // Inputs that fully determine frozen_order. A repeated key keeps the
+    // published order, so unchanged sections keep their view identity.
+    struct OrderKey {DepthRow row;std::uint32_t upper{},scale{};};
+    std::optional<OrderKey> order_key;
     bool source_vertices_valid{};
 
     const VertexView::Table &vertex_table() const noexcept {return frozen ? *frozen->vertices : vertices;}
@@ -610,6 +625,7 @@ struct OrderedSection {
         source->authored=std::make_shared<const VertexView::Order>(std::move(authored_order));
         source->triangles=std::move(triangles);
         frozen=std::move(source);source_vertices_valid=validated;
+        frozen_order.reset();order_key.reset();
     }
     const VertexView::Order &order_indices() const {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
@@ -633,13 +649,18 @@ struct OrderedSection {
     bool project(const std::shared_ptr<const OrderBuckets> &buckets) {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         if(frozen->triangles.empty())return false;
-        if(!depth || depth->row!=buckets->input.row)
-            depth=std::make_shared<const OrderedDepthRow>(frozen,buckets->input.row);
+        // Bucket parameters are one EE division over the bounds; the order
+        // itself stays deferred. A zero-exponent scale ignores row and bounds.
+        const auto [upper,scale]=buckets->get();
+        const auto &row=buckets->input.row;
+        const auto flat=!fp::exponent(scale);
+        if(frozen_order && order_key && (flat ? !fp::exponent(order_key->scale) :
+            order_key->row==row && order_key->upper==upper && order_key->scale==scale))return false;
+        if(!depth || depth->source!=frozen || depth->row!=row)
+            depth=std::make_shared<const OrderedDepthRow>(frozen,row);
         frozen_order=std::make_shared<const scene_source::DeferredIndexOrder>(logical_count(),
-            [depth=depth,buckets] {
-                const auto [upper,scale]=buckets->get();
-                return depth->order(upper,scale);
-            });
+            [depth=depth,upper,scale] {return depth->order(upper,scale);});
+        order_key=OrderKey{row,upper,scale};
         return true;
     }
 };
