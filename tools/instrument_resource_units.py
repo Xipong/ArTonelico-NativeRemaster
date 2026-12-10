@@ -13,8 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import resource_profile as profiles
-import instrument_display_units as display_source
-import instrument_hip_texture_units as hip_textures
 import instrument_room_objects as room_objects
 import instrument_room_geometry as room_geometry
 import instrument_room_tick as room_tick
@@ -444,8 +442,6 @@ def input_binding(files, data, image):
     field_movement.validate(files, image)
     room_tick.validate(files, image)
     room_geometry.validate(files, image)
-    display_source.validate(files, data)
-    hip_textures.validate(files, data)
     text = files[OWNER].decode('utf-8')
     instrument_actor_update(files[ACTOR_UPDATE_OWNER].decode('utf-8'))
     instrument_scene_fade(files[FADE_OWNER].decode(), image)
@@ -504,10 +500,6 @@ def input_binding(files, data, image):
         field_camera={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
                       for _,lo,_,aot,code in FIELD_CAMERA_SPANS},
         qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
-        display_source={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
-                        for _,lo,_,aot,code in display_source.SPANS},
-        hip_textures={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code}
-                      for _,lo,_,aot,code in hip_textures.SPANS},
         scene_registry={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
                         for _, lo, _, aot, elf in (*ACTOR_MEMBERSHIP_SPANS, ACTOR_INDEX_CALLER)},
         field_interaction={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
@@ -703,12 +695,6 @@ def transform(stage, elf, *, runtime=None):
     transformed[WORLD_FREE_OWNER]=instrument_world_free(files[WORLD_FREE_OWNER].decode()).encode()
     transformed[FIELD_CAMERA_OWNER]=instrument_field_camera(files[FIELD_CAMERA_OWNER].decode()).encode()
     transformed[LOOK_AT_CAMERA_OWNER]=instrument_look_at_camera(files[LOOK_AT_CAMERA_OWNER].decode()).encode()
-    transformed[display_source.OWNER]=display_source.instrument_unit(
-        files[display_source.OWNER].decode(),data).encode()
-    transformed[display_source.TEXTURE_OWNER]=display_source.instrument_texture_descriptors(
-        transformed[display_source.TEXTURE_OWNER].decode()).encode()
-    for owner in hip_textures.OWNERS:
-        transformed[owner]=hip_textures.instrument_unit(transformed[owner].decode(),owner,data).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
@@ -754,6 +740,7 @@ def transform(stage, elf, *, runtime=None):
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
+        assets={name: sha(transformed[name]) for name in ('at1_pack_members.hpp', 'at1_display_bindings.hpp')},
         hooks=RESOURCE_HOOKS,
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},

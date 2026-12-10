@@ -1,10 +1,12 @@
 """Resource execution boundaries in the authenticated retail instruction stream."""
 import struct
 
-from aot_stage import ELF_VMA_BIAS
+from aot_stage import ELF_VMA_BIAS, sha
 
 
 def resource(plan, image):
+    from native_graphics_plan import resource_graphics
+    previous_assets = set(plan.assets)
     word = lambda pc: struct.unpack_from('<I', image, pc - ELF_VMA_BIAS)[0]
     for first, end, owner, method, entries in (
             (0x3d7064, 0x3d71a0, 'at1_native_strings', 'length', (
@@ -38,3 +40,5 @@ def resource(plan, image):
         for pc in entries:
             arguments = ('cpu', 'pc', 'depth') if method == 'run' else ('cpu',)
             plan.entry(pc, word(pc), 'at1_event_vm.hpp', 'ps2::at1_event_vm::' + method, *arguments)
+    resource_graphics(plan, image)
+    return {'assets': {name: sha(body) for name, body in plan.assets.items() if name not in previous_assets}}
