@@ -680,7 +680,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                         for (unsigned i=0;i<size;++i) {
                             auto box=planned.shapes[i];
                             const auto &footprint=shapes[i].footprint;
-                            if (footprint.hull && !footprint.inside)
+                            // Preserve derivative-quad boundaries for general
+                            // mip/AF materials, as for tile joining below.
+                            if (node.material->routes.stock_level_zero && footprint.hull && !footprint.inside)
                                 box=scene_snapshot_batch::intersection(box,
                                     scene_snapshot_batch::horizontal_slice(footprint,planned.covered));
                             plan.include(i,box);
