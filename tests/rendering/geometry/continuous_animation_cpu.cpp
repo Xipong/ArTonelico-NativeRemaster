@@ -1,4 +1,5 @@
 #include "at1_hip_game_pose.hpp"
+#include "at1/hse_morph.hpp"
 #include <barrier>
 #include <cmath>
 #include <latch>
@@ -592,6 +593,46 @@ void clip_events() {
     at(0,200,"new timeline reused a previous epoch's animation event");
 }
 
+void reconstructed_hse_cells() {
+    namespace morph=::at1::hse_morph;
+    constexpr unsigned size=64;
+    constexpr morph::Cell a{2,2,12,12},b{20,2,12,12};
+    constexpr morph::Pixel red=0x800000ffu,blue=0x80ff0000u;
+    std::vector<morph::Pixel> source(size*size);
+    const auto draw=[&](morph::Cell cell,unsigned x0,unsigned y0,unsigned h) {
+        for(unsigned y=y0;y<y0+h;++y)
+            for(unsigned x=x0;x<x0+4;++x)
+                source[(cell.y+y)*size+cell.x+x]=x<x0+2 ? red : blue;
+    };
+    draw(a,1,1,4);draw(b,5,5,6);
+    const auto original=source;
+    const auto atlas=morph::prepare(source,size,size,a,b);
+    if(!atlas || source!=original)throw std::runtime_error("valid HSE pair was not reconstructed or source pixels changed");
+    for(unsigned p=0;p<3;++p) {
+        const auto [ox,oy]=atlas->origin[p];
+        const unsigned x0=2+p,y0=2+p;
+        const double bottom=std::lerp(5.,11.,(p+1)*.25);
+        unsigned ink=0;
+        for(unsigned y=0;y<12;++y)for(unsigned x=0;x<12;++x) {
+            const bool inside=y>=y0 && y+.5<bottom && x>=x0 && x<x0+4;
+            const auto expected=inside ? (x<x0+2 ? red : blue) : 0u;
+            if(atlas->words[(oy+y)*size+ox+x]!=expected)
+                throw std::runtime_error("HSE reconstruction ghosted or failed to transport a color feature");
+            ink+=inside;
+        }
+        if(!ink)throw std::runtime_error("intermediate HSE cell disappeared");
+    }
+    for(unsigned p=0;p<=4;++p)
+        if(morph::phase(100,500,100+100*p)!=(p==4 ? 0u : p))
+            throw std::runtime_error("HSE source endpoints or prepared phase selection changed");
+    source[(b.y+6)*size+b.x+10]=red; // unrelated second run
+    if(morph::prepare(source,size,size,a,b))throw std::runtime_error("incompatible silhouette topology was accepted");
+    source=original;source[(b.y+6)*size+b.x+6]=0x400000ffu;
+    if(morph::prepare(source,size,size,a,b))throw std::runtime_error("unsupported opacity was accepted");
+    source=original;source[(b.y-1)*size+b.x]=red;
+    if(morph::prepare(source,size,size,a,b))throw std::runtime_error("adjacent atlas cell bleed was accepted");
+}
+
 void visual_clip_transitions() {
     constexpr std::int64_t tick=ps2::scene_source::nominal_tick_ns;
     constexpr auto duration=PoseTransition::duration_ns;
@@ -926,6 +967,6 @@ void same_time_publications() {
 }
 int main() {
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();visual_clip_transitions();irregular_clip_timing();early_publication();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();reconstructed_hse_cells();visual_clip_transitions();irregular_clip_timing();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }
