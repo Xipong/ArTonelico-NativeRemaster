@@ -304,4 +304,13 @@ Result decode(Cpu &c, Continuation from) {
     }
 }
 
+unsigned run(Cpu &c, Continuation from) {
+    switch (decode(c, from)) {
+    case Result::Complete: return 0x1039ac;
+    case Result::Diagnostic: return 0x10396c;
+    case Result::Suspended: return 0;
+    }
+    throw std::runtime_error("Invalid LZR execution result");
+}
+
 }

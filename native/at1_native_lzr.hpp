@@ -25,6 +25,9 @@ enum class Result { Complete, Diagnostic, Suspended };
 // existing MMIO routing; the original caller owns allocation, prologue,
 // error reporting and epilogue. Suspended already publishes pc | kUnwind.
 Result decode(Cpu &c, Continuation from);
+// Select the retained diagnostic/epilogue, or leave an already published yield.
+unsigned run(Cpu &c, Continuation from);
+inline bool allocation_failed(unsigned pointer) { return pointer == 0; }
 
 namespace detail {
 inline std::uint32_t word(const std::uint8_t *p) noexcept {

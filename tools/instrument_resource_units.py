@@ -32,38 +32,6 @@ LOADER = PROFILE['loader']
 OWNER = LOADER['owner']
 LOADER_SHA256 = LOADER['loader_sha256']
 ALLOCATOR_SHA256 = LOADER['allocator_sha256']
-LZR_DECODER_SHA256 = '0bb25edfa165f4460827b99883391244bf94a394a6e8f79e9c326615ed4ef100'
-STRINGS_OWNER = 'unit_00B5.cpp'
-STRLEN_AOT_SHA256 = '5ef2cf891b5f28b518012fd8e29562a154100ebc755ab287a6a22f5a0bbca138'
-STRLEN_ELF_SHA256 = '5caecea699c285ad369bb815bbfcaf3aab9fbc7fccd436b8c3fcaad270a7e97f'
-MEMSET_AOT_SHA256 = 'fd495876d2245a52552e073e941fdec700b585dcc605bcbaa265af979385081a'
-MEMSET_ELF_SHA256 = '09c7829fb0e061976495f53e07fa77cde5f74607c3657deb18319097cf4a51be'
-STRLEN_CONTINUATIONS = {
-    0x3d7064: (254, 'Entry'), 0x3d70dc: (255, 'Vector'),
-    0x3d7158: (256, 'Word'), 0x3d7178: (257, 'Byte'),
-}
-LZR_WRAPPER_SHA256 = 'e602bbd1f1cda6c876d43c5353eb82c106ce127cf76623ad4ee7dc49fc612ea5'
-LZR_CONTINUATIONS = {
-    0x1037f0: 'Token', 0x1038c8: 'LiteralRun', 0x103900: 'FillRun',
-    0x103904: 'FillStored', 0x10394c: 'ReferenceRun',
-}
-MEMSET_CONTINUATIONS = {
-    0x3d5b7c: (158, 'Entry'), 0x3d5bb8: (159, 'Vectors'),
-    0x3d5bdc: (160, 'WordStored'), 0x3d5c18: (161, 'Bytes'),
-}
-
-
-def instrument_memory_builtin(text, first, last, expected, continuations, owner, method):
-    if owner + '::' in text:
-        raise ValueError('duplicate native memory builtin: ' + method)
-    original = block(text, first, last)
-    owned = ''.join(f'L_{pc:08X}:\n'
-                    f'    ps2::{owner}::{method}(c, ps2::{owner}::Continuation::{name});\n'
-                    '    return;\n'
-                    for pc, (_, name) in continuations.items())
-    return text.replace(original, owned, 1)
-
-
 from instrument_scene_units import (
     QMAP_OWNER, QMAP_SPANS, instrument_qmap_atlas, QMAP_FIELD_BASIS, instrument_qmap_field_basis,
     validate_qmap_field_projection,
@@ -211,101 +179,11 @@ def instrument_field_collision(source, image):
 
 
 EVENT_VM_OWNER = 'unit_0025.cpp'
-EVENT_VM_BODIES = (
-    (0x194FD0, 0x195040, 165, 'substitute_variables',
-     'af4051c3b23db9ac757189fdb6826fb87576d9f1a0898d1e7dbddcb0cf693321',
-     'ea6db6992fca051d8eca0ed9998406c85f3a866e7421d34407e43ba4a684fa1f'),
-    (0x195040, 0x195104, 167, 'link_labels',
-     '95d2c74e94ba339b6b1c3037684de87cd5f2082090c9cf590cb3c052312b0c8d',
-     'c53c9b9dd0013afb216ad485cf40c7ea83d9a26c0faa4f76994fbb9da517cb5a'),
-)
-EVENT_EXECUTION_BODIES = (
-    (0x195104, 0x1952ec, 171, 'primary',
-     '133c047ff35b738be6099b5301e9bf8981fce6a4c23f60527799207e03b4ecb0',
-     '4b696712934bca44690acb3c7e7d3a0b92bb1d7f832ca36994c7d1bf865ca0e8'),
-    (0x1953a4, 0x195440, 191, 'secondary',
-     'cde2fb2063958d5c69ce89acaa7db6b08b80e4860c2b2d8e984b8fc1f4a15fec',
-     'a7a719b7383d9e5c4c0fd6d0f419dba0baf59a58ba0ab4bf94c6d5850c8cd206'),
-)
-EVENT_EXECUTION_RESUME = (0x1951a0, 175)
-EVENT_EXECUTION_TABLES = (
-    (0xa0a32c, 259, 'ed2d06f1bdcc5c2d2d42c34ab1b7ac87b2431665507eacce2118f9ceab89ccc0'),
-    (0xa09eb4, 196, '1772a943b1a9d51caae70465a0149b65e5b524c9fca3df13125ca1c4ec5bb091'),
-    (0xa0a1c4, 90, 'ea702e6011c03f7e96452514580f2dec8f55367751e8b660e4601f219e786e8c'),
-    (0xa09cac, 18, '2074838772d508139e4efa5455b6b1ea6ee5951b65f2f998c027298f440ba4c7'),
-)
-EVENT_VM_CALLERS = {
-    0x195324: 0x0c0653f4,
-    0x195b08: 0x0c065410,
-    0x195ba0: 0x0c065410,
-    0x19607c: 0x0c065753,
-    0x196094: 0x0c065753,
-    0x1960ac: 0x0c06575d,
-    0x1960fc: 0x0c065410,
-    0x196188: 0x0c0654bb,
-    **dict.fromkeys((0x18c8a8, 0x18ca6c, 0x18cbc4, 0x18ccb0, 0x18d064, 0x195330), 0x0c065441),
-    0x1961ac: 0x0c0654e9,
-    0x194648: 0x0c062f74,  # Choice presentation.
-    0x194ba4: 0x0c063044,  # Event wait service.
-    0x1927b0: 0x0c06337c,  # Dialogue presentation.
-    0x1914f4: 0x0c061746,  # Dynamic actor resolver.
-}
-EVENT_LOADER_BODIES = (
-    (0x195D28, 0x195D74, '5d8a01301fbe3b9bb40a0d423bdf010546c1d1353faf8cb7847ac000dcbc2b1c',
-     '4eada5b32a2c7fd1d567b55979f4208c352ce4d2f055a2068317b6505e6f69cc'),
-    (0x195D74, 0x196014, '33923df81458280e0c4909e5697d2ba77eddfde2880595826fdb685b4949beed',
-     '52cf8a72773055b4fc6bd1502a7f54477aaa62069fa55c36a4156efd4cc7def2'),
-)
-
-
-def validate_event_vm(files, image):
-    source = files[EVENT_VM_OWNER].decode()
-    for lo, hi, entry, _, source_sha, code_sha in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES:
-        if (sha(image.read(lo, hi - lo)) != code_sha or source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
-            raise ValueError(f'native Event VM body or direct entry drift at {lo:08X}')
-        label = f'L_{lo:08X}:\n'.encode()
-        if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
-            raise ValueError(f'duplicate or missing native Event VM label at {lo:08X}')
-    for pc, word in EVENT_VM_CALLERS.items():
-        if image.u32(pc) != word:
-            raise ValueError(f'native Event VM caller drift at {pc:08X}')
-    resume, entry = EVENT_EXECUTION_RESUME
-    if source.count(f'case {entry}u: goto L_{resume:08X};') != 1:
-        raise ValueError('native Event VM continuation drift')
-    for pc, count, expected in EVENT_EXECUTION_TABLES:
-        if sha(image.read(pc, count * 4)) != expected:
-            raise ValueError(f'native Event VM dispatch table drift at {pc:08X}')
-    if sha(image.read(0x18c110, 0x318)) != 'cb130194ef4ba5cff11e6ed091d7f37f2566db31cc76391bb487194afe6df5b9':
-        raise ValueError('native Event VM wait-service drift')
-    for lo, hi, source_sha, code_sha in EVENT_LOADER_BODIES:
-        from aot_stage import original_unit
-        original = block(original_unit(EVENT_VM_OWNER, source), lo, hi)
-        if (sha(image.read(lo, hi - lo)) != code_sha):
-            raise ValueError(f'native event loader source drift at {lo:08X}')
-    if (image.u32(0x1952f8) != 0xffbf0010 or
-            sha(image.read(0x73abb0, 456 * 4)) != 'a2adc2c395ff4bc1e3f2cad83a844e3814cceeb2132732f84434f09dd39675ab'):
-        raise ValueError('native event context ABI or opcode table drift')
-
-
 def replace_bound_span(text, unit, lo, hi, replacement, *public_entries):
     original = block(text, lo, hi)
     labels = set(re.findall(r'^L_([0-9A-F]{8}):', original, re.M))
     retired = labels - {f'{pc:08X}' for pc in public_entries}
     return retire_dispatch_entries(text.replace(original, replacement, 1), unit, retired)
-
-
-def instrument_event_vm(text):
-    if 'at1_event_vm' in text:
-        raise ValueError('duplicate native Event VM instrumentation')
-    for pc, end, _, name, _, _ in EVENT_VM_BODIES:
-        replacement = f'L_{pc:08X}:\n    ps2::at1_event_vm::{name}(c);\n    return;\n'
-        text = replace_bound_span(text, '0025', pc, end, replacement, pc)
-    for pc, end, _, name, _, _ in EVENT_EXECUTION_BODIES:
-        continuations = (EVENT_EXECUTION_RESUME[0],) if name == 'primary' else ()
-        replacement = ''.join(f'L_{entry:08X}:\n    ps2::at1_event_vm::run(c, 0x{entry:08X}u, depth);\n    return;\n'
-                              for entry in (pc, *continuations))
-        text = replace_bound_span(text, '0025', pc, end, replacement, pc, *continuations)
-    return '#include "at1_event_vm.hpp"\n' + text
 
 
 def instrument_hotaru_admission(text):
@@ -550,14 +428,13 @@ def input_binding(files, data, image):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
     profiles.validate_manifest(Path(__file__).resolve().parents[1])
-    if any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
+    if any(any(marker in b for marker in (b'at1_native_resources', b'at1_scene_registry', b'at1_scene_capture'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     loader_labels = (LOADER['loader_start'], LOADER['continuation'], LOADER['epilogue'], 0x1037f0, 0x1039ac)
     labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in
-              (*SCENE_QUERIES, *MEMSET_CONTINUATIONS, *STRLEN_CONTINUATIONS, *loader_labels)}
+              (*SCENE_QUERIES, *loader_labels)}
     sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
-    validate_event_vm(files, image)
     event_waits.validate(files, image)
     validate_archive(files[OWNER].decode(), image)
     instrument_field_collision(files[COLLISION_OWNER].decode(), image)
@@ -602,28 +479,6 @@ def input_binding(files, data, image):
     for caller, word in ((0x13e610, 0x0c06bc41), (0x13f048, 0x0c06bc41), (0x1935a0, 0x0c06bc53)):
         if image.u32(caller) != word:
             raise ValueError('native scene registry caller drift')
-    strings = files[STRINGS_OWNER].decode('utf-8')
-    if (sha(image.read(4026468, 316)) != STRLEN_ELF_SHA256):
-        raise ValueError('pinned original strlen body drift')
-    # Actual resource/path consumers, not an unused library wrapper.
-    for caller in (0x101bb4,0x103134,0x103148):
-        if image.u32(caller) != 0x0c0f5c19:
-            raise ValueError('strlen caller binding drift')
-    if (sha(image.read(4021116, 192)) != MEMSET_ELF_SHA256):
-        raise ValueError('pinned original memset body drift')
-    for caller in (0x13385c,0x133c30,0x13aba0):
-        if image.u32(caller) != 0x0c0f56df:
-            raise ValueError('memset UI caller binding drift')
-    for pc, (entry, _) in MEMSET_CONTINUATIONS.items():
-        if strings.count(f'case {entry}u: goto L_{pc:08X};') != 1:
-            raise ValueError('memset direct-entry mapping drift')
-        if len(sites[labels[pc]]) != 1:
-            raise ValueError('duplicate memset continuation across units')
-    for pc, (entry, _) in STRLEN_CONTINUATIONS.items():
-        if strings.count(f'case {entry}u: goto L_{pc:08X};') != 1:
-            raise ValueError('strlen direct-entry mapping drift')
-        if len(sites[labels[pc]]) != 1:
-            raise ValueError('duplicate strlen label across units')
     for pc, entry in ((LOADER['loader_start'],LOADER['loader_entry']),
                       (LOADER['allocator_start'],LOADER['allocator_entry']),
                       (LOADER['continuation'],LOADER['continuation_entry'])):
@@ -640,9 +495,6 @@ def input_binding(files, data, image):
     return dict(format='at1-resource-aot-input-v1',elf_sha256=PROFILE['elf_sha256'],
         loader_sha256=LOADER_SHA256,
         allocator_sha256=ALLOCATOR_SHA256,
-        lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
-        strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
-        memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
         scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in ACTOR_SOURCE_SPANS+SPRITE_SPANS},
         world_free={'aot_sha256':WORLD_FREE_SPAN[2], 'elf_sha256':WORLD_FREE_SPAN[3]},
         qmap_field_basis={'aot_sha256':QMAP_FIELD_BASIS[2], 'elf_sha256':QMAP_FIELD_BASIS[3]},
@@ -660,8 +512,6 @@ def input_binding(files, data, image):
                         for _, lo, _, aot, elf in (*ACTOR_MEMBERSHIP_SPANS, ACTOR_INDEX_CALLER)},
         field_interaction={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': elf}
                            for _, lo, _, aot, elf in FIELD_INTERACTION_SPANS},
-        event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
-                  for lo, _, _, _, aot, code in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
@@ -762,19 +612,14 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     '00342308':'exact battle camera world pose publication after original look-at constructor',
     '001B248C':'opt-in source actor and camera observation begin',
     '001B24B0':'opt-in source actor and camera observation completion',
-    **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
-    **{f'{pc:08X}': 'native Event VM '+name + ' execution' for pc, _, _, name, _, _ in EVENT_EXECUTION_BODIES},
     **{f'{pc:08X}': 'native Event VM branch result or label resolution'
        for pc in (0x190434, 0x192488, 0x1925EC, 0x194650, 0x1946A4, 0x19475C,
                   0x194D44, 0x195B10, 0x195BB8, 0x196150)},
     '001951A0': 'resume the active native event after a game-service return or scheduler yield',
     '0018C110': 'retire guest EVD wait dispatch and move its latch into the event context',
     '0018B828': 'apply native event overlay phases at authored world update positions',
-    '001988BC': 'retire guest mode polling with native author notifications',
-    **{f'{pc:08X}':'native memset owner, including tails and serialized '+name+' continuation'
-       for pc, (_, name) in MEMSET_CONTINUATIONS.items()},
-    **{f'{pc:08X}':'complete native strlen, terminal scan and serialized '+name+' continuation'
-       for pc, (_, name) in STRLEN_CONTINUATIONS.items()}}
+    '001988BC': 'retire guest mode polling with native author notifications'}
+
 
 
 def instrument_resource_loader(text):
@@ -844,39 +689,10 @@ def transform(stage, elf, *, runtime=None):
     text=files[OWNER].decode('utf-8')
     allocator_unit = Path(OWNER).stem
     text = instrument_resource_loader(text)
-    # The owned LZR wrapper must never hand a failed allocation to the decoder.
-    # Return its existing null result through the original frame epilogue.
-    lzr_allocated = 'L_00103A4C:\n'
-    text = text.replace(lzr_allocated, lzr_allocated +
-                        '    if (!c.r[2].w[0]) goto L_00103AAC;\n', 1)
-    # Native owns all four token kinds and partial-run resumes. Retain the
-    # serialized entry labels, original diagnostic call and completion frame;
-    # none of the replaced instruction loops remains as a fallback.
-    decoder_start = text.index('L_001037F0:\n')
-    diagnostic = text.index('L_0010396C:\n', decoder_start)
-    token_tail = text.index('L_0010397C:\n', diagnostic)
-    complete = text.index('L_001039AC:\n', token_tail)
-    native_lzr = ''
-    for pc, continuation in LZR_CONTINUATIONS.items():
-        native_lzr += (f'L_{pc:08X}:\n'
-            '    {\n'
-            '        const auto result = ps2::at1_native_lzr::decode(c, '
-            f'ps2::at1_native_lzr::Continuation::{continuation});\n'
-            '        if (result == ps2::at1_native_lzr::Result::Complete) goto L_001039AC;\n'
-            '        if (result == ps2::at1_native_lzr::Result::Diagnostic) goto L_0010396C;\n'
-            '        return;\n'
-            '    }\n')
-    text = text[:decoder_start] + native_lzr + text[diagnostic:token_tail] + text[complete:]
     transformed=dict(files)
     transformed['at1_pack_members.hpp'] = packed_index(image)
     text = instrument_packed_lookup(text)
-    transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
-    strings=files[STRINGS_OWNER].decode('utf-8')
-    strings=instrument_memory_builtin(strings, 0x3d7064, 0x3d71a0, STRLEN_AOT_SHA256,
-                                      STRLEN_CONTINUATIONS, 'at1_native_strings', 'length')
-    strings=instrument_memory_builtin(strings, 0x3d5b7c, 0x3d5c40, MEMSET_AOT_SHA256,
-                                      MEMSET_CONTINUATIONS, 'at1_native_memory', 'fill')
-    transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
+    transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n'+text).encode()
     transformed[FADE_OWNER]=instrument_scene_fade(files[FADE_OWNER].decode()).encode()
     transformed[QMAP_FIELD_OWNER]=instrument_qmap_field_basis(files[QMAP_FIELD_OWNER].decode()).encode()
     transformed[ACTOR_UPDATE_OWNER]=instrument_actor_update(transformed[ACTOR_UPDATE_OWNER].decode()).encode()
@@ -897,7 +713,7 @@ def transform(stage, elf, *, runtime=None):
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
     event_source = instrument_hotaru_admission(event_source)
-    transformed[EVENT_VM_OWNER] = instrument_event_vm(event_source).encode()
+    transformed[EVENT_VM_OWNER] = event_source.encode()
     transformed[EVENT_VM_OWNER] = instrument_shurelia_school(
         transformed[EVENT_VM_OWNER].decode(), image).encode()
     transformed[COLLISION_OWNER] = instrument_field_collision(
