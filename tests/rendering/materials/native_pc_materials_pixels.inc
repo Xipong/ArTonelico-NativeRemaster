@@ -1619,23 +1619,34 @@ void check_triangle_slices() {
     need(!horizontal_slice(flat,{0,220,256,10}).area(),"band beyond the padded hull is empty");
     flat.inside=false;
     need(horizontal_slice(flat,tile)==tile,"uncertain projection preserves the clipped rectangle");
+    flat.hull=true;
+    need(horizontal_slice(flat,tile)==slice,"a certified clipped hull retains its slice without shared-edge admission");
+    Footprint clipped{{0,0,256,256},{{{-32,-32},{288,-32},{-32,288}}},false,2,true};
+    const auto clipped_slice=horizontal_slice(clipped,{0,180,256,40});
+    need(clipped_slice.area() && clipped_slice.w<90,"viewport clipping preserves a narrow hull slice");
+    need(!disjoint(clipped,clipped),"a clipped hull is not a shared-edge or disjointness proof");
 
     // Use the generator bits directly so the sample sequence is unchanged
     // across C++ libraries. Each vertex moves independently on both axes.
     std::mt19937 generator(440);
     const auto sample=[&] { return double(generator())/4294967296.0; };
     for (unsigned i=0;i<20000;++i) {
-        Footprint shape{{0,0,256,256},{},true,sample()*8};
+        Footprint shape{{0,0,256,256},{},i%2==0,sample()*8,true};
         Triangle actual;
         for (unsigned j=0;j<actual.size();++j) {
-            const Point p{18+220*sample(),18+220*sample()};
+            // Alternating triangles cross any viewport edge. The hull proof
+            // is independent of the stricter shared-edge `inside` proof.
+            const auto coordinate=[&] { return shape.inside ? 18+220*sample() : -128+512*sample(); };
+            const Point p{coordinate(),coordinate()};
             shape.xy[j]=p;
             actual[j]={p.x+shape.error*(2*sample()-1),p.y+shape.error*(2*sample()-1)};
         }
         for (unsigned j=0;j<40;++j) {
             const double u=sample(),v=sample()*(1-u),w=1-u-v;
-            const auto x=unsigned(u*actual[0].x+v*actual[1].x+w*actual[2].x);
-            const auto y=unsigned(u*actual[0].y+v*actual[1].y+w*actual[2].y);
+            const auto px=u*actual[0].x+v*actual[1].x+w*actual[2].x;
+            const auto py=u*actual[0].y+v*actual[1].y+w*actual[2].y;
+            if (px<0 || px>=256 || py<0 || py>=256)continue;
+            const auto x=unsigned(px),y=unsigned(py);
             const auto box=horizontal_slice(shape,{x/43*43,y/17*17,43,17});
             need(x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h,
                  "a fragment of the perturbed triangle must remain inside its scratch slice");
@@ -2400,7 +2411,10 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                  "both disjoint QHD bands contribute ordered depth");
             need(world_feedback_gathers>0 && world_feedback_gathers<6 && sparse_fold==sparse_reference,
                  "joined World tiles remove gather/fold pairs without changing RGBA8, R32 or D32");
-            std::cout<<"QHD sparse World feedback: "<<world_feedback_gathers<<" gather/fold pairs, exact RGBA8/R32/D32\n";
+            need(world_fold_pixels<std::uint64_t(qhd[0])*qhd[1],
+                 "clipped triangle hulls reduce fold area after exact tile joins");
+            std::cout<<"QHD sparse World feedback: "<<world_feedback_gathers<<" gather/fold pairs, "
+                <<world_fold_pixels<<" fold pixels, exact RGBA8/R32/D32\n";
         }
         if (series) {
             const auto resumed=render_map(false,true);

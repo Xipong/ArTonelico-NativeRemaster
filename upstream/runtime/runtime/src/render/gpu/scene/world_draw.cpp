@@ -665,11 +665,26 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                     using Tile=scene_snapshot_batch::FieldTile<field_batch_max>;
                     const auto plan_tile=[&](scene_snapshot_batch::Rect bounds) {
                         Tile tile;
-                        for (unsigned i=0;i<size;++i)
-                            tile.include(i,scene_snapshot_batch::horizontal_slice(shapes[i].footprint,bounds));
+                        for (unsigned i=0;i<size;++i) {
+                            auto footprint=shapes[i].footprint;
+                            // Preserve exact joins across consecutive grid
+                            // bands. Tightening a clipped hull first can make
+                            // their widths differ and create extra passes.
+                            footprint.hull=false;
+                            tile.include(i,scene_snapshot_batch::horizontal_slice(footprint,bounds));
+                        }
                         return tile;
                     };
-                    const auto record_tile=[&](const Tile &plan) {
+                    const auto record_tile=[&](const Tile &planned) {
+                        Tile plan;
+                        for (unsigned i=0;i<size;++i) {
+                            auto box=planned.shapes[i];
+                            const auto &footprint=shapes[i].footprint;
+                            if (footprint.hull && !footprint.inside)
+                                box=scene_snapshot_batch::intersection(box,
+                                    scene_snapshot_batch::horizontal_slice(footprint,planned.covered));
+                            plan.include(i,box);
+                        }
                         if (!plan.samples) return;
                         const auto tile=plan.covered;
                         FieldMetadata metadata{};
