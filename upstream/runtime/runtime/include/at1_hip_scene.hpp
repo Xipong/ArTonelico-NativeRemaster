@@ -487,6 +487,7 @@ struct OrderedSource {
     using VertexView=scene_source::WorldGeometry::VertexView;
     std::shared_ptr<const VertexView::Table> vertices;
     std::shared_ptr<const VertexView::Order> authored;
+    std::shared_ptr<const scene_source::WorldNormalPrefixPlan::Weight> uniform_weights;
     std::vector<Triangle> triangles;
     struct DepthLayout {
         std::vector<VertexIndex> positions;
@@ -595,6 +596,16 @@ struct OrderedSection {
     std::size_t logical_count() const noexcept {return frozen ? frozen->authored->size() : authored_order.size();}
     void freeze_vertices(bool validated) {
         auto source=std::make_shared<OrderedSource>();
+        // A rigid section's weights are independent of triangle depth order.
+        // Certify this once while admitting its immutable source table.
+        using Weight=scene_source::WorldNormalPrefixPlan::Weight;
+        const auto weight=[](const auto &v) {return Weight{v.local[3],v.normal[3],v.q,v.uv_w};};
+        if(!vertices.empty()) {
+            const auto first=weight(vertices.front());
+            if(std::ranges::all_of(vertices,[&](const auto &v) {
+                const auto next=weight(v);return !std::memcmp(&first,&next,sizeof(first));
+            }))source->uniform_weights=std::make_shared<const Weight>(first);
+        }
         source->vertices=std::make_shared<const VertexView::Table>(std::move(vertices));
         source->authored=std::make_shared<const VertexView::Order>(std::move(authored_order));
         source->triangles=std::move(triangles);
@@ -607,7 +618,8 @@ struct OrderedSection {
     std::shared_ptr<const VertexView> vertex_window(unsigned first,unsigned count,bool carry) const {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,
-            frozen_order ? nullptr : frozen->authored,ordered_appearance ? nullptr : frozen->authored,frozen_order);
+            frozen_order ? nullptr : frozen->authored,ordered_appearance ? nullptr : frozen->authored,
+            frozen_order,frozen->uniform_weights);
     }
     scene_source::WorldVertex vertex(unsigned slot) const {
         const auto &table=vertex_table();

@@ -301,6 +301,76 @@ void shared_vertex_windows() {
     require(!prior.same_group(weights,0),"changed appearance weight reused an obsolete prefix");
 }
 
+void uniform_ordered_weights() {
+    using namespace scene_source;
+    hip_scene::OrderedSection section;
+    section.vertices.resize(12);
+    for(unsigned i=0;i<12;++i) {
+        auto &v=section.vertices[i];
+        v.local={float(i),0,1,.125f};v.normal={0,0,1,.25f};
+        v.q=.0625f;v.uv_w=-0.f;v.uv={float(i),float(i+1)};
+        section.authored_order.push_back(i);
+        if(i%3==2)section.triangles.push_back({i-2,i-1,i});
+    }
+    const auto project=[&](float direction) {
+        const hip_scene::DepthRow row{bits(direction),0,0,0};
+        section.project(std::make_shared<const hip_scene::OrderBuckets>(
+            hip_scene::OrderBounds{row,hip_scene::OrderBounds::Endpoints{bits(-20.f),bits(20.f)}}));
+    };
+    section.freeze_vertices(true);project(1.f);
+    auto first=section.vertex_window(0,9,false);
+    const std::weak_ptr<const WorldGeometry::VertexView> first_view=first;
+    const std::weak_ptr<const DeferredIndexOrder> first_order=section.frozen_order;
+    WorldNormalPrefixPlan before,after,oracle;
+    before.append_view(first);before.seal();
+    project(-1.f);
+    auto second=section.vertex_window(0,9,false);
+    after.append_view(second);after.seal();
+    require(!first->identical(*second) && before.same_group(after,0),
+        "uniform weights must share prefixes without equating different geometry orders");
+    require(!section.frozen_order->ready() && !first_order.lock()->ready(),
+        "uniform weight admission must not evaluate either depth order");
+    first.reset();
+    require(first_view.expired() && first_order.expired(),
+        "a constant normal group retained obsolete geometry or its deferred order");
+    const WorldNormalPrefixPlan::Weight expected{.125f,.25f,.0625f,-0.f};
+    oracle.append(9,[&](unsigned){return expected;});oracle.seal();
+    const auto original=oracle.resolve(0),reused=before.resolve(0),current=after.resolve(0);
+    require(original.size_bytes()==reused.size_bytes() && original.size_bytes()==current.size_bytes() &&
+        !std::memcmp(original.data(),reused.data(),original.size_bytes()) &&
+        !std::memcmp(original.data(),current.data(),original.size_bytes()),
+        "retained uniform normal rows changed exact residual or blend words");
+    require(!section.frozen_order->ready(),"normal resolution forced unrelated triangle sorting");
+    for(const bool all:{false,true}) {
+        hip_scene::OrderedSection sign;
+        sign.vertices=*section.frozen->vertices;sign.authored_order=*section.frozen->authored;
+        sign.triangles=section.frozen->triangles;
+        if(all)for(auto &vertex:sign.vertices)vertex.uv_w=0.f;
+        else sign.vertices[4].uv_w=0.f;
+        sign.freeze_vertices(true);
+        WorldNormalPrefixPlan edited;
+        edited.append_view(sign.vertex_window(0,9,false));
+        require(!before.same_group(edited,0),"signed-zero weight edit reused a bit-distinct prefix");
+    }
+    // One changed appearance weight invalidates the certificate. Its source
+    // must retain the real position/appearance ordering and normal dependency.
+    hip_scene::OrderedSection mixed;
+    mixed.vertices=*section.frozen->vertices;mixed.authored_order=*section.frozen->authored;
+    mixed.triangles=section.frozen->triangles;mixed.vertices[4].q=.75f;
+    mixed.freeze_vertices(true);
+    auto mixed_view=mixed.vertex_window(0,9,false);
+    WorldNormalPrefixPlan changed,changed_oracle;
+    changed.append_view(mixed_view);changed.seal();
+    changed_oracle.append(9,[&](unsigned i) {
+        const auto vertex=mixed_view->vertex(i);
+        return WorldNormalPrefixPlan::Weight{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
+    });changed_oracle.seal();
+    require(!before.same_group(changed,0),"a nonuniform weight edit reused the prior normal prefix");
+    const auto a=changed.resolve(0),b=changed_oracle.resolve(0);
+    require(a.size_bytes()==b.size_bytes() && !std::memcmp(a.data(),b.data(),a.size_bytes()),
+        "nonuniform weights changed their authored recurrence");
+}
+
 void independent_uv_receipts() {
     using namespace scene_source;
     auto expression=std::make_shared<WorldUvExpression>();
@@ -581,6 +651,7 @@ int main() try {
     callback_order();
     retained_uv_input_words();
     shared_vertex_windows();
+    uniform_ordered_weights();
     independent_uv_receipts();
     {
         scene_source::WorldNormalPrefixPlan plan;
