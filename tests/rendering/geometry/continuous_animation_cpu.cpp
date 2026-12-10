@@ -362,6 +362,57 @@ void hierarchy() {
     near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
 }
 
+void compound_procedural_rotation() {
+    // Different Euler triples can encode the same local orientation. A
+    // visual pose must not invent a turn between two such source poses.
+    constexpr double pi=std::numbers::pi_v<double>;
+    constexpr ps2::scene_source::VisualTime begin{39,0},end{39,16'666'667};
+    const auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{
+        {0,~0u,{}},{1,0,{}}});
+    const LocalJoint rest{{0,0,0,1},{0,0,0,0},{1,1,1,0}};
+    std::vector<LocalJoint> from(2,rest);
+    from[1].translation[0]=2;
+    for(unsigned order:{64u,128u,256u,512u,1024u,2048u}) {
+        for(bool equivalent:{false,true}) {
+            auto to=from;
+            to[0].euler=equivalent ? Vector{float(pi),float(pi),float(pi),0} :
+                Vector{float(pi/2),float(pi/2),0,0};
+            const auto first=compose_joint(from[0],{},identity,identity,order);
+            const auto last=compose_joint(to[0],{},identity,identity,order);
+            const auto child=compose_joint(to[1],{},last.world,last.normal,order);
+            const auto pose=std::make_shared<VisualSkeletonPose>(topology,to,
+                std::vector<JointTransform>{last,child},identity,order,AnimationClock{},end,
+                std::nullopt,from,begin);
+            ps2::scene_source::WorldDraw draw;
+            draw.animation=pose;draw.animation_joint=0;
+            auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+            auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
+            skin->joints[0]={pose,1,identity,{39,-1}};
+            program->skin=skin;draw.program=program;
+            for(unsigned step=0;step<=8;++step) {
+                const auto time=end.time_ns*step/8;
+                const auto result=ps2::visual_state::evaluate(draw,{39,time});
+                if(!result.skin)throw std::runtime_error("compound rotation lost its child skin");
+                const auto &m=result.model;
+                if(step==0 && m!=first.world)throw std::runtime_error("left procedural pose changed");
+                if(step==8 && m!=last.world)throw std::runtime_error("right procedural pose changed");
+                if(step==8 && (*result.skin)[0]!=child.world)throw std::runtime_error("right skin pose changed");
+                const auto expected_angle=equivalent ? 0. : (2*pi/3)*double(time)/end.time_ns;
+                near(m[0][0]+m[1][1]+m[2][2],1.+2.*std::cos(expected_angle),
+                     "compound procedural orientation did not follow one shortest arc");
+                const auto &p=(*result.skin)[0][3];
+                near(std::sqrt(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]),2,
+                     "compound procedural rotation changed child bone length");
+                if(equivalent) {
+                    near(p[0],2,"equivalent Euler endpoints invented a child swing");
+                    near(p[1],0,"equivalent Euler endpoints invented a child swing");
+                    near(p[2],0,"equivalent Euler endpoints invented a child swing");
+                }
+            }
+        }
+    }
+}
+
 void parent_coefficients() {
     constexpr ps2::scene_source::VisualTime first{9,0},last{9,100};
     auto turn=identity;
@@ -717,6 +768,6 @@ void same_time_publications() {
 }
 int main() {
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();irregular_clip_timing();early_publication();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();irregular_clip_timing();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }
