@@ -8,7 +8,7 @@
 
 ## Исходный автор
 
-[`instrument_display_units.py`](../../../tools/instrument_display_units.py)
+[`native_graphics_plan.py`](../../../tools/native_graphics_plan.py)
 связывает publisher `0x33ef60` с
 [`at1_display_source::publish`](../../../upstream/runtime/runtime/include/at1_display_source.hpp).
 Проверяйте retail ELF, исходные тела `0x183cfc`, `0x106320`, `0x10682c`, три
