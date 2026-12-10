@@ -107,6 +107,25 @@ vec4 world_unskinned_clip(uint index) {
     return world_clip(local);
 }
 
+// Non-model triangle neighbors only contribute clip Z/W (near-plane test,
+// native depth origin and flat-depth proof). Keep the exact multiply/add
+// grouping of model_product while omitting its unused final X/Y rows.
+vec2 world_product_zw(mat4 matrix, vec4 value) {
+    precise vec2 sum=matrix[0].zw*value.x;
+    sum=sum+matrix[1].zw*value.y;
+    sum=sum+matrix[2].zw*value.z;
+    sum=sum+matrix[3].zw*value.w;
+    return sum;
+}
+vec4 world_field_neighbor_depth(uint index) {
+    precise vec4 local=world_local_vec4(index*4u);
+    if(QMAP_BILLBOARD)
+        return vec4(0.0,0.0,world_product_zw(qmap_chart,model_product(world_view.model,local)));
+    precise vec4 source=local;
+    if(separate_field_model) source=model_product(world_view.model,local);
+    return vec4(0.0,0.0,world_product_zw(world_field_chart,source));
+}
+
 // The covered field only consumes the neighbors' Z/W. The identity model
 // and unit local W are certified with the immutable pose and geometry. Test
 // the composed, sampled chart's bits so tilted axes and subnormal cross
@@ -565,9 +584,13 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
             if(source_index!=first_index) {first=qmap_neighbor_depth(first_index);}
             if(source_index!=second_index) {second=qmap_neighbor_depth(second_index);}
             if(source_index!=third_index) {third=qmap_neighbor_depth(third_index);}
+        } else if(!modeled && !particle) {
+            if(source_index!=first_index) {first=world_field_neighbor_depth(first_index);}
+            if(source_index!=second_index) {second=world_field_neighbor_depth(second_index);}
+            if(source_index!=third_index) {third=world_field_neighbor_depth(third_index);}
         } else {
             if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
-            if((!modeled && !particle) || model_clip) {
+            if(model_clip) {
                 if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
                 if(source_index!=third_index) {third=lit_provoking ? other.clip : world_unskinned_clip(third_index);}
             }
