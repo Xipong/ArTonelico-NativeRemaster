@@ -37,11 +37,16 @@ void indirect_load_pose(uvec4 offsets) {
         indirect_pose4(i+9u),indirect_pose4(i+10u),indirect_pose4(i+11u),
         indirect_pose4(i+12u).xyz,indirect_poses[i+12u].w,
         floatBitsToUint(indirect_pose4(i+13u)));
+    if(world_has_field_chart()) return;
     uint j=offsets.y/4u;
-    world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+4u),
-        indirect_camera_matrix(j+8u),
-        mat3x4(uintBitsToFloat(indirect_cameras[j+12u]),uintBitsToFloat(indirect_cameras[j+13u]),
-               uintBitsToFloat(indirect_cameras[j+14u])),indirect_cameras[j+15u]);
+    world_camera.chart_flags=indirect_cameras[j+15u];
+    if(world_shared_model_axes()) world_camera.identity_chart=indirect_camera_matrix(j+8u);
+    if(world_shared_identity()) return;
+    world_camera.view=indirect_camera_matrix(j);
+    world_camera.projection=indirect_camera_matrix(j+4u);
+    if(world_shared_billboard_axes())
+        world_camera.projected_axes=mat3x4(uintBitsToFloat(indirect_cameras[j+12u]),
+            uintBitsToFloat(indirect_cameras[j+13u]),uintBitsToFloat(indirect_cameras[j+14u]));
 #endif
 }
 

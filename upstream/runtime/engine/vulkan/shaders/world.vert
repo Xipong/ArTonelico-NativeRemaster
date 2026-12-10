@@ -20,7 +20,19 @@ void main() {
     emit_raster_vertex(unlit_model_triangle(uint(gl_VertexIndex),0u,false,false));
 #else
     world_view=world_view_uniform;
-    world_camera=world_camera_uniform;
+    // The packed object chart needs no camera reads. A shared identity
+    // chart needs only the certified matrix, not its raw operands.
+    if(!world_has_field_chart()) {
+        world_camera.chart_flags=world_camera_uniform.chart_flags;
+        if(world_shared_model_axes())
+            world_camera.identity_chart=world_camera_uniform.identity_chart;
+        if(!world_shared_identity()) {
+            world_camera.view=world_camera_uniform.view;
+            world_camera.projection=world_camera_uniform.projection;
+            if(world_shared_billboard_axes())
+                world_camera.projected_axes=world_camera_uniform.projected_axes;
+        }
+    }
 #ifdef AT1_COVERED_FIELD
     if(world_view.parameters.z>=0.0)qmap_chart=world_billboard_chart();
     emit_raster_vertex(world_vertex_output(WorldIndex(source_index),0u,uint(gl_VertexIndex),true));
