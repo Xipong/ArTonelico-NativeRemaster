@@ -34,14 +34,14 @@ void geometry(std::uint32_t text){
     st16(text+22,352);st16(text+24,368);st16(text+28,16);
     st16(text+174,100);st16(text+176,100);st8(text+30,13);
 }
-Bytes without_breaks(const Bytes &b){
+Bytes without_breaks(const Bytes &b,Grammar grammar){
     Bytes result;
     for(std::size_t i=0;i+1<b.size();){
         if(b[i]>=128){result.insert(result.end(),b.begin()+i,b.begin()+i+2);i+=2;continue;}
-        if(auto token=story_alternate(b,i,3)) {
+        if(auto token=story_alternate(b,i,grammar)) {
             result.insert(result.end(),token.raw.begin(),token.raw.end());i+=token.raw.size();continue;
         }
-        const auto token=at1_story_controls::parse(b,i);check(bool(token),"layout token admission");
+        const auto token=at1_story_controls::parse(b,i,grammar);check(bool(token),"layout token admission");
         if(token.kind!=at1_story_controls::Kind::newline)result.insert(result.end(),b.begin()+i,b.begin()+i+token.consumed);
         i+=token.consumed;
     }
@@ -55,7 +55,7 @@ LayoutResult all_layouts(){
             auto s=plan_layout(t,layout_text);
             check(s.metric&&s.d==352&&s.h==368&&s.v==16,"planner geometry drift");
             check(s.layout.back()==0&&s.layout.size()<=4096&&s.offsets.size()==s.advances.size(),"layout capacity/NUL/metric vectors");
-            check(without_breaks(s.layout)==without_breaks(t.replacement),"planner changed retained editorial/control bytes beyond CR insertion");
+            check(without_breaks(s.layout,t.grammar)==without_breaks(t.replacement,t.grammar),"planner changed retained editorial/control bytes beyond CR insertion");
             unsigned operations=0;
             for(std::size_t i=0;i+1<t.replacement.size();){
                 if(t.replacement[i]>=128){++operations;i+=2;continue;}
@@ -179,7 +179,8 @@ int main(int argc,char **argv){try{
     const unsigned ui_templates=argc==11?std::stoul(argv[10]):1;
     NativeFontConfig font{std::filesystem::u8path(argv[6]),"Rounded Mplus 1c Medium",500,20,19};font.proportional=true;
     const auto configure_start=std::chrono::steady_clock::now();
-    const bool admitted=configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),std::filesystem::u8path(argv[5]),Mode::present,font,why);
+    const bool admitted=retail_story_fixture::configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),
+                                                       std::filesystem::u8path(argv[5]),Mode::present,font,why);
     const double configure_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-configure_start).count();
     if(mode=="reject-checksum"){
         check(!admitted&&why=="package checksum drift"&&config.targets.empty()&&kernel::allocations==0,"checksum refusal contract");
@@ -224,7 +225,8 @@ int main(int argc,char **argv){try{
     baseline(c);c.r[4].w[0]=input;nochange(c,0x131440);c.r[4].w[0]=input+2;nochange(c,0x131440);
     std::cout<<"{\"case\":\"full_package_admission\",\"targets\":"<<config.targets.size()<<",\"dialogues\":"<<dialogues<<",\"choices\":"<<choices<<",\"ui_rows\":"<<ui_rows<<",\"owned_font_glyphs\":"<<glyphs.size()<<",\"ELF_PT_LOAD_segments\":"<<segments.size()<<",\"pool_bytes\":"<<config.blob.size()<<",\"heap_allocations\":"<<kernel::allocations<<",\"core_configure_seconds\":"<<configure_seconds<<",\"CS30_not_rasterized\":true,\"layouts_pass\":"<<(layouts.failed==0?"true":"false")<<",\"no_window\":true,\"game_booted\":false,\"dynamic_game_geometry_or_GS_verified\":false}\n";
     check(layouts.passed==dialogues&&layouts.failed==0,"full story standard narrow layout gate failed; see LAYOUT_FAIL IDs above");
-    check(!configure(std::filesystem::path{},std::filesystem::path{},std::filesystem::path{},Mode::present,font,why),"hot core reconfigure admitted");
+    check(!ps2::at1_text::configure({},std::span<const std::uint8_t>(elf),{},Mode::present,font,why),"hot core reconfigure admitted");
+    check(why=="configure is cold-boot/process-once; hot toggle refused","hot core refusal reason");
     check(!at1_ui_text::configure({},elf,Mode::present,font,why),"hot UI reconfigure admitted");
     std::cout<<(campaign?"CAMPAIGN_NATIVE_WINDOWS_GATE":"FULL_OPENING_NATIVE_WINDOWS_GATE")<<" PASS; actual canonical core/font/UI/story controls; controlled RAM/heap/parser boundary, not game or native outcome execution\n";
     return 0;
