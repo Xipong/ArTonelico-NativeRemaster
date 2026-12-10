@@ -16,8 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from native_compilation_fixture import compilation
-from ui_source_oracle import ui_features
+from native_compilation_fixture import compilation, emit_features
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -57,8 +56,12 @@ class NativeSystemPageTests(unittest.TestCase):
             self.skipTest('exact ELF and AT1_SYSTEM_MENU_GENERATED required for real consumers')
         profile = ui.load_profile()
         image = profile.validate(elf.read_bytes())
-        original = compilation('text',raw=generated,elf=elf).original
-        emitted, _ = ui_features(raw=generated,elf=elf)
+        source = compilation('text',raw=generated,elf=elf)
+        original = source.original
+        modes = ('fastboot', 'text', 'ui_text')
+        # Admit the production texture-loader continuation while retaining
+        # the ordinary source-side chrome oracle and controlled GPU leaves.
+        emitted, _ = emit_features(source, elf, modes, stages=(*modes, 'screen'))
         sources = {f'unit_{unit}.cpp': original[f'unit_{unit}.cpp'].decode()
                    for unit in ('0001', '0005', '0006', '0007', '0008', '000C', '000E', '0011', '0012', '0073', '00B5')}
         native_sources = {**sources, **{name: emitted[name].decode()

@@ -4,6 +4,14 @@
 #include "at1_texture_labels.hpp"
 
 namespace ps2::at1_system_menu {
+inline unsigned cold_chrome_descriptor(unsigned texture) {
+    using namespace at1_texture_manager;
+    const auto address=indexed_descriptor(texture);
+    if(surface_index(address) || address==at1_glyph_cache::descriptor ||
+       ld16(address+82)==1 || image_ready(address))return 0;
+    return address;
+}
+
 // This native page uses the same immutable texture owners and ordered screen
 // consumer as game sprites. It does not create guest widgets or GIF packets.
 inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprite> sprites) {
@@ -20,10 +28,10 @@ inline void submit_chrome(Cpu &c,std::span<const ::at1::pc_settings::ChromeSprit
                 else at1_texture_manager::select_palette(descriptor,bank);
             }
         }
-        at1_texture_manager::ensure(c,descriptor,false,0);
+        at1_texture_manager::ensure(c,descriptor,false,0,0,0x1163e4);
         if(ld16(descriptor+16)) {
             const auto bank=ld16(descriptor+304);
-            at1_texture_manager::ensure(c,descriptor,true,bank);
+            at1_texture_manager::ensure(c,descriptor,true,bank,0,0x1163e4);
             st16(descriptor+306,bank);
         }
         auto draw=at1_ui_screen::make(at1_ui_screen::Writer::sprite,unsigned(s.texture));

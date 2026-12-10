@@ -273,11 +273,23 @@ void service() {
 }
 }
 
+namespace {
+constexpr unsigned cold_config_descriptor=0xadeae0+107*320;
+unsigned cold_config_loads{};
+}
 namespace gen {
 void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
     using namespace ps2;
     (void)depth;
-    if (unit == 0x0001 && entry == 391) {
+    if (unit == 3 && c.r[31].w[0]==0x1163e4 && menu::chrome_cold_descriptor.load()) {
+        // The real emitted guest call must precede all paint commands. The
+        // existing named-loader oracle covers parser/I/O internals separately.
+        check(c.r[4].d[0]==cold_config_descriptor && ld16(cold_config_descriptor+82)==0,
+              "native System requested the wrong cold named texture");
+        ++cold_config_loads;
+        st16(cold_config_descriptor+82,1);
+        c.r[4].d[0]=0;c.r[8].d[0]=0xdeadbeef;
+    } else if (unit == 0x0001 && entry == 391) {
         check(frame < frames.size(), "System did not return at scripted cancel");
         if (expected_page) service();
         const auto input = at1_system_page_binding.input;
@@ -651,7 +663,14 @@ int main(int argc, char **argv) {
             {16384,4},{0,0},{16384,0},{0,6}, // Screen -> PC -> to original parent
             {8192,0},{0,0},{16384,0},{0,6}, // reopen and cancel child
             {16384,6}}); // original parent cancel => original cleanup and return
+        const char cold_name[]="res/TIM/config/AT_CONFIG_MOJI.tm2";
+        ps2::copy_to_ram(cold_config_descriptor+40,cold_name,sizeof cold_name);
+        ps2::st16(cold_config_descriptor+82,0);
+        menu::chrome_cold_descriptor=+[](unsigned index)->unsigned {
+            return index==107 && ps2::ld16(cold_config_descriptor+82)!=1 ? cold_config_descriptor : 0;
+        };
         wrapper(true);
+        check(cold_config_loads==1,"native System did not call the cold loader exactly once");
         check(saw_pc_entry && saw_pc_title && pc_entry_plates && native_canvases>30,
               "native System entry or child captions were not published");
         check(begins == 2 && cancels == 2 && applied == 2 && keeps == 1 && focus_rollbacks == 1,
@@ -662,7 +681,10 @@ int main(int argc, char **argv) {
         // title Options caller. No title action dispatcher or save loader runs.
         saw_pc_entry=saw_pc_title=false;
         frames={{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
+        ps2::st16(cold_config_descriptor+82,0); // cold title after prior owner retirement
         wrapper(true,true,true);
+        check(cold_config_loads==2,"title Options did not reload its retired atlas");
+        menu::chrome_cold_descriptor=nullptr;
         check(saw_pc_entry&&saw_pc_title,"title Options lost PC child page");
         // Pending begin across reset is invalidated in the guest header and host
         // mailbox; the original parent is drawable/cancellable afterwards.
