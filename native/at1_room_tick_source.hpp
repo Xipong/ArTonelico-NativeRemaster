@@ -99,6 +99,14 @@ inline void restore_extent(std::uint32_t object, std::uint32_t address) {
     changed(object, true);
 }
 
+inline void publish_extent(std::uint32_t object) {
+    at1_room_volume_index::index.changed(object);
+}
+
+inline void restore_source(Cpu& c, std::uint32_t object, unsigned offset) {
+    restore_extent(object, c.r[29].w[0] + offset);
+}
+
 inline void translate_extent(Cpu& c, std::uint32_t object, std::uint32_t dx, std::uint32_t dz, std::uint32_t dy) {
     at1_room_geometry::translate(object, c.fcr31, dx, dz, dy);
     at1_room_volume_index::index.changed(object);

@@ -55,6 +55,7 @@ def native_rules_source(rules):
 def field(plan, data):
     image = retail_image(data)
     membership(plan, image)
+    geometry(plan, image)
     plan.assets[COVERAGE] = native_rules_source(coverage_rules(image)).encode()
     plan.include(0x1a3b4c, image.u32(0x1a3b4c), COVERAGE)
     for pc, end, method in (
@@ -153,3 +154,77 @@ def membership(plan, image):
         load(pc, 'slot', 18)
     for pc in (0x1b2904, 0x1b2948, 0x1b2a1c):
         plan.discard(pc, image.u32(pc))
+
+
+# These registers point to constructed room objects. Descriptors and actors
+# also have fields at these displacements, so bind only the selected operands.
+EXTENTS = (
+    (0x1b8ea0, 0x1b8f18, (4,)),
+    (0x1b9650, 0x1b9fd0, (18,)),
+    (0x1ba518, 0x1ba734, (4, 18)),
+    (0x1ba734, 0x1ba7f4, (18,)),
+    (0x1ba858, 0x1bac24, (2, 18, 19)),
+    (0x1bac24, 0x1bad5c, (18, 19)),
+    (0x1bafec, 0x1bb0fc, (16,)),
+    (0x1bca88, 0x1bcc60, (4,)),
+    (0x1bcc60, 0x1bcf9c, (4,)),
+    (0x1bd1f8, 0x1bd2ec, (4,)),
+    (0x1bd2ec, 0x1bd4d4, (4,)),
+    (0x1bd4d4, 0x1bd6ac, (4, 5)),
+    (0x1bd6ac, 0x1bd84c, (4,)),
+    (0x1bd9c4, 0x1bda10, (4,)),
+    (0x1bdb48, 0x1bdc5c, (16,)),
+    (0x1bdfd8, 0x1be210, (16,)),
+    (0x1be910, 0x1bed44, (19,)),
+    (0x1c0848, 0x1c09ac, (19,)),
+    (0x1c3798, 0x1c3dec, (16,)),
+    (0x1c4098, 0x1c48b4, (16, 17)),
+    (0x1c8e94, 0x1c9140, (4,)),
+    (0x1c956c, 0x1c9624, (17,)),
+    (0x2f00d0, 0x2f02ec, (18,)),
+    (0x2f02ec, 0x2f0568, (20,)),
+    (0x2f0568, 0x2f0978, (17,)),
+)
+
+
+def geometry(plan, image):
+    header = 'at1_room_tick_source.hpp'
+    owner, tick = 'ps2::at1_room_geometry::', 'ps2::at1_room_tick_source::'
+    planes = {4: 'Left', 8: 'Near', 12: 'Bottom', 16: 'Right', 20: 'Far', 24: 'Top'}
+    for first, end, registers in EXTENTS:
+        for pc in range(first, end, 4):
+            word = image.u32(pc)
+            op, base, offset = word >> 26, word >> 21 & 31, word & 0xffff
+            if base not in registers or offset not in planes:
+                continue
+            args = (f'word:{base}', 'symbol:' + owner + 'Plane::' + planes[offset])
+            operand = ('floatword:' if op in (49, 57) else 'word:') + str(word >> 16 & 31)
+            if op in (35, 49):  # LW / LWC1
+                plan.instruction(pc, word, header, owner + 'word', *args, result=operand)
+            elif op in (43, 57) and first in (0x1ba518, 0x1ba858):  # SW / SWC1 on moving doors
+                plan.instruction(pc, word, header, tick + 'write_extent', *args, operand)
+    for pc, obj in ((0x1ba734, 18), (0x1bac20, 18), (0x1bac20, 19)):
+        plan.before(pc, image.u32(pc), header, tick + 'publish_extent', f'word:{obj}')
+
+    # The seven-instruction prologue has already run. Preserve the three
+    # original resume labels without writing the last plane back to guest RAM.
+    plan.replace(0x1b8f34, 0x1b8f8c, image.u32(0x1b8f34), header, owner + 'construct_source',
+                 'cpu', 'word:16', 'word:17', result='jump:001B9014', budget=29)
+    for first, end in ((0x1b8f8c, 0x1b8fd0), (0x1b8fd0, 0x1b9014)):
+        plan.skip(first, end, image.u32(first), 0x1b9014)
+    plan.discard(0x1b9014, image.u32(0x1b9014))
+    for first, end, method, args in (
+            (0x1baee0, 0x1bafb4, 'apply_motion', ()),
+            (0x1bd878, 0x1bd8c0, 'translate_extent', ('floatword:20', 'floatword:21', 'floatword:22'))):
+        plan.replace(first, end, image.u32(first), header, tick + method, 'cpu', 'word:16', *args,
+                     result=f'jump:{end:08X}', budget=(end - first) // 4)
+
+    for first, end, obj, stack in ((0x1c3710, 0x1c378c, 16, 68), (0x1c4010, 0x1c4098, 16, 84),
+                                    (0x1c4098, 0x1c4114, 17, 708)):
+        plan.replace(first, end, image.u32(first), header, owner + 'snapshot_source',
+                     'cpu', f'word:{obj}', f'constant:{stack:X}', 'pc', f'constant:{end:X}',
+                     result=f'select:{end:08X}')
+    for first, obj, stack in ((0x1c3dec, 16, 68), (0x1c48b4, 16, 84), (0x1c48e4, 17, 708)):
+        end = first + 48
+        plan.replace(first, end, image.u32(first), header, tick + 'restore_source',
+                     'cpu', f'word:{obj}', f'constant:{stack:X}', result=f'jump:{end:08X}', budget=12)
