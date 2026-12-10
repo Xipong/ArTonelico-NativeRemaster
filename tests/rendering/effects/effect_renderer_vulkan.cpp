@@ -23,9 +23,9 @@ constexpr Pixel red{255,0,0,255},blue{0,0,255,255};
 struct Texture {
     At1VkTexture texture{};
     At1VkTexture view{};
-    Texture(At1VkDevice d, At1VkTextureFormat format, At1VkTextureUsage usage) {
+    Texture(At1VkDevice d, At1VkTextureFormat format, At1VkTextureUsage usage,unsigned extent=side) {
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-        desc.size={side,side,1}; desc.format=format; desc.usage=usage;
+        desc.size={extent,extent,1}; desc.format=format; desc.usage=usage;
         texture=at1VkDeviceCreateTexture(d,&desc); assert(texture);
         if (usage&(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding|At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_DepthStencilAttachment)) {
             view=at1VkTextureAddRef(texture); assert(view);
@@ -717,9 +717,9 @@ void exercise_arbitrary_output(At1VkDevice device) {
             assert(clear.encode(encoder,{target.color,target.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
             assert(renderer.record_at(encoder,*latest,time,target));
             assert(tick==authored_tick);
-            // Source sprite coordinates truncate to sixteenths of a pixel;
-            // raster coverage is evaluated at the independent pixel centers.
-            const double first=std::floor(30.0*double(time)/1e9*16.0)/16.0;
+            // A translated axis-aligned sprite follows fractional visual
+            // coordinates between exact source endpoints.
+            const double first=30.0*double(time)/1e9;
             std::array<Pixel,side*side> expected;
             for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
                 expected[y*side+x]=double(x)+.5>=first && double(x)+.5<first+2 ? indexed_red : black;
@@ -728,6 +728,62 @@ void exercise_arbitrary_output(At1VkDevice device) {
         }
     }
     std::cout<<"arbitrary output: "<<outputs<<" Vulkan readbacks at 70/117/170 Hz against 60 Hz author\n";
+}
+
+void exercise_subpixel_hse_translation(At1VkDevice device) {
+    // Magnify the logical chart so the old 1/16-pixel source grid is visible
+    // in the readback. Two adjacent parts must translate as one silhouette.
+    constexpr unsigned scale=32,extent=side*scale;
+    constexpr Pixel black{0,0,0,255},indexed_red{248,0,0,255},indexed_green{0,248,0,255};
+    gpu::EffectRenderer renderer;
+    gpu::Painter clear;
+    assert(renderer.init(device,gpu::NearDepth::large));
+    assert(clear.init(device,gpu::NearDepth::large));
+    const auto usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    const Texture color(device,gpu::Painter::color_format,usage,extent);
+    const Texture depth(device,gpu::Painter::depth_format,
+        At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc,extent);
+    const gpu::EffectTarget target{color.view,depth.view,nullptr,extent,extent,255};
+    auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
+    atlas->indices.resize(atlas->width*atlas->height,1);atlas->palette[1]=0x001f;
+    auto green=std::make_shared<at1::hse_source::IndexedImage>(*atlas);green->palette[1]=0x03e0;
+    auto pose=std::make_shared<at1::hse_source::Pose>();
+    pose->parts={{.offset=28,.image=8,.width=2,.height=side,.x=128,.y=128,.x_scale=4096,.y_scale=4096},
+                 {.offset=36,.image=9,.width=2,.height=side,.x=130,.y=128,.x_scale=4096,.y_scale=4096}};
+    author::Group source;
+    source.owner=0xcafe32;source.lifetime=1;source.generation=1;source.visual_epoch=1;
+    source.surfaces.push_back({{0,0,side,side}});
+    source.images={{8,author::Image::Indexed{atlas},1},{9,author::Image::Indexed{green},1}};
+    author::Material material;material.depth_write=true;
+    source.passes.emplace_back(author::HseDraw{0,pose,{{32,-8}},100,material,0,{}});
+    const auto left=renderer.prepare(source,target,{0,255,255});assert(left);
+    std::get<author::HseDraw>(source.passes.front()).transform.origin.x16=34;
+    source.time_ns=tick_ns;
+    const auto right=renderer.prepare(source,target,{0,255,255});assert(right);
+    const auto render=[&](const gpu::EffectRenderer::Recording &recording,std::optional<std::int64_t> time) {
+        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
+        assert(clear.encode(encoder,{target.color,target.depth,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        assert(time ? renderer.record_at(encoder,recording,*time,target) : renderer.record(encoder,recording));
+        auto result=vulkan_test::read_attachments<Pixel>(device,encoder,extent,extent,color.texture,depth.texture);
+        at1VkEncoderRelease(encoder);
+        return result;
+    };
+    const auto original_left=render(*left,{}),original_right=render(*right,{});
+    const auto uncovered=original_left.depth[0],covered=original_left.depth[2*scale];
+    assert(uncovered!=covered);
+    for(unsigned phase=0;phase<=4;++phase) {
+        const auto result=render(*right,phase*tick_ns/4);
+        const auto first=2*scale+phase,split=first+2*scale,last=split+2*scale;
+        for(unsigned y=0;y<extent;++y)for(unsigned x=0;x<extent;++x) {
+            const auto i=y*extent+x;
+            const auto expected=x<first || x>=last ? black : x<split ? indexed_red : indexed_green;
+            assert(result.color[i]==expected);
+            assert(result.depth[i]==(x>=first && x<last ? covered : uncovered));
+        }
+        if(phase==0)assert(result.color==original_left.color && result.depth==original_left.depth);
+        if(phase==4)assert(result.color==original_right.color && result.depth==original_right.depth);
+    }
+    std::cout<<"subpixel HSE translation: five RGBA/depth phases, exact endpoints, no shared-edge gap\n";
 }
 
 void exercise_resident_working_set(At1VkDevice device) {
@@ -1258,6 +1314,7 @@ int main([[maybe_unused]] int argc,[[maybe_unused]] char **argv) {
     exercise_sprite_publication(device);
     exercise_sprite_identity(device);
     exercise_arbitrary_output(device);
+    exercise_subpixel_hse_translation(device);
     exercise_internal_coverage_snapshot(device);
     exercise_resident_working_set(device);
     exercise_sampler_images(device);
