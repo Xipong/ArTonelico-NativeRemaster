@@ -881,10 +881,12 @@ struct SkeletonSample : JointPathCache {
     float phase{};
     bool exact{},overridden{},clocks_ready{};
     JointTransform root;
+    std::optional<double> cursor;
 
     std::uint64_t timeline{};
     std::int64_t event_time{};
     std::size_t event{};
+    std::optional<double> event_cursor;
     std::optional<Matrix> parent;
     std::optional<ParentMotion::Coefficients> parent_coefficients;
 };
@@ -968,6 +970,7 @@ public:
     std::unique_ptr<Reader> make_reader() const override {
         return std::make_unique<SkeletonReader<VisualSkeletonPose>>(*this);
     }
+    const AnimationClock &clock() const noexcept {return clock_;}
     // Clip activation and the object's root trajectory are independent owners.
     // A previous clip may still be active while the root already moves toward
     // its next key. Keep that root motion when selecting an earlier clip event.
@@ -976,23 +979,27 @@ public:
         return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal,parent_override);
     }
     bool sample_cached(SkeletonSample &cache,std::int64_t game_time_ns,unsigned joint,Matrix &world,
-                       Matrix &normal,const Matrix *parent_override=nullptr) const {
+                       Matrix &normal,const Matrix *parent_override=nullptr,
+                       std::optional<double> cursor={}) const {
         if(joint>=exact_->size() || !topology_ || source_time_.time_ns<0)return false;
         if(game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to)) {
             const auto &row=exact_->at(joint,cache.exact_paths);
             world=row.world;normal=row.normal;return true;
         }
         const bool same_parent=parent_override ? cache.overridden && cache.root.world==*parent_override : !cache.overridden;
-        if(cache.pose!=publication_ || cache.time!=game_time_ns || !same_parent) {
+        if(cache.pose!=publication_ || cache.time!=game_time_ns || !same_parent || cache.cursor!=cursor) {
             cache.pose=publication_;
+            cache.cursor=cursor;
             const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
             const auto time=std::max(game_time_ns,first);
             cache.phase=visual_state::phase(previous_time_,source_time_,game_time_ns);
             cache.root.world=parent_override ? *parent_override : parent_.sample(game_time_ns,cache.parent_coefficients);
             cache.root.normal=cache.root.world;cache.root.normal[3]=origin;
             cache.overridden=parent_override!=nullptr;
+            const bool exact_cursor=cursor ? *cursor==double(clock_.frame) :
+                clock_.rate==0. || time==source_time_.time_ns;
             cache.exact=cache.phase==1.f && cache.root.world==parent_.to &&
-                (!clock_.clip || clock_.rate==0. || time==source_time_.time_ns);
+                (!clock_.clip || exact_cursor);
             // A selected joint can be completely source-owned, or outside
             // the hierarchy. Do not prepare the clip clock until a joint
             // actually needs one of its animated channels.
@@ -1016,7 +1023,8 @@ private:
             if(!cache.clocks_ready) {
                 const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
                 const auto time=std::max(cache.time,first);
-                const auto frame=double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
+                const auto frame=cache.cursor ? *cache.cursor :
+                    double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
                 clock_.clip->visual_clocks(frame,cache.clocks);
                 cache.interval={};
                 cache.clocks_ready=true;
@@ -1075,6 +1083,26 @@ public:
             auto event=numeric;
             if(event!=events_.begin() && event->discrete && game_time_ns<event->activation.time_ns)--event;
             cache.event=std::size_t(event-events_.begin());
+            cache.event_cursor.reset();
+            // The interval is bounded by the actual pose publications, not
+            // by an assumed 60 Hz update. A repeated cursor is a known hold;
+            // a consecutive cursor traverses exactly one authored clip step.
+            // Keep the existing event policy for seeks, clip switches, clock
+            // mode changes and topology cuts, and the unbounded clip reader
+            // for samples outside a pair of observed keys.
+            if(event==numeric && !numeric->discrete && numeric!=events_.begin() &&
+               game_time_ns<numeric->activation.time_ns) {
+                const auto &left=*(numeric-1);
+                const auto &a=left.pose->clock(),&b=numeric->pose->clock();
+                if(a.clip && a.clip==b.clip && a.start_ns==b.start_ns && a.rate==b.rate &&
+                   b.frame>=a.frame && b.frame-a.frame<=1u &&
+                   visual_state::ordered(left.activation,numeric->activation) &&
+                   game_time_ns>=left.activation.time_ns) {
+                    const auto alpha=double(game_time_ns-left.activation.time_ns)/
+                        double(numeric->activation.time_ns-left.activation.time_ns);
+                    cache.event_cursor=double(a.frame)+alpha*double(b.frame-a.frame);
+                }
+            }
             if(visual_state::ordered(numeric->parent.begin,numeric->parent.end))
                 cache.parent=numeric->parent.sample(game_time_ns,cache.parent_coefficients);
             else cache.parent.reset();
@@ -1083,7 +1111,7 @@ public:
         }
         const auto &pose=events_[cache.event].pose;
         return pose && pose->sample_cached(cache,game_time_ns,joint,world,normal,
-                                           cache.parent ? &*cache.parent : nullptr);
+                                           cache.parent ? &*cache.parent : nullptr,cache.event_cursor);
     }
 };
 
