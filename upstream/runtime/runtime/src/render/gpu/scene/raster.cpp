@@ -480,7 +480,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
         (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35)|
         (std::uint64_t(repeat_modulate)<<36)|(std::uint64_t(covered_repeat)<<37)|(std::uint64_t(paired)<<38)|(std::uint64_t(literal)<<40);
-    if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
+    if(const auto found=g_gpu.pc_pipelines.find(key))return found;
 
     // An unused secondary blend source leaves the first output untouched.
     // Keep a single fragment interface per device; the actual blend factors

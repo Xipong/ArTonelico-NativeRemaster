@@ -189,6 +189,33 @@ constexpr unsigned shader_world_path(WorldPath path) {
     return path==WorldPath::none ? 4u : unsigned(path);
 }
 
+// Draw-time PC pipeline index. Encoders alternate between few materials, so a
+// direct-mapped front answers repeated selections without a bucket division or
+// chain walk. The map owns every pipeline; clear() drops both views together.
+class PcPipelineCache {
+    struct Slot { std::uint64_t key{}; At1VkRenderPipeline pipeline{}; };
+    std::unordered_map<std::uint64_t,At1VkRenderPipeline> pipelines_;
+    std::array<Slot,64> recent_{};
+    static unsigned slot(std::uint64_t key) noexcept {
+        return unsigned((key*0x9e3779b97f4a7c15ull)>>58);
+    }
+public:
+    At1VkRenderPipeline find(std::uint64_t key) {
+        auto &recent=recent_[slot(key)];
+        if (recent.pipeline && recent.key==key) return recent.pipeline;
+        const auto found=pipelines_.find(key);
+        if (found==pipelines_.end() || !found->second) return nullptr;
+        recent={key,found->second};
+        return found->second;
+    }
+    void emplace(std::uint64_t key,At1VkRenderPipeline pipeline) {
+        if (pipelines_.emplace(key,pipeline).second) recent_[slot(key)]={key,pipeline};
+    }
+    auto begin() {return pipelines_.begin();}
+    auto end() {return pipelines_.end();}
+    void clear() {pipelines_.clear();recent_={};}
+};
+
 struct Gpu {
     Context *ctx = nullptr;
     At1VkDescriptorSetLayout render_layout = nullptr;
@@ -236,7 +263,7 @@ struct Gpu {
     std::array<std::unordered_map<std::uint64_t,At1VkRenderPipeline>,world_path_count> world_pipelines;
     const char *pc_color_entry{};
     const char *pc_depth_entry{};
-    std::unordered_map<std::uint64_t,At1VkRenderPipeline> pc_pipelines;
+    PcPipelineCache pc_pipelines;
     bool pc_dual_source{};
 };
 extern Gpu g_gpu;
