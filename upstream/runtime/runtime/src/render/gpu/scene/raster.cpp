@@ -407,11 +407,12 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
 }
 
 At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader) {
-    const bool world=field==FieldPipeline::gather_world;
+    const bool stock=field==FieldPipeline::gather_world_stock;
+    const bool world=stock || field==FieldPipeline::gather_world;
     const bool gather=world || field==FieldPipeline::gather || field==FieldPipeline::gather_d32;
     const bool ordered=field==FieldPipeline::ordered;
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-    fragment.entryPoint=sv(world ? "fs_world_feedback_capture" : ordered ? "fs_field_ordered" :
+    fragment.entryPoint=sv(stock ? "fs_world_feedback_capture_stock" : world ? "fs_world_feedback_capture" : ordered ? "fs_field_ordered" :
                            gather ? "fs_field_capture" : "fs_field_fold");
     fragment.module=ordered ? shader : g_gpu.raster_utility_module;
     auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
@@ -665,6 +666,7 @@ void field_materials(const FixedRasterInputs &inputs,PipelineUse use) {
     g.field_fold=build_field_pipeline(FieldPipeline::fold,use);
     g.field_fold_d32=build_field_pipeline(FieldPipeline::fold_d32,use);
     g.world_feedback_gather=build_field_pipeline(FieldPipeline::gather_world,use);
+    g.world_feedback_gather_stock=build_field_pipeline(FieldPipeline::gather_world_stock,use);
 }
 
 At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1VkTexture raster) {

@@ -223,8 +223,11 @@ bool init_scene(Context &ctx) {
 }
 
 void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
-    const bool local=!inputs.ordered;
-    if (local && !g_gpu.covered_field_pl) return;
+    // Field interlock and World attachment reads are independent. Prefer the
+    // live color/raw attachments whenever that backend is available; loading
+    // the Field program must not hide the local and paired World pipelines.
+    const bool local=g_gpu.covered_field_pl && g_gpu.map_local_module;
+    if (!local && !inputs.ordered) return;
     auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.visibility=At1VkShaderStage_Fragment;
     color.type=local ? At1VkDescriptor_InputAttachment : At1VkDescriptor_StorageImage;

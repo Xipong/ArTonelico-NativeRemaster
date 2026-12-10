@@ -247,7 +247,7 @@ struct Proof {
     int coverage_outcome{};
     bool bounded_source_weight{},dual_source{};
     RgbRange source_rgb{};
-    int atlas_coverage{-1};
+    bool exact_texel_filter{};
     bool zero_source_weight{};
     bool unit_source_weight{},zero_only_failure{},unit_only_pass{};
     constexpr bool operator==(const Proof &) const = default;
@@ -265,7 +265,7 @@ constexpr Proof prove(const AuthoredRaster &raster,Inputs inputs={}) {
          ((alpha==AlphaCompare::less_equal || alpha==AlphaCompare::equal) && reference<=128));
     return {coverage(alpha,reference,inputs.source_alpha),
             bounded_on_pass || (inputs.source_alpha.known && inputs.source_alpha.maximum<=128),
-            inputs.dual_source,inputs.source_rgb,-1,
+            inputs.dual_source,inputs.source_rgb,false,
             raster.blends_rgb() && !raster.blend_c && inputs.source_alpha.known && !inputs.source_alpha.maximum,
             inputs.source_alpha==AlphaRange::constant(128)};
 }
@@ -276,6 +276,7 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     result.alpha=raster.alpha;
     result.reference=raster.reference;
     result.fixed=raster.fixed;
+    result.exact_texel_filter=proof.exact_texel_filter;
     const auto effect=[&](Effect why) {
         result.intent=Intent::destination_effect;
         result.effect=why;
@@ -369,17 +370,8 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     const bool zero_keeps_rgb=result.source_weight && (result.intent==Intent::source_over ||
         result.intent==Intent::additive || result.intent==Intent::subtractive);
     if (fails_only_zero && zero_keeps_rgb && (fail==3 || (fail==1 && !(color_mask&8u)))) {
-        if (outcome==0 || (fail==1 && proof.atlas_coverage==0)) return result;
+        if (outcome==0) return result;
         if (count==2) count=1;
-    }
-    // FB_ONLY has the same RGB operation on both outcomes but writes
-    // depth only on acceptance. An authored atlas chart can establish one
-    // outcome with the original sampling and color arithmetic.
-    if (count==2 && fail==1 && proof.atlas_coverage>=0) {
-        coverage_passes[0]=coverage_passes[proof.atlas_coverage==0 ? 1 : 0];
-        coverage_passes[0].gate=Gate::all;
-        result.exact_texel_filter=true;
-        count=1;
     }
     // Fully faded models and particles can remain in the scene while their
     // author continues animating them. A color-only RGB pass with zero

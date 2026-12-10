@@ -167,15 +167,17 @@ struct Footprint {
     Triangle xy; // actual projected vertices in physical pixel coordinates
     bool inside; // every vertex strictly inside the viewport, beyond rounding allowance
     double error=raster_pad; // maximum position error on either physical pixel axis
+    bool hull{}; // XY/error also bound clipped raster; no shared-edge ownership proof
 };
 
 // Raster fragments of a certified triangle lie within its projected convex
 // hull padded by the vertex error on each axis. Intersect the hull with the
 // tile's padded Y interval, then pad the resulting X interval. A clipped or
-// uncertain primitive keeps its full conservative rectangle.
+// uncertain projection keeps its full conservative rectangle. Viewport clipping
+// only removes pixels from a certified hull; it need not disable this bound.
 inline Rect horizontal_slice(const Footprint &shape, Rect tile) {
     const auto box=intersection(shape.bounds,tile);
-    if (!box.area() || !shape.inside || box.h==shape.bounds.h) return box;
+    if (!box.area() || !(shape.inside || shape.hull) || box.h==shape.bounds.h) return box;
     const double pad=shape.error+1.0;
     const double top=double(box.y)-pad, bottom=double(box.y+box.h)+pad;
     double left=double(box.x+box.w)+pad, right=double(box.x)-pad;

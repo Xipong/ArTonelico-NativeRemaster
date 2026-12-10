@@ -172,7 +172,7 @@ void record_field_gather(At1VkEncoder enc,unsigned width,unsigned height,At1VkDe
 }
 
 void record_world_feedback_gather(At1VkEncoder enc,unsigned width,unsigned height,
-        const FieldMetadataBinding &metadata,const auto &paint,unsigned first,unsigned vertices) {
+        const FieldMetadataBinding &metadata,const auto &paint,unsigned first,unsigned vertices,bool stock=false) {
     const auto *offset=g_gpu.field_dynamic_meta ? &metadata.offset : nullptr;
     auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     rd.label=sv("native World feedback gather");
@@ -181,7 +181,7 @@ void record_world_feedback_gather(At1VkEncoder enc,unsigned width,unsigned heigh
     const auto pass=memlog::begin_render(enc,&rd);
     if (!pass) throw std::runtime_error("Cannot begin World feedback gather");
     NativePassCommands commands(pass);
-    commands.pipeline(g_gpu.world_feedback_gather);
+    commands.pipeline(stock && g_gpu.world_feedback_gather_stock ? g_gpu.world_feedback_gather_stock : g_gpu.world_feedback_gather);
     commands.binding(0,paint.material,paint.material_offsets.data(),paint.material_offsets.size());
     commands.binding(1,paint.camera,&paint.camera_offset);
     at1VkRenderPassSetDescriptorSet(pass,2,metadata.group,offset ? 1u : 0u,offset);

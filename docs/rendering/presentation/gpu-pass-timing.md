@@ -97,7 +97,20 @@ AT1_VK_PASS_TIMING=1 cargo test --locked --manifest-path upstream/runtime/engine
 
 Use `native-map-feedback-bench` in the
 [motion prefix runner](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py)
-for the six-triangle 3200×1800 signed feedback fixture. Compare complete
-RGBA8/R32/D32 planes across builds. The fixture measures warm repeats after
-first use and reads the planes on a separate submission.
+for the six-triangle 3200×1800 signed feedback fixture. Use `--optimize
+--hardware` to measure a physical Vulkan adapter; check the device line.
+Compare the same fixture source on both production revisions (apply the
+test-only benchmark commit to the baseline), with the SDK built from the
+corresponding production revision and separate object directories.
+
+The original mixed workload is `initial_z=0`. The two controls fix every
+triangle at Z=450: `initial_z=450` admits them all at equal depth, while
+`initial_z=451` rejects them all. For each input compare all three plane
+hashes and the five warmed, per-submission GPU timestamps in
+`MAP_FEEDBACK_QUEUE`; do not compare the two different inputs as if they were
+before and after. The first sample of each input is reported separately
+(the original mixed case first touches the pipeline). Reference drawing
+and plane readbacks are separate submissions. Queue time includes the normal
+clear; `record_ms` and `complete_ms` are host spans, not GPU time.
+Use llvmpipe to verify pixels, not to infer the Radeon speedup.
 [Original captures and fixture measurements](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/c2959a9cdb2577360f754fb937be908ee842001c/docs/rendering/presentation/gpu-pass-timing.md).

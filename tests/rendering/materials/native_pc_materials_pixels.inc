@@ -46,7 +46,7 @@ void submit(At1VkEncoder encoder) {
 void fence() {
     need(last_submission && at1VkDevicePoll(g_device,true,&last_submission),"PC material submission completed");
 }
-void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background) {
+void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background,unsigned z16=0) {
     std::array<At1VkRenderPassColorAttachment,2> colors{
         AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view=target.color;
@@ -54,13 +54,16 @@ void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background) {
         double((color>>16)&255u)/255.,double(color>>24)/255.};
     unsigned count=1;
     // Clear the existing integer attachment alongside the scene's native depth.
-    if(target.depth_owner->integer)colors[count++].view=target.depth_owner->integer;
+    if(target.depth_owner->integer) {
+        colors[count].view=target.depth_owner->integer;
+        colors[count++].clearValue.r=z16;
+    }
     for(auto &attachment:std::span(colors).first(count)) {
         attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
     }
     auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     depth.view=target.depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
-    depth.depthClearValue=0;
+    depth.depthClearValue=double(z16)/16777216.0;
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachments=colors.data();desc.colorAttachmentCount=count;desc.depthStencilAttachment=&depth;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
@@ -1616,23 +1619,34 @@ void check_triangle_slices() {
     need(!horizontal_slice(flat,{0,220,256,10}).area(),"band beyond the padded hull is empty");
     flat.inside=false;
     need(horizontal_slice(flat,tile)==tile,"uncertain projection preserves the clipped rectangle");
+    flat.hull=true;
+    need(horizontal_slice(flat,tile)==slice,"a certified clipped hull retains its slice without shared-edge admission");
+    Footprint clipped{{0,0,256,256},{{{-32,-32},{288,-32},{-32,288}}},false,2,true};
+    const auto clipped_slice=horizontal_slice(clipped,{0,180,256,40});
+    need(clipped_slice.area() && clipped_slice.w<90,"viewport clipping preserves a narrow hull slice");
+    need(!disjoint(clipped,clipped),"a clipped hull is not a shared-edge or disjointness proof");
 
     // Use the generator bits directly so the sample sequence is unchanged
     // across C++ libraries. Each vertex moves independently on both axes.
     std::mt19937 generator(440);
     const auto sample=[&] { return double(generator())/4294967296.0; };
     for (unsigned i=0;i<20000;++i) {
-        Footprint shape{{0,0,256,256},{},true,sample()*8};
+        Footprint shape{{0,0,256,256},{},i%2==0,sample()*8,true};
         Triangle actual;
         for (unsigned j=0;j<actual.size();++j) {
-            const Point p{18+220*sample(),18+220*sample()};
+            // Alternating triangles cross any viewport edge. The hull proof
+            // is independent of the stricter shared-edge `inside` proof.
+            const auto coordinate=[&] { return shape.inside ? 18+220*sample() : -128+512*sample(); };
+            const Point p{coordinate(),coordinate()};
             shape.xy[j]=p;
             actual[j]={p.x+shape.error*(2*sample()-1),p.y+shape.error*(2*sample()-1)};
         }
         for (unsigned j=0;j<40;++j) {
             const double u=sample(),v=sample()*(1-u),w=1-u-v;
-            const auto x=unsigned(u*actual[0].x+v*actual[1].x+w*actual[2].x);
-            const auto y=unsigned(u*actual[0].y+v*actual[1].y+w*actual[2].y);
+            const auto px=u*actual[0].x+v*actual[1].x+w*actual[2].x;
+            const auto py=u*actual[0].y+v*actual[1].y+w*actual[2].y;
+            if (px<0 || px>=256 || py<0 || py>=256)continue;
+            const auto x=unsigned(px),y=unsigned(py);
             const auto box=horizontal_slice(shape,{x/43*43,y/17*17,43,17});
             need(x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h,
                  "a fragment of the perturbed triangle must remain inside its scratch slice");
@@ -2003,12 +2017,18 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         {0xd304d020u,425,4,0}, // later primitive at equal Z
         {0x000b91cdu,426,-1,-3}, // zero alpha writes Z at AREF=0 even when CT24 color is a no-op
     };
+    // The timing controls keep raster geometry, material and color fixed.
+    // Only the incoming plane changes from exact equality to all occluded.
+    constexpr unsigned visibility_depth=450;
     const auto ordered_pipeline=g_gpu.map_ordered_pipeline;
     const bool local=g_gpu.map_ordered_local;
     const auto gather=g_gpu.world_feedback_gather;
-    const bool supported=at1VkDeviceHasOrderedFragmentInterlock(g_device) ||
-        (at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead) &&
-         at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndependentBlend));
+    const auto stock_gather=g_gpu.world_feedback_gather_stock;
+    const bool local_supported=g_native_color_state &&
+        at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead) &&
+        at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndependentBlend);
+    const bool supported=at1VkDeviceHasOrderedFragmentInterlock(g_device) || local_supported;
+    need(local==local_supported,"World prefers ordered local reads independently of Field interlock");
     need(!supported || ordered_pipeline,"a device advertising ordered support must compile the map pipeline");
     if (!at1VkDeviceHasOrderedFragmentInterlock(g_device))
         std::puts("SKIP fragment interlock: device lacks ordered fragment interlock.");
@@ -2030,7 +2050,8 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         // Leave the separate fork/resume control at its original threshold.
         const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
         const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false,
-                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1,bool sparse_tiles=false) {
+                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1,bool sparse_tiles=false,
+                                  unsigned incoming_z=0) {
             initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
@@ -2092,7 +2113,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     vertex.local[0]+=layers[primitive].dx;
                     vertex.local[1]+=layers[primitive].dy;
                 }
-                vertex.local[2]=layers[primitive].z;
+                vertex.local[2]=benchmark_tiled && incoming_z ? visibility_depth : layers[primitive].z;
                 // Half weight on the first joint translates the model. The
                 // other half exercises its separately bound normal prefix.
                 if (masked_reverse) {
@@ -2175,11 +2196,11 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             request_pc_readback();
             hw::scene_prepare();
             const auto enc=at1VkBeginEncoding(g_device);
-            clear(enc,*SC.target().gen);
+            clear(enc,*SC.target().gen,background,incoming_z);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             if (!ordered || unpaired) SC.target().gen->depth_owner->exact_float_view=false;
-            world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
+            world_feedback_gathers=world_stock_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
             world_local_feedback_passes=world_stock_feedback_draws=world_repeat_over_draws=0;
             world_fold_pixels=0;
             drew_general_map_feedback=false;
@@ -2215,11 +2236,11 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 submit(enc);
                 fence();
                 const auto completed=std::chrono::steady_clock::now();
-                std::printf("MAP_FEEDBACK mode=%s submit=%llu gathers=%u copies=%u record_ms=%.6f complete_ms=%.6f\n",
+                std::printf("MAP_FEEDBACK mode=%s submit=%llu gathers=%u copies=%u record_ms=%.6f complete_ms=%.6f initial_z=%u\n",
                     fold ? "tiled" : "reference",static_cast<unsigned long long>(last_submission),
                     world_feedback_gathers,world_color_copies+world_depth_copies,
                     std::chrono::duration<double,std::milli>(recorded-start).count(),
-                    std::chrono::duration<double,std::milli>(completed-start).count());
+                    std::chrono::duration<double,std::milli>(completed-start).count(),incoming_z);
                 read_encoder=at1VkBeginEncoding(g_device);
             }
             auto pixels=read(read_encoder,SC.target().gen->color,SC.target().gen->depth,extent[0],extent[1],SC.target().gen->depth_owner->integer);
@@ -2229,26 +2250,41 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         };
         if (benchmark_tiled) {
             need(gather,"tiled map benchmark requires the portable gather pipeline");
-            const auto render=[&](bool fold) {
-                return render_map(false,false,fold,false,false,{3200,1800});
+            const auto render=[&](bool fold,unsigned initial) {
+                return render_map(false,false,fold,false,false,{3200,1800},-1,false,initial);
             };
-            // Exercise the production gather first, including a real cold use.
-            // Readback and the independent snapshot reference are outside its timing.
-            const auto first=render(true);
-            for (bool fold:{true,true,true,true,false}) {
-                const auto next=render(fold);
-                need((!fold || world_feedback_gathers>1) && first==next,"tiled benchmark RGBA8/R32/D32 mismatch");
-            }
-            const auto digest=[](const char *name,const auto &plane) {
+            const std::array<unsigned,3> cohort{0u,visibility_depth,visibility_depth+1};
+            const auto digest=[](const char *name,const auto &plane,unsigned initial) {
                 const auto bytes=std::as_bytes(std::span(plane));
                 const auto hash=::at1::identity::sha256({reinterpret_cast<const std::uint8_t *>(bytes.data()),bytes.size()});
                 std::printf("MAP_FEEDBACK_PIXELS %s=",name);
                 for (auto byte:hash) std::printf("%02x",static_cast<unsigned>(byte));
-                std::putchar('\n');
+                std::printf(" initial_z=%u\n",initial);
             };
-            digest("rgba8",first.color);
-            digest("r32",first.exact);
-            digest("d32",first.depth);
+            // Cold use, then five warm rounds. Rotate the cohort order so
+            // progressively changing clocks cannot favor one input.
+            const std::array<Pixels,3> first{render(true,cohort[0]),render(true,cohort[1]),render(true,cohort[2])};
+            for (unsigned round=0;round<5;++round) for (unsigned slot=0;slot<cohort.size();++slot) {
+                const auto i=(round+slot)%cohort.size();
+                const auto next=render(true,cohort[i]);
+                need(world_feedback_gathers>1 && first[i]==next,
+                    "tiled benchmark preserves RGBA8/R32/D32 on every warm repeat");
+            }
+            for (unsigned i=0;i<cohort.size();++i) {
+                need(first[i]==render(false,cohort[i]),
+                    "tiled benchmark matches the per-draw reference");
+                if(i) {
+                    const auto &pixels=first[i];
+                    const auto changed=std::ranges::any_of(pixels.color,[](unsigned rgba){return rgba!=background;});
+                    need(changed==(i==1) &&
+                         std::ranges::all_of(pixels.exact,[=](unsigned z){return z==cohort[i];}) &&
+                         std::ranges::all_of(pixels.depth,[=](float z){return z==float(cohort[i])*depth_unit;}),
+                         "map benchmark equality/occlusion controls have the intended visible effect");
+                }
+                digest("rgba8",first[i].color,cohort[i]);
+                digest("r32",first[i].exact,cohort[i]);
+                digest("d32",first[i].depth,cohort[i]);
+            }
             g_gpu.world_feedback_gather=gather;
             g_gpu.map_ordered_pipeline=ordered_pipeline;
             at1VkFinishQueueTiming(g_device);
@@ -2303,6 +2339,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         if (gather && !additional_equation) {
             const auto folded=render_map(false,false,true);
             need(world_feedback_gathers,"exercise portable World feedback gather");
+            need(!stock_gather || world_stock_feedback_gathers,"execute the stock gather for proven level-zero materials");
             need(folded.color==baseline.color && folded.exact==baseline.exact &&
                 std::ranges::equal(folded.depth,baseline.depth,[](float a,float b) {
                     return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
@@ -2310,6 +2347,40 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
                 <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
                 <<world_color_copies+world_depth_copies<<'\n';
+        }
+        if (gather && !additional_equation && paletted && format==PSMCT24 && zfmt==PSMZ16) {
+            // The strongest source depth is 450. Alpha 63 fails depth
+            // AREF 193, but still blends color at equal depth.
+            for (const unsigned incoming:{450u,451u}) {
+                const auto reference=render_map(false,false,false,false,false,{width,height},-1,false,incoming);
+                const auto actual=render_map(false,false,true,false,false,{width,height},-1,false,incoming);
+                need(world_feedback_gathers && actual==reference,
+                    "gather with incoming occlusion preserves RGBA8/R32/D32");
+                need(std::ranges::all_of(actual.exact,[=](unsigned z){return z==incoming;}) &&
+                     std::ranges::all_of(actual.depth,[=](float z){return z==float(incoming)*depth_unit;}),
+                    "occluded and FB_ONLY fragments preserve both incoming depth planes");
+                const bool changed=std::ranges::any_of(actual.color,[](unsigned rgba){return rgba!=background;});
+                need(changed==(incoming==450u),"gather keeps GEQUAL equality but not strictly occluded color");
+            }
+        }
+        if (gather && stock_gather && !additional_equation && paletted && format==PSMCT24 && zfmt==PSMZ16) {
+            // Prove the compact sampler on every address mode, negative UVs,
+            // and point/bilinear alpha boundaries against both the general
+            // gather and the ordered per-primitive snapshot reference.
+            bool different=false;
+            for (int address=0;address<32;++address) {
+                const auto reference=render_map(false,false,false,false,false,{width,height},address);
+                const auto tested=render_map(false,false,true,false,false,{width,height},address);
+                need(world_stock_feedback_gathers && tested==reference,
+                    "stock gather addressing preserves every RGBA8/R32/D32 sample");
+                g_gpu.world_feedback_gather_stock=nullptr;
+                const auto general=render_map(false,false,true,false,false,{width,height},address);
+                g_gpu.world_feedback_gather_stock=stock_gather;
+                need(world_feedback_gathers && !world_stock_feedback_gathers && general==tested,
+                    "stock and general gathers agree at exact filtered alpha thresholds");
+                different|=tested.color!=baseline.color;
+            }
+            need(different,"patterned gather must differ from the uniform texture control");
         }
         if (gather && paletted && format==PSMCT24 && zfmt==PSMZ16) {
             // Six projected footprints exceed the shared 32 MiB page at
@@ -2340,7 +2411,10 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                  "both disjoint QHD bands contribute ordered depth");
             need(world_feedback_gathers>0 && world_feedback_gathers<6 && sparse_fold==sparse_reference,
                  "joined World tiles remove gather/fold pairs without changing RGBA8, R32 or D32");
-            std::cout<<"QHD sparse World feedback: "<<world_feedback_gathers<<" gather/fold pairs, exact RGBA8/R32/D32\n";
+            need(world_fold_pixels<std::uint64_t(qhd[0])*qhd[1],
+                 "clipped triangle hulls reduce fold area after exact tile joins");
+            std::cout<<"QHD sparse World feedback: "<<world_feedback_gathers<<" gather/fold pairs, "
+                <<world_fold_pixels<<" fold pixels, exact RGBA8/R32/D32\n";
         }
         if (series) {
             const auto resumed=render_map(false,true);
@@ -2578,9 +2652,15 @@ void atlas_framebuffer_only_coverage() {
     for (unsigned y=0;y<texture_height;++y) for (unsigned x=0;x<texture_width;++x)
         indices[y*texture_width+x]=x>=24 ? 3u : x<8 || (x>=16 && x<24 && y<8) ? 1u : 2u;
     std::array<unsigned,256> entries{};
-    entries[1]=opaque;entries[2]=fringe;entries[3]=0x00684828u;
     constexpr unsigned depth_format=0x3au; // Z16S, as in the field source.
-    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<4;++block) {
+    for (const bool overbright_elsewhere:{false,true})
+    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<(overbright_elsewhere ? 2u : 4u);++block) {
+        entries[1]=opaque;
+        // The extra image cells require signed blending, but neither tested
+        // chart can address them. Choose a quarter-opacity RGB contribution
+        // with integral bytes so all three planes can compare exactly.
+        entries[2]=overbright_elsewhere ? 0x20897761u : fringe;
+        entries[3]=overbright_elsewhere ? 0xc0684828u : 0x00684828u;
         initialize(PSMCT24,width,height,depth_format);
         gpu::publish_image({{image,0,0},texture_width,texture_height,format,indices});
         gpu::publish_image({{palette,0,0},256,1,PSMCT32,
@@ -2645,23 +2725,48 @@ void atlas_framebuffer_only_coverage() {
                 std::cout<<"QMAP_SUPPORT left="<<left_edge<<" draws="<<issued<<" reference="<<reference_calls<<'\n';
             }
         }
-        const auto before=world_raster_draws;
-        measure_world=true;
-        const auto actual=render({draw});
-        measure_world=false;
+        const auto before=world_raster_draws,pc_before=pc_material_draws,copies_before=world_color_copies;
+        measure_world=pc_track_materials=true;
+        queue(draw);
+        const auto actual=read_exact_planes(encode(),*SC.target().gen);
+        measure_world=pc_track_materials=false;
         const auto draws=world_raster_draws-before;
+        if(overbright_elsewhere)
+            need(pc_material_draws>pc_before && world_color_copies==copies_before,
+                 "bounded atlas cell uses attachment blending without a destination snapshot");
 
         // Feed the same sampler and texels through a source without the Qmap
         // coverage proof. That route keeps both outcomes for exact comparison.
+        const auto qualified=draw;
         draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
-        const auto before_reference=world_raster_draws;
+        const auto before_reference=world_raster_draws,reference_copies=world_color_copies;
         measure_world=true;
-        const auto baseline=render({draw});
+        queue(draw);
+        const auto baseline=read_exact_planes(encode(),*SC.target().gen);
         measure_world=false;
         const auto reference_draws=world_raster_draws-before_reference;
+        if(overbright_elsewhere)
+            need(world_color_copies>reference_copies,"unqualified atlas reference keeps signed framebuffer feedback");
         if(block==3)need(!draws,"fully transparent atlas cell issued raster work");
-        need(actual.color==baseline.color && actual.depth==baseline.depth,
-             "atlas metadata must not change RGBA8 or D32");
+        need(actual==baseline,"atlas metadata must not change RGBA8, R32 or D32");
+        if(overbright_elsewhere && format==0x1bu && !block) {
+            auto moved=qualified;
+            // Reuse the same source owner so a retained opacity proof must
+            // be invalidated by publication of the changed UV transform.
+            moved.source.frame=2;
+            moved.source.uv_transform[2]=24.f;
+            const auto copies=world_color_copies;
+            measure_world=true;
+            queue(moved);
+            const auto changed=read_exact_planes(encode(),*SC.target().gen);
+            measure_world=false;
+            need(world_color_copies>copies,"moving the UV chart revokes its bounded attachment material");
+            moved.source.resource=1003;moved.source.instance=1003;moved.source.atlas_cell.reset();
+            queue(moved);
+            const auto unqualified=read_exact_planes(encode(),*SC.target().gen);
+            need(changed==unqualified && changed.color!=actual.color,
+                 "moved UVs retain signed overbright blending and exact depth");
+        }
         if (block!=2) {
             leaf.color=entries[block==0 ? 1 : block==1 ? 2 : 3];
             oracle(actual,std::span(&leaf,1),PSMCT24,"sealed atlas FB_ONLY retains exact color and depth",0);
@@ -2680,7 +2785,8 @@ void atlas_framebuffer_only_coverage() {
                      return std::abs(a-b)<=1;
                  }),"outside bilinear atlas row still affects the original RGB and depth gate");
         }
-        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth, draws="<<draws
+        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" unrelated_overbright="<<overbright_elsewhere
+                 <<" exact RGBA and depth, draws="<<draws
                  <<" reference_draws="<<reference_draws<<'\n';
     }
 }
