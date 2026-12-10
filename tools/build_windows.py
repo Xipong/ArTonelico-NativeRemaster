@@ -114,7 +114,7 @@ ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
 native_profile_sources = _NATIVE_SOURCES.native_profile_sources
 
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
-TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
+TEXTURE_LABEL_TOOLS = ('tools/build_native_labels.py',
                        'tools/native_plan.py', 'tools/artonelico_resources.py',
                        'tools/extract_texture_localization.py', TEXTURE_LABEL_PROFILE,
                        'localization/ru-opening/menu-labels.json',
@@ -230,9 +230,12 @@ def texture_label_source_files(project: Path) -> dict:
 
 
 def valid_texture_label_hooks(record):
-    return record.get('format') == 'at1-texture-label-unit-output-v3' and 'hooks' not in record and record.get('source_bindings') == {
-        'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp',
-    }
+    return (record.get('format') == 'at1-native-plan-v1' and record.get('hooks') == {
+                '001147E8': {'event': 'include', 'header': 'at1_texture_label_bindings.hpp'},
+                '00118B90': {'event': 'include', 'header': 'at1_texture_label_startup.hpp'}}
+            and record.get('source_bindings') == {'caption_draw': '001147E8', 'startup': '00118B90'}
+            and set(record.get('assets', {})) == {
+                'at1_texture_label_bindings.hpp', 'at1_texture_label_startup.hpp'})
 
 
 

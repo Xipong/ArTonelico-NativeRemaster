@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import build_native_labels as labels
 import export_loose_resources as loose
-import instrument_texture_label_units as binding
+import build_native_labels as binding
 
 
 ATLAS_HASHES = (
@@ -33,7 +33,7 @@ def test_native_enemy_name_captions(tmp_path):
     data, aot = map(Path, inputs)
     elf = data/'boot.elf'
     profile, digest = labels.profile()
-    prefix = binding.prefix(elf.read_bytes(), profile, digest)
+    prefix = binding.binding_header(elf.read_bytes(), profile, digest)
 
     files, _ = loose.snapshot(data)
     atlases = dict(files)

@@ -653,3 +653,26 @@ def names(plan, image):
     plan.load(0x117da4, words[0x117da4], 'at1_name_text.hpp',
               'ps2::at1_name_text::frame_width_pixels', 'cpu', 'loaded')
     return {'elf': binding}
+
+
+def labels(plan, image):
+    from build_native_labels import profile, binding_header
+    from native_service_plan import instruction
+    from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
+    p, digest = profile()
+    name = 'at1_texture_label_bindings.hpp'
+    boot = 'at1_texture_label_startup.hpp'
+    plan.assets[name] = binding_header(image, p, digest).encode()
+    plan.assets[boot] = ('#pragma once\n#include "' + name + '"\n'
+        'namespace { [[maybe_unused]] const auto *const at1_label_boot = '
+        '(ps2::at1_texture_labels::startup_binding = &at1_texture_label_binding); }\n').encode()
+    plan.include(0x1147e8, instruction(image, 0x1147e8), name)
+    plan.include(0x118b90, instruction(image, 0x118b90), boot)
+    project = Path(__file__).resolve().parents[1]
+    return {'input': {'elf_sha256': p['elf_sha256'], 'profile_sha256': digest},
+            'profile_sha256': digest,
+            'module_sources': {name: sha((project / name).read_bytes())
+                               for name in (*TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')},
+            'source_bindings': {'caption_draw': '001147E8', 'startup': '00118B90'},
+            'source_sprites': [s['sprite'] for s in p['labels']],
+            'assets': {asset: sha(plan.assets[asset]) for asset in (name, boot)}}

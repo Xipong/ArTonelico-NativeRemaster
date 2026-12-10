@@ -4,40 +4,43 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import copy
 import os
+import subprocess
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_texture_label_units as labels
 import instrument_widescreen_units as wide
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
+from native_fixture_build import NativeProgram, SANITIZERS
 from ui_source_oracle import observer_prefix
 
 
 @pytest.fixture(scope='module')
 def predecessor():
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-    product=compilation('authored_effect',elf=elf)
+    product=compilation('texture_label',elf=elf)
     sources = {name: product.files[name].decode()
                for name in ('unit_0001.cpp', 'unit_0005.cpp', 'unit_0006.cpp')}
-    profile, _ = labels.profile()
-    # Isolate this unit's complete consumer/dispatch checks; the full pipeline
-    # separately admits the other stages and profile spans.
-    profile = copy.deepcopy(profile)
-    profile['aot_spans'] = [row for row in profile['aot_spans'] if row['unit'] in ('0001', '0005')]
-    return sources, profile, elf.read_bytes(), product
+    return sources, product.stages['texture_label'], elf.read_bytes(), product
 
 
-def test_composed_caption_binding_authenticates_current_sources(predecessor):
-    sources, profile, elf, product = predecessor
-    labels.validate_aot(sources, profile, elf)
-    already = dict(sources)
-    already[labels.UNIT] = '#include "at1_texture_labels.hpp"\n' + already[labels.UNIT]
-    with pytest.raises(ValueError):
-        labels.validate_aot(already, profile, elf)
+def test_composed_caption_binding_authenticates_current_sources(predecessor, tmp_path):
+    sources, metadata, _, product = predecessor
+    assert metadata['source_bindings'] == {'caption_draw': '001147E8', 'startup': '00118B90'}
+    assert sources['unit_0005.cpp'].count('#include "at1_texture_label_bindings.hpp"') == 1
+    assert sources['unit_0006.cpp'].count('#include "at1_texture_label_startup.hpp"') == 1
+    for name in metadata['assets']:
+        (tmp_path/name).write_bytes(product.files[name])
+    binary = NativeProgram(
+        sources=('tests/ui/native_caption_binding_identity.cpp', 'tests/ui/native_caption_binding_startup.cpp'),
+        includes=(tmp_path, 'native', 'upstream/runtime/runtime/include'),
+        flags=('-O1', *SANITIZERS),
+    ).build(tmp_path/'binding')
+    subprocess.run([binary], check=True, timeout=30)
+    duplicate = '#include "at1_texture_label_bindings.hpp"\n' + sources['unit_0005.cpp']
+    assert_raw_mutations_rejected(tmp_path,[('unit_0005.cpp',duplicate.encode())],raw=product.origin)
 
 
 @pytest.mark.parametrize('change', ('missing-ui', 'duplicate-ui', 'moved-ui',

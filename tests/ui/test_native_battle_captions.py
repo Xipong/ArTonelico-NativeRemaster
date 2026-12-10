@@ -13,7 +13,7 @@ import tempfile
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
-import instrument_texture_label_units as instrument
+import build_native_labels as instrument
 
 
 class BattleCaptions(unittest.TestCase):
@@ -29,7 +29,7 @@ class BattleCaptions(unittest.TestCase):
 
     def build_consumer(self, binary, elf):
         profile,digest=instrument.profile()
-        (binary.parent/'battle_caption_binding.hpp').write_text(instrument.prefix(Path(elf).read_bytes(),profile,digest))
+        (binary.parent/'battle_caption_binding.hpp').write_text(instrument.binding_header(Path(elf).read_bytes(),profile,digest))
         self.build('native_battle_caption_consumer.cpp',binary,
                    (binary.parent,ROOT/'upstream/runtime/runtime/include'))
         return profile,digest

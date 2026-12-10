@@ -210,6 +210,10 @@ def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, com
                     generated.get('translator_sha256') != raw['inputs'].get('translator') or
                     generated.get('instrumenter_sha256') != record['sources'].get('tools/native_plan.py')):
                 raise ValueError('native compilation generator provenance drift: ' + mode)
+        assets = metadata.get('assets', {})
+        if not isinstance(assets, dict) or any(name not in record['output'] or record['output'][name] != value
+                                               for name, value in assets.items()):
+            raise ValueError('native compilation asset provenance drift: ' + mode)
         for field in ('module_sources', 'adapter_sources', 'module'):
             values = metadata.get(field, {})
             if not isinstance(values, dict):

@@ -205,11 +205,16 @@ def install(test, port, project, put, json_put):
         elif mode == 'texture_label':
             modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
                        'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
-            record.update(format='at1-texture-label-unit-output-v3',
-                          profile_sha256=label_sources[build.TEXTURE_LABEL_PROFILE]['sha256'],
+            assets = [put(generated, name, '// invented caption binding\n') for name in
+                      ('at1_texture_label_bindings.hpp', 'at1_texture_label_startup.hpp')]
+            profile_sha = label_sources[build.TEXTURE_LABEL_PROFILE]['sha256']
+            record.update(profile_sha256=profile_sha,
                           module_sources={n: canonical[n] for n in modules},
-                          source_bindings={'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'})
-            record['input']['profile_sha256'] = record['profile_sha256']
+                          source_bindings={'caption_draw': '001147E8', 'startup': '00118B90'},
+                          hooks={'001147E8': {'event': 'include', 'header': 'at1_texture_label_bindings.hpp'},
+                                 '00118B90': {'event': 'include', 'header': 'at1_texture_label_startup.hpp'}},
+                          input={'elf_sha256': port.RESOURCE_ELF_SHA, 'profile_sha256': profile_sha},
+                          assets={asset.name: port.digest(asset) for asset in assets})
         stages[mode] = record
     # The producer's source inventory has one checkout-relative representation.
     # Mirror the synthetic runtime there just as a SOURCE checkout does.

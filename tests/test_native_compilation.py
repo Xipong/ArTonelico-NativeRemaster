@@ -75,7 +75,7 @@ def test_raw_inventory_and_final_product_mutations_are_refused(compilation, tmp_
         build.read_native_compilation(output, bound)
 
 
-@pytest.mark.parametrize('mutation', ('missing-stage', 'reordered-stage', 'raw-inventory', 'producer', 'consumer'))
+@pytest.mark.parametrize('mutation', ('missing-stage', 'reordered-stage', 'raw-inventory', 'producer', 'consumer', 'asset'))
 def test_portable_compilation_receipt_rejects_provenance_drift(compilation, mutation):
     _, _, _, compiled, _ = compilation
     record = deepcopy(compiled.record)
@@ -88,6 +88,8 @@ def test_portable_compilation_receipt_rejects_provenance_drift(compilation, muta
         record['raw']['files']['unit_0005.cpp'] = '0' * 64
     elif mutation == 'producer':
         record['stages']['fastboot']['instrumenter_sha256'] = '0' * 64
+    elif mutation == 'asset':
+        record['stages']['ui_text']['assets']['at1_ui_bindings.hpp'] = '0' * 64
     else:
         record['stages']['controller']['module_sources']['native/at1_native_controller.cpp'] = '0' * 64
     with pytest.raises(ValueError):

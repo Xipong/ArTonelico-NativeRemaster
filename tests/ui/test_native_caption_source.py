@@ -13,7 +13,7 @@ from caption_catalog import minimal_catalog
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_screen_ui_units as native
-import instrument_texture_label_units as labels
+import build_native_labels as labels
 import native_ui_plan as ui
 
 
@@ -22,7 +22,7 @@ def caption_fixture(tmp_path_factory):
     raw=os.environ.get('AT1_GENERATED');elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
     if not raw or not elf.is_file():pytest.skip('requires authenticated retail AT1_GENERATED and AT1_ELF')
     tmp=tmp_path_factory.mktemp('caption-source');raw=Path(raw);image=elf.read_bytes()
-    profile,digest=labels.profile();header=labels.prefix(image,profile,digest)
+    profile,digest=labels.profile();header=labels.binding_header(image,profile,digest)
     ui_profile=ui.load_profile()
     header+=ui.system_page_prefix(ui.system_page_binding(ui_profile,ui_profile.validate(image)))
     source=(raw/'unit_0005.cpp').read_text();translated=native.instrument_unit('unit_0005.cpp',source,image)
