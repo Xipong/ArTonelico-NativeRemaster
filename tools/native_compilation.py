@@ -21,13 +21,15 @@ def native_tool_imports(directory):
         sys.modules.update(previous)
 
 
-def compile_native_sources(raw, elf, runtime, *, through=None, project=None, cache=None):
+def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, run=None,
+                           through=None, project=None, cache=None):
     """Compile an admitted raw inventory; transforms cannot publish intermediate products."""
     project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
     with native_tool_imports(project / 'tools'):
         from aot_stage import (Compilation, SourceEdit, NATIVE_STAGES, RAW_RECEIPT, file_hashes,
                                load_binding, plain_path, read_inputs, require_retail_elf,
                                source_inventory, validate_compilation_record, sha)
+        from native_plan import GENERATED_STAGES, generate_native
         raw = plain_path(raw).resolve()
         original = read_inputs(raw)
         if RAW_RECEIPT not in original:
@@ -44,14 +46,18 @@ def compile_native_sources(raw, elf, runtime, *, through=None, project=None, cac
         compilation = Compilation(original, provenance, source_inventory(project), origin=raw)
         with compilation.editing():
             for mode in NATIVE_STAGES:
-                transform = importlib.import_module('instrument_' + mode + '_units').transform
-                options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-                if mode in ('controller', 'card', 'movie_file', 'resource'):
-                    options['runtime'] = runtime
-                def produce():
-                    return transform(SourceEdit(compilation.files), elf, **options)
-                compilation.files, compilation.stages[mode] = (produce() if cache is None else
-                    cache.run(mode, compilation.files, produce))
+                if mode in GENERATED_STAGES:
+                    compilation.files, compilation.stages[mode] = generate_native(
+                        mode, original, provenance, elf, translator, entries, run=run, cache=cache)
+                else:
+                    transform = importlib.import_module('instrument_' + mode + '_units').transform
+                    options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
+                    if mode in ('controller', 'card', 'movie_file', 'resource'):
+                        options['runtime'] = runtime
+                    def produce():
+                        return transform(SourceEdit(compilation.files), elf, **options)
+                    compilation.files, compilation.stages[mode] = (produce() if cache is None else
+                        cache.run(mode, compilation.files, produce))
                 if mode == through:
                     break
         if {**original, RAW_RECEIPT: raw_proof} != read_inputs(raw):
@@ -69,13 +75,14 @@ def main():
     import argparse
     from aot_stage import NATIVE_STAGES
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('input', 'elf', 'output'):
+    for name in ('input', 'elf', 'output', 'translator', 'entries'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--runtime', type=Path, default=Path(__file__).resolve().parents[1] / 'upstream/runtime')
     parser.add_argument('--through', choices=NATIVE_STAGES,
                         help='diagnostic prefix of the same production compiler')
     args = parser.parse_args()
-    result = compile_native_sources(args.input, args.elf, args.runtime, through=args.through)
+    result = compile_native_sources(args.input, args.elf, args.runtime, translator=args.translator,
+                                    entries=args.entries, through=args.through)
     result.write(args.output)
     print(f'Compiled {len(result.files)} files through {next(reversed(result.stages))}')
 

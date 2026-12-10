@@ -1,0 +1,83 @@
+#pragma once
+
+#include "ps2/os.hpp"
+
+#include <cstdint>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace recomp {
+
+// Native integration names guest instructions and ABI values. It never names
+// generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
+enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return };
+enum class NativeValue { Cpu, Pc, SourceRam, Word, Doubleword, Constant };
+struct NativeArgument {
+    NativeValue kind;
+    std::uint32_t value{};
+};
+struct NativeCall {
+    std::uint32_t word;
+    std::string header, callee;
+    NativeResult result;
+    std::vector<NativeArgument> arguments;
+};
+using NativePlan = std::map<std::uint32_t, std::vector<NativeCall>>;
+
+inline NativePlan read_native_plan(const std::string &path) {
+    std::ifstream input(ps2::os::path(path));
+    std::string row;
+    if (!input || !std::getline(input, row) || row != "at1-native-plan-v1")
+        throw std::runtime_error("invalid native plan version");
+    NativePlan plan;
+    auto number = [](const std::string &value, int base) {
+        if (value.empty() || value.size() > 8 || value.find_first_not_of(
+                base == 16 ? "0123456789abcdefABCDEF" : "0123456789") != std::string::npos)
+            throw std::runtime_error("invalid native plan number");
+        return static_cast<std::uint32_t>(std::stoul(value, nullptr, base));
+    };
+    while (std::getline(input, row)) {
+        std::istringstream fields(row);
+        std::vector<std::string> values;
+        for (std::string value; std::getline(fields, value, '\t');) values.push_back(value);
+        if (values.size() < 6 || values[0] != "before")
+            throw std::runtime_error("invalid native plan event");
+        const auto pc = number(values[1], 16);
+        NativeCall call{number(values[2], 16), values[3], values[4], NativeResult::Continue, {}};
+        if (pc & 3u || call.header.empty() || call.header.find("..") != std::string::npos ||
+                call.header.front() == '/' || call.header.find_first_not_of(
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.") != std::string::npos ||
+                call.callee.empty() || call.callee.find_first_not_of(
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:().") != std::string::npos)
+            throw std::runtime_error("invalid native plan binding");
+        if (values[5] == "return_true") call.result = NativeResult::ReturnTrue;
+        else if (values[5] == "return_false") call.result = NativeResult::ReturnFalse;
+        else if (values[5] == "return") call.result = NativeResult::Return;
+        else if (values[5] != "continue") throw std::runtime_error("invalid native plan result");
+        for (std::size_t n = 6; n < values.size(); ++n) {
+            const auto &value = values[n];
+            if (value == "cpu") call.arguments.push_back({NativeValue::Cpu});
+            else if (value == "pc") call.arguments.push_back({NativeValue::Pc});
+            else if (value == "source_ram") call.arguments.push_back({NativeValue::SourceRam});
+            else {
+                const auto colon = value.find(':');
+                if (colon == std::string::npos) throw std::runtime_error("invalid native plan argument");
+                const auto kind = value.substr(0, colon);
+                const auto value_number = number(value.substr(colon + 1), kind == "constant" ? 16 : 10);
+                if (kind == "constant") call.arguments.push_back({NativeValue::Constant, value_number});
+                else if ((kind == "word" || kind == "doubleword") && value_number < 32)
+                    call.arguments.push_back({kind == "word" ? NativeValue::Word : NativeValue::Doubleword, value_number});
+                else throw std::runtime_error("invalid native plan argument kind/register");
+            }
+        }
+        plan[pc].push_back(std::move(call));
+    }
+    if (!input.eof()) throw std::runtime_error("cannot read native plan");
+    return plan;
+}
+
+}

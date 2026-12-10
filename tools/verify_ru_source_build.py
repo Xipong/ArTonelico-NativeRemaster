@@ -173,12 +173,14 @@ def compile_contract(native, runtime, generated):
             'cmake_cache': bound(native / 'CMakeCache.txt'), 'ninja_plan': bound(native / 'build.ninja')}
 
 
-def instrument_sources(build, source, runtime, raw, elf, obj, native, *, completed=None):
+def instrument_sources(build, source, runtime, raw, elf, obj, native, *, translator, entries,
+                       run=None, completed=None):
     """Publish the same immutable compilation as the ordinary native builder."""
     if native.get('build_profile') != 'at1-native-pc-v1' or native.get('elf_sha256') != sha(elf):
         raise ValueError('SOURCE transforms require the bound native PC profile')
     final = obj / 'generated'
-    compilation = build.compile_native_sources(raw, elf, runtime, project=source)
+    compilation = build.compile_native_sources(raw, elf, runtime, project=source,
+        translator=translator, entries=entries, run=run)
     compilation.write(final)
     receipt = final / 'at1-native-compilation.json'
     native['generated'] = str(final)
@@ -370,6 +372,11 @@ def main():
             print('PASS transform-' + mode, flush=True)
 
         prior = instrument_sources(build, source, runtime, raw, args.elf, obj, slice_native,
+                                   translator=translator / 'eerecomp.exe', entries=entries,
+                                   run=lambda command: batch('source-native-generate', translator,
+                                       [[win(Path(value)) if index == 0 or command[index - 1] in
+                                          ('--entries', '--native-plan', '--out') or index == 1 else value
+                                         for index, value in enumerate(command)]]),
                                    completed=completed_transform)
         report['native_compilation'] = slice_native['native_compilation']
         report['ui_source_profile'] = build.validate_ui_profile_receipt(prior, slice_native, source)

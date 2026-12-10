@@ -65,7 +65,7 @@ python -m pytest -q tests/rendering/presentation/test_retail_movie_playback.py \
 Runner собирает translator, проверяет японский `game-data/boot.elf` (или
 `--elf FILE`), берёт `.init`/`.fini` из `bootstrap_entries` и создаёт
 `aot/generated-raw` с `at1-raw-ee-translation.json` и отчёт `aot/receipt.json`. Для отдельных fixtures передайте
-`AT1_GENERATED` на этот raw каталог. Production PLAYER-дерево уже содержит
+`AT1_GENERATED` на этот raw каталог, `AT1_TRANSLATOR` на собранный eerecomp и `AT1_ENTRIES` на использованный bootstrap-entries.txt. Production PLAYER-дерево уже содержит
 перехваты и непригодно для повторного преобразования. Подготовленный AOT
 передаётся через `--prepared-aot` с проверкой SHA-256 входов, компилятора и
 всех выходов. Фактические исходники и заголовки шести единиц компиляции определяет

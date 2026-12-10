@@ -4,6 +4,7 @@
 #include "ps2/os.hpp"
 #include "ps2/vu_decode.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cctype>
 #include <cstdlib>
@@ -185,6 +186,13 @@ private:
         label_after_slots();
 
         out_.str({});
+        if (prefix_.empty()) {
+            std::set<std::string> headers;
+            for (auto event = options_.native_plan.lower_bound(base_);
+                    event != options_.native_plan.end() && event->first < end; ++event)
+                for (const auto &call : event->second) headers.insert(call.header);
+            for (const auto &header : headers) out_ << "#include \"" << header << "\"\n";
+        }
         out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
         out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
         std::vector<std::uint16_t> dense(layout_.size() / 4, 0);
@@ -214,6 +222,7 @@ private:
                 flush();
                 out_ << label(a) << ":\n";
             }
+            native_before(a);
             if (options_.probes.count(a)) line(std::format("probe(c, {});", hex(a)));
             const Insn i = at(a);
             const Flow fl = flow(i.op);
@@ -266,6 +275,34 @@ private:
         if (collecting_) return;
         if (capture_) *capture_ += text + " ";
         else out_ << "    " << text << "\n";
+    }
+
+    void native_before(std::uint32_t pc) {
+        if (!prefix_.empty()) return;
+        const auto event = options_.native_plan.find(pc);
+        if (event == options_.native_plan.end()) return;
+        for (const auto &call : event->second) {
+            std::string expression = call.callee + "(";
+            for (std::size_t n = 0; n < call.arguments.size(); ++n) {
+                if (n) expression += ", ";
+                const auto &argument = call.arguments[n];
+                switch (argument.kind) {
+                case NativeValue::Cpu: expression += "c"; break;
+                case NativeValue::Pc: expression += hex(pc); break;
+                case NativeValue::SourceRam: expression += "ps2::guest_source_ram()"; break;
+                case NativeValue::Word: expression += w(argument.value); break;
+                case NativeValue::Doubleword: expression += d(argument.value); break;
+                case NativeValue::Constant: expression += hex(argument.value); break;
+                }
+            }
+            expression += ")";
+            switch (call.result) {
+            case NativeResult::Continue: line(expression + ";"); break;
+            case NativeResult::ReturnTrue: line("if (" + expression + ") return;"); break;
+            case NativeResult::ReturnFalse: line("if (!" + expression + ") return;"); break;
+            case NativeResult::Return: line(expression + "; return;"); break;
+            }
+        }
     }
 
     void flush() {
@@ -489,6 +526,8 @@ private:
         const std::uint32_t x = i.rt() == 0 ? i.rs() : i.rs() == 0 ? i.rt() : 0u;
         const std::uint32_t t = i.branch_target(), a = i.pc;
         if (x == 0 || t >= a || !in_unit(t) || !have_label(t)) return 0;
+        const auto native = options_.native_plan.lower_bound(t);
+        if (prefix_.empty() && native != options_.native_plan.end() && native->first <= a + 4) return 0;
         if (options_.probes.count(a) || options_.probes.count(a + 4)) return 0;
         int counts = 0;
         for (std::uint32_t p = t; p < a; p += 4) {
@@ -589,7 +628,8 @@ private:
     bool vu0_flags_unseen(const Insn &i) {
         if (vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
-            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a)) return false;
+            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) ||
+                    (prefix_.empty() && options_.native_plan.count(a))) return false;
             next = at(a);
             return flow(next.op) == Flow::None;
         });
@@ -937,6 +977,17 @@ private:
 }
 
 void generate(const std::vector<Translation> &translations, const CodegenOptions &options) {
+    for (const auto &[pc, calls] : options.native_plan) {
+        const auto main = std::find_if(translations.begin(), translations.end(),
+            [](const Translation &translation) { return translation.prefix.empty(); });
+        if (main == translations.end() || !main->program->is_code(pc))
+            throw std::runtime_error("native plan instruction is not translated: " + hex(pc));
+        for (const auto &call : calls)
+            if (main->image->word(pc) != call.word)
+                throw std::runtime_error("native plan opcode mismatch: " + hex(pc));
+        if (main->program->is_code(pc - 4) && has_delay_slot(decode(*main->image->word(pc - 4), pc - 4).op))
+            throw std::runtime_error("native plan before event in a delay slot: " + hex(pc));
+    }
     fs::create_directories(ps2::os::path(options.output));
     std::ostringstream header, table, modules;
     header << "#pragma once\n\n#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";

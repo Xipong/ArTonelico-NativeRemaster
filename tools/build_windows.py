@@ -501,9 +501,11 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
 # The compiler owns the complete native product; this driver publishes it once.
 FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
 
-def compile_native_sources(raw, elf, runtime, *, through=None, project=None, cache=None):
+def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, run=None,
+                           through=None, project=None, cache=None):
     compiler = load_tool(Path(__file__).with_name('native_compilation.py'))
-    return compiler.compile_native_sources(raw, elf, runtime, through=through, project=project, cache=cache)
+    return compiler.compile_native_sources(raw, elf, runtime, translator=translator,
+        entries=entries, run=run, through=through, project=project, cache=cache)
 
 
 def read_native_compilation(generated, native, project=None):
@@ -737,7 +739,8 @@ def main() -> int:
             cache=workspace.root / 'raw-translation' if persistent else None)
         stage_cache = (workspace_tools.TransformCache(workspace.root / 'native-stages', project, runtime, elf)
                        if persistent else None)
-        compilation = compile_native_sources(raw, elf, runtime, cache=stage_cache)
+        compilation = compile_native_sources(raw, elf, runtime, translator=translator,
+                                              entries=entries, run=run, cache=stage_cache)
         compilation.write(generated)
         from aot_stage import COMPILATION_RECEIPT
         compilation_path = generated / COMPILATION_RECEIPT

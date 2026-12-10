@@ -13,17 +13,25 @@ if str(ROOT / 'tools') not in sys.path:
 
 
 @lru_cache(maxsize=24)
-def _compiled(raw, elf, through):
+def _compiled(raw, elf, translator, entries, through):
     from native_compilation import compile_native_sources
-    return compile_native_sources(raw, elf, ROOT / 'upstream/runtime', through=through)
+    return compile_native_sources(raw, elf, ROOT / 'upstream/runtime', translator=translator,
+                                  entries=entries, through=through)
+
+
+def compile_sources(raw, elf, **options):
+    from native_compilation import compile_native_sources
+    return compile_native_sources(raw, elf, ROOT / 'upstream/runtime',
+        translator=Path(os.environ['AT1_TRANSLATOR']), entries=Path(os.environ['AT1_ENTRIES']), **options)
 
 
 def compilation(through='screen', *, raw=None, elf=None):
     raw = raw or os.environ.get('AT1_GENERATED')
     elf = elf or os.environ.get('AT1_ELF')
-    if not raw or not elf:
-        pytest.skip('requires authenticated retail AT1_GENERATED and AT1_ELF')
-    return _compiled(Path(raw), Path(elf), through)
+    translator, entries = os.environ.get('AT1_TRANSLATOR'), os.environ.get('AT1_ENTRIES')
+    if not all((raw, elf, translator, entries)):
+        pytest.skip('requires authenticated retail AT1_GENERATED, AT1_ELF, AT1_TRANSLATOR and AT1_ENTRIES')
+    return _compiled(Path(raw), Path(elf), Path(translator), Path(entries), through)
 
 
 def compile_until(output, through, *, raw=None, elf=None):

@@ -196,7 +196,9 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
         cache=workspace.root/'raw-translation' if cache.get('enabled',True) else None)
     stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
                    if cache.get('enabled', True) else None)
-    compilation = compile_native_sources(current, elf, runtime_source, project=src, cache=stage_cache)
+    compilation = compile_native_sources(current, elf, runtime_source, project=src,
+        translator=translator_build/'eerecomp.exe', entries=entries,
+        run=lambda command: run(*command), cache=stage_cache)
     current = work / 'generated'
     compilation.write(current)
     if stage_cache is not None:

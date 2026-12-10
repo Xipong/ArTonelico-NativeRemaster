@@ -98,7 +98,7 @@ def read_inputs(folder, *, require_header=True):
 COMPILATION_RECEIPT = 'at1-native-compilation.json'
 RAW_RECEIPT = 'at1-raw-ee-translation.json'
 NATIVE_STAGES = (
-    'text', 'fastboot', 'widescreen', 'fmv', 'movie_file', 'controller', 'card',
+    'fastboot', 'text', 'widescreen', 'fmv', 'movie_file', 'controller', 'card',
     'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer',
     'ui_text', 'name_text', 'save_backgrounds', 'resource', 'audio', 'authored_effect',
     'texture_label', 'screen',
@@ -159,7 +159,7 @@ def source_inventory(project):
                        if (candidate := project / 'tools' / (module + '.py')).is_file())
     for pattern in ('config/**/*.json', 'native/**/*',
                     'upstream/runtime/runtime/include/**/*', 'upstream/runtime/runtime/src/**/*',
-                    'upstream/runtime/engine/**/*'):
+                    'upstream/runtime/engine/**/*', 'upstream/runtime/recomp/**/*'):
         for path in project.glob(pattern):
             if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.rs', '.toml') or not path.is_file():
                 continue
@@ -197,11 +197,16 @@ def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, com
             or raw.get('files') != record['input'] or not isinstance(raw.get('inputs'), dict)
             or raw['inputs'].get('elf') != (elf_sha or ELF_SHA256)):
         raise ValueError('native compilation raw producer/inventory drift')
+    from native_plan import GENERATED_STAGES
     for mode, metadata in stages.items():
-        producer = 'tools/instrument_' + mode + '_units.py'
+        producer = ('tools/native_plan.py' if mode in GENERATED_STAGES else
+                    'tools/instrument_' + mode + '_units.py')
         if producer not in record['sources'] or ('instrumenter_sha256' in metadata and
                 metadata['instrumenter_sha256'] != record['sources'][producer]):
             raise ValueError('native compilation instrumenter provenance drift: ' + mode)
+        if mode in GENERATED_STAGES and (metadata.get('format') != 'at1-native-plan-v1' or
+                metadata.get('translator_sha256') != raw['inputs'].get('translator')):
+            raise ValueError('native compilation generator provenance drift: ' + mode)
         for field in ('module_sources', 'adapter_sources', 'module'):
             values = metadata.get(field, {})
             if not isinstance(values, dict):

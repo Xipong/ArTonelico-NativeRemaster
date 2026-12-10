@@ -391,11 +391,11 @@ class TransformCache:
         self.dependencies.update(observed)
         return True
 
-    def run(self, mode, files, produce):
+    def run(self, mode, files, produce, *, producer=None):
         """Apply one verified delta or the same producer to an immutable inventory."""
         before = (self.previous_hashes if files is self.previous_inventory else
                   {name: hashlib.sha256(body).hexdigest() for name, body in files.items()})
-        key = self._stage_key(mode, before)
+        key = self._stage_key(mode, before, producer)
         archive = self.directory / (mode + '.zip')
         loaded = self._load_stage(mode, archive, key, before)
         if loaded is not None:
@@ -427,8 +427,8 @@ class TransformCache:
         self.previous_inventory, self.previous_hashes = next_files, after
         return next_files, record
 
-    def _stage_key(self, mode, before):
-        identity = [self.identity, mode, before]
+    def _stage_key(self, mode, before, producer=None):
+        identity = [self.identity, mode, before, producer]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
     def _load_stage(self, mode, archive, key, before):

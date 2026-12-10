@@ -261,11 +261,22 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
     if not real_transforms:
         monkeypatch.syspath_prepend(str(ROOT / 'tools'))
         import aot_stage
+        import native_plan
         compiler = module.load_tool(ROOT / 'tools/native_compilation.py')
         cache['native_compiler'] = compiler
         monkeypatch.setattr(compiler, 'native_tool_imports', lambda _: nullcontext())
         monkeypatch.setattr(aot_stage, 'require_retail_elf', lambda data: data)
         monkeypatch.setattr(aot_stage, 'ELF_SHA256', module.digest(cache['elf']))
+        def generate_native(mode, original, provenance, elf, translator, entries, *, run=None, cache=None):
+            assert provenance['inputs']['translator'] == module.digest(translator)
+            assert provenance['inputs']['entries'] == module.digest(entries)
+            def produce():
+                events.append(mode + '-compose')
+                return original, {'format': 'at1-native-plan-v1',
+                                  'translator_sha256': provenance['inputs']['translator']}
+            return produce() if cache is None else cache.run(mode, original, produce,
+                                                             producer=provenance['inputs'])
+        monkeypatch.setattr(native_plan, 'generate_native', generate_native)
         def producer(name):
             mode = name.removeprefix('instrument_').removesuffix('_units')
             def transform(stage, elf, **options):
@@ -434,6 +445,11 @@ def test_mandatory_transform_refusal_prevents_compilation_and_publication(build_
             raise ValueError('controlled mandatory transform refusal')
         return load(name)
     monkeypatch.setattr(compiler.importlib, 'import_module', refuse)
+    if mode == 'fastboot':
+        import native_plan
+        def refuse_generation(*args, **kwargs):
+            raise ValueError('controlled mandatory transform refusal')
+        monkeypatch.setattr(native_plan, 'generate_native', refuse_generation)
     with pytest.raises(ValueError, match='mandatory transform refusal'):
         module.main()
     assert 'build' not in events and not destination.exists()

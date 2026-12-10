@@ -446,6 +446,8 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
         if aot.get('status') == 'passed':
             aot_dir = aot_dir or output / 'aot'
             env.update(AT1_ELF=str(elf), AT1_GENERATED=str(aot_dir / 'generated-raw'),
+                       AT1_TRANSLATOR=str(aot_dir / 'eerecomp'),
+                       AT1_ENTRIES=str(aot_dir / 'generated-raw/bootstrap-entries.txt'),
                        # Generated raw units are read-only. Some suites build a
                        # derived text stage; do not let concurrent writers share it.
                        AT1_PORTABLE_TEXT_STAGE=str(directory / 'text-stage' if private_stage
