@@ -4499,7 +4499,25 @@ void interlock_depth_publication(auto &sync) {
         need(pass,"clear replacement raw depth");at1VkRenderPassEnd(pass);
         sync.sync_raster_depth(encoder,replacement.get(),surface.depth,second,cache);
         sync.sync_raster_depth(encoder,replacement.get(),surface.depth,{},cache);
-        check(read(encoder,surface.color.color,surface.depth,width,height,surface.integer),true);
+        const auto prior=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
+        check(prior,true);
+        if constexpr(requires(std::span<const scene_snapshot_batch::Rect> regions) {
+            sync.sync_raster_depth_regions(encoder,replacement.get(),surface.depth,regions,cache);
+        }) {
+            constexpr std::array<scene_snapshot_batch::Rect,3> regions{{{2,2,4,3},{},{57,39,4,3}}};
+            encoder=at1VkBeginEncoding(g_device);
+            sync.sync_raster_depth_regions(encoder,replacement.get(),surface.depth,regions,cache);
+            sync.sync_raster_depth_regions(encoder,replacement.get(),surface.depth,{},cache);
+            const auto sparse=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
+            need(sparse.color==prior.color && sparse.exact==prior.exact,"sparse depth publication preserves color and R32");
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+                const auto at=y*width+x;
+                const auto expected=contains(regions[0],x,y) || contains(regions[2],x,y) ?
+                    65535.f*depth_unit : prior.depth[at];
+                need(sparse.depth[at]==expected,"sparse publication preserves every gap, including fractional depth");
+            }
+            std::puts("PASS sparse interlock depth publication: disjoint regions, empty inputs and unchanged fractional gaps.");
+        }
         std::puts("PASS interlock depth publication: bounded raw-to-D32, exact zero/max Z16, fractional surroundings, source replacement and empty region.");
     } else std::puts("SKIP interlock depth publication: baseline has no publication helper.");
 }
