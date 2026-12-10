@@ -31,19 +31,8 @@ bool indirect_visible(WorldIndirectCandidate candidate) {
     precise mat4 model=world_view.model;
     bool billboard=(uint(world_view.xy_kind.z)&1u)==0u;
     bool separate=billboard || world_view.floor_info.y!=0u;
-    precise mat4 chart;
-    const bool precomposed=world_has_field_chart();
-    if (precomposed) {
-        chart=world_view.billboard;
-    } else if (billboard) {
-        precise mat4 basis=world_view.billboard;
-        basis[3]=model_product(world_camera.view,basis[3]);
-        chart=model_compose(world_camera.projection,basis);
-    } else if (separate) {
-        chart=model_compose(world_camera.projection,world_camera.view);
-    } else {
-        chart=model_compose(world_camera.projection,model_compose(world_camera.view,model));
-    }
+    const bool precomposed=world_has_field_chart() || (!separate && world_shared_identity());
+    precise mat4 chart=world_field_projection();
     precise vec2 logical=world_view.rect.xy;
     precise vec2 physical=vec2(world_view.parameters.y,world_view.rect.z);
     if (!all(greaterThan(logical,vec2(0.0))) || !all(greaterThan(physical,vec2(0.0))) || !(world_view.rect.w>0.0)) {return true;}

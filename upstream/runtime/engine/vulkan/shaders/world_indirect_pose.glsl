@@ -5,7 +5,7 @@ struct WorldIndirectBlock {
     uvec4 records[768];
 };
 layout(std430,set=1,binding=3) readonly buffer IndirectInput { WorldIndirectBlock indirect_input; };
-// Both WorldUniform and WorldCameraUniform consist of complete vec4s.
+// Both WorldUniform and WorldRasterCameraUniform consist of complete vec4s.
 // Their page strides and replay slices preserve the 16-byte alignment.
 layout(std430,set=1,binding=4) readonly buffer IndirectPoses { uvec4 indirect_poses[]; };
 layout(std430,set=1,binding=5) readonly buffer IndirectCameras { uvec4 indirect_cameras[]; };
@@ -38,7 +38,10 @@ void indirect_load_pose(uvec4 offsets) {
         indirect_pose4(i+12u).xyz,indirect_poses[i+12u].w,
         floatBitsToUint(indirect_pose4(i+13u)));
     uint j=offsets.y/4u;
-    world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+4u));
+    world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+4u),
+        indirect_camera_matrix(j+8u),
+        mat3x4(uintBitsToFloat(indirect_cameras[j+12u]),uintBitsToFloat(indirect_cameras[j+13u]),
+               uintBitsToFloat(indirect_cameras[j+14u])),indirect_cameras[j+15u]);
 #endif
 }
 

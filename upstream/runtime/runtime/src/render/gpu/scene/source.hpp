@@ -421,7 +421,8 @@ inline live::WorldParameters upload_world_parameters(const live::WorldDrawParame
 
 // Both encoders hold immutable slices. The bounded render-owner cache also
 // reuses small sets of interleaved cameras across successive submissions.
-const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera);
+const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera,
+        const live::WorldUniform &pose,bool share_charts);
 
 live::WorldModelUniform world_model_uniform(const scene_source::WorldModelSample &source,
         std::optional<std::int64_t> raster_time={},live::SampledModelCamera *camera=nullptr);

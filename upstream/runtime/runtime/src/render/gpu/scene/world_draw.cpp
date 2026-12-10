@@ -146,10 +146,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if(moving_panel)panel=&*moving_panel;
         }
     }
-    // Do not turn tiny held quads into camera-dependent pose uploads.
-    // Amortize the CPU chart on larger geometry, or a pose already changing
-    // this sample. Panorama, particle and floor programs keep their ABI.
-    const auto *field_chart=uploads.precompose_field && !sample.program && !sampled_program.info[1] &&
+    const auto *camera=world_camera_parameters(sample_camera,state,uploads.precompose_camera);
+    if(!camera) throw std::runtime_error("Cannot acquire sampled World camera parameters");
+    const bool shared_identity=(unsigned(state.xy_kind[2])&world_model_identity_bit) &&
+        (camera->chart_flags&camera_world_chart_bit);
+    // Do not upload a per-object chart when the camera already holds the
+    // entire identity-model projection. Smaller held objects also use the
+    // shared camera axes without rewriting their local poses.
+    const auto *field_chart=uploads.precompose_field && !shared_identity && !sample.program && !sampled_program.info[1] &&
         !particle && !state.parameters[2] && !state.floor_info[0] && !state.floor_info[1] &&
         state.xy_kind[3]<2.f && (node.mesh->count>=12 || (!held && node.mesh->count>=6)) ?
         uploads.field_chart.sample(state,sample_camera) : nullptr;
@@ -160,7 +164,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(state.parameters[2])preparation.prepared_native->instances=instances;
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
-            color,depth_view,sample_camera,room_visible,physical,write_bounds,own_raster);
+            color,depth_view,sample_camera,*camera,room_visible,physical,write_bounds,own_raster);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -291,8 +295,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(dirty_program)program_uniform=uploads.sampled_program(program);
         if(!uniform.buffer || !program_uniform.buffer) throw std::runtime_error("World instance has no pose or program uniform");
     }
-    const auto *camera=world_camera_parameters(sample_camera);
-    if(!camera) throw std::runtime_error("Cannot acquire sampled World camera parameters");
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     const bool uniform_texel=node.material->uniform_texel_buffer && !node.sampled_surface &&
         node.sampled_texture()==node.material->texture;
