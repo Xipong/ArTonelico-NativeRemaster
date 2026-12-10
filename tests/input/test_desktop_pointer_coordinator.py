@@ -89,8 +89,6 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
         list(pool.map(lambda unit: checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),unit]),
                       checked_units))
     old=load('desktop_dialogue_fixture',ROOT/'tests/input/test_native_dialogue_pointer.py')
-    craft=load('desktop_menu_fixture',ROOT/'tests/input/test_native_crafting_pointer.py')
-    evd=load('desktop_evd_fixture',ROOT/'tests/input/test_native_pointer.py')
     # Reuse the established fixture endpoint stubs verbatim; never ship private AOT.
     source=old.ENDPOINTS
     source=source.replace('#include "at1_dialogue_pointer.hpp"',
@@ -419,19 +417,6 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
     harness+='#include "input/desktop/coordinator.hpp"\n#include <thread>\n'
-    # Existing source-certified fixture initializers with only the storage adapter
-    # changed from private vectors to actual ps2::g_ram. Proven bridge tests retain
-    # the full admission matrix; this test covers the new owner/scheduler seam.
-    for name,fixture,start,end in [
-        ('mf',craft.HARNESS,'constexpr unsigned titles','Event event('),
-        ('ef',evd.HARNESS,'void fixture()','Event event('),
-    ]:
-        body=fixture[fixture.index(start):fixture.index(end)]
-        body=body.replace('binding.mode=mode;','')
-        body=body.replace('std::fill(ram.begin(),ram.end(),0);','')
-        constants=('constexpr unsigned N=0x1800000,DS=N-96,IS=N-16,T=0x417c30;' if name=='mf' else
-                   'constexpr unsigned D=0x1200000,M=D+0x53f0,SP=0x1d00000,T=0x73b2e0;')
-        harness+='namespace '+name+'{'+constants+'\nvoid w16(unsigned a,unsigned v){ps2::st16(a,v);}\nvoid w32(unsigned a,unsigned v){ps2::st32(a,v);}\n'+body+'}\n'
     harness+='constexpr unsigned keyboard_hook_pcs[] = {'+','.join(hex(pc) for sites in KEYBOARD_SITES.values() for pc in sites)+'};\n'
     harness+=(ROOT/'tests/input/desktop_pointer_fixture.cpp').read_text()
     cpp=tmp_path/'coordinator.cpp';cpp.write_text(harness)

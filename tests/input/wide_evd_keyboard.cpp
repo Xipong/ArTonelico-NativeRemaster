@@ -1,4 +1,5 @@
 #include "../fixtures/ee_ram_only.hpp"
+#include "selector_inputs.hpp"
 #include "input/desktop/coordinator.hpp"
 #include "at1_host_input.hpp"
 #include "ps2/generated.hpp"
@@ -11,11 +12,10 @@ using ps2::at1_desktop_pointer::Owner;
 namespace {
 void check(bool ok, const char *what) { if (!ok) throw std::runtime_error(what); }
 std::uint64_t frame = 10;
-constexpr unsigned D=0x1200000, M=D+0x53f0, SP=0x1d00000, T=0x73b2e0;
+using namespace ef;
+constexpr unsigned SP=0x1d00000;
 constexpr unsigned pressed_word=0xadea30, held_word=0xadea28, continuation=0x100000;
 std::span<std::uint8_t> ram(g_ram,kRamSize);
-void w16(unsigned a,unsigned v) { st16(a,v); }
-void w32(unsigned a,unsigned v) { st32(a,v); }
 }
 namespace ps2 {
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
@@ -67,7 +67,7 @@ int main(int argc,char **argv) try {
     elf.seekg(0x1000);
     elf.read(reinterpret_cast<char *>(g_ram+0x100000),9938616);
     check(bool(elf),"retail ELF image read");
-    fixture();
+    ef::build(ram, st16, st32, SP);
     // The common menu initializer (2BEB6C -> 11F3FC -> 11F420) enables
     // a 1x3 grid and sets the native vertical-direction flag. The pointer
     // geometry fixture alone supplies confirm flags, not navigation state.
