@@ -209,7 +209,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         (raster.flags&(512u|32u|128u))==(512u|32u) && raster.alpha==pc_material::AlphaCompare::always &&
         (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) && depth_mask==0xffffu &&
         (setup[41]&~1048576u)==0 && !setup[51] && look.hardware_z &&
-        color && depth_view && can_use_stock_level_zero(*node.material);
+        color && depth_view && node.material->routes.stock_level_zero;
     const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
     const auto field_input=field_color_feedback ? target.bind_field_color(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets && !field_input;
@@ -315,7 +315,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto prepare_vertices=[&] {
         if (!g_gpu.paired_vertex_layout) return;
         paint.literal=uploads.prepare_vertices(node,*triangle_chart,program,setup_words,setup,uniform_texel);
-        if (paint.literal.buffer) uploads.bind_vertices(paint,key,state,*triangle_chart,program);
+        if (!paint.literal.buffer) return;
+        // The same resources the World material set may retain across recordings.
+        const bool resident=!node.sampled_surface && node.sampled_texture()==node.material->texture;
+        const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
+        uploads.bind_vertices(paint,key,state,*triangle_chart,program,resident ? &texture : nullptr);
     };
 #ifdef _WIN32
     bool observe_rgb=false;
@@ -326,7 +330,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
                 : pc.premultiply==pc_material::Premultiply::none) &&
-            can_use_stock_level_zero(*node.material) && repeat_modulate_material(*node.material,pc) &&
+            repeat_modulate_material(*node.material,pc) &&
             (attachments.local_inputs=target.bind_ordered_feedback(color));
         if (paired_depth) attachments.exact=z.integer;
         if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
@@ -396,8 +400,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         if (paired_depth) prepare_vertices();
         if (paired_depth && paint.literal.buffer) {
-            paint.pipelines[0]=pc_pipeline_for(pc,pc.passes[0],WorldPath::unlit_model,false,PipelineUse::Draw,
+            auto &literal=pc_plan.paired_literal;
+            if (!literal) literal=pc_pipeline_for(pc,pc.passes[0],WorldPath::unlit_model,false,PipelineUse::Draw,
                 true,false,true,false,true,false,PairedMaterial::ordinary,true);
+            paint.pipelines[0]=literal;
             if(!paint.pipelines[0] || !world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,
                     attachments.local_inputs,paint,true))throw std::runtime_error("Cannot draw prepared World vertices");
             own_raster(paint);
@@ -410,7 +416,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
-                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage,prepare_vertices)) {
+                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage,prepare_vertices,
+                    [&]() -> const WorldMaterialPlan & {return pc_plan;})) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
@@ -470,19 +477,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             own_raster(paint);
             return true;
         }
-        const bool stock=g_gpu.map_ordered_stock && can_use_stock_level_zero(*node.material);
-        const bool repeat_over=stock && unlit_model && !node.sampled_surface && node.sampled_texture()==node.material->texture &&
-            raster.color_format==1 && !setup[4] &&
-            (raster.flags&(2u|4u))==2u && raster.blend_a==0 && raster.blend_b==1 &&
-            raster.blend_c==0 && raster.blend_d==1 && decoded_repeat_modulate_texture(*node.material);
+        const auto &routes=node.material->routes;
+        const bool stock=g_gpu.map_ordered_stock && routes.stock_level_zero;
+        const bool repeat_over=stock && routes.repeat_over && unlit_model && !node.sampled_surface &&
+            node.sampled_texture()==node.material->texture;
         acquire_raw_depth();
-        const bool roster=repeat_over && look.mask==7 && can_share_paired_roster(depth);
+        const bool roster=repeat_over && routes.repeat_roster && can_share_paired_roster(depth);
         if (roster) {
             prepare_vertices();
-            pc_material::Material copy;
-            copy.depth=pc_material::DepthCompare::greater_equal;
-            const pc_material::CoveragePass signed_pass{pc_material::Gate::all,7,true};
-            if (!prepare_local_roster(paint,node,uniform,uploads.materials,copy,signed_pass,PairedMaterial::signed_over))
+            if (!prepare_local_roster(paint,node,uniform,uploads.materials,pc_plan,PairedMaterial::signed_over))
                 throw std::runtime_error("Cannot bind paired World composition");
         } else {
             paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ?
@@ -655,28 +658,33 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                         auto gather=paint;gather.material=gather_material.get();
                         world_pass.audit_object(node,depth,pc,&gather,draw_count,instances,"map_gather_fold");
                     }
-                    const auto record_tile=[&](scene_snapshot_batch::Rect tile) {
+                    using Tile=scene_snapshot_batch::FieldTile<field_batch_max>;
+                    const auto plan_tile=[&](scene_snapshot_batch::Rect bounds) {
+                        Tile tile;
+                        for (unsigned i=0;i<size;++i)
+                            tile.include(i,scene_snapshot_batch::horizontal_slice(shapes[i].footprint,bounds));
+                        return tile;
+                    };
+                    const auto record_tile=[&](const Tile &plan) {
+                        if (!plan.samples) return;
+                        const auto tile=plan.covered;
                         FieldMetadata metadata{};
                         metadata[0]=size;metadata[1]=first;metadata[2]=raster.color_format==PSMCT32;
-                        scene_snapshot_batch::Rect covered{};
                         std::uint64_t samples=0;
                         for (unsigned i=0;i<size;++i) {
-                            const auto box=scene_snapshot_batch::horizontal_slice(shapes[i].footprint,tile);
-                            covered=scene_snapshot_batch::unite(covered,box);
+                            const auto box=plan.shapes[i];
                             auto *row=metadata.data()+8+8*i;
                             row[0]=box.x;row[1]=box.y;row[2]=box.w;row[3]=box.h;
                             row[4]=static_cast<std::uint32_t>(field_samples_in_use+samples);
                             samples+=box.area();
                         }
-                        if (!samples) return;
-                        tile=covered;
                         metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
+                        metadata[3]=world_pass.prepare_world_field_samples(encoder,field_samples_in_use,samples);
                         fold.metadata=source_field_metadata_groups().bind(metadata);
                         if (!fold.metadata || !fold.bind_live(color,depth.integer,LV.dummy_tex))
                             throw std::runtime_error("Cannot bind World feedback fold");
                         auto gather=paint;gather.material=gather_material.get();
                         gather.scissor={tile.x,tile.y,tile.w,tile.h};
-                        at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,field_samples_in_use*sizeof(std::uint32_t),samples*sizeof(std::uint32_t));
                         record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,gather,first*3,size*3);
                         std::array<At1VkRenderPassColorAttachment,2> colors{
                             AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -688,11 +696,28 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                         world_pass.pass_count+=2;world_pass.effect_draws+=2;++world_pass.draw_count;
                         fold.reset();
                     };
-                    if (total<=available) record_tile(area);
+                    if (total<=available) record_tile(plan_tile(area));
                     else {
                         const auto w=static_cast<unsigned>(tile_width),h=static_cast<unsigned>(tile_height);
-                        for (unsigned y=0;y<area.h;y+=h) for (unsigned x=0;x<area.w;x+=w)
-                            record_tile({area.x+x,area.y+y,std::min(w,area.w-x),std::min(h,area.h-y)});
+                        // Keep the original fragment-quad boundaries for
+                        // materials that may observe texture derivatives.
+                        const bool join_tiles=node.material->routes.stock_level_zero;
+                        Tile pending;
+                        // The fixed grid guarantees capacity but assumes that
+                        // each primitive owns the full tile. Join original
+                        // disjoint tiles only where their actual scratch and
+                        // fold pixels still fit without any padding.
+                        for (unsigned y=0;y<area.h;y+=h) for (unsigned x=0;x<area.w;x+=w) {
+                            const auto next=plan_tile({area.x+x,area.y+y,std::min(w,area.w-x),std::min(h,area.h-y)});
+                            if (!next.samples) continue;
+                            if (!join_tiles) record_tile(next);
+                            else if (!pending.samples) pending=next;
+                            else if (!pending.join(next,size,available)) {
+                                record_tile(pending);
+                                pending=next;
+                            }
+                        }
+                        record_tile(pending);
                     }
                 } else for (unsigned i=0;i<size;++i)
                     if (!append((first+i)*3,std::move(shapes[i]))) throw std::runtime_error("Cannot close World snapshot batch");

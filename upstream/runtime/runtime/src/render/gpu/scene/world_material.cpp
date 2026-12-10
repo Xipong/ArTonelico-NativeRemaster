@@ -35,8 +35,10 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
     return clamp_world_sample_bounds(box,packed,lo,hi);
 }
 
-void WorldDrawPreparation::republish() {
-    held_local.reset();source_pc_proof.reset();panorama.reset();pending_source_pose=true;
+void WorldDrawPreparation::republish(unsigned changes) {
+    if(!changes)return;
+    if(changes&pose_inputs) {held_local.reset();panorama.reset();pending_source_pose=true;}
+    if(changes&(pose_inputs|material_inputs))source_pc_proof.reset();
     if(prepared_native)prepared_native->reset();
     // Preserve the immutable slice until the new chart has been evaluated.
 }
@@ -251,7 +253,9 @@ At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &
     return input;
 }
 
-bool decoded_repeat_modulate_texture(const WorldMaterial &owner) {
+// Both the attachment blend and the signed ordered blend can address this
+// complete decoded view by repeating normalized ST/Q across the two axes.
+static bool decoded_repeat_modulate_texture(const WorldMaterial &owner) {
     const auto &w=owner.setup;
     const unsigned flags=16u|8192u|16384u; // ST/Q, TCC, linear
     if (!owner.native_image || owner.native_image->levels!=1 || (w[0]&flags)!=(8192u|16384u) ||
@@ -260,9 +264,26 @@ bool decoded_repeat_modulate_texture(const WorldMaterial &owner) {
            owner.native_image->height==(1u<<((w[15]>>8)&15u));
 }
 
+static WorldMaterial::Routes world_material_routes(const WorldMaterial &owner) {
+    const auto &w=owner.setup;
+    const auto &raster=owner.authored;
+    WorldMaterial::Routes routes;
+    routes.resolved=true;
+    routes.stock_level_zero=can_use_stock_level_zero(owner);
+    if (!routes.stock_level_zero) return routes;
+    routes.repeat_texture=decoded_repeat_modulate_texture(owner);
+    routes.repeat_modulate=!(w[0]&(4u|4096u)) && ((w[7]>>16)&3u)==0 && (!(w[0]&2u) || routes.repeat_texture);
+    if (!routes.repeat_texture) return routes;
+    const bool modulate=(raster.flags&(2u|4u))==2u;
+    routes.repeat_over=modulate && raster.color_format==1 && !w[4] &&
+        raster.blend_a==0 && raster.blend_b==1 && raster.blend_c==0 && raster.blend_d==1;
+    routes.repeat_roster=routes.repeat_over && owner.look.mask==7;
+    routes.covered_repeat=modulate && raster.alpha==pc_material::AlphaCompare::greater_equal && !raster.blend_c;
+    return routes;
+}
+
 bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const NativeBufferSlice &pose,
-        SceneBindings &bindings,const pc_material::Material &material,const pc_material::CoveragePass &coverage,
-        PairedMaterial mode) {
+        SceneBindings &bindings,const WorldMaterialPlan &plan,PairedMaterial mode) {
     if (!paint.literal.buffer && paint.pose_page && paint.camera_page) {
         // The instance roster supplies this draw's real pose and setup offsets.
         // Its material descriptor covers their full immutable setup page.
@@ -278,20 +299,27 @@ bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const Nati
         paint.camera_offset=0;
     }
     paint.count=3u*node.mesh->rigid_triangles;
-    paint.pipelines[0]=pc_pipeline_for(material,coverage,WorldPath::unlit_model,false,PipelineUse::Draw,
-        true,false,true,false,true,false,mode,paint.literal.buffer!=nullptr);
+    const bool literal=paint.literal.buffer!=nullptr;
+    const bool signed_over=mode==PairedMaterial::signed_over;
+    auto &pipeline=plan.paired_roster[signed_over][literal];
+    if (!pipeline) {
+        // Signed source-over composes the complete color in the shader and
+        // keeps only the ordered depth contract of the replaced material.
+        pc_material::Material copy;
+        copy.depth=pc_material::DepthCompare::greater_equal;
+        const pc_material::CoveragePass signed_pass{pc_material::Gate::all,7,true};
+        pipeline=pc_pipeline_for(signed_over ? copy : plan.material,signed_over ? signed_pass : plan.material.passes[0],
+            WorldPath::unlit_model,false,PipelineUse::Draw,true,false,true,false,true,false,mode,literal);
+    }
+    paint.pipelines[0]=pipeline;
     return paint.camera && paint.pipelines[0];
 }
 
 bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Material &material) {
-    const auto &w=owner.setup;
     using namespace pc_material;
-    if (material.pass_count!=1 || material.passes[0].gate!=Gate::all || material.passes[0].alpha_only ||
-        !material.uses_depth() || material.exact_texel_filter ||
-        (material.premultiply!=Premultiply::none && material.premultiply!=Premultiply::weight) ||
-        (w[0]&(4u|4096u)) || ((w[7]>>16)&3u)!=0) return false;
-    if (!(w[0]&2u)) return true;
-    return decoded_repeat_modulate_texture(owner);
+    return owner.routes.repeat_modulate && material.pass_count==1 && material.passes[0].gate==Gate::all &&
+        !material.passes[0].alpha_only && material.uses_depth() && !material.exact_texel_filter &&
+        (material.premultiply==Premultiply::none || material.premultiply==Premultiply::weight);
 }
 
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
@@ -301,8 +329,8 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
     if (!resident[0] && material.pass_count) {
         std::array<At1VkRenderPipeline,4> pipelines{};
         const bool indirect=g_gpu.world_indirect && material.pass_count==1;
-        const bool stock=can_use_stock_level_zero(*node.material);
-        const bool repeat_modulate=indirect && stock && g_gpu.pc_dual_source && path==WorldPath::unlit_model &&
+        const bool stock=node.material->routes.stock_level_zero;
+        const bool repeat_modulate=indirect && g_gpu.pc_dual_source && path==WorldPath::unlit_model &&
             repeat_modulate_material(*node.material,material);
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
@@ -389,11 +417,11 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
 
 void resolve_world_texture(const WorldInstance &node) {
     auto &material=*node.material;
+    if (!material.routes.resolved) material.routes=world_material_routes(material);
     if(node.texture || !material.native_image || material.replacement)return;
     if (!material.texture) {
         material.texture=native_texture_decoder.acquire(*material.native_image);
-        if (material.texture->uniform_rgb_texel && (material.setup[0]&2u) &&
-            can_use_stock_level_zero(material) && decoded_repeat_modulate_texture(material)) {
+        if (material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture) {
             auto words=material.setup;
             const auto alpha=material.texture->alpha;
             words[53]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;

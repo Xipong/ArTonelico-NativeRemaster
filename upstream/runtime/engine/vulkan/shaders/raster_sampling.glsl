@@ -250,6 +250,11 @@ vec4 pc_hd_material(uint b, vec2 uv, vec2 dx, vec2 dy, bool exact) {
 #undef AT1_DECODED_PRECISION
 
 uint native_mip_level(uint level) {
+#ifdef AT1_STOCK_LEVEL_ZERO
+    // Level zero exists in every sampled view; the stock callers already
+    // select it. Don't query the image's level count to clamp zero to zero.
+    if(level==0u) return 0u;
+#endif
     return min(level,uint(textureQueryLevels(decoded_tex))-1u);
 }
 
@@ -613,13 +618,28 @@ vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b1, vec2 f) {
 ivec4 repeat_modulate_source(RasterVertex frag) {
     // Repeat on both axes of the complete level-zero view. Keep GS
     // interpolation in byte space so fractional coverage uses the same AREF.
-    ivec2 size=textureSize(decoded_tex,0);
-    float q=frag.st.z==0.0 ? 1.0 : frag.st.z;
-    precise vec2 center=frag.st.xy/q*vec2(size)-0.5;
-    ivec2 cell=ivec2(floor(center)), mask=size-1;
-    precise vec2 f=center-vec2(cell);
-    ivec2 a=cell&mask,b=(a+1)&mask;
-    ivec4 texel=ivec4(decoded_level_zero_bilinear(a,b,f));
+    uint setup=setup_base(frag.si),uniform_texel=setups[setup+53u];
+    ivec4 texel;
+    if(uniform_texel!=0u) {
+        uint rgba=setups[setup+54u];
+        texel=ivec4((uvec4(rgba)>>uvec4(0,8,16,24))&uvec4(255));
+    }
+    if(uniform_texel!=3u) {
+        ivec2 size=textureSize(decoded_tex,0);
+        float q=frag.st.z==0.0 ? 1.0 : frag.st.z;
+        precise vec2 center=frag.st.xy/q*vec2(size)-0.5;
+        ivec2 cell=ivec2(floor(center)), mask=size-1;
+        precise vec2 f=center-vec2(cell);
+        ivec2 a=cell&mask,b=(a+1)&mask;
+        if(uniform_texel==1u) {
+            // The immutable decoded view has one RGB value. Gather only its
+            // varying alpha at the exact intersection of the wrapped POT taps;
+            // original ST/Q and GS interpolation weights never reach a sampler.
+            precise vec2 intersection=vec2(a+1)/vec2(size);
+            precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),intersection,3),f);
+            texel.a=int(floor(clamp(alpha+0.5,0.0,255.0)));
+        } else texel=ivec4(decoded_level_zero_bilinear(a,b,f));
+    }
     float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
     precise vec4 color=frag.col+vec4(0.001,0.001,0.001,bias);
     return clamp((texel*ivec4(color))>>7,ivec4(0),ivec4(255));

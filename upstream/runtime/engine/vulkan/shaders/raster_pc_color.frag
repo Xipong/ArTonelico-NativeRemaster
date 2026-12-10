@@ -17,12 +17,13 @@ void main() {
 #else
     RasterVertex frag=discrete_fragment(raster_fragment());
 #endif
-    PcSource source=pc_material_source(frag);
+    uint b=setup_base(frag.si);
+    PcSource source=pc_material_source(frag,b);
     result_color=pc_material_color(source);
 #ifdef AT1_DUAL_SOURCE
     result_weight=vec4(source.weight);
 #endif
 #ifdef AT1_WRITE_D32
-    gl_FragDepth=pc_world_depth(frag);
+    gl_FragDepth=pc_world_depth(frag,b);
 #endif
 }

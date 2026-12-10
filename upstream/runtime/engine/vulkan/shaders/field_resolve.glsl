@@ -9,13 +9,14 @@ uint fold_field(uvec2 at,uint initial_z) {
     ivec3 rgb=ivec3(0);
     float dst_alpha=0.0;
     uint z=initial_z&0xffffu;
+    uint epoch=field_meta[0].w;
     bool color_written=false, depth_written=false;
     for(uint i=0u;i<field_meta[0].x;i++) {
         uint addr=field_address(i,at);
         if(addr==0xffffffffu) continue;
         uint depth_and_gate=field_samples[addr];
         uint source_z=depth_and_gate&0xffffu;
-        if(depth_and_gate==0u || source_z<z) continue;
+        if(depth_and_gate==0u || (depth_and_gate>>field_sample_epoch_shift)!=epoch || source_z<z) continue;
         if((depth_and_gate&65536u)!=0u) {
             uint packed_value=field_samples[uint(field_samples.length())/2u+addr];
             if(!color_written) {

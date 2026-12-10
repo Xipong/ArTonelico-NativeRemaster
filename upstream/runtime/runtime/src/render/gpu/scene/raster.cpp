@@ -368,7 +368,9 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     else if (local_color) {
         const bool sprite=l.ct24_sprite || l.ct24_depth_sprite;
         fs.module=sprite ? g_gpu.local_color_module : g_gpu.local_screen_module;
-        fragment=sprite ? "fs_ct24_local" : "fs_screen_local";
+        // The color-only sprite keeps the paired depth attachment for the pass,
+        // but need not fetch or export a value for its masked integer lane.
+        fragment=sprite ? (write_integer_depth ? "fs_ct24_local_depth" : "fs_ct24_local") : "fs_screen_local";
     } else if (l.surface_rgb) fragment="fs_surface_rgb";
     else if (l.ct24_depth_sprite) fragment="fs_ct24_depth_sprite";
     else if (l.ct24_sprite) fragment=l.ct24_pair ? "fs_ct24_pair" : "fs_ct24_sprite";
@@ -480,7 +482,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
         (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35)|
         (std::uint64_t(repeat_modulate)<<36)|(std::uint64_t(covered_repeat)<<37)|(std::uint64_t(paired)<<38)|(std::uint64_t(literal)<<40);
-    if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
+    if(const auto found=g_gpu.pc_pipelines.find(key))return found;
 
     // An unused secondary blend source leaves the first output untouched.
     // Keep a single fragment interface per device; the actual blend factors
@@ -578,7 +580,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect"};
     const auto vertex=covered_field && path==WorldPath::field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)];
-    std::array<At1VkVertexAttribute,6> literal_attributes;
+    std::array<At1VkVertexAttribute,4> literal_attributes;
     auto literal_stream=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
     if (literal) {
         for (unsigned i=0;i<literal_attributes.size();++i)

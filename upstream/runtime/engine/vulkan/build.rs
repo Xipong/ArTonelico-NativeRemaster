@@ -144,14 +144,18 @@ const RASTER_FIELD_INPUT: Bindings = &[
     (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
 ];
 const RASTER_PAIRED_INPUT: Bindings = &[
-    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
-    (2, 1, "INPUT_ATTACHMENT"),
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (2, 0, "INPUT_ATTACHMENT"), (2, 1, "INPUT_ATTACHMENT"),
 ];
 const SCREEN_TRANSFORM: Bindings = &[(0, 2, "UNIFORM_BUFFER")];
 const SOLID_SCREEN_TRANSFORM: Bindings = &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")];
 const CT24_SPRITE: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
     (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"),
+];
+const CT24_LOCAL: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (1, 6, "INPUT_ATTACHMENT"),
 ];
 
 include!("shader_fixtures.rs");
@@ -217,10 +221,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("material_nonzero.frag", &["AT1_LOCAL_COLOR"]),
     ]),
     ("Ct24Local", &[
-        shader("fs_ct24_local", "ct24_local.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (1, 6, "INPUT_ATTACHMENT"),
-        ]).from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
+        shader("fs_ct24_local", "ct24_local.frag", CT24_LOCAL)
+            .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
+        shader("fs_ct24_local_depth", "ct24_local_depth.frag", CT24_LOCAL)
+            .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL", "AT1_CT24_DEPTH"]),
     ]),
     ("RasterMaterial", &[
         raster("fs", "raster_rgba_depth.frag", RASTER_MATERIAL, &[INTEGER_Z]),
@@ -270,7 +274,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("RasterCoveredField", &[
         shader("fs_covered_field", "raster_covered_field.frag", RASTER_FIELD_INPUT),
         shader("fs_covered_unlit_repeat", "raster_covered_unlit_repeat.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 6, "INPUT_ATTACHMENT"),
         ])
             .from_source("raster_covered_field.frag", &["AT1_COVERED_REPEAT"]),
         shader("fs_covered_unlit_stock", "raster_covered_unlit_stock.frag", &[
@@ -328,6 +333,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("vs_world_indirect_model", "world_indirect_model.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["MODEL_VERTEX=true"]),
         shader("vs_paired_world", "paired_world.vert", &[
+            (0, 1, "STORAGE_BUFFER"),
             (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"), (0, 10, "STORAGE_BUFFER"),
         ]),
         shader("vs_world_indirect_unlit_model", "world_indirect_unlit_model.vert", WORLD_INDIRECT)

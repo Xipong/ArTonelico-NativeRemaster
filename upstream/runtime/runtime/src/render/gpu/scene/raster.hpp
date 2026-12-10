@@ -151,15 +151,16 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 // GPU command buckets are bounded so their storage and dispatch sizes never
 // depend on an untrusted source count. Matches the native WorldIndirectBlock layout.
 inline constexpr unsigned world_indirect_limit=128;
-// Three original object-space corners retain the device arithmetic at ambiguous
-// quantization boundaries. Certified coordinates use the same stream layout.
+// Original corner addresses refer to the immutable resident geometry page.
+// Ambiguous quantization still executes the same device arithmetic without
+// uploading all three object-space positions again at each emitted vertex.
 struct PairedWorldVertex {
-    std::array<std::array<float,4>,3> corners;
+    std::array<std::uint32_t,4> sources; // three local addresses, conservative Z16 ceiling
     std::array<std::uint32_t,4> color;
     std::array<float,4> stq;
     std::array<std::uint32_t,4> data;
 };
-static_assert(sizeof(PairedWorldVertex)==96);
+static_assert(sizeof(PairedWorldVertex)==64);
 struct WorldVisibilityInput {
     std::array<float,4> low{},high{};
     std::array<std::uint32_t,4> scissor{},geometry{};
@@ -187,6 +188,33 @@ constexpr unsigned shader_world_path(WorldPath path) {
     if (path==WorldPath::unlit_model) return unsigned(WorldPath::model);
     return path==WorldPath::none ? 4u : unsigned(path);
 }
+
+// Draw-time PC pipeline index. Encoders alternate between few materials, so a
+// direct-mapped front answers repeated selections without a bucket division or
+// chain walk. The map owns every pipeline; clear() drops both views together.
+class PcPipelineCache {
+    struct Slot { std::uint64_t key{}; At1VkRenderPipeline pipeline{}; };
+    std::unordered_map<std::uint64_t,At1VkRenderPipeline> pipelines_;
+    std::array<Slot,64> recent_{};
+    static unsigned slot(std::uint64_t key) noexcept {
+        return unsigned((key*0x9e3779b97f4a7c15ull)>>58);
+    }
+public:
+    At1VkRenderPipeline find(std::uint64_t key) {
+        auto &recent=recent_[slot(key)];
+        if (recent.pipeline && recent.key==key) return recent.pipeline;
+        const auto found=pipelines_.find(key);
+        if (found==pipelines_.end() || !found->second) return nullptr;
+        recent={key,found->second};
+        return found->second;
+    }
+    void emplace(std::uint64_t key,At1VkRenderPipeline pipeline) {
+        if (pipelines_.emplace(key,pipeline).second) recent_[slot(key)]={key,pipeline};
+    }
+    auto begin() {return pipelines_.begin();}
+    auto end() {return pipelines_.end();}
+    void clear() {pipelines_.clear();recent_={};}
+};
 
 struct Gpu {
     Context *ctx = nullptr;
@@ -235,7 +263,7 @@ struct Gpu {
     std::array<std::unordered_map<std::uint64_t,At1VkRenderPipeline>,world_path_count> world_pipelines;
     const char *pc_color_entry{};
     const char *pc_depth_entry{};
-    std::unordered_map<std::uint64_t,At1VkRenderPipeline> pc_pipelines;
+    PcPipelineCache pc_pipelines;
     bool pc_dual_source{};
 };
 extern Gpu g_gpu;

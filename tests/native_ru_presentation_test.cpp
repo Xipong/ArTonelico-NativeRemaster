@@ -115,9 +115,9 @@ int main(int argc,char **argv){try{
     }
     // Actual leaf upload stays private-keyed. All original2279 incl8163 inert.
     Cpu c{};baseline(c);st8(0x170000,0xf0);st8(0x170001,0xa0);c.r[4].w[0]=0x170000;c.r[5].w[0]=20;
-    check(observe(c,0x131440)&&ld8(kDirty)==1,"private ellipsis cache fill");
+    check(text_event(c,0x131440)&&ld8(kDirty)==1,"private ellipsis cache fill");
     auto dst=kCache+0x100+20*12;for(unsigned y=0;y<24;++y)for(unsigned x=0;x<12;++x)check(ld8(dst+y*256+x)==config.tiles[kEllipsisIndex][y*12+x],"ellipsis upload pixels");
-    for(unsigned i=0;i<config.font.size();i+=2){st8(0x170000,config.font[i]);st8(0x170001,config.font[i+1]);baseline(c);c.r[4].w[0]=0x170000;auto before=c;check(!observe(c,0x131440)&&!std::memcmp(&before,&c,sizeof c),"original FontList intercepted");}
+    for(unsigned i=0;i<config.font.size();i+=2){st8(0x170000,config.font[i]);st8(0x170001,config.font[i+1]);baseline(c);c.r[4].w[0]=0x170000;auto before=c;check(!text_event(c,0x131440)&&!std::memcmp(&before,&c,sizeof c),"original FontList intercepted");}
     unsigned cases=0;
     for(auto body:{U"Тогда приказы госпожи Шурелии должны определять твои действия. В этом твой долг.",
                    U"Тогда приказы госпожи\u2028Шурелии\u2028должны определять твои\u2028действия.\u2028В этом твой долг."}){
@@ -130,7 +130,7 @@ int main(int argc,char **argv){try{
     auto original=draw(13,17,2,160,420,false);check(original.y+original.h>448,"RED control did not reproduce bottom overflow");
     // A genuinely fitting named balloon is unchanged; no blanket movement/scale.
     prepare(lowered(U"Да!"));original=draw(13,17,2,200,200,false);auto fixed=draw(13,17,2,200,200,true);check(!std::memcmp(&original,&fixed,sizeof fixed),"fitting balloon changed");
-    auto before=c;config.mode=Mode::observe_only;check(!observe(c,0x1401e0)&&!std::memcmp(&before,&c,sizeof c),"JP/observe mode changed CPU");
+    auto before=c;config.mode=Mode::observe_only;check(!text_event(c,0x1401e0)&&!std::memcmp(&before,&c,sizeof c),"JP/observe mode changed CPU");
     std::cout<<"PASS transformed native measure/extent/balloon owner; long/bottom/top/side cases="<<cases<<"; start/middle ellipsis, cache, original2279, fast-forward/completion; no game/window/GPU\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

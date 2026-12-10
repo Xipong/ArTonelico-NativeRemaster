@@ -17,7 +17,7 @@ bool rasterize(char32_t ch,const NativeFontConfig&,Tile &tile,std::string &error
 
 void immutable_call(Cpu &c,unsigned pc) {
     auto before=c;Bytes ram(g_ram,g_ram+kRamSize);
-    check(!at1_text::observe(c,pc),"observe fallthrough");
+    check(!text_event(c,pc),"observe fallthrough");
     check(!std::memcmp(&before,&c,sizeof c) && std::equal(ram.begin(),ram.end(),g_ram),"observe/no-change contract");
 }
 void native_label(Cpu &c,const ui::Target &t,unsigned pointer,unsigned glyphs,bool owned,unsigned width=0) {
@@ -96,7 +96,7 @@ int main(int argc,char **argv) {try {
     Bytes desc_before(g_ram+desc,g_ram+desc+1111),evd_before(g_ram+raw,g_ram+raw+source.evd.size());
     baseline(c);c.r[4].w[0]=desc;c.r[5].w[0]=0;
     config.mode=Mode::observe_only;immutable_call(c,0x18bdd0);config.mode=Mode::present;
-    check(!at1_text::observe(c,0x18bdd0),"choice producer fallthrough");
+    check(!text_event(c,0x18bdd0),"choice producer fallthrough");
     for(auto index:source.choice_targets) {
         const auto &t=config.targets[index];
         const auto pointer=ld32(desc+16+t.group()*40+t.option()*4);

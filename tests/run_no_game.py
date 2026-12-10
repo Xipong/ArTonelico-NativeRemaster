@@ -50,6 +50,7 @@ RUNTIME = CORE + (
     "tests/rendering/presentation/test_native_clock.py",
     "tests/ui/test_native_dialogue_ink.py",
     "tests/ui/test_native_text_flow.py",
+    "tests/test_native_text_plan.py",
     "tests/ui/test_native_settings_schema.py",
     "tests/input/test_native_input_protocol.py",
     "tests/input/test_native_input_events.py::test_live_and_recorded_controller_ticks",

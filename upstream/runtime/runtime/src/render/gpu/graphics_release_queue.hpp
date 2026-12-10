@@ -41,9 +41,13 @@ class GraphicsReleaseQueue {
             }
         }
         void drain() noexcept {
-            // drain and close are serialized by the graphics owner.
-            if(inbox.load(std::memory_order_acquire)==&closed)return;
-            while(auto *batch=inbox.exchange(nullptr,std::memory_order_acq_rel))release(batch);
+            // The graphics owner alone removes entries and serializes drain
+            // with close. Producers only add, so a nonempty inbox stays
+            // nonempty until the exchange. Empty polls need no atomic write.
+            while (const auto *head=inbox.load(std::memory_order_acquire)) {
+                if (head==&closed) return;
+                release(inbox.exchange(nullptr,std::memory_order_acq_rel));
+            }
         }
         void close() noexcept {
             auto *batch=inbox.exchange(&closed,std::memory_order_acq_rel);

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from retail_test_inputs import private_path
-from aot_slices import dispatch_source, external_stubs, unit_source
+from aot_slices import dispatch_source, external_stubs, text_hooks, unit_source
 
 PROJECT = Path(__file__).resolve().parents[1]
 from native_ui_text_build import ui_text_sources
@@ -44,7 +44,7 @@ def make_slices(output):
                       (0x1326a0, 0x132714), (0x132af0, 0x132e54),
                       (0x132fec, 0x133ad0)],
              '00B5': [(0x3d7064, 0x3d71a0), (0x3d7350, 0x3d7508)]}
-    parts = ['#include "units.hpp"\n#include "at1_text_overlay.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n']
+    parts = ['#include "units.hpp"\n#include "at1_ui_text.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n']
     units = {}
     sources = {unit: (GENERATED/f'unit_{unit}.cpp').read_text() for unit in spans}
     for unit, ranges in spans.items():
@@ -57,7 +57,7 @@ def make_slices(output):
             raw = source[start:end]
             for pc in (0x1321d4, 0x132cd8):
                 label = f'L_{pc:08X}:\n'
-                hook = f'    if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;\n'
+                hook = ''.join(f'    {line}\n' for line in text_hooks(pc))
                 if label in raw and label + hook not in raw:
                     raw = raw.replace(label, label + hook, 1)
             body += raw + '    throw std::runtime_error("unexecuted story native fallthrough");\n'

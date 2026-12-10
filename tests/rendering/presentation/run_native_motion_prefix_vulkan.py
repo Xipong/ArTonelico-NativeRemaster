@@ -216,6 +216,16 @@ def main():
                     'RIGID_ROWS route=local draws=2' not in local.stdout.splitlines()):
                 raise RuntimeError(f'local-read rigid rows exit {local.returncode}\n{local_log}')
             output.append('RIGID_ROWS route=local draws=2 (interlock disabled)\n')
+        if fixture == 'native-map-interlock':
+            fallback = run
+            if 'route=fragment-interlock' in run.stdout:
+                # An interlock device does not build the portable gather/fold
+                # pipelines. Exercise both production paths in separate devices.
+                fallback = execute(args, selected | {'AT1_VK_PIXEL_INTERLOCK': '0'})
+                output.append(fallback.stdout)
+            if (fallback.returncode or validation_error(fallback.stdout + fallback.stderr)
+                    or 'QHD sparse World feedback:' not in fallback.stdout):
+                raise RuntimeError(f'portable map feedback was not verified\n{fallback.stdout}{fallback.stderr}')
         if trace_draw:
             verify_draw_frame(run.stdout, run.stderr)
         if fixture == 'native-unlit-triangles':

@@ -28,12 +28,19 @@ SourceSceneBindings &world_scene_bindings() {
     return instance;
 }
 
+WorldVertexBindings &world_vertex_bindings() {
+    static WorldVertexBindings instance;
+    return instance;
+}
+
 void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &texture) {
     auto &screen=source_scene_bindings();
     auto &world=world_scene_bindings();
-    if(texture.use_count()!=1+screen.pins(texture.get())+world.pins(texture.get()))return;
+    auto &vertices=world_vertex_bindings();
+    if(texture.use_count()!=1+screen.pins(texture.get())+world.pins(texture.get())+vertices.pins(texture.get()))return;
     screen.release_texture(texture.get());
     world.release_texture(texture.get());
+    vertices.release_texture(texture.get());
 }
 
 SourceSceneBindings &world_candidate_bindings() {
@@ -54,6 +61,7 @@ void reset_scene_binding_caches() {
     world_uv_output_bindings.reset();
     source_scene_bindings().clear();
     world_scene_bindings().clear();
+    world_vertex_bindings().clear();
     world_candidate_bindings().clear();
     source_field_metadata_groups().reset();
 }

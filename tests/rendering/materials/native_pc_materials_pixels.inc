@@ -951,6 +951,93 @@ void stock_model_address_pixels(bool ordered=false) {
         "PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
 }
 
+void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
+    if (!g_gpu.covered_field_module || !g_gpu.map_ordered_local) return;
+    const auto same=[](const Pixels &a,const Pixels &b) {
+        return a.color==b.color && a.exact==b.exact &&
+            std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
+    };
+    initialize(PSMCT24,width,height,PSMZ16);
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x554e49464f52ull;
+    constexpr std::array<std::uint8_t,8> indices{0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe};
+    gpu::publish_image({{image,0,0},1u<<log_width,1u<<log_height,PSMT4,indices});
+    enum class Texture { solid,alpha,mixed };
+    // Keep the first texel unchanged while revoking each stronger certificate,
+    // then republish the original image under the same palette identity.
+    for (auto texture:{Texture::solid,Texture::alpha,Texture::mixed,Texture::solid}) {
+        std::array<unsigned,16> palette{};
+        constexpr std::array alpha{128u,0u,64u,65u,127u,1u,32u,96u};
+        for (unsigned i=0;i<palette.size();++i) {
+            const auto rgb=texture==Texture::mixed && i ? (i*0x0d0409u) : 0x2137e9u;
+            palette[i]=((texture==Texture::solid ? 128u : alpha[i%alpha.size()])<<24)|rgb;
+        }
+        gpu::publish_image({{image+1,0,0},16,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+        for (unsigned mode:{1u,2u}) for (unsigned uv_case=0;uv_case<6;++uv_case) {
+            Layer layer;layer.blend=Blend::over;layer.alpha_test=true;layer.alpha_fail=1;
+            layer.reference=mode==1 ? 65 : 129;
+            auto item=recipe(layer,PSMCT24,0x554e00+16*mode+uv_case,PSMZ16);
+            item.source.prim|=16u;item.state.prim=item.source.prim;
+            item.source.image_source={image,0,0};
+            item.source.palette_source={{image+1,0,0},0,16,0,0,scene_source::PaletteSource::Order::linear};
+            auto &ctx=item.state.ctx[0];
+            ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT4)<<20)|
+                (std::uint64_t(log_width)<<26)|(std::uint64_t(log_height)<<30)|(1ull<<34);
+            ctx.tex1=(1u<<5)|(1u<<6);ctx.clamp=0;
+            auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            for (auto &v:geometry->vertices) {
+                const auto [u,w]=v.uv;
+                const float opacity=(mode==1 ? 127.f : 254.f)*u+.999f;
+                v.extra={141.f,97.f,183.f,opacity};
+                switch (uv_case) {
+                case 0: v.uv={4*u-1.1875f,3*w-2.125f};break;
+                case 1: v.uv={u-.125f,w-.125f};break;
+                case 2: v.uv={-.125f,-.125f};break;
+                case 3: v.uv={std::nextafter(-.125f,-1.f),std::nextafter(.875f,1.f)};break;
+                case 4: v.uv={1048576.f+u,-1048576.f+w};break;
+                default:v.uv={3*u-.1875f,-4*w+1.0625f};v.q=.75f+.25f*u;break;
+                }
+            }
+            item.source.geometry=geometry;
+            const auto draw=[&](unsigned program,bool paired=true) {
+                auto model=std::make_shared<scene_source::WorldModelState>();
+                model->program=program;model->camera=model->normal=identity;
+                model->clip={0,0,0,1000000};model->color={1,1,1,1};
+                item.source.program=std::move(model);item.source.instance+=1;
+                const auto roster=g_gpu.paired_roster_layout;
+                if (!paired)g_gpu.paired_roster_layout=nullptr;
+                const auto paired_before=paired_repeat_draws[mode],prepared_before=prepared_vertex_draws[mode];
+                const auto node=queue(item);measure_world=true;
+                const auto encoder=encode();measure_world=false;
+                g_gpu.paired_roster_layout=roster;
+                if (program==6) {
+                    need(bool(node->material->uniform_texel_buffer)==(texture!=Texture::mixed),
+                         "repeat feedback follows the current decoded palette certificate");
+                    if (roster && g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                        need((paired_repeat_draws[mode]>paired_before)==paired,
+                             "uniform repeat exercises paired coverage and signed feedback");
+                        if(g_gpu.paired_vertex_layout)
+                            need((prepared_vertex_draws[mode]>prepared_before)==paired,
+                                 "uniform repeat exercises prepared vertices for both feedback modes");
+                    }
+                }
+                return read_exact_planes(encoder,*SC.target().gen);
+            };
+            const auto reference=draw(8),actual=draw(6);
+            need(same(actual,reference),"uniform repeat seams, finite large ST and fractional alpha preserve RGBA8/R32/D32");
+            if (uv_case==0) {
+                need(std::ranges::any_of(actual.exact,[](auto z){return z!=0;}) &&
+                     std::ranges::any_of(actual.color,[](auto color){return color!=background;}),
+                     "uniform repeat comparison paints color and accepted depth");
+                need(same(draw(6,false),reference),
+                     "fallback ordered coverage and map repeat sampling retain all three planes");
+            }
+        }
+    }
+    std::printf("PASS uniform repeat feedback %ux%u: palette revisions, wrap seams, large ST/Q and exact alpha thresholds.\n",
+                1u<<log_width,1u<<log_height);
+}
+
 void repeat_modulate_pixels(unsigned depth_format) {
     initialize(PSMCT24,width,height,depth_format);
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x524550454154ull;
@@ -1000,9 +1087,18 @@ void repeat_modulate_pixels(unsigned depth_format) {
             v.extra={128.f+i*3,245.f-i*5,77.f+i*7,blend==Blend::over ? 95.f : 128.f};
             v.uv={4*v.uv[0]-.00390625f,5*v.uv[1]-.75f};
             v.local[2]+=.5f*i;
+            v.local[3]=float(i+2); // rigid projection ignores the authored weight lane
             v.q=.75f+.0625f*i;
         }
         item.source.geometry=mesh;
+        if(depth_format==PSMZ16) {
+            auto local=mesh->vertex(0).local;local[3]=1.f;
+            rigid_math::ProjectedCorner projected;
+            std::array<std::uint32_t,3> codes;
+            need(rigid_math::projected_corner(identity,local,projected) &&
+                 !rigid_math::packed_position(projected,codes),
+                 "integer Z boundary exercises device projection with nonunit source W");
+        }
         bool expect_fallback=false,ambiguous_color=false;
         const auto draw=[&](unsigned id) {
             auto m=std::make_shared<scene_source::WorldModelState>();
@@ -1120,11 +1216,16 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 item.source.geometry=mesh;item.source.prim=item.state.prim=original_prim;
                 ++item.source.resource;
             }
-            const auto draw_group=[&](bool batched) {
+            const auto draw_group=[&](bool batched,bool rollover=false) {
                 auto saved=g_gpu.paired_vertex_layout;
                 if (!batched)g_gpu.paired_vertex_layout=nullptr;
                 const auto before=prepared_vertex_draws[0],stock_before=repeat_modulate_draws;
                 for (unsigned i=0;i<9;++i) {
+                    if (rollover && (i==2 || i==5)) {
+                        // Keep earlier meshes live while the next immutable
+                        // local positions occupy a different GPU page.
+                        world_geometry_pages.flush();world_geometry_pages.reset();
+                    }
                     auto member=item;
                     member.source.program=group_program;
                     member.source.instance=0x5ac000u+i;
@@ -1144,9 +1245,9 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 measure_world=false;
                 const auto rows=prepared_vertex_draws[0]-before;
                 need(repeat_modulate_draws>stock_before,"the nine rigid meshes execute the repeat material");
-                need(rows==(batched && g_gpu.map_ordered_local ? 2u : 0u),
-                     "only the local-read route merges the nine meshes into two prepared draws");
-                if (batched) std::printf("RIGID_ROWS route=%s draws=%u\n",
+                need(rows==(batched && g_gpu.map_ordered_local ? (rollover ? 4u : 2u) : 0u),
+                     "prepared draws retain their pose and resident geometry page");
+                if (batched && !rollover) std::printf("RIGID_ROWS route=%s draws=%u\n",
                                          g_gpu.map_ordered_local ? "local" : "ordinary",rows);
                 g_gpu.paired_vertex_layout=saved;
                 return read_exact_planes(encoder,*SC.target().gen);
@@ -1155,6 +1256,8 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 const auto expected=draw_group(false),grouped=draw_group(true);
                 need(grouped==expected,
                     "merged material groups retain RGBA8, R32 and D32 at each of the two poses");
+                need(draw_group(false,true)==draw_group(true,true),
+                    "prepared source corners survive geometry page rollover in all three planes");
             }
             if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
                 auto winding=std::make_shared<scene_source::WorldGeometry>(*mesh);
@@ -1214,7 +1317,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             }
             expect_fallback=true;
             auto large=std::make_shared<scene_source::WorldGeometry>(*mesh);
-            constexpr unsigned count=22005;
+            constexpr unsigned count=40002;
             large->count=count;large->vertices.resize(count);
             for (unsigned i=6;i<count;++i) {
                 large->vertices[i]=mesh->vertices[i%3];
@@ -1350,6 +1453,66 @@ void unlit_depth_bound_pixels() {
         }
     }
     std::puts("PASS HiP native-depth bounds retain signed deltas, Z16 saturation, fractional occlusion and alpha failure.");
+}
+
+void prepared_depth_bound_pixels() {
+    struct Case {float left,right;bool clipped;};
+    // Include a certified flat code, an uncertain integer boundary, slopes,
+    // saturation, equal wrapped codes, a wrap crossing and a rejected clip.
+    constexpr std::array<Case,7> cases{{{200.125f,200.875f,false},{200.f,200.f,false},
+        {200.f,280.125f,false},{65537.25f,65537.75f,false},{16777216.f,16777216.f,false},
+        {16777214.f,16777218.f,false},{200.125f,200.875f,true}}};
+    for(unsigned format:{PSMZ16,PSMZ16S,PSMZ24,PSMZ32})for(bool writes:{false,true})for(const auto c:cases) {
+        Layer layer;layer.x=8.129f;layer.y=4.231f;layer.w=47.123f;layer.h=39.234f;
+        layer.z=c.left;layer.dx=c.right-c.left;layer.zwrite=writes;
+        auto item=recipe(layer,PSMCT24,0x444550u,format);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(unsigned i=0;i<geometry->count;++i) {
+            geometry->vertices[i].extra={77,98,123,128};
+            geometry->vertices[i].local[3]=float(i+2);
+        }
+        item.source.geometry=geometry;
+        const auto draw=[&](unsigned program) {
+            // The reference export establishes the resident R32 replay owner.
+            // Keep it for the prepared draw; encode() clears all three planes.
+            if(program==8)initialize(PSMCT24,width,height,format);
+            auto seed_model=std::make_shared<scene_source::WorldModelState>();
+            seed_model->program=6;seed_model->camera=seed_model->normal=identity;
+            seed_model->clip={0,0,0,1000000};seed_model->color={1,1,1,1};
+            // Author four ordinary depth writers in this same pass. A restored
+            // composition may copy D32 into a new output and defer its R32
+            // export, which correctly prevents prepared-pair admission.
+            for(unsigned band=0;band<4;++band) {
+                Layer base;base.x=0;base.y=float(band*(height/4));base.w=width;base.h=height/4;
+                base.z=float(std::array{0u,200u,232u,1000u}[band]);
+                auto seed=recipe(base,PSMCT24,0x444600u+band,format);
+                auto mesh=std::make_shared<scene_source::WorldGeometry>(*seed.source.geometry);
+                for(auto &v:mesh->vertices)v.extra={float(background&255u),float((background>>8)&255u),
+                    float((background>>16)&255u),128.f};
+                seed.source.geometry=mesh;seed.source.program=seed_model;queue(seed);
+            }
+            auto model=std::make_shared<scene_source::WorldModelState>();
+            model->program=program;model->camera=model->normal=identity;
+            model->clip={0,0,0,c.clipped ? .5f : 1000000.f};model->color={1,1,1,1};
+            item.source.program=model;item.source.instance=0x444500+program;
+            queue(item);std::vector<unsigned> sizes;captured_prepared_sizes=&sizes;measure_world=true;
+            const auto encoder=encode();measure_world=false;captured_prepared_sizes=nullptr;
+            if(program==6 && g_gpu.paired_vertex_layout && g_gpu.map_ordered_local && g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                unsigned vertices=0;for(auto size:sizes)vertices+=size;
+                const unsigned expected=(format==PSMZ16 || format==PSMZ16S) ? 24u+6u*unsigned(!c.clipped) : 0u;
+                if(vertices!=expected)std::fprintf(stderr,"prepared bound route format=%x writes=%u left=%g right=%g clipped=%u program=%u vertices=%u expected=%u\n",
+                    format,unsigned(writes),c.left,c.right,unsigned(c.clipped),program,vertices,expected);
+                need(vertices==expected,
+                     "flat depth bound exercises the prepared Z16 route and other depth formats retain their path");
+            }
+            return read_exact_planes(encoder,*SC.target().gen);
+        };
+        const auto reference=draw(8),actual=draw(6);
+        need(actual==reference,"prepared flat, sloped, saturated, wrapped and clipped depth matches Model in all three planes");
+        if(c.clipped)need(std::ranges::all_of(actual.color,[](auto color){return color==background;}),
+                          "clipped prepared triangles do not reach attachments");
+    }
+    std::puts("PASS prepared flat-depth ceilings preserve RGBA8/R32/D32, read-only depth, wrap, slopes and clip rejection.");
 }
 
 void model_pixels() {
@@ -1867,7 +2030,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         // Leave the separate fork/resume control at its original threshold.
         const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
         const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false,
-                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1) {
+                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1,bool sparse_tiles=false) {
             initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
@@ -1919,7 +2082,13 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             for (unsigned primitive=0;primitive<std::size(layers);++primitive) for(unsigned i=0;i<3;++i) {
                 auto &vertex=geometry->vertices[3*primitive+i];
                 vertex=corner[i];
-                if (!series) {
+                if (sparse_tiles) {
+                    // The clipped/padded bounding rectangles remain stable
+                    // across consecutive tiles. Three overlapping triangles
+                    // reach each band; none reaches both bands.
+                    vertex.local[0]=i==1 ? 63.96875f : .03125f;
+                    vertex.local[1]=primitive<3 ? (i==2 ? 23.f : .03125f) : (i==2 ? 47.96875f : 25.f);
+                } else if (!series) {
                     vertex.local[0]+=layers[primitive].dx;
                     vertex.local[1]+=layers[primitive].dy;
                 }
@@ -2157,6 +2326,21 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 "tiled map feedback preserves every RGBA8, R32 and D32 sample");
             std::cout<<"3200x1800 map feedback: "<<world_feedback_gathers<<" tile gathers, copies "<<copies<<" -> "
                 <<world_color_copies+world_depth_copies<<'\n';
+
+            // With six full-width scratch slots the QHD fixed grid needs
+            // six gather/fold pairs. Only three slots in each outer band are
+            // used; exact joins can remove pairs without touching the gap.
+            constexpr std::array<unsigned,2> qhd{2560,1440};
+            const auto sparse_reference=render_map(false,false,false,false,false,qhd,-1,true);
+            const auto sparse_fold=render_map(false,false,true,false,false,qhd,-1,true);
+            const auto half=qhd[0]*qhd[1]/2;
+            const auto written=[](auto z){return z!=0;};
+            need(std::ranges::any_of(std::span(sparse_reference.exact).first(half),written) &&
+                 std::ranges::any_of(std::span(sparse_reference.exact).last(half),written),
+                 "both disjoint QHD bands contribute ordered depth");
+            need(world_feedback_gathers>0 && world_feedback_gathers<6 && sparse_fold==sparse_reference,
+                 "joined World tiles remove gather/fold pairs without changing RGBA8, R32 or D32");
+            std::cout<<"QHD sparse World feedback: "<<world_feedback_gathers<<" gather/fold pairs, exact RGBA8/R32/D32\n";
         }
         if (series) {
             const auto resumed=render_map(false,true);
@@ -3684,9 +3868,12 @@ void pixels() {
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
     model_pixels();
+    for (const auto extent:{std::array{2u,2u},std::array{0u,4u},std::array{4u,0u}})
+        uniform_repeat_feedback_pixels(extent[0],extent[1]);
     for (auto depth:{PSMZ16,PSMZ24,PSMZ32}) repeat_modulate_pixels(depth);
     opaque_repeat_over_snapshot();
     unlit_depth_bound_pixels();
+    prepared_depth_bound_pixels();
     stock_model_address_pixels();
     stock_model_address_pixels(true);
     std::puts("PASS PC materials: CT24/CT32 blends, cutouts, zero-alpha depth, crossing depths and accumulated layers.");

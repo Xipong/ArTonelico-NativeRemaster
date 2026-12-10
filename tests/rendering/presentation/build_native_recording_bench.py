@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the retained-World CPU recording benchmark from the selected source tree.
+"""Build World recording and queue workloads from the selected source tree.
 
 Every supporting translation unit is built for this invocation. --objects is
 the parent of a new persistent object directory, not a cache from another
@@ -26,14 +26,15 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build_benchmark(root, fixture_root, objects, output, compiler, headers, library, jobs):
+def build_benchmark(root, fixture_root, objects, output, compiler, headers, library, jobs, workload='field'):
     objects.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix='recording-bench-', dir=objects))
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
-    source = fixture_root / 'tests/rendering/materials/native_pc_recording_bench.cpp'
+    source = fixture_root / ('tests/rendering/materials/native_rigid_recording_bench.cpp' if workload == 'rigid'
+                             else 'tests/rendering/materials/native_pc_recording_bench.cpp')
     fixture = fixture_root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
     boundary = painter_boundary(fixture_root, directory)
     sources = [source, *painter_support_sources(root, fixture, boundary)]
@@ -70,6 +71,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compiler', default=os.environ.get('CXX', 'clang++'))
     parser.add_argument('--build-jobs', type=int, choices=range(1, 5), default=2)
+    parser.add_argument('--workload', choices=('field', 'rigid'), default='field',
+                        help='retained Field recording or textured rigid World triangles')
     args = parser.parse_args()
     root = args.source_root.resolve(strict=True)
     fixture_root = args.fixture_root.resolve(strict=True)
@@ -86,7 +89,7 @@ def main():
     compiler = shlex.split(args.compiler)
     output = args.output.resolve()
     binary, flags, observers, compiled = build_benchmark(
-        root, fixture_root, args.objects.resolve(), output, compiler, sdk / 'include', library, args.build_jobs)
+        root, fixture_root, args.objects.resolve(), output, compiler, sdk / 'include', library, args.build_jobs, args.workload)
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, capture_output=True)
     manifest = dict(head=revision.stdout.strip() if revision.returncode == 0 else None,
                     source_root=str(root), fixture_root=str(fixture_root),
