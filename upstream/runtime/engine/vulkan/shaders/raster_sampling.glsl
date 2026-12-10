@@ -1,5 +1,8 @@
 #ifndef AT1_RASTER_SAMPLING_GLSL
 #define AT1_RASTER_SAMPLING_GLSL
+#if defined(AT1_MAP_FEEDBACK) || defined(AT1_FIELD_INTERLOCK)
+#define AT1_DECODED_FEEDBACK
+#endif
 #include "screen_setup.glsl"
 #include "raster_parameters.glsl"
 #include "raster_varyings.glsl"
@@ -690,7 +693,7 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
 }
 #endif
 
-#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO)
+#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH)
 // The stock feedback shader always compares alpha after exact GS filtering.
 // Both filters fetch the same left texel. The linear filter walks the two
 // rows in order, with the same upper/lower interpolation as native_decoded_linear.
@@ -749,7 +752,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             vv = frag.st.y / q * float(1u << th);
         }
 #endif
-#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO)
+#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH)
         precise vec4 t=ordered_level_zero(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),(flags&F_BILINEAR)!=0u);
 #elif defined(AT1_STOCK_MODEL_TRIANGLES)
         precise vec4 t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
@@ -763,9 +766,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         int sw = int(1u << tw);
         int sh = int(1u << th);
         Tex tex = load_tex(b);
-#ifdef AT1_MAP_FEEDBACK
-        // The ordered HiP material admits only decoded texels and the AF
-        // marker. The vertex carries that marker independently in frag.si.
+#ifdef AT1_DECODED_FEEDBACK
+        // Ordered World/Field feedback admits decoded texels only. World
+        // carries its optional AF marker independently in frag.si.
         const uint source_flags=0u;
 #else
         uint source_flags=field ? 0u : setups[b+41u];
@@ -799,7 +802,11 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
-#ifdef AT1_MAP_FEEDBACK
+#if defined(AT1_MAP_READ_ONLY_DEPTH)
+        // This stock color-only material has no alpha coverage gate. Match
+        // ordinary native filtering, including any PABE exact-alpha need.
+        bool exact_texel_filter=source_texture_has_alpha_test(b);
+#elif defined(AT1_DECODED_FEEDBACK)
         // GEQUAL alpha coverage always needs the exact GS bilinear taps.
         const bool exact_texel_filter=true;
 #else
@@ -809,14 +816,18 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
 #ifndef AT1_STOCK_LEVEL_ZERO
         // The admitted native level-zero program needs only decoded point or
         // bilinear samples. Exclude alternate resource paths from its SPIR-V.
-#ifdef AT1_MAP_FEEDBACK
+#ifdef AT1_DECODED_FEEDBACK
         const bool replacement=false;
 #else
         bool replacement=!field && raster.pc_scene_rgba8!=0u;
 #endif
         bool direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
+#ifdef AT1_FIELD_INTERLOCK
+        const bool material=false;
+#else
         bool material = !field && (frag.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
+#endif
         precise vec2 dx = vec2(0.0);
         precise vec2 dy = vec2(0.0);
         if (material) {
@@ -834,7 +845,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             }
         }
         NativeMip mip=native_mip_pick(b,(((flags&F_FST)!=0u)?(1.0):(frag.st.z)),linear);
-#ifndef AT1_MAP_FEEDBACK
+#ifndef AT1_DECODED_FEEDBACK
         if (captured_band_only) {
             t=captured_backdrop_band(tex,b,frag.st.xy/16.0,linear);
         } else if ((source & 4194304u) != 0u) {
@@ -853,7 +864,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 t=pc_round_sample(t+(next-t)*mip.fraction);
             }
         }
-#ifndef AT1_MAP_FEEDBACK
+#ifndef AT1_DECODED_FEEDBACK
         else if ((source & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),uvec2(minu,minv),uvec2(maxu,maxv),mip.linear);
         } else if ((source & 8u) != 0u) {
