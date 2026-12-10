@@ -1,8 +1,6 @@
-"""Apply the remaining battle adapters and publish the resource receipt."""
+"""Verify source bootstrap entries and publish the resource receipt."""
 from pathlib import Path
 
-import instrument_battle_admission as admission
-import instrument_battle_initiative as initiative
 import resource_profile as profiles
 from aot_stage import plain_path, sha
 from native_field_plan import INTERACTION_CELLS, SCRIPT_VOLUME_QUERIES
@@ -114,24 +112,14 @@ def transform(stage, elf, *, runtime=None):
         if text.count(f'case {entry}u: goto L_{pc:08X};'.encode()) != 1:
             raise ValueError(f'resource direct-entry mapping drift at {pc:08X}')
 
-    transformed = dict(stage.inputs)
-    passes = {}
-    for adapter in (initiative, admission):
-        for unit in adapter.UNITS:
-            passes.setdefault(unit, []).append(adapter.instrument)
-    for unit, edits in passes.items():
-        text = transformed[unit].decode()
-        for edit in edits:
-            text = edit(text, unit)
-        transformed[unit] = text.encode()
     profiles.validate_elf(plain_path(elf).read_bytes(), PROFILE)
-    return stage.publish(transformed, {
+    return stage.publish(stage.inputs, {
         'format': 'at1-resource-aot-output-v2',
         'instrumenter_sha256': sha(Path(__file__).read_bytes()),
         'adapter_sources': adapters,
         'input': {'elf_sha256': PROFILE['elf_sha256'], 'resource_profile_sha256': adapters[profiles.PROFILE_FILE]},
         'hooks': RESOURCE_HOOKS,
-        'assets': {name: sha(transformed[name]) for name in (
+        'assets': {name: sha(stage.inputs[name]) for name in (
             'at1_pack_members.hpp', 'at1_resource_binding.hpp', 'at1_display_bindings.hpp',
             'at1_field_coverage_bindings.hpp')},
         'allocator': {'pc': f"{LOADER['allocator_start']:08X}", 'unit': Path(LOADER['owner']).stem,
