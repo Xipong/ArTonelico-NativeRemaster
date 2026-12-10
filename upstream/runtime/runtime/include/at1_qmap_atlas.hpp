@@ -126,28 +126,6 @@ struct LocalPlacementRun {
 inline bool submit_room_segment(Cpu &c,unsigned depth);
 inline void prepare_field_scene_basis(Cpu &c);
 
-// The room registry can continue an ordered run across separately allocated
-// members. Returning to the pinned continuation preserves the pending run;
-// a source suspension closes it before another EE scope can publish.
-template<UnitFn Unit>
-inline bool route_field_scene_item(Cpu &c,unsigned depth) {
-    constexpr unsigned resume=0x1b02d8;
-    if(submit_room_segment(c,depth))return true;
-    LocalPlacementRun run;
-    prepare_field_scene_basis(c);
-    set32(c.r[31],resume);
-    c.r[5].d[0]=c.r[16].d[0];
-    if(depth<kMaxDepth)Unit(c,132,depth+1);
-    else c.pc=0x15f730;
-    run.keep_run=c.pc==resume;
-    return run.keep_run;
-}
-
-inline bool preempt_field_scene(Cpu &c) {
-    finish_qmap_run();
-    return preempt(c);
-}
-
 struct WorldWriter {
     unsigned entry,light_return,callback_alternate,callback_base;
     unsigned fog_callback,fog_alternate,fog_base;
@@ -699,7 +677,7 @@ inline void prepare_field_record_basis(Cpu &c) {
     ld128(r[15].w[0]&~15u,r[6]);
     st128(r[Selected ? 19 : 17].w[0]&~15u,r[6]);
     publish_field_basis(c,Selected ? 17 : 19);
-    c.budget-=Selected ? 50 : 51;
+    c.budget-=Selected ? 50 : 49; // decoded JAL and slot charge the remaining two
 }
 inline void prepare_field_list_basis(Cpu &c) {
     publish_field_basis(c,22);c.budget-=14;
@@ -737,16 +715,14 @@ public:
     void end() noexcept { active_=false; }
     [[nodiscard]] bool active() const noexcept { return active_; }
 
-    template<UnitFn Unit>
-    void project(Cpu &c,unsigned depth) {
+    bool project(Cpu &c,auto invoke) {
         constexpr std::uint32_t sticky=0xfc0;
         const auto slot=c.r[17].w[0];
         const auto source=c.r[5].w[0]&~15u;
         const auto output=c.r[4].w[0];
         // MMIO or a misaligned output must keep the original memory operations.
         if(slot>=samples_.size() || source>=kRamSize || output>=kRamSize || (output&15u)) {
-            Unit(c,246,depth);
-            return;
+            return invoke();
         }
         auto &v=c.vu0;
         auto &sample=samples_[slot];
@@ -770,13 +746,13 @@ public:
             c.budget-=20;
             st32(output+4,c.r[15].w[0]);
             c.pc=c.r[31].w[0];
-            return;
+            return true;
         }
         const auto inherited=v.status&sticky;
         // The source only ORs its newly raised sticky flags with inherited
         // flags. Retain the former so a hit never resurrects a caller's flags.
         v.status&=~sticky;
-        Unit(c,246,depth);
+        if(!invoke()) { v.status|=inherited;return false; }
         sample.valid=true;
         sample.q_numerator=q_numerator;
         sample.anchor=anchor;
@@ -790,6 +766,7 @@ public:
         sample.x=ld32(output);
         sample.y=c.r[15].w[0];
         v.status|=inherited;
+        return true;
     }
 
 private:
@@ -826,6 +803,41 @@ private:
 };
 
 inline FieldRegistryProjection field_registry_projection;
+
+inline void finish_field() {
+    field_registry_projection.end();
+    finish_qmap_run();
+}
+
+inline bool field_call(auto invoke) {
+    if(invoke())return true;
+    finish_field();
+    return false;
+}
+
+inline bool field_preempt(auto resume) {
+    finish_qmap_run();
+    if(resume())return true;
+    field_registry_projection.end();
+    return false;
+}
+
+inline bool project_field(Cpu &c,unsigned depth,auto invoke) {
+    if(depth>=kMaxDepth || !field_registry_projection.active())return field_call(invoke);
+    return field_call([&]{return field_registry_projection.project(c,invoke);});
+}
+
+// A placement run spans separately allocated rooms until a source suspension.
+inline unsigned route_field_scene_item(Cpu &c,unsigned depth,auto draw) {
+    constexpr unsigned resume=0x1b02d8;
+    if(submit_room_segment(c,depth))return resume;
+    LocalPlacementRun run;
+    prepare_field_scene_basis(c);
+    c.r[5].d[0]=c.r[16].d[0];
+    run.keep_run=draw();
+    if(!run.keep_run)field_registry_projection.end();
+    return run.keep_run ? resume : 0;
+}
 
 // The main field roster checks registry state before it projects an anchor.
 enum class RegistryMember { end, skip, candidate };
@@ -888,6 +900,16 @@ inline bool select_field_registry_bounds(Cpu &c) { // 0x1B0138
         }
     }
     r[4].sd[0]=0xD00000;--c.budget;return false;
+}
+
+template<bool Begin>
+inline unsigned field_member(Cpu &c) {
+    const auto selected=select_field_registry_member<Begin>(c);
+    return selected==RegistryMember::candidate ? 0x1b00c4 : selected==RegistryMember::skip ? 0x1b02ec : 0x1b02fc;
+}
+
+inline unsigned field_bounds(Cpu &c) {
+    return select_field_registry_bounds(c) ? 0x1b01a4 : 0x1b0194;
 }
 
 // The main field-scene list has the same factors, but places its world
@@ -1280,18 +1302,11 @@ struct LocalQmapRoom {
 
 // Authenticated local Qmap roster, before any perspective projection. The
 // sentinel and slot reads occur after callbacks; the list is not immutable.
-template<UnitFn Unit>
-inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
+inline void route_local_list(Cpu &c,unsigned pc,unsigned depth,auto draw) {
     const LocalPlacementRun placements;
     auto &r=c.r;auto &f=c.f;auto &v=c.vu0;
     unsigned first=0;
     std::shared_ptr<const LocalQmapRoom> room;
-    const auto call=[&](unsigned entry,unsigned target,unsigned resume) {
-        r[31].sd[0]=static_cast<std::int32_t>(resume);
-        if(depth>=kMaxDepth){c.pc=target;return false;}
-        Unit(c,entry,depth+1);
-        return c.pc==resume;
-    };
     const auto center=[&](unsigned direction) {
         ld128(r[29].w[0]&~15u,v.vf[4]);
         ld128(direction&~15u,v.vf[5]);
@@ -1350,7 +1365,7 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
         if(!r[2].d[0]){set32(r[16],r[16].w[0]+48);goto next;}
         r[4].d[0]=r[17].d[0];c.budget-=3;
         r[5].d[0]=r[16].d[0];
-        if(!call(132,0x15F730,0x15F704))return;
+        if(!draw())return;
         [[fallthrough]];
     case 0x15F704:
         set32(r[16],r[16].w[0]+48);--c.budget;
@@ -1372,127 +1387,26 @@ inline void route_local_list(Cpu &c,unsigned pc,unsigned depth) {
     }
 }
 
-// Regular Qmap per-item owner (15F730). The dynamic kind jump retains its
-// live guest table and is delivered by the original unit's dispatch veneer,
-// without adding a host stack frame. All called source owners preserve their
-// continuation labels; a yield never reruns material/setup or a writer.
-template<UnitFn Unit16, UnitFn Unit17, UnitFn Unit05>
-inline bool route_item(Cpu &c,unsigned pc,unsigned depth) {
-    const auto invoke=[&]<UnitFn Unit,unsigned Entry,unsigned Target,unsigned Resume>() {
-        set32(c.r[31],Resume);
-        if (depth<kMaxDepth) Unit(c,Entry,depth+1);
-        else c.pc=Target;
-        return c.pc==Resume;
-    };
-    constexpr std::uint32_t kinds=0x992ea8;
-    auto sp=c.r[29].w[0];
-    switch(pc) {
-    case 0x15f730:
-        sp-=32;set32(c.r[29],sp);
-        st64(sp,c.r[16].d[0]);st64(sp+8,c.r[17].d[0]);st64(sp+16,c.r[31].d[0]);
-        c.r[17].d[0]=c.r[4].d[0];
-        c.budget-=8;
-        c.r[16].d[0]=c.r[5].d[0];
-        if(const auto blend=at1_field_rooms::rooms.qmap_material(c.r[16].w[0])) {
-            c.budget-=2;
-            at1_qmap_material::begin_visible(c,c.r[17].w[0],*blend);
-            goto SelectKind;
-        }
-        set32(c.r[15],ld32(c.r[5].w[0]));
-        if (!c.r[15].d[0]) goto FinishItem;
-        c.budget-=2;
-        c.r[5].sd[0]=std::int16_t(ld16(c.r[15].w[0]+12));
-        if (!invoke.template operator()<Unit16,67,0x159e0c,0x15f758>()) return false;
-        [[fallthrough]];
-    case 0x15f758:
-        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
-        c.r[5].d[0]=c.r[16].d[0];
-        if (!invoke.template operator()<Unit17,146,0x15f840,0x15f764>()) return false;
-        [[fallthrough]];
-    case 0x15f764:
-SelectKind:
-        c.r[14].sd[0]=std::int8_t(ld8(c.r[16].w[0]+32));
-        c.r[15].d[0]=c.r[14].d[0]<5;
-        c.budget-=4;
-        if (!c.r[15].d[0])goto ItemSuffix;
-        set32(c.r[15],c.r[14].w[0]<<2);
-        set32(c.r[14],kinds);
-        set32(c.r[15],c.r[15].w[0]+c.r[14].w[0]);
-        set32(c.r[15],ld32(c.r[15].w[0]));
-        c.budget-=7;
-        c.pc=c.r[15].w[0];
-        return true;
-    case 0x15f790:
-        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
-        set32(c.r[5],ld32(c.r[16].w[0]+36));
-        if (!invoke.template operator()<Unit16,183,0x15bcb0,0x15f79c>()) return false;
-        [[fallthrough]];
-    case 0x15f79c:
-        c.budget-=2;goto ItemSuffix;
-    case 0x15f7a4:
-        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
-        set32(c.r[5],ld32(c.r[16].w[0]+36));
-        if (!invoke.template operator()<Unit17,15,0x15c33c,0x15f7b0>()) return false;
-        [[fallthrough]];
-    case 0x15f7b0:
-        c.budget-=2;goto ItemSuffix;
-    case 0x15f7b8:
-        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
-        set32(c.r[5],ld32(c.r[16].w[0]+36));
-        if (!invoke.template operator()<Unit17,29,0x15cad0,0x15f7c4>()) return false;
-        [[fallthrough]];
-    case 0x15f7c4:
-        c.budget-=2;goto ItemSuffix;
-    case 0x15f7cc:
-        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
-        set32(c.r[5],ld32(c.r[16].w[0]+36));
-        if (!invoke.template operator()<Unit17,56,0x15d848,0x15f7d8>()) return false;
-        [[fallthrough]];
-    case 0x15f7d8:
-        c.budget-=2;goto ItemSuffix;
-    case 0x15f7e0:
-        c.r[4].d[0]=c.r[17].d[0];c.budget-=3;
-        set32(c.r[5],ld32(c.r[16].w[0]+36));
-        if (!invoke.template operator()<Unit17,42,0x15d184,0x15f7ec>()) return false;
-        [[fallthrough]];
-    case 0x15f7ec:
-        --c.budget;
-ItemSuffix:
-        if(const auto blend=at1_field_rooms::rooms.qmap_material(c.r[16].w[0])) {
-            at1_qmap_material::finish_visible(c,*blend);
-            c.r[16].d[0]=ld64(c.r[29].w[0]);
-            goto RestoreItem;
-        }
+// Registered room placements already own the material. Let the original
+// descriptor callbacks handle all other items, preserving their return PCs.
+inline bool begin_item(Cpu &c) {
+    const auto blend=at1_field_rooms::rooms.qmap_material(c.r[5].w[0]);
+    if(!blend)return false;
+    c.r[16].d[0]=c.r[5].d[0];
+    c.budget-=5;
+    at1_qmap_material::begin_visible(c,c.r[17].w[0],*blend);
+    return true;
+}
+
+inline bool finish_item(Cpu &c) {
+    const auto blend=at1_field_rooms::rooms.qmap_material(c.r[16].w[0]);
+    if(!blend) {
         set32(c.r[14],ld32(c.r[16].w[0]));
-        c.r[15].sd[0]=std::int16_t(ld16(c.r[14].w[0]+8));
-        set32(c.r[13],ld32(c.r[14].w[0]));
-        set32(c.r[14],20);
-        mmi::mult(c,0,c.r[15].w[0],c.r[14].w[0]);
-        c.r[15].d[0]=c.lo.d[0];
-        set32(c.r[15],c.r[15].w[0]+c.r[13].w[0]);
-        c.r[14].sd[0]=std::int16_t(ld16(c.r[15].w[0]+14));
-        c.r[15].d[0]=c.r[14].sd[0]<256;
-        c.budget-=9;
-        c.r[16].d[0]=ld64(c.r[29].w[0]);
-        if (c.r[15].d[0]) goto RestoreItem;
-        set32(c.r[5],c.r[14].w[0]+255);
-        c.r[15].d[0]=c.r[14].sd[0]<0;
-        if (!c.r[15].d[0]) c.r[5].d[0]=c.r[14].d[0];
-        set32(c.r[5],unsigned(std::int32_t(c.r[5].w[0])>>8));
-        c.budget-=6;
-        set32(c.r[4],ld32(c.r[17].w[0]));
-        if (!invoke.template operator()<Unit05,144,0x1164e4,0x15f82c>()) return false;
-        [[fallthrough]];
-    case 0x15f82c:
-FinishItem:
-        c.r[16].d[0]=ld64(c.r[29].w[0]);--c.budget;
-RestoreItem:
-        sp=c.r[29].w[0];
-        c.r[17].d[0]=ld64(sp+8);c.r[31].d[0]=ld64(sp+16);
-        c.budget-=4;set32(c.r[29],sp+32);c.pc=c.r[31].w[0];return false;
-    default:
-        bad_entry(c,pc);return false;
+        return false;
     }
+    at1_qmap_material::finish_visible(c,*blend);
+    c.r[16].d[0]=ld64(c.r[29].w[0]);
+    return true;
 }
 
 // The full-precision sprite publishes two local corners and atlas bounds.

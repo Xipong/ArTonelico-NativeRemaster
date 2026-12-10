@@ -244,7 +244,7 @@ static void exercise_local_roster() {
         std::memcpy(expected_frame.data(),PS2_RAM+stack-48,48);
         if(roster_mutation.bound)st32(roster_mutation.bound,previous_bound);
         roster_items.clear();roster_preemptions=0;
-        at1_qmap_atlas::route_local_list<native_roster_callee>(actual,0x15f63c,depth);
+        decoded_list<native_roster_callee>(actual,depth);
         check(!std::memcmp(&actual,&expected,sizeof actual) && roster_items==expected_items &&
               roster_preemptions==expected_pauses &&
               !std::memcmp(expected_frame.data(),PS2_RAM+stack-48,48),
@@ -373,7 +373,7 @@ static void static_units17(Cpu &c,unsigned entry,unsigned depth) {
     case 126: at1_qmap_atlas::test_local_list_bounds(c);return;
     case 132: {
         ++static_callbacks;
-        constexpr auto route=at1_qmap_atlas::route_item<static_units16,static_units17,gen::unit_0005>;
+        constexpr auto route=decoded_item<static_units16,static_units17,gen::unit_0005>;
         if(route(c,0x15f730,depth)) {
             constexpr std::array targets{0x15f790u,0x15f7a4u,0x15f7b8u,0x15f7ccu,0x15f7e0u};
             check(std::ranges::find(targets,c.pc)!=targets.end(),"static Qmap kind dispatch");
@@ -689,7 +689,7 @@ static void exercise_static_qmap_section(unsigned kind,bool mixed=false) {
     const auto run=[&](Cpu &cpu,bool enabled) {
         draws.clear();calls.clear();static_callbacks=static_batches=0;
         at1_geometry::world_placement_batch_submit.store(enabled ? static_section_submitted : nullptr);
-        at1_qmap_atlas::route_local_list<static_units17>(cpu,0x15f63c,0);
+        decoded_list<static_units17>(cpu,0);
         check(cpu.pc==returned,"static Qmap roster returns");
     };
     unsigned step=0;

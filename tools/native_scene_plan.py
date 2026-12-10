@@ -97,6 +97,50 @@ def scene_registry(plan, image):
     plan.retire(0x1c7fb0, 0x1c7fd0)
 
 
+def qmap(plan, image):
+    header, owner = 'at1_qmap_atlas.hpp', 'ps2::at1_qmap_atlas::'
+    for kind, first, end in ((0, 0x15c000, 0x15c33c), (1, 0x15c33c, 0x15cad0),
+                             (2, 0x15cad0, 0x15d184), (4, 0x15d184, 0x15d848),
+                             (3, 0x15d848, 0x15e034)):
+        plan.own(first, end, instruction(image, first), header,
+                 owner + f'render_world<{kind}>', 'cpu', 'pc', 'depth')
+    plan.replace(0x15f428, 0x15f4ec, instruction(image, 0x15f428), header,
+                 owner + 'prepare_field_record_basis<false>', 'cpu', result='jump:0015F4EC')
+    plan.replace(0x15f5c4, 0x15f63c, instruction(image, 0x15f5c4), header,
+                 owner + 'test_local_list_bounds', 'cpu')
+    plan.retire(0x15f63c, 0x15f730)
+    for pc in (0x15f63c, 0x15f6dc, 0x15f6f0, 0x15f704, 0x15f710):
+        plan.entry(pc, instruction(image, pc), header, owner + 'route_local_list',
+                   'cpu', 'pc', 'depth', 'call:0015F730:0015F704')
+    # The item roster, live jump table, callbacks and restore are regular EE
+    # control. Only a compiled room placement can elide material callbacks.
+    for pc, method, target in ((0x15f744, 'begin_item', 0x15f764), (0x15f7f0, 'finish_item', 0x15f830)):
+        plan.before(pc, instruction(image, pc), header, owner + method, 'cpu', result=f'jump_true:{target:08X}')
+    # R14's descriptor belongs to the fallback path at the shared suffix.
+    for pc in (0x15f770, 0x15f7a0, 0x15f7b4, 0x15f7c8, 0x15f7dc, 0x15f7ec):
+        plan.discard(pc, 0x8e0e0000)
+
+    plan.before(0x1b0088, instruction(image, 0x1b0088), header, owner + 'field_registry_projection.begin', 'cpu')
+    plan.retire(0x1b0090, 0x1b00c4)
+    for pc, begin in ((0x1b0090, 'true'), (0x1b0094, 'false')):
+        plan.entry(pc, instruction(image, pc), header, owner + f'field_member<{begin}>', 'cpu',
+                   result='select:001B02FC,001B02EC,001B00C4')
+    for pc in (0x1b00d4, 0x1b00dc, 0x1b00ec, 0x1b0194, 0x1b01c8, 0x1b01dc):
+        plan.scope(pc, instruction(image, pc), header, owner + 'field_call')
+    plan.scope(0x1b00fc, instruction(image, 0x1b00fc), header, owner + 'project_field', 'cpu', 'depth')
+    plan.replace(0x1b0138, 0x1b0194, instruction(image, 0x1b0138), header, owner + 'field_bounds',
+                 'cpu', result='select:001B01A4,001B0194', retired='remove')
+    plan.before(0x1b0194, instruction(image, 0x1b0194), header, owner + 'finish_qmap_run')
+    for pc in (0x1b01ec, 0x1b02dc):
+        plan.instruction(pc, 0x8e0f0000, header, owner + 'field_room_has_placement', 'cpu', result='word:15')
+    plan.replace(0x1b0218, 0x1b02d8, instruction(image, 0x1b0218), header, owner + 'route_field_scene_item',
+                 'cpu', 'depth', 'call:0015F730:001B02D8', result='select:001B02D8')
+    for pc in (0x1b02e0, 0x1b02f0):
+        plan.scope(pc, instruction(image, pc), header, owner + 'field_preempt')
+    plan.before(0x1b02fc, instruction(image, 0x1b02fc), header, owner + 'finish_field')
+
+
 def scene(plan, image):
     scene_observers(plan, image)
     scene_registry(plan, image)
+    qmap(plan, image)

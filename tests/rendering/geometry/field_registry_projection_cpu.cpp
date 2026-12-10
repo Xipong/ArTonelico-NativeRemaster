@@ -366,7 +366,7 @@ void check_room_appearance() {
         timed_material_actions.clear();
         material_dispatches=0;
         const auto route=[&](unsigned pc) {
-            return at1_qmap_atlas::route_item<unit_0016,unit_0017,unit_0005>(input,pc,0);
+            return decoded_item<unit_0016,unit_0017,unit_0005>(input,pc,0);
         };
         check(route(0x15f730) && input.pc==0x15f7a4,"kind 1 retains its exact draw entry");
         check(!route(0x15f7a4)&&input.pc==(0x15c350u|kUnwind),"writer suspends with blend live");
