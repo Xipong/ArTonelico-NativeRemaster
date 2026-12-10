@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import pytest
+from native_compilation_fixture import compilation
 
 ROOT=Path(__file__).resolve().parents[3]
 
@@ -16,14 +17,14 @@ def extract(raw,elf,out):
     sys.path.insert(0,str(ROOT/'tools'))
     sdk=importlib.import_module('instrument_graphics_sdk_units')
     boot=importlib.import_module('instrument_graphics_boot_units')
-    textures=importlib.import_module('instrument_hip_texture_units')
     effects=importlib.import_module('instrument_authored_effect_units')
     residency=importlib.import_module('instrument_texture_residency_units')
     data=elf.read_bytes()
-    sources={name:(raw/name).read_text() for name in sdk.SPANS}
+    product=compilation('resource',raw=raw,elf=elf)
+    sources={name:product.original[name].decode() for name in sdk.SPANS}
     predecessors=dict(sources)
     predecessors['unit_008C.cpp']=boot.instrument_unit('unit_008C.cpp',sources['unit_008C.cpp'],data)
-    common=textures.instrument_unit(sources['unit_008D.cpp'],'unit_008D.cpp',data)
+    common=product.files['unit_008D.cpp'].decode()
     common=effects.graph_unit('unit_008D.cpp',common)
     predecessors['unit_008D.cpp']=boot.instrument_unit('unit_008D.cpp',common,data)
     changed={name:sdk.instrument_unit(name,value,data) for name,value in predecessors.items()}

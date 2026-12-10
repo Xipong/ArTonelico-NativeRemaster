@@ -5,6 +5,8 @@ import subprocess
 import sys
 
 import pytest
+from aot_slices import block
+from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -14,9 +16,7 @@ def test_native_field_interaction_actual_aot(tmp_path):
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     if not aot or not elf.is_file():
         pytest.skip('original AT1_GENERATED and AT1_ELF required')
-    sys.path.insert(0, str(ROOT / 'tools'))
-    from game_source_bindings import ElfImage
-    import instrument_scene_units as hooks
+    product = compilation('resource', raw=Path(aot), elf=elf)
 
     spans = (
         ('unit_0026.cpp', 0x19a100, 0x19a10c),
@@ -32,11 +32,9 @@ def test_native_field_interaction_actual_aot(tmp_path):
         ('unit_00B2.cpp', 0x3cb090, 0x3cb0a8),
         ('unit_00B3.cpp', 0x3cd168, 0x3cd330),
     )
-    owners = {name for name, *_ in spans} | {name for name, *_ in hooks.FIELD_INTERACTION_SPANS}
-    files = {name: (Path(aot) / name).read_bytes() for name in owners}
-    hooks.validate_field_interaction(files, ElfImage(elf.read_bytes()))
+    files = product.original
 
-    body = '\n'.join(hooks.block(files[name].decode(), lo, hi) for name, lo, hi in spans)
+    body = '\n'.join(block(files[name].decode(), lo, hi) for name, lo, hi in spans)
     body = re.sub(
         r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
         r'c.pc = \1; run(c);', body)
@@ -50,13 +48,13 @@ def test_native_field_interaction_actual_aot(tmp_path):
     output += dispatch + ('default: throw std::runtime_error("unexpected interaction source call at decimal PC "'
                           ' + std::to_string(c.pc));\n}\n')
     output += body + '}\n}\n'
-    staged = hooks.instrument_field_interaction(files['unit_0031.cpp'].decode())
+    staged = product.files['unit_0031.cpp'].decode()
     output += ('namespace installed { using namespace ps2; void run(Cpu &c) {\n'
-               + hooks.block(staged, 0x1c7934, 0x1c7c48) + '}\n}\n')
+               + block(staged, 0x1c7934, 0x1c7c48) + '}\n}\n')
 
     # Keep the real caller's trigger priority and post-selection action. The
     # outer field update continues from either of these code boundaries.
-    gate = hooks.block(files['unit_0030.cpp'].decode(), 0x1c1138, 0x1c11ac)
+    gate = block(files['unit_0030.cpp'].decode(), 0x1c1138, 0x1c11ac)
     gate = re.sub(
         r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
         r'call(\1);', gate)

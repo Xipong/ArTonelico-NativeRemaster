@@ -5,6 +5,8 @@ import subprocess
 import sys
 
 import pytest
+from aot_slices import block
+from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -17,25 +19,8 @@ def test_native_room_tick_actual_aot(tmp_path):
         pytest.skip('original AT1_GENERATED and AT1_ELF required')
 
     from game_source_bindings import ElfImage
-    import instrument_room_objects as membership
-    import instrument_room_tick as tick
-    import instrument_room_geometry as geometry
-    from instrument_scene_units import block
-
-    files = {name: (Path(aot) / name).read_bytes() for name in tick.SPANS | geometry.SPANS}
+    product = compilation('resource', raw=Path(aot), elf=elf)
     image = ElfImage(elf.read_bytes())
-    tick.validate(files, image)
-    geometry.validate(files, image)
-    units = {name: raw.decode() for name, raw in files.items()}
-    installed = {}
-    for name, source in units.items():
-        if name in membership.SPANS:
-            source = membership.instrument_unit(source, name, image)
-        if name in tick.SPANS:
-            source = tick.instrument_unit(source, name)
-        if name in geometry.SPANS:
-            source = geometry.instrument_unit(source, name)
-        installed[name] = source
 
     calls = re.compile(
         r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); '
@@ -45,8 +30,8 @@ def test_native_room_tick_actual_aot(tmp_path):
         r'\(t - 0x001B8000u < 16384u\).*?return dispatch\(c, 0u, depth\); \}')
     tables = [{image.u32(base + 4*i) for i in range(11)} for base in (0xA1036C, 0xA10398)]
     output = ''
-    for flavor, sources in [('original', units), ('native', installed)]:
-        bodies = [block(sources[name], lo, hi) for name, lo, hi in (
+    for flavor, sources in [('original', product.original), ('native', product.files)]:
+        bodies = [block(sources[name].decode(), lo, hi) for name, lo, hi in (
             ('unit_002C.cpp', 0x1B0DCC, 0x1B0FC0),
             ('unit_002E.cpp', 0x1BAE6C, 0x1BB2F4),
             ('unit_002E.cpp', 0x1B8EA0, 0x1B907C),
@@ -64,7 +49,7 @@ def test_native_room_tick_actual_aot(tmp_path):
             ('unit_0031.cpp', 0x1C48B4, 0x1C4944, '    set32(c.r[15], ld32((c.r[16].w[0] + 164u)));'),
         )
         for name, lo, hi, stop in field_story:
-            snapshot = block(sources[name], lo, hi)
+            snapshot = block(sources[name].decode(), lo, hi)
             bodies.append(snapshot[:snapshot.index(stop)] + '    c.pc = c.r[31].w[0]; return;\n')
         body = '\n'.join(bodies)
         body = calls.sub(r'c.pc = \1; run(c);', body)
