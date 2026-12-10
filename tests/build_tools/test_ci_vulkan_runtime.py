@@ -86,6 +86,34 @@ class VulkanRuntimeTests(unittest.TestCase):
                 self.assertFalse((output / 'environment').exists())
 
 
+class ShaderProvisioningTests(unittest.TestCase):
+    def test_missing_shader_packages_enable_official_component(self):
+        import runpy
+        from unittest.mock import patch
+
+        cli = runpy.run_path(str(CLI))
+        for missing in (None, 'glslang-tools', 'spirv-tools'):
+            with self.subTest(missing=missing):
+                calls = []
+
+                def run(command, **_):
+                    calls.append(command)
+                    return subprocess.CompletedProcess(command, int(command == ['apt-cache', 'show', missing]))
+
+                with (patch('subprocess.run', side_effect=run),
+                      patch('shutil.which', return_value=None)):
+                    cli['install_shader_tools']()
+                enable = ['sudo', 'add-apt-repository', '--no-update', '--yes', '--component', 'universe']
+                install = ['sudo', 'apt-get', 'install', '-y', '--no-install-recommends',
+                           'glslang-tools', 'spirv-tools']
+                self.assertEqual(enable in calls, missing is not None)
+                if missing:
+                    self.assertEqual(calls[calls.index(enable) - 1][-1], 'software-properties-common')
+                    self.assertLess(calls.index(enable), calls.index(install))
+                    self.assertIn('APT::Update::Error-Mode=any', calls[calls.index(enable) + 1])
+                self.assertEqual(calls[-3:], [install, ['glslangValidator', '--version'], ['spirv-val', '--version']])
+
+
 class QmapWorkflowTests(unittest.TestCase):
     """Run CI's actual shell/CLI selection with only the GPU boundary replaced."""
     CASES = (

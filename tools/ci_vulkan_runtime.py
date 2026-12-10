@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 
@@ -43,6 +44,25 @@ def prepare(root: Path, archives: Path) -> None:
     if missing:
         raise RuntimeError(f'APT cache is missing explicitly requested packages: {sorted(missing)}')
     (root / RECEIPT).write_text(json.dumps(versions, sort_keys=True, indent=2) + '\n')
+
+
+def install_shader_tools() -> None:
+    """Provision the shader compiler and validator from Ubuntu's own archive."""
+    packages = ('glslang-tools', 'spirv-tools')
+    refresh = ['sudo', 'apt-get', 'update', '-qq']
+    install = ['sudo', 'apt-get', 'install', '-y', '--no-install-recommends']
+    subprocess.run(refresh, check=True)
+    if any(subprocess.run(['apt-cache', 'show', package], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode for package in packages):
+        # Both packages are in Ubuntu Universe. Some hosted images do not expose
+        # that component even though the relocated Vulkan runtime cache restores.
+        if shutil.which('add-apt-repository') is None:
+            subprocess.run([*install, 'software-properties-common'], check=True)
+        subprocess.run(['sudo', 'add-apt-repository', '--no-update', '--yes', '--component', 'universe'], check=True)
+        subprocess.run([*refresh, '-o', 'APT::Update::Error-Mode=any'], check=True)
+    subprocess.run([*install, *packages], check=True)
+    for executable in ('glslangValidator', 'spirv-val'):
+        subprocess.run([executable, '--version'], check=True)
 
 
 def runtime_environment(root: Path, runtime: Path, multiarch: str,
@@ -129,13 +149,18 @@ def configure(root: Path, runtime: Path, multiarch: str,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('prepare', 'configure'))
-    parser.add_argument('--root', required=True, type=Path)
-    parser.add_argument('--archives', required=True, type=Path)
+    parser.add_argument('operation', choices=('prepare', 'configure', 'shader-tools'))
+    parser.add_argument('--root', type=Path)
+    parser.add_argument('--archives', type=Path)
     parser.add_argument('--runtime', type=Path)
     parser.add_argument('--sdk', type=Path)
     parser.add_argument('--validation-layer-root', type=Path)
     args = parser.parse_args()
+    if args.operation == 'shader-tools':
+        install_shader_tools()
+        return
+    if args.root is None or args.archives is None:
+        parser.error('prepare/configure require --root and --archives')
     if args.operation == 'prepare':
         prepare(args.root, args.archives)
         return
