@@ -541,20 +541,38 @@ struct OrderedDepthRow {
         });
     }
     OrderedSource::VertexView::Order order(std::uint32_t upper,std::uint32_t scale) const {
+        auto result=*source->authored; // preserves incomplete authored tails
+        auto target=result.begin();
+        if(!fp::exponent(scale)) {
+            // Every product flushes to zero. The source prepends all triangles
+            // to bucket zero; no projected position can affect that order.
+            for(auto triangle=source->triangles.rbegin();triangle!=source->triangles.rend();++triangle)
+                target=std::ranges::copy(*triangle,target).out;
+            return result;
+        }
         const auto &layout=source->depth_layout();
         const auto &values=project();
         const auto &keys=layout.positions.empty() ? source->triangles : layout.triangles;
-        auto result=*source->authored; // preserves incomplete authored tails
         std::vector<VertexIndex> links(source->triangles.size());
+        // Adjacent triangles often choose the same minimum vertex. Quantize
+        // that exact depth once per source position, keeping original ties
+        // and EE arithmetic. Sparse/disjoint lists use the direct calculation.
+        std::vector<std::uint16_t> buckets(values.size()<keys.size() ? values.size() : 0,UINT16_MAX);
         std::uint32_t status=0;
-        auto target=result.begin();
-        depth_buckets::prepend_order(links,[&](auto i) {
-            const auto &triangle=keys[i];
-            const auto minimum=std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
-                [](auto a,auto b){return fp::key(a)<fp::key(b);});
+        const auto quantize=[&](auto minimum) {
             const auto delta=fp::ee::sub(status,minimum,upper);
             const auto scalar=fp::ee::mul(status,delta,scale);
-            return std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095);
+            return std::uint16_t(std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095));
+        };
+        depth_buckets::prepend_order(links,[&](auto i) {
+            const auto &triangle=keys[i];
+            if(buckets.empty())return quantize(std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
+                [](auto a,auto b){return fp::key(a)<fp::key(b);}));
+            const auto vertex=*std::min_element(triangle.begin(),triangle.end(),
+                [&](auto a,auto b){return fp::key(values[a])<fp::key(values[b]);});
+            auto &bucket=buckets[vertex];
+            if(bucket==UINT16_MAX)bucket=quantize(values[vertex]);
+            return bucket;
         },[&](auto i) {
             target=std::ranges::copy(source->triangles[i],target).out;
         });

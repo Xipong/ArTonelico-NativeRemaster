@@ -508,6 +508,57 @@ void check_ordered_positions() {
         "new scale reused old buckets for a matching camera row");
 }
 
+void check_depth_bucket_quantization() {
+    using namespace ps2;
+    std::uint32_t random=0xfbc0321u;
+    const auto word=[&] {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
+    const std::array<std::uint32_t,8> scales{0u,0x80000000u,1u,0x807fffffu,
+        bits(-3.f),bits(3.f),0x7fffffffu,0xffffffffu};
+    for(unsigned scenario=0;scenario<30;++scenario) {
+        auto source=std::make_shared<hip_scene::OrderedSource>();
+        auto vertices=std::make_shared<hip_scene::OrderedSource::VertexView::Table>(72);
+        for(unsigned i=0;i<vertices->size();++i) {
+            for(auto &value:(*vertices)[i].local)value=std::bit_cast<float>(word());
+            // Exercise both compacted positions and disjoint source lists.
+            if(scenario%3==0 && i>=8)(*vertices)[i].local=(*vertices)[i%8].local;
+            (*vertices)[i].uv[0]=float(i);
+        }
+        auto authored=std::make_shared<hip_scene::OrderedSource::VertexView::Order>();
+        const auto count=scenario%3==1 ? 24u : 160u;
+        for(unsigned i=0;i<count;++i) {
+            hip_scene::Triangle triangle;
+            for(unsigned j=0;j<3;++j)triangle[j]=scenario%3==1 ? i*3+j : word()%vertices->size();
+            source->triangles.push_back(triangle);
+            authored->insert(authored->end(),triangle.begin(),triangle.end());
+        }
+        authored->insert(authored->end(),{0u,1u}); // incomplete authored tail
+        source->vertices=vertices;source->authored=authored;
+        const hip_scene::DepthRow row{word(),word(),word(),word()};
+        hip_scene::OrderedDepthRow projection(source,row);
+        for(const auto scale:scales) {
+            const auto upper=word();
+            std::vector<std::pair<unsigned,unsigned>> sorted;
+            for(unsigned i=0;i<source->triangles.size();++i) {
+                std::array<std::uint32_t,3> values;
+                for(unsigned j=0;j<3;++j)values[j]=hip_scene::projected_depth(row,(*vertices)[source->triangles[i][j]].local);
+                const auto minimum=*std::min_element(values.begin(),values.end(),
+                    [](auto a,auto b){return fp::key(a)<fp::key(b);});
+                std::uint32_t status=0;
+                const auto bucket=std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(
+                    fp::ee::mul(status,fp::ee::sub(status,minimum,upper),scale))),0,4095);
+                sorted.emplace_back(unsigned(bucket),count-1-i);
+            }
+            std::sort(sorted.begin(),sorted.end());
+            auto expected=*authored;
+            auto target=expected.begin();
+            for(const auto &[bucket,reverse]:sorted)
+                target=std::ranges::copy(source->triangles[count-1-reverse],target).out;
+            require(projection.order(upper,scale)==expected,
+                "HiP quantization changed signed-depth buckets, prepend ties, or authored tails");
+        }
+    }
+}
+
 int main() try {
     constexpr unsigned transform=0x1800000, unrelated=transform+64;
     const auto initial=at1_model_transform::identity;
@@ -625,6 +676,7 @@ int main() try {
     at1_scene_lists::model_pass(cpu,entry,0);
     require(draws==std::vector<unsigned>({8,9,2,1,0,3,4,5}),"new model never joined the next collection");
     check_ordered_positions();
+    check_depth_bucket_quantization();
     std::puts("Native model collection, callback resume, thread interleave, and checkpoints PASS");
     return 0;
 } catch(const std::exception &error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
