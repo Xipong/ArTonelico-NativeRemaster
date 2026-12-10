@@ -23,9 +23,30 @@ std::uint32_t cfc2(Cpu &c, std::uint32_t i) {
 }
 }
 
-namespace fixture { unsigned accepted_actions{}; }
+namespace fixture {
+unsigned accepted_actions{};
+bool use_native{};
+}
 
-#include "field_interaction_aot.inc"
+void interaction_call(ps2::Cpu&, unsigned, unsigned);
+#include "stock/fixture.hpp"
+#include "installed/fixture.hpp"
+
+void interaction_call(ps2::Cpu& c, unsigned pc, unsigned depth) {
+    switch (pc) {
+    case 0x1c11ac: case 0x1c16bc: return; // The outer update resumes here.
+    case 0x108588:
+        ++fixture::accepted_actions;
+        c.pc = c.r[31].w[0];
+        return;
+    case 0x1c7934:
+        if (fixture::use_native) return installed::run(c, pc, depth);
+        break;
+    case 0x19c714: break;
+    default: throw std::runtime_error("unexpected interaction call " + std::to_string(pc));
+    }
+    oracle::run(c, pc, depth);
+}
 
 namespace fixture {
 using namespace ps2;
@@ -64,7 +85,7 @@ unsigned original_direction(float dx, float dz) {
     set32(c.r[31], ret);
     c.f[12] = std::bit_cast<unsigned>(dx);
     c.f[13] = std::bit_cast<unsigned>(dz);
-    oracle::run(c);
+    oracle::run(c, c.pc);
     check(c.pc == ret, "authored atan2 return");
     constexpr std::array sectors{6u, 7u, 8u, 1u, 2u, 3u, 4u, 5u};
     for (unsigned i = 0; i < sectors.size(); ++i) {
@@ -160,8 +181,8 @@ Result run(bool native, const Setup &scenario) {
     c.r[15].d[0] = scenario.scripted ? std::uint64_t{1} << 32 : 0;
     c.budget = 1'000'000;
     accepted_actions = 0;
-    if (native) native_entry::run(c);
-    else original_entry::run(c);
+    use_native = native;
+    oracle::caller(c);
     Result result{{}, c.pc, 0, accepted_actions};
     for (unsigned i = 0; i < scene.size(); ++i) {
         std::memcpy(result.actors[i].data(), g_ram + scene[i], registry::actor_bytes);
