@@ -1,6 +1,4 @@
 """Translate the authenticated UI authors into native screen draw values."""
-from aot_stage import original_unit as _raw_unit
-from hashlib import sha256
 import re
 from aot_stage import retired_labels
 from aot_stage import source_block_with_newline as body
@@ -11,22 +9,12 @@ SPANS={
  'unit_0005.cpp':((0x114000,0x114764),(0x1147e8,0x114a28),(0x114ccc,0x114f44),(0x115a28,0x115cbc)),
  'unit_0008.cpp':((0x120000,0x120f24),),
 }
-PINS={
-    0x111844: '3a59dc821133481c0f7cfca5417c2485a51cd0ac6a75015ecf580b90812a89bf',
-    0x113e98: '020eb51900557e6432fcb2128a7798ea67c00060e1d8b1072132fc94af3e601c',
-    0x114000: 'f2c845a0036b87607a9eb6e323bd0b449357eaf2565f492eecce25ba7b118f88',
-    0x1147e8: '66ec1efcb9e95d850b56e50c43a881467b7b3ac767d5d206189e9353dd879f65',
-    0x114ccc: '9d25ba054afec95819cf2683128a78418193abc383f394888a81b338514e2093',
-    0x115a28: 'ecebfd38e981a79f9fec26f878d29ef4628cadfa634402998ced55edfac41c04',
-    0x120000: '4ad97c60ec74c10e7e37eafe958d44c0f516be75a6a3b3515f2fd5f40e124cd3',
-}
+
 
 def section(text,lo,hi):
     if hi is not None:return body(text,lo,hi)
     start=text.index(f'\nL_{lo:08X}:\n')
     return text[start:text.rindex('\n}\n\n}')]
-
-
 
 
 def retired(text,keep):

@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from retail_test_inputs import private_path
 from aot_slices import dispatch_source, external_stubs, unit_source
-from native_compilation_fixture import compilation, compile_until, transform_stage, assert_raw_mutations_rejected
+from native_compilation_fixture import compilation, compile_until, assert_raw_mutations_rejected
 from ui_source_oracle import write_ui_text_fixture
 
 PROJECT = Path(__file__).resolve().parents[1]

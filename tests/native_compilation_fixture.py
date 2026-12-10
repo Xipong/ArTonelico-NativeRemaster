@@ -61,24 +61,6 @@ def emit_features(source, elf, modes, *, stages=None):
     return result
 
 
-def transform_stage(module, files, elf, *, original=None, **options):
-    """Exercise an edit algorithm in isolation; this is never an admitted product."""
-    from aot_stage import Compilation, SourceEdit
-    source = Compilation(original or files, {}, {})
-    with source.editing():
-        return module.transform(SourceEdit(files), Path(elf), **options)
-
-
-def write_stage_fixture(module, source, output, elf, **options):
-    from aot_stage import COMPILATION_RECEIPT, RAW_RECEIPT, read_inputs, publish
-    files = read_inputs(source)
-    files.pop(RAW_RECEIPT, None)
-    files.pop(COMPILATION_RECEIPT, None)
-    result, metadata = transform_stage(module, files, elf, **options)
-    publish(Path(output), result)
-    return metadata
-
-
 def assert_raw_mutations_rejected(tmp_path, mutations, *, raw=None, elf=None):
     """Keep source corruption cases at the one admission boundary."""
     import shutil

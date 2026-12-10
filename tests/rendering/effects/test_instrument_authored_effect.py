@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-from native_compilation_fixture import assert_raw_mutations_rejected, compilation, transform_stage
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -38,7 +38,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     observer = b'// independent predecessor observer\n'
     inputs['unit_001F.cpp'] = observer + inputs['unit_001F.cpp']
     saved = dict(inputs)
-    composed, metadata = transform_stage(effects, inputs, elf, original=predecessor.original)
+    composed, metadata = effects.transform(inputs, elf, original=predecessor.original)
     assert inputs == saved
     assert observer in composed['unit_001F.cpp']
     assert composed['unit_00A0.cpp'] == inputs['unit_00A0.cpp']

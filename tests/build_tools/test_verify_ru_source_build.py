@@ -138,12 +138,12 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         script = textwrap.dedent('''\
             from aot_stage import sha
             def transform(stage, elf, **options):
-                before = sha(stage.inputs['unit_0000.cpp'])
-                data = stage.inputs['unit_0000.cpp'] + ('// '+MODE+'\\n').encode()
-                files = {**stage.inputs, 'unit_0000.cpp':data}
+                before = sha(stage['unit_0000.cpp'])
+                data = stage['unit_0000.cpp'] + ('// '+MODE+'\\n').encode()
+                files = {**stage, 'unit_0000.cpp':data}
                 record = {'format':'invented-producer-v1', 'mode':MODE, 'elf_sha256':sha(elf.read_bytes()),
                           'units':{'unit_0000.cpp':{'before':before, 'after':sha(data)}}}
-                return stage.publish(files, record)
+                return files, record
             ''')
         for mode in legacy_modes:
             (source / 'tools' / ('instrument_' + mode + '_units.py')).write_text(

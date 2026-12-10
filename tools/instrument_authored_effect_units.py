@@ -6,7 +6,6 @@ HSE source owners retain their effect callbacks; HiP source owners prepare
 persistent local meshes and materials and remove the replaced VU/GIF builders.
 """
 from __future__ import annotations
-from aot_stage import original_unit as _raw_unit
 
 from aot_stage import read_inputs, replace_once as exact, sha as digest
 import re
@@ -704,7 +703,7 @@ def ordered_shape_owner(text):
     return '#include "at1_hip_scene.hpp"\n'+text
 
 
-def graph_unit(name, text):
+def graph_unit(name, text, *, original=None):
     if name == HIP_REBUILT_SHAPE_UNIT:
         return model_appearance_unit(name,model_bounds_unit(name,model_lifetime_unit(name,ordered_shape_owner(text))))
     if name == HIP_JOINT_UNIT:
@@ -740,11 +739,13 @@ def graph_unit(name, text):
     if name=='unit_000B.cpp':
         anchor='\nL_0012CB38:\n'
         return PARTICLE_INGRESS+exact(text,anchor,anchor+'    ps2::at1_battle_particle_ingress::camera_model(c);\n')
+    raw = original[name].decode('ascii') if original is not None else text
     if name=='unit_0009.cpp':
-        leaf=body(_raw_unit(name,text),0x126328,0x126f18)
+        body(raw,0x126328,0x126f18)
     for lo, hi, pin in SCOPES[name]:
         block = body(text,lo,hi)
-        original=body(_raw_unit(name,text),lo,hi)
+        if raw is not text:
+            body(raw,lo,hi)
         if lo not in EFFECT_AUTHORS:
             continue
         unit,slot,return_pc,author=EFFECT_AUTHORS[lo]
@@ -790,7 +791,7 @@ def plan(source, elf):
     return plan_units(read_inputs(source, require_header=False), elf)
 
 
-def plan_units(inputs, elf):
+def plan_units(inputs, elf, *, original=None):
     raw = elf.read_bytes()
     image = authenticate_elf(raw)  # also binds every byte of the dispatch/writer ELF
     for pc, word in PARTICLE_ELF_WORDS.items():
@@ -810,14 +811,14 @@ def plan_units(inputs, elf):
     for name in sorted(PRODUCTION_UNITS):
         before = inputs[name]
         text=before.decode('ascii')
-        after=graph_unit(name,text) if name in SCOPES else text
+        after=graph_unit(name,text,original=original) if name in SCOPES else text
         after=glyph_cache.instrument_unit(name,after,raw).encode('ascii')
         files[name]=(before,after)
     return {'format':FORMAT,'slice':PRODUCTION,'elf_sha256':digest(raw),
             'units':{n:{'before':digest(b),'after':digest(a)} for n,(b,a) in files.items()}},files
 
 
-def transform(stage, elf):
-    receipt, units = plan_units(stage.inputs, elf)
+def transform(files, elf, *, original):
+    receipt, units = plan_units(files, elf, original=original)
     changed = {name: after for name, (_, after) in units.items()}
-    return stage.publish(stage.inputs | changed, receipt)
+    return files | changed, receipt

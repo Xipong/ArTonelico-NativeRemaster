@@ -1,8 +1,6 @@
 """Compose authenticated AOT inventories and materialize them at filesystem boundaries."""
 import ast
 from collections import deque
-from contextlib import contextmanager
-from contextvars import ContextVar
 from functools import lru_cache
 import hashlib
 import json
@@ -102,26 +100,6 @@ NATIVE_STAGES = (
     'ui_text', 'name_text', 'save_backgrounds', 'resource', 'audio', 'authored_effect',
     'texture_label', 'screen',
 )
-_current_compilation = ContextVar('at1_native_compilation', default=None)
-
-
-def original_unit(name, current=None):
-    """The admitted translator output, independent of all preceding edits."""
-    compilation = _current_compilation.get()
-    if compilation is None:
-        if current is None:
-            raise ValueError('raw source requires a native compilation')
-        return current
-    if name not in compilation._original_text:
-        compilation._original_text[name] = compilation.original[name].decode('ascii')
-    return compilation._original_text[name]
-
-
-def previous_stage(mode):
-    compilation = _current_compilation.get()
-    if compilation is None or mode not in compilation.stages:
-        raise ValueError('missing native compilation predecessor: ' + mode)
-    return compilation.stages[mode]
 
 
 @lru_cache(maxsize=96)
@@ -247,20 +225,11 @@ class Compilation:
 
     def __init__(self, original, raw, sources, *, origin=None):
         self.original = MappingProxyType(dict(original))
-        self._original_text = {}
         self.files = self.original
         self.origin = origin
         self.raw = raw
         self.sources = sources
         self.stages = {}
-
-    @contextmanager
-    def editing(self):
-        token = _current_compilation.set(self)
-        try:
-            yield self
-        finally:
-            _current_compilation.reset(token)
 
     @property
     def record(self):
@@ -282,25 +251,6 @@ class Compilation:
 
 def file_hashes(files):
     return {name: sha(data) for name, data in files.items()}
-
-
-class SourceEdit:
-    """One immutable source inventory and its complete successor.
-
-    Transform algorithms never own directories. CLI, build and cache consumers
-    share this operation; only the outer caller materializes the final tree.
-    """
-
-    def __init__(self, inputs):
-        self.inputs = MappingProxyType(dict(inputs))
-
-    def publish(self, files, record):
-        """Return immutable source edits and semantic metadata to the compiler.
-
-        Raw/final inventories and source provenance belong to Compilation;
-        transform metadata describes hooks, profiles and native consumers.
-        """
-        return MappingProxyType(dict(files)), dict(record)
 
 
 def load_binding(path):

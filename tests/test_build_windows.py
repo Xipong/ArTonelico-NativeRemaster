@@ -290,7 +290,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
                 result: dict = {'fixture_receipt': True}
                 assert mode not in native_plan.GENERATED_STAGES
                 result.setdefault('input', {'fixture_binding': True})
-                return stage.publish(stage.inputs, result)
+                return stage, result
             return SimpleNamespace(transform=transform)
         monkeypatch.setattr(compiler, 'importlib', SimpleNamespace(import_module=producer))
         monkeypatch.setattr(module, 'compile_native_sources', compiler.compile_native_sources)

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import importlib
 from pathlib import Path
+from types import MappingProxyType
 import sys
 
 
@@ -44,30 +45,33 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
     """Compile an admitted raw inventory; transforms cannot publish intermediate products."""
     project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
     with native_tool_imports(project / 'tools'):
-        from aot_stage import (Compilation, SourceEdit, NATIVE_STAGES, RAW_RECEIPT,
+        from aot_stage import (Compilation, NATIVE_STAGES, RAW_RECEIPT,
                                read_inputs, source_inventory, validate_compilation_record)
-        from native_plan import GENERATED_STAGES, PLANNED_STAGES, generate_native
+        from native_plan import GENERATED_STAGES, generate_native
         raw, original, provenance, raw_proof = read_translation(raw, elf)
         if through is not None and through not in NATIVE_STAGES:
             raise ValueError('unknown native compilation stage: ' + through)
         selected = NATIVE_STAGES if through is None else NATIVE_STAGES[:NATIVE_STAGES.index(through) + 1]
         compilation = Compilation(original, provenance, source_inventory(project), origin=raw)
-        with compilation.editing():
-            compilation.files, generated = generate_native(
-                tuple(mode for mode in selected if mode in PLANNED_STAGES),
-                original, provenance, elf, translator, entries, stages=selected, run=run, cache=cache)
-            for mode in selected:
-                if mode in GENERATED_STAGES:
-                    compilation.stages[mode] = generated[mode]
-                else:
-                    transform = importlib.import_module('instrument_' + mode + '_units').transform
-                    options = {'runtime': runtime} if mode == 'resource' else {}
-                    def produce():
-                        return transform(SourceEdit(compilation.files), elf, **options)
-                    compilation.files, compilation.stages[mode] = (produce() if cache is None else
-                        cache.run(mode, compilation.files, produce))
-                    if mode in generated:
-                        compilation.stages[mode] = {**compilation.stages[mode], 'native_plan': generated[mode]}
+        files, generated = generate_native(selected, original, provenance, elf, translator, entries,
+                                           stages=selected, run=run, cache=cache)
+        compilation.files = MappingProxyType(files)
+        for mode in selected:
+            if mode in GENERATED_STAGES:
+                compilation.stages[mode] = generated[mode]
+                continue
+            transform = importlib.import_module('instrument_' + mode + '_units').transform
+            options = {'runtime': runtime} if mode == 'resource' else {}
+            if mode == 'authored_effect':
+                options['original'] = compilation.original
+
+            def produce():
+                updated, metadata = transform(compilation.files, elf, **options)
+                return MappingProxyType(updated), metadata
+
+            compilation.files, metadata = (produce() if cache is None else
+                cache.run(mode, compilation.files, produce))
+            compilation.stages[mode] = {**metadata, 'native_plan': generated[mode]}
         if {**original, RAW_RECEIPT: raw_proof} != read_inputs(raw):
             raise ValueError('generated input changed during translation')
         if source_inventory(project) != compilation.sources:

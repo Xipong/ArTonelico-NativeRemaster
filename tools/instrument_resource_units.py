@@ -92,7 +92,7 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     '001988BC': 'retire guest mode polling with native author notifications'}
 
 
-def transform(stage, elf, *, runtime=None):
+def transform(files, elf, *, runtime=None):
     project = Path(__file__).resolve().parents[1]
     adapters = profiles.adapter_sources(project, runtime)
     if profiles.load_profile() != PROFILE:
@@ -101,7 +101,7 @@ def transform(stage, elf, *, runtime=None):
     # The compiler authenticates the entire ELF, replays raw translation, and
     # checks every source file again before publication. Retain the explicit
     # bootstrap contract for the loader, allocator and partial LZR resumes.
-    text = stage.inputs[LOADER['owner']]
+    text = files[LOADER['owner']]
     for pc, entry in (
             (LOADER['loader_start'], LOADER['loader_entry']),
             (LOADER['allocator_start'], LOADER['allocator_entry']),
@@ -113,15 +113,15 @@ def transform(stage, elf, *, runtime=None):
             raise ValueError(f'resource direct-entry mapping drift at {pc:08X}')
 
     profiles.validate_elf(plain_path(elf).read_bytes(), PROFILE)
-    return stage.publish(stage.inputs, {
+    return files, {
         'format': 'at1-resource-aot-output-v2',
         'instrumenter_sha256': sha(Path(__file__).read_bytes()),
         'adapter_sources': adapters,
         'input': {'elf_sha256': PROFILE['elf_sha256'], 'resource_profile_sha256': adapters[profiles.PROFILE_FILE]},
         'hooks': RESOURCE_HOOKS,
-        'assets': {name: sha(stage.inputs[name]) for name in (
+        'assets': {name: sha(files[name]) for name in (
             'at1_pack_members.hpp', 'at1_resource_binding.hpp', 'at1_display_bindings.hpp',
             'at1_field_coverage_bindings.hpp')},
         'allocator': {'pc': f"{LOADER['allocator_start']:08X}", 'unit': Path(LOADER['owner']).stem,
                       'entry': LOADER['allocator_entry'], 'continuation': f"{LOADER['continuation']:08X}"},
-    })
+    }

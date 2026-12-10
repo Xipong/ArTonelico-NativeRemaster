@@ -161,7 +161,7 @@ def native_chain(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     import build_windows as build
     import aot_stage as stage_api
-    from aot_stage import Compilation, SourceEdit, RAW_RECEIPT, read_inputs, sha
+    from aot_stage import Compilation, RAW_RECEIPT, read_inputs, sha
 
     project, runtime, raw, cache = (tmp_path / name for name in ('project', 'runtime', 'raw', 'cache'))
     for path in (project, runtime, raw):
@@ -184,14 +184,12 @@ def native_chain(tmp_path, monkeypatch):
             if fault.get('fail') == mode:
                 raise ValueError('controlled stage failure')
             content = (native / (mode + '.hpp')).read_bytes()
-            files = {**stage.inputs, 'edited.cpp': content}
+            files = {**stage, 'edited.cpp': content}
             if mode == 'two':
                 del files['deleted.cpp']
             if fault.get('raw') == mode:
                 (raw / 'edited.cpp').write_bytes(b'racing edit')
-            return stage.publish(files, {
-                'module_sources': {'native/' + mode + '.hpp': sha(content)},
-            })
+            return files, {'module_sources': {'native/' + mode + '.hpp': sha(content)}}
         return transform
     (project / 'tools').mkdir()
     for mode in ('one', 'two'):
@@ -209,11 +207,10 @@ def native_chain(tmp_path, monkeypatch):
         before = read_inputs(raw)
         original = {name: data for name, data in before.items() if name != RAW_RECEIPT}
         product = Compilation(original, json.loads(before[RAW_RECEIPT]), stage_api.source_inventory(project))
-        with product.editing():
-            for mode in ('one', 'two'):
-                edit = producer(Path('instrument_' + mode + '_units.py'))
-                product.files, product.stages[mode] = cached.run(mode, product.files,
-                    lambda: edit(SourceEdit(product.files), elf))
+        for mode in ('one', 'two'):
+            edit = producer(Path('instrument_' + mode + '_units.py'))
+            product.files, product.stages[mode] = cached.run(mode, product.files,
+                lambda: edit(product.files, elf))
         if read_inputs(raw) != before:
             raise ValueError('generated input changed during translation')
         cached.verify()
