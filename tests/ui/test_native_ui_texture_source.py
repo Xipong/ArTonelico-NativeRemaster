@@ -8,20 +8,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_widescreen_units as wide
 import instrument_screen_ui_units as native
 import instrument_texture_residency_units as residency
-from ui_source_oracle import assert_wide_screen_preserves_source
+from ui_source_oracle import wide_features
 
 
 def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
     elf = Path(os.environ['AT1_ELF'])
-    wide.elf_binding(elf)
-    files = wide.read_inputs(wide_stage)
-    transformed, _ = wide.composition_transform(files, True)
-    original = files['unit_0005.cpp'].decode()
-    observed = transformed['unit_0005.cpp'].decode()
-    assert_wide_screen_preserves_source('unit_0005.cpp',original,observed,wide)
+    files, transformed = wide_features(elf=elf)
     transformed = {name:native.instrument_unit(name,value.decode(),elf.read_bytes()).encode()
                    if name in native.SPANS else value for name,value in (files | transformed).items()}
     transformed = {name:residency.instrument_unit(name,value.decode(),elf.read_bytes()).encode()

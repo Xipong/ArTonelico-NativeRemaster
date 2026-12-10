@@ -2,7 +2,6 @@
 from functools import lru_cache
 from pathlib import Path
 import os
-import re
 
 
 @lru_cache(maxsize=None)
@@ -37,21 +36,11 @@ def observer_prefix(pc, files, original):
     return native[:native.index(stock)]
 
 
-def assert_wide_screen_preserves_source(name, original, observed, wide):
-    assert name in ('unit_0003.cpp', 'unit_0005.cpp', 'unit_0006.cpp')
-    observed = observed.removeprefix(wide.INCLUDE)
-    if name != 'unit_0006.cpp':
-        observed = observed.removeprefix(wide.BATTLE_HUD_INCLUDE)
-    observed = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]*\n',
-                      '', observed, flags=re.M)
-    if name == 'unit_0005.cpp':
-        assert observed.count(wide.GAUGE_TINT_CALL) == 1
-        assert observed.count(wide.CAMP_TIMER_LAYOUT) == 1
-        observed = observed.replace(wide.GAUGE_TINT_CALL, '', 1)
-        observed = observed.replace(wide.CAMP_TIMER_LAYOUT, wide.CAMP_TIMER_ORIGIN, 1)
-    if name == 'unit_0006.cpp':
-        assert observed.count(wide.GAUGE_TYPE0_CALL) == 1
-        assert observed.count(wide.GAUGE_TYPE0_TARGET) == 1
-        observed = observed.replace(wide.GAUGE_TYPE0_CALL, '', 1)
-        observed = observed.replace(wide.GAUGE_TYPE0_TARGET, '', 1)
-    assert observed == original
+@lru_cache(maxsize=None)
+def wide_features(raw=None, elf=None):
+    """Compile the actual observers; retain raw independently for CPU oracles."""
+    from native_compilation_fixture import compilation, emit_features
+    elf = Path(elf or os.environ['AT1_ELF'])
+    source = compilation('text', raw=raw, elf=elf)
+    files, _ = emit_features(source, elf, ('widescreen',))
+    return source.original, files

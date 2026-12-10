@@ -20,11 +20,10 @@ def test_persistent_qmap_sources(tmp_path):
     sys.path.insert(0,str(ROOT/'tools'))
     import resource_profile as profile
     import instrument_scene_units as scene
-    import instrument_widescreen_units as wide
+    from ui_source_oracle import wide_features
     image=profile.validate_elf(elf.read_bytes(),profile.load_profile())
     old=(raw/'unit_0017.cpp').read_text()
-    inputs={name:(raw/name).read_bytes() for name in wide.QMAP_UNITS}
-    qmap,_=wide.q38_transform(inputs)
+    _,qmap=wide_features(raw=raw,elf=elf)
     (tmp_path/'unit_0016.cpp').write_bytes(qmap['unit_0016.cpp'])
     (tmp_path/'unit_0017.cpp').write_text(scene.instrument_qmap_atlas(qmap['unit_0017.cpp'].decode(),image))
 

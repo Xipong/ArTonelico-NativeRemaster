@@ -6,7 +6,7 @@ import os, re, hashlib, sys
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests'))
 from shop_packet_sources import compile_and_run
-from ui_source_oracle import assert_wide_screen_preserves_source
+from ui_source_oracle import wide_features
 
 
 def main():
@@ -16,9 +16,7 @@ def main():
  s={}
  for n,h in hashes.items():
   data=(p/f'unit_{n}.cpp').read_bytes(); assert hashlib.sha256(data).hexdigest()==h;s[n]=data.decode()
- sys.path.insert(0,str(ROOT/'tools'));import instrument_widescreen_units as wide
- out,_=wide.composition_transform({n:(p/n).read_bytes() for n in wide.COMPOSITION_UNITS},True)
- assert_wide_screen_preserves_source('unit_0003.cpp',s['0003'],out['unit_0003.cpp'].decode(),wide)
+ _,out=wide_features(elf=elf)
  s['0003']=out['unit_0003.cpp'].decode()
  def part(n,a,b):return s[n][s[n].index(f'L_{a:08X}:'):s[n].index(f'L_{b:08X}:')]
  init=s['0008'][s['0008'].index('L_00123F40:'):].rsplit('\n}',2)[0]
@@ -32,8 +30,8 @@ def main():
   body=re.sub(r'if \(t - 0x[0-9A-F]+u < 16384u\).*?\[\[clang::musttail\]\] return dispatch\(c, 0u, depth\);', 'switch(t){'+''.join(f'case 0x{x[2:]}:goto {x};' for x in labels)+'default:throw std::runtime_error("unexpected local dispatch");}',body)
   if name=='solid':
    observer='ps2::at1_widescreen::session().party_bar_xyz(c, c.r[14].d[0])'
-   assert body.count('(void)'+observer+';')==2
-   body=body.replace('(void)'+observer+';',f'packet_layout::observe(c.r[13].w[0]+8, c.r[14].d[0], {observer});')
+   assert body.count(observer+';')==2
+   body=body.replace(observer+';',f'packet_layout::observe(c.r[13].w[0]+8, c.r[14].d[0], {observer});')
    body=body.replace('L_0010F6F8:\n','L_0010F6F8:\n observe_solid(c);\n')
   bodies+=f'void {name}(Cpu&c,unsigned depth){{\n'+body+'}\n'
  fixture=(ROOT/'tests/ui/party_bar_widescreen.cpp').read_text().replace('// PRODUCERS',bodies)

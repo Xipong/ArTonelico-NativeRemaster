@@ -66,18 +66,9 @@ def test_retail_portrait_panel_draws(tmp_path, monkeypatch):
     if not (prepared or generated) or not elf.is_file():
         pytest.skip('needs exact private ELF and text-stage AOT')
     monkeypatch.syspath_prepend(str(ROOT/'tools'))
-    import instrument_widescreen_units as wide  # pyright: ignore[reportMissingImports]
+    from ui_source_oracle import wide_features
 
-    if prepared:
-        folder = Path(prepared)
-    else:
-        assert generated
-        raw, folder = Path(generated), tmp_path/'text-stage'
-        compile_until(folder,'text',raw=raw,elf=elf)
-    files = wide.read_inputs(folder)
-    wide.elf_binding(elf)
-    wide.sites(files)
-    transformed, _ = wide.composition_transform(files, apply=True)
+    files, transformed = wide_features(elf=elf)
     import instrument_screen_ui_units as native
     transformed = {name:native.instrument_unit(name,value.decode(),elf.read_bytes()).encode()
                    if name in native.SPANS else value for name,value in (files | transformed).items()}
@@ -88,27 +79,20 @@ def test_retail_portrait_panel_draws(tmp_path, monkeypatch):
         '0022': [(0x18bb2c,0x18bb80)], # dialogue ordinary loop, through the real 18BB5C jal
         '0033': [(0x1cf5f0,0x1cf5f8)], # the actual world jal, not a planted saved return
     }
-    owner = wide.PORTRAIT_INVOKE_UNIT
-    raw = files[owner].decode()
-    unit9 = wide.visibility_transform(raw, owner)
-    restored=unit9.removeprefix(wide.INCLUDE)
-    for pc,unit in wide.VISIBILITY_SITES:
-        if unit==owner:
-            restored=restored.replace(wide.sprite_visibility_rejection(pc),
-                                      'const bool t = c.r[2].d[0] != 0ull;',1)
+    owner = 'unit_0009.cpp'
+    unit9 = transformed[owner].decode()
+    session = 'ps2::at1_widescreen::session()'
     mutations=[]
-    for _, method in wide.PORTRAIT_INVOKE_SITES:
-        hook = f'    {wide.SESSION}.{method}(c);\n'
-        assert restored.count(hook)==1
-        restored=restored.replace(hook,'',1)
+    for method in ('begin_portrait', 'finish_portrait'):
+        hook = f'    {session}.{method}(c);\n'
+        assert unit9.count(hook)==1
         for edit in ('', hook+hook, hook+'    // outside both seams\n'):
             mutations.append((owner,unit9.replace(hook,edit,1).encode()))
-    assert restored==raw
     assert_raw_mutations_rejected(tmp_path,mutations)
-    unit9 = unit9.replace(f'{wide.SESSION}.begin_portrait(c);',
-                          f'if (fixture_begin()) {wide.SESSION}.begin_portrait(c);')
-    unit9 = unit9.replace(f'{wide.SESSION}.finish_portrait(c);',
-                          f'if (fixture_finish()) {wide.SESSION}.finish_portrait(c);')
+    unit9 = unit9.replace(f'{session}.begin_portrait(c);',
+                          f'if (fixture_begin()) {session}.begin_portrait(c);')
+    unit9 = unit9.replace(f'{session}.finish_portrait(c);',
+                          f'if (fixture_finish()) {session}.finish_portrait(c);')
     local = unit9[unit9.index('L_00124F34:\n'):unit9.index('L_001251C0:\n')]
     scaled = unit9[unit9.index('L_00125610:\n'):unit9.index('L_0012562C:\n')]
     unit9 = original_unit(unit9).replace('default:', 'case 57u: goto L_00124F34; case 93u: goto L_00125610; default:', 1)

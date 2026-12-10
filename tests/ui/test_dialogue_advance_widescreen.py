@@ -10,7 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_widescreen_units as wide
+from ui_source_oracle import wide_features
+from aot_stage import sha
 from native_compilation_fixture import compilation
 
 PINS = {
@@ -31,15 +32,13 @@ def test_retail_dialogue_advance_packets(tmp_path, wide_stage):
         pytest.skip('set AT1_ELF and AT1_WIDE_GENERATED for the pinned private retail ELF/text-stage AOT')
     assert elf_path and seed_path
     elf, seed = Path(elf_path), Path(seed_path)
-    wide.elf_binding(elf)
-    originals = {name: (seed / name).read_bytes() for name in wide.COMPOSITION_UNITS}
-    transformed, _ = wide.composition_transform(originals, True)
+    originals, transformed = wide_features(elf=elf)
     units = {unit: transformed[f'unit_{unit}.cpp'].decode() for unit in ('0005', '0006')}
     for unit, digest in PINS.items():
         contents = (seed / f'unit_{unit}.cpp').read_bytes()
         admitted=compilation('text',elf=elf)
         original = (admitted.original if unit=='0010' else admitted.files)[f'unit_{unit}.cpp']
-        assert wide.sha(original) == digest, f'{unit} AOT drift'
+        assert sha(original) == digest, f'{unit} AOT drift'
         units[unit] = contents.decode()
 
     include = ROOT / 'upstream/runtime/runtime/include'

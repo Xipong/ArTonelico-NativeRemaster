@@ -11,7 +11,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_widescreen_units as wide
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 from native_fixture_build import NativeProgram, SANITIZERS
 from ui_source_oracle import observer_prefix
@@ -64,10 +63,9 @@ def test_changed_actual_packet_or_owner_is_refused(predecessor, change, tmp_path
         changed = source.replace(old, old.replace('c.r[17]', 'c.r[16]'), 1)
     elif change == 'mutating-store':
         store = '    st64((c.r[13].w[0] + 48u), c.r[14].d[0]);\n'
-        expression = wide.SESSION + '.party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'
-        current = wide.observed_store(store, expression)
-        assert source.count(current) == 1
-        changed = source.replace(current, store.replace('c.r[14].d[0]', expression), 1)
+        expression = 'ps2::at1_widescreen::session().party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'
+        assert source.count(store) == 1
+        changed = source.replace(store, store.replace('c.r[14].d[0]', expression), 1)
     elif change == 'missing-target':
         call = observer_prefix(0x11715c, product.files, product.original)
         assert '.items_target_observe(' in call

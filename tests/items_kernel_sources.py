@@ -178,11 +178,9 @@ def wide_list_producers(text_stage: Path, elf: Path) -> str:
     """Extract the cap, fill and strip writers used by the displayed list."""
     import instrument_screen_ui_units as screen
     import instrument_texture_residency_units as residency
-    import instrument_widescreen_units as wide
+    from ui_source_oracle import wide_features
 
-    wide.elf_binding(elf)
-    files = {name: (text_stage / name).read_bytes() for name in wide.COMPOSITION_UNITS}
-    composed, _ = wide.composition_transform(files, True)
+    files, composed = wide_features(elf=elf)
     name = "unit_0005.cpp"
     retail = elf.read_bytes()
     sprites = screen.instrument_unit(name, composed[name].decode("ascii"), retail)

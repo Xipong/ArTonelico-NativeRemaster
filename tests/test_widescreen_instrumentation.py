@@ -1,6 +1,5 @@
 """Transform the generated game units, verify output ownership, and run the resulting projection code."""
 from __future__ import annotations
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,9 +13,8 @@ from copy import deepcopy
 from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('instrument_widescreen_units', ROOT / 'tools/instrument_widescreen_units.py')
-wide = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(wide)
+from aot_stage import sha
+
 
 
 def retail_cxx():
@@ -35,7 +33,7 @@ def test_transform_publishes_bound_files_and_preserves_existing_output(tmp_path,
     output = tmp_path / 'wide'
     receipt = product.write(output)
     assert json.loads((output / COMPILATION_RECEIPT).read_bytes()) == receipt
-    assert receipt['output'] == {name: wide.sha((output / name).read_bytes()) for name in product.files}
+    assert receipt['output'] == {name: sha((output / name).read_bytes()) for name in product.files}
     assert any(receipt['output'][name] != digest for name, digest in receipt['input'].items())
     assert product.record == binding
     assert all((raw_aot / name).read_bytes() == data for name, data in product.original.items())

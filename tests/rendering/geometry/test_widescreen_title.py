@@ -12,7 +12,8 @@ from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_widescreen_units as wide
+from ui_source_oracle import wide_features
+from aot_stage import sha
 
 AUX_UNITS = {
     '0004': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
@@ -28,12 +29,10 @@ def test_title_packets(tmp_path):
         pytest.skip('set AT1_ELF and authenticated raw AT1_GENERATED for retail title AOT')
     assert elf_path and aot_path
     elf, aot = Path(elf_path), Path(aot_path)
-    wide.elf_binding(elf)
     text = compilation('text', raw=aot, elf=elf)
     for u, digest in AUX_UNITS.items():
-        assert wide.sha(text.files[f'unit_{u}.cpp']) == digest
-    transformed, _ = wide.composition_transform(
-        {n: text.files[n] for n in wide.COMPOSITION_UNITS}, True)
+        assert sha(text.files[f'unit_{u}.cpp']) == digest
+    _, transformed = wide_features(raw=aot, elf=elf)
     src = {u: (transformed[f'unit_{u}.cpp'].decode() if f'unit_{u}.cpp' in transformed
                else text.files[f'unit_{u}.cpp'].decode()) for u in ('0004', '0005', '0006', '0007', '0074')}
 

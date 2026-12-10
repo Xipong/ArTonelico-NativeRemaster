@@ -73,12 +73,10 @@ def test_floor_camera_rejects_changed_source_register_loads(tmp_path):
     if not units or not elf:
         pytest.skip('requires raw AT1_GENERATED and AT1_ELF')
     sys.path.insert(0, str(ROOT / 'tools'))
-    from instrument_widescreen_units import FLOOR_CAMERA_SITES, floor_camera_transform
     from native_compilation_fixture import assert_raw_mutations_rejected
     mutations = []
-    for owner, (entry, tail) in FLOOR_CAMERA_SITES.items():
+    for owner, entry in (('unit_000C.cpp', 0x1300b4), ('unit_0037.cpp', 0x1ddc88)):
         before = (Path(units) / owner).read_text()
-        floor_camera_transform(before, owner)
         label = f'L_{entry:08X}:\n'
         changed = before.replace(label+'    ld128(', label+'    ld32(', 1)
         assert changed != before

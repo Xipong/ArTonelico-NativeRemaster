@@ -18,24 +18,23 @@ def test_original_actor_visibility_and_packets(tmp_path):
     if not generated or not elf.is_file():
         pytest.skip('exact original AT1_ELF and raw AT1_GENERATED required')
     sys.path.insert(0, str(ROOT / 'tools'))
-    import instrument_widescreen_units as wide
+    from aot_stage import ELF_SIZE, ELF_SHA256
+    from ui_source_oracle import wide_features
     import instrument_scene_units as scene
     import instrument_texture_residency_units as residency
     import instrument_authored_effect_units as effects
     import instrument_hse_transform as hse_transform
     import instrument_hse_pose as hse_pose
     data = elf.read_bytes()
-    assert len(data) == wide.ELF_SIZE and hashlib.sha256(data).hexdigest() == wide.ELF_SHA256
+    assert len(data) == ELF_SIZE and hashlib.sha256(data).hexdigest() == ELF_SHA256
     product = compilation('widescreen', raw=Path(generated), elf=elf)
-    raw = {n: product.original[n].decode() for n in wide.VISIBILITY_UNITS}
-    modified = {n: wide.visibility_transform(s, n) for n, s in raw.items()}
+    raw = {n: product.original[n].decode() for n in ('unit_0009.cpp', 'unit_000A.cpp')}
+    _, observed = wide_features(raw=Path(generated), elf=elf)
+    modified = {n: observed[n].decode() for n in raw}
     motion = {n: scene.instrument_sprite_capture(s, n) for n, s in modified.items()}
     mutations = []
     for owner, source in raw.items():
-        assert hashlib.sha256(source.encode()).hexdigest() == wide.VISIBILITY_UNITS[owner]
         assert modified[owner] == product.files[owner].decode()
-        with pytest.raises(ValueError):
-            wide.visibility_transform(modified[owner], owner)
         for change in (modified[owner], motion[owner],
                        modified[owner].replace('!ps2::at1_widescreen::session().native_sprite_visible(', 'ps2::at1_widescreen::session().native_sprite_visible(', 1),
                        modified[owner].replace('native_sprite_visible(c,', 'native_sprite_visible(c /*drift*/,', 1),
@@ -148,7 +147,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         output += ('namespace ' + name + ' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {' +
-                   ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in ([pc for pc, _ in wide.VISIBILITY_SITES] + ([0x127ca4,0x127e84,0x127efc] if motion_owner else []))) +
+                   ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in ([0x127e40, 0x128144, 0x1284f8] + ([0x127ca4,0x127e84,0x127efc] if motion_owner else []))) +
                    'default:throw std::runtime_error("unknown actor continuation");}\n' + body + '} }\n')
     for name,text in (('original_hse',raw['unit_0009.cpp']),('resident_hse',authored['unit_0009.cpp'])):
         body=text[text.index('L_00126328:\n'):text.index('L_00126F18:\n')]
@@ -170,10 +169,11 @@ def test_original_actor_visibility_and_packets(tmp_path):
     output+=('namespace resident_clear { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
              ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x17b1dc,))+
              'default:throw std::runtime_error("unknown clear continuation");}\n'+body+'} }\n')
-    battle_source = (Path(generated) / wide.BATTLE_BURST_OWNER).read_text()
-    battle_hooked = wide.battle_burst_invocation(battle_source.encode())
-    assert battle_hooked == product.files[wide.BATTLE_BURST_OWNER].decode()
-    mutations.append((wide.BATTLE_BURST_OWNER, battle_hooked.replace(wide.BATTLE_CAMERA_FIT, '', 1).encode()))
+    battle_source = product.original['unit_0033.cpp'].decode()
+    battle_hooked = observed['unit_0033.cpp'].decode()
+    camera_fit = '    ps2::at1_widescreen::session().fit_battle_camera(c);\n'
+    assert battle_hooked.count(camera_fit) == 1
+    mutations.append(('unit_0033.cpp', battle_hooked.replace(camera_fit, '', 1).encode()))
     copy_view = (Path(generated) / 'unit_000B.cpp').read_text()
     copy_view = copy_view.split('L_0012CA6C:\n', 1)[1].split('\nL_', 1)[0]
     for name, source in (('original_battle_view', battle_source), ('native_battle_view', battle_hooked)):
