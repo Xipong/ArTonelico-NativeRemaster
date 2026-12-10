@@ -130,12 +130,12 @@ inline float half_sine(float x) {
     return x+x3*value(0xbe2aaaa4u)+x5*value(0x3c08873eu)+
         x7*value(0xb94fb21fu)+x9*value(0x362e9c14u);
 }
-inline Matrix rotation(const Vector &euler, unsigned order) {
+inline Vector joint_orientation(const Vector &euler, unsigned order) {
     constexpr std::array<std::array<unsigned,3>,6> axes{{
         {{0,1,2}}, {{0,2,1}}, {{1,0,2}}, {{1,2,0}}, {{2,0,1}}, {{2,1,0}}
     }};
     std::array<Vector,3> axis_rotation{};
-    if(euler[0]==0.f && euler[1]==0.f && euler[2]==0.f)return identity;
+    if(euler[0]==0.f && euler[1]==0.f && euler[2]==0.f)return origin;
     for (unsigned axis=0;axis<3;++axis) {
         const auto angle=euler[axis];
         if(angle==0.f) {
@@ -151,8 +151,11 @@ inline Matrix rotation(const Vector &euler, unsigned order) {
     }
     const auto n=std::has_single_bit(order) ? unsigned(std::countr_zero(order)) : 8u;
     const auto &axis=axes[n>=6 && n<=11 ? n-6 : 2];
-    const auto [x,y,z,w]=compose(compose(axis_rotation[axis[0]],axis_rotation[axis[1]]),
-                                axis_rotation[axis[2]]);
+    return compose(compose(axis_rotation[axis[0]],axis_rotation[axis[1]]),axis_rotation[axis[2]]);
+}
+inline Matrix rotation(const Vector &euler, unsigned order) {
+    if(euler[0]==0.f && euler[1]==0.f && euler[2]==0.f)return identity;
+    const auto [x,y,z,w]=joint_orientation(euler,order);
     const auto xx=2*x*x, yy=2*y*y, zz=2*z*z, xy=2*x*y, xz=2*x*z, yz=2*y*z;
     const auto wx=2*w*x, wy=2*w*y, wz=2*w*z;
     return {{{1-yy-zz,xy+wz,xz-wy,0}, {xy-wz,1-xx-zz,yz+wx,0},
@@ -630,8 +633,9 @@ struct SkeletonTopology {
     }
 };
 inline JointTransform compose_joint(const LocalJoint &channels,const Vector &pivot,
-        const Matrix &parent_world,const Matrix &parent_normal,unsigned rotation_order) {
-    auto basis=rotation(channels.euler,rotation_order);
+        const Matrix &parent_world,const Matrix &parent_normal,unsigned rotation_order,
+        const Matrix *sampled_rotation=nullptr) {
+    auto basis=sampled_rotation ? *sampled_rotation : rotation(channels.euler,rotation_order);
     Matrix local=basis;
     auto translation=channels.translation;
     const auto rotated_pivot=transform(basis,pivot);
@@ -1015,7 +1019,7 @@ public:
         return true;
     }
 private:
-    LocalJoint local_at(SkeletonSample &cache,unsigned joint) const {
+    LocalJoint local_at(SkeletonSample &cache,unsigned joint,std::optional<Matrix> &sampled_rotation) const {
         auto local=(*source_)[joint];
         const auto &from=(*previous_)[joint],&to=(*source_)[joint];
         const auto fields=clock_.clip ? owner_channels_.fields(*clock_.clip,joint,to) : std::array{true,true,true};
@@ -1034,20 +1038,42 @@ private:
         if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,cache.phase);
         if(fields[1]) {
             local.euler=cache.phase==0.f ? from.euler : to.euler;
-            if(cache.phase>0.f && cache.phase<1.f && from.euler!=to.euler)
+            if(cache.phase>0.f && cache.phase<1.f && from.euler!=to.euler) {
+                unsigned changed_axes=0;
                 for(unsigned axis=0;axis<3;++axis) {
                     constexpr float pi=std::numbers::pi_v<float>;
                     auto delta=to.euler[axis]-from.euler[axis];
                     if(std::abs(delta)>pi)delta=std::remainder(delta,2.f*pi);
+                    changed_axes+=unsigned(delta!=0.f);
                     local.euler[axis]=from.euler[axis]+cache.phase*delta;
                 }
+                // Independent Euler arcs do not describe the shortest
+                // physical rotation when several axes change (including
+                // alternate Euler representations of the very same pose).
+                // Only procedural/source-owned channels take this path;
+                // the clip's authored Euler curves are sampled above as-is.
+                if(changed_axes>1 && scene_camera::detail::finite(from.euler) &&
+                   scene_camera::detail::finite(to.euler)) {
+                    const auto a=joint_orientation(from.euler,rotation_order_);
+                    const auto b=joint_orientation(to.euler,rotation_order_);
+                    if(scene_camera::detail::finite(a) && scene_camera::detail::finite(b) &&
+                       scene_camera::detail::dot(a,a,4)>0 && scene_camera::detail::dot(b,b,4)>0) {
+                        const auto q=visual_state::rotation(scene_camera::detail::normalize(a),
+                            scene_camera::detail::normalize(b),cache.phase);
+                        sampled_rotation=visual_state::basis_matrix(scene_camera::detail::basis(q));
+                    }
+                }
+            }
         }
         if(fields[2])local.scale=visual_state::mix(from.scale,to.scale,cache.phase);
         return local;
     }
     const JointTransform &joint_at(SkeletonSample &cache,unsigned joint) const {
         return cache.at(joint,[&](unsigned){return cache.revision;},*topology_,cache.root,[&](const HierarchyJoint &node,const JointTransform &parent) {
-            return compose_joint(local_at(cache,node.ordinal),node.pivot,parent.world,parent.normal,rotation_order_);
+            std::optional<Matrix> sampled_rotation;
+            const auto local=local_at(cache,node.ordinal,sampled_rotation);
+            return compose_joint(local,node.pivot,parent.world,parent.normal,rotation_order_,
+                                 sampled_rotation ? &*sampled_rotation : nullptr);
         });
     }
 };
