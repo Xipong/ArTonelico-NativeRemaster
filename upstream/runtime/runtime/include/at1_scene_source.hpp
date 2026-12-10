@@ -411,6 +411,9 @@ struct WorldMotion {
     std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units
     // One immutable HSE local chart; the parent may move without replacing its cel.
     std::uint64_t actor_local_revision{};
+    // Optional source-witnessed compatible predecessor of a new HSE chart.
+    // The sealed resource event still owns material selection and lifetime.
+    std::uint64_t actor_previous_revision{};
     std::shared_ptr<const VisualWorldState> visual,placement_visual;
     std::shared_ptr<const WorldAnimation> animation;
     unsigned animation_joint{};

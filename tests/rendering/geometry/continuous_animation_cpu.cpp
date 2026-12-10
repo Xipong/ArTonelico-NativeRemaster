@@ -626,6 +626,11 @@ void visual_clip_transitions() {
     };
     const auto sample=[&](std::int64_t time,bool smooth,
                           ps2::visual_state::SceneHistory history=ps2::visual_state::SceneHistory::visual) {
+        Matrix world{},normal{};
+        {
+            ps2::visual_state::SceneSampleScope original(nullptr,false,{}, {},time,ps2::visual_state::SceneHistory::authored);
+            publication->sample(time,0,world,normal);
+        }
         ps2::visual_state::SceneSampleScope scope(nullptr,false,{}, {},time,history,smooth);
         ps2::scene_source::WorldDraw draw;
         draw.animation=publication;
@@ -633,8 +638,6 @@ void visual_clip_transitions() {
         auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
         // At an authored timestamp the source palette normally bypasses
         // evaluation. The visual transition must update it with the model.
-        Matrix world{},normal{};
-        publication->sample(time,0,world,normal);
         skin->matrices[0]=world;
         skin->joints[0]={publication,0,identity,{previous.epoch,time}};
         program->skin=skin;draw.program=program;
@@ -668,7 +671,8 @@ void visual_clip_transitions() {
     const auto before=sample(interrupt,true);
     publish(a,0,interrupt);
     const auto after=sample(interrupt,true);
-    near(after.model[3][0],before.model[3][0],"interrupted transition lost outgoing correction");
+    near(after.model[3][0],before.model[3][0]+double(interrupt-7*tick)/tick,
+         "interrupted transition lost outgoing local correction");
     near(after.model[0][0],before.model[0][0],"interrupted transition lost outgoing rotation");
     const auto latest=publication;publication=old_publication;
     near(sample(start,true).model[3][0],4,"later publication rewrote old transition");

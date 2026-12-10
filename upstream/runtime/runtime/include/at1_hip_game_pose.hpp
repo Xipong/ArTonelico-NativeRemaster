@@ -1169,11 +1169,13 @@ private:
             const auto weight=cache.transition_weight;
             if((offset.fields&1u) && !fields[0])
                 for(unsigned axis=0;axis<3;++axis)local.translation[axis]+=weight*offset.translation[axis];
-            if((offset.fields&2u) && !fields[1]) {
-                const auto q=scene_camera::detail::normalize(joint_orientation(local.euler,rotation_order_));
-                const auto delta=visual_state::rotation(origin,offset.rotation,weight);
-                sampled_rotation=visual_state::basis_matrix(scene_camera::detail::basis(
-                    scene_camera::detail::normalize(compose(delta,q))));
+            if((offset.fields&2u) && !fields[1] && scene_camera::detail::finite(local.euler)) {
+                const auto q=joint_orientation(local.euler,rotation_order_);
+                if(scene_camera::detail::finite(q) && scene_camera::detail::dot(q,q,4)>0) {
+                    const auto delta=visual_state::rotation(origin,offset.rotation,weight);
+                    sampled_rotation=visual_state::basis_matrix(scene_camera::detail::basis(
+                        scene_camera::detail::normalize(compose(delta,scene_camera::detail::normalize(q)))));
+                }
             }
             if((offset.fields&4u) && !fields[2])
                 for(unsigned axis=0;axis<3;++axis)if(local.scale[axis]>0)
