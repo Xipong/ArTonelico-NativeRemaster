@@ -555,6 +555,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.map_ordered_pipeline,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_pipeline,at1VkRenderPipelineRelease);
     release(g_gpu.map_ordered_stock,at1VkRenderPipelineRelease);
+    release(g_gpu.field_feedback_ordered,at1VkRenderPipelineRelease);
+    release(g_gpu.field_feedback_stock,at1VkRenderPipelineRelease);
     release(g_gpu.field_ordered_read_only,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_repeat_over,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_stock,at1VkRenderPipelineRelease);

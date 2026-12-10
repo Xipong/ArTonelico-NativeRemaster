@@ -254,7 +254,7 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
 void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     if (!g_gpu.map_ordered_target_layout) return;
     const bool local=g_gpu.map_ordered_local;
-    const auto label=sv("native HiP ordered feedback");
+    const auto label=sv("native World ordered feedback");
     const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
     auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
     attribute.format=At1VkTextureFormat_R32Uint;
@@ -289,17 +289,19 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     desc.primitive.frontFace=At1VkFrontFace_CCW;
     desc.depthStencil=&z;
     desc.fragment=&fragment;
-    RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
-    for (unsigned unlit=0;unlit<2;++unlit) {
-        // Ordered map admission requires an ordinary three-vertex mesh
-        // and one instance. Both entries retain the source HiP program.
-        desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_map_model");
+    RasterParameters parameters{};parameters[3]=5;
+    for (const auto path:{WorldPath::model,WorldPath::unlit_model,WorldPath::field}) {
+        // All three routes use the same byte blend and Z16 comparison. Keep
+        // each geometry owner's projection, interpolants and source program.
+        const bool unlit=path==WorldPath::unlit_model,field=path==WorldPath::field;
+        parameters[15]=unsigned(field ? WorldPath::field : WorldPath::model);
+        desc.vertex.entryPoint=sv(field ? "vs_world_field" : unlit ? "vs_world_unlit_model" : "vs_world_map_model");
         fragment.entryPoint=entry;
-        auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
+        auto &pipeline=field ? g_gpu.field_feedback_ordered : unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
         pipeline=raster_material(desc,parameters,use);
         if (local) {
             fragment.entryPoint=sv("fs_map_local_stock");
-            auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
+            auto &stock=field ? g_gpu.field_feedback_stock : unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
             stock=raster_material(desc,parameters,use);
             if (unlit) {
                 fragment.entryPoint=sv("fs_map_local_repeat_over");

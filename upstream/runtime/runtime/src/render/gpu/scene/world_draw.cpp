@@ -186,8 +186,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     look.live_exact_depth=exact && !look.zwrite && !look.two_pass;
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
-    const bool map_feedback_material=
-        path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
+    const bool feedback_material=
+        !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
         destination && look.native_compose && look.sloped_depth &&
         look.two_pass && !look.scene_rgba8 &&
@@ -197,6 +197,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
         (setup[41]&~1048576u)==0 && !setup[51] &&
         color && depth.integer && depth_view;
+    // The gather vertex is specialized for HiP. Direct ordered composition
+    // also accepts Field triangles through their own projection program.
+    const bool map_feedback_material=feedback_material && path==WorldPath::model;
+    const bool field_feedback_material=feedback_material && path==WorldPath::field &&
+        state.xy_kind[3]<2.f && node.mesh->unit_w;
     // Both ordered implementations compare the live raw Z. Interlock leaves D32
     // untouched on FB_ONLY alpha failure; local read must re-emit that same D32
     // from R32. Neither depends on whether the snapshot path needs a Z copy.
@@ -210,7 +215,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) && depth_mask==0xffffu &&
         (setup[41]&~1048576u)==0 && !setup[51] && look.hardware_z &&
         color && depth_view && node.material->routes.stock_level_zero;
-    const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
+    const auto feedback_pipeline=field_feedback_material ? g_gpu.field_feedback_ordered :
+        map_feedback_material ? g_gpu.map_ordered_pipeline : nullptr;
+    const auto ordered_targets=feedback_pipeline && ordered_depth ? target.bind_ordered_feedback(color) : nullptr;
     const auto field_input=field_color_feedback ? target.bind_field_color(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets && !field_input;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
@@ -478,7 +485,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
         const auto &routes=node.material->routes;
-        const bool stock=g_gpu.map_ordered_stock && routes.stock_level_zero;
+        const auto stock_pipeline=field_feedback_material ? g_gpu.field_feedback_stock :
+            unlit_model ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
+        const bool stock=stock_pipeline && routes.stock_level_zero;
         const bool repeat_over=stock && routes.repeat_over && unlit_model && !node.sampled_surface &&
             node.sampled_texture()==node.material->texture;
         acquire_raw_depth();
@@ -488,13 +497,13 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if (!prepare_local_roster(paint,node,uniform,uploads.materials,pc_plan,PairedMaterial::signed_over))
                 throw std::runtime_error("Cannot bind paired World composition");
         } else {
-            paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ?
-                (unlit_model ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock) :
-                (unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline);
+            paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ? stock_pipeline :
+                field_feedback_material ? g_gpu.field_feedback_ordered :
+                unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
         }
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,paint.count,1,
-            roster ? "map_ordered_paired" : repeat_over ? "map_ordered_local_repeat_over" : stock ?
+            field_feedback_material ? "field_ordered_feedback" : roster ? "map_ordered_paired" : repeat_over ? "map_ordered_local_repeat_over" : stock ?
                 "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
         if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint,roster)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);
