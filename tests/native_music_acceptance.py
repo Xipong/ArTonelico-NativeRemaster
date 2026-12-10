@@ -175,7 +175,7 @@ def main(argv=None):
     report={'scope':'CPU only; no live game/device or active music routing', 'commands':[]}
     bound=[P/'tests/native_music_cpu.cpp',P/'tests/native_music_aot.cpp',R/'runtime/src/iop/native_adx.cpp',
            R/'runtime/src/iop/native_adx.hpp',P/'native/at1_native_music.cpp',P/'native/at1_native_music.hpp',
-           P/'tools/instrument_audio_units.py',P/'tools/instrument_text_units.py',Path(__file__).resolve()]
+           P/'tools/instrument_audio_units.py',P/'tools/native_plan.py',Path(__file__).resolve()]
     report['bound_sources']={str(p.relative_to(P)):sha(p.read_bytes()) for p in bound}
     try:
         data,report['fixture']=original_member()

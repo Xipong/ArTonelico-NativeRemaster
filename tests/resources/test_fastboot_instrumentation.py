@@ -70,7 +70,7 @@ def test_only_fresh_nonoverlapping_flat_nonsymlink_paths(tmp_path, kind):
         # Invented bytes exercise filesystem publication, not retail qualification.
         product = Compilation(files, {'format': 'at1-raw-ee-translation-v1',
             'inputs': {'elf': ELF_SHA256, 'fixture': True}, 'files': file_hashes(files)},
-            {'tools/instrument_text_units.py': 'a' * 64}, origin=source.resolve())
+            {'tools/native_plan.py': 'a' * 64}, origin=source.resolve())
         product.stages['text'] = {}
         product.write(output)
     assert member.read_text() == 'original contents'

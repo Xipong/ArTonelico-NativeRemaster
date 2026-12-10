@@ -1,6 +1,7 @@
 // The fixture runs the pinned producer's GIF writer twice, with and without
-// the source transform. VRAM/cache-control callees are not simulated.
+// the native split callback. VRAM/cache-control callees are not simulated.
 #include "ps2/generated.hpp"
+#include "at1_font_source.hpp"
 #include <array>
 #include <cassert>
 #include <fstream>

@@ -115,7 +115,7 @@ class MirroredBalloonTests(unittest.TestCase):
         receipt={'returncode':result.returncode,'stdout':result.stdout,'stderr':result.stderr,
                  'elf_sha256':hashlib.sha256(self.elf.read_bytes()).hexdigest(),
                  'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in
-                    (ROOT/'native/at1_text_overlay.cpp',ROOT/'native/at1_font_raster.cpp',ROOT/'tools/instrument_text_units.py',
+                    (ROOT/'native/at1_text_overlay.cpp',ROOT/'native/at1_font_raster.cpp',ROOT/'tools/native_plan.py',
                      ROOT/'tests/native_mirrored_balloon_test.cpp',Path(__file__))},
                  'auxiliary_original_pins':PINS,'mirror_slices':self.mirror_receipt,'hooks':self.receipt['hooks']}
         (self.out/(lane+'-mirrored-receipt.json')).write_text(json.dumps(receipt,indent=2)+'\n')

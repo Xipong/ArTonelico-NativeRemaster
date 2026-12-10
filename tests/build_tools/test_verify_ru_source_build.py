@@ -82,6 +82,13 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         (raw / 'unit_0000.cpp').write_text('// invented input\n')
         build = runner.module(PATH.with_name('build_windows.py'), '_source_chain_build_' + name)
         stages = build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES
+        native_plan = build.load_tool(PATH.with_name('native_plan.py'))
+        self.planned_modes = tuple(mode for mode in stages if mode in native_plan.PLANNED_STAGES)
+        legacy_modes = tuple(mode for mode in stages if mode not in native_plan.GENERATED_STAGES)
+        self.native_invocations = 0
+        emitted = ''.join('// native ' + mode + '\n' for mode in self.planned_modes).encode()
+        self.expected_source = ((raw / 'unit_0000.cpp').read_bytes() + emitted +
+                                ''.join('// ' + mode + '\n' for mode in legacy_modes).encode())
         # Only the ELF fixture boundary changes. The compiler, producer order,
         # immutable inventories and publication/reader validation are real.
         compiler = (PATH.with_name('aot_stage.py').read_text() +
@@ -103,21 +110,23 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         plan = source / 'tools/native_plan.py'
         with plan.open('a') as stream:
             stream.write(textwrap.dedent('''\
-                \ndef plan_for(mode, image):
-                    assert mode == 'fastboot'
-                    plan = b'invented native fastboot plan\\n'
-                    return plan, {'format': 'at1-native-plan-v1',
-                                  'elf_sha256': sha(image), 'plan_sha256': sha(plan)}
+                \ndef plan_for(modes, image, *, stages):
+                    assert modes == tuple(mode for mode in stages if mode in PLANNED_STAGES)
+                    plan = ('invented native plan\\n' + '\\n'.join(modes) + '\\n').encode()
+                    return plan, {mode: {'format': 'at1-native-plan-v1',
+                                        'elf_sha256': sha(image), 'plan_sha256': sha(plan)}
+                                  for mode in modes}
                 '''))
 
         def emit(command):
+            self.native_invocations += 1
             self.assertEqual(command[:4], [str(translator), str(elf), '--entries', str(entries)])
             self.assertEqual(Path(command[command.index('--native-plan') + 1]).read_bytes(),
-                             b'invented native fastboot plan\n')
+                             ('invented native plan\n' + '\n'.join(self.planned_modes) + '\n').encode())
             generated = Path(command[command.index('--out') + 1])
             generated.mkdir()
             (generated / 'units.hpp').write_bytes((raw / 'units.hpp').read_bytes())
-            (generated / 'unit_0000.cpp').write_bytes((raw / 'unit_0000.cpp').read_bytes() + b'// fastboot\n')
+            (generated / 'unit_0000.cpp').write_bytes((raw / 'unit_0000.cpp').read_bytes() + emitted)
         self.generation_options = {'translator': translator, 'entries': entries, 'run': emit}
         script = textwrap.dedent('''\
             from aot_stage import sha
@@ -129,9 +138,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                           'units':{'unit_0000.cpp':{'before':before, 'after':sha(data)}}}
                 return stage.publish(files, record)
             ''')
-        for mode in stages:
-            if mode == 'fastboot':
-                continue
+        for mode in legacy_modes:
             (source / 'tools' / ('instrument_' + mode + '_units.py')).write_text(
                 'MODE=' + repr(mode) + '\n' + script)
         native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf)}
@@ -149,9 +156,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         record = build.read_native_compilation(final, native, source)
         modes = list(build.load_tool(PATH.with_name('aot_stage.py')).NATIVE_STAGES)
         self.assertEqual(list(record['stages']), modes)
-        self.assertEqual((final / 'unit_0000.cpp').read_bytes(),
-                         (raw / 'unit_0000.cpp').read_bytes() +
-                         ''.join('// ' + mode + '\n' for mode in modes).encode())
+        self.assertEqual(self.native_invocations, 1)
+        self.assertEqual((final / 'unit_0000.cpp').read_bytes(), self.expected_source)
         self.assertFalse(any(name.endswith('.json') for name in record['input']))
         self.assertEqual(record['input'], record['raw']['files'])
         self.assertEqual(record['output']['unit_0000.cpp'], runner.sha(final / 'unit_0000.cpp'))

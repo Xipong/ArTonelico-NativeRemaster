@@ -16,7 +16,7 @@ import unittest
 import zlib
 from retail_test_inputs import private_path
 from aot_slices import dispatch_source, external_stubs, unit_source
-from native_compilation_fixture import compilation, transform_stage, assert_raw_mutations_rejected
+from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 
 PROJECT = Path(__file__).resolve().parents[1]
 from native_ui_text_build import ui_text_sources
@@ -26,7 +26,6 @@ from windows_toolchain import windows_env, winpath
 import artonelico_resources as ar
 import compile_native_text_overlay as comp
 import export_native_text_edits as editor
-import instrument_text_units as ins
 RETAIL_FILES = private_path('retail-files', 'AT1_RETAIL_FILES')
 CATALOG = private_path('localization/retail-catalog.json', 'AT1_RETAIL_CATALOG')
 WCXX = os.environ.get('WINDOWS_CXX', '')
@@ -842,7 +841,7 @@ class NativeOverlayTests(unittest.TestCase):
                    'smoke_id':self.id, 'target':'Папа, ты здесь? Да!', 'font_verified_in_game':False}
         receipt['adapter_sources'] = {n:hashlib.sha256((PROJECT/n).read_bytes()).hexdigest() for n in
                                       ('native/at1_text_overlay.hpp','native/at1_text_overlay.cpp',
-                                       'tools/compile_native_text_overlay.py','tools/instrument_text_units.py',
+                                       'tools/compile_native_text_overlay.py','tools/native_plan.py',
                                        'tests/test_native_text_overlay.py','tests/native_text_overlay_test.cpp')}
         (self.out/'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2)+'\n')
         print('Windows GDI: 66/66 nonzero distinct tiles; actual package admission/cache/ABI and configured empty no-op PASS')
@@ -881,12 +880,7 @@ class NativeTextCompilationTests(unittest.TestCase):
             command([self.cxx, '-std=c++20', '-fsyntax-only', '-Wno-unused-label', '-Wno-unused-variable',
                      *self.includes, '-I'+str(output), '-I'+str(PROJECT/'native'), output/name])
 
-    def test_instrumenter_drift_missing_duplicate_unknown(self):
-        good = '#include "units.hpp"\n'+''.join(f'L_{pc:08X}:\n    {first}\n' for pc,(first,_) in ins.HOOKS.items())
-        for i, text in enumerate((good.replace('L_00131440:', 'L_00131444:'),
-                                  good+'L_00131440:\n', good.replace(' - 32u', ' - 48u'))):
-            with self.subTest(i=i), self.assertRaisesRegex(ValueError, 'missing/duplicate|unknown hook'):
-                transform_stage(ins,{'units.hpp':b'','unit_0000.cpp':text.encode()},self.elf)
+    def test_compiler_refuses_changed_raw_oracle(self):
         raw=self.generated
         original=(raw/'unit_0000.cpp').read_bytes()
         assert_raw_mutations_rejected(self.out,[('unit_0000.cpp',original+b'// drift\n')],
