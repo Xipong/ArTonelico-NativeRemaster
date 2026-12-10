@@ -24,7 +24,11 @@ impl DepthAttachment<'_> {
         let stage = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
         let read = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ;
         if readonly {
-            image_access(stage, read, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
+            let sampled = self.view.usage & At1VkTextureUsage_TextureBinding != 0;
+            image_access(stage | if sampled { vk::PipelineStageFlags2::FRAGMENT_SHADER }
+                         else { vk::PipelineStageFlags2::empty() },
+                         read | if sampled { vk::AccessFlags2::SHADER_SAMPLED_READ }
+                         else { vk::AccessFlags2::empty() }, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
         } else {
             image_access(stage, read | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
                 vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)

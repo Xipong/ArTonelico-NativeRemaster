@@ -284,6 +284,13 @@ fn image_read_scope(usage: u32) -> TextureState {
             | if usage & At1VkTextureUsage_TextureBinding != 0 {
                 vk::AccessFlags2::SHADER_SAMPLED_READ
             } else { vk::AccessFlags2::empty() }, vk::ImageLayout::GENERAL)
+    } else if usage & (At1VkTextureUsage_TextureBinding | At1VkTextureUsage_DepthStencilAttachment)
+        == (At1VkTextureUsage_TextureBinding | At1VkTextureUsage_DepthStencilAttachment) {
+        // A sampled depth plane may also be the stable read-only attachment
+        // during ordered storage composition. One layout serves both readers.
+        (shaders | vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+         vk::AccessFlags2::SHADER_SAMPLED_READ | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,
+         vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
     } else if usage & At1VkTextureUsage_TextureBinding != 0 {
         (shaders, vk::AccessFlags2::SHADER_SAMPLED_READ, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
     } else if usage & At1VkTextureUsage_DepthStencilAttachment != 0 {

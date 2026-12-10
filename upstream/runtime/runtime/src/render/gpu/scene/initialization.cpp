@@ -233,10 +233,13 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
     color.type=local ? At1VkDescriptor_InputAttachment : At1VkDescriptor_StorageImage;
     auto depth=color;
     depth.binding=1;
+    auto raster=depth;
+    raster.binding=2;raster.type=At1VkDescriptor_SampledImage;
     // Ordered and roster pipelines bind the very same live color/raw descriptor.
     // Transfer this handle from roster initialization when local reads are active.
     const auto target=local && g_gpu.paired_roster_inputs ?
-        std::exchange(g_gpu.paired_roster_inputs,nullptr) : make_layout(ctx,{color,depth});
+        std::exchange(g_gpu.paired_roster_inputs,nullptr) :
+        local ? make_layout(ctx,{color,depth}) : make_layout(ctx,{color,depth,raster});
     if (!target) return;
 
     inputs.map_layout=make_raster_layout(ctx,{g_gpu.world_layout,g_gpu.world_camera_layout,target});

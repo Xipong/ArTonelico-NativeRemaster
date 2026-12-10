@@ -2449,7 +2449,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             need(std::ranges::equal(actual.depth,baseline.depth,[](float a,float b) {
                 return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
                 }),"ordered feedback preserves every D32 bit");
-            if (local && !additional_equation && paletted && format==PSMCT24 && zfmt==PSMZ16) {
+            if (!additional_equation && paletted && format==PSMCT24 && zfmt==PSMZ16) {
                 // Compare every WMS/WMT pair with asymmetric indexed taps.
                 // Half-texel crossings at negative ST exercise exact AREF as
                 // well as RGB feedback, under point and bilinear filtering.
@@ -2457,7 +2457,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 for(int address=0;address<32;++address) {
                     const auto shared_before=paired_repeat_draws[2],prepared_before=prepared_vertex_draws[2];
                     const auto tested=render_map(true,false,false,false,false,{width,height},address);
-                    if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source)
+                    if (local && g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source)
                         need((paired_repeat_draws[2]!=shared_before)==(address==16),
                              "shared paired pipeline handles the exact signed repeat contract");
                     if (g_gpu.paired_vertex_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
@@ -2476,7 +2476,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 }
                 need(different,"patterned map feedback must differ from the uniform control");
             }
-            if (local && series) {
+            if (series) {
                 const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
                 const auto unlit_stock=std::exchange(g_gpu.unlit_ordered_stock,nullptr);
                 const auto general=render_map(true);

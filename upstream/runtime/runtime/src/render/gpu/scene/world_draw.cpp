@@ -221,7 +221,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto feedback_pipeline=field_feedback_material ? g_gpu.field_feedback_ordered :
         !map_feedback_material ? nullptr : unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
     const bool interlock_color_only=field_color_feedback && !g_gpu.field_ordered_read_only;
-    const auto ordered_targets=((feedback_pipeline && ordered_depth) || interlock_color_only) ? target.bind_ordered_feedback(color) : nullptr;
+    const auto ordered_targets=((feedback_pipeline && ordered_depth) || interlock_color_only) ? target.bind_ordered_feedback(color,depth_view) : nullptr;
     const auto field_input=field_color_feedback && !interlock_color_only ? target.bind_field_color(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets && !field_input;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
@@ -342,7 +342,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
                 : pc.premultiply==pc_material::Premultiply::none) &&
             repeat_modulate_material(*node.material,pc) &&
-            (attachments.local_inputs=target.bind_ordered_feedback(color));
+            (attachments.local_inputs=target.bind_ordered_feedback(color,depth_view));
         if (paired_depth) attachments.exact=z.integer;
         if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
         using Factor=pc_material::Factor;
