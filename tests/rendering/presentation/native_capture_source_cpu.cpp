@@ -256,6 +256,16 @@ void surface_case(unsigned width,unsigned bank){
  check(turn.resources==lease && sampled.surface_lease && lease->spec.width==width,"queued capture lost its immutable lifetime");
  run_surface(c,0x182ce8,true);check(at1_capture_source::detail::existing(owner)->color!=lease->color,"capture reallocation reused a queued identity");
 }
+void scratch_alias_case(){
+ ++cases;
+ auto c=seed(1,true,64,4,false);
+ constexpr unsigned project_w=0xa79a08;
+ set32(c.r[29],project_w-24);
+ st32(project_w,0x3f800000);
+ (void)at1_capture_source::detail::curve_point(c,curve,settings,owner,true,0x80808080);
+ check(ld32(project_w)==0 && ld32(project_w+4)==0 && c.vu0.vf[4].w[3]==0,
+       "projection read the old value of its aliased guest scratch");
+}
 void rejection_cases(){
  ++cases;auto c=surface_seed(512,0,true);st8(0x182e68,ld8(0x182e68)^1u);
  bool rejected=false;try{run_surface(c,0x183100,true);}catch(const std::runtime_error&){rejected=true;}
@@ -274,7 +284,7 @@ int main(int argc,char **argv){
    for(unsigned texture:{4u,25u})fan_case(count,projected,opacity,texture,false);
   for(bool projected:{false,true})fan_case(722,projected,64,4,true);
   for(unsigned width:{256u,512u})for(unsigned bank:{0u,1u})surface_case(width,bank);
-  rejection_cases();
+  scratch_alias_case();rejection_cases();
   std::printf("NATIVE_CAPTURE_SOURCE PASS cases=%u checks=%u geometry=actual_retail_fans scratch_writes=0\n",cases,checks);
  }catch(const std::exception &error){std::fprintf(stderr,"capture failure: %s\n",error.what());return 1;}
 }

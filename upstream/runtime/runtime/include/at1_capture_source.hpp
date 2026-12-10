@@ -206,8 +206,7 @@ inline std::uint64_t position(unsigned x,unsigned y,unsigned z=0) {
     // 16-bit screen coordinates. Preserve that overflow behavior explicitly.
     return signed32(x)|(signed32(y)<<16)|(signed32(z)<<32);
 }
-inline std::uint64_t project(Cpu &c,unsigned point) {
-    ld128(point,c.vu0.vf[4]);
+inline std::uint64_t project(Cpu &c) {
     vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);
     vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
     vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);
@@ -229,9 +228,17 @@ inline screen_source::Vertex curve_point(Cpu &c,unsigned record,unsigned setting
     std::uint64_t xy;
     if(projected) {
         const auto point=c.r[29].w[0]+16;
-        st32(point,fp::cvt_s_w(x));st32(point+4,fp::cvt_s_w(y-128));
-        st32(point+8,0);st32(point+12,ld32(0xa79a08));
-        xy=project(c,point);
+        auto &input=c.vu0.vf[4];
+        input.w[0]=fp::cvt_s_w(x);input.w[1]=fp::cvt_s_w(y-128);
+        input.w[2]=0;
+        constexpr unsigned project_w=0xa79a08;
+        // A guest frame that aliases the constant would have overwritten
+        // that word with zero before the original load.
+        input.w[3]=point+8==project_w ? 0u : ld32(project_w);
+        // Keep the guest-visible scratch value across yield without reading
+        // it back just to obtain the vector already owned by the projector.
+        st128(point,input);
+        xy=project(c);
     } else {
         const unsigned cx=(unsigned(std::int16_t(ld16(owner+8)))+1728u)*16;
         const unsigned cy=(unsigned(std::int16_t(ld16(owner+10)))+1824u)*16;
@@ -278,9 +285,14 @@ inline bool fan(Cpu &c,bool projected) {
     draw.frame=::at1::hud_source::source_frame();
     image(draw,c.r[19].w[0],owner);
     const auto center_uv=signed32(ld32(frame+44))|(signed32(ld32(frame+48))<<16);
-    const auto center_xy=projected?project(c,frame+16):
-        position((unsigned(std::int16_t(ld16(owner+8)))+1728u)*16,
-                 (unsigned(std::int16_t(ld16(owner+10)))+1824u)*16);
+    std::uint64_t center_xy;
+    if(projected) {
+        ld128(frame+16,c.vu0.vf[4]);
+        center_xy=project(c);
+    } else {
+        center_xy=position((unsigned(std::int16_t(ld16(owner+8)))+1728u)*16,
+                           (unsigned(std::int16_t(ld16(owner+10)))+1824u)*16);
+    }
     fan.vertices.reserve(end-first+2);
     fan.vertices.push_back(vertex(center_xy,center_uv,rgba));
     for(unsigned i=first;i<end;++i)
