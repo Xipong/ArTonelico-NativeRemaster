@@ -527,6 +527,69 @@ void clip_events() {
     at(0,200,"new timeline reused a previous epoch's animation event");
 }
 
+void irregular_clip_timing() {
+    // Drive the same hierarchy publication and scene-sampling path used by
+    // retained meshes. The source cursor advances at irregular intervals;
+    // output time must not introduce a 60 Hz sawtooth into the local pose.
+    auto track=translation(Interpolation::linear);
+    track.times={0,120};track.set_keys({{0,0,0,1},{120,0,0,1}});
+    const auto clip=std::make_shared<const AnimationClip>(std::vector{track},1);
+    const auto order=std::make_shared<const SkeletonTopology>(
+        std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    SkeletonEvents events;
+    AnimationClock clock;
+    std::shared_ptr<const ps2::scene_source::WorldAnimation> publication;
+    ps2::scene_source::VisualTime previous{41,0};
+    auto root=identity;
+    const auto publish=[&](Word frame,std::int64_t ns) {
+        const ps2::scene_source::VisualTime time{41,ns};
+        auto parent=identity;parent[3][0]=float(double(ns)/1.e7);
+        const ParentMotion motion{previous,time,root,parent};
+        clock.publish(clip,frame,time,false);
+        std::vector<LocalJoint> local{initial()};clip->sample(frame,local);
+        auto exact=identity;exact[3][0]=parent[3][0]+local[0].translation[0];
+        auto pose=std::make_shared<VisualSkeletonPose>(order,local,
+            std::vector<JointTransform>{{exact,identity}},parent,0,clock,time,motion);
+        publication=events.publish(std::move(pose),clock,time,motion,false);
+        previous=time;root=parent;
+    };
+    const auto check=[&](std::int64_t ns,double cursor) {
+        ps2::scene_source::WorldDraw draw;
+        draw.animation=publication;draw.animation_joint=0;
+        const auto result=ps2::visual_state::evaluate(draw,{41,ns});
+        near(result.model[3][0],double(ns)/1.e7+cursor,
+             "scene sample did not follow the observed cursor interval");
+    };
+    struct Key { std::int64_t ns; Word frame; };
+    constexpr Key keys[]={{0,0},{33'333'333,1},{41'666'666,2},
+                          {61'666'666,3},{86'666'666,3},{100'000'000,4}};
+    publish(keys[0].frame,keys[0].ns);
+    for(unsigned i=1;i<std::size(keys);++i) {
+        const auto a=keys[i-1],b=keys[i];
+        publish(b.frame,b.ns);
+        for(unsigned rate:{120u,144u,165u,240u}) {
+            for(std::int64_t output=0;;++output) {
+                const auto ns=output*1'000'000'000/rate;
+                if(ns>b.ns)break;
+                if(ns<a.ns)continue;
+                const auto alpha=double(ns-a.ns)/double(b.ns-a.ns);
+                check(ns,a.frame+alpha*double(b.frame-a.frame));
+            }
+        }
+        check(a.ns,a.frame);check(b.ns,b.frame);
+        check(a.ns+(b.ns-a.ns)/2,
+              a.frame+double((b.ns-a.ns)/2)/double(b.ns-a.ns)*(b.frame-a.frame));
+    }
+    // A real cursor seek is still an authored cut, not a long interpolation.
+    publish(20,116'666'667);
+    check(116'666'667,20);
+    const auto before=ps2::visual_state::evaluate([&]{
+        ps2::scene_source::WorldDraw draw;draw.animation=publication;return draw;
+    }(),{41,108'333'333});
+    near(before.model[3][0],108'333'333/1.e7+4.+8'333'333*60./1.e9,
+         "seek changed the preceding clip before activation");
+}
+
 void early_publication() {
     constexpr auto tick=ps2::scene_source::nominal_tick_ns;
     const auto clip=std::make_shared<AnimationClip>(); // procedural local channel, no authored track
@@ -645,6 +708,6 @@ void same_time_publications() {
 }
 int main() {
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();early_publication();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();irregular_clip_timing();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }
