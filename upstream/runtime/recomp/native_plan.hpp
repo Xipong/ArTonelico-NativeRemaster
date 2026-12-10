@@ -15,13 +15,13 @@ namespace recomp {
 
 // Native integration names guest instructions and ABI values. It never names
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
-enum class NativeEvent { Before, After, Load };
-enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, Word, Value };
+enum class NativeEvent { Before, After, Load, Replace };
+enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, Word, Value };
 enum class NativeValue { Cpu, Pc, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol };
 struct NativeArgument {
     NativeValue kind;
     std::uint32_t value{};
-    std::string symbol;
+    std::string symbol{};
 };
 struct NativeCall {
     NativeEvent event;
@@ -30,8 +30,23 @@ struct NativeCall {
     NativeResult result;
     std::vector<NativeArgument> arguments;
     std::uint32_t result_register{};
+    std::uint32_t target{};
 };
-using NativePlan = std::map<std::uint32_t, std::vector<NativeCall>>;
+struct NativeRange {
+    std::uint32_t end;
+    bool trap;
+};
+struct NativePlan {
+    std::map<std::uint32_t, std::vector<NativeCall>> calls;
+    std::map<std::uint32_t, NativeRange> ranges;
+
+    const NativeRange *range_at(std::uint32_t pc) const {
+        auto range = ranges.upper_bound(pc);
+        if (range == ranges.begin()) return nullptr;
+        --range;
+        return pc < range->second.end ? &range->second : nullptr;
+    }
+};
 
 inline NativePlan read_native_plan(const std::string &path) {
     std::ifstream input(ps2::os::path(path));
@@ -62,11 +77,20 @@ inline NativePlan read_native_plan(const std::string &path) {
         std::istringstream fields(row);
         std::vector<std::string> values;
         for (std::string value; std::getline(fields, value, '\t');) values.push_back(value);
-        if (values.size() < 6 || (values[0] != "before" && values[0] != "after" && values[0] != "load"))
+        if (values.size() == 4 && values[0] == "range") {
+            const auto first = number(values[1], 16), end = number(values[2], 16);
+            if ((first | end) & 3u || end <= first || (values[3] != "trap" && values[3] != "remove") ||
+                    !plan.ranges.emplace(first, NativeRange{end, values[3] == "trap"}).second)
+                throw std::runtime_error("invalid native plan range");
+            continue;
+        }
+        if (values.size() < 6 || (values[0] != "before" && values[0] != "after" &&
+                                values[0] != "load" && values[0] != "replace"))
             throw std::runtime_error("invalid native plan event");
         const auto pc = number(values[1], 16);
         NativeCall call{values[0] == "before" ? NativeEvent::Before :
-                        values[0] == "after" ? NativeEvent::After : NativeEvent::Load,
+                        values[0] == "after" ? NativeEvent::After :
+                        values[0] == "load" ? NativeEvent::Load : NativeEvent::Replace,
                         number(values[2], 16), values[3], values[4], NativeResult::Continue, {}};
         if (pc & 3u || call.header.empty() || call.header.find("..") != std::string::npos ||
                 call.header.front() == '/' || call.header.find_first_not_of(
@@ -77,6 +101,12 @@ inline NativePlan read_native_plan(const std::string &path) {
         if (values[5] == "return_true") call.result = NativeResult::ReturnTrue;
         else if (values[5] == "return_false") call.result = NativeResult::ReturnFalse;
         else if (values[5] == "return") call.result = NativeResult::Return;
+        else if (values[5] == "guest_return") call.result = NativeResult::GuestReturn;
+        else if (values[5].starts_with("jump:")) {
+            call.result = NativeResult::Jump;
+            call.target = number(values[5].substr(5), 16);
+            if (call.target & 3u) throw std::runtime_error("unaligned native plan jump");
+        }
         else if (values[5] == "value") call.result = NativeResult::Value;
         else if (values[5].starts_with("word:")) {
             call.result = NativeResult::Word;
@@ -107,9 +137,14 @@ inline NativePlan read_native_plan(const std::string &path) {
                 else throw std::runtime_error("invalid native plan argument kind/register");
             }
         }
-        plan[pc].push_back(std::move(call));
+        plan.calls[pc].push_back(std::move(call));
     }
     if (!input.eof()) throw std::runtime_error("cannot read native plan");
+    std::uint32_t end = 0;
+    for (const auto &[first, range] : plan.ranges) {
+        if (first < end) throw std::runtime_error("overlapping native plan ranges");
+        end = range.end;
+    }
     return plan;
 }
 

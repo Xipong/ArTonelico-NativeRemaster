@@ -7,7 +7,7 @@ import tempfile
 from aot_stage import ELF_VMA_BIAS, plain_path, read_inputs, retail_elf_binding, sha
 
 
-GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer')
+GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer')
 PLANNED_STAGES = (*GENERATED_STAGES, 'menu_keyboard')
 TEXT_WORDS = {
     0x195d74: 0x27bdfed0, 0x196014: 0x24020001, 0x1321d4: 0x01cf7021,
@@ -29,18 +29,40 @@ FASTBOOT_WORDS = {
 class NativePlan:
     def __init__(self):
         self.events = []
+        self.ranges = []
+        self.feature_events = []
+        self.feature_ranges = []
 
-    def before(self, pc, word, header, callee, *arguments, result='continue'):
-        self.events.append(('before', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
+    def add(self, event, *, first=False):
+        at = next((index for index, previous in enumerate(self.events)
+                   if previous[:2] == event[:2]), len(self.events)) if first else len(self.events)
+        self.events.insert(at, event)
+        self.feature_events.append(event)
+
+    def before(self, pc, word, header, callee, *arguments, result='continue', first=False):
+        self.add(('before', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments), first=first)
 
     def after(self, pc, word, header, callee, *arguments, result='continue'):
-        self.events.append(('after', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
+        self.add(('after', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
 
     def load(self, pc, word, header, callee, *arguments):
-        self.events.append(('load', f'{pc:08X}', f'{word:08X}', header, callee, 'value', *arguments))
+        self.add(('load', f'{pc:08X}', f'{word:08X}', header, callee, 'value', *arguments))
+
+    def retire(self, pc, end, *, retired='remove'):
+        region = ('range', f'{pc:08X}', f'{end:08X}', retired)
+        self.ranges.append(region)
+        self.feature_ranges.append(region)
+
+    def entry(self, pc, word, header, callee, *arguments, result='return'):
+        self.add(('replace', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
+
+    def replace(self, pc, end, word, header, callee, *arguments, result='return', retired='trap'):
+        self.retire(pc, end, retired=retired)
+        self.entry(pc, word, header, callee, *arguments, result=result)
 
     def encode(self):
-        return ('at1-native-plan-v1\n' + ''.join('\t'.join(event) + '\n' for event in self.events)).encode()
+        return ('at1-native-plan-v1\n' + ''.join('\t'.join(event) + '\n'
+                                                for event in (*self.ranges, *self.events))).encode()
 
 
 def fastboot(plan, image):
@@ -66,10 +88,10 @@ def text(plan, image):
 
 
 def plan_for(modes, image, *, stages):
-    from native_input_plan import dialogue, keyboard, DIALOGUE_WORDS, KEYBOARD_WORDS
+    from native_input_plan import dialogue, keyboard, pointer, recipe, battle, DIALOGUE_WORDS, KEYBOARD_WORDS
     plan, records = NativePlan(), {}
     for mode in modes:
-        first = len(plan.events)
+        plan.feature_events, plan.feature_ranges = [], []
         if mode == 'fastboot':
             record = fastboot(plan, image)
         elif mode == 'text':
@@ -81,11 +103,20 @@ def plan_for(modes, image, *, stages):
         elif mode == 'menu_keyboard':
             keyboard(plan)
             record = {'elf': retail_elf_binding(image, KEYBOARD_WORDS), 'desktop_modal': True}
+        elif mode in ('pointer', 'recipe_pointer', 'battle_pointer'):
+            desktop = 'pointer' in stages
+            features = {'pointer': pointer, 'recipe_pointer': recipe, 'battle_pointer': battle}
+            features[mode](plan, image, desktop_modal=desktop)
+            words = {int(event[1], 16): int(event[2], 16) for event in plan.feature_events}
+            record = {'elf': retail_elf_binding(image, words), 'desktop_modal': desktop}
         else:
             raise ValueError('unknown native plan: ' + mode)
         record.update(format='at1-native-plan-v1', hooks={
             event[1]: {'event': event[0], 'callee': event[4], 'result': event[5], 'arguments': list(event[6:])}
-            for event in plan.events[first:]})
+            for event in plan.feature_events})
+        if plan.feature_ranges:
+            record['ranges'] = {region[1]: {'end': region[2], 'retired': region[3]}
+                                for region in plan.feature_ranges}
         records[mode] = record
     encoded = plan.encode()
     for record in records.values():

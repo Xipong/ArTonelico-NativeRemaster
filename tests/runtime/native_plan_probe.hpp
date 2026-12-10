@@ -27,4 +27,9 @@ inline unsigned result(ps2::Cpu &cpu, unsigned value) {
     ++cpu.r[23].d[0];
     return value + 1;
 }
+inline void replace_case(ps2::Cpu &cpu) {
+    ++cpu.r[5].d[0];
+    cpu.r[2].d[0] = 0x11;
+    cpu.budget -= 5;
+}
 }

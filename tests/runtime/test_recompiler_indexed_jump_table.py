@@ -1,6 +1,7 @@
 """EE ELF discovery and the generated switch through the real static registry."""
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import struct
@@ -196,6 +197,55 @@ def test_native_plan_rejects_unproven_events_before_publication(toolchain, tmp_p
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and reason in result.stderr
     assert not generated.exists()
+
+
+def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries = tmp_path / 'range.elf', tmp_path / 'entries.txt'
+    elf_fixture(elf)
+    entries.write_text('10070\n')
+    command = [translator, elf, '--entries', entries, '--discover-indexed-jump-tables']
+    raw = tmp_path / 'raw'
+    subprocess.run([*command, '--out', raw], check=True, timeout=30)
+    def slots(folder):
+        body = re.search(r'entries_0000\[4096\] = \{(.*?)\};', (folder/'unit_0000.cpp').read_text(), re.S)[1]
+        return [int(value) for value in re.findall(r'\d+', body)]
+    original = slots(raw)
+    for policy in ('trap', 'remove'):
+        plan = tmp_path / (policy + '.tsv')
+        plan.write_text('at1-native-plan-v1\nrange\t00010060\t0001007C\t' + policy + '\n'
+                        'replace\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::replace_case\tguest_return\tcpu\n')
+        generated = tmp_path / policy
+        subprocess.run([*command, '--native-plan', plan, '--out', generated], check=True, timeout=30)
+        expected = original.copy()
+        if policy == 'remove':
+            expected[0x64 // 4:0x7c // 4] = [0] * ((0x7c - 0x64) // 4)
+        assert slots(generated) == expected
+        exe = tmp_path / (policy + '-consumer')
+        subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                        ROOT/'tests/runtime/native_plan_ranges.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                        *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
+        subprocess.run([exe, policy], check=True, timeout=10)
+
+
+@pytest.mark.parametrize('row,reason', (
+    ('range\t0001000C\t00010020\ttrap', 'splits a delay slot'),
+    ('range\t00010060\t00010064\ttrap', 'splits a delay slot'),
+    ('range\t00010040\t0001004C\tremove', 'source transfer enters removed'),
+    ('replace\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::replace_case\tguest_return\tcpu', 'owned range'),
+))
+def test_native_range_rejects_ambiguous_source_control(toolchain, tmp_path, row, reason):
+    _, translator = toolchain
+    elf = tmp_path / 'range.elf'
+    elf_fixture(elf)
+    plan, output = tmp_path / 'range.tsv', tmp_path / 'generated'
+    plan.write_text('at1-native-plan-v1\n' + row + '\n')
+    result = subprocess.run([translator, elf, '--discover-indexed-jump-tables',
+                             '--native-plan', plan, '--out', output],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1 and reason in result.stderr
+    assert not output.exists()
 
 
 @pytest.mark.parametrize('variant', ('inline', 'split', 'likely', 'scale-delay', 'other-load'))

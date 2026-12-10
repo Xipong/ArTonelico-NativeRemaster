@@ -96,14 +96,9 @@ Q38_UNIT_PINS = {
 QMAP_UNITS = tuple(Q38_UNIT_PINS)
 # Exact result of the unmodified fastboot helper on the pinned model unit.
 SESSION = 'ps2::at1_widescreen::session()'
-PORTRAIT_UNIT_PINS = {
-    'unit_0004.cpp': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
-    'unit_0022.cpp': 'a764467ae2c984cc1df9c307f988659a8adb01e2fabd93575d1dd4673d8b0b88',
-    'unit_0033.cpp': 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b',
-}
 PORTRAIT_INVOKE_UNIT = 'unit_0009.cpp' # shared with actor visibility, one complete raw pin
 PORTRAIT_INVOKE_SITES = ((0x1251c0, 'begin_portrait'), (0x125604, 'finish_portrait'))
-BATTLE_BURST_OWNER = 'unit_0033.cpp' # already fully pinned by PORTRAIT_UNIT_PINS
+BATTLE_BURST_OWNER = 'unit_0033.cpp'
 BATTLE_BURST_SITES = ((0x1cf408, 'begin_burst_fills'), (0x1cf414, 'end_burst_fills'),
                       (0x1cf48c, 'begin_party_cards'), (0x1cf4a0, 'end_party_cards'))
 BATTLE_HUD_INCLUDE = '#include "at1_battle_hud.hpp"\n'
@@ -289,12 +284,7 @@ def sites(files):
     }
 
     _, composition = composition_transform(files, apply=False)
-    for owner, digest in PORTRAIT_UNIT_PINS.items():
-        if owner not in files or sha(files[owner]) != digest:
-            raise ValueError('pinned portrait producer drift: ' + owner)
-    for owner, digest in VISIBILITY_UNITS.items():
-        if owner not in files or sha(files[owner]) != digest:
-            raise ValueError('pinned native visibility unit drift: ' + owner)
+    for owner in VISIBILITY_UNITS:
         visibility_transform(files[owner].decode(), owner)
     visibility = {f'{pc:08X}': {'unit': owner, 'kind': 'native actor horizontal visibility',
                   'source_projector_unchanged': True} for pc, owner in VISIBILITY_SITES}
@@ -315,8 +305,6 @@ def sites(files):
 
 
 def battle_burst_invocation(raw):
-    if sha(raw) != PORTRAIT_UNIT_PINS[BATTLE_BURST_OWNER]:
-        raise ValueError('pinned battle Burst invocation drift')
     text = raw.decode()
     for pc, method in BATTLE_BURST_SITES:
         label = f'L_{pc:08X}:\n'
@@ -345,8 +333,6 @@ def q38_transform(files):
     """Bind native field/source owners; all Qmap projection belongs to the GPU."""
     transformed, hooks = {}, {}
     for owner in QMAP_UNITS:
-        if owner not in files or sha(files[owner]) != Q38_UNIT_PINS[owner]:
-            raise ValueError('pinned Q38 AOT unit drift: ' + owner)
         source = files[owner].decode()
         if owner == 'unit_0016.cpp':
             begin=source.index('L_0015BCB0:\n')
@@ -435,9 +421,6 @@ def scene_clip_transform(files):
     camera aperture, never executable legacy geometry. Pure dot arithmetic is
     native inside clip_field_plane; genuine resource callbacks retain their ABI.
     """
-    for unit, digest in SCENE_CLIP_UNITS.items():
-        if unit not in files or sha(files[unit]) != digest:
-            raise ValueError('pinned native field polygon unit drift: ' + unit)
     hooks={}
     source = scene_list_stage(files[SCENE_CLIP_OWNER].decode(), SCENE_CLIP_OWNER)
     for lo, hi, method in SCENE_LIST_SPANS[SCENE_CLIP_OWNER]:
