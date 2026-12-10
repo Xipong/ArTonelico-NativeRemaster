@@ -37,8 +37,8 @@ bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> verti
 }
 
 std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> actions,
-        std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted,bool transient) {
-    const bool ordered=g_gpu.field_ordered!=nullptr;
+        std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted,
+        bool transient,bool ordered) {
     // Interlock never allocates per-shape samples or loops over a fold stack.
     // One contiguous run can share its read-only D32 and publish depth once.
     // Keep the density proof below so a sparse union does not inflate that
@@ -69,6 +69,10 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
             if (j>=3 && bounds.area()<=pixels && bounds.area()*(j+1)<=pixels*8) {
                 members=j+1; accepted_pixels=pixels; accepted=bounds;
             }
+            // A sparse suffix may never satisfy the publication-density proof.
+            // Bound rejected lookahead so advancing one draw cannot repeatedly
+            // rescan the entire tape; accepted dense runs remain unlimited.
+            if(ordered && j+1-members>=128)break;
         }
         if (!members) { ++i; ++n; continue; }
         auto &dest=ordered || transient || waves.empty() || accepted_pixels>max_samples-waves.back().pixels
@@ -622,7 +626,8 @@ void OwnedScene::prepare_source() const {
             if (!candidate->vertices || !candidate->setups || !candidate->view)
                 throw std::runtime_error("Cannot upload retained Screen vertices, setups or view");
         }
-        candidate->fields=plan_held_fields(actions,candidate->bounds,admission.first(admitted),bool(source_raster));
+        candidate->fields=plan_held_fields(actions,candidate->bounds,admission.first(admitted),
+            bool(source_raster),g_gpu.field_ordered!=nullptr);
         const auto first_other=std::ranges::find_if_not(actions,[&](const Action &action) {
             const auto *draw=std::get_if<Draw>(&action);
             if (!draw || draw->self_source || !draw->texture) return false;

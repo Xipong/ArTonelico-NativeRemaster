@@ -60,6 +60,76 @@ constexpr std::array<unsigned,4> varied_texels{atlas_color,0x41fa2367,0xc00bac72
 constexpr float grid_z=initial_raw_z/16777216.f;
 constexpr float authored_z=std::bit_cast<float>(std::bit_cast<unsigned>(grid_z)+1);
 
+void run_field_planner() {
+    namespace live=hw::live;
+    using Scene=live::OwnedScene;
+    using Rect=hw::scene_snapshot_batch::Rect;
+    constexpr unsigned count=300;
+    std::vector<Scene::Action> actions(count);
+    std::vector<std::uint8_t> admitted(count,1);
+    // Both limits belong to gather storage. Dense ordered geometry can exceed
+    // the old 16/128-shape stacks and the 32 MB sample arena without a split.
+    for (const Rect box:{Rect{4,4,8,8},Rect{4,4,1024,1024}}) {
+        const std::vector<Rect> sampled(count,box);
+        for (const bool transient:{false,true}) {
+            const auto ordered=live::local::plan_held_fields(actions,sampled,admitted,transient,true);
+            need(ordered.size()==1 && ordered.front().batches.size()==1 &&
+                 ordered.front().batches.front().action==0 && ordered.front().batches.front().count==count &&
+                 ordered.front().shapes.size()==count && ordered.front().pixels==box.area()*count,
+                 "a dense contiguous Interlock run must have one depth publication regardless of gather capacity");
+            const auto gathered=live::local::plan_held_fields(actions,sampled,admitted,transient,false);
+            std::size_t next=0;
+            for(const auto &wave:gathered) {
+                need(wave.pixels<=hw::field_sample_bytes/8,"portable gather must retain its sample arena bound");
+                for(const auto &batch:wave.batches) {
+                    need(batch.action==next && batch.count<=unsigned(transient ? hw::field_batch_max : 128),
+                         "portable gather must retain source order and bounded fold stacks");
+                    next+=batch.count;
+                }
+            }
+            need(next==count,"both Field plans must retain every admitted draw");
+        }
+    }
+    actions.clear();
+    std::vector<Rect> sampled;
+    admitted.clear();
+    std::vector<std::pair<std::size_t,std::size_t>> runs;
+    const auto append=[&](unsigned length) {
+        runs.emplace_back(actions.size(),length);
+        actions.insert(actions.end(),length,Scene::Draw{});
+        sampled.insert(sampled.end(),length,Rect{4,4,8,8});
+        admitted.insert(admitted.end(),length,1);
+    };
+    append(140);
+    actions.emplace_back(Scene::Copy{Rect{4,4,8,8}});
+    append(172);
+    actions.emplace_back(Scene::World{nullptr});
+    append(17);
+    actions.emplace_back(Scene::Draw{});
+    sampled.emplace_back(Rect{4,4,8,8});
+    admitted.push_back(0);
+    append(19);
+    for(const bool transient:{false,true}) {
+        const auto ordered=live::local::plan_held_fields(actions,sampled,admitted,transient,true);
+        need(ordered.size()==runs.size(),"observation, World and unadmitted draws must close an Interlock run");
+        for(std::size_t i=0;i<runs.size();++i) {
+            need(ordered[i].batches.size()==1 && ordered[i].batches.front().action==runs[i].first &&
+                 ordered[i].batches.front().count==runs[i].second,
+                 "Interlock planning must preserve every command boundary and source ordinal");
+        }
+    }
+    // A long sparse tape must remain cheap to plan even though no contiguous
+    // group can justify publishing depth across its large uncovered union.
+    // The test runner's normal CPU deadline also catches suffix rescanning.
+    actions.assign(65536,Scene::Draw{});
+    admitted.assign(actions.size(),1);
+    sampled.clear();sampled.reserve(actions.size());
+    for(unsigned i=0;i<actions.size();++i)sampled.push_back({16*i,4,8,8});
+    need(live::local::plan_held_fields(actions,sampled,admitted,false,true).empty(),
+         "sparse Interlock draws must keep their bounded ordinary passes");
+    std::puts("PASS Field planner: unbounded dense Interlock runs, bounded portable gather, and observation/material boundaries without a GPU.");
+}
+
 void run_regional_depth_export() {
     namespace live=hw::live;
     using Rect=hw::scene_snapshot_batch::Rect;
@@ -608,6 +678,10 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
 }
 
 int main(int argc,char **argv) try {
+    if (argc==2 && std::string_view(argv[1])=="planner") {
+        ps2::renderer::gpu::run_field_planner();
+        return 0;
+    }
     struct RendererLifetime { ~RendererLifetime() { ps2::renderer::gpu::shutdown(); } } renderer_lifetime;
     if (argc==2 && std::string_view(argv[1])=="regional-depth") {
         ps2::renderer::gpu::run_regional_depth_export();

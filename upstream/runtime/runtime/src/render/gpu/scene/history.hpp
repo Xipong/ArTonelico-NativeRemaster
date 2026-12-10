@@ -9,12 +9,13 @@ namespace local {
 bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
         const OwnedScene &tape,scene_snapshot_batch::Rect box);
 
-// Capture uses only frozen material/geometry. Give every shape a separate
-// scratch range so one pass can gather across intervening destination writers.
-// Only screen effects write this retained sample arena. Resident World
-// actions do not shorten its lifetime or force a new wave.
+// Capture uses only frozen material/geometry. Gather assigns separate scratch
+// ranges and can share one wave across intervening destination writers.
+// Interlock needs no sample arena and groups only contiguous commands, so its
+// depth publication completes before the next consumer.
 std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> actions,
-        std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted);
+        std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted,
+        bool transient,bool ordered);
 }
 
 // Initializing a retained destination is always work in the caller's
