@@ -8,7 +8,7 @@ from aot_stage import ELF_VMA_BIAS, plain_path, read_inputs, retail_elf_binding,
 
 
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
-                    'controller', 'card', 'movie_file', 'ui_text', 'audio')
+                    'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio')
 PLANNED_STAGES = (*GENERATED_STAGES, 'menu_keyboard')
 PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
                 'tools/native_ui_plan.py', 'tools/native_audio_plan.py')
@@ -138,6 +138,9 @@ def plan_for(modes, image, *, stages):
             project = Path(__file__).resolve().parents[1]
             record = {'elf': binding, 'input': {'elf_sha256': binding['sha256']},
                       'adapter_sources': {name: sha((project / name).read_bytes()) for name in AUDIO_ADAPTERS}}
+        elif mode == 'name_text':
+            from native_ui_plan import names
+            record = names(plan, image)
         else:
             raise ValueError('unknown native plan: ' + mode)
         record.update(format='at1-native-plan-v1', hooks={

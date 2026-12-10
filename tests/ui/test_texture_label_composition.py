@@ -12,7 +12,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_texture_label_units as labels
-import instrument_name_text_units as names
 import instrument_widescreen_units as wide
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 from ui_source_oracle import observer_prefix
@@ -34,7 +33,6 @@ def predecessor():
 
 def test_composed_caption_binding_authenticates_current_sources(predecessor):
     sources, profile, elf, product = predecessor
-    assert labels.sha(product.original['unit_0005.cpp']) in names.REVIEWED_UNITS
     labels.validate_aot(sources, profile, elf)
     already = dict(sources)
     already[labels.UNIT] = '#include "at1_texture_labels.hpp"\n' + already[labels.UNIT]

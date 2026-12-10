@@ -643,3 +643,13 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
             'module_sources': {name: sha((project/name).read_bytes()) for name in UI_INSTRUMENTATION_SOURCES},
             'system_widgets': {'binding': system}, 'system_page': {'binding': page},
             'assets': {BINDINGS_HEADER: sha(header.encode())}}
+
+
+def names(plan, image):
+    words = {0x116588: 0x27bdf750, 0x117da4: 0x8eaf0010}
+    binding = retail_elf_binding(image, words)
+    plan.before(0x116588, words[0x116588], 'at1_name_text.hpp',
+                'ps2::at1_name_text::draw_high', 'cpu', result='return_true')
+    plan.load(0x117da4, words[0x117da4], 'at1_name_text.hpp',
+              'ps2::at1_name_text::frame_width_pixels', 'cpu', 'loaded')
+    return {'elf': binding}

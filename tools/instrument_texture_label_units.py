@@ -10,19 +10,14 @@ import re
 import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
 from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
-from aot_stage import load_sibling, read_inputs, sha
+from aot_stage import load_sibling, read_inputs, sha, original_unit
 
 
 UNIT = 'unit_0006.cpp'
 
-def name_list_original(source, elf):
-    from instrument_name_text_units import reviewed_original
-    return reviewed_original(source)
-
-
 def validate_complete_consumers(sources, elf):
     """Authenticate current canonical predecessors, not an r3 output whitelist."""
-    raw = name_list_original(sources['unit_0005.cpp'], elf)
+    raw = original_unit('unit_0005.cpp', sources['unit_0005.cpp'])
     # This unit is pristine in the canonical preceding text/UI/name/wide/audio
     # producers. Pin the complete original dispatch, body and all other cases.
     import instrument_widescreen_units as wide

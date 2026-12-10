@@ -930,12 +930,12 @@ class ExportTests(unittest.TestCase):
         check = """import importlib, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(root / 'tools'))
-module = importlib.import_module('instrument_name_text_units')
+module = importlib.import_module('native_plan')
 ui = importlib.import_module('native_ui_plan')
 compiler = importlib.import_module('native_compilation')
 for imported in (module, ui, compiler):
     assert pathlib.Path(imported.__file__).resolve() == root / 'tools' / (imported.__name__ + '.py')
-assert callable(module.transform)
+assert callable(module.plan_for)
 assert ui.active_profile().profile_sha256
 sys.argv = [str(root / 'tools/native_compilation.py'), '--help']
 compiler.main()

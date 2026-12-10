@@ -55,16 +55,18 @@ def test_retail_style_one_name_producer(tmp_path):
 def test_retail_type25_frame_consumes_native_width(tmp_path):
     import sys
 
+    elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
     unit=GENERATED/'unit_0005.cpp' if GENERATED else None
-    if unit is None or not unit.is_file():pytest.skip('requires authenticated retail AOT')
+    if elf is None or not elf.is_file() or unit is None or not unit.is_file():
+        pytest.skip('requires authenticated retail ELF and AOT')
     sys.path.insert(0,str(ROOT/'tools'))
-    import instrument_name_text_units as names
-    original=compilation('text').files['unit_0005.cpp'].decode()
-    transformed=names.consumer(original)
-    restored=transformed.removeprefix(names.PREFIX).replace(names.ENTRY,'',1)
-    assert restored.replace(names.WIDTH_REPLACEMENT,names.WIDTH_OP,1)==original
+    from native_compilation_fixture import emit_features
+    product=compilation('text',elf=elf)
+    files, metadata=emit_features(product, elf, ('name_text',))
+    transformed=files['unit_0005.cpp'].decode()
     source=transformed[transformed.index('L_00117D78:'):transformed.index('L_00117DEC:')]
-    assert source.count(names.WIDTH_REPLACEMENT)==1
+    assert metadata['name_text']['hooks']['00117DA4']['event']=='load'
+    assert source.count('ps2::at1_name_text::frame_width_pixels(')==1
     probe=tmp_path/'type25-width.cpp'
     memory_fixture=STYLE_ONE.split('constexpr unsigned slot=')[0]
     probe.write_text(memory_fixture+TYPE25.replace('/* original type-25 producer */',source))
