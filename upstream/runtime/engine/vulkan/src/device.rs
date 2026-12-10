@@ -1546,7 +1546,9 @@ mod tests {
             fragment: &fragment,
             ..Default::default()
         };
-        let graphics = at1VkDeviceCreateRenderPipeline(device, &graphics_desc);
+        // The optional entry must share the same real pipeline, resource
+        // ownership and readback behavior as ordinary creation.
+        let graphics = at1VkDeviceTryCreateRenderPipeline(device, &graphics_desc);
         assert!(!graphics.is_null());
         let mut targets = [color, color];
         let mrt_fragment = At1VkFragmentState {
@@ -1572,6 +1574,9 @@ mod tests {
             fragment: &different_fragment,
             ..graphics_desc
         };
+        // The first rejection returns control without the production fatal
+        // callback. Ordinary creation still reports the one expected error.
+        assert!(at1VkDeviceTryCreateRenderPipeline(device, &different_desc).is_null());
         assert!(at1VkDeviceCreateRenderPipeline(device, &different_desc).is_null());
         // A real native raster material must retain its compiled color mask
         // when this device does not enable dynamic color state.
