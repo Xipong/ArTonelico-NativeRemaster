@@ -2340,6 +2340,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                  "both disjoint QHD bands contribute ordered depth");
             need(world_feedback_gathers>0 && world_feedback_gathers<6 && sparse_fold==sparse_reference,
                  "joined World tiles remove gather/fold pairs without changing RGBA8, R32 or D32");
+            std::cout<<"QHD sparse World feedback: "<<world_feedback_gathers<<" gather/fold pairs, exact RGBA8/R32/D32\n";
         }
         if (series) {
             const auto resumed=render_map(false,true);
