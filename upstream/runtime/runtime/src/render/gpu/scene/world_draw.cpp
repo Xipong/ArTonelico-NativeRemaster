@@ -654,7 +654,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                     if (!recorded) acquire_raw_depth();
                     recorded=true;
                     if (!gather_material) {
-                        gather_material.reset(bind_material(key));
+                        auto binding=key;
+                        // The gather only writes scratch. Read the same live
+                        // integer plane as the subsequent ordered fold.
+                        if(setup[0]&2u) binding.depth=depth.integer;
+                        gather_material.reset(bind_material(binding));
                         auto gather=paint;gather.material=gather_material.get();
                         world_pass.audit_object(node,depth,pc,&gather,draw_count,instances,"map_gather_fold");
                     }

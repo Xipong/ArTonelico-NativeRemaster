@@ -46,7 +46,7 @@ void submit(At1VkEncoder encoder) {
 void fence() {
     need(last_submission && at1VkDevicePoll(g_device,true,&last_submission),"PC material submission completed");
 }
-void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background) {
+void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background,unsigned z16=0) {
     std::array<At1VkRenderPassColorAttachment,2> colors{
         AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view=target.color;
@@ -54,13 +54,16 @@ void clear(At1VkEncoder encoder,live::Gen &target,unsigned color=background) {
         double((color>>16)&255u)/255.,double(color>>24)/255.};
     unsigned count=1;
     // Clear the existing integer attachment alongside the scene's native depth.
-    if(target.depth_owner->integer)colors[count++].view=target.depth_owner->integer;
+    if(target.depth_owner->integer) {
+        colors[count].view=target.depth_owner->integer;
+        colors[count++].clearValue.r=z16;
+    }
     for(auto &attachment:std::span(colors).first(count)) {
         attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
     }
     auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     depth.view=target.depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
-    depth.depthClearValue=0;
+    depth.depthClearValue=double(z16)/16777216.0;
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachments=colors.data();desc.colorAttachmentCount=count;desc.depthStencilAttachment=&depth;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
@@ -2030,7 +2033,8 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         // Leave the separate fork/resume control at its original threshold.
         const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
         const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false,
-                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1,bool sparse_tiles=false) {
+                                  std::array<unsigned,2> extent={width,height},int sampler_case=-1,bool sparse_tiles=false,
+                                  unsigned incoming_z=0) {
             initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
@@ -2175,7 +2179,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             request_pc_readback();
             hw::scene_prepare();
             const auto enc=at1VkBeginEncoding(g_device);
-            clear(enc,*SC.target().gen);
+            clear(enc,*SC.target().gen,background,incoming_z);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             if (!ordered || unpaired) SC.target().gen->depth_owner->exact_float_view=false;
@@ -2310,6 +2314,21 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
                 <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
                 <<world_color_copies+world_depth_copies<<'\n';
+        }
+        if (gather && !additional_equation && paletted && format==PSMCT24 && zfmt==PSMZ16) {
+            // The strongest source depth is 450. Alpha 63 fails depth
+            // AREF 193, but still blends color at equal depth.
+            for (const unsigned incoming:{450u,451u}) {
+                const auto reference=render_map(false,false,false,false,false,{width,height},-1,false,incoming);
+                const auto actual=render_map(false,false,true,false,false,{width,height},-1,false,incoming);
+                need(world_feedback_gathers && actual==reference,
+                    "gather with incoming occlusion preserves RGBA8/R32/D32");
+                need(std::ranges::all_of(actual.exact,[=](unsigned z){return z==incoming;}) &&
+                     std::ranges::all_of(actual.depth,[=](float z){return z==float(incoming)*depth_unit;}),
+                    "occluded and FB_ONLY fragments preserve both incoming depth planes");
+                const bool changed=std::ranges::any_of(actual.color,[](unsigned rgba){return rgba!=background;});
+                need(changed==(incoming==450u),"gather keeps GEQUAL equality but not strictly occluded color");
+            }
         }
         if (gather && paletted && format==PSMCT24 && zfmt==PSMZ16) {
             // Six projected footprints exceed the shared 32 MiB page at
