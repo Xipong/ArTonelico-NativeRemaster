@@ -136,12 +136,26 @@ def install(test, port, project, put, json_put):
     label_sources = build.texture_label_source_files(test.project)
     resource = build.resource_manifest_binding(test.project)
     test.native_receipt['resource_manifest'] = resource
+    native_plan = build.load_tool(test.project / 'tools/native_plan.py')
+    native_producer = test.project / 'tools/native_plan.py'
+    translator_sha = hashlib.sha256(b'invented package-fixture translator').hexdigest()
+    plan_sha = hashlib.sha256(b'invented package-fixture native plan').hexdigest()
     for mode in port.compilation_tools().NATIVE_STAGES:
-        script = test.project / ('tools/instrument_' + mode + '_units.py')
+        script = (native_producer if mode in native_plan.GENERATED_STAGES else
+                  test.project / ('tools/instrument_' + mode + '_units.py'))
         inputs = {p.name: port.digest(p) for p in generated.iterdir()}
         record = {'format': 'synthetic-exporter-' + mode, 'fixture': True,
                   'instrumenter_sha256': port.digest(script),
                   'input': {'elf_sha256': port.RESOURCE_ELF_SHA, 'files': inputs}, 'files': dict(inputs)}
+        if mode in native_plan.PLANNED_STAGES:
+            emitted = {'format': 'at1-native-plan-v1', 'fixture': True,
+                       'elf': {'sha256': port.RESOURCE_ELF_SHA}, 'hooks': {},
+                       'translator_sha256': translator_sha, 'plan_sha256': plan_sha,
+                       'instrumenter_sha256': port.digest(native_producer)}
+            if mode in native_plan.GENERATED_STAGES:
+                record = emitted
+            else:
+                record['native_plan'] = emitted
         if mode == 'ui_text':
             by_group = lambda group: [f"{int(h['address'], 16):08X}" for h in ui_profile['hooks'] if h['group'] == group]
             modules = build.UI_INSTRUMENTATION_SOURCES
@@ -205,7 +219,8 @@ def install(test, port, project, put, json_put):
     test.rebind_runtime_receipt()
     record = {'format': 'at1-native-compilation-v1',
               'raw': {'format': 'at1-raw-ee-translation-v1',
-                      'inputs': {'elf': port.RESOURCE_ELF_SHA, 'fixture': True}, 'files': original},
+                      'inputs': {'elf': port.RESOURCE_ELF_SHA, 'translator': translator_sha,
+                                 'fixture': True}, 'files': original},
               'input': original, 'output': {p.name: port.digest(p) for p in generated.iterdir()},
               'sources': port.compilation_tools().source_inventory(test.project), 'stages': stages}
     receipt = json_put(generated, port.COMPILATION_RECEIPT, record)
@@ -233,7 +248,12 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
     compilation = json.loads(path.read_text())
     compilation['raw']['inputs']['elf'] = elf_sha256
     for mode, record in compilation['stages'].items():
-        if mode == 'authored_effect':
+        emitted = record if record['format'] == 'at1-native-plan-v1' else record.get('native_plan')
+        if emitted is not None:
+            emitted['elf']['sha256'] = elf_sha256
+        if record['format'] == 'at1-native-plan-v1':
+            continue
+        elif mode == 'authored_effect':
             record['elf_sha256'] = elf_sha256
         else:
             record['input']['elf_sha256'] = elf_sha256
@@ -242,8 +262,11 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
         if mode == 'texture_label':
             record['profile_sha256'] = sources[build.TEXTURE_LABEL_PROFILE]['sha256']
             record['input']['profile_sha256'] = record['profile_sha256']
+    # Runtime qualification writes a bound config file in the project.
+    # Finish it before the compilation takes its immutable source inventory.
+    test.rebind_runtime_receipt()
     compilation['sources'] = port.compilation_tools().source_inventory(test.project)
     json_put(generated, port.COMPILATION_RECEIPT, compilation)
     test.native_receipt['native_compilation'] = {'path': str(path), **port.binding(path)}
     test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
-    test.rebind_runtime_receipt()
+    json_put(test.nb, 'build-receipt.json', test.native_receipt)

@@ -97,7 +97,7 @@ COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src
 SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
 SLICE_TOOLS = ('tools/instrument_display_units.py', 'tools/instrument_hip_texture_units.py', 'tools/instrument_native_capture_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_event_waits.py', 'tools/instrument_room_objects.py', 'tools/instrument_room_geometry.py', 'tools/instrument_room_tick.py', 'tools/instrument_field_movement.py', 'tools/instrument_audio_units.py', 'tools/instrument_card_units.py', 'tools/instrument_controller_units.py', 'tools/instrument_effect_asset_units.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/native_plan.py',
-               'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
+               'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
                'tools/instrument_scene_units.py', 'tools/instrument_field_rooms.py',
@@ -127,6 +127,14 @@ def compilation_tools():
 
 
 COMPILATION_RECEIPT = compilation_tools().COMPILATION_RECEIPT
+
+@cache
+def native_compiler_tools():
+    plan = build_helper().load_tool(Path(__file__).with_name('native_plan.py'))
+    return ('tools/native_compilation.py', 'tools/native_plan.py', 'tools/native_input_plan.py',
+            *('tools/instrument_' + mode + '_units.py' for mode in compilation_tools().NATIVE_STAGES
+              if mode not in plan.GENERATED_STAGES))
+
 
 @cache
 def native_transform(mode):
@@ -545,8 +553,7 @@ def validate_native_sources(args, bound: dict) -> dict:
         if digest(contained(args.runtime_source, name)) != bound.get(name):
             fail('native component game-data consumer absent from runtime binding: ' + name)
     builder.texture_label_source_files(args.project)
-    for name in ('tools/native_sources.py', *SLICE_TOOLS, *COMPONENT_TOOLS,
-                 *('tools/instrument_' + mode + '_units.py' for mode in compilation_tools().NATIVE_STAGES)):
+    for name in ('tools/native_sources.py', *SLICE_TOOLS, *COMPONENT_TOOLS, *native_compiler_tools()):
         contained(args.project, name)
     for name in screen_source_paths(args.project):
         if name.startswith('upstream/runtime/'):
@@ -1321,7 +1328,7 @@ def verify_native_profile(archive, manifest, names, required, bound, cmake, mapp
         if cmake is not None and any(name.encode() not in cmake
                 for public, name in mappings.items() if public != name and name.endswith('.cpp')):
             fail('archive native CMake consumer missing')
-        required.update('tools/instrument_' + mode + '_units.py' for mode in compilation_tools().NATIVE_STAGES)
+        required.update(native_compiler_tools())
         required.add('tools/instrument_hse_pose.py')
         required.update(screen_source_paths())
         return

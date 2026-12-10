@@ -139,7 +139,7 @@ class ExportTests(unittest.TestCase):
         for name in ('.github/AGENTS.md', 'game-data/AGENTS.md'):
             put(self.project, name, (PROJECT / name).read_bytes())
         put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntextures=\nlanguage=japanese\ntext_package=\nui_text_package=\nprofile=desktop-fhd\nuser_data=user-data\n')
-        for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/windows_toolchain.py', 'tools/instrument_text_units.py',
+        for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/windows_toolchain.py', 'tools/native_plan.py',
                      'native/port_launcher.cpp']:
             put(self.project, name, 'original owned source\n')
         catalog = json.loads((PROJECT / 'assets/fonts/profiles.json').read_bytes())
@@ -912,6 +912,11 @@ class ExportTests(unittest.TestCase):
                 put(self.runtime, staged, data)
         self.bind_source(self.runtime, 'runtime-text-binding')
         self.call(source=True)
+        for member in ('tools/native_plan.py', 'tools/native_input_plan.py'):
+            with self.subTest(missing=member):
+                replacement = self.rewrite_archive({member: None})
+                with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
+                    port.verify_archive(replacement)
         relocated = self.root / 'relocated SOURCE with spaces'
         verifier = port.build_helper().load_tool(PROJECT / 'tools/verify_ru_source_build.py')
         # This small relocation fixture only extracts sources, with no native object build.
