@@ -151,15 +151,16 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 // GPU command buckets are bounded so their storage and dispatch sizes never
 // depend on an untrusted source count. Matches the native WorldIndirectBlock layout.
 inline constexpr unsigned world_indirect_limit=128;
-// Three original object-space corners retain the device arithmetic at ambiguous
-// quantization boundaries. Certified coordinates use the same stream layout.
+// Original corner addresses refer to the immutable resident geometry page.
+// Ambiguous quantization still executes the same device arithmetic without
+// uploading all three object-space positions again at each emitted vertex.
 struct PairedWorldVertex {
-    std::array<std::array<float,4>,3> corners;
+    std::array<std::uint32_t,4> sources;
     std::array<std::uint32_t,4> color;
     std::array<float,4> stq;
     std::array<std::uint32_t,4> data;
 };
-static_assert(sizeof(PairedWorldVertex)==96);
+static_assert(sizeof(PairedWorldVertex)==64);
 struct WorldVisibilityInput {
     std::array<float,4> low{},high{};
     std::array<std::uint32_t,4> scissor{},geometry{};

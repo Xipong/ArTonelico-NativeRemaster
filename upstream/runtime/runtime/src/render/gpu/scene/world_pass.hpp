@@ -96,6 +96,8 @@ struct VisualWorldUploads {
     ProjectionCache projections;
     ReplayParameterSlab poses,vertices;
     struct SourceCorner : PackedCorner {
+        std::array<float,3> stq;
+        scene_source::Vector color;
         std::uint32_t rgba{};
         bool colored{};
     };
@@ -125,14 +127,14 @@ struct VisualWorldUploads {
         const PreparedUniforms uniforms{chart,view.rect,view.tint,view.uv_transform,model.clip,model.color,model.eye,
             {view.xy_kind[0],view.xy_kind[1]},model.info};
         SceneBindingKey resources{};
-        resources.setup=key.setup;resources.image=key.image;resources.sampler=key.sampler;
+        resources.setup=key.setup;resources.arena=key.arena;resources.image=key.image;resources.sampler=key.sampler;
         resources.uv_left=key.uv_left;
         if (!last_vertex_group || !(last_vertex_uniforms==uniforms) || !(resources==last_vertex_resources)) {
             auto full=key;
             full.setup_offset=0;full.setup_size=AT1_VK_WHOLE_SIZE;
-            // The literal attributes supply geometry and the fragment stage
-            // addresses its own setup in the shared immutable page.
-            full.arena=LV.dummy_buf;
+            // Vertex addresses and fragment setup offsets select immutable
+            // rows in their resident pages; neither depends on this pose's
+            // source mesh offset.
             bool hit=false;
             last_vertex_group=vertex_bindings.get(full,[&]{return create_scene_material_group(full);},hit);
             if (!last_vertex_group)throw std::runtime_error("Cannot bind prepared World vertices");
@@ -175,7 +177,9 @@ struct VisualWorldUploads {
         projections.begin(chart);
         projected.resize(geometry.count);
         for (unsigned i=0;i<geometry.count;++i) {
-            auto &entry=projected[i];auto local=geometry.vertex(i).local;local[3]=1.f;
+            auto &entry=projected[i];const auto source=geometry.vertex(i);
+            auto local=source.local;local[3]=1.f;
+            entry.stq={source.uv[0],source.uv[1],source.q};entry.color=source.extra;
             entry.colored=false;
             static_cast<PackedCorner &>(entry)=projections.project(local);
         }
@@ -190,7 +194,7 @@ struct VisualWorldUploads {
         const auto color_vertex=[&](unsigned index) {
             auto &entry=projected[index];
             if(entry.colored) return true;
-            const auto source=geometry.vertex(index).extra;
+            const auto &source=entry.color;
             std::uint32_t rgba=0;
             for (unsigned channel=0;channel<4;++channel) {
                 const float value=source[channel];
@@ -253,16 +257,13 @@ struct VisualWorldUploads {
             for (const auto &[idx,control]:visible_triangles) {
                 const auto &pa=projected[idx[0]];
                 PairedWorldVertex v{};
-                for(unsigned i=0;i<3;++i) {
-                    const auto src=geometry.vertex(idx[i]);
-                    v.corners[i]={src.local[0],src.local[1],src.local[2],0.f};
-                }
+                for(unsigned i=0;i<3;++i)v.sources[i]=node.mesh->local_words/4u+idx[i];
                 v.color={0u,(projected[idx[0]].rgba>>24u)|((projected[idx[1]].rgba>>24u)<<8u)|
                     ((projected[idx[2]].rgba>>24u)<<16u),size,texel};
                 for(unsigned i=0;i<3;++i) {
-                    const auto src=geometry.vertex(idx[i]);
+                    const auto &stq=projected[idx[i]].stq;
                     v.color[0]=projected[idx[smooth ? i : 2u]].rgba;
-                    v.stq={src.uv[0],src.uv[1],src.q,0.f};
+                    v.stq={stq[0],stq[1],stq[2],0.f};
                     v.data={si,control|i,0u,0u};
                     if(control&32u) {
                         const auto &code=projected[idx[i]].codes;

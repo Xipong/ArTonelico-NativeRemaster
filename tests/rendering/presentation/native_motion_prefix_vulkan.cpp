@@ -19,6 +19,7 @@
 #endif
 #undef __wrap_at1VkEncoderBeginRenderPass
 #include "render/gpu/scene/internal.hpp"
+#include "render/gpu/rigid-projection.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 #include "../materials/world_pso_warmup_vulkan.inc"
 
@@ -532,12 +533,12 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
         static std::mutex pipeline_tracker;
         const std::lock_guard lock(pipeline_tracker);
         const bool prepared_vertex=entry_name(desc->vertex.entryPoint)=="vs_paired_world" &&
-            desc->vertex.bufferCount==1 && desc->vertex.buffers[0].attributeCount==6 &&
-            std::ranges::all_of(std::span(desc->vertex.buffers[0].attributes,6),[](const auto &attribute){
+            desc->vertex.bufferCount==1 &&
+            desc->vertex.buffers[0].arrayStride==sizeof(ps2::renderer::gpu::hw::PairedWorldVertex) &&
+            desc->vertex.buffers[0].attributeCount==sizeof(ps2::renderer::gpu::hw::PairedWorldVertex)/16 &&
+            std::ranges::all_of(std::span(desc->vertex.buffers[0].attributes,desc->vertex.buffers[0].attributeCount),[](const auto &attribute){
                 return attribute.format==At1VkTextureFormat_RGBA32Uint;
-            }) && desc->vertex.buffers[0].attributes[5].shaderLocation==5 &&
-            desc->vertex.buffers[0].attributes[5].format==At1VkTextureFormat_RGBA32Uint &&
-            desc->vertex.buffers[0].attributes[3].format==At1VkTextureFormat_RGBA32Uint;
+            });
         if (prepared_vertex) prepared_vertex_programs.insert(pipeline);
         else prepared_vertex_programs.erase(pipeline);
         if ((name=="fs_pc_repeat_paired" || name=="fs_pc_repeat_attachment") &&

@@ -328,6 +328,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("vs_world_indirect_model", "world_indirect_model.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["MODEL_VERTEX=true"]),
         shader("vs_paired_world", "paired_world.vert", &[
+            (0, 1, "STORAGE_BUFFER"),
             (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"), (0, 10, "STORAGE_BUFFER"),
         ]),
         shader("vs_world_indirect_unlit_model", "world_indirect_unlit_model.vert", WORLD_INDIRECT)

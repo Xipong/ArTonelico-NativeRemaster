@@ -5,12 +5,11 @@
 layout(std140,set=0,binding=2) uniform View { WorldView view; };
 layout(std140,set=0,binding=9) uniform Model { uvec4 info; mat4 camera; mat4 normal; vec4 eye; vec4 fog; vec4 clip; vec4 gain; } model;
 layout(std430,set=0,binding=10) readonly buffer LeftUv { uvec4 uv_left[]; };
-layout(location=0) in uvec4 a_bits;
-layout(location=1) in uvec4 b_bits;
-layout(location=2) in uvec4 c_bits;
-layout(location=3) in uvec4 material_color;
-layout(location=4) in uvec4 texcoord_bits;
-layout(location=5) in uvec4 data;
+layout(std430,set=0,binding=1) readonly buffer WorldLocal { vec4 world_local[]; };
+layout(location=0) in uvec4 sources;
+layout(location=1) in uvec4 material_color;
+layout(location=2) in uvec4 texcoord_bits;
+layout(location=3) in uvec4 data;
 layout(location=0) noperspective out vec4 col;
 layout(location=1) noperspective out vec3 st;
 layout(location=3) flat out uint si;
@@ -28,10 +27,8 @@ vec3 project_row(uint row) {
     return projected;
 }
 void main() {
-    a=uintBitsToFloat(a_bits);b=uintBitsToFloat(b_bits);c=uintBitsToFloat(c_bits);
     vec4 texcoord=uintBitsToFloat(texcoord_bits);
     world_view=view;
-    vec4 source[3]=vec4[3](a,b,c);
     uint corner=data.y&3u;
     si=data.x;
     uint z,origin;
@@ -39,13 +36,15 @@ void main() {
     uvec2 xy;
     if((data.y&64u)!=0u) {gl_Position=vec4(-2.0,-2.0,-1.0,1.0);return;}
     if((data.y&32u)!=0u) {
-        precise float w=view.billboard[0].w*source[corner].x;
-        w=w+view.billboard[1].w*source[corner].y;
-        w=w+view.billboard[2].w*source[corner].z;
+        vec3 source=world_local[sources[corner]].xyz;
+        precise float w=view.billboard[0].w*source.x;
+        w=w+view.billboard[1].w*source.y;
+        w=w+view.billboard[2].w*source.z;
         w=w+view.billboard[3].w;
         inverse=1.0/w;
         xy=uvec2(data.z&65535u,data.z>>16u);z=data.w;origin=uint(texcoord.w);
     } else {
+        a=world_local[sources.x];b=world_local[sources.y];c=world_local[sources.z];
         precise vec3 w=project_row(3);
         precise vec3 inv=vec3(1.0)/w;
         precise vec3 x=project_row(0)*inv,y=project_row(1)*inv,zrow=project_row(2)*inv;

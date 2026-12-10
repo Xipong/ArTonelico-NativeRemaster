@@ -578,7 +578,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect"};
     const auto vertex=covered_field && path==WorldPath::field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)];
-    std::array<At1VkVertexAttribute,6> literal_attributes;
+    std::array<At1VkVertexAttribute,4> literal_attributes;
     auto literal_stream=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
     if (literal) {
         for (unsigned i=0;i<literal_attributes.size();++i)

@@ -1000,9 +1000,18 @@ void repeat_modulate_pixels(unsigned depth_format) {
             v.extra={128.f+i*3,245.f-i*5,77.f+i*7,blend==Blend::over ? 95.f : 128.f};
             v.uv={4*v.uv[0]-.00390625f,5*v.uv[1]-.75f};
             v.local[2]+=.5f*i;
+            v.local[3]=float(i+2); // rigid projection ignores the authored weight lane
             v.q=.75f+.0625f*i;
         }
         item.source.geometry=mesh;
+        if(depth_format==PSMZ16) {
+            auto local=mesh->vertex(0).local;local[3]=1.f;
+            rigid_math::ProjectedCorner projected;
+            std::array<std::uint32_t,3> codes;
+            need(rigid_math::projected_corner(identity,local,projected) &&
+                 !rigid_math::packed_position(projected,codes),
+                 "integer Z boundary exercises device projection with nonunit source W");
+        }
         bool expect_fallback=false,ambiguous_color=false;
         const auto draw=[&](unsigned id) {
             auto m=std::make_shared<scene_source::WorldModelState>();
@@ -1120,11 +1129,16 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 item.source.geometry=mesh;item.source.prim=item.state.prim=original_prim;
                 ++item.source.resource;
             }
-            const auto draw_group=[&](bool batched) {
+            const auto draw_group=[&](bool batched,bool rollover=false) {
                 auto saved=g_gpu.paired_vertex_layout;
                 if (!batched)g_gpu.paired_vertex_layout=nullptr;
                 const auto before=prepared_vertex_draws[0],stock_before=repeat_modulate_draws;
                 for (unsigned i=0;i<9;++i) {
+                    if (rollover && (i==2 || i==5)) {
+                        // Keep earlier meshes live while the next immutable
+                        // local positions occupy a different GPU page.
+                        world_geometry_pages.flush();world_geometry_pages.reset();
+                    }
                     auto member=item;
                     member.source.program=group_program;
                     member.source.instance=0x5ac000u+i;
@@ -1144,9 +1158,9 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 measure_world=false;
                 const auto rows=prepared_vertex_draws[0]-before;
                 need(repeat_modulate_draws>stock_before,"the nine rigid meshes execute the repeat material");
-                need(rows==(batched && g_gpu.map_ordered_local ? 2u : 0u),
-                     "only the local-read route merges the nine meshes into two prepared draws");
-                if (batched) std::printf("RIGID_ROWS route=%s draws=%u\n",
+                need(rows==(batched && g_gpu.map_ordered_local ? (rollover ? 4u : 2u) : 0u),
+                     "prepared draws retain their pose and resident geometry page");
+                if (batched && !rollover) std::printf("RIGID_ROWS route=%s draws=%u\n",
                                          g_gpu.map_ordered_local ? "local" : "ordinary",rows);
                 g_gpu.paired_vertex_layout=saved;
                 return read_exact_planes(encoder,*SC.target().gen);
@@ -1155,6 +1169,8 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 const auto expected=draw_group(false),grouped=draw_group(true);
                 need(grouped==expected,
                     "merged material groups retain RGBA8, R32 and D32 at each of the two poses");
+                need(draw_group(false,true)==draw_group(true,true),
+                    "prepared source corners survive geometry page rollover in all three planes");
             }
             if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
                 auto winding=std::make_shared<scene_source::WorldGeometry>(*mesh);
@@ -1214,7 +1230,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
             }
             expect_fallback=true;
             auto large=std::make_shared<scene_source::WorldGeometry>(*mesh);
-            constexpr unsigned count=22005;
+            constexpr unsigned count=40002;
             large->count=count;large->vertices.resize(count);
             for (unsigned i=6;i<count;++i) {
                 large->vertices[i]=mesh->vertices[i%3];
