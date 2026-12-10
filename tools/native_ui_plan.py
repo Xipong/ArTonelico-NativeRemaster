@@ -612,9 +612,14 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
     for pc, method, result in ((0x2cdaa4, 'reserve_page', 'continue'),
                               (0x2cd35c, 'initialize_page', 'continue'),
                               (0x2cd458, 'update_page', 'jump_true:002CD84C'),
-                              (0x2cda5c, 'decorate_page', 'continue'),
-                              (0x1163e4, 'draw_native_list', 'jump_true:00116404')):
+                              (0x2cda5c, 'decorate_page', 'continue')):
         bound(pc, 'ps2::at1_system_menu::' + method, page_arg, result=result)
+    # Named texture ingress can yield; use the compiler's ordinary guest-call
+    # continuation at the same admitted list boundary, before any native draw.
+    bound(0x1163e4, 'ps2::at1_system_menu::prepare_native_list_texture', page_arg,
+          result='call_true:0010CB58:001163E4')
+    bound(0x1163e4, 'ps2::at1_system_menu::draw_native_list', page_arg,
+          result='jump_true:00116404')
     after(0x2cdb2c, 'ps2::at1_system_menu::release_page', page_arg, header=BINDINGS_HEADER)
     bound(0x1163e4, 'ps2::ui_binding::numbers', result='jump_true:001163F4')
     # The source supplies twelve pressed reads and their following tested mask.

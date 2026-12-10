@@ -984,7 +984,7 @@ void prepare_root_number(const ::at1::system_menu::Skin &skin,const ::at1::syste
     write(0xc2654c,1u);write(0xc26550,0u);
 }
 void prepare_root_scene(Cpu &c,const PageBinding &b,const PreparedPage &page,
-                        PointerSnapshot &pointer,int x,int y,PageScene &scene) {
+                        PointerSnapshot &pointer,int x,int y,PageScene &scene,bool sprites_only=false) {
     namespace pc=::at1::pc_settings;
     using ::at1::system_menu::PaintKind;
     using ::at1::system_menu::ValueKind;
@@ -1011,7 +1011,7 @@ void prepare_root_scene(Cpu &c,const PageBinding &b,const PreparedPage &page,
             else r.x+=extent+skin.knob_bias;
         }
         if(element.kind==PaintKind::value) {
-            if(opacity) {
+            if(!sprites_only && opacity) {
                 const auto row=unsigned(element.value_setting);
                 if(row>=page.values.size())throw std::runtime_error("System text row drift");
                 // The original centered type-16 value shifts its anchor by
@@ -1089,7 +1089,7 @@ void prepare_root_scene(Cpu &c,const PageBinding &b,const PreparedPage &page,
             }
             int pen=std::int16_t(anchor(x,r.x,1728,false)-measured);
             const int top=anchor(y,r.y,1824,true);
-            scene.events.push_back({out.size(),{},&element});
+            if(!sprites_only)scene.events.push_back({out.size(),{},&element});
             for(int i=0;i<count;++i) {
                 const auto &glyph=digit(digits[std::size_t(i)]);
                 // Position truncates to signed pixels, while extents keep
@@ -1107,7 +1107,7 @@ void prepare_root_scene(Cpu &c,const PageBinding &b,const PreparedPage &page,
         }
         case PaintKind::value:break;
         }
-        if(element.target<0 || opacity!=128 || (read<std::uint32_t>(0xa7a778)>>24)!=128 || out.size()==begin)continue;
+        if(sprites_only || element.target<0 || opacity!=128 || (read<std::uint32_t>(0xa7a778)>>24)!=128 || out.size()==begin)continue;
         pc::Rect hit=geometry;
         if(element.kind==PaintKind::panel) {
             if(geometry.width!=16*r.width || geometry.height!=16*r.height)continue;
@@ -1124,7 +1124,9 @@ void prepare_root_scene(Cpu &c,const PageBinding &b,const PreparedPage &page,
 
 }
 
-int draw_native_list(Cpu &c, const PageBinding &b) {
+namespace {
+struct ChromeLoadRequest {unsigned index{},descriptor{};};
+int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold) {
     namespace ui = at1::native_ui;
     const auto list = c.r[16].w[0], sp = c.r[29].w[0], context = c.r[19].w[0];
     // The complete native child and the parent entry are one owned slot.
@@ -1179,6 +1181,33 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
         fx > (1728 + 1616) * 16 || fy > (1824 + 1780) * 16) return refuse(4);
     const auto &capture_view=prepared->model.view;
+    if(cold) {
+        const auto missing=chrome_cold_descriptor.load(std::memory_order_acquire);
+        if(!missing)return 2;
+        const auto potentially_cold=[&](const ::at1::pc_settings::Sprite &s) {
+            return s.width>0 && s.height>0 && missing(unsigned(s.texture));
+        };
+        // Most frames already have all their atlases. Only inspect the exact
+        // visible sprite recipe on a potential miss, without preparing glyphs
+        // or publishing any draw/interactive state.
+        if(!std::any_of(b.pc_skin.begin(),b.pc_skin.end(),potentially_cold) &&
+           (!is_root || !std::any_of(prepared->root_skin.sprites.begin(),prepared->root_skin.sprites.end(),potentially_cold)))
+            return 2;
+        if(read<std::uint32_t>(list)!=list || read<std::uint32_t>(list+widget_bytes) ||
+           read<std::uint8_t>(b.fade)>128)return refuse(9);
+        PointerSnapshot scratch;
+        PageScene scene{chrome_scene(b,prepared->model,int(fx/16),int(fy/16),c),{}};
+        if(is_root)prepare_root_scene(c,b,*prepared,scratch,int(fx),int(fy),scene,true);
+        for(const auto &item:scene.sprites) {
+            const auto &s=item.source;const auto &r=item.fixed16;
+            if(r.width<=0 || r.height<=0 || s.width<=0 || s.height<=0)continue;
+            if(const auto descriptor=missing(unsigned(s.texture))) {
+                *cold={unsigned(s.texture),descriptor};
+                break;
+            }
+        }
+        return 2;
+    }
     const bool wide_child = !is_root && capture_view.widescreen;
     const int origin_x=int(fx/16-1728), origin_y=int(fy/16-1824);
     const int canvas_y = is_root ? 0 : child_canvas_y;
@@ -1294,6 +1323,74 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     pointer.generation=pointer_serial;pointer_draw=pointer;pointer_binding=b;
     pointer_pending_draw=pointer_ready;
     return 2;
+}
+
+// A cold named resource can yield during I/O or allocation. Keep the
+// continuation entirely on the EE stack, not in a C++ frame or host cache.
+// The callee gets a normal outgoing argument area below our saved registers.
+constexpr unsigned chrome_load_resume=0x1163e4, chrome_load_magic=0x43544c44;
+struct alignas(16) ChromeLoadFrame {
+    unsigned marker{},index{},descriptor{},original_sp{};
+    Reg128 registers[32],hi,lo;
+    std::uint32_t f[32],sa{},facc{},fcr31{};
+};
+constexpr unsigned chrome_load_home=32,chrome_load_bytes=chrome_load_home+sizeof(ChromeLoadFrame);
+static_assert(chrome_load_bytes%16==0);
+
+void restore_chrome_load(Cpu &c,const PageBinding &b,ChromeColdDescriptor missing) {
+    if(c.r[31].d[0]!=chrome_load_resume)return;
+    const auto sp=c.r[29].w[0];
+    if(c.r[29].d[0]!=sp || (sp&15u) || !span(sp,chrome_load_bytes+48) ||
+       read<unsigned>(sp+chrome_load_home)!=chrome_load_magic)
+        throw std::runtime_error("Invalid native System texture continuation");
+    const auto saved=read<ChromeLoadFrame>(sp+chrome_load_home);
+    if(saved.original_sp!=sp+chrome_load_bytes ||
+       saved.registers[29].d[0]!=saved.original_sp ||
+       saved.registers[16].d[0]!=c.r[16].d[0] ||
+       saved.registers[19].d[0]!=c.r[19].d[0] ||
+       c.r[28].d[0]!=b.global_pointer ||
+       read<std::uint64_t>(saved.original_sp+32)!=b.native_list_caller)
+        throw std::runtime_error("Native System texture continuation owner changed");
+    write(sp+chrome_load_home,0u);
+    std::memcpy(c.r,saved.registers,sizeof c.r);
+    std::memcpy(c.f,saved.f,sizeof c.f);
+    c.hi=saved.hi;c.lo=saved.lo;c.sa=saved.sa;c.facc=saved.facc;c.fcr31=saved.fcr31;
+    // Do not restore budget, PC, or timing/coprocessor state: the real source
+    // loader and scheduler have run. A failed parse must not retry forever.
+    if(missing(saved.index))
+        throw std::runtime_error("Native System named texture did not load: index="+std::to_string(saved.index));
+}
+}
+
+int draw_native_list(Cpu &c,const PageBinding &b) {return draw_native_list_impl(c,b,nullptr);}
+
+bool prepare_native_list_texture(Cpu &c,const PageBinding &b) {
+    const auto missing=chrome_cold_descriptor.load(std::memory_order_acquire);
+    if(!missing)return false; // controlled renderer fixtures have no resource ingress
+    restore_chrome_load(c,b,missing);
+    ChromeLoadRequest request;
+    if(draw_native_list_impl(c,b,&request)!=2 || !request.descriptor)return false;
+    // The pinned named-loader ABI consumes a descriptor with its registered
+    // path at +40, before the parser commits +82. Never invent missing pixels.
+    if(!span(request.descriptor,320))
+        throw std::runtime_error("Invalid native System texture descriptor");
+    const auto name=ram_c_string(request.descriptor+40,40);
+    if(name.empty() || name.size()>=40)
+        throw std::runtime_error("Native System texture has no registered source: index="+std::to_string(request.index));
+    const auto sp=c.r[29].w[0];
+    if(sp<chrome_load_bytes || sp-chrome_load_bytes<b.stack_floor ||
+       !span(sp-chrome_load_bytes,chrome_load_bytes))
+        throw std::runtime_error("Native System texture loader stack exhausted");
+    ChromeLoadFrame saved{};
+    saved.marker=chrome_load_magic;saved.index=request.index;saved.descriptor=request.descriptor;saved.original_sp=sp;
+    std::memcpy(saved.registers,c.r,sizeof c.r);
+    std::memcpy(saved.f,c.f,sizeof c.f);
+    saved.hi=c.hi;saved.lo=c.lo;saved.sa=c.sa;saved.facc=c.facc;saved.fcr31=c.fcr31;
+    const auto next_sp=sp-chrome_load_bytes;
+    write(next_sp+chrome_load_home,saved);
+    c.r[29].sd[0]=next_sp;c.r[4].sd[0]=request.descriptor;
+    // The AOT call_true owns the return address and any scheduler unwind.
+    return true;
 }
 
 void release_page(Cpu &c, const PageBinding &b) {
