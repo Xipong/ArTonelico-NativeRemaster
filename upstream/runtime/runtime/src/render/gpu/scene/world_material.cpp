@@ -57,7 +57,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
     const auto &material=*node.material;
     const auto &raster=material.authored;
     pc_material::Inputs inputs{.dual_source=g_gpu.pc_dual_source};
-    pc_material::AlphaRange atlas_alpha;
+    bool exact_texel_filter=false;
     bool only_zero_can_fail=false;
     pc_material::AlphaRange point_ink;
     if (raster.needs_opacity()) {
@@ -88,10 +88,19 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
                 pc_material::coverage(raster.alpha,raster.reference,opaque)==1;
             if(node.source.native_image && !material.setup[41])point_ink=opaque;
         }
-        if (material.atlas_alpha.known && raster.alpha_fail==1 &&
-            !sample.program && !state.floor_info[0] &&
-            sample.pose.uv_transform==std::array{1.f,1.f,0.f,0.f})
-            atlas_alpha=pc_material::shaded_alpha(raster,material.atlas_alpha,vertices,tint);
+        // The source chart already includes every addressed bilinear neighbor.
+        // Use that same opacity interval for blending and coverage: unrelated
+        // overbright cells cannot make this cell inspect the destination.
+        // A moved UV chart or a different image must use its whole-view bound.
+        if (material.atlas_alpha.known && !sample.program && !state.floor_info[0] &&
+            sample.pose.uv_transform==std::array{1.f,1.f,0.f,0.f} &&
+            texture==material.texture && node.source.native_image==material.native_image &&
+            !node.sampled_surface && !node.source.replacement) {
+            inputs.source_alpha=pc_material::shaded_alpha(raster,material.atlas_alpha,vertices,tint);
+            // Removing a now-uniform alpha gate must retain the original
+            // discrete filter, including its rounding of color and opacity.
+            exact_texel_filter=true;
+        }
     }
     if (raster.needs_rgb()) {
         const bool bounded_fog=(state.floor_info[0] || sample.program || node.mesh->byte_fog) &&
@@ -100,6 +109,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             sample.pose.tint,bounded_fog);
     }
     auto proof=pc_material::prove(raster,inputs);
+    proof.exact_texel_filter=exact_texel_filter;
     proof.zero_only_failure=only_zero_can_fail;
     if (proof.coverage_outcome==-1 && point_ink.known) {
         const int transparent=pc_material::passes_alpha(raster.alpha,0,raster.reference);
@@ -108,17 +118,6 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         else if (!transparent && ink==1) {
             proof.zero_only_failure=true;
             proof.unit_only_pass=point_ink==pc_material::AlphaRange::constant(128);
-        }
-    }
-    if (proof.coverage_outcome==-1 && atlas_alpha.known) {
-        proof.atlas_coverage=pc_material::coverage(raster.alpha,raster.reference,atlas_alpha);
-        // A palette may have overbright entries elsewhere. This original
-        // cell's entire filter footprint, including its neighbours, is zero.
-        if (proof.atlas_coverage==0 && !atlas_alpha.maximum && raster.color_mask==7 &&
-            raster.blend_a==0 && raster.blend_b==1 && raster.blend_c==0 && raster.blend_d==1 &&
-            node.sampled_texture()==material.texture && node.source.native_image==material.native_image && !node.source.replacement) {
-            proof.zero_source_weight=true;
-            proof.bounded_source_weight=true;
         }
     }
     if (source) preparation.source_pc_proof=proof;

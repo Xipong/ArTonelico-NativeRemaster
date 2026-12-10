@@ -2652,9 +2652,15 @@ void atlas_framebuffer_only_coverage() {
     for (unsigned y=0;y<texture_height;++y) for (unsigned x=0;x<texture_width;++x)
         indices[y*texture_width+x]=x>=24 ? 3u : x<8 || (x>=16 && x<24 && y<8) ? 1u : 2u;
     std::array<unsigned,256> entries{};
-    entries[1]=opaque;entries[2]=fringe;entries[3]=0x00684828u;
     constexpr unsigned depth_format=0x3au; // Z16S, as in the field source.
-    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<4;++block) {
+    for (const bool overbright_elsewhere:{false,true})
+    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<(overbright_elsewhere ? 2u : 4u);++block) {
+        entries[1]=opaque;
+        // The extra image cells require signed blending, but neither tested
+        // chart can address them. Choose a quarter-opacity RGB contribution
+        // with integral bytes so all three planes can compare exactly.
+        entries[2]=overbright_elsewhere ? 0x20897761u : fringe;
+        entries[3]=overbright_elsewhere ? 0xc0684828u : 0x00684828u;
         initialize(PSMCT24,width,height,depth_format);
         gpu::publish_image({{image,0,0},texture_width,texture_height,format,indices});
         gpu::publish_image({{palette,0,0},256,1,PSMCT32,
@@ -2719,23 +2725,46 @@ void atlas_framebuffer_only_coverage() {
                 std::cout<<"QMAP_SUPPORT left="<<left_edge<<" draws="<<issued<<" reference="<<reference_calls<<'\n';
             }
         }
-        const auto before=world_raster_draws;
-        measure_world=true;
-        const auto actual=render({draw});
-        measure_world=false;
+        const auto before=world_raster_draws,pc_before=pc_material_draws,copies_before=world_color_copies;
+        measure_world=pc_track_materials=true;
+        queue(draw);
+        const auto actual=read_exact_planes(encode(),*SC.target().gen);
+        measure_world=pc_track_materials=false;
         const auto draws=world_raster_draws-before;
+        if(overbright_elsewhere)
+            need(pc_material_draws>pc_before && world_color_copies==copies_before,
+                 "bounded atlas cell uses attachment blending without a destination snapshot");
 
         // Feed the same sampler and texels through a source without the Qmap
         // coverage proof. That route keeps both outcomes for exact comparison.
+        const auto qualified=draw;
         draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
-        const auto before_reference=world_raster_draws;
+        const auto before_reference=world_raster_draws,reference_copies=world_color_copies;
         measure_world=true;
-        const auto baseline=render({draw});
+        queue(draw);
+        const auto baseline=read_exact_planes(encode(),*SC.target().gen);
         measure_world=false;
         const auto reference_draws=world_raster_draws-before_reference;
+        if(overbright_elsewhere)
+            need(world_color_copies>reference_copies,"unqualified atlas reference keeps signed framebuffer feedback");
         if(block==3)need(!draws,"fully transparent atlas cell issued raster work");
-        need(actual.color==baseline.color && actual.depth==baseline.depth,
-             "atlas metadata must not change RGBA8 or D32");
+        need(actual==baseline,"atlas metadata must not change RGBA8, R32 or D32");
+        if(overbright_elsewhere && format==0x1bu && !block) {
+            auto moved=qualified;
+            moved.source.instance=1002;moved.source.frame=2;
+            moved.source.uv_transform[2]=24.f;
+            const auto copies=world_color_copies;
+            measure_world=true;
+            queue(moved);
+            const auto changed=read_exact_planes(encode(),*SC.target().gen);
+            measure_world=false;
+            need(world_color_copies>copies,"moving the UV chart revokes its bounded attachment material");
+            moved.source.resource=1003;moved.source.instance=1003;moved.source.atlas_cell.reset();
+            queue(moved);
+            const auto unqualified=read_exact_planes(encode(),*SC.target().gen);
+            need(changed==unqualified && changed.color!=actual.color,
+                 "moved UVs retain signed overbright blending and exact depth");
+        }
         if (block!=2) {
             leaf.color=entries[block==0 ? 1 : block==1 ? 2 : 3];
             oracle(actual,std::span(&leaf,1),PSMCT24,"sealed atlas FB_ONLY retains exact color and depth",0);
@@ -2754,7 +2783,8 @@ void atlas_framebuffer_only_coverage() {
                      return std::abs(a-b)<=1;
                  }),"outside bilinear atlas row still affects the original RGB and depth gate");
         }
-        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth, draws="<<draws
+        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" unrelated_overbright="<<overbright_elsewhere
+                 <<" exact RGBA and depth, draws="<<draws
                  <<" reference_draws="<<reference_draws<<'\n';
     }
 }
