@@ -556,9 +556,16 @@ void irregular_clip_timing() {
     const auto check=[&](std::int64_t ns,double cursor) {
         ps2::scene_source::WorldDraw draw;
         draw.animation=publication;draw.animation_joint=0;
+        auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+        auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
+        skin->joints[0]={publication,0,identity,{41,-1}};
+        program->skin=skin;draw.program=program;
         const auto result=ps2::visual_state::evaluate(draw,{41,ns});
         near(result.model[3][0],double(ns)/1.e7+cursor,
              "scene sample did not follow the observed cursor interval");
+        if(!result.skin)throw std::runtime_error("missing sampled skin");
+        near((*result.skin)[0][3][0],result.model[3][0],
+             "skin and model did not share the observed cursor");
     };
     struct Key { std::int64_t ns; Word frame; };
     constexpr Key keys[]={{0,0},{33'333'333,1},{41'666'666,2},
@@ -580,14 +587,16 @@ void irregular_clip_timing() {
         check(a.ns+(b.ns-a.ns)/2,
               a.frame+double((b.ns-a.ns)/2)/double(b.ns-a.ns)*(b.frame-a.frame));
     }
+    // Two forward callbacks may share one publication timestamp. Keep
+    // the previous distinct endpoint and traverse both observed steps.
+    publish(5,116'666'667);
+    publish(6,116'666'667);
+    check(108'333'333,4.+2.*8'333'333/16'666'667);
+    check(116'666'667,6);
     // A real cursor seek is still an authored cut, not a long interpolation.
-    publish(20,116'666'667);
-    check(116'666'667,20);
-    const auto before=ps2::visual_state::evaluate([&]{
-        ps2::scene_source::WorldDraw draw;draw.animation=publication;return draw;
-    }(),{41,108'333'333});
-    near(before.model[3][0],108'333'333/1.e7+4.+8'333'333*60./1.e9,
-         "seek changed the preceding clip before activation");
+    publish(20,133'333'334);
+    check(133'333'334,20);
+    check(125'000'000,6.+8'333'333*60./1.e9);
 }
 
 void early_publication() {
