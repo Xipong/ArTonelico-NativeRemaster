@@ -951,6 +951,93 @@ void stock_model_address_pixels(bool ordered=false) {
         "PASS unlit HiP stock sampler matches every GS address pair for point, hardware and alpha-tested bilinear.");
 }
 
+void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
+    if (!g_gpu.covered_field_module || !g_gpu.map_ordered_local) return;
+    const auto same=[](const Pixels &a,const Pixels &b) {
+        return a.color==b.color && a.exact==b.exact &&
+            std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
+    };
+    initialize(PSMCT24,width,height,PSMZ16);
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x554e49464f52ull;
+    constexpr std::array<std::uint8_t,8> indices{0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe};
+    gpu::publish_image({{image,0,0},1u<<log_width,1u<<log_height,PSMT4,indices});
+    enum class Texture { solid,alpha,mixed };
+    // Keep the first texel unchanged while revoking each stronger certificate,
+    // then republish the original image under the same palette identity.
+    for (auto texture:{Texture::solid,Texture::alpha,Texture::mixed,Texture::solid}) {
+        std::array<unsigned,16> palette{};
+        constexpr std::array alpha{128u,0u,64u,65u,127u,1u,32u,96u};
+        for (unsigned i=0;i<palette.size();++i) {
+            const auto rgb=texture==Texture::mixed && i ? (i*0x0d0409u) : 0x2137e9u;
+            palette[i]=((texture==Texture::solid ? 128u : alpha[i%alpha.size()])<<24)|rgb;
+        }
+        gpu::publish_image({{image+1,0,0},16,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+        for (unsigned mode:{1u,2u}) for (unsigned uv_case=0;uv_case<6;++uv_case) {
+            Layer layer;layer.blend=Blend::over;layer.alpha_test=true;layer.alpha_fail=1;
+            layer.reference=mode==1 ? 65 : 129;
+            auto item=recipe(layer,PSMCT24,0x554e00+16*mode+uv_case,PSMZ16);
+            item.source.prim|=16u;item.state.prim=item.source.prim;
+            item.source.image_source={image,0,0};
+            item.source.palette_source={{image+1,0,0},0,16,0,0,scene_source::PaletteSource::Order::linear};
+            auto &ctx=item.state.ctx[0];
+            ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT4)<<20)|
+                (std::uint64_t(log_width)<<26)|(std::uint64_t(log_height)<<30)|(1ull<<34);
+            ctx.tex1=(1u<<5)|(1u<<6);ctx.clamp=0;
+            auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            for (auto &v:geometry->vertices) {
+                const auto [u,w]=v.uv;
+                const float opacity=(mode==1 ? 127.f : 254.f)*u+.999f;
+                v.extra={141.f,97.f,183.f,opacity};
+                switch (uv_case) {
+                case 0: v.uv={4*u-1.1875f,3*w-2.125f};break;
+                case 1: v.uv={u-.125f,w-.125f};break;
+                case 2: v.uv={-.125f,-.125f};break;
+                case 3: v.uv={std::nextafter(-.125f,-1.f),std::nextafter(.875f,1.f)};break;
+                case 4: v.uv={1048576.f+u,-1048576.f+w};break;
+                default:v.uv={3*u-.1875f,-4*w+1.0625f};v.q=.75f+.25f*u;break;
+                }
+            }
+            item.source.geometry=geometry;
+            const auto draw=[&](unsigned program,bool paired=true) {
+                auto model=std::make_shared<scene_source::WorldModelState>();
+                model->program=program;model->camera=model->normal=identity;
+                model->clip={0,0,0,1000000};model->color={1,1,1,1};
+                item.source.program=std::move(model);item.source.instance+=1;
+                const auto roster=g_gpu.paired_roster_layout;
+                if (!paired)g_gpu.paired_roster_layout=nullptr;
+                const auto paired_before=paired_repeat_draws[mode],prepared_before=prepared_vertex_draws[mode];
+                const auto node=queue(item);measure_world=true;
+                const auto encoder=encode();measure_world=false;
+                g_gpu.paired_roster_layout=roster;
+                if (program==6) {
+                    need(bool(node->material->uniform_texel_buffer)==(texture!=Texture::mixed),
+                         "repeat feedback follows the current decoded palette certificate");
+                    if (roster && g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                        need((paired_repeat_draws[mode]>paired_before)==paired,
+                             "uniform repeat exercises paired coverage and signed feedback");
+                        if(g_gpu.paired_vertex_layout)
+                            need((prepared_vertex_draws[mode]>prepared_before)==paired,
+                                 "uniform repeat exercises prepared vertices for both feedback modes");
+                    }
+                }
+                return read_exact_planes(encoder,*SC.target().gen);
+            };
+            const auto reference=draw(8),actual=draw(6);
+            need(same(actual,reference),"uniform repeat seams, finite large ST and fractional alpha preserve RGBA8/R32/D32");
+            if (uv_case==0) {
+                need(std::ranges::any_of(actual.exact,[](auto z){return z!=0;}) &&
+                     std::ranges::any_of(actual.color,[](auto color){return color!=background;}),
+                     "uniform repeat comparison paints color and accepted depth");
+                need(same(draw(6,false),reference),
+                     "fallback ordered coverage and map repeat sampling retain all three planes");
+            }
+        }
+    }
+    std::printf("PASS uniform repeat feedback %ux%u: palette revisions, wrap seams, large ST/Q and exact alpha thresholds.\n",
+                1u<<log_width,1u<<log_height);
+}
+
 void repeat_modulate_pixels(unsigned depth_format) {
     initialize(PSMCT24,width,height,depth_format);
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x524550454154ull;
@@ -3760,6 +3847,8 @@ void pixels() {
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
     model_pixels();
+    for (const auto extent:{std::array{2u,2u},std::array{0u,4u},std::array{4u,0u}})
+        uniform_repeat_feedback_pixels(extent[0],extent[1]);
     for (auto depth:{PSMZ16,PSMZ24,PSMZ32}) repeat_modulate_pixels(depth);
     opaque_repeat_over_snapshot();
     unlit_depth_bound_pixels();

@@ -144,8 +144,8 @@ const RASTER_FIELD_INPUT: Bindings = &[
     (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
 ];
 const RASTER_PAIRED_INPUT: Bindings = &[
-    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
-    (2, 1, "INPUT_ATTACHMENT"),
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (2, 0, "INPUT_ATTACHMENT"), (2, 1, "INPUT_ATTACHMENT"),
 ];
 const SCREEN_TRANSFORM: Bindings = &[(0, 2, "UNIFORM_BUFFER")];
 const SOLID_SCREEN_TRANSFORM: Bindings = &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")];
@@ -270,7 +270,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("RasterCoveredField", &[
         shader("fs_covered_field", "raster_covered_field.frag", RASTER_FIELD_INPUT),
         shader("fs_covered_unlit_repeat", "raster_covered_unlit_repeat.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 6, "INPUT_ATTACHMENT"),
         ])
             .from_source("raster_covered_field.frag", &["AT1_COVERED_REPEAT"]),
         shader("fs_covered_unlit_stock", "raster_covered_unlit_stock.frag", &[
