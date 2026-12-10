@@ -92,6 +92,13 @@ float signed_coefficient(float value, bool positive) {
     return uintBitsToFloat(floatBitsToUint(value)^(positive ? 0u : 0x80000000u));
 }
 vec2 sprite_local(vec2 corner) {
+    // Only the interior of a compatible axis-aligned translation uses this
+    // mode. The same unit quad and UVs are retained; all source modes below
+    // continue to reproduce the original integer corner arithmetic.
+    if(sprite.params.w==-1.0) {
+        vec2 signs=mix(vec2(-1.0),vec2(1.0),greaterThan(corner,vec2(0.0)));
+        return vec2(sprite.x.x,sprite.y.x)+vec2(sprite.x.y,sprite.y.z)*signs;
+    }
     if(sprite.params.w==0.0) {
         ivec2 signs=mix(ivec2(-1),ivec2(1),greaterThan(corner,vec2(0.0)));
         return vec2(sprite.axis.xy+sprite.axis.zw*signs);

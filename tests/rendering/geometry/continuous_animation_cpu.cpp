@@ -362,6 +362,57 @@ void hierarchy() {
     near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
 }
 
+void compound_procedural_rotation() {
+    // Different Euler triples can encode the same local orientation. A
+    // visual pose must not invent a turn between two such source poses.
+    constexpr double pi=std::numbers::pi_v<double>;
+    constexpr ps2::scene_source::VisualTime begin{39,0},end{39,16'666'667};
+    const auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{
+        {0,~0u,{}},{1,0,{}}});
+    const LocalJoint rest{{0,0,0,1},{0,0,0,0},{1,1,1,0}};
+    std::vector<LocalJoint> from(2,rest);
+    from[1].translation[0]=2;
+    for(unsigned order:{64u,128u,256u,512u,1024u,2048u}) {
+        for(bool equivalent:{false,true}) {
+            auto to=from;
+            to[0].euler=equivalent ? Vector{float(pi),float(pi),float(pi),0} :
+                Vector{float(pi/2),float(pi/2),0,0};
+            const auto first=compose_joint(from[0],{},identity,identity,order);
+            const auto last=compose_joint(to[0],{},identity,identity,order);
+            const auto child=compose_joint(to[1],{},last.world,last.normal,order);
+            const auto pose=std::make_shared<VisualSkeletonPose>(topology,to,
+                std::vector<JointTransform>{last,child},identity,order,AnimationClock{},end,
+                std::nullopt,from,begin);
+            ps2::scene_source::WorldDraw draw;
+            draw.animation=pose;draw.animation_joint=0;
+            auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+            auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
+            skin->joints[0]={pose,1,identity,{39,-1}};
+            program->skin=skin;draw.program=program;
+            for(unsigned step=0;step<=8;++step) {
+                const auto time=end.time_ns*step/8;
+                const auto result=ps2::visual_state::evaluate(draw,{39,time});
+                if(!result.skin)throw std::runtime_error("compound rotation lost its child skin");
+                const auto &m=result.model;
+                if(step==0 && m!=first.world)throw std::runtime_error("left procedural pose changed");
+                if(step==8 && m!=last.world)throw std::runtime_error("right procedural pose changed");
+                if(step==8 && (*result.skin)[0]!=child.world)throw std::runtime_error("right skin pose changed");
+                const auto expected_angle=equivalent ? 0. : (2*pi/3)*double(time)/end.time_ns;
+                near(m[0][0]+m[1][1]+m[2][2],1.+2.*std::cos(expected_angle),
+                     "compound procedural orientation did not follow one shortest arc");
+                const auto &p=(*result.skin)[0][3];
+                near(std::sqrt(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]),2,
+                     "compound procedural rotation changed child bone length");
+                if(equivalent) {
+                    near(p[0],2,"equivalent Euler endpoints invented a child swing");
+                    near(p[1],0,"equivalent Euler endpoints invented a child swing");
+                    near(p[2],0,"equivalent Euler endpoints invented a child swing");
+                }
+            }
+        }
+    }
+}
+
 void parent_coefficients() {
     constexpr ps2::scene_source::VisualTime first{9,0},last{9,100};
     auto turn=identity;
@@ -504,11 +555,25 @@ void clip_events() {
     }
     publish(b,1,3*tick);at(2*tick+tick/2,125.5,"continued clip lost its activation history");
     publish(b,1,4*tick,true);
-    at(3*tick+tick/2,136.5,"forced clock paused before its authored event");
+    // An observed 1 -> 1 interval has no clip movement. Predicting a
+    // forward step here makes the model move backwards at the pause key.
+    for(unsigned phase=0;phase<=16;++phase) {
+        const auto ns=3*tick+phase*tick/16;
+        at(ns,101.+double(ns)*10./tick,"forced clock hold invented a clip step");
+    }
+    const auto paused=publication;
     at(4*tick,141,"forced clock pause lost its source pose");
+    at(4*tick+tick/4,141,"paused extrapolation advanced an unpublished cursor");
     publish(b,2,5*tick,true);
-    at(4*tick+tick/2,146,"forced clock resumed before its authored event");
+    // A real consecutive cursor advance after a hold is not a seek.
+    for(unsigned phase=0;phase<=16;++phase) {
+        const auto ns=4*tick+phase*tick/16;
+        at(ns,101.+double(ns-4*tick)/tick+double(ns)*10./tick,
+           "forced clock resume jumped instead of following the observed step");
+    }
     at(5*tick,152,"forced clock resume lost its source pose");
+    paused->sample(3*tick+tick/2,0,world,normal);
+    near(world[3][0],136,"resume changed a retained hold publication");
     publish(b,8,6*tick);
     at(5*tick+tick/2,157.5,"seek rewrote the preceding animation interval");
     at(6*tick,168,"seek activation did not select the new cursor");
@@ -525,6 +590,78 @@ void clip_events() {
     if(!old_a.expired())throw std::runtime_error("animation events retained data outside the supported history");
     publish(c,0,0,false,8);
     at(0,200,"new timeline reused a previous epoch's animation event");
+}
+
+void irregular_clip_timing() {
+    // Drive the same hierarchy publication and scene-sampling path used by
+    // retained meshes. The source cursor advances at irregular intervals;
+    // output time must not introduce a 60 Hz sawtooth into the local pose.
+    auto track=translation(Interpolation::linear);
+    track.times={0,120};track.set_keys({{0,0,0,1},{120,0,0,1}});
+    const auto clip=std::make_shared<const AnimationClip>(std::vector{track},1);
+    const auto order=std::make_shared<const SkeletonTopology>(
+        std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    SkeletonEvents events;
+    AnimationClock clock;
+    std::shared_ptr<const ps2::scene_source::WorldAnimation> publication;
+    ps2::scene_source::VisualTime previous{41,0};
+    auto root=identity;
+    const auto publish=[&](Word frame,std::int64_t ns) {
+        const ps2::scene_source::VisualTime time{41,ns};
+        auto parent=identity;parent[3][0]=float(double(ns)/1.e7);
+        const ParentMotion motion{previous,time,root,parent};
+        clock.publish(clip,frame,time,false);
+        std::vector<LocalJoint> local{initial()};clip->sample(frame,local);
+        auto exact=identity;exact[3][0]=parent[3][0]+local[0].translation[0];
+        auto pose=std::make_shared<VisualSkeletonPose>(order,local,
+            std::vector<JointTransform>{{exact,identity}},parent,0,clock,time,motion);
+        publication=events.publish(std::move(pose),clock,time,motion,false);
+        previous=time;root=parent;
+    };
+    const auto check=[&](std::int64_t ns,double cursor) {
+        ps2::scene_source::WorldDraw draw;
+        draw.animation=publication;draw.animation_joint=0;
+        auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+        auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
+        skin->joints[0]={publication,0,identity,{41,-1}};
+        program->skin=skin;draw.program=program;
+        const auto result=ps2::visual_state::evaluate(draw,{41,ns});
+        near(result.model[3][0],double(ns)/1.e7+cursor,
+             "scene sample did not follow the observed cursor interval");
+        if(!result.skin)throw std::runtime_error("missing sampled skin");
+        near((*result.skin)[0][3][0],result.model[3][0],
+             "skin and model did not share the observed cursor");
+    };
+    struct Key { std::int64_t ns; Word frame; };
+    constexpr Key keys[]={{0,0},{33'333'333,1},{41'666'666,2},
+                          {61'666'666,3},{86'666'666,3},{100'000'000,4}};
+    publish(keys[0].frame,keys[0].ns);
+    for(unsigned i=1;i<std::size(keys);++i) {
+        const auto a=keys[i-1],b=keys[i];
+        publish(b.frame,b.ns);
+        for(unsigned rate:{120u,144u,165u,240u}) {
+            for(std::int64_t output=0;;++output) {
+                const auto ns=output*1'000'000'000/rate;
+                if(ns>b.ns)break;
+                if(ns<a.ns)continue;
+                const auto alpha=double(ns-a.ns)/double(b.ns-a.ns);
+                check(ns,a.frame+alpha*double(b.frame-a.frame));
+            }
+        }
+        check(a.ns,a.frame);check(b.ns,b.frame);
+        check(a.ns+(b.ns-a.ns)/2,
+              a.frame+double((b.ns-a.ns)/2)/double(b.ns-a.ns)*(b.frame-a.frame));
+    }
+    // Two forward callbacks may share one publication timestamp. Keep
+    // the previous distinct endpoint and traverse both observed steps.
+    publish(5,116'666'667);
+    publish(6,116'666'667);
+    check(108'333'333,4.+2.*8'333'333/16'666'667);
+    check(116'666'667,6);
+    // A real cursor seek is still an authored cut, not a long interpolation.
+    publish(20,133'333'334);
+    check(133'333'334,20);
+    check(125'000'000,6.+8'333'333*60./1.e9);
 }
 
 void early_publication() {
@@ -645,6 +782,6 @@ void same_time_publications() {
 }
 int main() {
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();early_publication();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();irregular_clip_timing();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }
