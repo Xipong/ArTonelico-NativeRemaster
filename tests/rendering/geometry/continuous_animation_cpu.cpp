@@ -595,15 +595,16 @@ void clip_events() {
 void visual_clip_transitions() {
     constexpr std::int64_t tick=ps2::scene_source::nominal_tick_ns;
     constexpr auto duration=PoseTransition::duration_ns;
-    const auto clip=[](float x,float angle,float scale,bool step=false) {
+    const auto clip=[](float x,float angle,float scale,bool step=false,
+                       float dx=1.f,float da=0.f,float ds=0.f) {
         auto position=translation(step ? Interpolation::step : Interpolation::linear);
-        position.times={0,120};position.set_keys({{x,0,0,1},{x+120,0,0,1}});
+        position.times={0,120};position.set_keys({{x,0,0,1},{x+120*dx,0,0,1}});
         auto rotation=translation(Interpolation::linear);
         rotation.group={false,true,false};rotation.times={0,120};
-        rotation.set_keys({{0,0,angle,0},{0,0,angle,0}});
+        rotation.set_keys({{0,0,angle,0},{0,0,angle+120*da,0}});
         auto size=translation(Interpolation::linear);
         size.group={false,false,true};size.times={0,120};
-        size.set_keys({{scale,scale,scale,0},{scale,scale,scale,0}});
+        size.set_keys({{scale,scale,scale,0},{scale+120*ds,scale+120*ds,scale+120*ds,0}});
         return std::make_shared<AnimationClip>(std::vector{position,rotation,size},1);
     };
     const auto a=clip(0,0,1),b=clip(20,1,2),c=clip(40,-.5f,1.5f),step=clip(90,0,1,true);
@@ -659,7 +660,7 @@ void visual_clip_transitions() {
     const auto eased=sample(middle,true);
     const auto frame=double(middle-start)/tick;
     near(eased.model[3][0],double(middle)/tick+20+frame-9,"pose delta did not decay over absolute game time");
-    near(std::hypot(eased.model[0][0],eased.model[0][1]),1.5,"scale transition did not preserve positive basis");
+    near(std::hypot(eased.model[0][0],eased.model[0][1]),std::sqrt(2.),"scale transition did not preserve positive log-scale basis");
     near(std::atan2(eased.model[0][1],eased.model[0][0]),.5,"rotation transition did not follow shortest local arc");
     publish(b,3,5*tick);
     const auto end=sample(5*tick,true),plain=sample(5*tick,false);
@@ -681,6 +682,58 @@ void visual_clip_transitions() {
     near(sample(9*tick,true).model[3][0],99,"authored stepped translation was blended");
     publish(b,0,0,true,52);
     near(sample(0,true).model[3][0],20,"new epoch inherited a prior transition");
+
+    // Zero pose difference but opposite velocities: a displacement-only
+    // blend would decide there is nothing to reconstruct. A trajectory
+    // bridge must preserve the outgoing derivative and join the incoming
+    // derivative at its far end, including orientation and positive scale.
+    const auto outgoing=clip(0,0,1,false,2.f,.08f,.02f);
+    const auto incoming=clip(4,.16f,1.04f,false,-1.f,-.04f,.01f);
+    publish(outgoing,0,0,true,53);
+    publish(outgoing,1,tick,false,53);
+    const auto change=2*tick;
+    constexpr std::int64_t probe=250'000;
+    const auto local=[&](std::int64_t ns) {
+        const auto m=sample(ns,true).model;
+        return std::array<double,3>{double(m[3][0])-double(ns)/tick,
+            std::atan2(double(m[0][1]),double(m[0][0])),
+            std::hypot(double(m[0][0]),double(m[0][1]))};
+    };
+    // Parent placement is held outside its known keys. Probe the actual
+    // outgoing local channels directly at the retained root instead.
+    const auto previous_pose=sample(change-probe,true).model;
+    const auto previous_x=double(previous_pose[3][0])-1.;
+    const auto previous_angle=std::atan2(double(previous_pose[0][1]),double(previous_pose[0][0]));
+    const auto previous_scale=std::hypot(double(previous_pose[0][0]),double(previous_pose[0][1]));
+    publish(incoming,0,change,false,53);
+    publish(incoming,1,3*tick,false,53);
+    const auto first=local(change),next=local(change+probe);
+    near(float(first[0]),4,"velocity bridge changed equal endpoint translation");
+    near(float(first[1]),.16,"velocity bridge changed equal endpoint rotation");
+    near(float(first[2]),1.04,"velocity bridge changed equal endpoint scale");
+    const auto check_velocity=[](double before,double after,double expected,const char *label) {
+        if(std::abs(after-before)>std::abs(expected)*.06+2.e-5)
+            throw std::runtime_error(label);
+    };
+    check_velocity(first[0]-previous_x,next[0]-first[0],2.*probe/tick,
+        "translation derivative snapped at clip switch");
+    check_velocity(first[1]-previous_angle,next[1]-first[1],.08*probe/tick,
+        "angular derivative snapped at clip switch");
+    check_velocity(first[2]-previous_scale,next[2]-first[2],.02*probe/tick,
+        "scale derivative snapped at clip switch");
+    publish(incoming,2,4*tick,false,53);
+    const auto quarter=local(change+duration/4);
+    const double phase=.25,frame4=double(duration/4)/tick;
+    const double h10=phase*(1-phase)*(1-phase);
+    near(float(quarter[0]),4-frame4+3.*duration/tick*h10,
+        "intermediate translation did not follow fitted Hermite trajectory");
+    publish(incoming,3,5*tick,false,53);
+    const auto finish=change+duration;
+    const auto left=local(finish-probe),right=local(finish);
+    const auto expected=sample(finish,false);
+    if(sample(finish,true).model!=expected.model)throw std::runtime_error("velocity bridge missed authored endpoint");
+    check_velocity(right[0]-left[0],-double(probe)/tick,double(probe)/tick,
+        "translation derivative snapped at bridge end");
 }
 
 void irregular_clip_timing() {
