@@ -153,6 +153,10 @@ const CT24_SPRITE: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
     (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"),
 ];
+const CT24_LOCAL: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (1, 6, "INPUT_ATTACHMENT"),
+];
 
 include!("shader_fixtures.rs");
 
@@ -217,10 +221,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("material_nonzero.frag", &["AT1_LOCAL_COLOR"]),
     ]),
     ("Ct24Local", &[
-        shader("fs_ct24_local", "ct24_local.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (1, 6, "INPUT_ATTACHMENT"),
-        ]).from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
+        shader("fs_ct24_local", "ct24_local.frag", CT24_LOCAL)
+            .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
+        shader("fs_ct24_local_depth", "ct24_local_depth.frag", CT24_LOCAL)
+            .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL", "AT1_CT24_DEPTH"]),
     ]),
     ("RasterMaterial", &[
         raster("fs", "raster_rgba_depth.frag", RASTER_MATERIAL, &[INTEGER_Z]),
