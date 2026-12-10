@@ -555,11 +555,25 @@ void clip_events() {
     }
     publish(b,1,3*tick);at(2*tick+tick/2,125.5,"continued clip lost its activation history");
     publish(b,1,4*tick,true);
-    at(3*tick+tick/2,136.5,"forced clock paused before its authored event");
+    // An observed 1 -> 1 interval has no clip movement. Predicting a
+    // forward step here makes the model move backwards at the pause key.
+    for(unsigned phase=0;phase<=16;++phase) {
+        const auto ns=3*tick+phase*tick/16;
+        at(ns,101.+double(ns)*10./tick,"forced clock hold invented a clip step");
+    }
+    const auto paused=publication;
     at(4*tick,141,"forced clock pause lost its source pose");
+    at(4*tick+tick/4,141,"paused extrapolation advanced an unpublished cursor");
     publish(b,2,5*tick,true);
-    at(4*tick+tick/2,146,"forced clock resumed before its authored event");
+    // A real consecutive cursor advance after a hold is not a seek.
+    for(unsigned phase=0;phase<=16;++phase) {
+        const auto ns=4*tick+phase*tick/16;
+        at(ns,101.+double(ns-4*tick)/tick+double(ns)*10./tick,
+           "forced clock resume jumped instead of following the observed step");
+    }
     at(5*tick,152,"forced clock resume lost its source pose");
+    paused->sample(3*tick+tick/2,0,world,normal);
+    near(world[3][0],136,"resume changed a retained hold publication");
     publish(b,8,6*tick);
     at(5*tick+tick/2,157.5,"seek rewrote the preceding animation interval");
     at(6*tick,168,"seek activation did not select the new cursor");
