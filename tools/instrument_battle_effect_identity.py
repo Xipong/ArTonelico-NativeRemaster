@@ -1,32 +1,8 @@
 """Keep the identities admitted by action and effect owners across roster mutation."""
-from aot_stage import source_block as block, sha, replace_once
+from aot_stage import source_block as block, replace_once
 
 OWNER = 'ps2::at1_battle_targets::'
-SPANS = {
-    'unit_0034.cpp': (
-        (0x1d35dc, 0x1d368c, '454a23411ba48d24b39e12c75122d093c202bdd97f2e2edbd21487cb33370779', 'cf9d581a016cf49421703162381579a1f9eb4ddca822253679ece346ccd22b2a'),
-        (0x1d368c, 0x1d3710, '9e64e9b11fa1c8c4da75afd1cf7bd7e8adbdf3205d1d6a3f525155d002df6e79', '3463957e77151c8cf03368c0be39afff9e5b1653da17fa8c2316f1f42ee2c35e'),
-    ),
-    'unit_0038.cpp': (
-        (0x1e15fc, 0x1e19cc, '7f312be9bf0a747195d9c9143d22778b65cb81fd53fbf93ece135b24ab86f4c2', 'aabfd70cba2a5216a1fbc892043d4e0911381dffeb8a2d4bfe1e80c4071e2d53'),
-    ),
-    'unit_0044.cpp': (
-        (0x213c18, 0x213fd8, '5b03d13bea81770e20c1dae13ac1ca2fe1517b9dc93f9171cb96f8e78771facf', 'b608c20b3708efb2775b0dbce16b6bf34559a6076bbaef0691f43755a62ed640'),
-    ),
-    'unit_0045.cpp': (
-        (0x214ab8, 0x214b7c, 'cd53c9772abd5e0177122aacb20a44640a8880888e142081cdd749c7802e520c', 'd3e5db6ed874b33e9446bfc1fe062d37322e096b3819ca29f0f9dfb395190c23'),
-        (0x214f2c, 0x21523c, 'cbef375e10c2a96b28d5f374914f8bc09d4106033229df9a853ecade25708da9', 'ab445d8598fe65f03699993c2fba1e2e4c284333c39e612c0565e1d22ffbbbc3'),
-        (0x2161c4, 0x21620c, '646845d57d364824f25c4134b8a34a4373403375e9cf579c2b460ade4dc50372', 'f0ba57d7ccec1a5f816a5d3d08fde8f6697fa4c23799e904605169c0bb94ee22'),
-    ),
-}
-
-
-def verify(files, image):
-    for unit, spans in SPANS.items():
-        source = files[unit].decode()
-        for lo, hi, aot, elf in spans:
-            if sha(image.read(lo, hi - lo)) != elf:
-                raise ValueError(f'battle effect identity drift at {lo:#x}')
+UNITS = ('unit_0034.cpp', 'unit_0038.cpp', 'unit_0044.cpp', 'unit_0045.cpp')
 
 
 def after_label(source, pc, operations):

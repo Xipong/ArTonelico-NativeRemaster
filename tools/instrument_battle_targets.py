@@ -1,53 +1,14 @@
 """Bind the native target plan to battle allocation, action planning and effects."""
 
 import re
-import struct
 
-from aot_stage import source_block as block, sha, replace_once
+from aot_stage import source_block as block, replace_once
 
 OWNER = 'ps2::at1_battle_targets::'
 SOURCE = '#include "at1_battle_targets_source.hpp"\n'
 
-SPANS = {
-    'unit_0033.cpp': (
-        (0x1cde10, 0x1cde2c, 'ae47e3d9b962a4d33144ced9c1e8aec889c9e40ae865ea1a96c1af8c1f72c9b9', '60b2f2b22c52eee226c3b6eb2b24886fc8b3ae35ab0157d499dee6285449cd06'),
-        (0x1ce6b4, 0x1ce6bc, 'b5425dc3ab9c6d01bec12d87c043dde2776958a3099c489e6c84d08dad825882', '4683089b4707a195018d23453419dbdf5218c98003ecea524d8a8ad7c4023cb7'),
-    ),
-    'unit_0034.cpp': (
-        (0x1d1354, 0x1d1374, '6908f4442e9d882d36140d794ab12c04d6d438eebf18c210f3b72342a8dd8f36', '50742f2ce316313c453526f2963d24a38a4c286cedb15b15d53301d76c249951'),
-    ),
-    'unit_0037.cpp': (
-        (0x1dfe24, 0x1dfe44, '09406ad5d4dee8272644a3d150da7a224dd06c459d2cefdfc76185f5d63fbae7', '246242c6f3057bcebe8cb557fbcc7798cca6f5895ed568efca69a40c17d921eb'),
-    ),
-    'unit_0038.cpp': (
-        (0x1e1a54, 0x1e2228, '9bafef4b9359186749596b4ef9541633e76fbd5548164a91955db0feb632194a', '9d015549ef56f8ff72a0794f8220cfe5f54e4951ff97d532f2830d57cf9c0d7e'),
-        (0x1e2270, 0x1e2448, '22918834763371a28c85bd3ebb6c680e71eb91b5c02ff9240888a635265fd3ab', '60dd2d6adfec1c69f24b8f656bdce9307815aa4b3fd1dc07a3c4639b7189a9be'),
-        (0x1e2448, 0x1e2704, 'aa4f794fe0c0b40507125de18d2a3174f3e256027d1f835a89704f6fd5f4fcee', '9c8378a72a30d26eb9fb437899e4239d6a963009e206ab34899341afd5f671c4'),
-        (0x1e2784, 0x1e27d0, '12f8b2f535f78a8bb0ee3c572c16731f8acac03bd515cb3ba914b6443f30eac7', 'a7115448da7f42f66944a35e8528ba0e8f54bc42d132d88b52dad43594172ecc'),
-        (0x1e2804, 0x1e285c, '84d4948d5a2ec1d3b00d9ae9a7b8975d96299b97a8a9a79fc734cba3327bc4f0', '2e7902ee18bce61e5e3e8e8490da6d37f0d1893256e9c9ecf08eba922eebcc55'),
-        (0x1e2890, 0x1e28dc, '68b6f0c4a229223756462d9b0e0f18e90421bda861bee8fcbaa99ba1dbf5d259', 'f8e235b189890daa7fd75e207164ff5ddad6edd488242ee97f12616182466570'),
-        (0x1e2914, 0x1e2970, '7501abfe4ccc3c9a9d756b5c9771a62a0d4fa79d11e66c98669823b3980e25f5', '4dbed2acaf45de2e308fb77ceff32e46f4e647d40ffb6023b900125a4d372f8e'),
-    ),
-    'unit_007D.cpp': (
-        (0x2f5ff0, 0x2f6018, '871a6ea19de6902416c7b7b5722754b408fa5c6c35b82824b476f781338a4f1e', 'bf0a7a59b2eb4353f33d016edf8a49f18e903c56048c9c719052b7619dc6fd7f'),
-        (0x2f6528, 0x2f6540, '9c3f7b550a27b6900659a388599bd2a857fadb33003207cf534ef101938b43b7', '98dd632c54568061848a817e158dccff69395be7364d70bb08ab2aee56e04cc5'),
-    ),
-    'unit_0080.cpp': (
-        (0x30155c, 0x301578, '117347d17548cedc4ba25a7a24ec99c0f8a0de1c071264b18a726c5dd55d894c', 'a3cda2a15253a01f1755e8c297b1d6cd24d2334ed91b7f9fda109ace46f43a11'),
-    ),
-    'unit_0081.cpp': (
-        (0x305304, 0x305324, 'cd282a78c0567ff9051cccfbf9014a220ba00d3275fa7ccad97979cebd8671d7', 'fd6456f2ad9af1683d6e4a51a92ed546a82339f3c68e8e13875d2d7a3a8b8ad4'),
-    ),
-}
-
-TABLES = {
-    0xa23f00: (0x1e1bac, 0x1e1bdc, 0x1e1bfc, 0x1e1c0c, 0x1e1c20, 0x1e1c44,
-              0x1e1c68, 0x1e1c78, 0x1e1c8c, 0x1e1cac, 0x1e1cc0),
-    0xa23f2c: (0x1e25dc, 0x1e25e4, 0x1e25ec, 0x1e25f4, 0x1e25fc, 0x1e2604,
-              0x1e260c, 0x1e2614, 0x1e261c, 0x1e2624),
-    0xa23f54: (0x1e2658, 0x1e2670, 0x1e2658, 0x1e2670, 0x1e2684,
-              0x1e2684, 0x1e2684, 0x1e2684, 0x1e2684, 0x1e2670),
-}
+UNITS = ('unit_0033.cpp', 'unit_0034.cpp', 'unit_0037.cpp', 'unit_0038.cpp',
+         'unit_007D.cpp', 'unit_0080.cpp', 'unit_0081.cpp')
 
 
 def replace_body(source, lo, hi, new):
@@ -55,22 +16,14 @@ def replace_body(source, lo, hi, new):
     old_labels = set(re.findall(r'^L_[0-9A-F]{8}(?=:)', old, re.M))
     live_labels = set(re.findall(r'^L_[0-9A-F]{8}(?=:)', new, re.M))
     source = replace_once(source, old, new)
-    for retired in old_labels-live_labels:
-        source = re.sub(rf'^    case \d+u: goto {retired};\n', '', source, flags=re.M)
-        if re.search(rf'\bgoto {retired};', source):
-            raise ValueError(f'battle continuation remains reachable at {retired}')
+    retired = old_labels - live_labels
+    if retired:
+        pattern = r'^    case \d+u: goto (L_[0-9A-F]{8});\n'
+        source = re.sub(pattern, lambda m: '' if m[1] in retired else m[0], source, flags=re.M)
+        live = retired.intersection(re.findall(r'\bgoto (L_[0-9A-F]{8});', source))
+        if live:
+            raise ValueError(f'battle continuation remains reachable at {min(live)}')
     return source
-
-
-def verify(files, image):
-    for unit, spans in SPANS.items():
-        src = files[unit].decode()
-        for lo, hi, aot, elf in spans:
-            if sha(image.read(lo, hi - lo)) != elf:
-                raise ValueError(f'battle target source drift at {lo:#x}')
-    for address, table in TABLES.items():
-        if image.read(address, 4*len(table)) != struct.pack(f'<{len(table)}I', *table):
-            raise ValueError(f'battle target table drift at {address:#x}')
 
 
 def plan(reg):

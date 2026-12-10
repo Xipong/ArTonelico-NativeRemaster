@@ -1,140 +1,25 @@
-#!/usr/bin/env python3
-"""Bind logical resource loading in fresh retail AOT output.
-
-No runtime dispatch observer and no host allocator. Enter the original loader
-frame, invoke real AOT allocator unit_0000 entry69 (0x100388), then resume at
-original 0x10243c. Pending frame survives normal depth/budget unwinds. Native
-completion explicitly skips read/decode into the original restoring epilogue.
-The mounted archive owns ordinary logical loads. The general LZR token loops are
-replaced by their native owner, including serialized partial-run resumes.
-Parent owns build/export.
-"""
-from __future__ import annotations
+"""Apply the remaining battle adapters and publish the resource receipt."""
 from pathlib import Path
-import re
+
+import instrument_battle_admission as admission
+import instrument_battle_effect_identity as effects
+import instrument_battle_initiative as initiative
+import instrument_battle_targets as targets
 import resource_profile as profiles
+from aot_stage import plain_path, sha
 from native_field_plan import INTERACTION_CELLS, SCRIPT_VOLUME_QUERIES
-import instrument_battle_targets as battle_targets
-import instrument_battle_initiative as battle_initiative
-import instrument_battle_admission as battle_admission
-import instrument_battle_effect_identity as battle_effect_identity
-from aot_stage import file_hashes, load_binding, plain_path, read_inputs, sha, source_sites
+
 
 PROFILE = profiles.load_profile()
 LOADER = PROFILE['loader']
-OWNER = LOADER['owner']
-LOADER_SHA256 = LOADER['loader_sha256']
-ALLOCATOR_SHA256 = LOADER['allocator_sha256']
 
-
-# Wallet setter and both independent shop sale continuations in SLPS-25604.
-LEAF_TRANSACTIONS = {
-    'unit_006F.cpp': (0x2bfcfc, 0x2bfd50, 'c4111740cc06b2308974a5d5fe41744954d956e47a9521885e0cf822255f7ed5'),
-    'unit_0077.cpp': (0x2dd2d0, 0x2dd310, '241fa7ce8037a2202b7218ad60e88b1612070a337af2062d14604ff3a77255d7'),
-    'unit_0078.cpp': (0x2e35dc, 0x2e361c, '7b45d86228f6485e3dab72b3b4e9bbf449f14775f5e1af8c91ea85f54bf22cdf'),
-}
-
-
-
-
-ARCHIVE_SPANS = (
-    (0x102684, 0x102748, '993939d33fee427569b052dfa6c38b3b018c0a61d973271f0c4d2328b7c10448',
-     '52e3f53f6e33ee181540e84a8576fd8b9872e80bb29d4a97448b12dbaa7020da'),
-    (0x102610, 0x102684, '9fa65b4c747ffac396d080a293c711054dcaff661dd6f6bac5b8d5b402e5c2b4',
-     '1eef4ef65d4d913a787284fbd0558746442d1e55b1da1c2340a4c48024c9e536'),
-    (0x1027C8, 0x1028B8, '6d0a5141d793dc44fa647daaff9e2c4f4ef19c28d4b5f98c5ba6b4e07ae54270',
-     'ee4f04cd0d3d2ea5071362c2d4c01f2ec5329b9fe88abb9d87f7e9152e93a266'),
-    (0x1028B8, 0x102944, '0769ba2b104fde25e8658c6d5786ec21f2f2898b94d4bb5d2a6861aa73cd0cf8',
-     '1590aad1093fe5e25282acf59b385cfafb9018b1caf50162006fdf1ecaf4492c'),
-    (0x102944, 0x102978, 'aa0d3f0537feaf206f02e3c02df4f16204e4c00849b929904ae826b42fed0fc9',
-     '35328446e6aca19296e813b321da5ebb932f1c4214f320f0e4202e4b99a238d7'),
-    (0x102978, 0x1029F0, '99f9f04564cf0b0f981d88c518c3e52a925070b7b8c1380313ae2e4979893877',
-     'ff80a7d2c0dc5451bedab7d9cc11f569ae78abd44800ee8527f8926a629b6f42'),
-    (0x1029F0, 0x102A1C, '3450ad41b18ebaf3fcda83138e21770b037df43c4fec1e30408f509f77e030dc',
-     '4fd85fa2899ee7716545fc0acdc5c52ed7afacb020c648607e558c094a3e254e'),
-    (0x102A1C, 0x102C0C, '8afbb813236a884d28a1f63aa0fc351dfd7fad42cdb15262e3dfdae68bd539b8',
-     '8142e4012a890af15107243d185c96430d8495ea2512090b6d4571830dca202f'),
-    (0x102C0C, 0x102EF8, 'ce86ffee2dd78209620e3f93e5948e52e10926d63b17dabd2ff35ddb3a0f218c',
-     'b44e8493adc40d2a670fa7454ba3193fc66060d20f2e37902e5f046e51e64a62'),
-    (0x10301C, 0x103774, '793db9ae9400e1f21eec518f07e432f42e188677882ba9015d07b6041961afb6',
-     'c64e267620d05740e7e4e688eb3c58ab1ebe218c34166e491f610521f45c6926'),
-)
-
-
-def validate_archive(text, image):
-    for lo, hi, source_sha, code_sha in ARCHIVE_SPANS:
-        if sha(image.read(lo, hi - lo)) != code_sha:
-            raise ValueError(f'native archive source drift at {lo:08X}')
-    for pc, word in ((0x102584, 0x0c040a87), (0x102a68, 0x0c0413ed),
-                     (0x106aa0, 0x0c040a2e), (0x2b8a80, 0x0c040a2e), (0x2cec04, 0x0c040a2e),
-                     (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c),
-                     (0x10cac8, 0x0c0408a6), (0x10cacc, 0x03a0282d),
-                     # CRI file handle initialization and the transfer-limit argument.
-                     (0x39c698, 0x24020200), (0x39c6bc, 0xae02002c), (0x39ce5c, 0x8e05002c)):
-        if image.u32(pc) != word:
-            raise ValueError(f'native archive caller drift at {pc:08X}')
-
-
-
-
-
-
-
-
-
-
-def validate(files, elf):
-    data = plain_path(elf).read_bytes()
-    # Portable raw-translation qualification owns its full inventory. The native
-    # compiler already binds that inventory once before composing source edits.
-    return {**input_binding(files, data, profiles.validate_elf(data, PROFILE)),
-            'files': file_hashes(files)}
-
-
-def input_binding(files, data, image):
-    if profiles.load_profile()!=PROFILE:
-        raise ValueError('resource profile changed; reload instrumenter')
-    profiles.validate_manifest(Path(__file__).resolve().parents[1])
-    loader_labels = (LOADER['loader_start'], LOADER['continuation'], LOADER['epilogue'], 0x1037f0, 0x1039ac)
-    labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in loader_labels}
-    sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
-    validate_archive(files[OWNER].decode(), image)
-    text = files[OWNER].decode('utf-8')
-    battle_targets.verify(files, image)
-    battle_initiative.verify(files, image)
-    battle_admission.verify(files, image)
-    battle_effect_identity.verify(files, image)
-    # Dialogue actor-position and script secondary-key consumers remain real JALs.
-    for caller, word in ((0x13e610, 0x0c06bc41), (0x13f048, 0x0c06bc41), (0x1935a0, 0x0c06bc53)):
-        if image.u32(caller) != word:
-            raise ValueError('native scene registry caller drift')
-    for pc, entry in ((LOADER['loader_start'],LOADER['loader_entry']),
-                      (LOADER['allocator_start'],LOADER['allocator_entry']),
-                      (LOADER['continuation'],LOADER['continuation_entry'])):
-        # Actual entry numbers are part of the generated call/depth contract.
-        if text.count(f'case {entry}u: goto L_{pc:08X};')!=1:
-            raise ValueError('resource direct-entry mapping drift')
-    for pc, entry in ((0x1037bc,516), (0x1037f0,517), (0x1038c8,518),
-                      (0x103900,519), (0x103904,520), (0x10394c,521),
-                      (0x103974,522), (0x1039c4,523), (0x103a4c,525), (0x103a80,526)):
-        if text.count(f'case {entry}u: goto L_{pc:08X};') != 1:
-            raise ValueError('LZR direct-entry mapping drift')
-    if any(len(sites[labels[pc]]) != 1 for pc in loader_labels):
-        raise ValueError('duplicate resource label across units')
-    return dict(format='at1-resource-aot-input-v1',elf_sha256=PROFILE['elf_sha256'],
-        loader_sha256=LOADER_SHA256,
-        allocator_sha256=ALLOCATOR_SHA256,
-        archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
-        resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
-
-
-
-
+# These are the public feature addresses checked by the archive verifier. The
+# nested native plan holds the actual instruction operands and continuations.
 RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical resource or active package before the real allocation',
     f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
     '001963F4':'require the staged Misha in the party for the Hotaru lost-Shurelia scene',
     '002EDC10': 'remember whether a Talk Matter was selected without indexing beyond the rest frame',
-    **{f'{pc:08X}': 'settle Leaf against the retail wallet limit' for pc, _, _ in LEAF_TRANSACTIONS.values()},
+    **{f'{pc:08X}': 'settle Leaf against the retail wallet limit' for pc in (0x2bfcfc, 0x2dd2d0, 0x2e35dc)},
     '00195D4C':'named PC event file size for the original campaign allocator',
     '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
     '00102610':'lookup installed archive members by name',
@@ -211,39 +96,46 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     '001988BC': 'retire guest mode polling with native author notifications'}
 
 
-
-
-
 def transform(stage, elf, *, runtime=None):
-    files = stage.inputs
-    project=Path(__file__).resolve().parents[1]
-    adapter_sources = profiles.adapter_sources(project, runtime)
-    elf = plain_path(elf)
-    data = elf.read_bytes()
-    image = profiles.validate_elf(data, PROFILE)
-    actual = input_binding(files, data, image)
-    allocator_unit = Path(OWNER).stem
-    transformed=dict(files)
-    for unit in battle_targets.SPANS:
-        transformed[unit] = battle_targets.instrument(transformed[unit].decode(), unit).encode()
-    for unit in battle_initiative.UNITS:
-        transformed[unit] = battle_initiative.instrument(transformed[unit].decode(), unit).encode()
-    for unit in battle_admission.SPANS:
-        transformed[unit] = battle_admission.instrument(transformed[unit].decode(), unit).encode()
-    for unit in battle_effect_identity.SPANS:
-        transformed[unit] = battle_effect_identity.instrument(transformed[unit].decode(), unit).encode()
-    receipt=dict(format='at1-resource-aot-output-v2',input=actual,
-        instrumenter_sha256=sha(Path(__file__).read_bytes()),
-        adapter_sources=adapter_sources,
-        assets={name: sha(transformed[name]) for name in (
+    project = Path(__file__).resolve().parents[1]
+    adapters = profiles.adapter_sources(project, runtime)
+    if profiles.load_profile() != PROFILE:
+        raise ValueError('resource profile changed during compilation')
+
+    # The compiler authenticates the entire ELF, replays raw translation, and
+    # checks every source file again before publication. Retain the explicit
+    # bootstrap contract for the loader, allocator and partial LZR resumes.
+    text = stage.inputs[LOADER['owner']]
+    for pc, entry in (
+            (LOADER['loader_start'], LOADER['loader_entry']),
+            (LOADER['allocator_start'], LOADER['allocator_entry']),
+            (LOADER['continuation'], LOADER['continuation_entry']),
+            (0x1037bc, 516), (0x1037f0, 517), (0x1038c8, 518), (0x103900, 519),
+            (0x103904, 520), (0x10394c, 521), (0x103974, 522), (0x1039c4, 523),
+            (0x103a4c, 525), (0x103a80, 526)):
+        if text.count(f'case {entry}u: goto L_{pc:08X};'.encode()) != 1:
+            raise ValueError(f'resource direct-entry mapping drift at {pc:08X}')
+
+    transformed = dict(stage.inputs)
+    passes = {}
+    for adapter in (targets, initiative, admission, effects):
+        for unit in adapter.UNITS:
+            passes.setdefault(unit, []).append(adapter.instrument)
+    for unit, edits in passes.items():
+        text = transformed[unit].decode()
+        for edit in edits:
+            text = edit(text, unit)
+        transformed[unit] = text.encode()
+    profiles.validate_elf(plain_path(elf).read_bytes(), PROFILE)
+    return stage.publish(transformed, {
+        'format': 'at1-resource-aot-output-v2',
+        'instrumenter_sha256': sha(Path(__file__).read_bytes()),
+        'adapter_sources': adapters,
+        'input': {'elf_sha256': PROFILE['elf_sha256'], 'resource_profile_sha256': adapters[profiles.PROFILE_FILE]},
+        'hooks': RESOURCE_HOOKS,
+        'assets': {name: sha(transformed[name]) for name in (
             'at1_pack_members.hpp', 'at1_resource_binding.hpp', 'at1_display_bindings.hpp',
             'at1_field_coverage_bindings.hpp')},
-        hooks=RESOURCE_HOOKS,
-        allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
-                   'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
-        scope='manifest-bound logical TIM2, complete native LZR token execution, source-owned display and HiP image resources, live actor geometry and scene queries, item effect state, event stream preparation and native strlen/memset loops; original CPU allocation, preemption checkpoints and raw .lzr ownership retained')
-    if profiles.adapter_sources(project, runtime)!=adapter_sources:
-        raise ValueError('resource manifest/source changed while binding')
-    if plain_path(elf).read_bytes() != data:
-        raise ValueError('resource ELF changed during instrumentation')
-    return stage.publish(transformed, receipt)
+        'allocator': {'pc': f"{LOADER['allocator_start']:08X}", 'unit': Path(LOADER['owner']).stem,
+                      'entry': LOADER['allocator_entry'], 'continuation': f"{LOADER['continuation']:08X}"},
+    })

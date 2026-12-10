@@ -2,52 +2,23 @@
 
 import instrument_battle_initiative as initiative
 from instrument_battle_targets import replace_body
-from aot_stage import source_block as block, sha, replace_once
+from aot_stage import source_block as block, replace_once
 
 OWNER = 'ps2::at1_battle_initiative::'
 SOURCE = '#include "at1_battle_admission_source.hpp"\n'
 
-SPANS = {
-    'unit_0024.cpp': (
-        (0x190560, 0x190598, '99c718987bc3b027a938d8fdb4caecf2c96c9c35791fbfa2d0f0782c251faa56', 'a3c17f00afbb5a236a234f17840aafe82adb6beea1cdf62ce4fc03fca169c30f'),
-        (0x190c30, 0x190c70, '3bf166a7b3c83c35b8f2e808c7dd75b8daf19e704a909e0609e8f1d82cc7eb2f', 'fce772053ae1627f108ebfebc7d93a94916a0093e593899b9c21e1dd3ca82a7a'),
-    ),
-    'unit_0033.cpp': (
-        (0x1ce254, 0x1ce27c, 'e3fe59fd73448b5529f2d231bf0c02f5f0827224413c5b1883e45912b02fd5de', '420da247fd89c678892c2e914c717fcf2b81e05f4ab54493299fc2c616cf3c4a'),
-        (0x1cf678, 0x1cf6d0, '9723894f660f153a47e1baaee6d4118fff4cd3badecf7dca32fcff600ca84453', '394e2e39194723b2015a57e622c8703e4918295d828f2dd09a1b1e9308d9efb7'),
-        (0x1cf8b4, 0x1cf918, '8348289025fd8376e4d19484a7d93020024e548f138f80463ab1c2173edf2251', 'd57cf5da829c865493b59aed6f78a6ccfa7cc28e2d7b26f54b0423c3e28d6d14'),
-    ),
-    'unit_0034.cpp': (
-        (0x1d2fac, 0x1d3000, '95ce04f7d367781e984fa403ec2dc415c65614f714346eb1dbf7533cf8d7b236', 'a9420560ae1abb3af627dda0a8234416f9b3646e9214019eceeecf59b819410f'),
-        (0x1d354c, 0x1d35dc, '6997276cbd02747f3d80079bebd53556c8290cef08642176608aa448c43ef683', '75ac40621140f54e3e3cb785a06cb57d33f66d1743c22e8a566a267a161fd46b'),
-    ),
-    'unit_0035.cpp': (
-        (0x1d537c, 0x1d53cc, 'a25554f4bc2d58944015c758d6e41dc45b59cdf18252a830ba5a7040ffbbee64', '850898c22a4925349f0d67dc9253a4ea5e22dbbb740047e26f499a343113956f'),
-    ),
-    'unit_0037.cpp': (
-        (0x1dfb14, 0x1dfb44, 'ab1179b7e79006636847f822bc03867b2b680b89e3ab39a579518ff95b9040ab', 'd24bc21246fe9778cf047d43991d00f4cfda0e22a34b380e6c79aa49a69a3185'),
-    ),
-    'unit_0038.cpp': (
-        (0x1e10a8, 0x1e10e8, '6f533e63a89cfeaeecbc8109611f614747ae311d38f6a4c6115c71cc4b5a471e', '15e91dd795deccb2f5f8d8cb2b3cf972ab35780a252482b1999acb4482b55495'),
-        (0x1e1130, 0x1e1180, '9561a488a05c44dd71ad4681caa47c7b7bbd5ebddcff11e4e13fbd31896af6e6', '01eb950b1b936fe7dc77282b69066d53fc78e21e42359bbe998ebf576411519b'),
-    ),
-    'unit_0039.cpp': initiative.SPANS['unit_0039.cpp'],
-    'unit_0045.cpp': (
-        (0x216214, 0x21629c, 'f90b3a27115e1ee0653a4b39e7d723d81a6205aea439fbec987ab0f1f3266234', '4ca730af536ce1b4eb77c34188e45d83e8568e45b2038aef771c2e0e15c32b2b'),
-    ),
-    'unit_0080.cpp': (
-        (0x300f9c, 0x300fd4, 'cf6f198c3649fe66eb6ff601fcda9701ab7340bdf4745730685e770e976e440c', '30025a326d136d417e2cd7aa3928ed86766ccd28bf9c1702ae41e44b995f33cf'),
-        (0x301248, 0x301270, '8a4aad8ba88aa970f5d8afb391c7868eae7ebf6e416a5706f8edae854fcb8a18', 'efeb330417a52af35625e8eb6da3ee8b1702e47be3676ca0b7e0a5da04dde408'),
-    ),
+# This final pass must leave no reads from the retired admission field.
+UNITS = {
+    'unit_0024.cpp': ((0x190560, 0x190598), (0x190c30, 0x190c70)),
+    'unit_0033.cpp': ((0x1ce254, 0x1ce27c), (0x1cf678, 0x1cf6d0), (0x1cf8b4, 0x1cf918)),
+    'unit_0034.cpp': ((0x1d2fac, 0x1d3000), (0x1d354c, 0x1d35dc)),
+    'unit_0035.cpp': ((0x1d537c, 0x1d53cc),),
+    'unit_0037.cpp': ((0x1dfb14, 0x1dfb44),),
+    'unit_0038.cpp': ((0x1e10a8, 0x1e10e8), (0x1e1130, 0x1e1180)),
+    'unit_0039.cpp': ((0x1e69ec, 0x1e7ddc),),
+    'unit_0045.cpp': ((0x216214, 0x21629c),),
+    'unit_0080.cpp': ((0x300f9c, 0x300fd4), (0x301248, 0x301270)),
 }
-
-
-def verify(files, image):
-    for unit, spans in SPANS.items():
-        src = files[unit].decode()
-        for lo, hi, aot, elf in spans:
-            if sha(image.read(lo, hi - lo)) != elf:
-                raise ValueError(f'battle admission source drift at {lo:#x}')
 
 
 def gate(reg, queue=False):
@@ -169,11 +140,11 @@ L_001E768C:
 
 
 def instrument(src, unit):
-    if unit not in SPANS:
+    if unit not in UNITS:
         raise ValueError(f'unknown battle admission unit {unit}')
     transformed = turn_gate(src) if unit == 'unit_0039.cpp' else authored_flags(src, unit)
     retired_offset = 2608 if unit == 'unit_0039.cpp' else 22800
-    for first, last, *_ in SPANS[unit]:
+    for first, last in UNITS[unit]:
         if f'+ {retired_offset}u)' in block(transformed, first, last):
             raise ValueError(f'guest battle admission remains live in {unit} at {first:#x}')
     return SOURCE + transformed
