@@ -41,8 +41,8 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         bool transient,bool ordered) {
     // Interlock never allocates per-shape samples or loops over a fold stack.
     // One contiguous run can share its read-only D32 and publish depth once.
-    // Keep the density proof below so a sparse union does not inflate that
-    // publication. Intervening scene commands still end the run.
+    // Keep a bounded set of publication regions instead of a fold rectangle.
+    // Intervening scene commands still end the run.
     const unsigned max_stack=ordered ? std::numeric_limits<unsigned>::max() : transient ? field_batch_max : 128;
     const auto max_samples=ordered ? std::numeric_limits<std::uint64_t>::max() : field_sample_bytes/8;
     std::vector<HeldFieldWave> waves;
@@ -55,6 +55,7 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         }
         run.clear();
         HeldFieldWave::Box bounds{}, accepted{};
+        scene_snapshot_batch::DisjointRects publication;
         std::uint64_t pixels=0, accepted_pixels=0;
         unsigned members=0;
         for (unsigned j=0;j<max_stack && i+j<actions.size();++j) {
@@ -62,17 +63,23 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
             if (!next) break;
             const auto box=sampled[n+j];
             if (!box.area() || box.area()>max_samples-pixels || !admitted[n+j]) break;
+            if (ordered) {
+                auto next=publication;
+                next.include(box);
+                // Including a ninth separate cluster can collapse the bounded
+                // region set. Split before that collapse expands depth work
+                // beyond the admitted raster area. Every accepted prefix is
+                // usable, including a single draw, so no suffix is rescanned.
+                if (next.area()>pixels+box.area()) break;
+                publication=next;
+            }
             run.push_back(box);
             pixels+=box.area(); bounds=scene_snapshot_batch::unite(bounds,box);
             // Do not make a large resolve pass for a sparse union or scan
             // substantially more shape entries than the gather rasterizes.
-            if (j>=3 && bounds.area()<=pixels && bounds.area()*(j+1)<=pixels*8) {
+            if (ordered || (j>=3 && bounds.area()<=pixels && bounds.area()*(j+1)<=pixels*8)) {
                 members=j+1; accepted_pixels=pixels; accepted=bounds;
             }
-            // A sparse suffix may never satisfy the publication-density proof.
-            // Bound rejected lookahead so advancing one draw cannot repeatedly
-            // rescan the entire tape; accepted dense runs remain unlimited.
-            if(ordered && j+1-members>=128)break;
         }
         if (!members) { ++i; ++n; continue; }
         auto &dest=ordered || transient || waves.empty() || accepted_pixels>max_samples-waves.back().pixels

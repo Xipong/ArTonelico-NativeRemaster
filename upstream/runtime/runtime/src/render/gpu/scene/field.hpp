@@ -194,7 +194,7 @@ void record_world_feedback_gather(At1VkEncoder enc,unsigned width,unsigned heigh
 template<class At>
 void record_field_ordered(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDescriptorSet inputs,
                           At1VkTexture color,At1VkTexture raw,At1VkBuffer vertices,unsigned count,At at,
-                          scene_snapshot_batch::Rect bounds,NativeDepthSync::CachedGroup &depth_input) {
+                          std::span<const scene_snapshot_batch::Rect> regions,NativeDepthSync::CachedGroup &depth_input) {
     auto depth=*rd.depthStencilAttachment;
     depth.depthReadOnly=AT1_VK_TRUE;
     rd.depthStencilAttachment=&depth;
@@ -214,7 +214,7 @@ void record_field_ordered(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
         commands.draw(item.vertices,item.first);
     }
     at1VkRenderPassEnd(pass);
-    live::native_depth_sync.sync_raster_depth(enc,raw,depth.view,bounds,depth_input);
+    live::native_depth_sync.sync_raster_depth_regions(enc,raw,depth.view,regions,depth_input);
 }
 
 void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDescriptorSet metadata,

@@ -90,6 +90,34 @@ void run_field_planner() {
             need(next==count,"both Field plans must retain every admitted draw");
         }
     }
+    // Interlock has no layer fold to amortize. Short runs still replace their
+    // per-primitive destination snapshots with one ordered pass/publication.
+    for(unsigned length=1;length<=3;++length) {
+        const std::vector<Rect> sampled(length,Rect{4,4,8,8});
+        for(const bool transient:{false,true}) {
+            const auto ordered=live::local::plan_held_fields(std::span(actions).first(length),sampled,
+                std::span(admitted).first(length),transient,true);
+            need(ordered.size()==1 && ordered.front().batches.size()==1 &&
+                 ordered.front().batches.front().count==length,
+                 "one to three admitted Field draws must use direct ordered composition");
+            need(live::local::plan_held_fields(std::span(actions).first(length),sampled,
+                std::span(admitted).first(length),transient,false).empty(),
+                 "short portable runs must retain the existing snapshot path");
+        }
+    }
+    // A disconnected screen region has no per-layer fold cost. Two distant
+    // overlapping stacks share one ordered pass and publish two tight boxes.
+    {
+        std::vector<Rect> sampled(count);
+        for(unsigned i=0;i<count;++i)sampled[i]={4u+4096u*(i&1u),4,8,8};
+        const auto ordered=live::local::plan_held_fields(actions,sampled,admitted,false,true);
+        need(ordered.size()==1 && ordered.front().batches.front().count==count,
+             "distant Field clusters must share the ordered pass without a fold-stack density limit");
+        hw::scene_snapshot_batch::DisjointRects publication;
+        for(const auto &shape:ordered.front().shapes)publication.include({shape[0],shape[1],shape[2],shape[3]});
+        need(publication.parts().size()==2 && publication.area()==128 && publication.bounds().area()>publication.area(),
+             "disconnected Field clusters must keep the untouched gap out of depth publication");
+    }
     actions.clear();
     std::vector<Rect> sampled;
     admitted.clear();
@@ -118,16 +146,31 @@ void run_field_planner() {
                  "Interlock planning must preserve every command boundary and source ordinal");
         }
     }
-    // A long sparse tape must remain cheap to plan even though no contiguous
-    // group can justify publishing depth across its large uncovered union.
-    // The test runner's normal CPU deadline also catches suffix rescanning.
+    // A long sparse tape keeps up to eight disjoint regions in each ordered
+    // pass. The ninth would collapse the region set into a padded envelope;
+    // split before that collapse. Planning consumes accepted prefixes once.
     actions.assign(65536,Scene::Draw{});
     admitted.assign(actions.size(),1);
     sampled.clear();sampled.reserve(actions.size());
     for(unsigned i=0;i<actions.size();++i)sampled.push_back({16*i,4,8,8});
-    need(live::local::plan_held_fields(actions,sampled,admitted,false,true).empty(),
-         "sparse Interlock draws must keep their bounded ordinary passes");
-    std::puts("PASS Field planner: unbounded dense Interlock runs, bounded portable gather, and observation/material boundaries without a GPU.");
+    const auto sparse=live::local::plan_held_fields(actions,sampled,admitted,false,true);
+    constexpr auto capacity=hw::scene_snapshot_batch::DisjointRects::capacity;
+    need(sparse.size()==actions.size()/capacity,
+         "sparse Interlock draws must share a bounded publication without suffix rescanning");
+    std::size_t next=0;
+    for(const auto &wave:sparse) {
+        need(wave.batches.size()==1 && wave.batches.front().action==next &&
+             wave.batches.front().count==capacity && wave.shapes.size()==capacity,
+             "sparse region capacity must split only between consecutive Field draws");
+        hw::scene_snapshot_batch::DisjointRects publication;
+        for(const auto &shape:wave.shapes)publication.include({shape[0],shape[1],shape[2],shape[3]});
+        need(publication.parts().size()==capacity && publication.area()==wave.pixels &&
+             publication.bounds().area()>publication.area(),
+             "sparse Field publication must cover only the admitted boxes, preserving gaps");
+        next+=capacity;
+    }
+    need(next==actions.size(),"sparse Interlock planning must retain every draw in original order");
+    std::puts("PASS Field planner: short, dense and sparse Interlock runs, bounded publication regions, portable gather and observation/material boundaries without a GPU.");
 }
 
 void run_regional_depth_export() {

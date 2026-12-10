@@ -910,9 +910,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (batch) {
             finish_pass();
             const auto &wave=waves[wave_index];
+            scene_snapshot_batch::DisjointRects publication;
+            if(g_gpu.field_ordered) {
+                for(const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
+                    publication.include({shape[0],shape[1],shape[2],shape[3]});
+                // The live R32 input needs only the cells the ordered pass can
+                // read. Preserve pending D32 authority in the untouched gaps.
+                for(const auto region:publication.parts())
+                    replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
+            }
             // Hoisted gathers cross intervening scene writers. Only an immediate
             // gather may test its fragments against this batch's incoming D32.
-            const bool raster_depth=replay_depth.field_reads_raster(encoder,width,height,actual.depth,batch->bounds,!g_gpu.field_ordered && wave.batches.size()==1);
+            const bool raster_depth=!g_gpu.field_ordered && replay_depth.field_reads_raster(
+                encoder,width,height,actual.depth,batch->bounds,wave.batches.size()==1);
             const auto raster_input=raster_depth ? actual.depth : LV.dummy_tex;
             auto &inputs=bindings.field_inputs;
             if(!inputs || bindings.color!=actual.color || bindings.depth!=replay_depth.integer || bindings.field_raster!=raster_input) {
@@ -933,7 +943,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (g_gpu.field_ordered) {
                 if(!bindings.field_depth_import)bindings.field_depth_import=std::make_shared<NativeDepthSync::CachedGroup>();
                 record_field_ordered(encoder,rd,inputs.get(),actual.color,replay_depth.integer,vb,batch->count,
-                    [&](unsigned index) {return draw_at(batch->action+index);},batch->bounds,*bindings.field_depth_import);
+                    [&](unsigned index) {return draw_at(batch->action+index);},publication.parts(),*bindings.field_depth_import);
             } else {
                 if (!batch_index) {
                     if (!bind_field(wave.binding))throw std::runtime_error("Cannot bind Field gather metadata");
@@ -955,7 +965,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             ++field_groups;field_members+=batch->count;
             if (stats) {
                 stats->passes+=1+unsigned(g_gpu.field_ordered || !batch_index);
-                stats->draws+=g_gpu.field_ordered ? batch->count+1 : 1+(!batch_index ? wave.shapes.size() : 0);
+                stats->draws+=g_gpu.field_ordered ? batch->count+publication.parts().size() : 1+(!batch_index ? wave.shapes.size() : 0);
                 if(!g_gpu.field_ordered)
                     for (const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
                         stats->field_bytes+=std::uint64_t(shape[2])*shape[3]*8;
