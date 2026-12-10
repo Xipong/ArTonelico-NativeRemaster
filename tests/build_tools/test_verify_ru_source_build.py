@@ -123,6 +123,10 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             self.assertEqual(command[:4], [str(translator), str(elf), '--entries', str(entries)])
             native = '--native-plan' in command
             if native:
+                reference = Path(command[command.index('--raw-out') + 1])
+                reference.mkdir()
+                for name, body in raw_inventory.items():
+                    (reference / name).write_bytes(body)
                 self.native_invocations += 1
                 self.assertEqual(Path(command[command.index('--native-plan') + 1]).read_bytes(),
                                  ('invented native plan\n' + '\n'.join(self.planned_modes) + '\n').encode())

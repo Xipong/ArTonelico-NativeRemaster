@@ -23,7 +23,7 @@ struct CodegenOptions {
 
 struct Translation {
     const Image *image{};
-    Program *program{};
+    const Program *program{};
     std::string prefix;
     std::string name;
     std::uint32_t size{};

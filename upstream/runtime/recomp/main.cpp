@@ -54,7 +54,7 @@ std::vector<CodeWindow> read_overlays(const std::string &dir) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--discover-indexed-jump-tables] [--overlays dir] [--probes file] [--native-plan file] [--fixture-plan file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--discover-indexed-jump-tables] [--overlays dir] [--probes file] [--native-plan file [--raw-out dir]] [--fixture-plan file] [--out dir] [--stats]\n");
     return 2;
 }
 
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
     }
 #endif
     if (argc < 2) return usage();
-    std::string elf_path = argv[1], entries_path, out, probes_path, overlays_dir, native_plan, fixture_plan;
+    std::string elf_path = argv[1], entries_path, out, probes_path, overlays_dir, native_plan, fixture_plan, raw_out;
     Search search;
     bool stats = false;
     for (int i = 2; i < argc; ++i) {
@@ -94,10 +94,13 @@ int main(int argc, char **argv) {
         else if (arg == "--out" && i + 1 < argc) out = argv[++i];
         else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
         else if (arg == "--native-plan" && i + 1 < argc) native_plan = argv[++i];
+        else if (arg == "--raw-out" && i + 1 < argc) raw_out = argv[++i];
         else if (arg == "--fixture-plan" && i + 1 < argc) fixture_plan = argv[++i];
         else if (arg == "--overlays" && i + 1 < argc) overlays_dir = argv[++i];
         else return usage();
     }
+
+    if (!raw_out.empty() && (native_plan.empty() || !fixture_plan.empty() || out.empty() || raw_out == out)) return usage();
 
     try {
         const Image image = Image::load(elf_path);
@@ -198,11 +201,17 @@ int main(int argc, char **argv) {
 
         if (!out.empty()) {
             CodegenOptions options;
+            if (!probes_path.empty())
+                for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
+            // Both products consume immutable reachability. Emit the reference
+            // before reading the native plan, with a fresh generator per pass.
+            if (!raw_out.empty()) {
+                options.output = raw_out;
+                generate(translations, options);
+            }
             options.output = out;
             if (!native_plan.empty()) options.native_plan = read_native_plan(native_plan);
             if (!fixture_plan.empty()) options.fixture_plan = read_fixture_plan(fixture_plan);
-            if (!probes_path.empty())
-                for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
             generate(translations, options);
         }
     } catch (const std::exception &error) {

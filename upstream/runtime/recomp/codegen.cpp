@@ -156,6 +156,10 @@ private:
         return Insn{a, 0, Invalid};
     }
 
+    void add_entry(std::uint32_t pc) {
+        if (p_.is_code(pc)) ids_[layout_.unit_of(pc)].try_emplace(pc, 0);
+    }
+
     void add_required_entries() {
         for (std::uint32_t a = p_.base; a < p_.end; a += 4) {
             if (!p_.is_code(a)) continue;
@@ -165,30 +169,28 @@ private:
             const Flow fl = flow(i.op);
             if (fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump || i.op == Jal) {
                 const std::uint32_t t = i.branch_target_of();
-                if (p_.is_code(t) && layout_.unit_of(t) != unit) p_.entries.insert(t);
+                if (layout_.unit_of(t) != unit) add_entry(t);
             }
             const std::uint32_t next = a + 4;
-            if (layout_.unit_of(next) != unit && p_.is_code(next)) p_.entries.insert(next);
-            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != unit && p_.is_code(a + 8))
-                p_.entries.insert(a + 8);
+            if (layout_.unit_of(next) != unit) add_entry(next);
+            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != unit) add_entry(a + 8);
             if (has_delay_slot(i.op) && p_.is_code(a + 4) && complex_slot(at(a + 4))) {
                 reach_of(i);
                 for (const std::uint32_t t : reached_)
-                    if (p_.is_code(t) && layout_.unit_of(t) != unit) p_.entries.insert(t);
+                    if (layout_.unit_of(t) != unit) add_entry(t);
                 for (const std::uint32_t t : called_)
-                    if (p_.is_code(t)) p_.entries.insert(t);
+                    add_entry(t);
                 for (const std::uint32_t t : resumes_)
-                    if (p_.is_code(t)) p_.entries.insert(t);
+                    add_entry(t);
             }
         }
     }
 
     void assign_ids() {
-        for (std::uint32_t a : p_.entries) {
-            if (!p_.is_code(a)) continue;
-            auto &unit = ids_[layout_.unit_of(a)];
-            const auto id = static_cast<std::uint16_t>(unit.size() + 1);
-            unit.emplace(a, id);
+        for (auto pc : p_.entries) add_entry(pc);
+        for (auto &unit : ids_) {
+            std::uint16_t next = 0;
+            for (auto &[pc, id] : unit) id = ++next;
         }
     }
 
@@ -1181,7 +1183,7 @@ private:
     }
 
     const Image &image_;
-    Program &p_;
+    const Program &p_;
     std::string prefix_;
     const CodegenOptions &options_;
     Layout layout_;

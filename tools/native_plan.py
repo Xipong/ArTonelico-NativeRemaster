@@ -223,7 +223,6 @@ def plan_for(modes, image, *, stages):
 
 def generate_native(modes, original, provenance, elf, translator, entries, *, stages, run=None, cache=None):
     """Replay the admitted producer with a native plan; raw stays an independent oracle."""
-    verify_raw(original, provenance, elf, translator, entries, run=run, cache=cache)
     plan, receipts, assets = plan_for(modes, plain_path(elf).read_bytes(), stages=stages)
     for receipt in receipts.values():
         receipt['translator_sha256'] = provenance['inputs']['translator']
@@ -234,14 +233,14 @@ def generate_native(modes, original, provenance, elf, translator, entries, *, st
 
 def verify_raw(original, provenance, elf, translator, entries, *, run=None, cache=None):
     """Prove the entire original inventory using its bound unmodified producer."""
-    if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
-            provenance.get('files') != file_hashes(original)):
-        raise ValueError('raw translation producer/inventory binding drift')
     return _translation(original, provenance, elf, translator, entries, run=run, cache=cache)[1]
 
 
 def _translation(original, provenance, elf, translator, entries, *, plan=None, receipts=None,
                  assets=None, run=None, cache=None):
+    if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
+            provenance.get('files') != file_hashes(original)):
+        raise ValueError('raw translation producer/inventory binding drift')
     mode = 'raw' if plan is None else 'native'
     if translator is None or entries is None:
         raise ValueError('native generation requires the admitted translator and entries')
@@ -257,7 +256,7 @@ def _translation(original, provenance, elf, translator, entries, *, plan=None, r
         raise ValueError('native generation producer differs from admitted raw translator/entries/ELF')
     flags = inputs.get('flags')
     if (not isinstance(flags, list) or any(not isinstance(flag, str) for flag in flags) or
-            any(flag in ('--entries', '--out', '--native-plan', '--fixture-plan') for flag in flags)):
+            any(flag in ('--entries', '--out', '--native-plan', '--fixture-plan', '--raw-out') for flag in flags)):
         raise ValueError('native generation requires admitted translator flags')
     environment = {name: os.environ.get(name) for name in ('PS2_EE_COUNTDOWN', 'LD_LIBRARY_PATH', 'LD_PRELOAD')}
     if 'environment' in inputs and inputs['environment'] != environment:
@@ -270,7 +269,7 @@ def _translation(original, provenance, elf, translator, entries, *, plan=None, r
             if plan is not None:
                 plan_path = root / 'native-plan.tsv'
                 plan_path.write_bytes(plan)
-                command += ['--native-plan', str(plan_path)]
+                command += ['--native-plan', str(plan_path), '--raw-out', str(root / 'reference')]
             command += ['--out', str(output)]
             if run is None:
                 result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -278,16 +277,17 @@ def _translation(original, provenance, elf, translator, entries, *, plan=None, r
                     raise ValueError('native generator failed: ' + result.stderr.decode(errors='replace'))
             else:
                 run(command)
-            emitted = read_inputs(output)
-        if plan is None:
-            # The bootstrap file is the sole non-emitted member of portable raw
-            # output. Its contents are independently bound as the entries input.
+            reference = read_inputs(output if plan is None else root / 'reference')
             if entries.name in original:
-                if entries.name in emitted:
+                if entries.name in reference:
                     raise ValueError('raw producer entries collide with emitted inventory')
-                emitted[entries.name] = entries.read_bytes()
-            if emitted != original:
+                reference[entries.name] = entries.read_bytes()
+            if reference != original:
                 raise ValueError('raw translation source authenticity drift')
+            if plan is not None:
+                del reference
+                emitted = read_inputs(output)
+        if plan is None:
             return original, {'format': 'at1-raw-source-proof-v1', 'inputs': inputs,
                               'files': file_hashes(original)}
         if set(emitted) != {name for name in original if name.endswith(('.cpp', '.hpp'))}:
