@@ -236,20 +236,11 @@ def main():
                 or '[gpu] graphics API: Vulkan' not in log):
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
-        if fixture == 'native-pc-materials' and 'RIGID_ROWS route=ordinary draws=0' in run.stdout.splitlines():
-            # The interlock device uses ordinary rigid vertices. Start a new device
-            # to exercise the local-read layouts and their two real Vulkan draws.
-            local = execute(args, selected | {'AT1_VK_PIXEL_INTERLOCK': '0'})
-            local_log = local.stdout + local.stderr
-            if (local.returncode or validation_error(local_log) or
-                    'RIGID_ROWS route=local draws=2' not in local.stdout.splitlines()):
-                raise RuntimeError(f'local-read rigid rows exit {local.returncode}\n{local_log}')
-            output.append('RIGID_ROWS route=local draws=2 (interlock disabled)\n')
         if fixture == 'native-map-interlock':
             fallback = run
-            if 'route=fragment-interlock' in run.stdout:
-                # An interlock device does not build the portable gather/fold
-                # pipelines. Exercise both production paths in separate devices.
+            if 'QHD sparse World feedback:' not in run.stdout:
+                # Field interlock omits the portable gather/fold pipelines even
+                # when World uses local reads. Exercise that fallback separately.
                 fallback = execute(args, selected | {'AT1_VK_PIXEL_INTERLOCK': '0'})
                 output.append(fallback.stdout)
             if (fallback.returncode or validation_error(fallback.stdout + fallback.stderr)

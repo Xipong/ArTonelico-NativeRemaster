@@ -2012,9 +2012,11 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
     const auto ordered_pipeline=g_gpu.map_ordered_pipeline;
     const bool local=g_gpu.map_ordered_local;
     const auto gather=g_gpu.world_feedback_gather;
-    const bool supported=at1VkDeviceHasOrderedFragmentInterlock(g_device) ||
-        (at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead) &&
-         at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndependentBlend));
+    const bool local_supported=g_native_color_state &&
+        at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead) &&
+        at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndependentBlend);
+    const bool supported=at1VkDeviceHasOrderedFragmentInterlock(g_device) || local_supported;
+    need(local==local_supported,"World prefers ordered local reads independently of Field interlock");
     need(!supported || ordered_pipeline,"a device advertising ordered support must compile the map pipeline");
     if (!at1VkDeviceHasOrderedFragmentInterlock(g_device))
         std::puts("SKIP fragment interlock: device lacks ordered fragment interlock.");
