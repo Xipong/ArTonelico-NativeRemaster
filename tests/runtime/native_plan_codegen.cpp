@@ -49,11 +49,13 @@ int main() {
     for (unsigned depth : {0u, kMaxDepth}) for (unsigned taken : {0u, 1u}) {
         Cpu cpu{};
         cpu.pc = 0x10100;
+        cpu.f[1] = 0x80000000;
         cpu.r[6].w[0] = taken;
         cpu.r[31].d[0] = kHandlerReturn;
         cpu.budget = 100;
         dispatch(cpu, 0, depth);
         assert(cpu.pc == kHandlerReturn && cpu.r[2].w[0] == 0x55);
+        assert(cpu.f[0] == 0x80000001);
         assert(cpu.r[4].w[0] == 0x1010c); // source delay sees the newly written link
         assert(cpu.budget == (taken ? 91 : 89));
         assert(!cpu.r[5].w[0] && !cpu.r[7].w[0] && !cpu.r[10].w[0]);

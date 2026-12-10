@@ -224,6 +224,7 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     compiler, translator = toolchain
     elf, entries = call_fixture(tmp_path)
     rows = [('load', BASE + 0x20, 0x8def0000, 'native_probe::loaded', 'value', 'cpu', 'loaded', 'word:15'),
+            ('before', 0x1010c, 0x24a50001, 'native_probe::add<1>', 'floatword:0', 'floatword:1'),
             ('call', 0x10104, 0x0c004060, 'native_probe::called', 'continue', 'cpu', 'pc', 'word:4'),
             ('before', 0x10114, 0x24e70001, 'native_probe::count_selected', 'continue', 'cpu')]
     for pc in (FIRST + 4, LAST + 4, BASE + 0x4000):
@@ -268,6 +269,7 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     ('include\t00010000\t248EFFF9\t../native_plan_asset.hpp', 'invalid native include'),
     ('owner\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu', 'owner range'),
     ('instruction\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::own\tcontinue\tcpu', 'ordinary control and budget'),
+    ('range\t00010040\t0001004C\ttrap\nalias\t00010040\t24020099\t00010040', 'concrete replacement'),
     ('discard\t00010008\t11E0000D', 'ordinary control and budget'),
     ('discard\t00010000\t248EFFF9\ndiscard\t00010000\t248EFFF9', 'ordinary control and budget'),
     ('call\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::called\tcontinue\tcpu', 'one direct call'),
@@ -291,7 +293,7 @@ def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(
     compiler, translator = toolchain
     elf, entries = tmp_path / 'range.elf', tmp_path / 'entries.txt'
     elf_fixture(elf)
-    entries.write_text('10070\n')
+    entries.write_text('10070\n10074\n')
     command = [translator, elf, '--entries', entries, '--discover-indexed-jump-tables']
     raw = tmp_path / 'raw'
     subprocess.run([*command, '--out', raw], check=True, timeout=30)
@@ -302,12 +304,14 @@ def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(
     for policy in ('trap', 'remove'):
         plan = tmp_path / (policy + '.tsv')
         plan.write_text('at1-native-plan-v1\nrange\t00010060\t0001007C\t' + policy + '\n'
+                        'alias\t00010074\t03E00008\t00010060\n'
                         'replace\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::replace_case\tguest_return\tcpu\n')
         generated = tmp_path / policy
         subprocess.run([*command, '--native-plan', plan, '--out', generated], check=True, timeout=30)
         expected = original.copy()
         if policy == 'remove':
             expected[0x64 // 4:0x7c // 4] = [0] * ((0x7c - 0x64) // 4)
+            expected[0x74 // 4] = original[0x74 // 4]
         assert slots(generated) == expected
         exe = tmp_path / (policy + '-consumer')
         subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

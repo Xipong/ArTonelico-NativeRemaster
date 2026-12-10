@@ -397,6 +397,7 @@ private:
                     "ps2::guest_source_ram()" : "ps2::writable_guest_source_ram()";
                 break;
             case NativeValue::Word: expression += w(argument.value); break;
+            case NativeValue::FloatWord: expression += f(argument.value); break;
             case NativeValue::Doubleword: expression += d(argument.value); break;
             case NativeValue::Constant: expression += hex(argument.value); break;
             case NativeValue::Loaded: expression += loaded; break;
@@ -431,7 +432,8 @@ private:
         if (!prefix_.empty()) return;
         const auto emit = [&](const NativeCall &call) {
             const auto expression = native_expression(pc, call);
-            if (call.result != NativeResult::Continue && call.result != NativeResult::Word) flush();
+            if (call.result != NativeResult::Continue && call.result != NativeResult::Word &&
+                call.result != NativeResult::FloatWord) flush();
             if (call.condition_register < 32)
                 line("if (" + w(call.condition_register) + " == " + hex(call.condition_value) + ") {");
             if (call.budget) line("c.budget -= " + std::to_string(call.budget) + ";");
@@ -442,6 +444,10 @@ private:
             case NativeResult::Return: line(expression + "; return;"); break;
             case NativeResult::GuestReturn:
                 line(expression + "; c.pc = c.r[31].w[0]; return;");
+                break;
+            case NativeResult::Alias:
+                if (!in_unit(call.target)) throw std::runtime_error("native alias crosses a unit");
+                line("goto " + label(call.target) + ";");
                 break;
             case NativeResult::Jump:
                 if (call.target <= pc && (!options_.fixture_plan || p_.is_code(call.target))) (void)id_of(call.target);
@@ -467,6 +473,9 @@ private:
                     line("case " + hex(target) + ": " + jump(target, pc));
                 }
                 line("default: throw std::runtime_error(\"Invalid native continuation\"); }");
+                break;
+            case NativeResult::FloatWord:
+                line(f(call.result_register) + " = " + expression + ";");
                 break;
             case NativeResult::Word:
                 if (call.result_register) set_w(call.result_register, expression);
@@ -1214,7 +1223,8 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
             if (call.event == NativeEvent::Instruction &&
                     (flow(decode(call.word, pc).op) != Flow::None || ++instructions > 1 ||
                      call.budget || call.condition_register < 32 ||
-                     (call.result != NativeResult::Continue && call.result != NativeResult::Word)))
+                     (call.result != NativeResult::Continue && call.result != NativeResult::Word &&
+                      call.result != NativeResult::FloatWord)))
                 throw std::runtime_error("native instruction must retain ordinary control and budget: " + hex(pc));
             if (call.event == NativeEvent::Call) {
                 const auto slot = main->image->word(pc + 4);
@@ -1246,12 +1256,19 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
             if (call.event == NativeEvent::Replace || call.event == NativeEvent::Owner) {
                 if (!options.native_plan.range_at(pc) || ++replacements > 1 || call.condition_register < 32 ||
                     (call.result != NativeResult::Return && call.result != NativeResult::GuestReturn &&
-                     call.result != NativeResult::Jump && call.result != NativeResult::Select))
+                     call.result != NativeResult::Jump && call.result != NativeResult::Alias && call.result != NativeResult::Select))
                     throw std::runtime_error("native replacement requires an owned range and terminal result: " + hex(pc));
                 if (call.event == NativeEvent::Replace && options.native_plan.range_at(pc)->owner)
                     throw std::runtime_error("native replacement overlaps a range owner: " + hex(pc));
             } else if (call.result == NativeResult::GuestReturn || call.result == NativeResult::Jump || call.result == NativeResult::Select) {
                 throw std::runtime_error("native transfer result outside a replacement: " + hex(pc));
+            }
+            if (call.result == NativeResult::Alias) {
+                // A serialized entry can resume at an existing native operation.
+                // This is not an executing guest back edge or a new scheduling point.
+                const auto target = replacement_at(options.native_plan, call.target);
+                if (!target || target->callee.empty() || target->event != NativeEvent::Replace)
+                    throw std::runtime_error("native alias requires a concrete replacement");
             }
             if ((call.result == NativeResult::Jump || call.result == NativeResult::JumpTrue ||
                     call.result == NativeResult::JumpFalse || call.result == NativeResult::CallTrue) && !live(call.target))

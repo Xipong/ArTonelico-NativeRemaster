@@ -29,6 +29,14 @@ int main(int argc, char **argv) {
         assert(cpu.pc == kHandlerReturn && cpu.budget == 95 && cpu.r[5].w[0] == 1);
         assert(cpu.r[2].w[0] == (pc == 0x10060 ? 0x11u : 0x22u));
     }
+    // Aliases resume an existing operation without introducing a budget check.
+    Cpu resumed{};
+    resumed.pc = 0x10074;
+    resumed.budget = -1;
+    resumed.r[31].d[0] = kHandlerReturn;
+    dispatch(resumed, 0, 0);
+    assert(resumed.pc == kHandlerReturn && resumed.budget == -6);
+    assert(resumed.r[5].w[0] == 1 && resumed.r[2].w[0] == 0x11);
     if (trap) {
         Cpu retired{};
         retired.pc = 0x10070;

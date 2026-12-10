@@ -93,6 +93,9 @@ class NativePlan:
         self.retire(pc, end, retired=retired)
         self.entry(pc, word, header, callee, *arguments, result=result, budget=budget)
 
+    def alias(self, pc, word, target):
+        self.add(('alias', f'{pc:08X}', f'{word:08X}', f'{target:08X}'))
+
     def skip(self, pc, end, word, target, *, retired='trap', budget=0):
         self.retire(pc, end, retired=retired)
         self.add(('transfer', f'{pc:08X}', f'{word:08X}', f'{target:08X}',
@@ -192,8 +195,8 @@ def plan_for(modes, image, *, stages):
                 hook = {'event': 'include', 'header': event[3]}
             elif event[0] == 'discard':
                 hook = {'event': 'discard'}
-            elif event[0] == 'transfer':
-                hook = {'event': 'transfer', 'target': event[3], 'arguments': list(event[4:])}
+            elif event[0] in ('transfer', 'alias'):
+                hook = {'event': event[0], 'target': event[3], 'arguments': list(event[4:])}
             else:
                 hook = {'event': event[0], 'callee': event[4], 'result': event[5], 'arguments': list(event[6:])}
             hooks[event[1]] = hook

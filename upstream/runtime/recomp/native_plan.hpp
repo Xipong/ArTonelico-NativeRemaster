@@ -19,8 +19,8 @@ namespace recomp {
 // Native integration names guest instructions and ABI values. It never names
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
 enum class NativeEvent { Before, After, Load, Branch, Instruction, Call, Replace, Owner };
-enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, JumpTrue, JumpFalse, CallTrue, Select, Word, Value, NotValue };
-enum class NativeValue { Cpu, Pc, Depth, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol, GuestCall };
+enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Alias, Jump, JumpTrue, JumpFalse, CallTrue, Select, Word, FloatWord, Value, NotValue };
+enum class NativeValue { Cpu, Pc, Depth, SourceRam, WritableSourceRam, Word, Doubleword, FloatWord, Constant, Loaded, Symbol, GuestCall };
 struct NativeArgument {
     NativeValue kind;
     std::uint32_t value{};
@@ -183,11 +183,13 @@ inline NativePlan read_native_plan(const std::string &path) {
                 throw std::runtime_error("invalid native plan range");
             continue;
         }
-        if ((values.size() == 4 || values.size() == 5) && values[0] == "transfer") {
+        if ((values.size() == 4 && values[0] == "alias") ||
+                ((values.size() == 4 || values.size() == 5) && values[0] == "transfer")) {
             const auto pc = number(values[1], 16), target = number(values[3], 16);
             NativeCall call{NativeEvent::Replace, number(values[2], 16), {}, {}, NativeResult::Jump, {}};
             if ((pc | target) & 3u) throw std::runtime_error("unaligned native transfer");
             call.target = target;
+            if (values[0] == "alias") call.result = NativeResult::Alias;
             if (values.size() == 5) {
                 if (!values[4].starts_with("budget:")) throw std::runtime_error("invalid native transfer option");
                 call.budget = number(values[4].substr(7), 10);
@@ -244,9 +246,9 @@ inline NativePlan read_native_plan(const std::string &path) {
         }
         else if (values[5] == "value") call.result = NativeResult::Value;
         else if (values[5] == "not_value") call.result = NativeResult::NotValue;
-        else if (values[5].starts_with("word:")) {
-            call.result = NativeResult::Word;
-            call.result_register = number(values[5].substr(5), 10);
+        else if (values[5].starts_with("word:") || values[5].starts_with("floatword:")) {
+            call.result = values[5].starts_with("word:") ? NativeResult::Word : NativeResult::FloatWord;
+            call.result_register = number(values[5].substr(values[5].find(':') + 1), 10);
             if (call.result_register >= 32) throw std::runtime_error("invalid native plan result register");
         }
         else if (values[5] != "continue") throw std::runtime_error("invalid native plan result");
@@ -294,6 +296,8 @@ inline NativePlan read_native_plan(const std::string &path) {
                 const auto kind = value.substr(0, colon);
                 const auto value_number = number(value.substr(colon + 1), kind == "constant" ? 16 : 10);
                 if (kind == "constant") call.arguments.push_back({NativeValue::Constant, value_number});
+                else if (kind == "floatword" && value_number < 32)
+                    call.arguments.push_back({NativeValue::FloatWord, value_number});
                 else if ((kind == "word" || kind == "doubleword") && value_number < 32)
                     call.arguments.push_back({kind == "word" ? NativeValue::Word : NativeValue::Doubleword, value_number});
                 else throw std::runtime_error("invalid native plan argument kind/register");
