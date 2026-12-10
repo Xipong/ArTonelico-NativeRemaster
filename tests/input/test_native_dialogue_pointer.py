@@ -370,6 +370,49 @@ def wrap(name, body):
     traps = ''.join(f'{label}:throw std::runtime_error("unselected edge {label}");\n' for label in sorted(missing))
     return f'void {name}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\n{body}\nreturn;\n{traps}}}\n'
 
+ENDPOINTS='''#include "ps2/generated.hpp"
+#include "at1_dialogue_pointer.hpp"
+#include "at1_guest_source_ram.hpp"
+#include <stdexcept>
+#include <algorithm>
+using namespace ps2;
+void native_corners(Cpu&,std::uint32_t,std::uint32_t);
+int corners[4]{100000,100000,-100000,-100000};
+void native_fastforward(Cpu&,std::uint32_t,std::uint32_t);
+void native_length(Cpu&,std::uint32_t,std::uint32_t);
+void native_ready(Cpu&,std::uint32_t,std::uint32_t);
+void native_tails(Cpu&,std::uint32_t,std::uint32_t);
+void native_init(Cpu&,std::uint32_t,std::uint32_t);
+void native_rank(Cpu&,std::uint32_t,std::uint32_t);
+void native_countdown(Cpu&,std::uint32_t,std::uint32_t);
+int draw_x=0,draw_y=0,draw_w=0,draw_h=0,bg_x=0,bg_y=0,bg_w=0,bg_h=0,sounds=0;
+void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){
+ if(e==160)native_init(c,0,d);else if(e==196)native_fastforward(c,0,d);else if(e==203)native_length(c,0,d);
+ else throw std::runtime_error("unexpected text edge");}
+void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){
+ if(e==244)native_ready(c,0,d);else if(e==378)native_tails(c,0,d);else if(e==301)native_rank(c,0,d);
+ else if(e==371)native_countdown(c,0,d);else if(e==251){c.r[2].sd[0]=-1;c.pc=c.r[31].w[0];}
+ else throw std::runtime_error("unexpected dialogue edge");}
+void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=291)throw std::runtime_error("unexpected cursor edge");c.pc=c.r[31].w[0];}
+void unit_0011(Cpu &c,std::uint32_t e,std::uint32_t){if(e==309){if(c.r[4].w[0]!=21)throw std::runtime_error("sound id");++sounds;}
+ else if(e!=451)throw std::runtime_error("unexpected setup sound");c.pc=c.r[31].w[0];}
+void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=255)throw std::runtime_error("opacity edge");c.pc=c.r[31].w[0];}
+void unit_0006(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=77)throw std::runtime_error("renderer edge");draw_x=c.r[6].w[0];draw_y=c.r[7].w[0];c.pc=c.r[31].w[0];}
+void unit_0003(Cpu &c,std::uint32_t,std::uint32_t){c.pc=c.r[31].w[0];}
+void unit_0005(Cpu &c,std::uint32_t e,std::uint32_t){
+ if(e==30){auto a=c.r[5].w[0];int x=int(c.r[7].w[0])/16-1728,y=int(c.r[8].w[0])/16-1824;
+ corners[0]=std::min(corners[0],x);corners[1]=std::min(corners[1],y);
+ corners[2]=std::max(corners[2],x+int(ld16(a+10)));corners[3]=std::max(corners[3],y+int(ld16(a+12)));}
+ else if(e==88){bg_x=int(c.r[7].w[0])/16-1728;bg_y=int(c.r[8].w[0])/16-1824;
+ bg_w=c.r[9].w[0]/16;bg_h=c.r[10].w[0]/16;}
+ else throw std::runtime_error("background/corner edge");c.pc=c.r[31].w[0];}
+void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){
+ unsigned a=c.r[5].w[0];if(e==185){a=c.r[4].w[0];for(unsigned i=0;i!=48;++i)st8(a+i,0);}
+ else if(e==188){draw_x=int(ld32(a+4))/16-1728;draw_y=int(ld32(a+8))/16-1824;draw_w=ld32(a+12)/16;draw_h=ld32(a+16)/16;
+ const auto ret=c.r[31].w[0];st32(c.r[29].w[0]+36,a);c.r[11].w[0]=a;native_corners(c,0,d);c.r[31].w[0]=ret;}
+ else throw std::runtime_error("ninepatch edge");c.pc=c.r[31].w[0];}
+'''
+
 class DialogueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -426,48 +469,7 @@ class DialogueTests(unittest.TestCase):
         text=(GENERATED/'unit_000C.cpp').read_text()
         render=(GENERATED/'unit_0005.cpp').read_text()
         ninepatch=(GENERATED/'unit_0008.cpp').read_text()
-        source='''#include "ps2/generated.hpp"
-#include "at1_dialogue_pointer.hpp"
-#include "at1_guest_source_ram.hpp"
-#include <stdexcept>
-#include <algorithm>
-using namespace ps2;
-void native_corners(Cpu&,std::uint32_t,std::uint32_t);
-int corners[4]{100000,100000,-100000,-100000};
-void native_fastforward(Cpu&,std::uint32_t,std::uint32_t);
-void native_length(Cpu&,std::uint32_t,std::uint32_t);
-void native_ready(Cpu&,std::uint32_t,std::uint32_t);
-void native_tails(Cpu&,std::uint32_t,std::uint32_t);
-void native_init(Cpu&,std::uint32_t,std::uint32_t);
-void native_rank(Cpu&,std::uint32_t,std::uint32_t);
-void native_countdown(Cpu&,std::uint32_t,std::uint32_t);
-int draw_x=0,draw_y=0,draw_w=0,draw_h=0,bg_x=0,bg_y=0,bg_w=0,bg_h=0,sounds=0;
-void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){
- if(e==160)native_init(c,0,d);else if(e==196)native_fastforward(c,0,d);else if(e==203)native_length(c,0,d);
- else throw std::runtime_error("unexpected text edge");}
-void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){
- if(e==244)native_ready(c,0,d);else if(e==378)native_tails(c,0,d);else if(e==301)native_rank(c,0,d);
- else if(e==371)native_countdown(c,0,d);else if(e==251){c.r[2].sd[0]=-1;c.pc=c.r[31].w[0];}
- else throw std::runtime_error("unexpected dialogue edge");}
-void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=291)throw std::runtime_error("unexpected cursor edge");c.pc=c.r[31].w[0];}
-void unit_0011(Cpu &c,std::uint32_t e,std::uint32_t){if(e==309){if(c.r[4].w[0]!=21)throw std::runtime_error("sound id");++sounds;}
- else if(e!=451)throw std::runtime_error("unexpected setup sound");c.pc=c.r[31].w[0];}
-void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=255)throw std::runtime_error("opacity edge");c.pc=c.r[31].w[0];}
-void unit_0006(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=77)throw std::runtime_error("renderer edge");draw_x=c.r[6].w[0];draw_y=c.r[7].w[0];c.pc=c.r[31].w[0];}
-void unit_0003(Cpu &c,std::uint32_t,std::uint32_t){c.pc=c.r[31].w[0];}
-void unit_0005(Cpu &c,std::uint32_t e,std::uint32_t){
- if(e==30){auto a=c.r[5].w[0];int x=int(c.r[7].w[0])/16-1728,y=int(c.r[8].w[0])/16-1824;
- corners[0]=std::min(corners[0],x);corners[1]=std::min(corners[1],y);
- corners[2]=std::max(corners[2],x+int(ld16(a+10)));corners[3]=std::max(corners[3],y+int(ld16(a+12)));}
- else if(e==88){bg_x=int(c.r[7].w[0])/16-1728;bg_y=int(c.r[8].w[0])/16-1824;
- bg_w=c.r[9].w[0]/16;bg_h=c.r[10].w[0]/16;}
- else throw std::runtime_error("background/corner edge");c.pc=c.r[31].w[0];}
-void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){
- unsigned a=c.r[5].w[0];if(e==185){a=c.r[4].w[0];for(unsigned i=0;i!=48;++i)st8(a+i,0);}
- else if(e==188){draw_x=int(ld32(a+4))/16-1728;draw_y=int(ld32(a+8))/16-1824;draw_w=ld32(a+12)/16;draw_h=ld32(a+16)/16;
- const auto ret=c.r[31].w[0];st32(c.r[29].w[0]+36,a);c.r[11].w[0]=a;native_corners(c,0,d);c.r[31].w[0]=ret;}
- else throw std::runtime_error("ninepatch edge");c.pc=c.r[31].w[0];}
-'''
+        source=ENDPOINTS
         # Keep the authenticated text-stage call in the extracted draw. This
         # fixture uses original text with no replacement package installed.
         source+='''#include "at1_text_overlay.hpp"

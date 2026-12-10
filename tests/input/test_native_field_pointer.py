@@ -258,30 +258,21 @@ def test_field_retail_projection(tmp_path):
     src.write_text(template.replace('@PROJECTION@',part(data.decode(),0x15873c,0x15884c)))
     cpp_consumer(src,tmp_path,avx=True)
 
-def test_field_retail_binding():
+def test_field_retail_binding(tmp_path):
     elf,raw=private_inputs()
-    sp=importlib.util.spec_from_file_location('field_binding_under_test',ROOT/'tools/instrument_pointer_units.py')
-    i=importlib.util.module_from_spec(sp)
-    sp.loader.exec_module(i)
-    files={name:(raw/name).read_bytes() for name in i.FIELD_UNITS}
-    changed,hooks=i.instrument_field(files,elf.read_bytes())
-    assert len(changed)==2 and len(hooks)==6
-    for name,(_,sites) in i.FIELD_UNITS.items():
-        inverse=changed[name].decode().removeprefix(i.DESKTOP_INCLUDE)
-        for pc in sites:
-            assert hooks[f'{pc:08X}']['unit']==name
-            call=f'    {i.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u);\n'
-            assert inverse.count(call)==1
-            inverse=inverse.replace(call,'',1)
-        if name == i.FIELD_CAMERA_UNIT:
-            original=files[name].decode().split(i.FIELD_CAMERA_BEGIN,1)[1].split(i.FIELD_CAMERA_END,1)[0]
-            assert inverse.count(i.FIELD_CAMERA_CALL)==1
-            inverse=inverse.removeprefix(i.FIELD_CAMERA_INCLUDE).replace(i.FIELD_CAMERA_CALL,original,1)
-        assert inverse.encode()==files[name]
-    bad=dict(files)
-    bad['unit_0030.cpp']+=b'\n'
-    with pytest.raises(ValueError,match='pinned field AOT source drift'):
-        i.instrument_field(bad,elf.read_bytes())
+    from native_compilation_fixture import compilation, assert_raw_mutations_rejected
+    from native_input_plan import FIELD_SITES
+    from aot_slices import unit_file
+    product=compilation('pointer',raw=raw,elf=elf)
+    hooks=product.stages['pointer']['hooks']
+    for pc in FIELD_SITES:
+        event=hooks[f'{pc:08X}']
+        assert event['event']=='before' and event['callee'].endswith('.field_observe')
+        assert event['arguments']==['cpu','pc']
+        assert '.field_observe(' in product.files[unit_file(pc)].decode()
+    assert hooks['00199650']['callee']=='ps2::at1_qmap_atlas::prepare_field_world_camera'
+    assert hooks['00199650']['result']=='jump:00199754'
+    assert_raw_mutations_rejected(tmp_path,[('unit_0030.cpp',product.original['unit_0030.cpp']+b'\n')],raw=raw,elf=elf)
 
 def test_field_retail_motion_call(tmp_path):
     _,raw=private_inputs()

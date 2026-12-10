@@ -2,7 +2,6 @@
 Native renderer/audio endpoints remain explicit fixture boundaries; no game launch.
 """
 from __future__ import annotations
-import ast
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
@@ -21,8 +20,9 @@ from native_compilation_fixture import compilation, compile_until
 ROOT = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0,str(ROOT/'tools'))
-import instrument_pointer_units as pointer
-from native_input_plan import DIALOGUE_UNITS, KEYBOARD_SITES
+from native_input_plan import DIALOGUE_UNITS, KEYBOARD_SITES, POINTER_SITES, POINTER_MENU_SITES, FIELD_SITES
+from input_source_profiles import DESKTOP_SOURCES
+from aot_slices import unit_file
 import instrument_ui_text_units as ui_text
 
 
@@ -53,11 +53,10 @@ def test_exact_composition_and_raw_admission(transformed,tmp_path,desktop_text_i
     ELF, _ = desktop_text_inputs
     first,last,receipt=transformed
     assert receipt['desktop_modal'] is True
-    assert set(receipt['adapter_sources'])==set(pointer.DESKTOP_SOURCES)
-    field = {pc: unit for unit, (_, sites) in pointer.FIELD_UNITS.items() for pc in sites}
-    assert set(receipt['hooks']) == {f'{pc:08X}' for pc in {*pointer.LABELS, *pointer.MENU_LABELS, *field, 0x199650, 0x11E870}}
-    for pc, (name, _) in pointer.MENU_LABELS.items():
-        assert (last/name).read_text().count(pointer.call(pc)) == 1
+    assert set(DESKTOP_SOURCES) <= compilation('pointer').sources.keys()
+    assert set(receipt['hooks']) == {f'{pc:08X}' for pc in (*POINTER_SITES, *POINTER_MENU_SITES, *FIELD_SITES, 0x199650, 0x11e870)}
+    for pc in POINTER_MENU_SITES:
+        assert receipt['hooks'][f'{pc:08X}']['callee'].endswith('.before_instruction')
     from native_compilation import compile_native_sources
     raw = Path(os.environ['AT1_GENERATED'])
     drift=tmp_path/'drift'; shutil.copytree(raw,drift)
@@ -87,7 +86,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     runtime=ROOT/'upstream/runtime'
     inc=['-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host'),
          '-I'+str(runtime/'engine/include')]
-    checked_units = [out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*DIALOGUE_UNITS,*KEYBOARD_SITES])]
+    checked_units = [out/n for n in dict.fromkeys([*(unit_file(pc) for pc in (*POINTER_SITES,*POINTER_MENU_SITES,*FIELD_SITES,0x11e870)),*DIALOGUE_UNITS,*KEYBOARD_SITES])]
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda unit: checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),unit]),
                       checked_units))
@@ -95,9 +94,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     craft=load('desktop_menu_fixture',ROOT/'tests/input/test_native_crafting_pointer.py')
     evd=load('desktop_evd_fixture',ROOT/'tests/input/test_native_pointer.py')
     # Reuse the established fixture endpoint stubs verbatim; never ship private AOT.
-    tree=ast.parse((ROOT/'tests/input/test_native_dialogue_pointer.py').read_text())
-    method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='test_actual_transformed_native_and_host_contract')
-    source=next(n.value.value for n in method.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='source' for t in n.targets))
+    source=old.ENDPOINTS
     source=source.replace('#include "at1_dialogue_pointer.hpp"',
         '#include "input/desktop/coordinator.hpp"\n#include "at1_backdrop_source.hpp"')
     # The prerequisite text transform is present in the pinned AOT. Text
@@ -145,8 +142,7 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     source+=wrap('native_ordinary',ordinary+part(g,0x140004,0x140064)+part(g,0x140184,0x1401f4))
     selector=part((out/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
     # The production prefix has already installed the cancel operand.
-    operand = 'ld32((c.r[15].w[0] - 5584u))'
-    assert selector.count(pointer.desktop_selector_read(operand, cancelling=True)) == 1
+    assert selector.count('.selector_pressed(') == 2
     source+=wrap('native_confirm',selector)
     source+=wrap('native_main_result',part((out/'unit_006F.cpp').read_text(),0x2bf5b0,0x2bf5dc))
     # Actual result=2 branch and native cleanup/unwind; cleanup callees are explicit boundaries.
@@ -155,8 +151,8 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     source+=wrap('native_main_cancel',part(menu,0x2bf608,0x2bf610)+part(menu,0x2bf6ac,0x2bf6f8))
     source+='int main_cleanup_count=0;\nvoid unit_0002(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=49)throw std::runtime_error("main cleanup");++main_cleanup_count;c.pc=c.r[31].w[0];}\nvoid unit_000A(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=189&&e!=240)throw std::runtime_error("main cleanup resource");++main_cleanup_count;c.pc=c.r[31].w[0];}\n'
     # Direct-label hook + first native statement, and real common draw epilogue.
-    for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
-        unittext=(out/unit).read_text();at=unittext.index(f'L_{pc:08X}:\n')
+    for pc in (*POINTER_SITES,*POINTER_MENU_SITES):
+        unittext=(out/unit_file(pc)).read_text();at=unittext.index(f'L_{pc:08X}:\n')
         fragment=''.join(unittext[at:].splitlines(True)[:3])
         fragment=re.sub(r'^    if \(ps2::at1_text::observe[^\n]+\n','',fragment,flags=re.M)
         source+=f'void hook_{pc:08X}(Cpu&c){{{fragment}}}\n'

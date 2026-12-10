@@ -9,6 +9,10 @@ import re
 _ENTRY_TABLE = re.compile(r'case (\d+)u: goto (L_[0-9A-F]+);')
 
 
+def unit_file(pc):
+    return f'unit_{(pc - 0x100000) // 0x4000:04X}.cpp'
+
+
 def pc_labels(body):
     return re.findall(r'^L_([0-9A-F]{8}):$', body, re.M)
 
