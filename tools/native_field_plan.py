@@ -57,6 +57,7 @@ def field(plan, data):
     membership(plan, image)
     geometry(plan, image)
     tick(plan, image)
+    rooms(plan, image)
     plan.assets[COVERAGE] = native_rules_source(coverage_rules(image)).encode()
     plan.include(0x1a3b4c, image.u32(0x1a3b4c), COVERAGE)
     for pc, end, method in (
@@ -267,3 +268,52 @@ def tick(plan, image):
             offset = (f'constant:{word & 0xffff:X}',) if word >> 26 == 43 else ()
             value = ('doubleword:' if word >> 26 == 63 else 'word:') + str(word >> 16 & 31)
             plan.instruction(pc, word, header, owner + method, f'word:{word >> 21 & 31}', *offset, value)
+
+
+def rooms(plan, image):
+    header, owner = 'at1_field_rooms.hpp', 'ps2::at1_field_rooms::'
+    for first, end, method, result, cost in (
+            (0x1aed8c, 0x1aedb8, 'reset_source', 'jump:001AEDB8', 4),
+            (0x1afbbc, 0x1afbe0, 'reserve_source', 'select:001AFBE0,001AFC14', 0),
+            (0x1afbfc, 0x1afc14, 'publish_source', 'jump:001AFC14', 2),
+            (0x1b03ac, 0x1b03cc, 'ordered_source', 'select:001B03CC,001B03D4,001B03E4', 0),
+            (0x1b0590, 0x1b0768, 'approach_source', 'return', 0)):
+        plan.replace(first, end, image.u32(first), header, owner + method, 'cpu',
+                     result=result, budget=cost, retired='remove')
+    for first, end, subgroup in ((0x1b04cc, 0x1b0528, 0), (0x1b0528, 0x1b0590, 1)):
+        plan.replace(first, end, image.u32(first), header, owner + 'activate_source', 'cpu',
+                     f'constant:{subgroup}', result='guest_return', budget=9, retired='remove')
+    # This service used to call an empty per-room callback.
+    plan.skip(0x1afc98, 0x1afce8, image.u32(0x1afc98), 0x1afce8, retired='remove')
+    plan.discard(0x1afcec, image.u32(0x1afcec))
+    plan.instruction(0x1afbf0, image.u32(0x1afbf0), header, owner + 'retain_source', 'cpu')
+    for pc in (0x1afc50, 0x1afd88):
+        plan.instruction(pc, image.u32(pc), header, owner + 'room_address', 'word:17', result='word:16')
+    for pc in (0x1afc54, 0x1afc6c):
+        plan.instruction(pc, image.u32(pc), header, owner + 'release_argument', 'cpu')
+    for pc in (0x1afc48, 0x1afc4c, 0x1afc7c, 0x1b8924, 0x1b895c):
+        plan.discard(pc, image.u32(pc))
+    plan.before(0x1afc60, image.u32(0x1afc60), header, owner + 'retire_source', 'word:17')
+    plan.before(0x1afc84, image.u32(0x1afc84), header, owner + 'clear_source')
+    plan.instruction(0x1afc74, image.u32(0x1afc74), header, owner + 'more_rooms', 'word:17', result='word:15')
+    for pc in (0x1b8920, 0x1b8958):
+        plan.instruction(pc, image.u32(pc), header, owner + 'visibility_mask', 'word:4', result='word:15')
+
+    header, owner = 'at1_qmap_material.hpp', 'ps2::at1_qmap_material::'
+    for pc, visit, depth, target in ((0x160e28, 0x160e3c, 1, 0x160e50), (0x160e88, 0x160ea0, 0, 0x160ee8)):
+        plan.instruction(pc, image.u32(pc), header, owner + 'first_rejected',
+                         'word:5', f'constant:{depth}', 'word:4', result='word:16')
+        plan.before(visit, image.u32(visit), header, owner + 'visit_hidden', 'cpu',
+                    f'constant:{depth}', result=f'jump_true:{target:08X}')
+    for pc in (0x160e50, 0x160ec8, 0x160ee4):
+        plan.instruction(pc, image.u32(pc), header, owner + 'next_rejected', 'word:16', result='word:16')
+
+    header, owner = 'at1_scene_lists.hpp', 'ps2::at1_scene_lists::stage_environment::'
+    plan.before(0x1dc27c, image.u32(0x1dc27c), header, owner + 'retire_source', 'word:4')
+    plan.before(0x1dcc88, image.u32(0x1dcc88), header, owner + 'publish_source', 'word:22')
+    for pc in (0x1dd914, 0x1ddb58):
+        plan.instruction(pc, image.u32(pc), header, owner + 'layer_count', 'word:17', result='word:15')
+    for pc in range(0x1dd95c, 0x1dd96c, 4):
+        plan.discard(pc, image.u32(pc))
+    plan.instruction(0x1dd96c, image.u32(0x1dd96c), header, owner + 'depth_switch',
+                     'word:17', 'word:16', result='floatword:1')

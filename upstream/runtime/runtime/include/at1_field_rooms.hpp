@@ -422,4 +422,44 @@ inline OrderedRoom select_ordered_room(Cpu &c) {
     return OrderedRoom::candidate;
 }
 
+inline void clear_source() { rooms.clear(); }
+inline void retire_source(unsigned index) { rooms.retire(index); }
+inline unsigned room_address(unsigned index) { return rooms.address(index); }
+inline bool more_rooms(unsigned index) { return index < rooms.size(); }
+inline unsigned visibility_mask(unsigned object) { return visible_to_source(object) ? 256u : 0u; }
+inline void approach_source(Cpu& c) { rooms.approach(c); }
+
+inline void reset_source(Cpu& c) {
+    rooms.clear();
+    c.r[14].d[0] = c.r[15].d[0] = 0;
+    set32(c.r[13], 0xd11e20);
+}
+
+inline unsigned reserve_source(Cpu& c) {
+    if (rooms.size() < Rooms::max_rooms) return 0x1afbe0;
+    c.r[2].d[0] = 0;
+    c.budget += 5; // A full native roster skips the original allocation prologue charge.
+    return 0x1afc14;
+}
+
+inline void retain_source(Cpu& c) { c.r[16].d[0] = c.r[2].d[0]; }
+inline void release_argument(Cpu& c) { c.r[4].d[0] = c.r[16].d[0]; }
+inline void publish_source(Cpu& c) {
+    rooms.publish(c.r[16].w[0]);
+    c.r[2].d[0] = c.r[16].d[0];
+}
+
+inline void activate_source(Cpu& c, bool subgroup) {
+    if (subgroup) rooms.set_active(c.r[4].sd[0], c.r[5].sd[0], c.r[6].w[0] & 1u);
+    else rooms.set_active(c.r[4].sd[0], std::nullopt, c.r[5].w[0] & 1u);
+}
+
+inline unsigned ordered_source(Cpu& c) {
+    const auto next = select_ordered_room(c);
+    if (next == OrderedRoom::candidate) return 0x1b03cc;
+    if (next == OrderedRoom::skip) return 0x1b03d4;
+    c.r[16].d[0] = ld64(c.r[29].w[0]);
+    return 0x1b03e4;
+}
+
 } // namespace ps2::at1_field_rooms

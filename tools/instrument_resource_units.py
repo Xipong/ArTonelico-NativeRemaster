@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import resource_profile as profiles
 from native_field_plan import INTERACTION_CELLS, SCRIPT_VOLUME_QUERIES
-import instrument_field_rooms as field_rooms
 import instrument_battle_targets as battle_targets
 import instrument_battle_initiative as battle_initiative
 import instrument_battle_admission as battle_admission
@@ -101,10 +100,6 @@ def input_binding(files, data, image):
     sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
     validate_archive(files[OWNER].decode(), image)
     text = files[OWNER].decode('utf-8')
-    for owner in field_rooms.SPANS:
-        field_rooms.verify(files[owner].decode(),owner,image)
-    field_rooms.verify_stage_material(files['unit_0016.cpp'].decode(),image)
-    field_rooms.verify_room_material(files,image)
     battle_targets.verify(files, image)
     battle_initiative.verify(files, image)
     battle_admission.verify(files, image)
@@ -229,9 +224,6 @@ def transform(stage, elf, *, runtime=None):
     actual = input_binding(files, data, image)
     allocator_unit = Path(OWNER).stem
     transformed=dict(files)
-    for owner in field_rooms.SPANS:
-        transformed[owner]=field_rooms.instrument(
-            transformed[owner].decode(),owner,verify_text=False).encode()
     for unit in battle_targets.SPANS:
         transformed[unit] = battle_targets.instrument(transformed[unit].decode(), unit).encode()
     for unit in battle_initiative.UNITS:

@@ -3,8 +3,7 @@
 import re
 import struct
 
-from instrument_field_rooms import replace_body, replace_once
-from aot_stage import source_block as block, sha
+from aot_stage import source_block as block, sha, replace_once
 
 OWNER = 'ps2::at1_battle_targets::'
 SOURCE = '#include "at1_battle_targets_source.hpp"\n'
@@ -49,6 +48,18 @@ TABLES = {
     0xa23f54: (0x1e2658, 0x1e2670, 0x1e2658, 0x1e2670, 0x1e2684,
               0x1e2684, 0x1e2684, 0x1e2684, 0x1e2684, 0x1e2670),
 }
+
+
+def replace_body(source, lo, hi, new):
+    old = block(source, lo, hi)
+    old_labels = set(re.findall(r'^L_[0-9A-F]{8}(?=:)', old, re.M))
+    live_labels = set(re.findall(r'^L_[0-9A-F]{8}(?=:)', new, re.M))
+    source = replace_once(source, old, new)
+    for retired in old_labels-live_labels:
+        source = re.sub(rf'^    case \d+u: goto {retired};\n', '', source, flags=re.M)
+        if re.search(rf'\bgoto {retired};', source):
+            raise ValueError(f'battle continuation remains reachable at {retired}')
+    return source
 
 
 def verify(files, image):

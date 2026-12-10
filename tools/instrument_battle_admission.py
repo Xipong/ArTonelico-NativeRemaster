@@ -1,8 +1,8 @@
 """Bind battle turn admission and the Reyvateil interrupt to their native owner."""
 
 import instrument_battle_initiative as initiative
-from instrument_field_rooms import replace_body, replace_once
-from aot_stage import source_block as block, sha
+from instrument_battle_targets import replace_body
+from aot_stage import source_block as block, sha, replace_once
 
 OWNER = 'ps2::at1_battle_initiative::'
 SOURCE = '#include "at1_battle_admission_source.hpp"\n'
