@@ -21,26 +21,33 @@ def native_tool_imports(directory):
         sys.modules.update(previous)
 
 
+def read_translation(raw, elf):
+    """Read the bound retail input for either a full or a selective native plan."""
+    from aot_stage import (RAW_RECEIPT, file_hashes, load_binding, plain_path, read_inputs,
+                           require_retail_elf, sha)
+    raw = plain_path(raw).resolve()
+    original = read_inputs(raw)
+    if RAW_RECEIPT not in original:
+        raise ValueError('raw translation producer receipt missing')
+    provenance = load_binding(raw / RAW_RECEIPT)
+    raw_proof = original.pop(RAW_RECEIPT)
+    image = require_retail_elf(plain_path(elf).read_bytes())
+    if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
+            provenance.get('files') != file_hashes(original) or
+            provenance.get('inputs', {}).get('elf') != sha(image)):
+        raise ValueError('raw translation producer/inventory binding drift')
+    return raw, original, provenance, raw_proof
+
+
 def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, run=None,
                            through=None, project=None, cache=None):
     """Compile an admitted raw inventory; transforms cannot publish intermediate products."""
     project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
     with native_tool_imports(project / 'tools'):
-        from aot_stage import (Compilation, SourceEdit, NATIVE_STAGES, RAW_RECEIPT, file_hashes,
-                               load_binding, plain_path, read_inputs, require_retail_elf,
-                               source_inventory, validate_compilation_record, sha)
+        from aot_stage import (Compilation, SourceEdit, NATIVE_STAGES, RAW_RECEIPT,
+                               read_inputs, source_inventory, validate_compilation_record)
         from native_plan import GENERATED_STAGES, PLANNED_STAGES, generate_native
-        raw = plain_path(raw).resolve()
-        original = read_inputs(raw)
-        if RAW_RECEIPT not in original:
-            raise ValueError('raw translation producer receipt missing')
-        provenance = load_binding(raw / RAW_RECEIPT)
-        raw_proof = original.pop(RAW_RECEIPT)
-        require_retail_elf(plain_path(elf).read_bytes())
-        if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
-                provenance.get('files') != file_hashes(original) or
-                provenance.get('inputs', {}).get('elf') != sha(plain_path(elf).read_bytes())):
-            raise ValueError('raw translation producer/inventory binding drift')
+        raw, original, provenance, raw_proof = read_translation(raw, elf)
         if through is not None and through not in NATIVE_STAGES:
             raise ValueError('unknown native compilation stage: ' + through)
         selected = NATIVE_STAGES if through is None else NATIVE_STAGES[:NATIVE_STAGES.index(through) + 1]

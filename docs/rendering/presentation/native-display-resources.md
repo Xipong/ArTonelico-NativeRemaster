@@ -22,7 +22,7 @@ turn для счётчиков 0 и 1. Обычный кадр публикуе�
 увеличением. В исходном порядке сохраняются VBlank, счётчик кадра и
 housekeeping, включая visible GPR, HI/LO, stack writes и instruction budget.
 Удалённые SDK continuations отвергаются до исполнения.
-[Boot stage](../../../tools/instrument_graphics_boot_units.py).
+[Boot stage](../../../tools/native_screen_plan.py).
 
 | Поле `Turn` | Источник |
 |---|---|

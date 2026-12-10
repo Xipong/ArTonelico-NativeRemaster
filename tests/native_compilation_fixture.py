@@ -4,6 +4,7 @@ from functools import lru_cache
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -40,12 +41,24 @@ def compile_until(output, through, *, raw=None, elf=None):
     return deepcopy(product.stages[through])
 
 
+@lru_cache(maxsize=4)
+def _plan_workspace(modes, stages):
+    # A process-private workspace per feature set. The production cache still
+    # verifies every input, plan, dependency and output before returning a hit.
+    return TemporaryDirectory(prefix='native-feature-')
+
+
 def emit_features(source, elf, modes, *, stages=None):
-    """Use production instruction plans with bounded CPU fixture consumers."""
+    """Compile selective fixture features without publishing a PLAYER product."""
+    from build_workspace import TransformCache
     from native_plan import generate_native
-    return generate_native(modes, source.original, source.raw, elf,
+    workspace = _plan_workspace(tuple(modes), tuple(stages or modes))
+    cache = TransformCache(Path(workspace.name), ROOT, ROOT / 'upstream/runtime', Path(elf))
+    result = generate_native(modes, source.original, source.raw, elf,
         Path(os.environ['AT1_TRANSLATOR']), Path(os.environ['AT1_ENTRIES']),
-        stages=stages or modes)
+        stages=stages or modes, cache=cache)
+    cache.verify()
+    return result
 
 
 def transform_stage(module, files, elf, *, original=None, **options):
@@ -87,7 +100,12 @@ def assert_raw_mutations_rejected(tmp_path, mutations, *, raw=None, elf=None):
 
 def planned_sources(raw, elf, modes, *, output=None, stages=None):
     """Use production decoder plans while preserving raw for independent oracles."""
-    source = compilation('text', raw=raw, elf=elf)
+    from aot_stage import Compilation
+    from native_compilation import read_translation
+    if not all(os.environ.get(name) for name in ('AT1_TRANSLATOR', 'AT1_ENTRIES')):
+        pytest.skip('requires the retail EE decoder and bootstrap entries')
+    raw, original, record, _ = read_translation(raw, elf)
+    source = Compilation(original, record, {}, origin=raw)
     files, _ = emit_features(source, elf, modes, stages=stages)
     if output is not None:
         for name, value in files.items():
