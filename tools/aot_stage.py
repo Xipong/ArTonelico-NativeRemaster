@@ -114,17 +114,16 @@ def _imports(data):
     return frozenset(modules)
 
 
-def source_inventory(project):
-    """One dependency owner for code generation and its native consumers."""
-    project = plain_path(project).resolve()
+AOT_TOOL_ROOTS = (
+    'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/compile_native_ui_text.py',
+    'tools/build_native_resources.py', 'tools/at1_lzr.py', 'tools/at1_iso_root.py',
+    # native_sources loads the input profiles by path rather than importing them.
+    'tools/input_source_profiles.py',
+)
+
+
+def _tool_inventory(project, pending):
     files = {}
-    pending = list((project / 'tools').glob('instrument*.py')) + [
-        project / 'tools' / name for name in ('aot_stage.py', 'native_compilation.py', 'compile_native_ui_text.py', 'build_native_resources.py',
-                                            'at1_lzr.py', 'at1_iso_root.py')]
-    # An edited package selects a different producer without importing it.
-    from resource_profile import PACKAGE_FILE, EDIT_INPUTS, selected_package
-    if (project / PACKAGE_FILE).exists() and selected_package(project)['format'] == 'at1-native-resources-edited-v1':
-        pending.extend(project / name for name in EDIT_INPUTS)
     while pending:
         path = pending.pop()
         name = path.relative_to(project).as_posix()
@@ -134,7 +133,35 @@ def source_inventory(project):
         files[name] = sha(data)
         pending.extend(candidate for module in _imports(data)
                        if (candidate := project / 'tools' / (module + '.py')).is_file())
-    for pattern in ('config/**/*.json', 'native/**/*',
+    return files
+
+
+def aot_tool_inventory(project, *, extra=(), include_instrumenters=True):
+    """Bind the production Python graph and its non-imported configuration."""
+    project = plain_path(project).resolve()
+    pending = list((project / 'tools').glob('instrument*.py')) if include_instrumenters else []
+    pending.extend(project / name for name in (*AOT_TOOL_ROOTS, *extra))
+    # An edited package selects a different producer without importing it.
+    from resource_profile import PACKAGE_FILE, EDIT_INPUTS, selected_package
+    if (project / PACKAGE_FILE).exists() and selected_package(project)['format'] == 'at1-native-resources-edited-v1':
+        pending.extend(project / name for name in EDIT_INPUTS)
+    files = _tool_inventory(project, pending)
+    for path in project.glob('config/**/*.json'):
+        if path.is_file():
+            files[path.relative_to(project).as_posix()] = sha(plain_path(path).read_bytes())
+    return files
+
+
+def instrumenter_tool_inventory(project, mode):
+    """The remaining textual transform and its local helper modules."""
+    return _tool_inventory(project, [project / 'tools' / f'instrument_{mode}_units.py'])
+
+
+def source_inventory(project):
+    """One dependency owner for code generation and its native consumers."""
+    project = plain_path(project).resolve()
+    files = aot_tool_inventory(project)
+    for pattern in ('native/**/*',
                     'upstream/runtime/runtime/include/**/*', 'upstream/runtime/runtime/src/**/*',
                     'upstream/runtime/engine/**/*', 'upstream/runtime/recomp/**/*'):
         for path in project.glob(pattern):

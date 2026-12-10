@@ -342,14 +342,10 @@ def translate_raw(translator: Path, elf: Path, entries: Path, flags: Iterable[st
 
 
 def _transform_identity(project, elf):
-    # These producers read local Python modules and JSON profiles. Native/adapter
-    # source dependencies are declared by each producer in its own output receipt.
-    files = {}
-    for pattern in ('tools/*.py', 'config/**/*.json'):
-        for path in project.glob(pattern):
-            if path.resolve() != path:
-                raise ValueError('symlinked transform dependency: ' + str(path))
-            files[path.relative_to(project).as_posix()] = _file_sha256(path)
+    # Use the same producer graph as the AOT receipt. The cache implementation
+    # itself also defines the delta format; unrelated CLI and analysis tools do not.
+    from aot_stage import aot_tool_inventory
+    files = aot_tool_inventory(project, extra=('tools/build_workspace.py',), include_instrumenters=False)
     return {'sources': files, 'elf': _file_sha256(elf), 'python': sys.version,
             'platform': sys.platform, 'interpreter': _file_sha256(Path(sys.executable))}
 
@@ -366,6 +362,7 @@ class TransformCache:
         self.hits = []
         self.pending = {}
         self.dependencies = {}
+        self.instrumenters = {}
         self.previous_inventory = None
         self.previous_hashes = None
 
@@ -428,7 +425,10 @@ class TransformCache:
         return next_files, record
 
     def _stage_key(self, mode, before, producer=None):
-        identity = [self.identity, mode, before, producer]
+        from aot_stage import instrumenter_tool_inventory
+        if mode not in ('raw', 'native') and mode not in self.instrumenters:
+            self.instrumenters[mode] = instrumenter_tool_inventory(self.project, mode)
+        identity = [self.identity, mode, self.instrumenters.get(mode), before, producer]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
     def _load_stage(self, mode, archive, key, before):
@@ -462,7 +462,10 @@ class TransformCache:
             return None
 
     def verify(self):
+        from aot_stage import instrumenter_tool_inventory
         if (_transform_identity(self.project, self.elf) != self.identity
+                or any(instrumenter_tool_inventory(self.project, mode) != sources
+                       for mode, sources in self.instrumenters.items())
                 or any(not path.is_file() or path.resolve() != path or _file_sha256(path) != digest
                        for path, digest in self.dependencies.items())):
             raise RuntimeError('native transform dependencies changed during generation')

@@ -189,11 +189,19 @@ def native_chain(tmp_path, monkeypatch):
                 del files['deleted.cpp']
             if fault.get('raw') == mode:
                 (raw / 'edited.cpp').write_bytes(b'racing edit')
+            if fault.get('helper') == mode:
+                (project / 'tools/helper.py').write_text('VALUE = 2')
             return files, {'module_sources': {'native/' + mode + '.hpp': sha(content)}}
         return transform
     (project / 'tools').mkdir()
-    for mode in ('one', 'two'):
-        (project / 'tools' / ('instrument_' + mode + '_units.py')).write_text('# test producer')
+    for path in (*stage_api.AOT_TOOL_ROOTS, 'tools/build_workspace.py'):
+        (project / path).write_text('# test entry point')
+    (project / 'tools/instrument_one_units.py').write_text('import helper\n')
+    (project / 'tools/helper.py').write_text('VALUE = 1\n')
+    (project / 'tools/independent.py').write_text('# manual diagnostic')
+    (project / 'config').mkdir()
+    (project / 'config/source.json').write_text('{"value": 1}')
+    (project / 'tools/instrument_two_units.py').write_text('# test producer')
     monkeypatch.setattr(stage_api, 'NATIVE_STAGES', ('one', 'two'))
     monkeypatch.setattr(stage_api, 'ELF_SHA256', sha(elf.read_bytes()))
     monkeypatch.setattr(stage_api, 'require_retail_elf', lambda data: data)
@@ -269,12 +277,40 @@ def test_native_chain_uses_same_inventory_for_cold_warm_and_selective_miss(nativ
     assert events == ['one'] and malformed.hits == ['two'] and verified == changed
 
 
+@pytest.mark.parametrize('name,contents,misses', (
+    ('tools/independent.py', '# harmless diagnostic change', []),
+    ('tools/helper.py', 'VALUE = 2', ['one']),
+    ('config/source.json', '{"value": 2}', ['one', 'two']),
+    ('tools/build_workspace.py', '# changed delta implementation', ['one', 'two']),
+))
+def test_native_stage_cache_tracks_producers_not_the_tools_directory(native_chain, name, contents, misses):
+    generate, events, _, native, _, _ = native_chain
+    _, first = generate('cold')
+    events.clear()
+    (native.parent / name).write_text(contents)
+    cache, second = generate('edited')
+    assert events == misses
+    assert cache.hits == [mode for mode in ('one', 'two') if mode not in misses]
+    assert {k: v for k, v in second.items() if not k.endswith('.json')} == {
+        k: v for k, v in first.items() if not k.endswith('.json')}
+
+
 @pytest.mark.parametrize('fault_name,message', [('fail', 'controlled stage failure'),
                                                ('raw', 'generated input changed during translation')])
 def test_failed_chain_publishes_neither_final_tree_nor_pending_cache(native_chain, tmp_path, fault_name, message):
     generate, events, fault, native, raw, cache = native_chain
     fault[fault_name] = 'two'
     with pytest.raises(ValueError, match=message):
+        generate('failed')
+    assert events == ['one', 'two']
+    assert not (tmp_path / 'failed').exists()
+    assert not list(cache.glob('*.zip'))
+
+
+def test_changed_instrumenter_dependency_cannot_publish_new_archives(native_chain, tmp_path):
+    generate, events, fault, _, _, cache = native_chain
+    fault['helper'] = 'two'
+    with pytest.raises(RuntimeError, match='dependencies changed during generation'):
         generate('failed')
     assert events == ['one', 'two']
     assert not (tmp_path / 'failed').exists()
