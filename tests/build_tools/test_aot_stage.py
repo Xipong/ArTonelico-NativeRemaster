@@ -33,7 +33,7 @@ def test_write_failure_rolls_back_only_the_claimed_directory(tmp_path, monkeypat
 @pytest.mark.parametrize('change', ['edited', 'added', 'removed'])
 def test_raw_cannot_change_between_admission_and_publication(tmp_path, monkeypatch, change):
     from contextlib import nullcontext
-    from types import SimpleNamespace
+    import native_plan
     import aot_stage
     import native_compilation
 
@@ -47,19 +47,19 @@ def test_raw_cannot_change_between_admission_and_publication(tmp_path, monkeypat
     elf.write_bytes(b'explicit compiler-boundary fixture')
     aot_stage.write_raw_translation_receipt(source, {'elf': aot_stage.sha(elf.read_bytes())})
 
-    def transform(stage, elf):
-        result = {**stage.inputs, unit.name: b'transformed'}
+    def generate(modes, original, *args, **kwargs):
+        assert modes == ('fastboot', 'text')
+        result = {**original, unit.name: b'transformed'}
         if change == 'edited':
             unit.write_bytes(b'replaced')
         elif change == 'added':
             (source / 'unit_0001.cpp').write_bytes(b'new')
         else:
             unit.unlink()
-        return stage.publish(result, {})
+        return result, {mode: {} for mode in modes}
 
     monkeypatch.setattr(native_compilation, 'native_tool_imports', lambda _: nullcontext())
-    monkeypatch.setattr(native_compilation, 'importlib', SimpleNamespace(
-        import_module=lambda _: SimpleNamespace(transform=transform)))
+    monkeypatch.setattr(native_plan, 'generate_native', generate)
     monkeypatch.setattr(aot_stage, 'require_retail_elf', lambda data: data)
     with pytest.raises(ValueError, match='changed during translation'):
         native_compilation.compile_native_sources(source, elf, tmp_path, through='text').write(output)

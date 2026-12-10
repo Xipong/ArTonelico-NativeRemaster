@@ -178,7 +178,7 @@ def stage_complete_native_runtime(runtime):
 
 
 def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_build=None,
-                                  real_transforms=False, translation_source=None, build_cache=False):
+                                  real_transforms=False, build_cache=False):
     """Exercise the full producer/cache/publication graph with explicit boundaries.
 
     Canonical source, cache and receipt integrity checks are real. The synthetic
@@ -198,8 +198,11 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
         path = sdk / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'shared synthetic dependency')
-    translator = tmp_path / 'eerecomp'
-    translator.write_bytes(b'synthetic translator')
+    if real_transforms:
+        translator = Path(os.environ['AT1_TRANSLATOR'])
+    else:
+        translator = tmp_path / 'eerecomp'
+        translator.write_bytes(b'synthetic translator')
     (cache['compiler'].parent / 'llvm-ar.exe').write_bytes(b'synthetic archiver')
     for name in ('libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll'):
         (cache['compiler'].parent / name).write_bytes(b'synthetic bundled runtime')
@@ -230,8 +233,10 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
             return subprocess.CompletedProcess(command, 0)
         if command[0] == str(translator):
             events.append('translate')
+            if real_transforms:
+                return real_run(command, **kwargs)
             translated = Path(command[command.index('--out') + 1])
-            for source in (translation_source or cache['old']).iterdir():
+            for source in cache['old'].iterdir():
                 shutil.copy2(source, translated / source.name)
         elif command[0].endswith('/cmd.exe'):
             shell = command[-1]

@@ -14,7 +14,8 @@ def test_retail_native_pipeline(raw_aot,tmp_path,monkeypatch):
     elf=Path(os.environ['AT1_ELF'])
     final=tmp_path/'generated'
 
-    product = compile_native_sources(raw_aot, elf, ROOT / 'upstream/runtime')
+    product = compile_native_sources(raw_aot, elf, ROOT / 'upstream/runtime',
+        translator=Path(os.environ['AT1_TRANSLATOR']), entries=Path(os.environ['AT1_ENTRIES']))
     product.write(final)
 
     assert (final/'units.hpp').is_file()
