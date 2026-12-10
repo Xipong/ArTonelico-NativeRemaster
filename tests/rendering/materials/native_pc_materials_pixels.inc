@@ -2751,7 +2751,9 @@ void atlas_framebuffer_only_coverage() {
         need(actual==baseline,"atlas metadata must not change RGBA8, R32 or D32");
         if(overbright_elsewhere && format==0x1bu && !block) {
             auto moved=qualified;
-            moved.source.instance=1002;moved.source.frame=2;
+            // Reuse the same source owner so a retained opacity proof must
+            // be invalidated by publication of the changed UV transform.
+            moved.source.frame=2;
             moved.source.uv_transform[2]=24.f;
             const auto copies=world_color_copies;
             measure_world=true;
