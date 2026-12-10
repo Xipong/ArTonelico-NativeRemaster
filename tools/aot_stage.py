@@ -197,16 +197,19 @@ def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, com
             or raw.get('files') != record['input'] or not isinstance(raw.get('inputs'), dict)
             or raw['inputs'].get('elf') != (elf_sha or ELF_SHA256)):
         raise ValueError('native compilation raw producer/inventory drift')
-    from native_plan import GENERATED_STAGES
+    from native_plan import GENERATED_STAGES, PLANNED_STAGES
     for mode, metadata in stages.items():
         producer = ('tools/native_plan.py' if mode in GENERATED_STAGES else
                     'tools/instrument_' + mode + '_units.py')
         if producer not in record['sources'] or ('instrumenter_sha256' in metadata and
                 metadata['instrumenter_sha256'] != record['sources'][producer]):
             raise ValueError('native compilation instrumenter provenance drift: ' + mode)
-        if mode in GENERATED_STAGES and (metadata.get('format') != 'at1-native-plan-v1' or
-                metadata.get('translator_sha256') != raw['inputs'].get('translator')):
-            raise ValueError('native compilation generator provenance drift: ' + mode)
+        if mode in PLANNED_STAGES:
+            generated = metadata if mode in GENERATED_STAGES else metadata.get('native_plan', {})
+            if (generated.get('format') != 'at1-native-plan-v1' or
+                    generated.get('translator_sha256') != raw['inputs'].get('translator') or
+                    generated.get('instrumenter_sha256') != record['sources'].get('tools/native_plan.py')):
+                raise ValueError('native compilation generator provenance drift: ' + mode)
         for field in ('module_sources', 'adapter_sources', 'module'):
             values = metadata.get(field, {})
             if not isinstance(values, dict):

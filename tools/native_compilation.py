@@ -29,7 +29,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
         from aot_stage import (Compilation, SourceEdit, NATIVE_STAGES, RAW_RECEIPT, file_hashes,
                                load_binding, plain_path, read_inputs, require_retail_elf,
                                source_inventory, validate_compilation_record, sha)
-        from native_plan import GENERATED_STAGES, generate_native
+        from native_plan import GENERATED_STAGES, PLANNED_STAGES, generate_native
         raw = plain_path(raw).resolve()
         original = read_inputs(raw)
         if RAW_RECEIPT not in original:
@@ -43,12 +43,15 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
             raise ValueError('raw translation producer/inventory binding drift')
         if through is not None and through not in NATIVE_STAGES:
             raise ValueError('unknown native compilation stage: ' + through)
+        selected = NATIVE_STAGES if through is None else NATIVE_STAGES[:NATIVE_STAGES.index(through) + 1]
         compilation = Compilation(original, provenance, source_inventory(project), origin=raw)
         with compilation.editing():
-            for mode in NATIVE_STAGES:
+            compilation.files, generated = generate_native(
+                tuple(mode for mode in selected if mode in PLANNED_STAGES),
+                original, provenance, elf, translator, entries, stages=selected, run=run, cache=cache)
+            for mode in selected:
                 if mode in GENERATED_STAGES:
-                    compilation.files, compilation.stages[mode] = generate_native(
-                        mode, original, provenance, elf, translator, entries, run=run, cache=cache)
+                    compilation.stages[mode] = generated[mode]
                 else:
                     transform = importlib.import_module('instrument_' + mode + '_units').transform
                     options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
@@ -58,8 +61,8 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
                         return transform(SourceEdit(compilation.files), elf, **options)
                     compilation.files, compilation.stages[mode] = (produce() if cache is None else
                         cache.run(mode, compilation.files, produce))
-                if mode == through:
-                    break
+                    if mode in generated:
+                        compilation.stages[mode] = {**compilation.stages[mode], 'native_plan': generated[mode]}
         if {**original, RAW_RECEIPT: raw_proof} != read_inputs(raw):
             raise ValueError('generated input changed during translation')
         if source_inventory(project) != compilation.sources:

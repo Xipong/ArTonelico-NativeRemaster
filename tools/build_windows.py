@@ -115,7 +115,7 @@ native_profile_sources = _NATIVE_SOURCES.native_profile_sources
 
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
-                       'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
+                       'tools/native_plan.py', 'tools/artonelico_resources.py',
                        'tools/extract_texture_localization.py', TEXTURE_LABEL_PROFILE,
                        'localization/ru-opening/menu-labels.json',
                        'localization/ru-opening/typeface/DaysOne-Regular.ttf',
@@ -129,7 +129,7 @@ TEXTURE_LABEL_DEPENDENCIES = (
     'config/game-bindings/slps-25604-ui.json', 'tools/instrument_recipe_pointer_units.py',
     'tools/instrument_pointer_units.py', 'tools/native_input_plan.py',
     'tools/instrument_widescreen_units.py', 'tools/instrument_battle_pointer_units.py',
-    'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
+    'tools/native_plan.py', 'tools/input_source_profiles.py',
 )
 
 

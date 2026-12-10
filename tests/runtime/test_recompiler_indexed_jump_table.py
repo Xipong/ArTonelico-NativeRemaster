@@ -146,6 +146,57 @@ def toolchain(tmp_path_factory):
     return compiler, out
 
 
+def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf = tmp_path / 'native.elf'
+    elf_fixture(elf)
+    image = bytearray(elf.read_bytes())
+    struct.pack_into('<2I', image, 0x100 + 0x3ffc, 0x08004010, 0x24c60001)
+    elf.write_bytes(image)
+    entries = tmp_path / 'entries.txt'
+    entries.write_text('13ffc\n')
+    rows = [('load', BASE + 0x20, 0x8def0000, 'native_probe::loaded', 'value', 'cpu', 'loaded', 'word:15')]
+    for pc in (FIRST + 4, LAST + 4, BASE + 0x4000):
+        word = 0x24c60001 if pc == BASE + 0x4000 else 0x24a50001
+        rows += [('before', pc, word, 'native_probe::before', 'continue', 'cpu'),
+                 ('after', pc, word, 'native_probe::after', 'continue', 'cpu')]
+        if pc != BASE + 0x4000:
+            rows.append(('after', pc, word, 'native_probe::result', 'word:5', 'cpu', 'word:5'))
+    plan = tmp_path / 'native.tsv'
+    plan.write_text('at1-native-plan-v1\n' + ''.join(
+        '\t'.join((kind, f'{pc:08X}', f'{word:08X}', 'native_plan_probe.hpp', *call)) + '\n'
+        for kind, pc, word, *call in rows))
+    generated = tmp_path / 'generated'
+    subprocess.run([translator, elf, '--entries', entries, '--discover-indexed-jump-tables',
+                    '--native-plan', plan, '--out', generated], check=True, timeout=30)
+    exe = tmp_path / 'native-consumer'
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_codegen.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    *sorted(generated.glob('*.cpp')), '-o', exe], check=True, timeout=90)
+    subprocess.run([exe], check=True, timeout=10)
+
+
+@pytest.mark.parametrize('row,reason', (
+    ('before\t00010000\t00000000\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu', 'opcode mismatch'),
+    ('before\t00070000\t00000000\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu', 'not translated'),
+    ('after\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::before\tcontinue\tcpu', 'simple instruction'),
+    ('load\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::loaded\tvalue\tcpu\tloaded', 'scalar load value'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::loaded\tcontinue\tloaded', 'outside a load filter'),
+))
+def test_native_plan_rejects_unproven_events_before_publication(toolchain, tmp_path, row, reason):
+    _, translator = toolchain
+    elf = tmp_path / 'native.elf'
+    elf_fixture(elf)
+    plan = tmp_path / 'native.tsv'
+    plan.write_text('at1-native-plan-v1\n' + row + '\n')
+    generated = tmp_path / 'generated'
+    result = subprocess.run([translator, elf, '--native-plan', plan, '--out', generated],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1 and reason in result.stderr
+    assert not generated.exists()
+
+
 @pytest.mark.parametrize('variant', ('inline', 'split', 'likely', 'scale-delay', 'other-load'))
 def test_emitted_switch_consumer(toolchain, tmp_path, variant):
     compiler, translator = toolchain

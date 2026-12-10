@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
-from instrument_text_units import instrument_hymmnos_packets
 from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
 from aot_stage import load_sibling, read_inputs, sha
 
@@ -91,9 +90,6 @@ def transform(stage, elf, binding_path=PROFILE):
     boot_declaration = ('namespace { [[maybe_unused]] const auto *const at1_label_boot = '
                '(ps2::at1_texture_labels::startup_binding = &at1_texture_label_binding); }\n')
     text = header + boot_declaration + text
-    # Last owner of this unit: all complete-unit validations have run on the
-    # predecessor. TIM text dispatch remains in the original shared writer.
-    text = instrument_hymmnos_packets(text, raw)
     # units.hpp already declares gen::unit_0001 with the public AOT ABI.
     files[UNIT] = text.encode()
     files['unit_0005.cpp'] = (header + files['unit_0005.cpp'].decode()).encode()

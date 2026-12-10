@@ -5,7 +5,6 @@ from pathlib import Path
 from aot_stage import plain_path, read_inputs, retail_elf_binding, retired_labels, sha, source_block_with_newline as _body
 
 UNIT = 'unit_0013.cpp'
-SCENE_UNIT_SHA256 = '8c11634d234d9c07cadd18c188b5fdc31f9c4666a37accde0ef4e8ad80a546f9'
 INCLUDE = '#include "at1_fmv_hooks.hpp"\n'
 # These are source-owner boundaries, independent of the movie table/record.
 SITES = {0x14D480: ('initialize_native_descriptor', 0x03C0202D),
@@ -70,8 +69,6 @@ def elf_binding(elf):
 
 
 def transform_unit(source: bytes) -> bytes:
-    if sha(source) != SCENE_UNIT_SHA256:
-        raise ValueError('FMV scene composition drift: ' + UNIT)
     return (INCLUDE + _slots(source.decode('utf-8'))).encode()
 
 

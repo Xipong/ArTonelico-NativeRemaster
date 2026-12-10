@@ -267,14 +267,15 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
         monkeypatch.setattr(compiler, 'native_tool_imports', lambda _: nullcontext())
         monkeypatch.setattr(aot_stage, 'require_retail_elf', lambda data: data)
         monkeypatch.setattr(aot_stage, 'ELF_SHA256', module.digest(cache['elf']))
-        def generate_native(mode, original, provenance, elf, translator, entries, *, run=None, cache=None):
+        def generate_native(modes, original, provenance, elf, translator, entries, *, stages, run=None, cache=None):
             assert provenance['inputs']['translator'] == module.digest(translator)
             assert provenance['inputs']['entries'] == module.digest(entries)
             def produce():
-                events.append(mode + '-compose')
-                return original, {'format': 'at1-native-plan-v1',
-                                  'translator_sha256': provenance['inputs']['translator']}
-            return produce() if cache is None else cache.run(mode, original, produce,
+                events.append('native-compose')
+                return original, {mode: {'format': 'at1-native-plan-v1',
+                    'translator_sha256': provenance['inputs']['translator'],
+                    'instrumenter_sha256': module.digest(ROOT / 'tools/native_plan.py')} for mode in modes}
+            return produce() if cache is None else cache.run('native', original, produce,
                                                              producer=provenance['inputs'])
         monkeypatch.setattr(native_plan, 'generate_native', generate_native)
         def producer(name):

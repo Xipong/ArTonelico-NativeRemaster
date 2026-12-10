@@ -186,13 +186,7 @@ private:
         label_after_slots();
 
         out_.str({});
-        if (prefix_.empty()) {
-            std::set<std::string> headers;
-            for (auto event = options_.native_plan.lower_bound(base_);
-                    event != options_.native_plan.end() && event->first < end; ++event)
-                for (const auto &call : event->second) headers.insert(call.header);
-            for (const auto &header : headers) out_ << "#include \"" << header << "\"\n";
-        }
+        native_headers_.clear();
         out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
         out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
         std::vector<std::uint16_t> dense(layout_.size() / 4, 0);
@@ -222,13 +216,14 @@ private:
                 flush();
                 out_ << label(a) << ":\n";
             }
-            native_before(a);
+            native_events(a, NativeEvent::Before);
             if (options_.probes.count(a)) line(std::format("probe(c, {});", hex(a)));
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
-                flags_dead_ = vu0_flags_unseen(i);
+                flags_dead_ = !(prefix_.empty() && options_.native_plan.count(a)) && vu0_flags_unseen(i);
                 simple(i);
+                native_events(a, NativeEvent::After);
                 flags_dead_ = false;
                 ++pending_;
                 falls = true;
@@ -255,7 +250,9 @@ private:
         }
         if (falls) exit_to(end);
         out_ << "}\n\n}\n";
-        write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), out_.str());
+        std::string includes;
+        for (const auto &header : native_headers_) includes += "#include \"" + header + "\"\n";
+        write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), includes + out_.str());
     }
 
     // Branches skip separately addressable delay slots. Each added label
@@ -277,30 +274,53 @@ private:
         else out_ << "    " << text << "\n";
     }
 
-    void native_before(std::uint32_t pc) {
+    std::string native_expression(std::uint32_t pc, const NativeCall &call, const std::string &loaded = {}) {
+        native_headers_.insert(call.header);
+        std::string expression = call.callee + "(";
+        for (std::size_t n = 0; n < call.arguments.size(); ++n) {
+            if (n) expression += ", ";
+            const auto &argument = call.arguments[n];
+            switch (argument.kind) {
+            case NativeValue::Cpu: expression += "c"; break;
+            case NativeValue::Pc: expression += hex(pc); break;
+            case NativeValue::SourceRam:
+                native_headers_.insert("at1_guest_source_ram.hpp");
+                expression += "ps2::guest_source_ram()";
+                break;
+            case NativeValue::Word: expression += w(argument.value); break;
+            case NativeValue::Doubleword: expression += d(argument.value); break;
+            case NativeValue::Constant: expression += hex(argument.value); break;
+            case NativeValue::Loaded: expression += loaded; break;
+            }
+        }
+        return expression + ")";
+    }
+
+    std::string native_load(const Insn &i, const std::string &loaded) {
+        if (prefix_.empty())
+            if (const auto event = options_.native_plan.find(i.pc); event != options_.native_plan.end())
+                for (const auto &call : event->second)
+                    if (call.event == NativeEvent::Load) return native_expression(i.pc, call, loaded);
+        return loaded;
+    }
+
+    void native_events(std::uint32_t pc, NativeEvent kind) {
         if (!prefix_.empty()) return;
         const auto event = options_.native_plan.find(pc);
         if (event == options_.native_plan.end()) return;
         for (const auto &call : event->second) {
-            std::string expression = call.callee + "(";
-            for (std::size_t n = 0; n < call.arguments.size(); ++n) {
-                if (n) expression += ", ";
-                const auto &argument = call.arguments[n];
-                switch (argument.kind) {
-                case NativeValue::Cpu: expression += "c"; break;
-                case NativeValue::Pc: expression += hex(pc); break;
-                case NativeValue::SourceRam: expression += "ps2::guest_source_ram()"; break;
-                case NativeValue::Word: expression += w(argument.value); break;
-                case NativeValue::Doubleword: expression += d(argument.value); break;
-                case NativeValue::Constant: expression += hex(argument.value); break;
-                }
-            }
-            expression += ")";
+            if (call.event != kind) continue;
+            const auto expression = native_expression(pc, call);
             switch (call.result) {
             case NativeResult::Continue: line(expression + ";"); break;
             case NativeResult::ReturnTrue: line("if (" + expression + ") return;"); break;
             case NativeResult::ReturnFalse: line("if (!" + expression + ") return;"); break;
             case NativeResult::Return: line(expression + "; return;"); break;
+            case NativeResult::Word:
+                if (call.result_register) set_w(call.result_register, expression);
+                else line("(void)" + expression + ";");
+                break;
+            case NativeResult::Value: throw std::runtime_error("load filter used as native event");
             }
         }
     }
@@ -377,7 +397,9 @@ private:
         if (ds.op == Invalid) return std::format("stop(c, {}, \"unsupported delay slot\"); return;", hex(ds.pc));
         std::string text;
         capture_ = &text;
+        native_events(ds.pc, NativeEvent::Before);
         simple(ds);
+        native_events(ds.pc, NativeEvent::After);
         capture_ = nullptr;
         return text;
     }
@@ -451,6 +473,7 @@ private:
             line(unsupported);
             return;
         }
+        if (!collecting_ && depth) native_events(p, NativeEvent::Before);
         if (!has_delay_slot(x.op)) {
             if (x.op != Syscall) {
                 if (!collecting_) simple(x);
@@ -459,6 +482,7 @@ private:
             } else {
                 line(std::format("c.pc = {0}; syscall(c, {1}); if (c.pc != {0}) return;", where(next), hex(p)));
             }
+            if (!collecting_) native_events(p, NativeEvent::After);
             transfer(next, p);
             return;
         }
@@ -790,13 +814,13 @@ private:
             else line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
             break;
         case Sq: line(std::format("st128({} & ~15u, {});", address(i), reg(rt))); break;
-        case Lb: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>(ld8({}));", rt, address(i))); else line(std::format("(void)ld8({});", address(i))); break;
-        case Lbu: if (rt) line(std::format("c.r[{}].d[0] = ld8({});", rt, address(i))); else line(std::format("(void)ld8({});", address(i))); break;
-        case Lh: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>(ld16({}));", rt, address(i))); else line(std::format("(void)ld16({});", address(i))); break;
-        case Lhu: if (rt) line(std::format("c.r[{}].d[0] = ld16({});", rt, address(i))); else line(std::format("(void)ld16({});", address(i))); break;
-        case Lw: if (rt) line(std::format("set32(c.r[{}], ld32({}));", rt, address(i))); else line(std::format("(void)ld32({});", address(i))); break;
-        case Lwu: if (rt) line(std::format("c.r[{}].d[0] = ld32({});", rt, address(i))); else line(std::format("(void)ld32({});", address(i))); break;
-        case Ld: if (rt) line(std::format("c.r[{}].d[0] = ld64({});", rt, address(i))); else line(std::format("(void)ld64({});", address(i))); break;
+        case Lb: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>({});", rt, native_load(i, "ld8(" + address(i) + ")"))); else line(std::format("(void)ld8({});", address(i))); break;
+        case Lbu: if (rt) line(std::format("c.r[{}].d[0] = {};", rt, native_load(i, "ld8(" + address(i) + ")"))); else line(std::format("(void)ld8({});", address(i))); break;
+        case Lh: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>({});", rt, native_load(i, "ld16(" + address(i) + ")"))); else line(std::format("(void)ld16({});", address(i))); break;
+        case Lhu: if (rt) line(std::format("c.r[{}].d[0] = {};", rt, native_load(i, "ld16(" + address(i) + ")"))); else line(std::format("(void)ld16({});", address(i))); break;
+        case Lw: if (rt) line(std::format("set32(c.r[{}], {});", rt, native_load(i, "ld32(" + address(i) + ")"))); else line(std::format("(void)ld32({});", address(i))); break;
+        case Lwu: if (rt) line(std::format("c.r[{}].d[0] = {};", rt, native_load(i, "ld32(" + address(i) + ")"))); else line(std::format("(void)ld32({});", address(i))); break;
+        case Ld: if (rt) line(std::format("c.r[{}].d[0] = {};", rt, native_load(i, "ld64(" + address(i) + ")"))); else line(std::format("(void)ld64({});", address(i))); break;
         case Sb: line(std::format("st8({}, static_cast<std::uint8_t>({}));", address(i), w(rt))); break;
         case Sh: line(std::format("st16({}, static_cast<std::uint16_t>({}));", address(i), w(rt))); break;
         case Sw: line(std::format("st32({}, {});", address(i), w(rt))); break;
@@ -964,6 +988,7 @@ private:
     std::vector<bool> has_code_;
     std::uint32_t base_{};
     std::set<std::uint32_t> labels_;
+    std::set<std::string> native_headers_;
     bool flags_dead_{};  // the instruction simple() is writing sets vector-unit flags that nothing can see (vu0_flags_unseen)
     const bool countdown_off_ = [] { const char *e = std::getenv("PS2_EE_COUNTDOWN"); return e && std::string_view(e) == "0"; }();
     std::size_t unserved_{};  // branch targets without a label that left through the dispatcher (see unserved())
@@ -982,11 +1007,24 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
             [](const Translation &translation) { return translation.prefix.empty(); });
         if (main == translations.end() || !main->program->is_code(pc))
             throw std::runtime_error("native plan instruction is not translated: " + hex(pc));
-        for (const auto &call : calls)
+        unsigned filters = 0;
+        for (const auto &call : calls) {
             if (main->image->word(pc) != call.word)
                 throw std::runtime_error("native plan opcode mismatch: " + hex(pc));
-        if (main->program->is_code(pc - 4) && has_delay_slot(decode(*main->image->word(pc - 4), pc - 4).op))
-            throw std::runtime_error("native plan before event in a delay slot: " + hex(pc));
+            if (call.event == NativeEvent::After && flow(decode(call.word, pc).op) != Flow::None)
+                throw std::runtime_error("native plan after event requires a simple instruction: " + hex(pc));
+            const auto loaded = std::count_if(call.arguments.begin(), call.arguments.end(),
+                [](const NativeArgument &argument) { return argument.kind == NativeValue::Loaded; });
+            if (call.event == NativeEvent::Load) {
+                const auto instruction = decode(call.word, pc);
+                const bool scalar = instruction.op == Lb || instruction.op == Lbu || instruction.op == Lh ||
+                    instruction.op == Lhu || instruction.op == Lw || instruction.op == Lwu || instruction.op == Ld;
+                if (!scalar || !instruction.rt() || loaded != 1 || call.result != NativeResult::Value || ++filters > 1)
+                    throw std::runtime_error("native plan load filter requires one scalar load value: " + hex(pc));
+            } else if (loaded || call.result == NativeResult::Value) {
+                throw std::runtime_error("native plan loaded value outside a load filter: " + hex(pc));
+            }
+        }
     }
     fs::create_directories(ps2::os::path(options.output));
     std::ostringstream header, table, modules;

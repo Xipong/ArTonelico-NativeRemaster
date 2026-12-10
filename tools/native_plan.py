@@ -7,7 +7,13 @@ import tempfile
 from aot_stage import ELF_VMA_BIAS, plain_path, read_inputs, retail_elf_binding, sha
 
 
-GENERATED_STAGES = ('fastboot',)
+GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer')
+PLANNED_STAGES = (*GENERATED_STAGES, 'menu_keyboard')
+TEXT_WORDS = {
+    0x195d74: 0x27bdfed0, 0x196014: 0x24020001, 0x1321d4: 0x01cf7021,
+    0x132cd8: 0x01af6821, 0x13f2e8: 0xae300040, 0x13f444: 0x27bdffe0,
+    0x131440: 0x27bdffe0, 0x18bdd0: 0x27bdffb0, 0x1401e0: 0x02c0202d,
+}
 FASTBOOT_WORDS = {
     0x14c8bc: 0x27bdfff0, 0x14cfe4: 0x27bdfe30, 0x14d05c: 0xdfb001b0,
     0x2d37d4: 0x0c05322f, 0x2d37d8: 0x24040023,
@@ -27,34 +33,69 @@ class NativePlan:
     def before(self, pc, word, header, callee, *arguments, result='continue'):
         self.events.append(('before', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
 
+    def after(self, pc, word, header, callee, *arguments, result='continue'):
+        self.events.append(('after', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
+
+    def load(self, pc, word, header, callee, *arguments):
+        self.events.append(('load', f'{pc:08X}', f'{word:08X}', header, callee, 'value', *arguments))
+
     def encode(self):
         return ('at1-native-plan-v1\n' + ''.join('\t'.join(event) + '\n' for event in self.events)).encode()
 
 
-def plan_for(mode, image):
-    if mode != 'fastboot':
-        raise ValueError('unknown native plan: ' + mode)
+def fastboot(plan, image):
     binding = retail_elf_binding(image, FASTBOOT_WORDS)
     opening = b'movie/AT_OP01.sfd\0'
     offset = 0x990910 - ELF_VMA_BIAS
     if image[offset:offset + len(opening)] != opening:
         raise ValueError('title-opening filename witness drift')
     pcs = (0x14c8bc, 0x14cf00, 0x14cfe4, 0x14d05c)
-    plan = NativePlan()
     for pc in pcs:
         plan.before(pc, FASTBOOT_WORDS[pc], 'at1_fastboot.hpp',
                     'ps2::at1_fastboot::session().before_instruction', 'cpu', 'pc', 'source_ram')
+    return {'elf': binding, 'opening_sha256': sha(opening)}
+
+
+def text(plan, image):
+    for pc, word in TEXT_WORDS.items():
+        plan.before(pc, word, 'at1_text_overlay.hpp', 'ps2::at1_text::observe',
+                    'cpu', 'pc', result='return_true')
+    plan.before(0x119f54, 0x01b56823, 'at1_font_source.hpp',
+                'ps2::at1_font_source::split_hymmnos', 'cpu')
+    return {'elf': retail_elf_binding(image, {**TEXT_WORDS, 0x119f54: 0x01b56823})}
+
+
+def plan_for(modes, image, *, stages):
+    from native_input_plan import dialogue, keyboard, DIALOGUE_WORDS, KEYBOARD_WORDS
+    plan, records = NativePlan(), {}
+    for mode in modes:
+        first = len(plan.events)
+        if mode == 'fastboot':
+            record = fastboot(plan, image)
+        elif mode == 'text':
+            record = text(plan, image)
+        elif mode == 'dialogue_pointer':
+            desktop = 'pointer' in stages
+            dialogue(plan, desktop_modal=desktop)
+            record = {'elf': retail_elf_binding(image, DIALOGUE_WORDS), 'desktop_modal': desktop}
+        elif mode == 'menu_keyboard':
+            keyboard(plan)
+            record = {'elf': retail_elf_binding(image, KEYBOARD_WORDS), 'desktop_modal': True}
+        else:
+            raise ValueError('unknown native plan: ' + mode)
+        record.update(format='at1-native-plan-v1', hooks={
+            event[1]: {'event': event[0], 'callee': event[4], 'result': event[5], 'arguments': list(event[6:])}
+            for event in plan.events[first:]})
+        records[mode] = record
     encoded = plan.encode()
-    return encoded, {'format': 'at1-native-plan-v1', 'elf': binding,
-                  'opening_sha256': sha(opening), 'plan_sha256': sha(encoded),
-                  'hooks': {event[1]: {'event': event[0], 'callee': event[4],
-                                     'result': event[5], 'arguments': list(event[6:])}
-                            for event in plan.events}}
+    for record in records.values():
+        record['plan_sha256'] = sha(encoded)
+    return encoded, records
 
 
-def generate_native(mode, original, provenance, elf, translator, entries, *, run=None, cache=None):
+def generate_native(modes, original, provenance, elf, translator, entries, *, stages, run=None, cache=None):
     """Replay the admitted producer with a native plan; raw stays an independent oracle."""
-    plan, receipt = plan_for(mode, plain_path(elf).read_bytes())
+    plan, receipts = plan_for(modes, plain_path(elf).read_bytes(), stages=stages)
     if translator is None or entries is None:
         raise ValueError('native generation requires the admitted translator and entries')
     translator, entries = plain_path(translator), plain_path(entries)
@@ -73,8 +114,9 @@ def generate_native(mode, original, provenance, elf, translator, entries, *, run
     environment = {name: os.environ.get(name) for name in ('PS2_EE_COUNTDOWN', 'LD_LIBRARY_PATH', 'LD_PRELOAD')}
     if 'environment' in inputs and inputs['environment'] != environment:
         raise ValueError('native generation environment differs from admitted raw translator')
-    receipt['translator_sha256'] = admitted['translator']
-    receipt['instrumenter_sha256'] = sha(Path(__file__).read_bytes())
+    for receipt in receipts.values():
+        receipt['translator_sha256'] = admitted['translator']
+        receipt['instrumenter_sha256'] = sha(Path(__file__).read_bytes())
 
     def produce():
         with tempfile.TemporaryDirectory(prefix='at1-native-') as temporary:
@@ -93,9 +135,9 @@ def generate_native(mode, original, provenance, elf, translator, entries, *, run
             emitted = read_inputs(output)
         if set(emitted) != {name for name in original if name.endswith(('.cpp', '.hpp'))}:
             raise ValueError('native generation unit inventory differs from raw translation')
-        return {**original, **emitted}, receipt
+        return {**original, **emitted}, receipts
 
-    result = produce() if cache is None else cache.run(mode, original, produce,
+    result = produce() if cache is None else cache.run('native', original, produce,
         producer={'inputs': inputs, 'environment': environment, 'plan': sha(plan)})
     if (identity() != admitted or
             environment != {name: os.environ.get(name) for name in environment}):

@@ -9,7 +9,6 @@ from aot_stage import replace_once as exact, require_retail_elf, retired_labels
 from hashlib import sha256
 
 from instrument_effect_asset_units import body
-from instrument_text_units import HYMMNOS_SPLIT
 
 SOURCES = {
     'unit_0003.cpp': ((0x10f6a4, 0x10f7e0,

@@ -50,7 +50,8 @@ def test_cached_compilation_has_identical_complete_result(compilation):
     raw, elf, root, compiled, _ = compilation
     cache = workspace.TransformCache(root / 'cache', ROOT, ROOT / 'upstream/runtime', elf)
     reused = compile_sources(raw, elf, cache=cache)
-    assert cache.hits == list(stage.NATIVE_STAGES)
+    from native_plan import GENERATED_STAGES
+    assert cache.hits == ['native', *(mode for mode in stage.NATIVE_STAGES if mode not in GENERATED_STAGES)]
     assert reused.record == compiled.record
     assert reused.files == compiled.files
 

@@ -91,6 +91,29 @@ inline unsigned scaled(Cpu &c,int value,unsigned scale) {
 }
 }
 
+// TIM #0 dialogue may alternate the two Hymmnos atlases in one laid-out run.
+// Split at the first image change before the source consumes its batch count.
+inline void split_hymmnos(Cpu &c) {
+    const auto sp = c.r[29].w[0], index = c.r[23].w[0], count = c.r[21].w[0];
+    constexpr std::uint32_t table = 0x0040E678u;
+    if (count <= 1 || index >= 256 || count > 256 - index ||
+        (sp & 15u) || sp > kRamSize - 4228u ||
+        ld32(sp + 4216u) != 0x00119A88u || ld32(sp + 4224u) != 0x00133A2Cu) return;
+    const auto slot = [&](unsigned i) -> unsigned {
+        const auto record = ld32(sp + 16u * (index + i));
+        if (record < table || record >= table + 63u * 20u || (record - table) % 20u) return 0;
+        return ld16(record);
+    };
+    const auto first = slot(0);
+    if (first != 14 && first != 15) return;
+    for (unsigned i = 1; i < count; ++i) {
+        const auto next = slot(i);
+        if (next == first) continue;
+        if (next == 14 || next == 15) c.r[21].d[0] = i;
+        break;
+    }
+}
+
 // The original text interpreter and glyph-cache owner have already produced
 // these 16-byte glyph records. Keep their source arithmetic, including its
 // two different vertical rounding steps, and publish each rectangle in order.

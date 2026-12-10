@@ -14,17 +14,20 @@ namespace recomp {
 
 // Native integration names guest instructions and ABI values. It never names
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
-enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return };
-enum class NativeValue { Cpu, Pc, SourceRam, Word, Doubleword, Constant };
+enum class NativeEvent { Before, After, Load };
+enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, Word, Value };
+enum class NativeValue { Cpu, Pc, SourceRam, Word, Doubleword, Constant, Loaded };
 struct NativeArgument {
     NativeValue kind;
     std::uint32_t value{};
 };
 struct NativeCall {
+    NativeEvent event;
     std::uint32_t word;
     std::string header, callee;
     NativeResult result;
     std::vector<NativeArgument> arguments;
+    std::uint32_t result_register{};
 };
 using NativePlan = std::map<std::uint32_t, std::vector<NativeCall>>;
 
@@ -44,10 +47,12 @@ inline NativePlan read_native_plan(const std::string &path) {
         std::istringstream fields(row);
         std::vector<std::string> values;
         for (std::string value; std::getline(fields, value, '\t');) values.push_back(value);
-        if (values.size() < 6 || values[0] != "before")
+        if (values.size() < 6 || (values[0] != "before" && values[0] != "after" && values[0] != "load"))
             throw std::runtime_error("invalid native plan event");
         const auto pc = number(values[1], 16);
-        NativeCall call{number(values[2], 16), values[3], values[4], NativeResult::Continue, {}};
+        NativeCall call{values[0] == "before" ? NativeEvent::Before :
+                        values[0] == "after" ? NativeEvent::After : NativeEvent::Load,
+                        number(values[2], 16), values[3], values[4], NativeResult::Continue, {}};
         if (pc & 3u || call.header.empty() || call.header.find("..") != std::string::npos ||
                 call.header.front() == '/' || call.header.find_first_not_of(
                     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.") != std::string::npos ||
@@ -57,12 +62,19 @@ inline NativePlan read_native_plan(const std::string &path) {
         if (values[5] == "return_true") call.result = NativeResult::ReturnTrue;
         else if (values[5] == "return_false") call.result = NativeResult::ReturnFalse;
         else if (values[5] == "return") call.result = NativeResult::Return;
+        else if (values[5] == "value") call.result = NativeResult::Value;
+        else if (values[5].starts_with("word:")) {
+            call.result = NativeResult::Word;
+            call.result_register = number(values[5].substr(5), 10);
+            if (call.result_register >= 32) throw std::runtime_error("invalid native plan result register");
+        }
         else if (values[5] != "continue") throw std::runtime_error("invalid native plan result");
         for (std::size_t n = 6; n < values.size(); ++n) {
             const auto &value = values[n];
             if (value == "cpu") call.arguments.push_back({NativeValue::Cpu});
             else if (value == "pc") call.arguments.push_back({NativeValue::Pc});
             else if (value == "source_ram") call.arguments.push_back({NativeValue::SourceRam});
+            else if (value == "loaded") call.arguments.push_back({NativeValue::Loaded});
             else {
                 const auto colon = value.find(':');
                 if (colon == std::string::npos) throw std::runtime_error("invalid native plan argument");
