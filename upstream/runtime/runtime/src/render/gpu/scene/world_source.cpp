@@ -615,11 +615,11 @@ void scene_world_draw(SceneWorldDraw draw) {
         if(object.geometry->topology==scene_source::WorldTopology::triangles ||
            object.geometry->topology==scene_source::WorldTopology::strip ||
            object.geometry->topology==scene_source::WorldTopology::fan) {
-            std::array<std::uint32_t,kPrimWords> primitive{};
-            if(draw.static_texture)primitive[1]=kSceneStaticTexture;
+            ScenePrimitive primitive;
+            if(draw.static_texture)primitive.provenance=kSceneStaticTexture;
             const auto image=draw.replacement ? std::span<const std::uint32_t>(draw.replacement.descriptor) :
                 std::span<const std::uint32_t>{};
-            if(scene_material_af(words.data(),primitive.data(),image))words[41]|=1048576u;
+            if(scene_material_af(words.data(),primitive,image))words[41]|=1048576u;
             if (draw.native_image && !surface && !draw.replacement && !words[52] && (words[0]&2u))
                 stock_triangle_address(words);
         }

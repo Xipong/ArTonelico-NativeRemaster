@@ -248,18 +248,18 @@ void qhd_portrait_dialogue_pixels() {
         c.test=0x30000u;
         make_setup(s,0x156u,materials[1].raster.data());
         materials[1].image=bind_native_image(materials[1].raster.data(),nullptr,{portrait_image,0,0});
-        std::array<unsigned,5*kPrimWords> prim{};
+        std::array<unsigned,5*fixture_data::kLegacySceneWords> prim{};
         make_sprite(prim.data(),0,0,640,448,base_rgb);
         // The head and stone overlap horizontally but never in Y.
-        make_sprite(prim.data()+kPrimWords,left?24.f:552.f,96,64,176,0x80808080u);
-        make_sprite(prim.data()+2*kPrimWords,left?0.f:544.f,320,96,128,0x80808080u);
+        make_sprite(prim.data()+fixture_data::kLegacySceneWords,left?24.f:552.f,96,64,176,0x80808080u);
+        make_sprite(prim.data()+2*fixture_data::kLegacySceneWords,left?0.f:544.f,320,96,128,0x80808080u);
         // On an entering slide, one tile still touches the old 4:3 inset
         // but is outside the edge-anchored drawable. An earlier tile can
         // still be fully outside both charts. Neither may undo the motion
         // of the other pieces or separate the dialogue from the portrait.
-        make_sprite(prim.data()+3*kPrimWords,left?-64.f:688.f,56,16,24,0x80808080u);
-        make_sprite(prim.data()+4*kPrimWords,left?-192.f:816.f,56,16,24,0x80808080u);
-        for (unsigned j=1;j<5;++j) prim[j*kPrimWords]=1;
+        make_sprite(prim.data()+3*fixture_data::kLegacySceneWords,left?-64.f:688.f,56,16,24,0x80808080u);
+        make_sprite(prim.data()+4*fixture_data::kLegacySceneWords,left?-192.f:816.f,56,16,24,0x80808080u);
+        for (unsigned j=1;j<5;++j) prim[j*fixture_data::kLegacySceneWords]=1;
         std::array<ScenePortrait,4> parts{};
         for (unsigned j=0;j<parts.size();++j) {
             hud::Vertex v{};
@@ -268,8 +268,9 @@ void qhd_portrait_dialogue_pixels() {
             v.portrait={invocation,static_cast<std::uint16_t>(j),1};
             parts[j]={j+1,v};
         }
+        const auto primitives=fixture_data::scene_primitives(prim);
         SceneBatch b{};
-        b.prims=prim.data();b.prim_count=5;b.materials=materials;
+        b.primitives=primitives;b.materials=materials;
         b.width=640;b.height=448;b.color_format=1;b.depth_format=0x3a;b.maxx=639;b.maxy=447;
         b.portraits=parts;b.portrait_ordinals_valid=true;
         b.color_resource=fixture_color;b.depth_resource=fixture_depth;
@@ -291,10 +292,11 @@ void qhd_portrait_dialogue_pixels() {
         const int chrome_x=fade ? at1::dialogue_scene::portrait_offset(ticket.placement,scale,ticket.portrait) : 0;
         if (!fade)need(scene_dialogue_begin(ticket),"authored placement begins a native original-chart dialogue");
         auto chrome=b;
-        std::array<unsigned,2*kPrimWords> r{};
+        std::array<unsigned,2*fixture_data::kLegacySceneWords> r{};
         make_sprite(r.data(),float(body_x+chrome_x),float(body_y),120,30,0x80000000u|body_rgb);
-        make_sprite(r.data()+kPrimWords,float(body_x-32+chrome_x),float(body_y-24),32,24,0x80000000u|body_rgb);
-        chrome.prims=r.data();chrome.prim_count=2;chrome.materials=std::span(materials).first(1);chrome.portraits={};
+        make_sprite(r.data()+fixture_data::kLegacySceneWords,float(body_x-32+chrome_x),float(body_y-24),32,24,0x80000000u|body_rgb);
+        const auto chrome_primitives=fixture_data::scene_primitives(r);
+        chrome.primitives=chrome_primitives;chrome.materials=std::span(materials).first(1);chrome.portraits={};
         scene_batch(chrome,false);
         g_commands.add(kSceneDraw); // position of the ordinary native chrome
         State text=s;
@@ -454,11 +456,12 @@ void retained_pointer_geometry_pixels() {
         r[6]=std::bit_cast<unsigned>(w);r[7]=std::bit_cast<unsigned>(h);
         r[11]=255u<<8;r[13]=0x80000000u|color;
     };
-    std::array<unsigned,2*kPrimWords> prim{};
+    std::array<unsigned,2*fixture_data::kLegacySceneWords> prim{};
     sprite(prim.data(),0,0,640,448,0x00112233u);
-    sprite(prim.data()+kPrimWords,160,112,80,48,fill);
+    sprite(prim.data()+fixture_data::kLegacySceneWords,160,112,80,48,fill);
+    const auto primitives=fixture_data::scene_primitives(prim);
     SceneBatch batch{};
-    batch.prims=prim.data();batch.prim_count=2;batch.materials={&material,1};
+    batch.primitives=primitives;batch.materials={&material,1};
     batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
     batch.width=640;batch.height=448;batch.color_format=1;batch.depth_format=0x3a;batch.maxx=639;batch.maxy=447;
     bool wide_source=true,classic_ui_source=false;

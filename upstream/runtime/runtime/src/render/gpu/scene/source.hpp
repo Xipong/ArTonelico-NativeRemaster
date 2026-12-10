@@ -145,12 +145,12 @@ constexpr bool scene_indexed_psm(std::uint32_t psm) noexcept {
     }
 }
 
-inline bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, bool rgba8) {
+inline bool scene_indexed_point_sprite(const std::uint32_t *s, const ScenePrimitive &r, bool rgba8) {
     constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
-    return !rgba8 && (r[1]&3u)==1 && (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && scene_indexed_psm(s[14]);
+    return !rgba8 && r.kind()==ScenePrimitive::Kind::rectangle && (s[0]&(texture|fixed_uv|bilinear))==(texture|fixed_uv) && scene_indexed_psm(s[14]);
 }
 
-unsigned scene_static_sprite_scale(const std::uint32_t *s,const std::uint32_t *r,bool replacement,
+unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
                                    std::array<std::uint32_t,2> &bounds);
 
 // Discrete native lines own their step interpolation. Quantize each byte once
@@ -159,11 +159,11 @@ bool scene_line_channel(unsigned a, unsigned b, unsigned k, unsigned steps, unsi
 
 // Points and lines cover discrete logical cells. Their texture coordinates,
 // fog and integer depth are carried by those cells into the normal painter.
-bool scene_discrete_shape_ok(const std::uint32_t *s, const std::uint32_t *r);
+bool scene_discrete_shape_ok(const std::uint32_t *s, const ScenePrimitive &r);
 
-void scene_discrete_shape_vertices(const std::uint32_t *r, std::uint32_t si, bool raw_depth=false);
+void scene_discrete_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth=false);
 
-void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si, bool raw_depth=false);
+void scene_shape_vertices(const ScenePrimitive &r, std::uint32_t si, bool raw_depth=false);
 
 bool scene_replacement_payload(const SceneReplacement &replacement);
 
@@ -174,20 +174,20 @@ void admit_saved_color(std::uint64_t resource);
 Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t resource=0);
 
 inline constexpr unsigned kSurfaceOnlySource=2097152u;
-bool scene_surface_only_source(const std::uint32_t *s,const std::uint32_t *r,
+bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
                                const Gen &source,bool mip_selection,
                                const std::array<std::uint32_t,2> *cells,std::uint32_t *copy_rect);
 
 // Bound a sprite's snapshot to its rasterized geometry and scissor. Keep
 // one logical-cell envelope and one physical pixel of slack for GS cell
 // coverage (feedback only) and hardware subpixel rounding.
-bool scene_sprite_destination(const std::uint32_t *r, bool full_surface,
+bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
                               const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4], float portrait_dx);
 
-bool scene_primitive_destination(const std::uint32_t *r,bool full_surface,
+bool scene_primitive_destination(const ScenePrimitive &r,bool full_surface,
                                  const std::uint32_t (&sc)[4],std::uint32_t (&dst)[4]);
 
-bool scene_material_af(const std::uint32_t *s, const std::uint32_t *r,
+bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
                        std::span<const std::uint32_t> replacement);
 
 // Texture charts occupy words 42..47 according to the material's source.
@@ -228,7 +228,7 @@ inline bool scene_full_x_scissor(std::uint32_t word, std::uint32_t logical_w = S
 // as a physical raster edge leaves a line between successive copy strips.
 // Only change destination coverage: the feedback shader still reads the
 // original native sample (and the admitted translation/filter phase).
-bool scene_feedback_target_edges(std::size_t begin, const std::uint32_t *r, bool full_surface);
+bool scene_feedback_target_edges(std::size_t begin, const ScenePrimitive &r, bool full_surface);
 
 // First PC sample whose center is on or after a logical scissor edge.
 inline std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {
@@ -283,7 +283,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
 void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64_t ingress_frame,
                               std::uint32_t command, const SceneSurfaceBinding &requested);
 
-bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int portrait_dx,
+bool scene_unclipped_visible(const std::uint32_t *s, const ScenePrimitive &r, int portrait_dx,
                              const char **refusal);
 
 namespace live {
@@ -319,10 +319,10 @@ bool scene_no_attachment_write(const std::uint32_t *s) noexcept;
 // proof and are not elided by this ordinary-raster rule.
 SceneWrites scene_batch_writes(const SceneBatch &b) noexcept;
 
-bool scene_full_opaque_rect(const live::Gen &g, const std::uint32_t *r,
+bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
                                    const std::uint32_t *s, unsigned color_format);
 
-bool scene_full_ct32_backdrop(const live::Gen &g,const std::uint32_t *r,const std::uint32_t *s);
+bool scene_full_ct32_backdrop(const live::Gen &g,const ScenePrimitive &r,const std::uint32_t *s);
 
 bool scene_color_fork_compatible(const live::Gen *g,std::uint32_t logical_w,
                                        std::uint32_t logical_h,bool wide,float x_scale,

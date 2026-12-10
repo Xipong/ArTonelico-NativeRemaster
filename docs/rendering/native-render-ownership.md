@@ -80,11 +80,11 @@ EE исполняет игровые обновления и публикует 
 
 `source_record.cpp` сохраняет ordered cursor, смену банков и границы feedback;
 `visual_record.cpp` выбирает время сцены, retained prefix и области повреждения.
-Оба передают неизменяемые `RasterCommand` общему `RasterRecorder`: он владеет
-проходом, привязками и порядком color/conditional-depth draws. Команда заимствует
-готовые operands только на время записи, без новых allocations и переноса leases.
-Краткоживущий source `Run` и retained `Draw` сохраняют разные сроки хранения;
-само GPU-исполнение у них одно.
+Оба используют `OwnedScene::record` для привязок, snapshots, Field и raster draws.
+Исходная запись заимствует готовые CPU/GPU operands и свой временный workspace;
+она сохраняет доказанную область прохода и смещения исходной Field arena.
+Удерживаемая сцена владеет своими operands и планом повторной выборки.
+Общий `RasterRecorder` исполняет проход и color/conditional-depth draws.
 
 | Память | Контракт |
 |---|---|

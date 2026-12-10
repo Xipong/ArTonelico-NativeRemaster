@@ -21,6 +21,7 @@
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
 #include "native_raster_state.hpp"
+#include "native_raster_shape.hpp"
 #include "native_rgb_binding.hpp"
 
 namespace at1::native_ui { struct Canvas; }
@@ -86,19 +87,25 @@ struct SceneReplacement {
 };
 
 
-struct SceneMaterial {
-    SceneRasterState raster;
-    std::uint32_t mip_policy{}; // single TEX1 policy word read by the native shader
+// The resolved immutable lease already includes source identity, revision,
+// palette selection and image interpretation. Every admission and draw shares
+// this effective operand; raw source selectors belong only to HD evidence.
+struct SceneTextureBinding {
     std::shared_ptr<const native_image::Texture> image;
     std::uint64_t surface{};
     SceneReplacement replacement;
     std::uint32_t sample_u{}; // half-open U range, first low and past-last high
-    ::at1::display_resources::RasterBand raster_band;
+    ::at1::display_resources::RasterBand raster_band{};
+    bool operator==(const SceneTextureBinding &) const = default;
+};
+
+struct SceneMaterial : SceneTextureBinding {
+    SceneRasterState raster;
+    std::uint32_t mip_policy{}; // single TEX1 policy word read by the native shader
 };
 
 struct SceneBatch {
-    const std::uint32_t *prims;    // 28 words per shape (gpu.cpp's record)
-    std::uint32_t prim_count;
+    std::span<const ScenePrimitive> primitives;
     std::span<const SceneMaterial> materials;
     std::uint32_t width{},height{},color_format{},depth_format{};
     bool zte, zwrite;
@@ -120,9 +127,6 @@ struct SceneBatch {
     bool initialize_surfaces{};
     bool trace_display_bank{};
 };
-inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
-inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
-inline constexpr std::uint32_t kSceneRenderedTexture = 0x2000u; // native sampler provenance at one sample per source pixel
 struct SceneDisplay {
     std::uint64_t color_resource{};
     std::uint32_t width{},height{};
@@ -152,7 +156,7 @@ constexpr std::uint32_t scene_x_projection(float x_scale) noexcept {
 }
 // Raw projected geometry may be visible in the native view even when the
 // canonical GS scissor rejects it. No GS command or guest state is modified.
-bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive, int portrait_dx = 0,
+bool scene_unclipped_visible(const std::uint32_t *setup, const ScenePrimitive &primitive, int portrait_dx = 0,
                              const char **refusal = nullptr);
 enum class WideRefusal { visibility, owner, scene };
 void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64_t ingress_frame,

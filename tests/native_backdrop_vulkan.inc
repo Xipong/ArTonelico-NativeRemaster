@@ -53,15 +53,15 @@ void native_backdrop_no_copies() {
             ++g_setup_generation;
             draw(fill,sprite.data(),sprite.size(),{});
             auto &b=g_batch;
-            need(!b.prims.empty()&&!b.materials.empty(),"rollback input must contain a real backdrop");
-            std::array<unsigned,2*kPrimWords> primitives;
-            std::copy_n(b.prims.data(),kPrimWords,primitives.data());
-            std::copy_n(b.prims.data(),kPrimWords,primitives.data()+kPrimWords);
-            primitives[kPrimWords+1]=4u; // fails only after the first primitive records
+            need(!b.primitives.empty()&&!b.materials.empty(),"rollback input must contain a real backdrop");
+            std::array primitives{b.primitives.front(),b.primitives.front()};
+            // An inconsistent discrete length fails after the first primitive records.
+            primitives[1].geometry=hw::ScenePrimitive::Line{{0,0},{1,1},99};
             hw::scene_position(1);
             bool refused=false;
             try {
-                auto batch=scene_input(b,primitives.data(),2);
+                auto batch=scene_input(b);
+                batch.primitives=primitives;
                 hw::scene_position(1);record_scene_input(b,batch);
             } catch (const std::runtime_error &e) {
                 refused=std::string_view(e.what()).find("invalid discrete primitive")!=std::string_view::npos;

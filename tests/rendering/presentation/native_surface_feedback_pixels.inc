@@ -74,7 +74,7 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
                 (std::uint64_t((clip_scissor ? logical_h/4 : logical_h)-1)<<48);
             state.ctx[0].tex0=0x70ull|(1ull<<14)|(std::uint64_t(sampler)<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
             SceneMaterial material{};gpu::make_setup(state,state.prim,material.raster.data());
-            std::vector<std::array<unsigned,kPrimWords>> rectangles(samples.size());
+            std::vector<fixture_data::LegacyScenePrimitive> rectangles(samples.size());
             for(unsigned i=0;i<samples.size();++i) {
                 const auto &p=samples[i];auto &r=rectangles[i];
                 r[1]=1;r[2]=p.x|(p.y<<16);r[3]=(p.x+p.w-1)|((p.y+p.h-1)<<16);
@@ -88,8 +88,9 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
                 r[11]=255u<<8;r[13]=additive ? 0x40808080u : 0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
             }
             material.surface=source;
+            const auto primitives=fixture_data::scene_primitives(rectangles);
             SceneBatch draw{};
-            draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
+            draw.primitives=primitives;
             draw.materials={&material,1};draw.width=logical_w;draw.height=logical_h;draw.color_format=PSMCT24;
             draw.zte=test_depth;draw.depth_format=PSMZ16S;draw.maxx=logical_w-1;draw.maxy=logical_h-1;
             draw.color_resource=resources->colors[1].value;draw.depth_resource=resources->depth.value;

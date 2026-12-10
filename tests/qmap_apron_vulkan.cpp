@@ -1449,19 +1449,17 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 make_setup(field,field.prim,material.raster.data());
                 make_mip(field,field.prim,mip.data());
                 material.mip_policy=mip[0];
-                std::vector<unsigned> triangles;
+                std::array<hw::ScenePrimitive,2> triangles{};
                 for(unsigned i=1;i<3;++i) {
                     const std::array corners{fan[0],fan[i],fan[i+1]};
-                    std::array<unsigned,kPrimWords> record{};
                     int box[4]{};
-                    need(prim_setup::triangle_scalar(record.data(),box,corners.data(),
+                    need(prim_setup::triangle(triangles[i-1],box,corners.data(),
                         int(c.xyoffset&65535u),int((c.xyoffset>>32)&65535u),float(g_scale),
                         setup[10],setup[11],(field.prim&0x100u)!=0,(field.prim&8u)!=0),
                         "independent panorama triangle");
-                    triangles.insert(triangles.end(),record.begin(),record.end());
                 }
                 hw::SceneBatch batch{};
-                batch.prims=triangles.data();batch.prim_count=triangles.size()/kPrimWords;
+                batch.primitives=triangles;
                 batch.materials={&material,1};
                 batch.width=c.native_width;batch.height=c.native_height;batch.color_format=setup[3];
                 batch.depth_format=setup[6];batch.zte=batch.zwrite=true;

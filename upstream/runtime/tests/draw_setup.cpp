@@ -1,16 +1,19 @@
-// The vector set-up of a triangle (runtime/src/render/gpu/setup.hpp, prim_setup::triangle) against the scalar arithmetic draw() used before
-// (prim_setup::triangle_scalar): every word of the shape record, the box and "has no area" must be the same, bit for bit.
+// The vector set-up of a triangle against the independent scalar arithmetic
+// draw() used before: every consumed attribute, box and "has no area" result
+// must be the same, bit for bit, including NaN texture payloads and raw depth.
 // Random corners over the whole 16-bit range, small triangles near pixel edges, shared x or y (the edge rule's ties), no area, the
-// offset and scissor at their ends, every scale, flat and smooth shading, STQ and UV, and corners at or above 2^31 (the scalar fallback).
+// offset and scissor at their ends, every scale, flat and smooth shading, STQ and UV, and corners at or above 2^31.
 // No game needed: ninja ps2drawsetuptest && ./ps2drawsetuptest
 #include "render/gpu/setup.hpp"
 
 #include <chrono>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 
 using ps2::renderer::Vertex;
 namespace ps = ps2::renderer::gpu::prim_setup;
+using Shape=ps2::renderer::gpu::hw::ScenePrimitive;
 
 namespace {
 std::uint64_t g_seed = 0x243F6A8885A308D3ull;
@@ -25,22 +28,76 @@ std::uint32_t rnd(std::uint32_t n) { return rnd() % n; }
 int g_failures = 0;
 long g_cases = 0, g_drawn = 0;
 
+// This is the retired scalar constructor's arithmetic, kept only as an oracle.
+// It shares no coordinate, bounds or attribute helpers with the vector owner.
+bool scalar_triangle(Shape &result, int box[4], const Vertex *v, int ofx, int ofy, float samples,
+                     std::uint32_t scissor_x, std::uint32_t scissor_y, bool fst, bool iip) {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+    const int scax0 = static_cast<int>(scissor_x & 0xFFFFu), scax1 = static_cast<int>(scissor_x >> 16);
+    const int scay0 = static_cast<int>(scissor_y & 0xFFFFu), scay1 = static_cast<int>(scissor_y >> 16);
+    const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - static_cast<float>(ofx)) / 16.0f; };
+    const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
+    const auto first = [&](float lo) { return static_cast<int>(std::floor(std::ceil(lo * samples) / samples)); };
+    const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]), x2 = sx(v[2]), y2 = sy(v[2]);
+    const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if (area == 0.0f) return false;
+    const int minx = std::max(scax0, first(std::min({x0, x1, x2})));
+    const int maxx = std::min(scax1, static_cast<int>(std::ceil(std::max({x0, x1, x2}))) - 1);
+    const int miny = std::max(scay0, first(std::min({y0, y1, y2})));
+    const int maxy = std::min(scay1, static_cast<int>(std::ceil(std::max({y0, y1, y2}))) - 1);
+    box[0] = std::max(minx, 0);box[1] = std::max(miny, 0);
+    box[2] = std::min(maxx, 2047);box[3] = std::min(maxy, 2047);
+    result.geometry=Shape::Triangle{{Shape::XY{x0,y0},Shape::XY{x1,y1},Shape::XY{x2,y2}}};
+    for(unsigned n=0;n<3;++n) {
+        const auto &c=iip ? v[n] : v[2];
+        result.rgba[n]=c.r | (std::uint32_t(c.g)<<8) | (std::uint32_t(c.b)<<16) | (std::uint32_t(c.a)<<24);
+        result.stq[n]={fst ? float(v[n].u) : v[n].s,fst ? float(v[n].v) : v[n].t,fst ? 1.f : v[n].q};
+        result.fog[n]=v[n].f;
+    }
+    result.depth=v[0].z;
+    result.depth_delta[0]=static_cast<float>(static_cast<std::int64_t>(v[1].z)-static_cast<std::int64_t>(v[0].z));
+    result.depth_delta[1]=static_cast<float>(static_cast<std::int64_t>(v[2].z)-static_cast<std::int64_t>(v[0].z));
+    return true;
+}
+
+// Named fields are compared without variant or struct padding. Float bit casts
+// keep the previous byte-for-byte contract for signed zero and NaN payloads.
+auto fields(const Shape &shape) {
+    std::array<std::uint32_t,31> result{};
+    unsigned at=0;
+    const auto add=[&](auto value) {result[at++]=std::bit_cast<std::uint32_t>(value);};
+    add(static_cast<std::uint32_t>(shape.kind()));
+    for(const auto &point:shape.triangle().points)for(float xy:point)add(xy);
+    for(auto color:shape.rgba)add(color);
+    for(const auto &corner:shape.stq)for(float value:corner)add(value);
+    for(auto fog:shape.fog)add(std::uint32_t(fog));
+    add(shape.depth);for(float delta:shape.depth_delta)add(delta);
+    add(shape.material);add(shape.provenance);
+    for(auto bound:shape.bounds)add(std::uint32_t(bound));
+    return result;
+}
+
 void check(const Vertex *v, int ofx, int ofy, float samples, std::uint32_t scx, std::uint32_t scy, bool fst, bool iip, const char *what) {
-    std::uint32_t a[28] = {}, b[28] = {};
+    Shape a{},b{};
     int ba[4] = {7, 7, 7, 7}, bb[4] = {7, 7, 7, 7};
-    const bool ra = ps::triangle_scalar(a, ba, v, ofx, ofy, samples, scx, scy, fst, iip);
+    const bool ra = scalar_triangle(a, ba, v, ofx, ofy, samples, scx, scy, fst, iip);
     const bool rb = ps::triangle(b, bb, v, ofx, ofy, samples, scx, scy, fst, iip);
     ++g_cases;
     bool same = ra == rb;
     if (same && ra) {
         ++g_drawn;
-        same = std::memcmp(a, b, sizeof a) == 0 && std::memcmp(ba, bb, sizeof ba) == 0;
+        same = b.kind()==Shape::Kind::triangle && fields(a)==fields(b) && std::memcmp(ba, bb, sizeof ba) == 0;
     }
     if (!same && g_failures++ < 10) {
         std::printf("DIFF (%s): corners %u,%u %u,%u %u,%u offset %d,%d scale %g scissor %08x %08x fst %d iip %d: drawn %d/%d box %d %d %d %d / %d %d %d %d\n", what,
                     v[0].x, v[0].y, v[1].x, v[1].y, v[2].x, v[2].y, ofx, ofy, samples, scx, scy, fst, iip, ra, rb, ba[0], ba[1], ba[2], ba[3], bb[0], bb[1], bb[2], bb[3]);
-        for (int i = 0; i < 28; ++i)
-            if (a[i] != b[i]) std::printf("   word %d: %08x / %08x\n", i, a[i], b[i]);
+        if(b.kind()==Shape::Kind::triangle) {
+            const auto expected=fields(a),actual=fields(b);
+            for(unsigned i=0;i<expected.size();++i)
+                if(expected[i]!=actual[i])std::printf("   field %u: %08x / %08x\n",i,expected[i],actual[i]);
+        }
     }
 }
 
@@ -141,7 +198,7 @@ void grid_cases() {
                 }
 }
 
-// Corners at or above 2^31 (the GS never makes them): the vector version hands them to the scalar one.
+// Corners at or above 2^31 still preserve unsigned conversion over the whole range.
 void high_cases() {
     for (int n = 0; n < 20000; ++n) {
         Vertex v[3] = {};
@@ -161,7 +218,7 @@ void high_cases() {
 template <bool kVector>
 [[gnu::noinline]] double bench_strip(int n) {
     static Vertex queue[3];
-    static std::uint32_t out[4096 * 28];
+    static Shape out[4096];
     std::uint32_t seed = 12345;
     const auto next = [&seed] { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
     const std::uint32_t full = 0u | (2047u << 16);
@@ -185,11 +242,11 @@ template <bool kVector>
         v.t = static_cast<float>((r >> 8) & 255) / 256.0f;
         v.q = 1.0f;
         if (count < 3) continue;
-        std::uint32_t rec[28] = {};
+        Shape rec{};
         int box[4];
         const bool ok = kVector ? ps::triangle(rec, box, queue, 0x8000, 0x8000, 1.0f, full, full, false, true)
-                                : ps::triangle_scalar(rec, box, queue, 0x8000, 0x8000, 1.0f, full, full, false, true);
-        if (ok) std::memcpy(out + (i & 4095) * 28, rec, sizeof rec);
+                                : scalar_triangle(rec, box, queue, 0x8000, 0x8000, 1.0f, full, full, false, true);
+        if (ok) out[i & 4095]=rec;
         sum += static_cast<std::uint32_t>(box[0]);
     }
     const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / n;

@@ -198,7 +198,7 @@ bool trace_number(std::uint64_t frame) {
 
 std::uint32_t g_source_messages=0;
 
-void plan_hd(std::uint32_t prims) try {
+void plan_hd() try {
     if (!hd_material_tracking()) return;
     auto &b=g_batch;
     if (b.material_evidence.size()!=b.materials.size()) return;
@@ -237,9 +237,8 @@ void plan_hd(std::uint32_t prims) try {
     }
     if (replaced) {
         std::uint64_t draws=0;
-        for (std::uint32_t i=0;i<prims;++i) {
-            draws+=b.material_evidence[b.prims[i*kPrimWords]].counted_override;
-        }
+        for (const auto &primitive:b.primitives)
+            draws+=b.material_evidence[primitive.material].counted_override;
         g_hd.count_draw(draws);
     }
 } catch (const std::bad_alloc &) {
@@ -263,39 +262,31 @@ bool scene_requires_mip_selection(std::span<const hw::SceneMaterial> materials) 
 
 void reset_batch() {
     Batch &b = g_batch;
-    b.prims.clear();
+    b.primitives.clear();
     b.portrait_count = 0;
-    b.pointer_count=0;b.pointer_overflow=false;
+    b.pointer_count=0;
     b.party_count = 0;
-    b.actor_tip={};
-    b.party_overflow = false;
-    b.portrait_overflow = false;
+    b.descriptor={};
     b.materials.clear();
-    b.last_source = {};
     b.material_evidence.clear();
     b.any_mip = false;
     b.setup_serial = 0;
     b.key = ~0ull;
-    b.minx = b.miny = 1 << 30;
-    b.maxx = b.maxy = -1;
+    b.descriptor.minx = b.descriptor.miny = 1 << 30;
+    b.descriptor.maxx = b.descriptor.maxy = -1;
 }
 
-hw::SceneBatch scene_input(const Batch &b,const std::uint32_t *shapes,std::uint32_t count) {
+hw::SceneBatch scene_input(const Batch &b) {
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::SceneBatch result{};
-    result.prims=shapes;result.prim_count=count;
+    auto result=b.descriptor;
+    result.primitives=b.primitives;
     result.materials=b.materials;
-    result.width=b.width;result.height=b.height;
-    result.color_format=b.color_format;result.depth_format=b.depth_format;
-    result.zte=b.zte;result.zwrite=b.zwrite;
-    result.minx=b.minx;result.miny=b.miny;result.maxx=b.maxx;result.maxy=b.maxy;
     result.frame=render_source_frame();
     return result;
 }
 
 void record_scene_input(const Batch &b,hw::SceneBatch batch) {
     batch.input_source=ps2::renderer::input_source_frame();
-    batch.color_resource=b.color_resource;batch.depth_resource=b.depth_resource;
     batch.audit_wide=batch.wide_only && scene_audit_includes(batch.frame);
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.materials);
     hw::scene_batch(batch,mip_selection);
@@ -303,26 +294,16 @@ void record_scene_input(const Batch &b,hw::SceneBatch batch) {
 
 void flush_all() {
     Batch &b = g_batch;
-    if (b.prims.empty()) {
+    if (b.primitives.empty()) {
         b.key = ~0ull;
         return;
     }
-    const auto prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
     if (g_pc_scene) {
-        plan_hd(prims);
-        auto lb=scene_input(b,b.prims.data(),prims);
+        plan_hd();
+        auto lb=scene_input(b);
         lb.portraits={b.portraits.data(),b.portrait_count};
-        lb.portrait_ordinals_valid=!b.portrait_overflow;
         lb.pointer_parts={b.pointer_parts.data(),b.pointer_count};
-        lb.pointer_ordinals_valid=!b.pointer_overflow;
         lb.party={b.party.data(),b.party_count};
-        lb.party_ordinals_valid=!b.party_overflow;
-        if (b.actor_tip.serial) {
-            lb.actor_tip_ordinal=b.actor_tip.ordinal;
-            lb.actor_tip_source=b.actor_tip.source;
-            lb.actor_tip_serial=b.actor_tip.serial;
-            lb.actor_tip_slot=b.actor_tip.slot;
-        }
         record_scene_input(b,lb);
     }
     // Retain the command frontier used by the ordered native scene and diagnostics.
@@ -451,14 +432,6 @@ std::uint32_t make_mip(const MaterialState &st, std::uint64_t attr, std::uint32_
     return mip_top_of(m);
 }
 
-void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *color) {
-    const Vertex &c = color ? *color : v;
-    rec[12 + n] = c.r | (static_cast<std::uint32_t>(c.g) << 8) | (static_cast<std::uint32_t>(c.b) << 16) | (static_cast<std::uint32_t>(c.a) << 24);
-    rec[15 + n * 3] = f2u(fst ? static_cast<float>(v.u) : v.s);
-    rec[16 + n * 3] = f2u(fst ? static_cast<float>(v.v) : v.t);
-    rec[17 + n * 3] = f2u(fst ? 1.0f : v.q);
-    rec[11] |= static_cast<std::uint32_t>(v.f) << (8 * n);
-}
 
 } // namespace ps2::renderer::gpu::detail
 
@@ -629,29 +602,24 @@ using namespace detail;
 // effective setup, not whether the canonical tile raster has any samples.
 // Call after prior conflicting uploads/draws have been ordered in either route.
 
-void mark_scene_static_material(const std::uint32_t *setup,std::uint32_t *rec,
+void mark_scene_static_material(const std::uint32_t *setup,hw::ScenePrimitive &rec,
                                        int count,bool owned=false) {
     if (!g_pc_scene || !owned) return;
     const auto flags=setup[0];
-    if ((rec[1]&255u)==0 && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
-        ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au))rec[1]|=hw::kSceneStaticTexture;
+    if (rec.kind()==hw::ScenePrimitive::Kind::triangle && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
+        ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au))rec.provenance|=hw::kSceneStaticTexture;
     std::array<std::uint32_t,2> bounds{};
     if(count>=2 && (native_sprite_sampling::unit_texel_centers(setup,rec,bounds) ||
-        native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds)))rec[1]|=hw::kSceneStaticSprite;
+        native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds)))rec.provenance|=hw::kSceneStaticSprite;
 }
 
 void append_scene_material(Batch &batch, const std::uint32_t *raster,
                                                 const std::uint32_t *mipmaps,
-                                                const SpriteImageMaterial &source) {
+                                                const hw::SceneTextureBinding &source) {
     auto &material = batch.materials.emplace_back();
     std::copy_n(raster, kSetupWords, material.raster.data());
     material.mip_policy = mipmaps[0];
-    material.image = source.texture;
-    material.replacement = source.replacement;
-    material.surface = source.surface;
-    material.sample_u = source.sample_u;
-    material.raster_band = source.raster_band;
-    batch.last_source = source;
+    static_cast<hw::SceneTextureBinding &>(material) = source;
     batch.any_mip |= material.mip_policy != 0;
 }
 
@@ -664,20 +632,23 @@ void record_sprite_proof(Batch &batch,const Vertex *vertices,bool pointer_only=f
     if (pointer_only && family!=hud::Family::pointer_group) return;
     const auto xyz=[](const Vertex &v) {return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);};
     if (xyz(vertices[0])!=source.actual || xyz(vertices[1])!=proof->second.actual || !hud::current(*proof)) return;
-    const auto ordinal=std::uint32_t(batch.prims.size()/kPrimWords);
+    const auto ordinal=std::uint32_t(batch.primitives.size());
     if (family==hud::Family::pointer_group) {
-        if (batch.pointer_count==batch.pointer_parts.size()) batch.pointer_overflow=true;
+        if (batch.pointer_count==batch.pointer_parts.size()) batch.descriptor.pointer_ordinals_valid=false;
         else batch.pointer_parts[batch.pointer_count++]={ordinal,source};
     } else if (hud::portrait_family(family)) {
         if (!source.portrait.invocation) return;
-        if (batch.portrait_count==batch.portraits.size()) batch.portrait_overflow=true;
+        if (batch.portrait_count==batch.portraits.size()) batch.descriptor.portrait_ordinals_valid=false;
         else batch.portraits[batch.portrait_count++]={ordinal,source};
     } else if (hud::scene_party(family)) {
-        if (batch.party_count==batch.party.size()) batch.party_overflow=true;
+        if (batch.party_count==batch.party.size()) batch.descriptor.party_ordinals_valid=false;
         else batch.party[batch.party_count++]={ordinal,{{source.scene_invocation,source.frame,source.epoch,source.display},
             source.reserved,hud::scene_party_card(family)}};
     } else if (hud::scene_dialogue_tip(family)) {
-        batch.actor_tip={source.frame,source.scene_invocation,source.owner,ordinal};
+        batch.descriptor.actor_tip_source=source.scene_invocation ? source.frame : 0;
+        batch.descriptor.actor_tip_serial=source.scene_invocation;
+        batch.descriptor.actor_tip_slot=source.scene_invocation ? source.owner : 0;
+        batch.descriptor.actor_tip_ordinal=source.scene_invocation ? ordinal : ~0u;
     }
 }
 
@@ -686,9 +657,9 @@ void record_sprite_proof(Batch &batch,const Vertex *vertices,bool pointer_only=f
 // source-owned images and explicit surface identities throughout the draw.
 
 bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
-                           std::uint32_t (&record)[kPrimWords],
+                           hw::ScenePrimitive &record,
                            const std::uint32_t *s,const Vertex *vertices,int vertex_count,
-                           const SpriteImageMaterial &source_image) {
+                           const hw::SceneTextureBinding &source_image) {
     if (!g_pc_scene) return false;
     const char *refusal = nullptr;
     if (!hw::scene_unclipped_visible(s,record,0,&refusal)) {
@@ -704,25 +675,25 @@ bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     flush_all();
 
     const auto &target=st.ctx[(attr>>9)&1u];
-    b.width=target.native_width;b.height=target.native_height;
-    b.color_format=s[3];b.depth_format=s[6];
-    b.color_resource=target.native_color;b.depth_resource=target.native_depth;
-    b.zte=(s[0]&512u)!=0; b.zwrite=b.zte && !(s[0]&32u);
+    b.descriptor.width=target.native_width;b.descriptor.height=target.native_height;
+    b.descriptor.color_format=s[3];b.descriptor.depth_format=s[6];
+    b.descriptor.color_resource=target.native_color;b.descriptor.depth_resource=target.native_depth;
+    b.descriptor.zte=(s[0]&512u)!=0; b.descriptor.zwrite=b.descriptor.zte && !(s[0]&32u);
     // Material hazards conservatively cover the source target. These bounds
     // are planner metadata only; native vertex/scissor selection uses raw XY.
-    b.minx=b.miny=0; b.maxx=int(b.width)-1; b.maxy=int(b.height)-1;
+    b.descriptor.minx=b.descriptor.miny=0; b.descriptor.maxx=int(b.descriptor.width)-1; b.descriptor.maxy=int(b.descriptor.height)-1;
     append_scene_material(b,s,cache.mip,source_image);
     if (hd_material_tracking()) {
         const auto request=hd_request(st,attr);
         b.material_evidence.push_back({request});
     }
-    mark_scene_static_material(s,record,vertex_count,bool(source_image.texture));
-    record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
+    mark_scene_static_material(s,record,vertex_count,bool(source_image.image));
+    record.material=0; record.bounds={0,0,std::uint16_t(b.descriptor.maxx),std::uint16_t(b.descriptor.maxy)};
     if((attr&7u)==6 && vertex_count==2)record_sprite_proof(b,vertices,true);
-    b.prims.insert(b.prims.end(),std::begin(record),std::end(record));
+    b.primitives.push_back(record);
 
-    plan_hd(1);
-    auto batch=scene_input(b,b.prims.data(),1);
+    plan_hd();
+    auto batch=scene_input(b);
     batch.wide_only=true;
     record_scene_input(b,batch);
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
@@ -764,7 +735,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
             sampled=g_band_image.band;
     }
     sampled.tiles.reset();
-    auto source_image=sampled ? SpriteImageMaterial{} : scene_sprite_image(image,setup,cache.mip,hd_request(st,attr),caption);
+    auto source_image=sampled ? hw::SceneTextureBinding{} : scene_sprite_image(image,setup,cache.mip,hd_request(st,attr),caption);
     source_image.sample_u=sample_u;source_image.raster_band=std::move(sampled);
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -774,7 +745,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
     const float samples = static_cast<float>(g_scale);
 
-    std::uint32_t rec[kPrimWords]{};
+    hw::ScenePrimitive rec;
     int minx, miny, maxx, maxy;
     switch (prim) {
     case 3: case 4: case 5: {
@@ -796,14 +767,10 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         maxx = std::min(scax1, static_cast<int>(std::ceil(std::max(x0, x1))) - 1);
         miny = std::max(scay0, static_cast<int>(std::ceil(std::min(y0, y1))));
         maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) - 1);
-        rec[1] = 1;
-        rec[4] = f2u(x0);
-        rec[5] = f2u(y0);
-        rec[6] = f2u(x1 - x0);
-        rec[7] = f2u(y1 - y0);
-        attrs(rec, 0, v[0], fst, nullptr);
-        attrs(rec, 1, v[1], fst, nullptr);
-        rec[24] = v[1].z;
+        rec.geometry=hw::ScenePrimitive::Rectangle{{x0,y0},{x1-x0,y1-y0}};
+        prim_setup::corner_attrs(rec, 0, v[0], fst, nullptr);
+        prim_setup::corner_attrs(rec, 1, v[1], fst, nullptr);
+        rec.depth = v[1].z;
         break;
     }
     case 1: case 2: {
@@ -813,16 +780,11 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         maxx = std::min(scax1, static_cast<int>(std::ceil(std::max(x0, x1))) + 1);
         miny = std::max(scay0, static_cast<int>(std::floor(std::min(y0, y1))) - 1);
         maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) + 1);
-        rec[1] = 2;
-        rec[4] = f2u(x0);
-        rec[5] = f2u(y0);
-        rec[6] = f2u(x1);
-        rec[7] = f2u(y1);
-        rec[8] = static_cast<std::uint32_t>(steps);
-        attrs(rec, 0, v[0], fst, iip ? nullptr : &v[1]);
-        attrs(rec, 1, v[1], fst, nullptr);
-        rec[24] = v[0].z;
-        rec[25] = f2u(static_cast<float>(static_cast<std::int64_t>(v[1].z) - static_cast<std::int64_t>(v[0].z)));
+        rec.geometry=hw::ScenePrimitive::Line{{x0,y0},{x1,y1},std::uint32_t(steps)};
+        prim_setup::corner_attrs(rec, 0, v[0], fst, iip ? nullptr : &v[1]);
+        prim_setup::corner_attrs(rec, 1, v[1], fst, nullptr);
+        rec.depth = v[0].z;
+        rec.depth_delta[0] = static_cast<float>(static_cast<std::int64_t>(v[1].z) - static_cast<std::int64_t>(v[0].z));
         break;
     }
     case 0: {
@@ -830,11 +792,9 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         minx = maxx = x;
         miny = maxy = y;
         if (x < scax0 || x > scax1 || y < scay0 || y > scay1) return false;
-        rec[1] = 3;
-        rec[4] = static_cast<std::uint32_t>(x);
-        rec[5] = static_cast<std::uint32_t>(y);
-        attrs(rec, 0, v[0], fst, nullptr);
-        rec[24] = v[0].z;
+        rec.geometry=hw::ScenePrimitive::Point{{x,y}};
+        prim_setup::corner_attrs(rec, 0, v[0], fst, nullptr);
+        rec.depth = v[0].z;
         break;
     }
     default:
@@ -853,27 +813,27 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     Batch &b = g_batch;
     const bool zte = flags & 512u;
     const std::uint64_t key = cache.key;
-    if (b.key != ~0ull && (b.key != key || b.color_resource!=c.native_color || b.depth_resource!=c.native_depth)) {
+    if (b.key != ~0ull && (b.key != key || b.descriptor.color_resource!=c.native_color || b.descriptor.depth_resource!=c.native_depth)) {
         flush_all();
     }
 
-    if (b.prims.empty()) {
-        b.color_resource=c.native_color;b.depth_resource=c.native_depth;
+    if (b.primitives.empty()) {
+        b.descriptor.color_resource=c.native_color;b.descriptor.depth_resource=c.native_depth;
 
         b.key = key;
-        b.width=c.native_width;b.height=c.native_height;
-        b.color_format=setup[3];b.depth_format=setup[6];
-        b.zte = false;
-        b.zwrite = false;
+        b.descriptor.width=c.native_width;b.descriptor.height=c.native_height;
+        b.descriptor.color_format=setup[3];b.descriptor.depth_format=setup[6];
+        b.descriptor.zte = false;
+        b.descriptor.zwrite = false;
 
     }
-    b.zte = b.zte || zte;
-    b.zwrite = b.zwrite || (zte && !(flags & 32u));
+    b.descriptor.zte = b.descriptor.zte || zte;
+    b.descriptor.zwrite = b.descriptor.zwrite || (zte && !(flags & 32u));
     const auto materials = b.materials.size();
     const bool track_texture = hd_material_tracking();
     if (track_texture && b.material_evidence.empty()) b.material_evidence.resize(materials);
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
-    const bool same_source = materials && b.last_source == source_image;
+    const bool same_source = materials && static_cast<const hw::SceneTextureBinding &>(b.materials.back()) == source_image;
     const bool same_material = same_source &&
         (b.setup_serial == cache.serial ||
          (std::equal(b.materials.back().raster.words.begin(),b.materials.back().raster.words.end(),setup) &&
@@ -887,19 +847,17 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     }
     b.setup_serial = cache.serial;
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
-    mark_scene_static_material(setup,rec,count,bool(source_image.texture) ||
+    mark_scene_static_material(setup,rec,count,bool(source_image.image) ||
         (band && band.grid==::at1::display_resources::RasterGrid::guest));
-    rec[0] = material_index;
-    rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
-    rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
+    rec.material=material_index;
+    rec.bounds={std::uint16_t(minx),std::uint16_t(miny),std::uint16_t(maxx),std::uint16_t(maxy)};
     if (g_pc_scene && prim==6 && count==2) record_sprite_proof(b,v);
-    b.prims.insert(b.prims.end(),std::begin(rec),std::end(rec));
-    static_assert(kPrimWords==28&&kSetupWords==40);
-    b.minx = std::min(b.minx, minx);
-    b.miny = std::min(b.miny, miny);
-    b.maxx = std::max(b.maxx, maxx);
-    b.maxy = std::max(b.maxy, maxy);
-    if (b.prims.size() >= kPrimWords * 65536) {
+    b.primitives.push_back(std::move(rec));
+    b.descriptor.minx = std::min(b.descriptor.minx, minx);
+    b.descriptor.miny = std::min(b.descriptor.miny, miny);
+    b.descriptor.maxx = std::max(b.descriptor.maxx, maxx);
+    b.descriptor.maxy = std::max(b.descriptor.maxy, maxy);
+    if (b.primitives.size() >= 65536) {
         flush_all();
     }
     return true; // the ordered batch owns this primitive
@@ -1039,26 +997,25 @@ void publish_target(const hw::SceneSurfaceBinding &target,
     const auto source=ps2::renderer::input_source_frame();
     {
         const hitch_history::Scope flush(trace_bank ? "display-bank-flush-batch" : nullptr,"graphics",source,
-                                        target.color,g_batch.prims.size()/kPrimWords,std::chrono::microseconds(250));
+                                        target.color,g_batch.primitives.size(),std::chrono::microseconds(250));
         flush_all();
     }
     hw::SceneBatch clear{};
     hw::SceneMaterial material{};
     using Raster = hw::SceneRasterState;
     auto &setup=material.raster;
-    std::array<std::uint32_t,kPrimWords> rectangle{};
+    hw::ScenePrimitive rectangle;
     const auto left=unsigned(viewport.left),top=unsigned(viewport.top);
     const auto right=left+viewport.width-1,bottom=top+viewport.height-1;
     setup[Raster::draw_flags]=2048u|(depth_write ? 512u : 0u);
     setup[Raster::target_width]=target.width;setup[Raster::color_psm]=target.color_format;
     setup[Raster::depth_psm]=target.depth_format;setup[Raster::test_blend_sample_modes]=1u<<8;
     setup[Raster::scissor_x]=left|(right<<16);setup[Raster::scissor_y]=top|(bottom<<16);setup[Raster::maximum_depth]=65535u;setup[Raster::texture_color_mask]=~0u;
-    rectangle[1]=1;rectangle[2]=left|(top<<16);rectangle[3]=right|(bottom<<16);
-    rectangle[4]=f2u(float(left));rectangle[5]=f2u(float(top));
-    rectangle[6]=f2u(float(viewport.width));rectangle[7]=f2u(float(viewport.height));
-    rectangle[11]=255u<<8;rectangle[13]=value.rgba;
-    rectangle[20]=f2u(1.0f);rectangle[24]=value.depth;
-    clear.prims=rectangle.data();clear.prim_count=value.enabled ? 1 : 0;
+    rectangle.geometry=hw::ScenePrimitive::Rectangle{{float(left),float(top)},{float(viewport.width),float(viewport.height)}};
+    rectangle.bounds={std::uint16_t(left),std::uint16_t(top),std::uint16_t(right),std::uint16_t(bottom)};
+    rectangle.fog[1]=255;rectangle.rgba[1]=value.rgba;
+    rectangle.stq[1][2]=1.f;rectangle.depth=value.depth;
+    clear.primitives={&rectangle,value.enabled ? 1u : 0u};
     clear.materials={&material,1};
     clear.width=target.width;clear.height=target.height;
     clear.color_format=target.color_format;clear.depth_format=target.depth_format;
@@ -1129,9 +1086,9 @@ bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> grou
     if (!clip.width || !clip.height) return false;
     const bool trace=hitch_history::enabled();
     // Complete preceding native batches before appending the authored group.
-    if (!g_batch.prims.empty()) {
+    if (!g_batch.primitives.empty()) {
         const hitch_history::Scope prior(trace ? "hse-admission-prior-batch" : nullptr,"graphics",
-            source,ticket,g_batch.prims.size());
+            source,ticket,g_batch.primitives.size());
         flush_all();
     }
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));

@@ -46,7 +46,8 @@ void native_source_over_materials() {
                 sprite(slot,1,{(p[0]-27648)/16.f,(p[1]-29184)/16.f,(p[2]-p[0])/16.f,(p[3]-p[1])/16.f,
                     float(p[4]),float(p[5]),float(p[6]),float(p[7])},(scenario.alpha<<24)|0x808080u);
             }
-            hw::SceneBatch batch{};batch.prims=prim.data();batch.prim_count=mode<0?3:2;
+            const auto primitives=fixture_data::scene_primitives(prim);
+            hw::SceneBatch batch{};batch.primitives=std::span(primitives).first(mode<0?3:2);
             batch.materials=materials;batch.width=640;batch.height=448;batch.color_format=materials[0].raster.words[3];
             batch.depth_format=materials[0].raster.words[6];batch.maxx=639;batch.maxy=447;
             batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
@@ -100,7 +101,8 @@ void native_destination_materials() {
         for(unsigned i=0;i<6;++i)triangle[4+i]=std::bit_cast<unsigned>(xy[i]);
         sprite(2,270,190,110,80,0x2045a7dbu);sprite(3,270,190,110,80,0xff112233u);
         sprite(4,300,210,40,40,0x80808080u);
-        hw::SceneBatch batch{};batch.prims=prim.data();batch.prim_count=5;
+        const auto primitives=fixture_data::scene_primitives(prim);
+        hw::SceneBatch batch{};batch.primitives=primitives;
         batch.materials=materials;batch.width=640;batch.height=448;batch.color_format=0;batch.depth_format=materials[0].raster.words[6];batch.maxx=639;batch.maxy=447;
         batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
         hw::scene_batch(batch,false);

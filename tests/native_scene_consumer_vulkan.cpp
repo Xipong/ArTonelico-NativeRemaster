@@ -74,9 +74,9 @@ void queue_vertices(const State &s,std::span<const Vertex> vertices,unsigned at,
     initialize_fixture_target(s);
     ++g_setup_generation;draw(s,vertices.data(),int(vertices.size()),{});
     auto &b=g_batch;
-    need(b.prims.size()==kPrimWords && b.materials.size()==1,"expected one native sprite setup");
+    need(b.primitives.size()==1 && b.materials.size()==1,"expected one native sprite setup");
     if (image || surface) { b.materials.front().image=std::move(image); b.materials.front().surface=surface; }
-    auto batch=scene_input(b,b.prims.data(),1);
+    auto batch=scene_input(b);
     hw::scene_position(at);record_scene_input(b,batch);reset_batch();
 }
 void queue_state(const State &s,const Sprite &vertices,unsigned at,

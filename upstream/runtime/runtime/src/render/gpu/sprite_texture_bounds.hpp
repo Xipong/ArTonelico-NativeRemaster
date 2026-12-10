@@ -1,4 +1,5 @@
 #pragma once
+#include "native_raster_shape.hpp"
 
 #include <algorithm>
 #include <array>
@@ -102,18 +103,17 @@ namespace detail {
 // Ownership is checked separately: kUpscaledSource may describe a larger GS
 // read envelope containing unused texture pages, so only that flag is ignored
 // here. Exact rendered-source modes still cannot use this sampling contract.
-inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
+inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
                                std::array<std::uint32_t,2> &bounds,
                                unsigned repeat_axes = 0) noexcept {
-    const auto geometry=r[1]&~0x100u;
-    if ((geometry&0x7ffu)!=1 || (s[0]&(2u|16u))!=(2u|16u)) return false;
+    const auto provenance=r.provenance&~0x100u;
+    if ((r.kind()!=ps2::renderer::gpu::hw::ScenePrimitive::Kind::rectangle || (provenance&0x700u)) || (s[0]&(2u|16u))!=(2u|16u)) return false;
     const unsigned exponent[2]={s[15]&255u,s[15]>>8};
     if (exponent[0]>11 || exponent[1]>11) return false;
-    const auto value=[](std::uint32_t u){return double(std::bit_cast<float>(u));};
     std::array<std::uint32_t,2> result{};
     for (unsigned axis=0; axis<2; ++axis) {
-        const double origin=value(r[4+axis]),size=value(r[6+axis]),end=origin+size;
-        const double uv0=value(r[15+axis]),uv1=value(r[18+axis]);
+        const double origin=r.rectangle().origin[axis],size=r.rectangle().extent[axis],end=origin+size;
+        const double uv0=r.stq[0][axis],uv1=r.stq[1][axis];
         if (!std::isfinite(origin) || !std::isfinite(end) || !std::isfinite(uv0) || !std::isfinite(uv1) ||
             std::abs(origin)>8192 || std::abs(end)>8192 || !size ||
             std::floor(origin)!=origin || std::floor(end)!=end || std::abs(uv1-uv0)!=std::abs(size)*16)
@@ -141,7 +141,7 @@ inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
 }
 } // namespace detail
 
-inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
+inline bool unit_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
                                std::array<std::uint32_t,2> &bounds) noexcept {
     return s[14]<=1 && detail::unit_texel_centers(s,r,bounds);
 }
@@ -149,13 +149,13 @@ inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
 // A 2x point-sampled film strip places its first tap .25 texel after an
 // integer texel boundary. Both logical destination cells belong to that
 // texel; shifting to the hardware sample centre must not advance the second.
-inline bool doubled_point_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
+inline bool doubled_point_texel_centers(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
                                        std::array<std::uint32_t,2> &bounds) noexcept {
-    if (s[14]>1 || (r[1]&0x6ffu)!=1 || (s[0]&(2u|16u|16384u))!=(2u|16u)) return false;
+    if (s[14]>1 || (r.kind()!=ps2::renderer::gpu::hw::ScenePrimitive::Kind::rectangle || (r.provenance&0x600u)) || (s[0]&(2u|16u|16384u))!=(2u|16u)) return false;
     auto result=std::array<std::uint32_t,2>{};
     for (unsigned axis=0;axis<2;++axis) {
-        const auto x=std::bit_cast<float>(r[4+axis]),d=std::bit_cast<float>(r[6+axis]);
-        const auto u0=std::bit_cast<float>(r[15+axis])/16, u1=std::bit_cast<float>(r[18+axis])/16;
+        const auto x=r.rectangle().origin[axis],d=r.rectangle().extent[axis];
+        const auto u0=r.stq[0][axis]/16, u1=r.stq[1][axis]/16;
         const auto exp=(s[15]>>(8*axis))&255u;
         const auto mode=(s[7]>>(24+axis*2))&3u;
         if (!(x>=-8192 && x<=8192 && std::floor(x)==x && d>0 && d<=4096 &&
@@ -173,19 +173,19 @@ inline bool doubled_point_texel_centers(const std::uint32_t *s, const std::uint3
 // cell from the destination sample instead. Blend, palette format and depth
 // control the result after sampling and cannot change this coordinate rule.
 // Type-3 sprites can mirror either axis without changing their geometry.
-inline bool point_cells(const std::uint32_t *s, const std::uint32_t *r,
+inline bool point_cells(const std::uint32_t *s, const ps2::renderer::gpu::hw::ScenePrimitive &r,
                                     std::array<std::uint32_t,2> &bounds,
                                     std::array<std::int32_t,2> &offset, unsigned &mirror_axes) noexcept {
     constexpr unsigned required=2u|16u, bilinear=16384u;
-    if ((s[0]&(required|bilinear))!=required ||
+    if (r.kind()!=ps2::renderer::gpu::hw::ScenePrimitive::Kind::rectangle ||
+        (s[0]&(required|bilinear))!=required ||
         (s[14]!=0 && s[14]!=1 && s[14]!=2 && s[14]!=0xau &&
          s[14]!=0x13u && s[14]!=0x14u && s[14]!=0x1bu && s[14]!=0x24u && s[14]!=0x2cu)) return false;
-    const auto f=[](std::uint32_t u){return std::bit_cast<float>(u);};
-    const unsigned mirrored=unsigned(f(r[18])<f(r[15]))|(unsigned(f(r[19])<f(r[16]))<<1);
-    if (!(f(r[6])>0 && f(r[7])>0) ||
+    const unsigned mirrored=unsigned(r.stq[1][0]<r.stq[0][0])|(unsigned(r.stq[1][1]<r.stq[0][1])<<1);
+    if (!(r.rectangle().extent[0]>0 && r.rectangle().extent[1]>0) ||
         !detail::unit_texel_centers(s,r,bounds,mirrored)) return false;
     mirror_axes=mirrored;
-    const auto x=static_cast<std::int32_t>(f(r[4])), y=static_cast<std::int32_t>(f(r[5]));
+    const auto x=static_cast<std::int32_t>(r.rectangle().origin[0]), y=static_cast<std::int32_t>(r.rectangle().origin[1]);
     offset[0]=(mirrored&1u) ? static_cast<std::int32_t>(bounds[0]>>16)+x :
                             static_cast<std::int32_t>(bounds[0]&65535u)-x;
     offset[1]=(mirrored&2u) ? static_cast<std::int32_t>(bounds[1]>>16)+y :
