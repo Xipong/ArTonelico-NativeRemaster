@@ -16,8 +16,8 @@ namespace recomp {
 
 // Native integration names guest instructions and ABI values. It never names
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
-enum class NativeEvent { Before, After, Load, Branch, Replace, Owner };
-enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, JumpTrue, JumpFalse, CallTrue, Word, Value, NotValue };
+enum class NativeEvent { Before, After, Load, Branch, Instruction, Replace, Owner };
+enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, JumpTrue, JumpFalse, CallTrue, Select, Word, Value, NotValue };
 enum class NativeValue { Cpu, Pc, Depth, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol, GuestCall };
 struct NativeArgument {
     NativeValue kind;
@@ -37,6 +37,7 @@ struct NativeCall {
     std::uint32_t condition_register = 32;
     std::uint32_t condition_value{};
     std::uint32_t budget{};
+    std::vector<std::uint32_t> targets;
 };
 struct NativeRange {
     std::uint32_t end;
@@ -85,6 +86,26 @@ inline NativePlan read_native_plan(const std::string &path) {
         return !header.empty() && header.find("..") == std::string::npos && header.front() != '/' &&
             header.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.") == std::string::npos;
     };
+    auto valid_callee = [&](const std::string &callee) {
+        auto base = callee;
+        if (const auto begin = base.find('<'); begin != std::string::npos) {
+            if (base.back() != '>') return false;
+            const auto suffix = base.substr(begin + 1, base.size() - begin - 2);
+            if (suffix.empty() || suffix.size() > 128 || suffix.back() == ',') return false;
+            std::istringstream parameters(suffix);
+            unsigned count = 0;
+            for (std::string value; std::getline(parameters, value, ',');) {
+                const bool integer = !value.empty() &&
+                    value.find_first_not_of("0123456789") == std::string::npos;
+                if (!integer && !symbol(value)) return false;
+                ++count;
+            }
+            if (!count) return false;
+            base.resize(begin);
+        }
+        return !base.empty() && base.find_first_not_of(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:().") == std::string::npos;
+    };
     while (std::getline(input, row)) {
         std::istringstream fields(row);
         std::vector<std::string> values;
@@ -102,24 +123,48 @@ inline NativePlan read_native_plan(const std::string &path) {
                 throw std::runtime_error("invalid native plan range");
             continue;
         }
+        if ((values.size() == 4 || values.size() == 5) && values[0] == "transfer") {
+            const auto pc = number(values[1], 16), target = number(values[3], 16);
+            NativeCall call{NativeEvent::Replace, number(values[2], 16), {}, {}, NativeResult::Jump, {}};
+            if ((pc | target) & 3u) throw std::runtime_error("unaligned native transfer");
+            call.target = target;
+            if (values.size() == 5) {
+                if (!values[4].starts_with("budget:")) throw std::runtime_error("invalid native transfer option");
+                call.budget = number(values[4].substr(7), 10);
+                if (!call.budget || call.budget > 0x7fffffffu) throw std::runtime_error("invalid native budget");
+            }
+            plan.calls[pc].push_back(std::move(call));
+            continue;
+        }
         if (values.size() < 6 || (values[0] != "before" && values[0] != "after" &&
-                                values[0] != "load" && values[0] != "branch" && values[0] != "owner" && values[0] != "replace"))
+                                values[0] != "load" && values[0] != "branch" && values[0] != "instruction" &&
+                                values[0] != "owner" && values[0] != "replace"))
             throw std::runtime_error("invalid native plan event");
         const auto pc = number(values[1], 16);
         NativeCall call{values[0] == "before" ? NativeEvent::Before :
                         values[0] == "after" ? NativeEvent::After :
                         values[0] == "branch" ? NativeEvent::Branch :
+                        values[0] == "instruction" ? NativeEvent::Instruction :
                         values[0] == "owner" ? NativeEvent::Owner :
                         values[0] == "load" ? NativeEvent::Load : NativeEvent::Replace,
                         number(values[2], 16), values[3], values[4], NativeResult::Continue, {}};
-        if (pc & 3u || !valid_header(call.header) ||
-                call.callee.empty() || call.callee.find_first_not_of(
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:().") != std::string::npos)
+        if (pc & 3u || !valid_header(call.header) || !valid_callee(call.callee))
             throw std::runtime_error("invalid native plan binding");
         if (values[5] == "return_true") call.result = NativeResult::ReturnTrue;
         else if (values[5] == "return_false") call.result = NativeResult::ReturnFalse;
         else if (values[5] == "return") call.result = NativeResult::Return;
         else if (values[5] == "guest_return") call.result = NativeResult::GuestReturn;
+        else if (values[5].starts_with("select:")) {
+            call.result = NativeResult::Select;
+            if (values[5].back() == ',') throw std::runtime_error("invalid native selected target");
+            std::istringstream targets(values[5].substr(7));
+            for (std::string value; std::getline(targets, value, ',');) {
+                const auto pc = number(value, 16);
+                if (!pc || (pc & 3u)) throw std::runtime_error("invalid native selected target");
+                call.targets.push_back(pc);
+            }
+            if (call.targets.empty()) throw std::runtime_error("native selection requires source targets");
+        }
         else if (values[5].starts_with("jump:") || values[5].starts_with("jump_true:") ||
                  values[5].starts_with("jump_false:") || values[5].starts_with("call_true:")) {
             const auto colon = values[5].find(':');

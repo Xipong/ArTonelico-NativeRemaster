@@ -209,12 +209,14 @@ private:
                 if (call.event == NativeEvent::Replace && in_unit(pc)) labels_.insert(pc);
                 const auto target = call.result == NativeResult::CallTrue ? call.resume : call.target;
                 if (target && in_unit(target)) labels_.insert(target);
+                for (auto target : call.targets) if (in_unit(target)) labels_.insert(target);
             }
         }
         if (prefix_.empty()) for (const auto &[pc, range] : options_.native_plan.ranges) {
             if (!range.owner) continue;
             if (in_unit(pc)) labels_.insert(pc);
             if (range.owner->target && in_unit(range.owner->target)) labels_.insert(range.owner->target);
+            for (auto target : range.owner->targets) if (in_unit(target)) labels_.insert(target);
         }
         label_after_slots();
 
@@ -335,6 +337,7 @@ private:
     }
 
     std::string native_expression(std::uint32_t pc, const NativeCall &call, const std::string &loaded = {}) {
+        if (call.callee.empty()) return {};
         native_headers_.insert(call.header);
         std::string expression = call.callee + "(";
         for (std::size_t n = 0; n < call.arguments.size(); ++n) {
@@ -396,7 +399,7 @@ private:
                 break;
             case NativeResult::Jump:
                 if (call.target <= pc) (void)id_of(call.target);
-                line(expression + "; " + jump(call.target, pc));
+                line((expression.empty() ? "" : expression + "; ") + jump(call.target, pc));
                 break;
             case NativeResult::JumpTrue:
             case NativeResult::JumpFalse:
@@ -408,6 +411,16 @@ private:
                 (void)id_of(call.resume);
                 line("if (" + expression + ") { c.r[31].sd[0] = static_cast<std::int32_t>(" + hex(call.resume) + "); " +
                      call_to(call.target, call.resume) + " " + jump(call.resume, pc) + " }");
+                break;
+            case NativeResult::Select:
+                native_traps_ = true;
+                line("switch (" + expression + ") {");
+                line("case 0u: return;");
+                for (auto target : call.targets) {
+                    if (target <= pc) (void)id_of(target);
+                    line("case " + hex(target) + ": " + jump(target, pc));
+                }
+                line("default: throw std::runtime_error(\"Invalid native continuation\"); }");
                 break;
             case NativeResult::Word:
                 if (call.result_register) set_w(call.result_register, expression);
@@ -819,6 +832,13 @@ private:
     }
 
     void simple(const Insn &i) {
+        if (prefix_.empty() && !collecting_)
+            if (const auto event = options_.native_plan.calls.find(i.pc); event != options_.native_plan.calls.end())
+                for (const auto &call : event->second)
+                    if (call.event == NativeEvent::Instruction) {
+                        native_events(i.pc, NativeEvent::Instruction);
+                        return;
+                    }
         const auto upper = ps2::vu::macro_instruction(i.word);
         if (upper.opcode.op != ps2::vu::UpperOp::Nop) {
             vector_arithmetic(i, upper);
@@ -1135,12 +1155,17 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     for (const auto &[pc, bindings] : calls) {
         if (main == translations.end() || !main->program->is_code(pc))
             throw std::runtime_error("native plan instruction is not translated: " + hex(pc));
-        unsigned filters = 0, branches = 0, replacements = 0;
+        unsigned filters = 0, branches = 0, instructions = 0, replacements = 0;
         for (const auto &call : bindings) {
             if (main->image->word(pc) != call.word)
                 throw std::runtime_error("native plan opcode mismatch: " + hex(pc));
             if (call.event == NativeEvent::After && flow(decode(call.word, pc).op) != Flow::None)
                 throw std::runtime_error("native plan after event requires a simple instruction: " + hex(pc));
+            if (call.event == NativeEvent::Instruction &&
+                    (flow(decode(call.word, pc).op) != Flow::None || ++instructions > 1 ||
+                     call.budget || call.condition_register < 32 ||
+                     (call.result != NativeResult::Continue && call.result != NativeResult::Word)))
+                throw std::runtime_error("native instruction must retain ordinary control and budget: " + hex(pc));
             const auto loaded = std::count_if(call.arguments.begin(), call.arguments.end(),
                 [](const NativeArgument &argument) { return argument.kind == NativeValue::Loaded; });
             if (call.event == NativeEvent::Load) {
@@ -1162,11 +1187,12 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
             }
             if (call.event == NativeEvent::Replace || call.event == NativeEvent::Owner) {
                 if (!options.native_plan.range_at(pc) || ++replacements > 1 || call.condition_register < 32 ||
-                    (call.result != NativeResult::Return && call.result != NativeResult::GuestReturn && call.result != NativeResult::Jump))
+                    (call.result != NativeResult::Return && call.result != NativeResult::GuestReturn &&
+                     call.result != NativeResult::Jump && call.result != NativeResult::Select))
                     throw std::runtime_error("native replacement requires an owned range and terminal result: " + hex(pc));
                 if (call.event == NativeEvent::Replace && options.native_plan.range_at(pc)->owner)
                     throw std::runtime_error("native replacement overlaps a range owner: " + hex(pc));
-            } else if (call.result == NativeResult::GuestReturn || call.result == NativeResult::Jump) {
+            } else if (call.result == NativeResult::GuestReturn || call.result == NativeResult::Jump || call.result == NativeResult::Select) {
                 throw std::runtime_error("native transfer result outside a replacement: " + hex(pc));
             }
             if ((call.result == NativeResult::Jump || call.result == NativeResult::JumpTrue ||
@@ -1174,6 +1200,10 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
                 throw std::runtime_error("native replacement jump is not a live source instruction: " + hex(call.target));
             if (call.result == NativeResult::CallTrue && !live(call.resume))
                 throw std::runtime_error("native call resume is not a live source instruction: " + hex(call.resume));
+            std::set<std::uint32_t> selected;
+            for (auto target : call.targets)
+                if (!live(target) || !selected.insert(target).second)
+                    throw std::runtime_error("native selection requires distinct live source targets");
             for (const auto &argument : call.arguments)
                 if (argument.kind == NativeValue::GuestCall && (!live(argument.value) || !live(argument.resume)))
                     throw std::runtime_error("native callable requires live source target and resume");
@@ -1181,6 +1211,7 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
                     (call.event != NativeEvent::Before || !replacement_at(options.native_plan, pc)))
                 throw std::runtime_error("native event is inside a retired range: " + hex(pc));
         }
+        if (filters && instructions) throw std::runtime_error("native load filter overlaps an instruction owner: " + hex(pc));
     }
     if (!options.native_plan.ranges.empty()) {
         for (std::uint32_t pc = main->program->base; pc < main->program->end; pc += 4) {

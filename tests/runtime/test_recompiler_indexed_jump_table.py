@@ -161,6 +161,8 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
         word = 0x24c60001 if pc == BASE + 0x4000 else 0x24a50001
         rows += [('before', pc, word, 'native_probe::before', 'continue', 'cpu', 'symbol:native_probe::Phase::before'),
                  ('after', pc, word, 'native_probe::after', 'continue', 'cpu')]
+        register = 6 if pc == BASE + 0x4000 else 5
+        rows.append(('instruction', pc, word, 'native_probe::add<1>', f'word:{register}', f'word:{register}'))
         if pc != BASE + 0x4000:
             rows.append(('after', pc, word, 'native_probe::result', 'word:5', 'cpu', 'word:5'))
     plan = tmp_path / 'native.tsv'
@@ -193,6 +195,9 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     ('include\t00010000\t00000000\tnative_plan_asset.hpp', 'include opcode mismatch'),
     ('include\t00010000\t248EFFF9\t../native_plan_asset.hpp', 'invalid native include'),
     ('owner\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu', 'owner range'),
+    ('instruction\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::own\tcontinue\tcpu', 'ordinary control and budget'),
+    ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::add<1+2>\tcontinue\tcpu', 'invalid native plan binding'),
+    ('range\t00010040\t0001004C\tremove\nreplace\t00010040\t24020099\tnative_plan_probe.hpp\tnative_probe::select_resume\tselect:00070000\tcpu', 'distinct live source targets'),
 ))
 def test_native_plan_rejects_unproven_events_before_publication(toolchain, tmp_path, row, reason):
     _, translator = toolchain
@@ -300,11 +305,15 @@ def test_native_range_owner_preserves_original_entries_across_units(toolchain, t
     image = bytearray(elf.read_bytes())
     struct.pack_into('<3I', image, 0x100 + 0x3ffc, 0x24a50001, 0x03e00008, 0)
     elf.write_bytes(image)
-    entries.write_text('10040\n10060\n10064\n10070\n13ffc\n')
+    entries.write_text('10040\n10060\n10064\n10070\n100a0\n100c0\n13ffc\n14010\n')
     plan.write_text('at1-native-plan-v1\n'
                     'owner\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu\tpc\tdepth\tbudget:3\tend:0001007C\n'
                     'owner\t00013FFC\t24A50001\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu\tpc\tdepth\tbudget:3\tend:00014008\n'
                     'before\t00010040\t24020099\tnative_plan_probe.hpp\tnative_probe::skip_prefix\tjump_true:00010074\tcpu\n'
+                    'range\t000100A0\t000100BC\tremove\n'
+                    'replace\t000100A0\t10000003\tnative_plan_probe.hpp\tnative_probe::select_resume\tselect:000100C0,00014010\tcpu\tbudget:3\n'
+                    'range\t000100C0\t000100D0\ttrap\n'
+                    'transfer\t000100C0\t10000003\t000100D0\tbudget:2\n'
                     'include\t00010060\t10000003\tnative_plan_asset.hpp\n')
     raw, generated, executable = tmp_path / 'raw', tmp_path / 'generated', tmp_path / 'native-owner'
     command = [translator, elf, '--entries', entries, '--discover-indexed-jump-tables']
@@ -312,7 +321,10 @@ def test_native_range_owner_preserves_original_entries_across_units(toolchain, t
     subprocess.run([*command, '--native-plan', plan, '--out', generated], check=True, timeout=30)
     for unit in ('unit_0000.cpp', 'unit_0001.cpp'):
         table = lambda folder: re.search(r'entries_[0-9A-F]+\[4096\] = \{(.*?)\};', (folder/unit).read_text(), re.S)[1]
-        assert table(raw) == table(generated)
+        original = [int(value) for value in re.findall(r'\d+', table(raw))]
+        if unit == 'unit_0000.cpp':
+            original[0xa4//4:0xbc//4] = [0] * ((0xbc-0xa4)//4)
+        assert original == [int(value) for value in re.findall(r'\d+', table(generated))]
     subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
                     ROOT/'tests/runtime/native_plan_owners.cpp', RUNTIME/'runtime/src/dispatch.cpp',

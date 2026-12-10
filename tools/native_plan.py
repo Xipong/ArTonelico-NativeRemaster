@@ -59,6 +59,9 @@ class NativePlan:
         self.add(('branch', f'{pc:08X}', f'{word:08X}', header, callee,
                   'not_value' if invert else 'value', *arguments))
 
+    def instruction(self, pc, word, header, callee, *arguments, result='continue'):
+        self.add(('instruction', f'{pc:08X}', f'{word:08X}', header, callee, result, *arguments))
+
     def include(self, pc, word, header):
         self.add(('include', f'{pc:08X}', f'{word:08X}', header))
 
@@ -82,6 +85,11 @@ class NativePlan:
     def replace(self, pc, end, word, header, callee, *arguments, result='return', retired='trap', budget=0):
         self.retire(pc, end, retired=retired)
         self.entry(pc, word, header, callee, *arguments, result=result, budget=budget)
+
+    def skip(self, pc, end, word, target, *, retired='trap', budget=0):
+        self.retire(pc, end, retired=retired)
+        self.add(('transfer', f'{pc:08X}', f'{word:08X}', f'{target:08X}',
+                  *((f'budget:{budget}',) if budget else ())))
 
     def encode(self):
         return ('at1-native-plan-v1\n' + ''.join('\t'.join(event) + '\n'
@@ -160,10 +168,16 @@ def plan_for(modes, image, *, stages):
             record = labels(plan, image)
         else:
             raise ValueError('unknown native plan: ' + mode)
-        record.update(format='at1-native-plan-v1', hooks={
-            event[1]: ({'event': 'include', 'header': event[3]} if event[0] == 'include' else
-                       {'event': event[0], 'callee': event[4], 'result': event[5], 'arguments': list(event[6:])})
-            for event in plan.feature_events})
+        hooks = {}
+        for event in plan.feature_events:
+            if event[0] == 'include':
+                hook = {'event': 'include', 'header': event[3]}
+            elif event[0] == 'transfer':
+                hook = {'event': 'transfer', 'target': event[3], 'arguments': list(event[4:])}
+            else:
+                hook = {'event': event[0], 'callee': event[4], 'result': event[5], 'arguments': list(event[6:])}
+            hooks[event[1]] = hook
+        record.update(format='at1-native-plan-v1', hooks=hooks)
         if plan.feature_ranges:
             record['ranges'] = {region[1]: {'end': region[2], 'retired': region[3]}
                                 for region in plan.feature_ranges}

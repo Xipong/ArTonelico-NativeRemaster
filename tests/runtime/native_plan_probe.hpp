@@ -61,6 +61,11 @@ inline bool after_setup(ps2::Cpu &cpu) {
     return cpu.r[4].w[0] != 0;
 }
 inline unsigned asset_registrations{};
+template<unsigned Amount> inline unsigned add(unsigned value) { return value + Amount; }
+inline unsigned select_resume(ps2::Cpu &cpu) {
+    if (!cpu.r[4].w[0]) cpu.pc = 0x100a0 | ps2::kUnwind;
+    return cpu.r[4].w[0];
+}
 inline void own(ps2::Cpu &cpu, unsigned pc, unsigned depth) {
     cpu.r[20].d[0] = pc;
     cpu.r[21].d[0] = depth;
