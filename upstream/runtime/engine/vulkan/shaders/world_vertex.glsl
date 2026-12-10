@@ -185,8 +185,8 @@ float world_vertex_alpha(uint index) {
     return alpha*world_view.tint.a;
 }
 
-uint world_depth(vec4 clip) {
-    precise float z=clip.z*model_reciprocal(clip.w);
+uint world_depth(float clip_z, float inverse_w) {
+    precise float z=clip_z*inverse_w;
     bool modeled=world_has_model();
     if(modeled || world_is_particle()) {
         // The HiP background guard can extend past the depth projection.
@@ -196,6 +196,8 @@ uint world_depth(vec4 clip) {
     }
     return uint(clamp(z,0.0,16777215.0));
 }
+
+uint world_depth(vec4 clip) { return world_depth(clip.z,model_reciprocal(clip.w)); }
 
 bool world_model_inside(vec2 screen, float w) {
     precise vec3 test=vec3((screen-vec2(2048.0))*world_model.clip.xy,world_model.clip.z-w);
@@ -256,8 +258,8 @@ bool world_model_visible(uint flags,uint third_index,vec4 first, vec4 second, ve
     return projected_model_visible(flags,program,vec3(a.w,b.w,third.w),p,q,r);
 }
 
-vec2 world_logical_xy(vec4 clip) {
-    precise vec2 gs=clip.xy*model_reciprocal(clip.w);
+vec2 world_logical_xy(vec2 clip_xy, float inverse_w) {
+    precise vec2 gs=clip_xy*inverse_w;
     precise vec2 fixed_xy=trunc(gs*16.0);
     if(world_has_model() || world_is_particle()) {
         uvec2 integer=uvec2(model_fixed(gs.x,4u),model_fixed(gs.y,4u));
@@ -265,6 +267,8 @@ vec2 world_logical_xy(vec4 clip) {
     }
     return (fixed_xy-world_view.xy_kind.xy)/16.0;
 }
+
+vec2 world_logical_xy(vec4 clip) { return world_logical_xy(clip.xy,model_reciprocal(clip.w)); }
 
 vec2 world_xy(vec4 clip) {return world_aperture(world_logical_xy(clip));}
 
@@ -518,17 +522,20 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     bool modeled=world_has_model();
     bool particle=world_is_particle();
     bool model_clip=modeled && world_model.info.x!=0u && world_model.info.x!=5u;
-    precise vec2 xy=world_xy(source.clip);
+    // XY and Z use the same untruncated W. ST/Q still takes its own
+    // reciprocal of truncated W in world_vertex.
+    precise float inverse_w=model_reciprocal(source.clip.w);
+    precise vec2 xy=world_aperture(world_logical_xy(source.clip.xy,inverse_w));
     precise vec4 uv_bounds=vec4(0.0);
     // Sprites use the second corner's integer depth for all six vertices.
     // Compute it once instead of projecting the same depth twice.
-    uint vertex_z=world_depth(source.clip);
+    uint vertex_z=world_depth(source.clip.z,inverse_w);
     uint z_origin=vertex_z;
     if(rectangle) {
         WorldVertexResult a=other;
         first=a.clip;
         uvec2 corner=uvec2(v.source)&uvec2(1u,2u);
-        xy=mix(world_xy(first),world_xy(second),notEqual(corner,uvec2(0u)));
+        xy=mix(world_xy(first),xy,notEqual(corner,uvec2(0u)));
         if((setups[world_setup_base]&16u)!=0u) {
             precise vec2 ua=a.stq.xy/16.0;precise vec2 ub=source.stq.xy/16.0;
             precise vec2 low=floor(min(ua,ub));
@@ -548,8 +555,8 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
             }
         }
         if(lit_provoking) {source.color=other.color;}
-        // Particles retain their vertex depth origin.
-        z_origin=world_depth((particle?source.clip:first));
+        // Particles and the first corner already have the origin code.
+        if(!particle && source_index!=first_index) {z_origin=world_depth(first);}
     }
     VIn pose=empty_input();
     pose.pos=xy;

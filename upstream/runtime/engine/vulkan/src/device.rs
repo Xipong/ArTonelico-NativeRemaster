@@ -1073,7 +1073,7 @@ unsafe fn open_device(
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),
         description: format!(
-            "{} {} (Vulkan {}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={})",
+            "{} {} (Vulkan {}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={}; orderedColorAttachmentRead={})",
             adapter.driver_name,
             adapter.driver_info,
             vk::api_version_major(
@@ -1091,6 +1091,7 @@ unsafe fn open_device(
             adapter.maintenance5,
             adapter.swapchain_maintenance1,
             adapter.ordered_fragment_interlock,
+            ordered_color,
         ),
         vk_features,
         dynamic_color,

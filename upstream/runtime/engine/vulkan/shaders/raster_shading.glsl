@@ -140,8 +140,8 @@ Shaded shade(RasterVertex frag) {
     return shade_screen(frag,false,vec4(0.0));
 }
 
-float pc_world_depth(RasterVertex frag) {
-    return sample_depth(world_triangle_depth(frag,setups[setup_base(frag.si)+23u]));
+float pc_world_depth(RasterVertex frag, uint b) {
+    return sample_depth(world_triangle_depth(frag,setups[b+23u]));
 }
 
 struct PcSource { vec4 color; float weight; };
@@ -167,8 +167,7 @@ PcSource pc_source_blend(ivec4 source, uint b) {
     return PcSource(vec4(rgb,float(stored)/255.0),weight);
 }
 
-PcSource pc_material_source(RasterVertex frag) {
-    uint b=setup_base(frag.si);
+PcSource pc_material_source(RasterVertex frag, uint b) {
     precise vec3 dsx=dFdxFine(frag.st);
     precise vec3 dsy=dFdyFine(frag.st);
     if (frag.line_info.x<0.0) { discard; }

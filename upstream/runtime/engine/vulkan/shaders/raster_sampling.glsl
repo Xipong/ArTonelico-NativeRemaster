@@ -250,6 +250,11 @@ vec4 pc_hd_material(uint b, vec2 uv, vec2 dx, vec2 dy, bool exact) {
 #undef AT1_DECODED_PRECISION
 
 uint native_mip_level(uint level) {
+#ifdef AT1_STOCK_LEVEL_ZERO
+    // Level zero exists in every sampled view; the stock callers already
+    // select it. Don't query the image's level count to clamp zero to zero.
+    if(level==0u) return 0u;
+#endif
     return min(level,uint(textureQueryLevels(decoded_tex))-1u);
 }
 
