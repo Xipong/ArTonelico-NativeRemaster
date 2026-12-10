@@ -923,7 +923,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // gather may test its fragments against this batch's incoming D32.
             const bool raster_depth=!g_gpu.field_ordered && replay_depth.field_reads_raster(
                 encoder,width,height,actual.depth,batch->bounds,wave.batches.size()==1);
-            const auto raster_input=raster_depth ? actual.depth : LV.dummy_tex;
+            const auto raster_input=g_gpu.field_ordered || raster_depth ? actual.depth : LV.dummy_tex;
             auto &inputs=bindings.field_inputs;
             if(!inputs || bindings.color!=actual.color || bindings.depth!=replay_depth.integer || bindings.field_raster!=raster_input) {
                 inputs={create_field_inputs(actual.color,replay_depth.integer,raster_input),at1VkDescriptorSetRelease};
