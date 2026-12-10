@@ -9,7 +9,7 @@ asset-size field. The pinned ELF binds this full direct/data/indirect census.
 from aot_stage import require_retail_elf
 from hashlib import sha256
 import re
-from instrument_retired_graphics_units import part
+from aot_stage import source_block as part
 
 SPANS={
     'unit_0002.cpp': (

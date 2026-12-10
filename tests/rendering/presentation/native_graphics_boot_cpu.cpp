@@ -171,7 +171,7 @@ std::uint64_t material_values() {
     setup();std::memset(g_ram+local,0,80);std::memset(g_ram+global,0,80);
     oracle_material=true;auto reference=registers();oracle::defaults(reference,0x10642c);oracle_material=false;
     auto c=registers();c.r[18].d[0]=display;c.r[19].d[0]=env;c.r[2].d[0]=0;
-    graphics_boot_source::initialize(c,at1_graphics_boot_binding);
+    graphics_boot_source::initialize(c,graphics_boot_binding::binding);
     check(materials.size()==1,"one native boot material");
     const auto &v=materials[0].values;const auto &m=v.contexts[0];
     check(m.clamp_value==ld64(local+24) && m.filter_value==ld64(local+56) &&
@@ -189,12 +189,12 @@ void guards() {
     const auto model_flags=material_values();
     auto c=registers();c.r[18].d[0]=display;c.r[19].d[0]=env;c.r[2].d[0]=0;
     const auto count=materials.size();accept=false;
-    refuses([&]{graphics_boot_source::initialize(c,at1_graphics_boot_binding);});accept=true;
-    st16(display+52,641);refuses([&]{graphics_boot_source::initialize(c,at1_graphics_boot_binding);});st16(display+52,640);
+    refuses([&]{graphics_boot_source::initialize(c,graphics_boot_binding::binding);});accept=true;
+    st16(display+52,641);refuses([&]{graphics_boot_source::initialize(c,graphics_boot_binding::binding);});st16(display+52,640);
     check(materials.size()==count,"rejected boot mutated renderer material");
     for(unsigned address:{0x1064ccu,0x335d08u}) {
         const auto old=ld8(address);st8(address,old^1);
-        refuses([&]{graphics_boot_source::initialize(c,at1_graphics_boot_binding);});
+        refuses([&]{graphics_boot_source::initialize(c,graphics_boot_binding::binding);});
         refuses([&]{(void)graphics_boot_source::model_attributes();});st8(address,old);
         check(graphics_boot_source::model_attributes()==model_flags,"restored source failed to revalidate");
     }

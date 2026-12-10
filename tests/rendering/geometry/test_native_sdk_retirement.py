@@ -1,51 +1,55 @@
 """Execute live HiP source initialization and reject every retired SDK entry."""
-import importlib
 import os
 from pathlib import Path
 import re
 import shlex
 import subprocess
-import sys
 
 import pytest
 
 ROOT=Path(__file__).resolve().parents[3]
 
 
+RETIRED = {
+    'unit_0001.cpp': ((0x10694c, 0x106a0c),),
+    'unit_0013.cpp': ((0x14ee60, 0x14ee84), (0x14fd2c, 0x14fda8),),
+    'unit_0018.cpp': ((0x161bc0, 0x161da8),),
+    'unit_008B.cpp': ((0x32d100, 0x32e770), (0x32fae0, 0x32fc18),),
+    'unit_008C.cpp': ((0x330100, None),),
+    'unit_008D.cpp': ((0x3340b8, 0x335e78),),
+    'unit_008F.cpp': ((0x33dd00, 0x33e018), (0x33e018, 0x33e200), (0x33e340, 0x33e4c0),),
+    'unit_0090.cpp': ((0x3405d0, 0x3409e8),),
+}
+
+
 def extract(raw,elf,out):
-    sys.path.insert(0,str(ROOT/'tools'))
-    sdk=importlib.import_module('instrument_graphics_sdk_units')
-    boot=importlib.import_module('instrument_graphics_boot_units')
     from native_compilation_fixture import planned_sources
-    effects=importlib.import_module('instrument_authored_effect_units')
-    residency=importlib.import_module('instrument_texture_residency_units')
-    data=elf.read_bytes()
-    sources={name:(raw/name).read_text() for name in sdk.SPANS}
-    predecessors=dict(sources)
-    predecessors['unit_008C.cpp']=boot.instrument_unit('unit_008C.cpp',sources['unit_008C.cpp'],data)
-    common=planned_sources(raw,elf,('resource',))['unit_008D.cpp']
-    common=effects.graph_unit('unit_008D.cpp',common)
-    predecessors['unit_008D.cpp']=boot.instrument_unit('unit_008D.cpp',common,data)
-    changed={name:sdk.instrument_unit(name,value,data) for name,value in predecessors.items()}
+    from aot_stage import source_block as block
+    import instrument_authored_effect_units as effects
+    import instrument_texture_residency_units as residency
+    # Keep movie and menu callbacks independent of optional fastboot/input.
+    sources = {name: (raw / name).read_text() for name in (*RETIRED, 'unit_0083.cpp')}
+    changed = planned_sources(raw, elf, ('resource', 'screen'))
+    changed['unit_008D.cpp'] = effects.graph_unit('unit_008D.cpp', changed['unit_008D.cpp'])
     parts={
-        'original_init':sdk.block(sources['unit_0013.cpp'],0x14ef5c,0x14efe4),
-        'native_init':sdk.block(changed['unit_0013.cpp'],0x14ef5c,0x14efe4),
-        'original_common':sdk.block(sources['unit_008D.cpp'],0x335fb8,0x3360d0),
-        'native_common':sdk.block(changed['unit_008D.cpp'],0x335fb8,0x3360d0),
-        'original_wait':sdk.block(sources['unit_008F.cpp'],0x33dd00,0x33e018),
-        'original_movie':sdk.block(predecessors['unit_0013.cpp'],0x14ce04,0x14cf30),
-        'native_movie':sdk.block(changed['unit_0013.cpp'],0x14ce04,0x14cf30),
-        'original_menu_exit':sdk.block(sources['unit_0083.cpp'],0x30c34c,0x30c378),
-        'native_menu_exit':sdk.block(changed['unit_0083.cpp'],0x30c34c,0x30c378),
+        'original_init':block(sources['unit_0013.cpp'],0x14ef5c,0x14efe4),
+        'native_init':block(changed['unit_0013.cpp'],0x14ef5c,0x14efe4),
+        'original_common':block(sources['unit_008D.cpp'],0x335fb8,0x3360d0),
+        'native_common':block(changed['unit_008D.cpp'],0x335fb8,0x3360d0),
+        'original_wait':block(sources['unit_008F.cpp'],0x33dd00,0x33e018),
+        'original_movie':block(sources['unit_0013.cpp'],0x14ce04,0x14cf30),
+        'native_movie':block(changed['unit_0013.cpp'],0x14ce04,0x14cf30),
+        'original_menu_exit':block(sources['unit_0083.cpp'],0x30c34c,0x30c378),
+        'native_menu_exit':block(changed['unit_0083.cpp'],0x30c34c,0x30c378),
     }
     retired={}
-    for name,spans in sdk.SPANS.items():
-        body=''.join(sdk.block(changed[name],lo,hi) for lo,hi,kind,_ in spans if kind=='retired')
+    for name,spans in RETIRED.items():
+        body=''.join(block(changed[name],lo,hi) for lo,hi in spans)
         if body:
             key='retired_'+name[5:9]
             parts[key]=body;retired[key]=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
-    eviction=residency.instrument_unit('unit_0003.cpp',(raw/'unit_0003.cpp').read_text(),data)
-    body=sdk.block(eviction,residency.FIRST,residency.LAST)
+    eviction=residency.instrument_unit('unit_0003.cpp',changed['unit_0003.cpp'],elf.read_bytes())
+    body=block(eviction,residency.FIRST,residency.LAST)
     parts['retired_texture_eviction']=body
     retired['retired_texture_eviction']=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
     calls=sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,',''.join(parts.values()))))

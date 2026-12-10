@@ -87,7 +87,11 @@ inline void begin_frame(Cpu &c,const Binding &binding) {
     c.r[4].d[0]=0xade670;
     c.budget-=ld32(object+80) ? 23:12;
 }
-[[noreturn]] inline void retired_continuation() {
-    throw std::runtime_error("Retired graphics SDK continuation has no native owner");
+inline void allocation_entry(Cpu &c) {st32(c.r[18].w[0]+64,0);}
+inline void finish_initialization(Cpu &c) {st32(c.r[18].w[0]+100,0);}
+inline void surface_descriptor(Cpu &c) {
+    c.r[6].d[0]=0;c.r[5].sd[0]=std::int16_t(ld16(c.r[17].w[0]+60));
+    c.r[4].d[0]=c.r[16].d[0];c.r[7].d[0]=640;
+    c.budget-=((c.r[15].w[0]&1u)^(c.r[16].w[0]==3u))?13:14;
 }
 }

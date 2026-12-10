@@ -132,7 +132,7 @@ void reject_sdk_entries() {
         bool rejected{};
         try {owner(c,pc,0);}
         catch(const std::runtime_error &error) {
-            rejected=std::string_view(error.what())=="Unreachable retired graphics author";
+            rejected=std::string_view(error.what())=="Retired native continuation";
         }
         check(rejected,"retired SDK entry executed");
         check(!std::memcmp(&c,&before,sizeof(c)),"retired SDK entry changed the CPU");
