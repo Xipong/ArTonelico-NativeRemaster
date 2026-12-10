@@ -120,8 +120,9 @@ def test_movie_retail_aot(raw_aot, tmp_path):
     product = compilation('movie_file', raw=raw_aot)
     original = (raw_aot / 'unit_00AC.cpp').read_bytes()
     assert_raw_mutations_rejected(tmp_path, [('unit_00AC.cpp', original + b'\n')], raw=raw_aot)
-    assert b'::bind_source_request(ld32(c.r[29].w[0]), c.r[17].w[0]);' in product.files['unit_00AC.cpp']
-    assert b'== 0x003B1EE8u ? ld32(c.r[29].w[0] + 32u) : 0u' in product.files['unit_0096.cpp']
+    hooks = product.stages['movie_file']['hooks']
+    assert hooks['003B18C4']['event'] == 'after'
+    assert hooks['0035B9E0']['callee'] == 'ps2::at1_movie_file::select_source_request'
     units = []
     for name in ('unit_00AC.cpp', 'unit_0000.cpp', 'unit_00AD.cpp', 'unit_0096.cpp'):
         unit = tmp_path / name

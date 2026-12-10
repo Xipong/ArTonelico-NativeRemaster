@@ -213,6 +213,47 @@ void exists(Cpu &cpu) {
     return finish(cpu, aligned_file(disc::open_native_movie(std::string(name))));
 }
 
+void require_game(Cpu &cpu) {
+    disc::require_installed_game();
+    finish(cpu);
+}
+
+void no_catalog(Cpu &cpu) { finish(cpu); }
+
+bool before_source(Cpu &cpu, SourceAction action) {
+    const auto handle = cpu.r[4].w[0];
+    const bool current = action == SourceAction::status || action == SourceAction::completed_bytes;
+    if (current ? source_current(handle) : source_slot(handle)) {
+        if (action == SourceAction::close || action == SourceAction::stop) cancel_source(handle);
+        return false;
+    }
+    // A checkpoint can retain an accepted native read without a guest request.
+    // Its host file owns the callbacks until close; authored CRI slots proceed.
+    switch (action) {
+    case SourceAction::close: close(cpu); break;
+    case SourceAction::seek: seek(cpu); break;
+    case SourceAction::tell: tell(cpu); break;
+    case SourceAction::stop: stop(cpu); break;
+    case SourceAction::status: status(cpu); break;
+    case SourceAction::completed_bytes: completed_bytes(cpu); break;
+    }
+    return true;
+}
+
+void read_source_slot(Cpu &cpu) {
+    const auto handle = cpu.r[16].w[0];
+    cpu.r[2].sd[0] = source_slot(handle) ? static_cast<std::int8_t>(ld8(handle)) : 0;
+}
+
+void bind_source_request(Cpu &cpu) {
+    bind_source_request(ld32(cpu.r[29].w[0]), cpu.r[17].w[0]);
+}
+
+void select_source_request(Cpu &cpu) {
+    const auto frame = cpu.r[29].w[0];
+    select_source_request(ld32(frame + 112) == 0x3b1ee8u ? ld32(frame + 32) : 0u);
+}
+
 void size(Cpu &cpu) {
     const auto name = guest_name(cpu.r[4].w[0]);
     const auto file = disc::open_native_movie(std::string(name));

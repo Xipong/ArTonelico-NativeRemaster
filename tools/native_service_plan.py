@@ -45,3 +45,32 @@ def card(plan, image):
         plan.replace(first, last, instruction(image, first), header, owner + method, *arguments, retired='remove')
     plan.before(0x108c30, instruction(image, 0x108c30), header, owner + 'omit_module',
                 'cpu', result='return', when=(4, 4))
+
+
+def movie_file(plan, image):
+    header, owner = 'at1_movie_file.hpp', 'ps2::at1_movie_file::'
+    def entry(pc, method):
+        plan.entry(pc, instruction(image, pc), header, owner + method, 'cpu')
+    def before(pc, method, *args, result='continue'):
+        plan.before(pc, instruction(image, pc), header, owner + method, *args, result=result)
+
+    for first, last, method in (
+            (0x101a50, 0x101acc, 'require_game'), (0x3b3658, 0x3b36e0, 'exists'),
+            (0x3b36e0, 0x3b37d8, 'size'), (0x3b37f8, 0x3b3970, 'open_source'),
+            (0x3b4908, 0x3b4a88, 'no_catalog')):
+        plan.replace(first, last, instruction(image, first), header, owner + method, 'cpu', retired='remove')
+    entry(0x101a94, 'require_game')
+    plan.retire(0x3b3e08, 0x3b3fb8)
+    entry(0x3b3ef0, 'control')
+    plan.retire(0x3b4320, 0x3b44a8)
+    for pc, method in ((0x3b3970, 'close'), (0x3b39c8, 'seek'), (0x3b3a60, 'tell'),
+                       (0x3b3c40, 'stop'), (0x3b3d28, 'status'), (0x3b3d68, 'completed_bytes')):
+        before(pc, 'before_source', 'cpu', 'symbol:' + owner + 'SourceAction::' + method, result='return_true')
+    for pc, method in ((0x3b3528, 'retire_source'), (0x3b3d00, 'retire_source'), (0x3b39a0, 'release_source')):
+        before(pc, method, 'word:16')
+    before(0x3b3a98, 'source_read', 'cpu', result='return_false')
+    before(0x3b3550, 'service_source', 'cpu', result='return_false')
+    plan.replace(0x3b3588, 0x3b358c, instruction(image, 0x3b3588), header, owner + 'read_source_slot',
+                 'cpu', result='jump:003B358C', retired='remove', budget=1)
+    plan.after(0x3b18c4, instruction(image, 0x3b18c4), header, owner + 'bind_source_request', 'cpu')
+    before(0x35b9e0, 'select_source_request', 'cpu')
