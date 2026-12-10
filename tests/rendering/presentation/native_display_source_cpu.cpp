@@ -216,7 +216,23 @@ void descriptors() {
               (ld64(descriptor(3)+32)&0x3fffu)==(bank3 ? 27u : 13u)*32u,
               "original descriptor oracle selected the wrong physical bank");
         for(const auto index:{2u,3u}) {
-            const auto tex0=ld64(descriptor(index)+32);
+            const auto d=descriptor(index);
+            const auto image=ld32(d+96),palette=ld32(d+100);
+            // A live display surface has no EE payload. A stale/invalid
+            // source pointer must not send the shared writer into TIM upload.
+            st32(d+96,~0u);st32(d+100,~0u);
+            check(at1_texture_manager::image_ready(d) &&
+                  at1_texture_manager::image_ready(d|0x80000000u) &&
+                  at1_texture_manager::palette_ready(d),
+                  "display surface was treated as an unpublished RAM texture");
+            at1_texture_manager::ensure(actual,d,false,0);
+            at1_texture_manager::ensure(actual,d,true,0);
+            check(!at1_tim2_transfer::published({d,0,0}) &&
+                  !at1_tim2_transfer::published({d,1,0}) &&
+                  ld32(d+96)==~0u && ld32(d+100)==~0u,
+                  "surface readiness allocated a TIM image or rewrote its source");
+            st32(d+96,image);st32(d+100,palette);
+            const auto tex0=ld64(d+32);
             check(at1_display_source::texture_policy()==(tex0&scene_source::material_texture_fields),
                   "native display policy differs from the original sizing and descriptor author");
             const auto selected=at1_ui_texture_source::capture(index,tex0);
@@ -246,6 +262,9 @@ void descriptors() {
     check(at1_display_source::texture_descriptor(2)==selected[0] &&
           at1_display_source::texture_descriptor(3)==selected[1],
           "loaded mid-frame material recomputed its surface from a later counter");
+    check(at1_texture_manager::image_ready(at1_texture_manager::indexed_descriptor(2)) &&
+          at1_texture_manager::image_ready(at1_texture_manager::indexed_descriptor(3)),
+          "restored display surface lost native texture readiness");
     const auto word=ld32(0x10d21c);st32(0x10d21c,word^1u);
     check(!at1_display_source::texture_descriptor(2),"changed surface source code reused a cached proof");
     st32(0x10d21c,word);
@@ -260,6 +279,10 @@ void descriptors() {
     at1_display_source::owner.initialize(display,scene_source::world_epoch.load(),resources->spec,resources->scanout);
     check(!at1_display_source::texture_descriptor(2) && !at1_display_source::texture_descriptor(3),
           "new display lifetime retained earlier texture identities");
+    refused=false;
+    try {(void)at1_texture_manager::image_ready(at1_texture_manager::indexed_descriptor(2));}
+    catch(const std::runtime_error&){refused=true;}
+    check(refused,"unbound display slot would fall back to a RAM image upload");
 }
 void restore_case() {
     initialize();st32(display+84,13);st32(display+88,27);st32(display+92,51);
