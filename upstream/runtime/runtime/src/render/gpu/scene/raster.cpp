@@ -190,6 +190,11 @@ const char *stock_fragment(std::string_view entry) {
     throw std::logic_error("unregistered stock raster fragment");
 }
 
+bool optional_interlock_program(std::string_view fragment) {
+    return fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
+        fragment=="fs_map_ordered_read_only" || fragment=="fs_field_ordered";
+}
+
 At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         const RasterParameters &parameters,PipelineUse use) {
     desc.nativeRaster=true;
@@ -211,7 +216,10 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         throw std::logic_error("native material has an unprepared program signature");
     }
     if(use==PipelineUse::Collect)return nullptr;
-    if(!found->pipeline)throw std::logic_error("native material program was not completed before publication");
+    if(!found->pipeline) {
+        if(optional_interlock_program(key.fragment_entry))return nullptr;
+        throw std::logic_error("native material program was not completed before publication");
+    }
     At1VkRasterMaterialState state{};
     std::ranges::copy(parameters,state.parameters);
     if(desc.depthStencil) {
@@ -221,7 +229,8 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
     } else state.depthCompare=At1VkCompareFunction_Always;
     state.colorCount=desc.fragment->targetCount;state.colors=desc.fragment->targets;
     const auto material=at1VkCreateRasterMaterial(found->pipeline,&state);
-    if(!material)throw std::runtime_error("Cannot create required native raster material");
+    if(!material && !optional_interlock_program(key.fragment_entry))
+        throw std::runtime_error("Cannot create required native raster material");
     return material;
 }
 
@@ -294,7 +303,12 @@ void compile_raster_programs() {
         compile();
     }
     for(auto *job:jobs) {
-        if(!job->pipeline)throw std::runtime_error("Cannot create required native raster program");
+        if(!job->pipeline) {
+            if(!optional_interlock_program(job->key.fragment_entry))
+                throw std::runtime_error("Cannot create required native raster program");
+            std::fprintf(stderr,"[native-programs] optional Interlock program %.*s unavailable; using ordinary material passes\n",
+                int(job->key.fragment_entry.size()),job->key.fragment_entry.data());
+        }
         job->source.reset();
     }
     const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
@@ -417,9 +431,9 @@ At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1
     fragment.module=ordered ? shader : g_gpu.raster_utility_module;
     auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
     depth.format=At1VkTextureFormat_Depth32Float;
-    depth.depthWriteEnabled=AT1_VK_TRUE;
-    depth.depthCompare=At1VkCompareFunction_Always;
-    const auto vertex=world ? "vs_world_feedback_capture" : ordered ? "vs_depth" :
+    depth.depthWriteEnabled=ordered ? AT1_VK_FALSE : AT1_VK_TRUE;
+    depth.depthCompare=ordered ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Always;
+    const auto vertex=world ? "vs_world_feedback_capture" : ordered ? "vs_field_interlock" :
         gather ? "vs_field" : "vs_field_write";
     const auto layout=world ? g_gpu.world_feedback_pl : gather || ordered ? g_gpu.field_pl : g_gpu.field_fold_pl;
     const auto streams=gather || ordered ? std::span{world ? &world_stream : &screen_stream,1} :
@@ -620,7 +634,7 @@ At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDe
     return at1VkDeviceCreatePipelineLayout(c.device,&desc);
 }
 
-bool prepare_field_inputs(FixedRasterInputs &inputs) {
+bool prepare_field_inputs(FixedRasterInputs &inputs,bool interlock) {
     auto &g=g_gpu;
     auto &c=*g.ctx;
     auto l=AT1_VK_LIMITS_INIT;
@@ -644,9 +658,9 @@ bool prepare_field_inputs(FixedRasterInputs &inputs) {
     if (!g.field_layout || !g.field_inputs_layout)return false;
     g.field_pl=make_raster_layout(c,{g.render_layout,g.field_layout,g.field_inputs_layout});
     if (!g.field_pl)return false;
-    if (at1VkDeviceHasOrderedFragmentInterlock(c.device)) {
+    if (interlock) {
         inputs.ordered=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapOrdered);
-        return inputs.ordered!=nullptr;
+        if(inputs.ordered)return true;
     }
     g.field_fold_pl=make_raster_layout(c,{g.field_inputs_layout,g.field_layout});
     g.world_feedback_pl=make_raster_layout(c,{g.world_layout,g.world_camera_layout,g.field_layout});

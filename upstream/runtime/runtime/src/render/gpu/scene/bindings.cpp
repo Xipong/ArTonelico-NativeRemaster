@@ -10,6 +10,7 @@ void OwnedScene::RecordingBindings::use(const std::shared_ptr<const Geometry> &n
     geometry=next;
     field_ranges.clear();
     field_inputs.reset();
+    field_depth_import.reset();
     color=depth=field_raster=nullptr;
 }
 

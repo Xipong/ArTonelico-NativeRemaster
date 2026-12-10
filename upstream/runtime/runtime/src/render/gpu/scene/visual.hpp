@@ -543,6 +543,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<SceneBindings> materials;
         std::vector<Group> field_ranges;
         Group field_inputs;
+        std::shared_ptr<NativeDepthSync::CachedGroup> field_depth_import;
         At1VkTexture color{},depth{},field_raster{};
         void use(const std::shared_ptr<const Geometry> &next);
     };

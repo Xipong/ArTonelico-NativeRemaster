@@ -404,6 +404,8 @@ class SceneRenderPass {
     WorldFieldScratch field_scratch_;
     std::array<At1VkTexture,3> views_{};
     scene_snapshot_batch::Rect render_area_{};
+    scene_snapshot_batch::Rect interlock_depth_bounds_{};
+    NativeDepthSync::CachedGroup interlock_depth_input_;
     bool contains_world_{},contains_effects_{},traced_visible_on_cpu_{};
     scene_snapshot_batch::AttachmentSnapshot<At1VkEncoder,At1VkTexture> color_snapshot_,exact_snapshot_;
     // Keep both native direct draws and visibility candidates in authored
@@ -463,6 +465,11 @@ class SceneRenderPass {
         if (!pass_) return;
         if (draw_audit_) draw_audit_->frontier(reasons);
         at1VkRenderPassEnd(std::exchange(pass_,nullptr));
+        if(interlock_depth_bounds_.area()) {
+            native_depth_sync.sync_raster_depth(pass_encoder_,views_[1],views_[2],interlock_depth_bounds_,interlock_depth_input_);
+            interlock_depth_bounds_={};
+            ++pass_count;++draw_count;
+        }
         commands_.reset();
         pass_encoder_=nullptr;
         ordered_targets_=nullptr;
@@ -906,7 +913,7 @@ public:
     }
     bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
                             At1VkDescriptorSet targets,
-                            const WorldPaint &run,bool roster=false) {
+                            const WorldPaint &run,bool roster=false,bool writes_depth=true) {
         if (roster && run.literal.buffer) {
             auto prepared=run;
             prepared.indirect=false;prepared.native=true;prepared.vertices=run.literal.buffer;
@@ -929,19 +936,24 @@ public:
             depth.view=depth_view;
             depth.depthLoadOp=At1VkLoadOp_Load;
             depth.depthStoreOp=At1VkStoreOp_Store;
+            depth.depthReadOnly=AT1_VK_TRUE;
             auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            desc.label=sv("native HiP ordered feedback");
+            desc.label=sv("native World ordered feedback");
             desc.orderedColor=color;
             desc.orderedDepth=exact;
             desc.depthStencilAttachment=&depth;
             pass_=memlog::begin_render(encoder,&desc);
             if (!pass_) return false;
             pass_encoder_=encoder;
-            views_={nullptr,nullptr,depth_view};
+            views_={color,exact,depth_view};
             ordered_targets_=targets;
             commands_.reset(pass_);
             at1VkRenderPassSetDescriptorSet(pass_,2,targets,0,nullptr);
             ++pass_count;
+        }
+        if(!g_gpu.map_ordered_local && writes_depth) {
+            const auto &s=run.scissor;
+            interlock_depth_bounds_=scene_snapshot_batch::unite(interlock_depth_bounds_,{s[0],s[1],s[2],s[3]});
         }
         commands_.pipeline(run.pipelines[0]);
         commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());

@@ -232,7 +232,7 @@ struct Gpu {
     At1VkPipelineLayout world_pl = nullptr;
     At1VkDescriptorSetLayout map_ordered_target_layout{},paired_roster_inputs{};
     At1VkRenderPipeline map_ordered_pipeline{},map_ordered_stock{},unlit_ordered_pipeline{},unlit_ordered_stock{};
-    At1VkRenderPipeline field_feedback_ordered{},field_feedback_stock{};
+    At1VkRenderPipeline field_feedback_ordered{},field_feedback_stock{},field_color_interlock{};
     At1VkRenderPipeline unlit_ordered_repeat_over{},field_ordered_read_only{};
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
@@ -476,7 +476,7 @@ struct FixedRasterInputs {
     FixedRasterInputs &operator=(const FixedRasterInputs &) = delete;
 };
 
-bool prepare_field_inputs(FixedRasterInputs &inputs);
+bool prepare_field_inputs(FixedRasterInputs &inputs,bool interlock);
 
 void field_materials(const FixedRasterInputs &inputs,PipelineUse use);
 

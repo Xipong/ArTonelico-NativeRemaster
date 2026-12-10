@@ -276,8 +276,8 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     }
     auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
     z.format=At1VkTextureFormat_Depth32Float;
-    z.depthWriteEnabled=AT1_VK_TRUE;
-    z.depthCompare=At1VkCompareFunction_Always;
+    z.depthWriteEnabled=local ? AT1_VK_TRUE : AT1_VK_FALSE;
+    z.depthCompare=local ? At1VkCompareFunction_Always : At1VkCompareFunction_GreaterEqual;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.label=label;
     desc.layout=inputs.map_layout;
@@ -295,18 +295,22 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
         // each geometry owner's projection, interpolants and source program.
         const bool unlit=path==WorldPath::unlit_model,field=path==WorldPath::field;
         parameters[15]=unsigned(field ? WorldPath::field : WorldPath::model);
-        desc.vertex.entryPoint=sv(field ? "vs_world_field" : unlit ? "vs_world_unlit_model" : "vs_world_map_model");
+        desc.vertex.entryPoint=sv(local ?
+            (field ? "vs_world_field" : unlit ? "vs_world_unlit_model" : "vs_world_map_model") :
+            (field ? "vs_world_field_interlock" : unlit ? "vs_world_unlit_interlock" : "vs_world_map_interlock"));
         fragment.entryPoint=entry;
         auto &pipeline=field ? g_gpu.field_feedback_ordered : unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
         pipeline=raster_material(desc,parameters,use);
-        if (local) {
-            fragment.entryPoint=sv("fs_map_local_stock");
-            auto &stock=field ? g_gpu.field_feedback_stock : unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
-            stock=raster_material(desc,parameters,use);
-            if (unlit) {
-                fragment.entryPoint=sv("fs_map_local_repeat_over");
-                g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,use);
-            }
+        fragment.entryPoint=sv(local ? "fs_map_local_stock" : "fs_map_ordered_stock");
+        auto &stock=field ? g_gpu.field_feedback_stock : unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
+        stock=raster_material(desc,parameters,use);
+        if (local && unlit) {
+            fragment.entryPoint=sv("fs_map_local_repeat_over");
+            g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,use);
+        }
+        if(!local && field) {
+            fragment.entryPoint=sv("fs_map_ordered_read_only");
+            g_gpu.field_color_interlock=raster_material(desc,parameters,use);
         }
     }
     if (inputs.signed_color) {

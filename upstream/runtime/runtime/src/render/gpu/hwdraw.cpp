@@ -8,7 +8,8 @@ bool scene_init(Context &ctx) {
     if (!init_scene(ctx)) return false;
     live::surface_resampler.prepare(ctx.device);
     FixedRasterInputs fixed;
-    if (!prepare_field_inputs(fixed)) return false;
+    const bool interlock=at1VkDeviceHasOrderedFragmentInterlock(ctx.device) && live::native_depth_sync.prepare_interlock();
+    if (!prepare_field_inputs(fixed,interlock)) return false;
     prepare_map_inputs(ctx,fixed);
     // Field and ordered-map programs used to occupy a serial tail after
     // the compiler lanes had joined. Submit their signatures to those same
@@ -557,6 +558,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.map_ordered_stock,at1VkRenderPipelineRelease);
     release(g_gpu.field_feedback_ordered,at1VkRenderPipelineRelease);
     release(g_gpu.field_feedback_stock,at1VkRenderPipelineRelease);
+    release(g_gpu.field_color_interlock,at1VkRenderPipelineRelease);
     release(g_gpu.field_ordered_read_only,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_repeat_over,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_stock,at1VkRenderPipelineRelease);
