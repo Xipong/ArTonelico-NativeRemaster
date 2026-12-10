@@ -6,6 +6,7 @@ from pathlib import Path
 import shlex
 import subprocess
 from tempfile import TemporaryDirectory
+from unittest import TestCase
 
 ROOT = Path(__file__).resolve().parents[1]
 WARNINGS = ('-Wall', '-Wextra', '-Werror')
@@ -62,13 +63,49 @@ class NativeProgram:
         def execute(tmp_path):
             binary = self.build(tmp_path / 'native-case')
             arguments = args(tmp_path) if callable(args) else args
-            result = subprocess.run([binary, *arguments], capture_output=True, text=True,
-                                    timeout=timeout, env=os.environ | dict(environment))
-            assert result.returncode == 0, result.stdout + result.stderr
-            for marker in expect:
-                assert marker in result.stdout, result.stdout + result.stderr
-            print(result.stdout, end='')
+            run_native(binary, *arguments, environment=environment, expect=expect, timeout=timeout)
         return execute
+
+    def fixture(self):
+        """Share the immutable executable across cases in one pytest module."""
+        import pytest
+
+        @pytest.fixture(scope='module')
+        def executable(tmp_path_factory):
+            return self.build(tmp_path_factory.mktemp('native-program') / 'program')
+        return executable
+
+
+def run_native(binary, *args, environment=(), drop_prefixes=(), expect=(), timeout=30, cwd=None):
+    """One subprocess boundary for CPU and GPU oracles, with complete diagnostics."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(drop_prefixes)}
+    env.update(environment() if callable(environment) else environment)
+    result = subprocess.run([binary, *map(str, args)], capture_output=True, text=True,
+                            timeout=timeout, env=env, cwd=cwd)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for marker in expect:
+        assert marker in result.stdout, result.stdout + result.stderr
+    print(result.stdout, end='')
+    return result
+
+
+class NativeTestCase(TestCase):
+    """Keep unittest case identities while sharing their native program lifetime."""
+    environment = ()
+
+    @classmethod
+    def setUpClass(cls):
+        directory = TemporaryDirectory(prefix='native-case-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.executable = cls.program.build(Path(directory.name) / 'program')
+
+
+def native_case(*args, cases=None, **options):
+    def execute(self):
+        for arguments in cases if cases is not None else (args,):
+            with self.subTest(arguments=arguments):
+                run_native(self.executable, *arguments, environment=self.environment, **options)
+    return execute
 
 
 def compile_objects(sources, compiler, flags, objects_dir, *, jobs=2, compile_timeout=240, dependencies=False):
