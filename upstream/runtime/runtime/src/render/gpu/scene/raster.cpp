@@ -286,7 +286,9 @@ void compile_raster_programs() {
             index=next.fetch_add(1,std::memory_order_relaxed)) {
             auto &job=*jobs[index];
             const auto begin=Clock::now();
-            job.pipeline=at1VkDeviceCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor);
+            job.pipeline=optional_interlock_program(job.key.fragment_entry) ?
+                at1VkDeviceTryCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor) :
+                at1VkDeviceCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor);
             durations[index]=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
         }
     };

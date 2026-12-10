@@ -102,7 +102,7 @@ private:
             desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
             desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
             desc.fragment=&fragment;desc.depthStencil=&depth;
-            depth_import_pipeline_=at1VkDeviceCreateRenderPipeline(device_,&desc);
+            depth_import_pipeline_=at1VkDeviceTryCreateRenderPipeline(device_,&desc);
         }
         if(module)at1VkShaderModuleRelease(module);
         if(layout)at1VkPipelineLayoutRelease(layout);
