@@ -47,9 +47,20 @@ private:
 };
 // Compact EE-owner diagnostics; never changes guest state.
 void report();
-// False ALWAYS falls through; true ONLY completes glyph leaf before prologue.
-// Fatal checked-heap errors throw and MUST terminate the emulation session.
-bool observe(Cpu &cpu, std::uint32_t guest_pc);
+// Native plan callees (tools/native_plan.py), each bound before its decoded
+// retail instruction. False ALWAYS falls through to that instruction; only the
+// 131440 glyph leaf returns true after completing it. Fatal checked-heap or
+// published-state drift throws and MUST terminate the emulation session.
+bool parser_entry(Cpu &);                        // 195d74 event parser entry
+bool parser_complete(Cpu &);                     // 196014 parsed descriptor
+bool select_dialogue(Cpu &);                     // 13f444 dialogue record
+bool retire_dialogue_slot(Cpu &);                // 13f2e8, before at1_ui_text::copied_dialogue
+bool publish_dialogue(Cpu &);                    // 13f2e8, after it
+bool translate_choices(Cpu &);                   // 18bdd0 choice group
+bool metric_advance(Cpu &, std::uint32_t pc);    // 1321d4/132cd8, after at1_ui_text::metric
+bool glyph_leaf(Cpu &);                          // 131440 private glyph cache fill
+bool fit_dialogue_balloon(Cpu &);                // 1401e0 balloon safe area
+void observe_actor_anchor(const Cpu &, std::uint32_t pc); // 13f9e4/13fcc0
 // The authenticated native sprite writer publishes the actor tip by value.
 void observe_screen(const Cpu &,screen_source::Draw &);
 Counters counters();

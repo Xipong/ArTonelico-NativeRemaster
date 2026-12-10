@@ -1,5 +1,6 @@
 // Actual Core; controlled Cpu/RAM/allocator boundary. No game/window/renderer.
 #include "../native/at1_text_overlay.cpp"
+#include "fixtures/native_text_events.hpp"
 #include <iostream>
 #include <functional>
 
@@ -10,6 +11,7 @@ bool preempt(Cpu &){return false;}
 }
 using namespace ps2;
 using namespace ps2::at1_text;
+using ps2::text_fixture::text_event;
 void check(bool yes,const char *why){if(!yes)throw std::runtime_error(why);}
 namespace ps2::kernel {
 unsigned allocations{};int result_mode{};
@@ -93,7 +95,7 @@ void positive(){
         if(pc==0x1321d4){metric.r[17].w[0]=copy_base+64;metric.r[16].w[0]=context;}
         else{metric.r[16].w[0]=copy_base+64;metric.r[29].w[0]=context;}
         st32(context+36,pointer+slots[0].offsets[0]);st16(context+60,100);auto before=metric;
-        check(!observe(metric,pc),"metric seam must fall through");before.r[15].sd[0]=slots[0].advances[0];
+        check(!text_event(metric,pc),"metric seam must fall through");before.r[15].sd[0]=slots[0].advances[0];
         check(!std::memcmp(&before,&metric,sizeof metric),"metric advance/other ABI mismatch");
     }
     check(std::equal(source.begin(),source.end(),g_ram+plain().source),"ELF source changed");
@@ -166,7 +168,7 @@ void pc_save_status(const std::filesystem::path &pkg,const Bytes &elf) {
             auto foreign=status;foreign.source=0x1750000;
             std::copy(foreign.original.begin(),foreign.original.end(),g_ram+foreign.source);
             auto copy=prepare(foreign);st32(copy.r[29].w[0]+104,0x13f3d8);
-            check(!observe(copy,0x13f2e8) && copy.r[16].w[0]==copy_base+244 && !kernel::allocations,
+            check(!text_event(copy,0x13f2e8) && copy.r[16].w[0]==copy_base+244 && !kernel::allocations,
                   "foreign source with matching bytes was published");
             unsigned pointer=0;
             check(!present_external_dialogue(copy,foreign.source,foreign.original,foreign.target,pointer,why,CopyOrigin::save_status)
@@ -184,7 +186,7 @@ void pc_save_status(const std::filesystem::path &pkg,const Bytes &elf) {
         }
         auto c=prepare(status,i);st32(c.r[29].w[0]+104,0x13f3d8);
         const auto original_copy=c.r[16].w[0];
-        check(!observe(c,0x13f2e8) && c.r[16].w[0]!=original_copy && slots[i].pointer==c.r[16].w[0] && slots[i].metric,
+        check(!text_event(c,0x13f2e8) && c.r[16].w[0]!=original_copy && slots[i].pointer==c.r[16].w[0] && slots[i].metric,
               "native copied PC status did not publish the planned layout");
         check(equal_guest(status.source,status.original) && equal_guest(original_copy,status.original) &&
               equal_guest(slots[i].pointer,slots[i].layout) && !has_wordmark(slots[i].layout),

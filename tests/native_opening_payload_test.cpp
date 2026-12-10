@@ -89,7 +89,7 @@ void admit(Cpu &c,std::size_t index){
     // as its runtime owner flag. Original parser copy helpers retain VM/NULLs.
     std::fill(g_ram+desc,g_ram+desc+1111,0);
     entry(c,target().event);copy_parse(c);auto saved=c;
-    check(!observe(c,0x196014),"parser completion must fall through");
+    check(!text_event(c,0x196014),"parser completion must fall through");
     check(!std::memcmp(&saved,&c,sizeof c),"parser completion CPU drift");
     check(std::any_of(active.begin(),active.end(),[&](const auto &a){return a.used&&a.event==target().event&&a.desc==desc;}),"actual EVD/descriptor admission failed");
 }
@@ -103,13 +103,13 @@ void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &
     geometry(ui_object);st32(ui_object,source);baseline(c);c.r[4].w[0]=ui_object;
     auto before=Bytes(g_ram+ui_object,g_ram+ui_object+180);auto regs=c;
     check(at1_ui_text::wants_buffer(c,0x132af0),"actual UI source not identified");
-    check(!observe(c,0x132af0),"UI measure entry fallthrough");
+    check(!ps2::at1_ui_text::observe(c,0x132af0),"UI measure entry fallthrough");
     check(!std::memcmp(&regs,&c,sizeof c),"UI measure entry CPU drift");auto translated=ld32(ui_object);
     check(translated>=config.guest_blob&&translated+nt<=config.guest_blob+config.blob.size(),"UI allocated outside shared pool");
     check(equal_guest(translated,Bytes(package.begin()+60+ns,package.begin()+60+ns+nt)),"actual retained UI bytes not published");
     st32(ui_object,source);check(std::equal(before.begin(),before.end(),g_ram+ui_object),"UI changed native style/count fields");st32(ui_object,translated);
     const auto published_allocations=kernel::allocations;
-    c.r[29].w[0]-=2176;c.r[16].w[0]=ui_object;check(!observe(c,0x132e34),"UI measure exit fallthrough");
+    c.r[29].w[0]-=2176;c.r[16].w[0]=ui_object;check(!ps2::at1_ui_text::observe(c,0x132e34),"UI measure exit fallthrough");
     check(ld32(ui_object)==source&&kernel::allocations==published_allocations,"UI scope exit changed source or allocated storage");
     std::cout<<"{\"case\":\"actual_ui_shared_pool_scope\",\"direct_rows_exercised\":1,\"admitted_rows\":"<<expected_rows
              <<",\"deferred_templates\":"<<at1_ui_text::counters().deferred_templates<<",\"allocations\":"<<kernel::allocations<<",\"source_va\":"<<source<<"}\n";
@@ -138,7 +138,7 @@ void choice_cases(Cpu &c,unsigned expected_choices){
                 check(ld32(at)==raw+t.offset,"source choice table order/provenance");
                 for(unsigned b=0;b<4;++b)expected[at+b]=std::uint8_t(pointer>>(b*8));seen_groups.insert(t.group());
             }
-            check(!observe(c,0x18bdd0),"choice hook must preserve native execution");
+            check(!text_event(c,0x18bdd0),"choice hook must preserve native execution");
             check(!std::memcmp(&regs,&c,sizeof c),"choice hook changed native registers/results");
             check(std::equal(expected.begin(),expected.end(),g_ram),"choice publication changed source EVD/VM/counts/NULLs/other RAM beyond proven pointers");
             check(at1_ui_text::counters().external_bindings-bindings==indices.size(),"choice bridge binding count");
@@ -150,9 +150,9 @@ void choice_cases(Cpu &c,unsigned expected_choices){
             // The optional UI bridge actually resolves one source-bound choice
             // at each event, then restores the original pointer on scope exit.
             const auto &sample=config.targets[indices.front()];check(ui_bound(c,sample),"choice source binding");
-            check(!observe(c,0x132af0),"choice measure entry fallthrough");
+            check(!ps2::at1_ui_text::observe(c,0x132af0),"choice measure entry fallthrough");
             check(ld32(ui_object)==config.guest_blob+sample.blob_offset,"choice source scope did not publish owned label");
-            c.r[29].w[0]-=2176;c.r[16].w[0]=ui_object;check(!observe(c,0x132e34),"choice measure return fallthrough");
+            c.r[29].w[0]-=2176;c.r[16].w[0]=ui_object;check(!ps2::at1_ui_text::observe(c,0x132e34),"choice measure return fallthrough");
             check(ld32(ui_object)==raw+sample.offset,"choice scope did not restore source pointer");++scopes;
             // Repeated native selector entry is idempotent and keeps NULLs,
             // order, ordinal and outcome registers completely native-owned.
@@ -213,7 +213,7 @@ int main(int argc,char **argv){try{
     try{plan_layout(*im,layout_text);}catch(...){refused=true;}st32(0x58dfc8,saved);check(refused,"image descriptor drift admitted");
     fixture_target=std::size_t(std::find_if(config.targets.begin(),config.targets.end(),[](const auto &t){return !t.is_choice();})-config.targets.begin());
     admit(c,fixture_target);choose(c,0,target().ordinal);geometry(c.r[17].w[0]+64);auto source_before=Bytes(g_ram+raw,g_ram+raw+fixture_source().evd.size());
-    check(!observe(c,0x13f2e8)&&config.guest_blob&&slots[0].metric,"actual dialogue allocation/publication refused");
+    check(!text_event(c,0x13f2e8)&&config.guest_blob&&slots[0].metric,"actual dialogue allocation/publication refused");
     check(c.r[16].w[0]==slots[0].pointer&&equal_guest(slots[0].pointer,slots[0].layout),"translated dialogue bytes and ownership");
     check(std::equal(source_before.begin(),source_before.end(),g_ram+raw),"dialogue publication altered source");
     check(equal_guest(config.guest_blob,config.blob),"canonical immutable combined blob");

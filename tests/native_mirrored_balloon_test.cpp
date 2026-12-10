@@ -37,7 +37,7 @@ bool mirror_hook(Cpu &c,unsigned pc){
         word(rec+16,1); // Other flip/state flags are not the certified shape.
         auto mode=config.mode;config.mode=Mode::observe_only;nochange(c,pc);config.mode=mode;++negative_cases;
     }
-    return observe(c,pc);
+    return text_event(c,pc);
 }
 struct Evidence {Frame frame;Bytes packet,records;std::array<int,4> quad;int tw,th;};
 Evidence captured(unsigned name,unsigned tail,int x,int y,bool enabled){

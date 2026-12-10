@@ -3,6 +3,7 @@
 // replacing the tested kernel wrapper / selected allocator / native text functions.
 #include AT1_KERNEL_CPP
 #include "../native/at1_text_overlay.cpp"
+#include "fixtures/native_text_events.hpp"
 #include "ps2/generated.hpp"
 #include <iostream>
 namespace ps2 {
@@ -103,7 +104,7 @@ int main(){try{
         invoke(c,0x1320dc);check(ld32(context+16)==73,"actual native draw did not use same blank metric as measure");
         slots[0].metric=false;st32(context+16,0);c.r[5].sd[0]=text;c.r[6].sd[0]=context;invoke(c,0x1320dc);check(ld32(context+16)==352,"unowned/original blank lost native advance");
         slots[0].metric=true;st16(text+174,99);c.r[17].w[0]=text;c.r[16].w[0]=context;c.r[15].w[0]=352;
-        bool fatal=false;try{observe(c,0x1321d4);}catch(...){fatal=true;}check(fatal,"published geometry drift silently fell back");
+        bool fatal=false;try{ps2::text_fixture::text_event(c,0x1321d4);}catch(...){fatal=true;}check(fatal,"published geometry drift silently fell back");
         st16(text+174,100);st8(text+30,186);
         auto ordinary=[](unsigned n){Bytes b;for(unsigned i=0;i<n;++i)b.insert(b.end(),{0x84,0x50});return b;};
         Target boundary;boundary.replacement=ordinary(254);boundary.replacement.push_back(0);check(plan_layout(boundary,text).offsets.size()==254,"proportional 254-line boundary");

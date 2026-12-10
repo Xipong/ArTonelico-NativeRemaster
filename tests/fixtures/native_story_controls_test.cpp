@@ -2,6 +2,7 @@
 // The draw starts with a cached glyph; no game launch, font service or GS.
 #include "ee_ram_only.hpp"
 #include "../../native/at1_text_overlay.cpp"
+#include "native_text_events.hpp"
 #include "at1_story_controls.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
@@ -107,7 +108,7 @@ void proportional_scale(Cpu &c){
     // The published run determines scale, not whatever the guest supplies.
     st32(context+36,text+plan.offsets[0]);st16(context+60,115);st16(context+62,100);
     baseline(c);c.r[17].w[0]=t;c.r[16].w[0]=context;c.r[15].w[0]=404;
-    try{observe(c,0x1321d4);}catch(const std::runtime_error &e){
+    try{ps2::text_fixture::text_event(c,0x1321d4);}catch(const std::runtime_error &e){
         check(std::string_view(e.what()).find("local scale")!=std::string_view::npos,"unrelated scale drift refusal");return;
     }
     throw std::runtime_error("published wrong local Y scale admitted");

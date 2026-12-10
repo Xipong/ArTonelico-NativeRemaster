@@ -130,7 +130,7 @@ void caption_sink(Cpu &c,unsigned depth) {
         for(std::size_t i=0;i+1<ui::state.targets.front().ordinary.size();++i) {
             st32(ctx+36,translated+unsigned(2*i));st16(ctx+60,100);
             measure.r[16].w[0]=ctx;measure.r[17].w[0]=o;measure.r[15].w[0]=size;
-            ui::observe(measure,0x1321d4);right+=measure.r[15].w[0];
+            ui::metric(measure,0x1321d4);right+=measure.r[15].w[0];
         }
     } else right=left+8*size;
     draws.push_back({left,right,y,ld8(o+19),size,ld32(o)});
@@ -287,7 +287,7 @@ void prove_generic_centering() {
     for(std::size_t i=0;i+1<ui::state.targets.front().ordinary.size();++i) {
         st32(ctx+36,translated+unsigned(2*i));st16(ctx+60,100);
         measure.r[16].w[0]=ctx;measure.r[17].w[0]=object;measure.r[15].w[0]=cell;
-        ui::observe(measure,0x1321d4);right+=measure.r[15].w[0];
+        ui::metric(measure,0x1321d4);right+=measure.r[15].w[0];
     }
     check((left+right)/2==anchor,"real retail centering did not consume the compensated title anchor");
     finish(c,anchor);

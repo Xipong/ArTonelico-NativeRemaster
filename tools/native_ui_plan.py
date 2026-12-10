@@ -632,7 +632,7 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
     if 'dialogue_pointer' in stages:
         for pc in (0x13f9e4, 0x13fcc0):
             # UI observed these before the already installed dialogue producer.
-            plan.before(pc, image.u32(pc), 'at1_text_overlay.hpp', 'ps2::at1_text::observe',
+            plan.before(pc, image.u32(pc), 'at1_text_overlay.hpp', 'ps2::at1_text::observe_actor_anchor',
                         'cpu', 'pc', first=True)
     project = Path(__file__).resolve().parents[1]
     return {'input': {'format': 'at1-ui-unit-input-v2', 'elf_sha256': sha(data),

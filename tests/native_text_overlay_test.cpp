@@ -3,6 +3,7 @@
 // test-only production API. Synthetic Cpu/RAM drives source-derived contracts;
 // only the Windows "configured" lane proves actual GDI + package admission.
 #include "../native/at1_text_overlay.cpp"
+#include "fixtures/native_text_events.hpp"
 #include "retail_story_source.hpp"
 #include <cstdio>
 #include <iostream>
@@ -15,6 +16,7 @@ bool preempt(Cpu &c){++scheduler_calls;if(c.pc!=c.r[31].w[0])std::abort();return
 }
 using namespace ps2;
 using namespace ps2::at1_text;
+using ps2::text_fixture::text_event;
 void check(bool b,const char *s){if(!b)throw std::runtime_error(s);}
 void baseline(Cpu &c){c={};c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=0x1800000;c.r[31].w[0]=0x1313c4;c.budget=9000;c.cop0[12]=0x70010c01;}
 
@@ -36,7 +38,7 @@ void load_fixture_source(Target &t,const char *path){
     auto &source=config.events[t.event];source.evd=read_file(std::filesystem::u8path(path),1<<20);
     parse_source(source);bind_source_span(t,source)=static_cast<std::uint16_t>(config.targets.size());
 }
-void entry(Cpu &c,std::uint32_t event=1){baseline(c);c.r[4].w[0]=event;c.r[5].w[0]=desc;c.r[6].w[0]=raw;check(!observe(c,0x195d74),"parser fallthrough");}
+void entry(Cpu &c,std::uint32_t event=1){baseline(c);c.r[4].w[0]=event;c.r[5].w[0]=desc;c.r[6].w[0]=raw;check(!text_event(c,0x195d74),"parser fallthrough");}
 void copy_parse(Cpu &c){const auto &t=fixture_source();
     std::copy(t.evd.begin(),t.evd.end(),g_ram+raw);st32(desc,std::uint32_t(t.records.size()));st32(desc+4,array);
     for(std::size_t i=0;i<t.records.size();++i){auto a=array+std::uint32_t(i)*24;auto &r=t.records[i];
@@ -46,7 +48,7 @@ void copy_parse(Cpu &c){const auto &t=fixture_source();
     for(std::size_t g=0;g<t.choice_counts.size();++g)st32(desc+16+std::uint32_t(g)*40+t.choice_counts[g]*4,0);
     c.r[29].w[0]-=304;c.r[18].w[0]=desc;c.r[16].w[0]=raw;
 }
-void nochange(Cpu &c,std::uint32_t pc){auto before=c;Bytes memory(g_ram,g_ram+kRamSize);check(!observe(c,pc),"unhandled false");check(std::memcmp(&c,&before,sizeof c)==0,"unexpected Cpu mutation");check(std::equal(memory.begin(),memory.end(),g_ram),"unexpected guest write");}
+void nochange(Cpu &c,std::uint32_t pc){auto before=c;Bytes memory(g_ram,g_ram+kRamSize);check(!text_event(c,pc),"unhandled false");check(std::memcmp(&c,&before,sizeof c)==0,"unexpected Cpu mutation");check(std::equal(memory.begin(),memory.end(),g_ram),"unexpected guest write");}
 void choose(Cpu &c,unsigned slot,unsigned ordinal=28){baseline(c);c.r[4].w[0]=array+ordinal*24;nochange(c,0x13f444);c.r[29].w[0]-=144;c.r[17].w[0]=0xc3fb98+slot*480;c.r[16].w[0]=c.r[17].w[0]+244;c.r[30].w[0]=raw+target().offset;
     std::copy(target().original.begin(),target().original.end(),g_ram+c.r[16].w[0]);st8(c.r[17].w[0]+0x5e,13);}
 void layout_contracts(){
@@ -72,7 +74,7 @@ void source_contracts(bool actual_gdi){
     // Wrong original fp/slot/SP and geometry refuse before allocation/publication.
     choose(c,0);c.r[30].w[0]+=4;nochange(c,0x13f2e8);choose(c,0);c.r[17].w[0]+=1;nochange(c,0x13f2e8);
     choose(c,0);c.r[29].w[0]+=16;nochange(c,0x13f2e8);choose(c,0);st8(c.r[17].w[0]+0x5e,0);nochange(c,0x13f2e8);check(kernel::allocations==0,"invalid target reached allocator");
-    for(unsigned i=0;i<5;++i){choose(c,i);auto regs=c;Bytes before(g_ram,g_ram+kRamSize);check(!observe(c,0x13f2e8),"presentation must fall through");regs.r[16].sd[0]=config.guest_blob+target().blob_offset;check(std::memcmp(&regs,&c,sizeof c)==0,"repoint touched other registers");
+    for(unsigned i=0;i<5;++i){choose(c,i);auto regs=c;Bytes before(g_ram,g_ram+kRamSize);check(!text_event(c,0x13f2e8),"presentation must fall through");regs.r[16].sd[0]=config.guest_blob+target().blob_offset;check(std::memcmp(&regs,&c,sizeof c)==0,"repoint touched other registers");
         if(i==0)std::copy(config.blob.begin(),config.blob.end(),before.begin()+config.guest_blob);
         check(std::equal(before.begin(),before.end(),g_ram),"presentation wrote slots/source instead of owned blob");
         // Exact original next instruction, then original native consumers tested separately.
@@ -80,7 +82,7 @@ void source_contracts(bool actual_gdi){
     }
     check(stats.substitutions==5,"missing slot publication");
     const auto warmed_allocations=kernel::allocations;
-    for(unsigned i=0;i<5;++i){choose(c,i);check(!observe(c,0x13f2e8),"repeat publication must fall through");
+    for(unsigned i=0;i<5;++i){choose(c,i);check(!text_event(c,0x13f2e8),"repeat publication must fall through");
         check(equal_guest(c.r[16].w[0],target().replacement),"repeat publication changed translated bytes");}
     check(kernel::allocations==warmed_allocations,"repeated frame publication keeps allocating guest storage");
     check(std::equal(evd_before.begin(),evd_before.end(),g_ram+raw)&&std::equal(desc_before.begin(),desc_before.end(),g_ram+desc)&&std::equal(records_before.begin(),records_before.end(),g_ram+array),"EVD/VM/choices/records mutated");
@@ -89,14 +91,14 @@ void source_contracts(bool actual_gdi){
     for(unsigned letter=0;letter<66;++letter)for(unsigned slot:{0u,20u,21u,209u}){
         baseline(c);c.r[4].w[0]=0x170000;auto pair=russian_cp932(scalar(letter));st8(0x170000,pair>>8);st8(0x170001,pair);c.r[5].w[0]=slot;
         std::fill(g_ram+kCache,g_ram+kCache+0x100+240*256,0xcc);st8(kDirty,0);Bytes before(g_ram,g_ram+kRamSize);auto regs=c;
-        check(observe(c,0x131440),"Russian glyph not handled");auto dst=kCache+0x100+(slot/21)*24*256+(slot%21)*12;
+        check(text_event(c,0x131440),"Russian glyph not handled");auto dst=kCache+0x100+(slot/21)*24*256+(slot%21)*12;
         for(unsigned y=0;y<24;++y)for(unsigned x=0;x<12;++x)before[dst+y*256+x]=config.tiles[letter][y*12+x];before[kDirty]=1;
         check(std::equal(before.begin(),before.end(),g_ram),"cache geometry/dirty/key escaped");regs.pc=regs.r[31].w[0];regs.budget-=2601;check(std::memcmp(&regs,&c,sizeof c)==0,"glyph ABI mismatch");
     }
     baseline(c);c.r[4].w[0]=0x170000;c.r[5].w[0]=1;c.r[6].w[0]=1;nochange(c,0x131440);c.r[6].w[0]=0;c.r[5].w[0]=210;nochange(c,0x131440);
     c.r[5].w[0]=0;st8(0x170000,0x90);st8(0x170001,0x65);nochange(c,0x131440);st8(0x170000,0x84);st8(0x170001,0x50);c.r[31].w[0]=0x13f400;nochange(c,0x131440);
     c.r[31].w[0]=0x1313c4;st8(0x644ef0,ld8(0x644ef0)^1);nochange(c,0x131440);st8(0x644ef0,config.font[0]);
-    c.budget=1;auto sched=scheduler_calls;scheduler_unwind=true;check(observe(c,0x131440),"low budget glyph");check(c.budget==-2600&&c.pc==(0x1313c4|kUnwind)&&scheduler_calls==sched+1,"glyph budget/unwind");scheduler_unwind=false;
+    c.budget=1;auto sched=scheduler_calls;scheduler_unwind=true;check(text_event(c,0x131440),"low budget glyph");check(c.budget==-2600&&c.pc==(0x1313c4|kUnwind)&&scheduler_calls==sched+1,"glyph budget/unwind");scheduler_unwind=false;
     std::cout<<"source/cache/ABI contracts PASS; real_gdi="<<actual_gdi<<" glyphs="<<stats.glyphs<<"; controlled heap boundary, NOT actual guest allocator\n";
 }
 void proportional_contracts(bool actual_gdi){
@@ -104,16 +106,16 @@ void proportional_contracts(bool actual_gdi){
     if(!actual_gdi){for(auto &m:config.metrics)m={10,10};config.blank={5,0};}
     bind_guest();Cpu c{};entry(c);copy_parse(c);nochange(c,0x196014);
     auto geometry=[&](unsigned i){choose(c,i,target().ordinal);auto text=c.r[17].w[0]+64;st16(text+22,352);st16(text+24,352);st16(text+28,16);st16(text+174,100);st16(text+176,100);st32(text+4,0);st16(text+26,0);};
-    for(unsigned i=0;i<5;++i){geometry(i);check(!observe(c,0x13f2e8),"prop publication fallthrough");auto &s=slots[i];
+    for(unsigned i=0;i<5;++i){geometry(i);check(!text_event(c,0x13f2e8),"prop publication fallthrough");auto &s=slots[i];
         check(s.metric&&s.pointer==config.guest_blob+config.blob.size()+i*kLayoutStride&&ld8(c.r[17].w[0]+0x5e)==255,"prop owned slot publication");
         st32(c.r[17].w[0]+64,s.pointer);check(equal_guest(s.pointer,s.layout),"prop derived immutable generation bytes");}
     const auto warmed_allocations=kernel::allocations;
-    auto others=Bytes(g_ram+slots[1].pointer,g_ram+slots[1].pointer+4*kLayoutStride);geometry(0);check(!observe(c,0x13f2e8),"slot reuse");st32(c.r[17].w[0]+64,slots[0].pointer);
+    auto others=Bytes(g_ram+slots[1].pointer,g_ram+slots[1].pointer+4*kLayoutStride);geometry(0);check(!text_event(c,0x13f2e8),"slot reuse");st32(c.r[17].w[0]+64,slots[0].pointer);
     check(std::equal(others.begin(),others.end(),g_ram+slots[1].pointer),"prop reuse rewrote other live ranks");
     check(kernel::allocations==warmed_allocations,"warm layout reuse keeps allocating guest storage");
     auto &s=slots[0];constexpr unsigned context=0x1600000;std::fill(g_ram+context,g_ram+context+64,0);st32(context+36,s.pointer+s.offsets[0]);st16(context+60,100);
     for(auto pc:{0x1321d4u,0x132cd8u}){baseline(c);c.r[15].sd[0]=352;if(pc==0x1321d4){c.r[17].w[0]=0xc3fbd8;c.r[16].w[0]=context;}else{c.r[16].w[0]=0xc3fbd8;c.r[29].w[0]=context;}
-        auto saved=c;check(!observe(c,pc),"prop metric seam fallthrough");saved.r[15].sd[0]=s.advances[0];check(!std::memcmp(&saved,&c,sizeof c),"prop metric callback altered other ABI");}
+        auto saved=c;check(!text_event(c,pc),"prop metric seam fallthrough");saved.r[15].sd[0]=s.advances[0];check(!std::memcmp(&saved,&c,sizeof c),"prop metric callback altered other ABI");}
     geometry(0);st32(c.r[17].w[0]+64+4,1);nochange(c,0x13f2e8);check(!slots[0].metric,"unsupported alignment retained metric binding");
     choose(c,0,0);nochange(c,0x13f2e8);check(!slots[0].metric&&ld8(0xc3fb98+0x5e)==13,"unmatched original inherited proportional mode");
     std::cout<<"proportional planner + dual advance ABI + five derived buffers/reuse PASS; real_gdi="<<actual_gdi<<"\n";
@@ -151,7 +153,7 @@ int main(int argc,char **argv){try{
         check(config.targets.size()==3,"multi target count");config.mode=Mode::present;bind_guest();Cpu c{};
         unsigned warmed_allocations=0;
         for(unsigned repeat=0;repeat<10;++repeat){const unsigned i=repeat%5;fixture_target=i%3;entry(c,target().event);copy_parse(c);nochange(c,0x196014);choose(c,i,target().ordinal);
-            auto raw_before=Bytes(g_ram+raw,g_ram+raw+fixture_source().evd.size());check(!observe(c,0x13f2e8),"multi hook must fall through");
+            auto raw_before=Bytes(g_ram+raw,g_ram+raw+fixture_source().evd.size());check(!text_event(c,0x13f2e8),"multi hook must fall through");
             check(c.r[16].w[0]==config.guest_blob+target().blob_offset,"multi target pointer offset association");st32(c.r[17].w[0]+64,c.r[16].w[0]);
             check(std::equal(raw_before.begin(),raw_before.end(),g_ram+raw),"multi source mutated");
             if(repeat==4)warmed_allocations=kernel::allocations;}
@@ -180,12 +182,12 @@ int main(int argc,char **argv){try{
               config.blob.size()==pool_size,"oversized shared pool must refuse without mutation");
 
         choose(c,0,target().ordinal);const auto dialogue_pointer_offset=target().blob_offset;
-        check(!observe(c,0x13f2e8)&&c.r[16].w[0]==config.guest_blob+dialogue_pointer_offset&&equal_guest(c.r[16].w[0],target().replacement),"late dialogue lookup/publication");
+        check(!text_event(c,0x13f2e8)&&c.r[16].w[0]==config.guest_blob+dialogue_pointer_offset&&equal_guest(c.r[16].w[0],target().replacement),"late dialogue lookup/publication");
         const auto dialogue_pointer=c.r[16].w[0];st32(0xc3fbd8,dialogue_pointer);
         check(external_text_address(offset,external.size())!=0,"published shared UI range unreadable");
         fixture_target=count-1;entry(c,target().event);copy_parse(c);nochange(c,0x196014);
         c.r[4].w[0]=desc;c.r[5].w[0]=target().group();
-        check(!observe(c,0x18bdd0),"choice hook must fall through");
+        check(!text_event(c,0x18bdd0),"choice hook must fall through");
         const auto p=ld32(desc+16+target().group()*40+target().option()*4);
         check(p==config.guest_blob+target().blob_offset&&equal_guest(p,target().replacement),"late choice lookup/publication");
         const auto published_allocations=kernel::allocations;
@@ -217,7 +219,7 @@ int main(int argc,char **argv){try{
         config.mode=Mode::present;
         choose(c,0,0);c.r[30].w[0]+=4;nochange(c,0x13f2e8);
         check(stats.substitutions==0,"observe/wrong pointer unexpectedly substituted");
-        for(unsigned i=0;i<2;++i){choose(c,i,0);check(!observe(c,0x13f2e8),"retail writer must still run");}
+        for(unsigned i=0;i<2;++i){choose(c,i,0);check(!text_event(c,0x13f2e8),"retail writer must still run");}
         check(stats.substitutions==2,"expected two valid publications");std::cout<<"Nemo publication PASS\n";return 0;
     }
     if(mode=="story-edits"){

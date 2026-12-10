@@ -9,6 +9,18 @@ import re
 _ENTRY_TABLE = re.compile(r'case (\d+)u: goto (L_[0-9A-F]+);')
 
 
+def text_hooks(pc):
+    """The text plan's owner calls at one decoded instruction, as AOT emits them."""
+    import sys
+    from pathlib import Path
+    tools = str(Path(__file__).resolve().parents[1] / 'tools')
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    from native_plan import TEXT_CALLEES
+    return [f"if ({callee}({', '.join(['c', *(f'0x{pc:08X}u' for value in arguments if value == 'pc')])})) return;"
+            for _, callee, *arguments in TEXT_CALLEES[pc]]
+
+
 def unit_file(pc):
     return f'unit_{(pc - 0x100000) // 0x4000:04X}.cpp'
 

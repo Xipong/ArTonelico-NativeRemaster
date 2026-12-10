@@ -97,7 +97,7 @@ class MirroredBalloonTests(unittest.TestCase):
         body=p.read_text()
         body=body.replace('void native_balloon_f(Cpu&,unsigned,unsigned);',
                           'void emit_mirror_frame(Cpu&);\nbool mirror_hook(Cpu&,unsigned);\nvoid native_balloon_f(Cpu&,unsigned,unsigned);',1)
-        body=body.replace('ps2::at1_text::observe(c, 0x001401E0u)', 'mirror_hook(c, 0x001401E0u)')
+        body=body.replace('ps2::at1_text::fit_dialogue_balloon(c)', 'mirror_hook(c, 0x001401E0u)')
         needle='frame.tail[i]=std::int16_t(ld16(0x4177b0+(i+3)*48+8));c.pc=c.r[31].w[0];'
         assert body.count(needle)==1
         body=body.replace(needle,needle.replace('c.pc=', 'emit_mirror_frame(c);c.pc='))

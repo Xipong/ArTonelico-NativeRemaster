@@ -5,6 +5,7 @@
 // CPU-only native observer: actual generated instruction slices, controlled
 // memory/font/cache/packet state. No game launch, fake native success or GS ack.
 #include "../native/at1_text_overlay.cpp"
+#include "fixtures/native_text_events.hpp"
 #include "native_ui_text_fixture.hpp"
 #include "ps2/generated.hpp"
 #include "at1_input_prompts.hpp"
@@ -12,6 +13,7 @@
 #include <set>
 using namespace ps2;
 using namespace ps2::at1_text;
+using ps2::text_fixture::text_event;
 void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message);}
 void baseline(Cpu &c){c={};c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=0x1800000;c.budget=5000000;}
 
@@ -410,7 +412,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     config.metrics[kRussianCount]={4,0};config.blank={4,0};
     std::copy(config.blob.begin(),config.blob.end(),g_ram+heap);
     Cpu c{};baseline(c);c.r[4].w[0]=1;c.r[5].w[0]=desc;c.r[6].w[0]=raw;
-    check(!observe(c,0x195d74),"event observer must retain parser ownership");
+    check(!text_event(c,0x195d74),"event observer must retain parser ownership");
     const auto &event=config.events.at(1);
     std::copy(event.evd.begin(),event.evd.end(),g_ram+raw);
     const auto &record=event.records[0];
@@ -420,7 +422,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
     st32(records+12,record.h[3]);st16(records+16,record.h[4]);st8(records+18,record.h[4]>>16);
     st32(records+20,raw+record.offset);
     c.r[29].w[0]-=304;c.r[18].w[0]=desc;c.r[16].w[0]=raw;
-    check(!observe(c,0x196014) && stats.source_matches==1,"edited dialogue source descriptor was not admitted");
+    check(!text_event(c,0x196014) && stats.source_matches==1,"edited dialogue source descriptor was not admitted");
     const auto publish=[&](unsigned columns) {
         std::fill_n(g_ram+slot,480,0);st16(slot,1);st16(slot+28,80);
         st32(text,slot+244);st8(text+4,16);st8(text+5,1);
@@ -429,7 +431,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
         st16(text+174,100);st16(text+176,100);
         std::copy(target.original.begin(),target.original.end(),g_ram+slot+244);
         baseline(c);c.r[4].w[0]=records;
-        check(!observe(c,0x13f444),"edited selection replaced the source caller");
+        check(!text_event(c,0x13f444),"edited selection replaced the source caller");
         c.r[29].w[0]-=144;c.r[17].w[0]=slot;c.r[16].w[0]=slot+244;c.r[30].w[0]=raw+target.offset;
         c.pc=0x13f2e8;
         bool measured=false;
@@ -541,7 +543,7 @@ void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *e
             st32(stack+160,x+20);st32(stack+164,y+16);
             st16(slot+28,opacity);
             st8(slot+19,opacity==100?0:phase);
-            check(!observe(c,0x1401e0) && c.r[6].sw[0]==x && c.r[7].sw[0]==fitted_y &&
+            check(!text_event(c,0x1401e0) && c.r[6].sw[0]==x && c.r[7].sw[0]==fitted_y &&
                   int(ld32(stack+160))==x+20 && int(ld32(stack+164))==fitted_y+16 &&
                   ld32(frame+16)==width && ld32(frame+20)==height,
                   "translated frame and text origin diverged during the stock fade");
@@ -652,10 +654,10 @@ int main(int argc,char **argv) {try {
         const auto sp=m.r[29].w[0];st16(sp+60,100);st32(sp+36,t.pointer+at);
         const auto advances=ui::counters().metric_advances;
         st32(object_address,t.pointer+1);
-        ui::observe(m,0x132cd8);
+        ui::metric(m,0x132cd8);
         check(m.r[15].w[0]==352 && ui::counters().metric_advances==advances,"interior pointer must not obtain metrics");
         st32(object_address,t.pointer);
-        ui::observe(m,0x132cd8);
+        ui::metric(m,0x132cd8);
         check(m.r[15].w[0]==352*100*10/2400 && ui::counters().metric_advances==advances+1,"exact indexed glyph advance");
         if(t.external) {
             bool refused=false;
@@ -1200,10 +1202,10 @@ int main(int argc,char **argv) {try {
     baseline(c);c.r[4].w[0]=copy_object;ui::observe(c,0x132af0);
     c.r[16].w[0]=copy_object;c.r[29].w[0]-=2176;
     st32(c.r[29].w[0]+36,popup_pointer+at1_text::slots[0].offsets[0]);st16(c.r[29].w[0]+60,100);c.r[15].w[0]=352;
-    ui::observe(c,0x132cd8);check(c.r[15].w[0]==352,"UI double-wrote core derived metric");
+    ui::metric(c,0x132cd8);check(c.r[15].w[0]==352,"UI double-wrote core derived metric");
     at1_text::metric_advance(c,0x132cd8);check(c.r[15].w[0]==at1_text::slots[0].advances[0],"core derived metric was lost");
     c.r[17].w[0]=copy_slot;
-    bool active_revoke=false;try{ui::observe(c,0x13f2e8);}catch(const std::runtime_error &e){active_revoke=std::string(e.what()).find("reuse active UI")!=std::string::npos;}
+    bool active_revoke=false;try{ui::copied_dialogue(c);}catch(const std::runtime_error &e){active_revoke=std::string(e.what()).find("reuse active UI")!=std::string::npos;}
     check(active_revoke,"copied UI active generation reuse was not fatal");
     c.r[16].w[0]=copy_object;ui::observe(c,0x132e34);check(ui::state.scopes.empty(),"copied UI manual scope cleanup");
     auto byte=ld8(popup_pointer);st8(popup_pointer,byte^1);baseline(c);c.r[4].w[0]=copy_object;
@@ -1228,11 +1230,11 @@ int main(int argc,char **argv) {try {
         if(negative==3)st8(copy_slot+244,ld8(copy_slot+244)^1);
         if(negative==4)st16(copy_slot,0xffff);
         if(negative==5)st16(copy_object+22,0); // helper geometry refusal
-        const auto original_register=c.r[16].w[0];ui::observe(c,0x13f2e8);
+        const auto original_register=c.r[16].w[0];ui::copied_dialogue(c);
         check(!ui::state.copies[0].generation && c.r[16].w[0]==original_register,"copied UI identity/frame/geometry refusal mutated caller");
     }
     post_copy();ui::state.mode=Mode::observe_only;auto copy_cpu=c;
-    const auto old_n=ld8(copy_object+30);ui::observe(c,0x13f2e8);
+    const auto old_n=ld8(copy_object+30);ui::copied_dialogue(c);
     check(!std::memcmp(&copy_cpu,&c,sizeof c) && ld8(copy_object+30)==old_n && !ui::state.copies[0].generation,"copied UI observe-only mutated native state");
     ui::state.mode=Mode::present;
     // Measure the first PC save warning through the original native copy.

@@ -37,10 +37,9 @@ bool observe(Cpu &c,std::uint32_t pc) {
         if(r.sp==c.r[29].w[0] && r.owner==c.r[recipe_edge(r.producer)->owner_register].w[0])state.recipe={};
         return false;
     }
-    if(pc==0x13f2e8){copied_dialogue(c);return false;}
     if(state.mode==at1_text::Mode::present && (pc==0x132e34 || pc==0x1324fc)){end(c,pc);return false;}
-    if(pc==0x1321d4 || pc==0x132cd8 || pc==0x132c0c) {
-        if(state.mode==at1_text::Mode::present)metric(c,pc);
+    if(pc==0x132c0c) {
+        if(state.mode==at1_text::Mode::present)detail::metric(c,pc);
         return false;
     }
     if(pc!=0x132af0 && pc!=0x13233c)return false;
@@ -95,6 +94,14 @@ bool observe(Cpu &c,std::uint32_t pc) {
     }
     if(scope.flow)begin_flow_scope(state.scopes.back());
     st32(o,scope.pointer);if(pc==0x132af0)++stats.measurements;else ++stats.draws;
+    return false;
+}
+bool metric(Cpu &c,std::uint32_t pc) {
+    if(state.configured && state.mode==at1_text::Mode::present)detail::metric(c,pc);
+    return false;
+}
+bool copied_dialogue(Cpu &c) {
+    if(state.configured)detail::copied_dialogue(c);
     return false;
 }
 Counters counters(){return stats;}
