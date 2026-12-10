@@ -77,7 +77,12 @@ def test_rehashed_action_receipt_is_rejected_at_the_archive_boundary(player, mod
     def rebind(manifest):
         manifest['provenance']['native_compilation'] = binding
     mutant = player.rewrite_archive({member: payload}, rebind)
-    with pytest.raises(ValueError, match='native slice archive transform receipt mismatch: ' + mode + '|native compilation instrumenter provenance drift: ' + mode):
+    expected = 'native slice archive transform receipt mismatch: ' + mode
+    if mutation == 'instrumenter':
+        expected = 'native compilation instrumenter provenance drift: ' + mode
+    elif mutation == 'format' and mode == 'audio':
+        expected = 'native compilation generator provenance drift: audio'
+    with pytest.raises(ValueError, match=expected):
         port.verify_archive(mutant)
 
 
