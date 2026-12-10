@@ -246,8 +246,7 @@ private:
     }
 };
 
-template<Action action>
-inline void run(Cpu &cpu) {
+inline void run(Cpu &cpu,Action action) {
     const auto actor = cpu.r[4].w[0];
     if (actor <= kRamSize - 152) {
         const Playback original{
@@ -256,19 +255,19 @@ inline void run(Cpu &cpu) {
             static_cast<std::int16_t>(ld16(actor + 128)),
             ld32(actor + 48), ld32(actor + 148)};
         Transition state{original};
-        if constexpr (action == Action::select_animation)
+        if (action == Action::select_animation)
             state.playback.animation = static_cast<std::int16_t>(cpu.r[5].w[0]);
         static const Timeline empty(0, 0);
         const auto &timeline = state.playback.animation < 0 ? empty :
             resolve(ld32(actor + 8), static_cast<std::uint16_t>(state.playback.animation));
-        if constexpr (action == Action::tick) state.tick(timeline, cpu.fcr31);
-        if constexpr (action == Action::reverse_tick) state.step_back(timeline, cpu.fcr31);
-        if constexpr (action == Action::rewind) state.rewind(timeline, cpu.fcr31);
-        if constexpr (action == Action::select_animation) {
+        if (action == Action::tick) state.tick(timeline, cpu.fcr31);
+        if (action == Action::reverse_tick) state.step_back(timeline, cpu.fcr31);
+        if (action == Action::rewind) state.rewind(timeline, cpu.fcr31);
+        if (action == Action::select_animation) {
             state.clock_charge += 8;
             state.select_cel(timeline, 0, cpu.fcr31);
         }
-        if constexpr (action == Action::select_cel)
+        if (action == Action::select_cel)
             state.select_cel(timeline, cpu.r[5].sd[0], cpu.fcr31);
 
         const auto &changed = state.playback;

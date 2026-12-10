@@ -15,15 +15,20 @@ def test_playback_matches_retail(tmp_path, monkeypatch):
     if not aot or not elf:
         pytest.skip('needs retail AOT and pinned ELF')
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    from instrument_authored_effect_units import authenticate_elf
-    from instrument_hse_timeline import PLAYBACK, block, transform
+    from aot_stage import source_block
+    from native_effect_plan import HSE_PLAYBACK
+    from native_compilation_fixture import compilation
 
-    authenticate_elf(Path(elf).read_bytes())
-    source = (Path(aot) / 'unit_0009.cpp').read_bytes().decode('ascii')
-    snippets = [block(source, start, end, pin) for start, end, _, pin in PLAYBACK]
-    replaced = transform('unit_0009.cpp', source)
-    assert all(f'Action::{action}' in replaced for _, _, action, _ in PLAYBACK)
-    (tmp_path / 'hse_playback_original.inc').write_text(''.join(snippets), encoding='ascii')
+    first, last = HSE_PLAYBACK[0][0], HSE_PLAYBACK[-1][1]
+    unit = 'unit_0009.cpp'
+    product = compilation('authored_effect', raw=aot, elf=elf)
+    stock = source_block(product.original[unit].decode('ascii'), first, last)
+    native = source_block(product.files[unit].decode('ascii'), first, last)
+    (tmp_path / 'hse_playback_original.inc').write_text(stock, encoding='ascii')
+    entries = ''.join(f'case {i}:goto L_{pc:08X};' for i, (pc, _, _) in enumerate(HSE_PLAYBACK))
+    (tmp_path / 'hse_playback_native.inc').write_text(
+        f'switch(entry){{{entries} default: __builtin_trap();}}\n'+native,
+        encoding='ascii')
 
     executable = tmp_path / 'hse_timeline'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')),

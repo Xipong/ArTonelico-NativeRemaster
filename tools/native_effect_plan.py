@@ -57,7 +57,26 @@ def authenticate_elf(elf):
     return image
 
 
+HSE_PLAYBACK = (
+    (0x125e80, 0x12609c, 'tick'), (0x12609c, 0x1261d8, 'reverse_tick'),
+    (0x1261d8, 0x126258, 'rewind'), (0x126258, 0x126278, 'select_animation'),
+    (0x126278, 0x126328, 'select_cel'),
+)
+
+
+def hse_timeline(plan, image):
+    header, owner = 'at1_hse_timeline.hpp', 'ps2::at1_hse_timeline::'
+    for first, last, action in HSE_PLAYBACK:
+        plan.replace(first, last, instruction(image, first), header, owner + 'run',
+                     'cpu', 'symbol:' + owner + 'Action::' + action)
+    for pc, method, register in ((0x12a508, 'retire', 4), (0x12a528, 'retire_table', 4),
+                                  (0x12a9ac, 'publish', 16), (0x12ad30, 'publish', 23)):
+        plan.before(pc, instruction(image, pc), header, owner + method, f'word:{register}')
+    plan.after(0x12addc, 0xaeef0004, header, owner + 'publish', 'word:23')
+
+
 def effect_assets(plan, image, *, stages):
+    hse_timeline(plan, image)
     header, owner = 'at1_native_effect_assets.hpp', 'ps2::at1_native_effect_assets::'
     for pc, method in ((0x10a3a8, 'pre_tim'), (0x10d0b0, 'retire'),
                        (0x10d520, 'foreign_tim'), (0x10d7d4, 'finish_tim2')):

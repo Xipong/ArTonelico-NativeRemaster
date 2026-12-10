@@ -23,18 +23,16 @@ void unit_0009(Cpu &c, unsigned entry, unsigned depth) {
     }
 #include "hse_playback_original.inc"
 }
+void native_timeline(Cpu &c,unsigned entry) {
+#include "hse_playback_native.inc"
+}
 }
 
 int main() {
     using namespace ps2;
     namespace hse = ps2::at1_hse_timeline;
-    using hse::Action;
     constexpr unsigned actor = 0x1100000, table = 0x1110000, commands = 0x1120000, stack = 0x1130000;
     constexpr std::array<float, 9> speeds{0.f, 0.125f, 0.25f, 0.5f, 0.9f, 1.f, 1.25f, 2.f, 3.75f};
-    using Native = void (*)(Cpu &);
-    constexpr std::array<Native, 5> modes{
-        hse::run<Action::tick>, hse::run<Action::reverse_tick>, hse::run<Action::rewind>,
-        hse::run<Action::select_animation>, hse::run<Action::select_cel>};
     constexpr std::array<unsigned, 5> entries{129, 134, 140, 141, 143};
     std::mt19937 rng(0x125e80);
     st32(actor + 8, table);
@@ -65,7 +63,7 @@ int main() {
         input.r[31].w[0] = 0x123456;
         input.budget = 5000;
         input.fcr31 = sample % 3 ? 0 : kFpuCondition;
-        const unsigned action = sample % modes.size();
+        const unsigned action = sample % entries.size();
         input.r[5].sd[0] = action == 3 ? clip : static_cast<std::int64_t>(rng() % (count + 4)) - 2;
         auto source = input, native = input;
         unit_0009(source, entries[action], 0);
@@ -77,7 +75,7 @@ int main() {
         st16(actor + 126, initial_cel);
         st16(actor + 128, initial_time);
         st32(actor + 148, flags);
-        modes[action](native);
+        native_timeline(native,action);
         if (native.pc != source.pc || native.budget != source.budget || native.fcr31 != source.fcr31 ||
             ld16(actor + 124) != animation || ld16(actor + 126) != cel || ld16(actor + 128) != time ||
             ld32(actor + 148) != appearance) {
