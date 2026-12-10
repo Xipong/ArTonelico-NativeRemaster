@@ -27,10 +27,12 @@ fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-// fs_map_ordered crashes inside vkCreateGraphicsPipelines on Windows AMD
-// with both inline SPIR-V and VkShaderModule. The ordinary native material
-// path does not require the optional interlock optimization. Keep it
-// available for explicit driver verification, never on an unsupported ICD.
+// 8d2c6ac recorded a Windows AMD ICD crash in vkCreateGraphicsPipelines with
+// both inline SPIR-V and VkShaderModule. That WGSL/Naga program has since
+// been replaced by build-validated GLSL, with no late depth export or kill
+// in the interlock stage. Keep the new path opt-in on the affected driver
+// until a physical Windows run verifies it: a returned VkResult can fall
+// back, but an ICD access violation cannot be recovered in this process.
 fn select_pixel_interlock(
     supported: bool,
     driver_id: vk::DriverId,
@@ -827,13 +829,16 @@ unsafe fn select_adapter(
     {
         // No other owner has been handed this candidate yet.
         let capabilities = Arc::get_mut(&mut a).unwrap();
+        let requested = optional_feature_override("AT1_VK_PIXEL_INTERLOCK");
         let interlock = select_pixel_interlock(
             capabilities.ordered_fragment_interlock,
             capabilities.driver_id,
             cfg!(windows),
-            optional_feature_override("AT1_VK_PIXEL_INTERLOCK"),
+            requested,
         );
-        if capabilities.ordered_fragment_interlock && !interlock {
+        if requested == Some(true) && !capabilities.ordered_fragment_interlock {
+            eprintln!("[at1-vulkan] AT1_VK_PIXEL_INTERLOCK=1 requested, but fragmentShaderPixelInterlock is unavailable; using portable native material passes");
+        } else if capabilities.ordered_fragment_interlock && !interlock {
             eprintln!("[at1-vulkan] ordered pixel interlock disabled by driver/diagnostic policy; using ordinary native material passes");
         }
         capabilities.ordered_fragment_interlock = interlock;
