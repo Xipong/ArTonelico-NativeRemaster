@@ -85,7 +85,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     with pytest.raises(ValueError, match='raw translation'):
         compile_native_sources(out, ELF, ROOT / 'upstream/runtime')
     runtime=ROOT/'upstream/runtime'
-    inc=['-I'+str(ROOT/'native'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host'),
+    inc=['-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host'),
          '-I'+str(runtime/'engine/include')]
     checked_units = [out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*DIALOGUE_UNITS,*KEYBOARD_SITES])]
     with ThreadPoolExecutor(max_workers=2) as pool:

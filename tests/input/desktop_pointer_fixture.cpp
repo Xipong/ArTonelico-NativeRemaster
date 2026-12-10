@@ -8,6 +8,7 @@
 #include "at1_qmap_atlas.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_ui_screen.hpp"
+#include "fixtures/system_value_font_boundary.hpp"
 
 void equipment_hook_002D5658(ps2::Cpu&);void equipment_hook_002D56AC(ps2::Cpu&);
 void reyv_stage4_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_stage4_update(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_child_resume(ps2::Cpu&,std::uint32_t,std::uint32_t);extern bool reyv_hold_stage4;
