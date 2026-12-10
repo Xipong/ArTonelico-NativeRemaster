@@ -1,12 +1,7 @@
 """Production IOP read bounds and transactional descriptor restore."""
 import os
-from pathlib import Path
-import shlex
-import subprocess
-
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
+from native_fixture_build import NativeProgram, WARNINGS, SECTIONS, run_native
 
 
 @pytest.mark.parametrize("case", [
@@ -14,15 +9,11 @@ ROOT = Path(__file__).resolve().parents[2]
     pytest.param("file_state", id="file-state"),
 ])
 def test_iop_file_io(tmp_path, case):
-    runtime = ROOT / 'upstream/runtime/runtime'
-    binary = tmp_path / ('iop-' + case.replace('_', '-'))
-    flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
-    if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
-        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                  '-fno-omit-frame-pointer', '-no-pie']
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *flags,
-                    '-I' + str(runtime / 'include'), '-I' + str(runtime / 'src'),
-                    str(ROOT / f'tests/runtime/iop_{case}_cpu.cpp'),
-                    str(runtime / 'src/iop/io.cpp'), '-o', str(binary)], check=True, timeout=180)
-    subprocess.run([str(binary)], check=True, timeout=60)
+    binary = NativeProgram(
+        (f'tests/runtime/iop_{case}_cpu.cpp', 'upstream/runtime/runtime/src/iop/io.cpp'),
+        includes=('upstream/runtime/runtime/include', 'upstream/runtime/runtime/src'),
+        flags=('-O2', *WARNINGS, *SECTIONS, *(
+            ('-fno-omit-frame-pointer',) if os.environ.get('AT1_FILE_IO_SANITIZE') == '1' else ())),
+        link=('-Wl,--gc-sections',), compiler='g++', sanitize_env='AT1_FILE_IO_SANITIZE', timeout=180,
+    ).build(tmp_path / ('iop-' + case.replace('_', '-')))
+    run_native(binary, timeout=60)

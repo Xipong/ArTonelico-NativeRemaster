@@ -1,10 +1,8 @@
 """The EE backing array is not a public borrow API."""
-import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 import pytest
+from native_fixture_build import NativeProgram, WARNINGS, run_native
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -38,11 +36,9 @@ def test_guest_ram_backing_only_at_owner():
 
 @pytest.mark.parametrize("source", ["deferred_ram_strings", "deferred_ram_snapshot", "deferred_replay_digest"])
 def test_deferred_ram_observations(tmp_path, source):
-    binary = tmp_path / source
-    subprocess.run([*shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O2",
-                    "-Wall", "-Wextra", "-Werror", "-pthread",
-                    "-I" + str(ROOT / "upstream/runtime/runtime/include"),
-                    "-I" + str(ROOT / "upstream/runtime/runtime/src"), "-I" + str(ROOT / "native"),
-                    str(Path(__file__).with_name(source + ".cpp")),
-                    "-o", str(binary)], check=True, timeout=60)
-    subprocess.run([binary], check=True, timeout=10)
+    binary = NativeProgram(
+        (f'tests/runtime/{source}.cpp',),
+        includes=('upstream/runtime/runtime/include', 'upstream/runtime/runtime/src', 'native'),
+        flags=('-O2', *WARNINGS, '-pthread'), compiler='g++', timeout=60,
+    ).build(tmp_path / source)
+    run_native(binary, timeout=10)

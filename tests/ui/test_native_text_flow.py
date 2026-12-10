@@ -1,31 +1,23 @@
 """The independent planner and its real RAM-to-token dialogue consumer."""
-from pathlib import Path
+if __name__ == '__main__':
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import os
-import shlex
-import subprocess
-import tempfile
-import unittest
+from native_fixture_build import NativeProgram, NativeTestCase, native_case, SECTIONS, SANITIZERS
 
-ROOT = Path(__file__).resolve().parents[2]
 
-class NativeTextFlow(unittest.TestCase):
-    def test_flow_and_dialogue_consumer(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for name in ('native_text_flow_cpu', 'native_text_flow_consumer'):
-                binary = Path(directory) / name
-                args = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
-                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
-                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                        '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-                        str(ROOT/'tests'/f'{name}.cpp')]
-                if name.endswith('consumer'):
-                    args.append(str(ROOT/'native/at1_story_controls.cpp'))
-                args += ['-o', str(binary)]
-                subprocess.run(args, check=True, timeout=90)
-                env = dict(os.environ)
-                env['ASAN_OPTIONS'] = env.get('ASAN_OPTIONS', '') + ':detect_leaks=0'
-                subprocess.run([str(binary)], check=True, timeout=15, env=env)
+class NativeTextFlow(NativeTestCase):
+    program = tuple(NativeProgram(
+        (f'tests/{name}.cpp', *(('native/at1_story_controls.cpp',) if name.endswith('consumer') else ()),),
+        includes=('native', 'upstream/runtime/runtime/include'),
+        flags=('-O1', *SECTIONS, *SANITIZERS), link=('-Wl,--gc-sections',),
+        compiler='g++', timeout=90,
+    ) for name in ('native_text_flow_cpu', 'native_text_flow_consumer'))
+    environment = staticmethod(lambda: {'ASAN_OPTIONS': os.environ.get('ASAN_OPTIONS', '') + ':detect_leaks=0'})
+    test_flow_and_dialogue_consumer = native_case(timeout=15)
 
 
 if __name__ == '__main__':
+    import unittest
     unittest.main()

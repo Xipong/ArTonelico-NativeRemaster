@@ -97,14 +97,18 @@ class NativeTestCase(TestCase):
     def setUpClass(cls):
         directory = TemporaryDirectory(prefix='native-case-')
         cls.addClassCleanup(directory.cleanup)
-        cls.executable = cls.program.build(Path(directory.name) / 'program')
+        programs = (cls.program,) if isinstance(cls.program, NativeProgram) else cls.program
+        cls.executables = tuple(program.build(Path(directory.name) / str(index))
+                                for index, program in enumerate(programs))
+        cls.executable = cls.executables[0]
 
 
 def native_case(*args, cases=None, **options):
     def execute(self):
-        for arguments in cases if cases is not None else (args,):
-            with self.subTest(arguments=arguments):
-                run_native(self.executable, *arguments, environment=self.environment, **options)
+        for binary in self.executables:
+            for arguments in cases if cases is not None else (args,):
+                with self.subTest(program=binary.name, arguments=arguments):
+                    run_native(binary, *arguments, environment=self.environment, **options)
     return execute
 
 
