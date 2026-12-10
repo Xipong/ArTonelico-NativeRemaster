@@ -389,7 +389,7 @@ class DialogueTests(unittest.TestCase):
         GENERATED = cls.out / 'dialogue-text'
         publish(GENERATED,cls.source.files)
         cls.transformed=cls.out/'dialogue-generated'
-        cls.files,metadata=emit_features(cls.source,ELF,('text','dialogue_pointer'))
+        cls.files,metadata=emit_features(cls.source,ELF,('fastboot','text','dialogue_pointer'))
         cls.receipt=metadata['dialogue_pointer']
         publish(cls.transformed,cls.files)
 
@@ -408,7 +408,7 @@ class DialogueTests(unittest.TestCase):
         wrong=self.out/'wrong-elf'; wrong.write_bytes(b'not retail')
         refused=self.out/'refused'
         with self.assertRaises(ValueError):
-            files,_=emit_features(self.source,wrong,('text','dialogue_pointer'))
+            files,_=emit_features(self.source,wrong,('fastboot','text','dialogue_pointer'))
             publish(refused,files)
         self.assertFalse(refused.exists())
 

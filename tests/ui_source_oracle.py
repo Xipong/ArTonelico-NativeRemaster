@@ -10,7 +10,7 @@ def write_ui_text_fixture(output, *, raw, elf, dialogue=False):
     source=compilation('text',raw=raw,elf=elf)
     files=source.files
     if dialogue:
-        files,_=emit_features(source,elf,('text','dialogue_pointer'))
+        files,_=emit_features(source,elf,('fastboot','text','dialogue_pointer'))
     files,metadata=transform_stage(ui,files,elf,original=source.original)
     publish(output,files)
     return metadata
