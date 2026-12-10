@@ -252,7 +252,7 @@ struct Gpu {
     At1VkDescriptorSetLayout field_layout{};
     At1VkPipelineLayout field_pl{},world_feedback_pl{};
     At1VkBuffer field_samples{};
-    At1VkRenderPipeline field_gather{},field_gather_d32{},field_ordered{},world_feedback_gather{};
+    At1VkRenderPipeline field_gather{},field_gather_d32{},field_ordered{},world_feedback_gather{},world_feedback_gather_stock{};
     bool field_dynamic_meta{};
     std::uint32_t field_storage_alignment{};
     std::uint32_t raster_view_alignment{};
@@ -368,7 +368,7 @@ At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const
 At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use,
                                   WorldPath path=WorldPath::none,bool local_color=false);
 
-enum class FieldPipeline { gather, gather_d32, gather_world, fold, fold_d32, ordered };
+enum class FieldPipeline { gather, gather_d32, gather_world, gather_world_stock, fold, fold_d32, ordered };
 
 At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader=nullptr);
 

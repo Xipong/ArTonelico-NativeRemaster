@@ -42,7 +42,7 @@ std::array<unsigned,3> paired_repeat_draws{},prepared_vertex_draws{};
 std::vector<unsigned> *captured_prepared_sizes{};
 std::unordered_set<At1VkRenderPipeline> prepared_vertex_programs,prepared_vertex_materials;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
-unsigned world_feedback_gathers{},world_stock_feedback_draws{};
+unsigned world_feedback_gathers{},world_stock_feedback_gathers{},world_stock_feedback_draws{};
 std::uint64_t world_fold_pixels{};
 unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{},covered_field_draws{};
 At1VkRenderPass covered_field_pass{};
@@ -407,6 +407,7 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (const auto opaque=opaque_repeat_attachment_masks.find(state->pipeline);opaque!=opaque_repeat_attachment_masks.end())
         ++opaque_repeat_attachment_draws.at(opaque->second);
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+    world_stock_feedback_gathers+=state->pipeline==gpu.world_feedback_gather_stock;
     drew_local_field_feedback|=state->pipeline==gpu.field_ordered_read_only;
     drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
     world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock ||

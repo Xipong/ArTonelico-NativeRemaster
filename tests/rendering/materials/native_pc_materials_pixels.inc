@@ -2012,6 +2012,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
     const auto ordered_pipeline=g_gpu.map_ordered_pipeline;
     const bool local=g_gpu.map_ordered_local;
     const auto gather=g_gpu.world_feedback_gather;
+    const auto stock_gather=g_gpu.world_feedback_gather_stock;
     const bool local_supported=g_native_color_state &&
         at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead) &&
         at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndependentBlend);
@@ -2188,7 +2189,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             if (!ordered || unpaired) SC.target().gen->depth_owner->exact_float_view=false;
-            world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
+            world_feedback_gathers=world_stock_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
             world_local_feedback_passes=world_stock_feedback_draws=world_repeat_over_draws=0;
             world_fold_pixels=0;
             drew_general_map_feedback=false;
@@ -2327,6 +2328,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         if (gather && !additional_equation) {
             const auto folded=render_map(false,false,true);
             need(world_feedback_gathers,"exercise portable World feedback gather");
+            need(!stock_gather || world_stock_feedback_gathers,"execute the stock gather for proven level-zero materials");
             need(folded.color==baseline.color && folded.exact==baseline.exact &&
                 std::ranges::equal(folded.depth,baseline.depth,[](float a,float b) {
                     return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
@@ -2349,6 +2351,25 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 const bool changed=std::ranges::any_of(actual.color,[](unsigned rgba){return rgba!=background;});
                 need(changed==(incoming==450u),"gather keeps GEQUAL equality but not strictly occluded color");
             }
+        }
+        if (gather && stock_gather && !additional_equation && paletted && format==PSMCT24 && zfmt==PSMZ16) {
+            // Prove the compact sampler on every address mode, negative UVs,
+            // and point/bilinear alpha boundaries against both the general
+            // gather and the ordered per-primitive snapshot reference.
+            bool different=false;
+            for (int address=0;address<32;++address) {
+                const auto reference=render_map(false,false,false,false,false,{width,height},address);
+                const auto tested=render_map(false,false,true,false,false,{width,height},address);
+                need(world_stock_feedback_gathers && tested==reference,
+                    "stock gather addressing preserves every RGBA8/R32/D32 sample");
+                g_gpu.world_feedback_gather_stock=nullptr;
+                const auto general=render_map(false,false,true,false,false,{width,height},address);
+                g_gpu.world_feedback_gather_stock=stock_gather;
+                need(world_feedback_gathers && !world_stock_feedback_gathers && general==tested,
+                    "stock and general gathers agree at exact filtered alpha thresholds");
+                different|=tested.color!=baseline.color;
+            }
+            need(different,"patterned gather must differ from the uniform texture control");
         }
         if (gather && paletted && format==PSMCT24 && zfmt==PSMZ16) {
             // Six projected footprints exceed the shared 32 MiB page at

@@ -10,7 +10,14 @@ layout(std430,set=2,binding=1) writeonly buffer FieldSamples { uint field_sample
 
 void main() {
     RasterVertex frag=raster_fragment();
+#ifdef AT1_STOCK_LEVEL_ZERO
+    // The material owner proved that neither mip selection nor the native
+    // anisotropic footprint is observed. Keep exact point/bilinear taps and
+    // alpha coverage, without derivative work or the general sampler path.
+    const vec3 dx=vec3(0.0), dy=vec3(0.0);
+#else
     precise vec3 dx=dFdxFine(frag.st), dy=dFdyFine(frag.st);
+#endif
     uint shape=frag.field_index-field_meta[0].y;
     if(shape>=field_meta[0].x || gl_HelperInvocation) return;
     uvec2 pixel=uvec2(frag.pos.xy);

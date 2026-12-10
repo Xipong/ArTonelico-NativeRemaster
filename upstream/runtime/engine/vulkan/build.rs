@@ -317,6 +317,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
             (0, 8, "SAMPLED_IMAGE"), (2, 0, "STORAGE_BUFFER"), (2, 1, "STORAGE_BUFFER"),
         ]),
+        shader("fs_world_feedback_capture_stock", "raster_world_feedback_capture_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 8, "SAMPLED_IMAGE"),
+            (2, 0, "STORAGE_BUFFER"), (2, 1, "STORAGE_BUFFER"),
+        ]).from_source("raster_world_feedback_capture.frag", STOCK),
         shader("vs_world", "world.vert", WORLD_DIRECT),
         shader("vs_world_model", "world_model.vert", WORLD_DIRECT)
             .from_source("world.vert", &["MODEL_VERTEX=true"]),

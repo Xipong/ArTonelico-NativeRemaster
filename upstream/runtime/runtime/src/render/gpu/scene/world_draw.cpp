@@ -689,7 +689,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                             throw std::runtime_error("Cannot bind World feedback fold");
                         auto gather=paint;gather.material=gather_material.get();
                         gather.scissor={tile.x,tile.y,tile.w,tile.h};
-                        record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,gather,first*3,size*3);
+                        record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,gather,first*3,size*3,
+                            node.material->routes.stock_level_zero);
                         std::array<At1VkRenderPassColorAttachment,2> colors{
                             AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
                         auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
