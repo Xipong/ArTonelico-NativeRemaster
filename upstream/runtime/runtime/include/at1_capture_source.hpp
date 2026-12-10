@@ -298,4 +298,20 @@ inline bool fan(Cpu &c,bool projected) {
     if(projected && group<last)c.budget-=2;
     return group<last;
 }
+inline bool curve_capture_live(unsigned curve) {
+    return allocated(curve+24);
+}
+
+// The offscreen surface has no guest page or descriptor residency to prepare.
+inline bool prepare_capture_bank(Cpu &c) {
+    if(c.r[19].w[0]!=4u)return false;
+    c.budget-=8; // Remaining source budget after the already-executed prefix.
+    return true;
+}
+
+inline unsigned fan_continuation(Cpu &c,bool projected,unsigned next,unsigned done) {
+    if(!fan(c,projected))return done;
+    if(projected)set32(c.r[13],ld32(c.r[29].w[0]+40u));
+    return next;
+}
 } // namespace ps2::at1_capture_source

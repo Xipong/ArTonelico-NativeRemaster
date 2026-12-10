@@ -1,19 +1,21 @@
 """Complete the clipped and fogged UI source writers after resource binding."""
 from aot_stage import source_block as part, replace_retired_span
-from hashlib import sha256
 import re
 
-SPANS=((0x114a90,0x114ccc,'e4f41ff5786a2a86047e14b02f19b83131ad4445ecc674ccd0e6b300909617f8'),
-       (0x114f94,0x1152d8,'f2967bc69002f33bc2d8a2aef6560c1e2f50ce8bc79c93444555037b9276e62d'),
-       (0x11538c,0x1156c0,'2331d82b06a5a64bfa2019c2c4039fd92859ece54008d34f0519faf971105687'))
+SPANS=((0x114a90,0x114ccc),
+       (0x114f94,0x1152d8),
+       (0x11538c,0x1156c0))
 
 
 def replace(text,first,last,new):
     return replace_retired_span(text,first,last,new,"throw std::runtime_error(\"Retired UI leaf continuation\");")
 
 
+UNITS = ('unit_0005.cpp',)
+
+
 def instrument_unit(name,text,elf):
-    if name!='unit_0005.cpp':return text
+    if name not in UNITS:return text
     old=part(text,0x114b90,0x114ccc)
     tail=old[old.index('    c.r[16].d[0] = ld64((c.r[29].w[0]));'):]
     text=replace(text,0x114b90,0x114ccc,
@@ -22,7 +24,7 @@ def instrument_unit(name,text,elf):
         text=replace(text,first,last,f'L_{first:08X}:\n    ps2::at1_ui_leaf_source::{method};\n    c.budget-=75;\n    goto L_{last:08X};\n')
     # Source residency and tint calls remain. These preloads fed only the
     # removed capacity/flush branch, and never describe authored geometry.
-    for first,last,_ in SPANS:
+    for first,last in SPANS:
         old=part(text,first,last)
         changed=re.sub(r'set32\(c.r\[15\], ld32\(\(c.r\[(?:16|17)\].w\[0\] \+ 48u\)\)\);','',old)
         text=text.replace(old,changed,1)

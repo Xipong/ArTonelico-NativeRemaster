@@ -75,7 +75,10 @@ def field_sprite(text):
     return text[:begin]+changed+text[end:]
 
 
-def instrument_unit(name,text):
+UNITS = (*PRIVATE_PRODUCERS, *SHARED_PRODUCERS, 'unit_0009.cpp', 'unit_000A.cpp')
+
+
+def instrument_unit(name,text,_elf=None):
     if name in PRIVATE_PRODUCERS:
         return '#include "at1_actor_projection.hpp"\n'+private_billboard(name,text)
     if name in SHARED_PRODUCERS:

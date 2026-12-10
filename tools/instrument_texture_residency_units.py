@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from aot_stage import require_retail_elf as authenticate
 from aot_stage import replace_once
-from hashlib import sha256
 import re
 
 

@@ -53,7 +53,9 @@ void unit_0003(Cpu &c,unsigned entry,unsigned){
   c.pc=c.r[31].w[0];return;
  }
  check(entry==175 || entry==231 || entry==249,"unexpected source resource/material call");
- if(entry!=175 || ld32(settings+8)!=4)calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0]});
+ if(entry==175){
+  check(!native_execution,"native capture retained guest texture eviction");
+ }else calls.push_back({3,entry,c.r[4].d[0],c.r[5].d[0]});
  c.pc=c.r[31].w[0];
 }
 void unit_0020(Cpu &c,unsigned entry,unsigned depth){
@@ -116,6 +118,11 @@ Cpu seed(unsigned count,bool projected,int opacity,unsigned texture_index,bool p
  for(unsigned i=20;i<24;++i)for(unsigned j=0;j<4;++j)c.vu0.vf[i].w[j]=0;
  c.vu0.vf[20].f[0]=1.25f;c.vu0.vf[21].f[1]=.875f;c.vu0.vf[22].f[2]=1.f;
  c.vu0.vf[23].f[0]=2048.f;c.vu0.vf[23].f[1]=2048.f;c.vu0.vf[23].f[2]=123456.f;c.vu0.vf[23].f[3]=1.f;
+ if(texture_index!=4){
+  const std::array<std::uint8_t,2> pixel{};
+  check(at1_tim2_transfer::publish_with(c,display,{{descriptor,0,0},1,1,10,pixel},
+        [](Cpu&,unsigned,const at1_tim2_transfer::Upload &){return true;}),"source texture was not published");
+ }
  should_yield=pause;return c;
 }
 using Author=void(*)(Cpu&,unsigned);

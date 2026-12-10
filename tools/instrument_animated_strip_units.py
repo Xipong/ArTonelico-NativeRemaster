@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from aot_stage import replace_once as once, require_retail_elf, retired_labels, source_block as block
-import hashlib
 import re
 
 SPANS=(
-    (0x169470,0x16a658,'a07c5b66a6fa27273cef1d8bfeca6220af0b08ea4c6dd55b3af83f56a3a2ad03'),
-    (0x16bd04,0x16bf54,'331cdc00f91835ec1aee35550cb050c522eed8eae885f4acbe0262b1683d9a92'),
+    (0x169470,0x16a658),
+    (0x16bd04,0x16bf54),
 )
 
 
@@ -59,10 +58,13 @@ def retained_source(old):
     return changed
 
 
+UNITS = ('unit_001A.cpp',)
+
+
 def instrument_unit(name,text,elf):
-    if name!='unit_001A.cpp':return text
+    if name not in UNITS:return text
     require_retail_elf(elf)
-    for first,last,aot in SPANS:
+    for first,last in SPANS:
         old=block(text,first,last)
         changed=direct(old) if first==0x169470 else retained_source(old)
         if '0x0010694Cu' in changed:raise ValueError('animated strip retained a transport drain')

@@ -256,6 +256,27 @@ def callback_rectangle(plan, image):
         plan.discard(pc, instruction(image, pc))
 
 
+def capture_surfaces(plan, image):
+    header, owner = 'at1_capture_source.hpp', 'ps2::at1_capture_source::'
+    for first, last, method in (
+            (0x182cb8, 0x182ce8, 'initialize'), (0x182ce8, 0x182e10, 'allocate'),
+            (0x182e10, 0x182e68, 'retire'), (0x182e68, 0x182ff0, 'begin'),
+            (0x182ff0, 0x183100, 'restore'), (0x183100, 0x183224, 'capture')):
+        plan.replace(first, last, instruction(image, first), header, owner + method, 'cpu')
+    plan.before(0x183754, instruction(image, 0x183754), header, owner + 'select', 'word:18')
+    for pc, register in ((0x3061f4, 16), (0x306698, 21)):
+        plan.instruction(pc, 0x940f002c | register << 21, header,
+                         owner + 'curve_capture_live', f'word:{register}', result='word:15')
+    for entry, first, last, again, projected in (
+            (0x306804, 0x30688c, 0x306bbc, 0x3067d0, 1),
+            (0x306c1c, 0x306ca4, 0x306ee0, 0x306be0, 0)):
+        plan.before(entry, 0x240f0140, header, owner + 'prepare_capture_bank', 'cpu',
+                    result=f'jump_true:{first:08X}')
+        plan.replace(first, last, instruction(image, first), header, owner + 'fan_continuation',
+                     'cpu', f'constant:{projected:X}', f'constant:{again:X}', 'constant:306EE0',
+                     result=f'select:{again:08X},00306EE0')
+
+
 def screen(plan, image):
     materials(plan, image)
     font(plan, image)
@@ -268,3 +289,4 @@ def screen(plan, image):
     callback_lines(plan, image)
     callback_rectangle(plan, image)
     screen_records(plan, image)
+    capture_surfaces(plan, image)

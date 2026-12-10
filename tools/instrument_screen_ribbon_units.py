@@ -1,7 +1,6 @@
 """Publish the animated 2F2944 ribbon from its original CPU/VU0 source."""
 from __future__ import annotations
 
-import hashlib
 import re
 
 from aot_stage import require_retail_elf, source_block
@@ -13,8 +12,11 @@ def block(text):
     return source_block(text, FIRST, LAST)
 
 
+UNITS = ('unit_007C.cpp',)
+
+
 def instrument_unit(name,text,elf):
-    if name!='unit_007C.cpp':return text
+    if name not in UNITS:return text
     require_retail_elf(elf)
     old=block(text)
     changed=old.replace('L_002F2944:\n','L_002F2944:\n    ps2::ribbon_source::enter(c);\n',1)

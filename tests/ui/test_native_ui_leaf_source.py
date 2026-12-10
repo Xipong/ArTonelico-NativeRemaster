@@ -23,7 +23,7 @@ def test_native_ui_leaf_source(tmp_path):
     new=residency.instrument_unit('unit_0005.cpp',new,image)
     code=''
     for role,value in [('retail',old),('native',new)]:
-        for i,(first,last,_) in enumerate(source.SPANS):
+        for i,(first,last) in enumerate(source.SPANS):
             part=source.part(value,first,last)
             labels=re.findall(r'^L_([0-9A-F]+):',part,re.M)
             cases=''.join(f'case 0x{pc}:goto L_{pc};\n' for pc in labels)

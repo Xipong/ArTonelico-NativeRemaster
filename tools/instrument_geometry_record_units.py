@@ -10,21 +10,20 @@ from aot_stage import require_retail_elf as validate_elf
 from aot_stage import retired_labels
 
 from aot_stage import source_block as block
-import hashlib
 import re
 
 SPANS={
     'unit_000D.cpp':(
-        (0x135d78,0x135db0,'25b71988e18aee33a7c2aad57e015def9477dc746a6add55a22f0701a21a9b5a'),
-        (0x135de8,0x135e0c,'eb1c8ac0f1d77c97ae124552fad579372ce51edf41eefee15c1ee6e48661fbe9'),
-        (0x135e0c,0x135fcc,'c125c6471f9662df02a9a5cbe94ab6434a8b1cbffb623492286f65bbfd9dd1d8'),
-        (0x135fcc,0x1361bc,'6e2050725be5a3bba937f10654dd24ce821f125e5953de989302dfcc91f7cdd4'),
-        (0x1361bc,0x136290,'d612c15f7d01ce084c19a51ece96fe29961d8a5eac5e3c3eb5d3d01b1607e005'),
-        (0x136290,0x136384,'f2546870c03b9af6f90ef334a38eacd2edb68c765ac23c1c78e3cb1a857cdc50'),
-        (0x136aa0,0x137eec,'1b5d6c26a7748433fb3d00c037b20c4951e19aca50ad4c87d95908a153c67cbc'),
+        (0x135d78,0x135db0),
+        (0x135de8,0x135e0c),
+        (0x135e0c,0x135fcc),
+        (0x135fcc,0x1361bc),
+        (0x1361bc,0x136290),
+        (0x136290,0x136384),
+        (0x136aa0,0x137eec),
     ),
     'unit_0015.cpp':(
-        (0x154d84,0x154e90,'ba57a8e3e9f7bdc85d9f5f12f8666e5112db0e71b93cbc07df49c73c4297d434'),
+        (0x154d84,0x154e90),
     ),
 }
 def retired(old,keep=()):
@@ -34,7 +33,7 @@ def retired(old,keep=()):
 def instrument_unit(name,text,elf):
     if name not in SPANS:return text
     validate_elf(elf)
-    for first,last,pin in SPANS[name]:
+    for first,last in SPANS[name]:
         old=block(text,first,last)
         if first in (0x135d78,0x135de8):
             changed,count=re.subn(r'^    \{ c\.r\[31\].*?c\.pc = 0x0010694Cu;.*?\}\n','',old,flags=re.M)

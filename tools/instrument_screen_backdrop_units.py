@@ -6,25 +6,24 @@ Image policy and RGB compaction replace the retired residency/transport leaves.
 from __future__ import annotations
 from aot_stage import require_retail_elf as validate_elf
 from aot_stage import replace_once as exact, retired_labels, source_block as block
-from hashlib import sha256
 
 
-PINS = {
+SPANS = {
     'unit_000C.cpp': (
-        (0x133b5c,0x133bf8,'0d467c427e7ca8e5d4333fa24696e5df17a04cb2749eb3f64a78e3ac058d4a19'),
-        (0x133bf8,0x133c58,'b7b1f6afcd3e376f330e8e73e0a1bff36f2c98f12b656151927e1f4c3e3a6159'),
-        (0x133c58,0x133cc8,'cb06eb87eee52fab009d5d5583f058fd2f6dc0ee22531b877bb39e921eb6d012'),
-        (0x133e94,None,'2e685e0587a6107e106dc4597d8d0ecd516c293b00e349bc27b87e2a298c9d54'),
+        (0x133b5c,0x133bf8),
+        (0x133bf8,0x133c58),
+        (0x133c58,0x133cc8),
+        (0x133e94,None),
     ),
     'unit_000D.cpp': (
-        (0x134000,0x134040,'a040fe669b1373497cc3217de94acccc3fc21501db15cdffbaa441fe7540bfbb'),
-        (0x134304,0x134380,'b0c955a124c692b037274c643ba38d272b208a1c64b3bca17d0d770b27186220'),
-        (0x134590,0x1348d0,'6bb2fd7237a953e2723c63993763d1b57341519ad2e7586ba90d7022b97e1e2a'),
-        (0x134c34,0x134cd0,'569af82633b29e12bfc42bc92be703e0fe0b75faf9e0811d45001e6a5b29f795'),
-        (0x13520c,0x135474,'c6833c8ba54613a478dc23b510d8ad8384f86383250ffa29aac56f536f3f0d59'),
+        (0x134000,0x134040),
+        (0x134304,0x134380),
+        (0x134590,0x1348d0),
+        (0x134c34,0x134cd0),
+        (0x13520c,0x135474),
     ),
     'unit_0004.cpp': (
-        (0x111880,0x111900,'8e1181417540b9eb2f7a015f6b1440a83eef5c2bc418a7d26853bd9d37484b5e'),
+        (0x111880,0x111900),
     ),
 }
 NS='ps2::at1_backdrop_source'
@@ -40,14 +39,10 @@ def replace(text,first,last,new,keep=()):
 
 
 def instrument_unit(name,text,elf):
-    if name not in PINS:return text
+    if name not in SPANS:return text
     validate_elf(elf)
-    for first,last,pin in PINS[name]:
-        authored=block(text,first,last)
-        if first==0x111880:
-            # The earlier movie stage binds its own explicit record owner.
-            # Strip only that known observer for the immutable body proof.
-            authored=authored.replace('    if (ps2::at1_ui_texture_source::prepare_record_sprite(c)) goto L_00111900;\n','',1)
+    for first,last in SPANS[name]:
+        block(text,first,last)
     if name=='unit_0004.cpp':
         # A published backdrop band owns descriptor 1 directly. It has no
         # guest allocation for the generic image-residency calls to touch.

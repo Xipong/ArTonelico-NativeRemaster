@@ -4,26 +4,33 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from instrument_animated_strip_units import instrument_unit as animated_strip
-from instrument_projected_units import instrument_unit as projected
-from instrument_capture_surface_units import instrument_unit as capture
-from instrument_screen_ui_units import instrument_unit as ui
-from instrument_screen_ui_leaf_units import instrument_unit as ui_leaf
-from instrument_screen_primitive_units import instrument_unit as primitive
-from instrument_hse_transform import instrument_unit as hse_transform
-from instrument_hse_pose import instrument_unit as hse_pose
-from instrument_screen_backdrop_units import instrument_unit as backdrop
-from instrument_screen_ribbon_units import instrument_unit as ribbon
-from instrument_geometry_record_units import instrument_unit as geometry_record
-from instrument_effect_mesh_units import instrument_unit as effect_mesh
-from instrument_texture_residency_units import instrument_unit as residency
-from instrument_texture_residency_units import FIRST as EVICTION_FIRST, LAST as EVICTION_LAST
+import instrument_animated_strip_units as animated_strip
+import instrument_effect_mesh_units as effect_mesh
+import instrument_geometry_record_units as geometry_record
+import instrument_hse_pose as hse_pose
+import instrument_hse_transform as hse_transform
+import instrument_projected_units as projected
+import instrument_screen_backdrop_units as backdrop
+import instrument_screen_primitive_units as primitive
+import instrument_screen_ribbon_units as ribbon
+import instrument_screen_ui_leaf_units as ui_leaf
+import instrument_screen_ui_units as ui
+import instrument_texture_residency_units as residency
 from native_screen_plan import SDK_RANGES, VRAM_RANGES, FONT_RANGES, MATERIAL_RANGES, PLACEMENT_RANGES
 from aot_stage import ELF_SHA256, plain_path, require_retail_elf, sha
 
-AUTHORS = (capture,
-           ribbon, geometry_record, animated_strip, projected, primitive,
-           ui, ui_leaf, backdrop, effect_mesh, residency)
+# Keep the dependency order for authors sharing a unit. Untouched units
+# never enter the text transform; the retired-call proof still reads them.
+AUTHORS = {}
+for module, units in ((ribbon, ribbon.UNITS), (geometry_record, geometry_record.SPANS),
+                      (animated_strip, animated_strip.UNITS), (projected, projected.SPANS),
+                      (primitive, primitive.UNITS), (ui, ui.SPANS), (ui_leaf, ui_leaf.UNITS),
+                      (backdrop, backdrop.SPANS), (effect_mesh, effect_mesh.SPANS),
+                      (residency, residency.SITES), (hse_transform, hse_transform.UNITS),
+                      (hse_pose, hse_pose.UNITS)):
+    for unit in units:
+        AUTHORS.setdefault(unit, []).append(module.instrument_unit)
+
 MODULES=(
  'tools/aot_stage.py','tools/game_source_bindings.py',
  'upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
@@ -38,7 +45,7 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_graphics_sdk_source.hpp',
  'tools/instrument_effect_mesh_units.py','upstream/runtime/runtime/include/at1_mesh_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_depth.hpp',
- 'tools/instrument_capture_surface_units.py','upstream/runtime/runtime/include/at1_capture_source.hpp',
+ 'upstream/runtime/runtime/include/at1_capture_source.hpp',
  'tools/instrument_screen_backdrop_units.py','upstream/runtime/runtime/include/at1_backdrop_source.hpp',
  'upstream/runtime/runtime/include/at1_graphics_boot_source.hpp',
  'upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
@@ -76,7 +83,7 @@ def validate_retired_calls(files):
         ('SDK font', FONT_RANGES), ('SDK material', MATERIAL_RANGES),
         ('SDK entry', SDK_RANGES), ('VRAM owner', VRAM_RANGES),
         ('texture placement', PLACEMENT_RANGES),
-        ('texture eviction', ((EVICTION_FIRST, EVICTION_LAST),)),
+        ('texture eviction', ((residency.FIRST, residency.LAST),)),
     )
     retired = {}
     for family, ranges in families:
@@ -104,14 +111,12 @@ def validate_retired_calls(files):
 def transform(files, elf):
     data = require_retail_elf(plain_path(elf).read_bytes())
     results=dict(files)
-    for name,value in files.items():
-        if not name.startswith('unit_') or not name.endswith('.cpp'):continue
-        original=value.decode('ascii')
-        source=original
-        for author in AUTHORS:
+    for name, value in files.items():
+        if not (authors := AUTHORS.get(name)):
+            continue
+        original = source = value.decode('ascii')
+        for author in authors:
             source = author(name, source, data)
-        source=hse_transform(name,source)
-        source=hse_pose(name,source)
         if source is not original:
             results[name]=source.encode('ascii')
     validate_retired_calls(results)
