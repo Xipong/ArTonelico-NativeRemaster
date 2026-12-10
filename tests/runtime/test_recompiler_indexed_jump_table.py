@@ -327,9 +327,15 @@ def test_native_control_preserves_retry_unwind_and_local_label_identity(toolchai
     elf_fixture(elf)
     image = bytearray(elf.read_bytes())
     struct.pack_into('<5I', image, 0x140, 0x24e70001, 0x25080001, 0x25290001, 0x03e00008, 0)
+    # A scoped direct call and loop: observe both delay slots and resume at
+    # the exact PC selected by the original call/branch on suspension.
+    struct.pack_into('<9I', image, 0x200, 0x03e0f02d, 0x0c004018, 0x24c60001,
+                     0x24e70001, 0x14e8fffe, 0x25290001, 0x03c0f82d, 0x03e00008, 0)
     elf.write_bytes(image)
-    entries.write_text('10040\n10060\n14010\n14020\n')
+    entries.write_text('10040\n10060\n10100\n14010\n14020\n')
     rows = (
+        ('scope', 0x10104, 0x0c004018, 'watch', 'continue', 'cpu', 'pc'),
+        ('scope', 0x10110, 0x14e8fffe, 'watch', 'continue', 'cpu', 'pc'),
         ('before', 0x10040, 0x24e70001, 'retry', 'call_true:00010060:00010040', 'cpu'),
         ('before', 0x10040, 0x24e70001, 'skip_prefix', 'jump_true:00010048', 'cpu'),
         ('before', 0x10048, 0x25290001, 'count_selected', 'continue', 'cpu', 'when:4:00000001'),

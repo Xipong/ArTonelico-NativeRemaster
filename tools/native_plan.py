@@ -69,6 +69,11 @@ class NativePlan:
     def call(self, pc, word, header, callee, *arguments):
         self.add(('call', f'{pc:08X}', f'{word:08X}', header, callee, 'continue', *arguments))
 
+    def scope(self, pc, word, header, callee, *arguments):
+        # The final callable runs the source call or backward-edge preemption.
+        # It returns true only when execution can continue in this scope.
+        self.add(('scope', f'{pc:08X}', f'{word:08X}', header, callee, 'continue', *arguments))
+
     def include(self, pc, word, header):
         self.add(('include', f'{pc:08X}', f'{word:08X}', header))
 

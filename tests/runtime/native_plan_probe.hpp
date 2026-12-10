@@ -44,6 +44,14 @@ inline void called(ps2::Cpu &cpu, unsigned pc, unsigned value) {
     assert(cpu.budget == 97); // link and delay are visible after the original debit
     cpu.r[2].w[0] = 0x55;
 }
+inline bool watch(ps2::Cpu &cpu, unsigned pc, auto resume) {
+    assert(cpu.r[6].w[0] == 1 && cpu.r[31].w[0] == 0x1010c);
+    if (pc == 0x10110) assert(cpu.r[9].w[0] == 1 && cpu.budget == -1);
+    ++cpu.r[25].w[0];
+    if (resume()) return true;
+    ++cpu.r[26].w[0];
+    return false;
+}
 inline void restore_return(ps2::Cpu &cpu) { cpu.r[31] = cpu.r[30]; }
 inline void finish_wrapped(ps2::Cpu &cpu) {
     restore_return(cpu);

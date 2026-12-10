@@ -379,7 +379,8 @@ private:
         else out_ << "    " << text << "\n";
     }
 
-    std::string native_expression(std::uint32_t pc, const NativeCall &call, const std::string &loaded = {}) {
+    std::string native_expression(std::uint32_t pc, const NativeCall &call, const std::string &loaded = {},
+                                  const std::string &continuation = {}) {
         if (call.callee.empty()) return {};
         native_headers_.insert(call.header);
         std::string expression = call.callee + "(";
@@ -406,16 +407,15 @@ private:
                 if (!live_entry(argument.value) || !live_entry(argument.resume))
                     throw std::runtime_error("native callable uses a retired entry");
                 if (!options_.fixture_plan || p_.is_code(argument.resume)) (void)id_of(argument.resume);
-                const auto invoke = p_.is_code(argument.value) ?
-                    std::format("{}(c, {}u, depth + 1u)", unit_name(layout_.unit_of(argument.value)), id_of(argument.value)) :
-                    std::format("call(c, {}, depth + 1u)", hex(argument.value));
-                expression += std::format("[&]() {{ c.r[31].sd[0] = static_cast<std::int32_t>({}); "
-                    "if (depth < kMaxDepth) {}; "
-                    "else {{ c.pc = {}; return false; }} return c.pc == {}; }}",
-                    hex(argument.resume), invoke, hex(argument.value), hex(argument.resume));
+                expression += "[&]() { c.r[31].sd[0] = static_cast<std::int32_t>(" + hex(argument.resume) +
+                    "); " + guest_call(argument.value, argument.resume) + " }";
                 break;
             }
             }
+        }
+        if (!continuation.empty()) {
+            if (!call.arguments.empty()) expression += ", ";
+            expression += "[&]() { " + continuation + " }";
         }
         return expression + ")";
     }
@@ -447,7 +447,7 @@ private:
                 break;
             case NativeResult::Alias:
                 if (!in_unit(call.target)) throw std::runtime_error("native alias crosses a unit");
-                line("goto " + label(call.target) + ";");
+                line(p_.is_code(call.target) ? "goto " + label(call.target) + ";" : unserved(call.target));
                 break;
             case NativeResult::Jump:
                 if (call.target <= pc && (!options_.fixture_plan || p_.is_code(call.target))) (void)id_of(call.target);
@@ -522,7 +522,12 @@ private:
     }
 
     std::string jump(std::uint32_t t, std::uint32_t from) {
-        std::string check = t <= from ? std::format("if (c.budget < 0 && preempt(c)) {{ c.pc = {} | kUnwind; return; }} ", hex(t)) : "";
+        std::string check;
+        if (t <= from) {
+            const auto *scope = prefix_.empty() ? event_at(options_.native_plan, from, NativeEvent::Scope) : nullptr;
+            const auto test = scope ? "!" + native_expression(from, *scope, {}, "return !preempt(c);") : "preempt(c)";
+            check = std::format("if (c.budget < 0 && {}) {{ c.pc = {} | kUnwind; return; }} ", test, hex(t));
+        }
         if (in_unit(t) && p_.is_code(t)) {
             if (have_label(t)) return check + "goto " + label(t) + ";";
             return check + unserved(t);
@@ -530,6 +535,14 @@ private:
         if (p_.is_code(t))
             return check + std::format("[[clang::musttail]] return {}(c, {}u, depth);", unit_name(layout_.unit_of(t)), id_of(t));
         return std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", hex(t));
+    }
+
+    std::string guest_call(std::uint32_t target, std::uint32_t resume) {
+        auto invoke = p_.is_code(target) ?
+            std::format("if (depth < kMaxDepth) {}(c, {}u, depth + 1u); else {{ c.pc = {}; return false; }}",
+                        unit_name(layout_.unit_of(target)), id_of(target), hex(target)) :
+            std::format("call(c, {}, depth + 1u);", hex(target));
+        return invoke + " return c.pc == " + hex(resume) + ";";
     }
 
     std::string call_to(std::uint32_t t, std::uint32_t ret) {
@@ -764,7 +777,10 @@ private:
                 line(std::format("{{ {} {} {}; c.pc = {}; }}", link, slot, native_expression(a, *call), hex(ret)));
                 return;
             }
-            line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret)));
+            if (const auto *scope = prefix_.empty() ? event_at(options_.native_plan, a, NativeEvent::Scope) : nullptr) {
+                line(std::format("{{ {} {} if (!{}) return; }}", link, slot,
+                                 native_expression(a, *scope, {}, guest_call(t, ret))));
+            } else line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret)));
             return;
         case Bltzal: case Bgezal:
             line(std::format("{{ const bool t = {}; {} {} if (t) {{ {} }} }}", condition(i), link, slot, call_to(t, ret)));
@@ -1226,9 +1242,12 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
                      (call.result != NativeResult::Continue && call.result != NativeResult::Word &&
                       call.result != NativeResult::FloatWord)))
                 throw std::runtime_error("native instruction must retain ordinary control and budget: " + hex(pc));
-            if (call.event == NativeEvent::Call) {
+            if (call.event == NativeEvent::Call || call.event == NativeEvent::Scope) {
                 const auto slot = main->image->word(pc + 4);
-                if (decode(call.word, pc).op != Jal || !slot || !live(pc + 8) || ++native_calls > 1 ||
+                const auto instruction = decode(call.word, pc);
+                const bool backedge = call.event == NativeEvent::Scope && flow(instruction.op) == Flow::Branch &&
+                    instruction.branch_target_of() <= pc;
+                if ((!backedge && instruction.op != Jal) || !slot || !live(pc + 8) || ++native_calls > 1 ||
                     flow(decode(*slot, pc + 4).op) != Flow::None || call.result != NativeResult::Continue ||
                     call.budget || call.condition_register < 32 ||
                     (main->program->is_code(pc - 4) && has_delay_slot(decode(*main->image->word(pc - 4), pc - 4).op)))

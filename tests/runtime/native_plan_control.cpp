@@ -8,7 +8,7 @@ void register_generated_code();
 namespace ps2 {
 Options g_options;
 void halt(const std::string &) { std::abort(); }
-bool preempt(Cpu &) { std::abort(); }
+bool preempt(Cpu &c) { return c.r[10].w[0] != 0; }
 }
 
 int main() {
@@ -27,6 +27,28 @@ int main() {
             assert(cpu.pc == kHandlerReturn && cpu.r[5].w[0] == 2 && cpu.r[20].w[0] == 3);
             assert(cpu.r[7].w[0] == 1-skip && cpu.r[8].w[0] == 1-skip && cpu.r[9].w[0] == 1);
             assert(cpu.r[21].w[0] == skip && cpu.budget == (skip ? 87 : 85));
+        }
+        for (unsigned pause : {0u, 1u}) {
+            Cpu scoped{};
+            scoped.pc = 0x10100;
+            scoped.r[8].w[0] = 2;
+            scoped.r[10].w[0] = pause;
+            scoped.r[31].w[0] = kHandlerReturn;
+            scoped.budget = 10;
+            dispatch(scoped, 0, depth);
+            if (depth == kMaxDepth) {
+                assert(scoped.pc == 0x10060 && scoped.r[26].w[0] == 1);
+                dispatch(scoped, 0, 0);
+                if (scoped.pc == 0x1010c) dispatch(scoped, 0, 0);
+            }
+            if (pause) {
+                assert(scoped.pc == (0x1010c | kUnwind) && scoped.r[9].w[0] == 1);
+                scoped.pc &= ~kUnwind;
+                dispatch(scoped, 0, 0);
+            }
+            assert(scoped.pc == kHandlerReturn && scoped.budget == -7);
+            assert(scoped.r[7].w[0] == 2 && scoped.r[9].w[0] == 2 && scoped.r[25].w[0] == 2);
+            assert(scoped.r[26].w[0] == pause + unsigned(depth == kMaxDepth));
         }
         Cpu wrapped{};
         wrapped.pc = 0x14010;

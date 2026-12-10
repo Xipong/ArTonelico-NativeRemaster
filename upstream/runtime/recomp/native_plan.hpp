@@ -18,7 +18,7 @@ namespace recomp {
 
 // Native integration names guest instructions and ABI values. It never names
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
-enum class NativeEvent { Before, After, Load, Branch, Instruction, Call, Replace, Owner };
+enum class NativeEvent { Before, After, Load, Branch, Instruction, Call, Scope, Replace, Owner };
 enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Alias, Jump, JumpTrue, JumpFalse, CallTrue, Select, Word, FloatWord, Value, NotValue };
 enum class NativeValue { Cpu, Pc, Depth, SourceRam, WritableSourceRam, Word, Doubleword, FloatWord, Constant, Loaded, Symbol, GuestCall };
 struct NativeArgument {
@@ -199,7 +199,7 @@ inline NativePlan read_native_plan(const std::string &path) {
             continue;
         }
         if (values.size() < 6 || (values[0] != "before" && values[0] != "after" &&
-                                values[0] != "load" && values[0] != "branch" && values[0] != "instruction" && values[0] != "call" &&
+                                values[0] != "load" && values[0] != "branch" && values[0] != "instruction" && values[0] != "call" && values[0] != "scope" &&
                                 values[0] != "owner" && values[0] != "replace"))
             throw std::runtime_error("invalid native plan event");
         const auto pc = number(values[1], 16);
@@ -208,6 +208,7 @@ inline NativePlan read_native_plan(const std::string &path) {
                         values[0] == "branch" ? NativeEvent::Branch :
                         values[0] == "instruction" ? NativeEvent::Instruction :
                         values[0] == "call" ? NativeEvent::Call :
+                        values[0] == "scope" ? NativeEvent::Scope :
                         values[0] == "owner" ? NativeEvent::Owner :
                         values[0] == "load" ? NativeEvent::Load : NativeEvent::Replace,
                         number(values[2], 16), values[3], values[4], NativeResult::Continue, {}};
