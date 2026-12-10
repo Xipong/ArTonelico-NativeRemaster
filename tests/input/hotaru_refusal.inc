@@ -43,7 +43,7 @@ void try_exits(Position start_position, bool inside_pillar) {
             if (step >= 0) next.z += dz * 5;
             write_position(Proposed, next);
             auto move = start(false);
-            original::unit_0028(move, 333, 0);
+            original::movement(move, 0x1a3b4c);
         }
         const auto end = read_position(Actor + 96);
         if (inside_pillar && (int(end.x / kCellSize) != 26 || int(end.z / kCellSize) != 23))
@@ -64,21 +64,15 @@ void ps2::at1_event_vm::publish_labels(std::uint32_t, const ::at1::event::LabelI
 }
 
 // Observe the real tween initializer's destination, speed and arc.
-void original::unit_000E(Cpu& c, unsigned entry, unsigned) {
-    if (entry != 34 || std::bit_cast<float>(c.f[12]) != 7.5f || std::bit_cast<float>(c.f[14]) != 0.5f)
+void tween(Cpu& c) {
+    if (std::bit_cast<float>(c.f[12]) != 7.5f || std::bit_cast<float>(c.f[14]) != 0.5f)
         throw std::runtime_error("refusal jump animation changed");
     landing = read_position(c.r[6].w[0]);
     c.pc = c.r[31].w[0];
 }
-void original::unit_0025(Cpu& c, unsigned entry, unsigned) {
-    if (entry != 152 && entry != 154 && entry != 163) invalid_entry(c);
-}
 
-int main(int argc, char** argv) {
-    if (argc != 4) throw std::runtime_error("expected ELF, EVD433 and Q01 GMD");
-    std::ifstream elf(argv[1], std::ios::binary), file(argv[2], std::ios::binary), grid(argv[3], std::ios::binary);
-    elf.seekg(0x1000);
-    elf.read(reinterpret_cast<char*>(g_ram + 0x100000), 9938616);
+void refusal(char** argv) {
+    std::ifstream file(argv[2], std::ios::binary), grid(argv[3], std::ios::binary);
     payload.assign(std::istreambuf_iterator<char>(file), {});
     load_q01(grid);
     st32(0xd11e20, Actor);
@@ -99,14 +93,14 @@ int main(int argc, char** argv) {
             write_position(Actor + 96, {origin.x * kCellSize, origin.y * kHeightUnit, origin.z * kCellSize, 1});
             set32(event.r[19], stream);
             set32(event.r[20], 4);
-            original::unit_0024(event, 360, 0); // skip staged starting coordinates
+            original::event(event, 0x1920bc); // skip staged starting coordinates
             if (event.r[16].w[0] != 26) throw std::runtime_error("refusal did not use live player position");
             set32(event.r[20], 43);
-            original::unit_0024(event, 504, 0); // authored vector
+            original::event(event, 0x192e34); // authored vector
             set32(event.r[20], 47);
             const auto opcode = ld32(stream + 47 * 4);
             if (opcode != (fixed ? 0x7ffff0b1u : 0x7ffff0acu)) throw std::runtime_error("unexpected move");
-            original::unit_0024(event, fixed ? 610 : 603, 0);
+            original::event(event, fixed ? 0x193c88 : 0x193a84);
             const Position expected = fixed ? Position{27.5f * kCellSize, -4 * kHeightUnit, 23.5f * kCellSize}
                 : Position{(origin.x - 0.5f) * kCellSize, (origin.y - 2) * kHeightUnit, (origin.z + 1.5f) * kCellSize};
             if (!near(expected.x, landing.x) || !near(expected.y, landing.y) || !near(expected.z, landing.z))

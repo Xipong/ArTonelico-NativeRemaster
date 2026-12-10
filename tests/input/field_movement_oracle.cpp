@@ -1,62 +1,35 @@
-#include "at1_field_collision_source.hpp"
 #include "at1_field_movement_source.hpp"
-#include "ps2/generated.hpp"
+#include "at1_field_coverage_bindings.hpp"
+#include "field_terrain.hpp"
 
-#include <cmath>
-#include <fstream>
-#include <iostream>
-#include <stdexcept>
-#include <vector>
+void tween(Cpu& c);
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-bool g_watch_on = false;
-std::uint32_t g_watch_base{}, g_watch_end{};
-void watch_hit(std::uint32_t, std::uint32_t, const char*) { throw std::runtime_error("unexpected watch"); }
-bool preempt(Cpu&) { throw std::runtime_error("unexpected preemption in fixture"); }
-void breakpoint(Cpu&, std::uint32_t) { throw std::runtime_error("unexpected retail breakpoint"); }
-std::uint32_t cfc2(Cpu& c, std::uint32_t reg) {
-    if (reg != 22) throw std::runtime_error("unexpected VU0 control read");
-    return c.vu0.q;
-}
-void ctc2(Cpu& c, std::uint32_t reg, std::uint32_t value) {
-    if (reg != 22) throw std::runtime_error("unexpected VU0 control write");
-    c.vu0.q = value;
-}
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected I/O read"); }
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected I/O write"); }
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(std::uint32_t, Reg128&) { throw std::runtime_error("unexpected vector read"); }
-void slow_st128(std::uint32_t, const Reg128&) { throw std::runtime_error("unexpected vector write"); }
+void movement_boundary(Cpu& c, unsigned pc, unsigned) {
+    switch (pc) {
+    case 0x19b110: c.r[2].d[0] = 0xd088a0; break; // Active room
+    case 0x19afa8:
+        if (c.r[4].d[0] != 1) throw std::runtime_error("unexpected obstacle mask");
+        c.r[4].d[0] = 0xd088a0;
+        return ps2::at1_field_collision_source::obstacle(c);
+    case 0x1bd9c4: break;
+    case 0x13843c: return tween(c);
+    case 0x194ee0: case 0x194ee8: case 0x194fa0: return; // End of a script command
+    default: throw std::runtime_error("unexpected movement call " + std::to_string(pc));
+    }
+    c.pc = c.r[31].w[0];
 }
 
-@RULES@
-@ORIGINAL_UNITS@
+#include "fixture.hpp"
 
 namespace {
 using namespace ps2;
 using namespace at1::field_grid;
 using namespace ps2::at1_field_movement_source;
 
-constexpr auto Map = kActiveField;
-constexpr unsigned Width = 5, Cells = 0x1600000, Records = Cells + Width * Width * 8;
+using namespace terrain;
+constexpr unsigned Width = 5;
 constexpr unsigned Actor = 0x1700000, Proposed = Actor + 0x1000, Extra = Proposed + 16;
-constexpr unsigned Stack = 0x1B00000, Return = 0x100100;
 constexpr unsigned Npc = 0x1710000, RoomObject = 0x1720000, AnotherRoomObject = RoomObject + 0x1000;
-
-void set_cell(unsigned x, unsigned z, std::initializer_list<Record> layers) {
-    const unsigned i = z * Width + x;
-    const unsigned cell = Cells + 8 * i;
-    unsigned entry = Records + 24 * i;
-    st8(cell, static_cast<std::uint8_t>(layers.size()));
-    st32(cell+4, entry);
-    for (const auto& layer : layers) {
-        st8(entry++, layer.tag);
-        st8(entry++, layer.height0);
-        st8(entry++, layer.height1);
-    }
-}
 
 Cpu start(bool in_place) {
     Cpu c{};
@@ -134,7 +107,7 @@ void retraction_enters_another_bucket() {
     set32(stock.r[6], Proposed);
     set32(stock.r[7], Extra + 4);
     set32(stock.r[8], Extra);
-    original::unit_002C(stock, 110, 0);
+    original::movement(stock, 0x1b1238);
 
     LiveVolumes volumes(Actor, read_field(Map));
     const FieldMovement movement(volumes, read_field(Map), clip_rules(), read_actor(Actor), false);
@@ -149,26 +122,28 @@ void retraction_enters_another_bucket() {
 }
 }
 
+#include "hotaru_refusal.inc"
+
 int main(int argc, char** argv) {
-    if (argc != 2) throw std::runtime_error("retail ELF required");
-    std::ifstream input(argv[1], std::ios::binary);
-    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)), {});
-    if (elf.size() != 9974324) throw std::runtime_error("bad retail ELF size");
-    std::copy_n(elf.begin() + 0x1000, 9938616, g_ram + 0x100000);
-    st32(Map, 1 | (Width << 16) | (Width << 24));
-    st32(Map + 12, Cells);
-    set_cell(0,0,{{8,3,3},{4,5,5},{0,10,10}});
-    set_cell(1,0,{{12,0,0},{0x80 | 17,3,7},{0,10,10}});
-    set_cell(0,1,{{16,1,1},{18,0,7},{0,10,10}});
-    set_cell(1,1,{{0x60 | 19,7,3},{12,6,6}});
-    set_cell(2,0,{{0x40 | 6,0,6},{7,3,7}});
-    set_cell(2,1,{{0x20 | 1,3,5},{0x40 | 13,0,5}});
-    set_cell(2,2,{{20,4,0},{0,8,8}});
-    set_cell(2,3,{{3,1,1},{0x40 | 4,0,0}});
-    set_cell(3,3,{{0x40 | 17,5,8},{0x60 | 17,8,9}});
-    set_cell(3,4,{{0x40 | 9,5,5},{0x40 | 10,8,9}});
-    set_cell(4,3,{{0x20 | 11,2,5},{0x60 | 14,3,6},{0x80 | 15,0,8}});
-    set_cell(4,4,{{0x20 | 2,3,9},{0x20 | 5,6,9}});
+    check(argc == 2 || argc == 4, "expected ELF and optional EVD433 and Q01 GMD");
+    ee_fixture::load_retail_payload(argv[1], g_ram, 9974324);
+    if (argc == 4) {
+        refusal(argv);
+        return 0;
+    }
+    initialize_map<Width>();
+    set_cell<Width>(0,0,{{8,3,3},{4,5,5},{0,10,10}});
+    set_cell<Width>(1,0,{{12,0,0},{0x80 | 17,3,7},{0,10,10}});
+    set_cell<Width>(0,1,{{16,1,1},{18,0,7},{0,10,10}});
+    set_cell<Width>(1,1,{{0x60 | 19,7,3},{12,6,6}});
+    set_cell<Width>(2,0,{{0x40 | 6,0,6},{7,3,7}});
+    set_cell<Width>(2,1,{{0x20 | 1,3,5},{0x40 | 13,0,5}});
+    set_cell<Width>(2,2,{{20,4,0},{0,8,8}});
+    set_cell<Width>(2,3,{{3,1,1},{0x40 | 4,0,0}});
+    set_cell<Width>(3,3,{{0x40 | 17,5,8},{0x60 | 17,8,9}});
+    set_cell<Width>(3,4,{{0x40 | 9,5,5},{0x40 | 10,8,9}});
+    set_cell<Width>(4,3,{{0x20 | 11,2,5},{0x60 | 14,3,6},{0x80 | 15,0,8}});
+    set_cell<Width>(4,4,{{0x20 | 2,3,9},{0x20 | 5,6,9}});
     collision_owner().reset();
     st16(Actor + 14, 3);
     st16(Npc + 14, 2);
@@ -218,7 +193,7 @@ int main(int argc, char** argv) {
                             const bool skip_support = airborne && alias;
                             make_actor(airborne, skip_support);
                             auto stock = cpu;
-                            original::unit_0028(stock, 333, 0);
+                            original::movement(stock, 0x1a3b4c);
                             const auto expected = outcome(stock, alias);
                             make_actor(airborne, skip_support);
                             auto native = cpu;

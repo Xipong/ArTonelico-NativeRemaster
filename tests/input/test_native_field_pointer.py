@@ -7,7 +7,7 @@ import shlex
 import shutil
 
 import pytest
-from aot_slices import block, emit_fixture, unit_file
+from aot_slices import emit_fixture, unit_file
 from native_fixture_build import NativeProgram, SANITIZERS, run_native
 from native_compilation_fixture import compilation
 
@@ -120,10 +120,42 @@ def test_retail_room_object_membership(tmp_path):
     cpp_consumer(src, tmp_path, elf)
 
 
-@pytest.mark.parametrize('hotaru', [False, True], ids=['movement', 'hotaru-refusal'])
-def test_retail_field_movement(tmp_path, hotaru):
+@pytest.fixture(scope='module')
+def movement(tmp_path_factory):
     elf, raw = private_inputs()
-    extra_args, extra_sources = [], []
+    from native_field_plan import COVERAGE
+    product = compilation('resource', raw=raw, elf=elf)
+    for pc, method in ((0x1A3B4C, 'sweep'), (0x1A4954, 'strict_terrain_obstacle'),
+                       (0x1A4CAC, 'attempt_step'), (0x1A504C, 'classify'), (0x1A5D00, 'edge_displacement'),
+                       (0x1A64F4, 'ramp_join'), (0x1B1434, 'wall_covered'), (0x1B268C, 'overlaps_dynamic_volumes')):
+        assert f'ps2::at1_field_movement_source::{method}(c);'.encode() in product.files[unit_file(pc)]
+
+    directory = tmp_path_factory.mktemp('movement')
+    (directory / COVERAGE).write_bytes(product.files[COVERAGE])
+    emit_fixture(directory, {
+        'movement': [
+            (0x1a3b4c, 0x1a4954), (0x1a4cac, 0x1a555c), (0x1a5d00, 0x1a6010),
+            (0x1a6060, 0x1a6668), (0x1a69a8, 0x1a6f50), (0x1a720c, 0x1a7a84),
+            (0x1af650, 0x1af7c0), (0x1b1238, 0x1b14dc), (0x1b2600, 0x1b26f4),
+            (0x1b2df8, 0x1b2e38), (0x1b5f1c, 0x1b6840), (0x1bc278, 0x1bca88),
+            (0x1bcf9c, 0x1bd1f8), (0x3cb078, 0x3cb090), (0x3ccd58, 0x3cd168),
+            (0x3ce258, 0x3ce338),
+        ],
+        'event': [
+            (0x18cf98, 0x18d03c), (0x1920bc, 0x1920dc), (0x192e34, 0x192ebc),
+            (0x193a84, 0x193b1c), (0x193c88, 0x193d40), (0x1af104, 0x1af14c),
+            (0x1b4444, 0x1b447c),
+        ],
+    }, namespace='original', boundary='movement_boundary', elf=elf)
+    sources = ('native/at1_event_script.cpp', 'upstream/runtime/engine/event.cpp')
+    binary = build_consumer(Path(__file__).with_name('field_movement_oracle.cpp'), directory,
+                            avx=True, extra_sources=sources)
+    return binary, elf
+
+
+@pytest.mark.parametrize('hotaru', [False, True], ids=['movement', 'hotaru-refusal'])
+def test_retail_field_movement(tmp_path, hotaru, movement):
+    extra_args = []
     if hotaru:
         from retail_test_inputs import private_path
         event_dir = os.environ.get('AT1_EVENT_RETAIL_DIR')
@@ -147,71 +179,7 @@ def test_retail_field_movement(tmp_path, hotaru):
         grid_path = tmp_path / 'Q01.gmd'
         grid_path.write_bytes(grid)
         extra_args = [event, grid_path]
-        extra_sources = [ROOT / 'native/at1_event_script.cpp', ROOT / 'upstream/runtime/engine/event.cpp']
-    from native_field_plan import COVERAGE
-    product = compilation('resource', raw=raw, elf=elf)
-    for pc, method in ((0x1A3B4C, 'sweep'), (0x1A4954, 'strict_terrain_obstacle'),
-                       (0x1A4CAC, 'attempt_step'), (0x1A504C, 'classify'), (0x1A5D00, 'edge_displacement'),
-                       (0x1A64F4, 'ramp_join'), (0x1B1434, 'wall_covered'), (0x1B268C, 'overlaps_dynamic_volumes')):
-        assert f'ps2::at1_field_movement_source::{method}(c);'.encode() in product.files[unit_file(pc)]
-
-    spans = {
-        '0028': [(0x1A3B4C, 0x1A4000)],
-        '0029': [(0x1A4000, 0x1A4954), (0x1A4CAC, 0x1A555C),
-                 (0x1A5D00, 0x1A6010), (0x1A6060, 0x1A6668),
-                 (0x1A69A8, 0x1A6F50), (0x1A720C, 0x1A7A84)],
-        '002B': [(0x1AF650, 0x1AF7C0)],
-        '002C': [(0x1B1238, 0x1B14DC), (0x1B2600, 0x1B26F4), (0x1B2DF8, 0x1B2E38)],
-        '002D': [(0x1B5F1C, 0x1B6840)],
-        '002F': [(0x1BC278, 0x1BCA88), (0x1BCF9C, 0x1BD1F8)],
-        '00B2': [(0x3CB078, 0x3CB090)],
-        '00B3': [(0x3CCD58, 0x3CD168), (0x3CE258, 0x3CE338)],
-    }
-    if hotaru:
-        spans['0023'] = [(0x18cf98, 0x18d03c)]
-        spans['0024'] = [(0x1920bc, 0x1920dc), (0x192e34, 0x192ebc), (0x193a84, 0x193b1c),
-                         (0x193c88, 0x193d40)]
-        spans['002B'].append((0x1af104, 0x1af14c))
-        spans['002D'].append((0x1b4444, 0x1b447c))
-
-    def replay_unit(unit, intervals):
-        source = (raw / f'unit_{unit}.cpp').read_text()
-        body = ''.join(block(source, lo, None if hi == 0x1A4000 else hi) for lo, hi in intervals)
-        labels = set(re.findall(r'^L_[0-9A-F]{8}:', body, re.M))
-        cases = ''.join(line + '\n' for line in source.splitlines()
-                        if (match := re.fullmatch(r'    case \d+u: goto (L_[0-9A-F]{8});', line))
-                        and match[1] + ':' in labels)
-        jumped = re.sub(r'^    \{ const std::uint32_t t = c\.r\[15\]\.w\[0\];.*entries_0029.*$',
-                        '    c.pc = c.r[15].w[0]; goto shape_dispatch;', body, flags=re.M)
-        if jumped != body:
-            shape_cases = ''.join(f'case 0x{label[2:-1]}: goto {label[:-1]};\n' for label in sorted(labels))
-            jumped += 'shape_dispatch:\n    switch (c.pc) {\n' + shape_cases + 'default: invalid_entry(c);\n}\n'
-        return (f'void unit_{unit}(Cpu& c, unsigned entry, unsigned depth) {{\n'
-                f'    switch (entry) {{\n{cases}' +
-                ('    case 47u: c.pc = c.r[31].w[0]; return;\n' if unit == '002F' else '') +
-                '    default: invalid_entry(c);\n    }\n' + jumped + '}\n')
-
-    declarations = ''.join(f'void unit_{unit}(Cpu&, unsigned, unsigned);\n' for unit in spans)
-    if hotaru:
-        declarations += 'void unit_000E(Cpu&, unsigned, unsigned);\nvoid unit_0025(Cpu&, unsigned, unsigned);\n'
-    original = ('namespace original {\nusing namespace ps2;\n' + declarations +
-        '[[noreturn]] void invalid_entry(Cpu& c) { throw std::runtime_error("unexpected retail movement entry "'
-        ' + std::to_string(c.pc)); }\n'
-        # Step probes fetch the active room. NPC evaluation only calls the
-        # obstacle dispatcher with mask 1, which selects the terrain owner.
-        'void unit_0026(Cpu& c, unsigned entry, unsigned) {\n'
-        '    if (entry == 324) { c.r[2].d[0] = 0xd088a0; c.pc = c.r[31].w[0]; return; }\n'
-        '    if (entry != 316 || c.r[4].d[0] != 1) invalid_entry(c);\n'
-        '    c.r[4].d[0] = 0xd088a0; ps2::at1_field_collision_source::obstacle(c);\n'
-        '}\n' +
-        ''.join(replay_unit(unit, intervals) for unit, intervals in spans.items()) + '}\n')
-    template = (ROOT / 'tests/input/field_movement_oracle.cpp.in').read_text()
-    if hotaru:
-        template = template[:template.index('int main(int argc')] + Path(__file__).with_name('hotaru_refusal.cpp.in').read_text()
-    src = tmp_path / 'field-motion-retail.cpp'
-    src.write_text(template.replace('@ORIGINAL_UNITS@', original)
-                   .replace('@RULES@', product.files[COVERAGE].decode()))
-    cpp_consumer(src, tmp_path, elf, *extra_args, avx=True, extra_sources=extra_sources)
+    run_consumer(*movement, *extra_args)
 
 
 def test_field_retail_projection(vectors):

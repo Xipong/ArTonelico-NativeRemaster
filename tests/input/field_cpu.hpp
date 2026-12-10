@@ -14,4 +14,8 @@ std::uint32_t cfc2(Cpu& c, std::uint32_t reg) {
     if (reg != 22) throw std::runtime_error("unexpected VU0 control read");
     return c.vu0.q;
 }
+void ctc2(Cpu& c, std::uint32_t reg, std::uint32_t value) {
+    if (reg != 22) throw std::runtime_error("unexpected VU0 control write");
+    c.vu0.q = value;
+}
 }

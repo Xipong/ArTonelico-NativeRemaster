@@ -1,4 +1,4 @@
-#include "../fixtures/ee_ram_only.hpp"
+#include "field_cpu.hpp"
 #include "at1_field_interaction.hpp"
 
 #include <algorithm>
@@ -9,19 +9,6 @@
 #include <random>
 #include <stdexcept>
 #include <vector>
-
-namespace ps2 {
-bool preempt(Cpu &) { throw std::runtime_error("unexpected interaction oracle yield"); }
-void breakpoint(Cpu &, unsigned) { throw std::runtime_error("source math breakpoint"); }
-void ctc2(Cpu &c, std::uint32_t i, std::uint32_t value) {
-    if (i != 22) throw std::runtime_error("unexpected VU register");
-    c.vu0.q = value;
-}
-std::uint32_t cfc2(Cpu &c, std::uint32_t i) {
-    if (i != 22) throw std::runtime_error("unexpected VU register");
-    return c.vu0.q;
-}
-}
 
 namespace fixture {
 unsigned accepted_actions{};

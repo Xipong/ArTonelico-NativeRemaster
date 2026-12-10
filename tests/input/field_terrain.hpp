@@ -20,10 +20,18 @@ namespace terrain {
 using namespace at1::field_grid;
 
 constexpr auto Map = kActiveField;
-constexpr unsigned Cells = 0x1600000, Records = Cells + 16 * 8, Width = 4;
+constexpr unsigned Cells = 0x1600000;
 constexpr unsigned Stack = 0x1B00000, Return = 0x100100;
 
+template<unsigned Width>
+void initialize_map() {
+    st32(Map, 1 | (Width << 16) | (Width << 24));
+    st32(Map + 12, Cells);
+}
+
+template<unsigned Width>
 void set_cell(unsigned x, unsigned z, std::initializer_list<Record> layers) {
+    constexpr unsigned Records = Cells + Width * Width * 8;
     const unsigned i = z * Width + x;
     const unsigned cell = Cells + 8 * i;
     unsigned entry = Records + 24 * i;
