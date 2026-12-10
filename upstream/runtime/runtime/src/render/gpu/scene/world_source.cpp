@@ -462,6 +462,17 @@ void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
         axis(s[11],SC.chart().logical_h,SC.chart().height,sc+1,sc+3);
 }
 
+// Attachment addresses never enter a material. Admission, attachment blend and
+// the scissor read none of these words either, so a swapped target keeps the
+// resident classification, material words, compiled plans and pipelines.
+constexpr std::array<unsigned,5> world_attachment_words{1,5,22,30,35};
+
+static std::array<std::uint32_t,kSetupWords> world_material_setup(const std::array<std::uint32_t,kSetupWords> &setup) {
+    auto key=setup;
+    for (const auto word:world_attachment_words) key[word]=0;
+    return key;
+}
+
 void scene_world_draw(SceneWorldDraw draw) {
     using namespace live;
     const auto &object=draw.object;
@@ -473,8 +484,9 @@ void scene_world_draw(SceneWorldDraw draw) {
     const auto *setup=draw.setup.data();
     const auto instance_key=std::pair{object.lifetime,object.instance};
     const auto previous=LV.world_states.find(instance_key);
+    const auto material_setup=world_material_setup(draw.setup);
     const bool known_setup=previous!=LV.world_states.end() && previous->second.material &&
-        previous->second.material_setup==draw.setup;
+        previous->second.material_setup==material_setup;
     const auto admission=known_setup ? previous->second.admission_look : classify(setup,decodable_of(setup));
     if (!admission.ok) throw std::runtime_error(std::string("World material: ")+admission.why);
     const auto skipped=[&](const char *why) {
@@ -541,8 +553,7 @@ void scene_world_draw(SceneWorldDraw draw) {
         auto look=admission;
         look.sloped_depth=true; // source integer Z is evaluated after GPU projection
         std::array<std::uint32_t,kHwSetup> words{};
-        std::ranges::copy(draw.setup,words.begin());
-        words[1]=words[5]=words[22]=words[30]=words[35]=0; // attachment addresses do not belong to a material
+        std::ranges::copy(material_setup,words.begin());
         words[40]=0;
         words[49]=1;
         const auto modes=setup[7];
@@ -673,7 +684,7 @@ void scene_world_draw(SceneWorldDraw draw) {
             parameters.material=std::move(material);
         }
         parameters.admission_look=admission;
-        parameters.material_setup=draw.setup;
+        parameters.material_setup=material_setup;
         parameters.material_mips=draw.mipmaps;
         parameters.material_geometry=object.geometry;
         parameters.material_atlas_cell=object.atlas_cell;
