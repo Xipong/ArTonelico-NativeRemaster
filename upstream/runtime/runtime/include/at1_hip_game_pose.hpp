@@ -1086,16 +1086,17 @@ public:
             cache.event_cursor.reset();
             // The interval is bounded by the actual pose publications, not
             // by an assumed 60 Hz update. A repeated cursor is a known hold;
-            // a consecutive cursor traverses exactly one authored clip step.
+            // forward cursor updates can coalesce before the next hierarchy
+            // publication. Traverse exactly the observed number of steps.
             // Keep the existing event policy for seeks, clip switches, clock
             // mode changes and topology cuts, and the unbounded clip reader
             // for samples outside a pair of observed keys.
             if(event==numeric && !numeric->discrete && numeric!=events_.begin() &&
-               game_time_ns<numeric->activation.time_ns) {
+               numeric->pose && (numeric-1)->pose && game_time_ns<numeric->activation.time_ns) {
                 const auto &left=*(numeric-1);
                 const auto &a=left.pose->clock(),&b=numeric->pose->clock();
                 if(a.clip && a.clip==b.clip && a.start_ns==b.start_ns && a.rate==b.rate &&
-                   b.frame>=a.frame && b.frame-a.frame<=1u &&
+                   b.frame>=a.frame &&
                    visual_state::ordered(left.activation,numeric->activation) &&
                    game_time_ns>=left.activation.time_ns) {
                     const auto alpha=double(game_time_ns-left.activation.time_ns)/
