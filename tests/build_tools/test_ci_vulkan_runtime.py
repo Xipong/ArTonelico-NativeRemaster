@@ -87,31 +87,80 @@ class VulkanRuntimeTests(unittest.TestCase):
 
 
 class ShaderProvisioningTests(unittest.TestCase):
-    def test_missing_shader_packages_enable_official_component(self):
+    def test_shader_packages_use_configured_sources_when_available(self):
         import runpy
         from unittest.mock import patch
 
         cli = runpy.run_path(str(CLI))
-        for missing in (None, 'glslang-tools', 'spirv-tools'):
-            with self.subTest(missing=missing):
-                calls = []
+        with patch('subprocess.run') as run:
+            cli['install_shader_tools']()
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ['sudo', 'apt-get', 'update', '-qq', '-o', 'APT::Update::Error-Mode=any'],
+            ['sudo', 'apt-get', 'install', '-y', '--no-install-recommends',
+             'glslang-tools', 'spirv-tools'],
+            ['glslangValidator', '--version'], ['spirv-val', '--version'],
+        ])
+        self.assertTrue(all(call.kwargs == {'check': True} for call in run.call_args_list))
 
-                def run(command, **_):
+    def test_unavailable_packages_recover_with_signed_official_archive(self):
+        import runpy
+        from unittest.mock import patch
+
+        cli = runpy.run_path(str(CLI))
+        # The reported failure: apt update succeeds, but no shader packages
+        # are available from the runner's sources. Also cover update failure.
+        for fail_at in ('install', 'update'):
+            with self.subTest(fail_at=fail_at):
+                calls = []
+                archive_calls = []
+                source_contents = []
+
+                def run(command, **kwargs):
+                    self.assertTrue(kwargs['check'])
                     calls.append(command)
-                    return subprocess.CompletedProcess(command, int(command == ['apt-cache', 'show', missing]))
+                    source = next((arg.split('=', 1)[1] for arg in command
+                                   if arg.startswith('Dir::Etc::sourcelist=')), None)
+                    if source is not None:
+                        archive_calls.append(command)
+                        source_contents.append(Path(source).read_text())
+                    elif command[:2] == ['sudo', 'apt-get'] and fail_at in command:
+                        raise subprocess.CalledProcessError(100, command)
+                    return subprocess.CompletedProcess(command, 0)
 
                 with (patch('subprocess.run', side_effect=run),
-                      patch('shutil.which', return_value=None)):
+                      patch('platform.freedesktop_os_release',
+                            return_value={'ID': 'ubuntu', 'VERSION_CODENAME': 'resolute'}),
+                      patch('subprocess.check_output', return_value='amd64\n')):
                     cli['install_shader_tools']()
-                enable = ['sudo', 'add-apt-repository', '--no-update', '--yes', '--component', 'universe']
-                install = ['sudo', 'apt-get', 'install', '-y', '--no-install-recommends',
-                           'glslang-tools', 'spirv-tools']
-                self.assertEqual(enable in calls, missing is not None)
-                if missing:
-                    self.assertEqual(calls[calls.index(enable) - 1][-1], 'software-properties-common')
-                    self.assertLess(calls.index(enable), calls.index(install))
-                    self.assertIn('APT::Update::Error-Mode=any', calls[calls.index(enable) + 1])
-                self.assertEqual(calls[-3:], [install, ['glslangValidator', '--version'], ['spirv-val', '--version']])
+                self.assertEqual(len(archive_calls), 2)
+                self.assertEqual(archive_calls[0][:-4], archive_calls[1][:-5])
+                self.assertEqual(archive_calls[0][-4:],
+                                 ['update', '-qq', '-o', 'APT::Update::Error-Mode=any'])
+                self.assertEqual(archive_calls[1][-5:],
+                                 ['install', '-y', '--no-install-recommends',
+                                  'glslang-tools', 'spirv-tools'])
+                self.assertEqual(source_contents[0], source_contents[1])
+                options = '[arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg]'
+                self.assertEqual(source_contents[0].splitlines(), [
+                    f'deb {options} https://archive.ubuntu.com/ubuntu resolute main universe',
+                    f'deb {options} https://archive.ubuntu.com/ubuntu resolute-updates main universe',
+                    f'deb {options} https://security.ubuntu.com/ubuntu resolute-security main universe',
+                ])
+                self.assertIn('Dir::Etc::sourceparts=-', archive_calls[0])
+                self.assertEqual(calls[-2:], [['glslangValidator', '--version'], ['spirv-val', '--version']])
+
+    def test_cached_runtime_package_download_retains_apt_arguments_on_recovery(self):
+        import runpy
+        from unittest.mock import Mock, patch
+
+        cli = runpy.run_path(str(CLI))
+        arguments = ['-o', 'Dir::Cache::archives=/tmp/fixture', '--download-only',
+                     '--reinstall', '-y', 'install', 'libvulkan1']
+        with (patch('subprocess.run', side_effect=subprocess.CalledProcessError(100, 'apt-get')),
+              patch.dict(cli['apt_install'].__globals__, {'install_from_ubuntu_archive': Mock()})):
+            fallback = cli['apt_install'].__globals__['install_from_ubuntu_archive']
+            cli['apt_install'](arguments)
+            fallback.assert_called_once_with(arguments)
 
 
 class QmapWorkflowTests(unittest.TestCase):
