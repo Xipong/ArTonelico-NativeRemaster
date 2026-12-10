@@ -19,7 +19,6 @@
 #include "at1_dialogue_scene.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
-#include "ps2/generated.hpp"
 #include "source_memory_revision.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/mmi.hpp"
@@ -1458,14 +1457,6 @@ void Patch::prepare_camp_timer(Cpu &c) noexcept {
 
 void Patch::observe_tiled_panel(const Cpu &c, std::uint64_t value) noexcept {
     (void)party_panel_xyz(c, ld32(ld32(c.r[29].w[0] + 36u)), value);
-}
-
-void Patch::prepare_encounter_fill(Cpu &c, unsigned depth) {
-    at1_encounter_gauge::prepare_fill(c);
-    at1_encounter_gauge::PreparedDraw draw;
-    const bool prepared = at1_encounter_gauge::capture_prepared_draw_before_call(c, draw);
-    bind_prepared_encounter(c, prepared ? &draw : nullptr, depth < kMaxDepth - 8u);
-    c.budget -= 16;
 }
 
 std::uint64_t Patch::camp_timer_x(const Cpu &c) noexcept {

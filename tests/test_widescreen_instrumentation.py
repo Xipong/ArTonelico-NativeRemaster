@@ -59,7 +59,8 @@ def test_binding_json_rejects_ambiguous_values(tmp_path, value):
     path.write_text(value)
     output = tmp_path / 'generated'
     result = subprocess.run([sys.executable, ROOT / 'tools/native_compilation.py', '--input', source,
-                             '--elf', ROOT / 'game-data/boot.elf', '--output', output],
+                             '--elf', ROOT / 'game-data/boot.elf', '--output', output,
+                             '--translator', sys.executable, '--entries', source / 'units.hpp'],
                             text=True, capture_output=True, timeout=30)
     assert result.returncode != 0
     assert any(message in result.stderr for message in ('duplicate binding key', 'invalid JSON constant', 'Extra data'))

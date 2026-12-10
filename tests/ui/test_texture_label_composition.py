@@ -64,8 +64,10 @@ def test_changed_actual_packet_or_owner_is_refused(predecessor, change, tmp_path
     elif change == 'mutating-store':
         store = '    st64((c.r[13].w[0] + 48u), c.r[14].d[0]);\n'
         expression = 'ps2::at1_widescreen::session().party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'
-        assert source.count(store) == 1
-        changed = source.replace(store, store.replace('c.r[14].d[0]', expression), 1)
+        begin, end = source.index('L_001147E8:\n'), source.index('L_00114A28:\n')
+        body = source[begin:end]
+        assert body.count(store) == 1
+        changed = source[:begin] + body.replace(store, store.replace('c.r[14].d[0]', expression), 1) + source[end:]
     elif change == 'missing-target':
         call = observer_prefix(0x11715c, product.files, product.original)
         assert '.items_target_observe(' in call

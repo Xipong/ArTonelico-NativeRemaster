@@ -103,7 +103,7 @@ def widescreen(plan, image, *, stages):
     plan.replace(0x1cad50, 0x1cadac, instruction(image, 0x1cad50), 'at1_encounter_gauge.hpp',
                  'ps2::at1_encounter_gauge::prepare_tint', 'cpu', budget=2, result='jump:001CADAC')
     plan.replace(0x1cadb4, 0x1cae50, instruction(image, 0x1cadb4), 'at1_widescreen.hpp',
-                 'ps2::at1_widescreen::session().prepare_encounter_fill', 'cpu', 'depth',
+                 'ps2::at1_widescreen::session().prepare_encounter_fill', 'cpu', 'depth', 'symbol:ps2::kMaxDepth',
                  result='jump:001CAE50')
     words = {int(event[1], 16): int(event[2], 16) for event in plan.feature_events}
     return {'elf': retail_elf_binding(image, words), 'native_screen': 'screen' in stages}

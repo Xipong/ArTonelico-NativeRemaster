@@ -171,7 +171,13 @@ public:
     // End of the synchronous list call, while all of its tail stores are
     // still unsubmitted; a yielded or incomplete invocation cannot commit.
     void finish_prepared_encounter(Cpu &);
-    void prepare_encounter_fill(Cpu &, unsigned depth);
+    void prepare_encounter_fill(Cpu &c, unsigned depth, unsigned max_depth) {
+        at1_encounter_gauge::prepare_fill(c);
+        at1_encounter_gauge::PreparedDraw draw;
+        const bool prepared = at1_encounter_gauge::capture_prepared_draw_before_call(c, draw);
+        bind_prepared_encounter(c, prepared ? &draw : nullptr, depth < max_depth - 8u);
+        c.budget -= 16;
+    }
     // Exact type-0 AT_ENCOUNT leaf. Material setup, queue reservation and any
     // yield already happened on the retail route; a refusal writes nothing.
     void submit_screen(Cpu &,screen_source::Draw &);

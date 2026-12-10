@@ -11,12 +11,12 @@ from ui_source_oracle import wide_features
 
 def main():
  p=Path(os.environ['AT1_WIDE_GENERATED']); elf=Path(os.environ['AT1_ELF'])
+ original,out=wide_features(elf=elf)
  assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
  hashes={'0003':'388d3bed0cf590d7bade1a6025fd7628878939064b85e02234017ca4eda6548b','0006':'1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934','0008':'a83d52803315076f17d341923b2a6d2c9a44f2e7b81ad9cfee3adc287c77bbdc','0009':'558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818','000D':'014759f42a844b1411b339f67d662afd51b8edc9cee649ff7a67ae793d24497e'}
  s={}
  for n,h in hashes.items():
-  data=(p/f'unit_{n}.cpp').read_bytes(); assert hashlib.sha256(data).hexdigest()==h;s[n]=data.decode()
- _,out=wide_features(elf=elf)
+  data=original[f'unit_{n}.cpp']; assert hashlib.sha256(data).hexdigest()==h;s[n]=data.decode()
  s['0003']=out['unit_0003.cpp'].decode()
  def part(n,a,b):return s[n][s[n].index(f'L_{a:08X}:'):s[n].index(f'L_{b:08X}:')]
  init=s['0008'][s['0008'].index('L_00123F40:'):].rsplit('\n}',2)[0]
