@@ -19,13 +19,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_resource_units as hooks
-from native_compilation_fixture import write_stage_fixture, assert_raw_mutations_rejected
-from aot_stage import read_inputs, file_hashes
-from aot_slices import dispatch_source, external_stubs, unit_source
+from native_compilation_fixture import compilation, assert_raw_mutations_rejected
+from aot_stage import read_inputs, file_hashes, sha
+from aot_slices import block, dispatch_source, external_stubs, unit_source
 
 
-def slices(folder, namespace):
+def slices(files, namespace):
     # Exact original allocator/free and their reached libc/interrupt bodies.
     # Unknown branches fail instead of substituting a guessed implementation.
     spans = {
@@ -36,15 +35,13 @@ def slices(folder, namespace):
         '0090': [(0x343bb0, 0x343bc0)], '0093': [(0x34c108, 0x34c170)],
     }
     units, bindings = {}, {}
-    sources = {unit: (folder/f'unit_{unit}.cpp').read_text() for unit in spans}
+    sources = {unit: files[f'unit_{unit}.cpp'].decode() for unit in spans}
     for unit, ranges in spans.items():
         source = sources[unit]
         body = ''
         for lo, hi in ranges:
-            start = source.index(f'L_{lo:08X}:\n')
-            end = source.index(f'L_{hi:08X}:\n') if hi else source.index('\n}', start)
-            part = source[start:end]
-            bindings[f'{unit}:{lo:08x}-{hi or 0:08x}'] = hooks.sha(part.encode())
+            part = block(source, lo, hi)
+            bindings[f'{unit}:{lo:08x}-{hi or 0:08x}'] = sha(part.encode())
             body += part
         for pc in (0x100388, 0x1003c0):
             body = body.replace(f'L_{pc:08X}:\n', f'L_{pc:08X}:\n    witness(0x{pc:x});\n')
@@ -71,11 +68,11 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
         pytest.skip('exact ELF and AT1_GENERATED required; use tests/run_portable.py --aot')
     generated = Path(generated)
     files = read_inputs(generated)
-    binding = {'elf_sha256': hooks.sha(elf.read_bytes()), 'files': file_hashes(files)}
-    transformed = tmp_path / 'instrumented'
-    receipt = write_stage_fixture(hooks, generated, transformed, elf)
-    actual, original_bindings = slices(generated, 'original')
-    native, native_bindings = slices(transformed, 'native')
+    binding = {'elf_sha256': sha(elf.read_bytes()), 'files': file_hashes(files)}
+    product = compilation('resource', raw=generated, elf=elf)
+    receipt = product.stages['resource']
+    actual, original_bindings = slices(product.original, 'original')
+    native, native_bindings = slices(product.files, 'native')
     header = tmp_path / 'native_lzr_actual_aot.hpp'
     # These integer-only bodies need the original set32/depth and MMI helpers,
     # not the unrelated Clang-only VU arithmetic header pulled by generated.hpp.
@@ -120,15 +117,15 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
         bad['unit_0000.cpp'] = body.encode()
         edits.append(bad)
     assert_raw_mutations_rejected(tmp_path,
-        [('unit_0000.cpp', candidate['unit_0000.cpp']) for candidate in [*edits, read_inputs(transformed)]],
+        [('unit_0000.cpp', candidate['unit_0000.cpp']) for candidate in [*edits, product.files]],
         raw=generated, elf=elf)
     if report_dir := os.environ.get('AGENT_OUT_DIR'):
         report = {'format': 'at1-native-lzr-checks-v1', 'status': 'passed',
                   'scope': 'Original AOT differential with controlled preempt/interrupt boundaries; no game or GPU',
-                  'elf_sha256': hooks.sha(elf.read_bytes()), 'source_binding': binding,
+                  'elf_sha256': sha(elf.read_bytes()), 'source_binding': binding,
                   'instrumentation': receipt, 'original_slices': original_bindings,
-                  'native_slices': native_bindings, 'harness_sha256': hooks.sha(header.read_bytes()),
-                  'binary_sha256': hooks.sha(binary.read_bytes()), 'compile_command': command,
+                  'native_slices': native_bindings, 'harness_sha256': sha(header.read_bytes()),
+                  'binary_sha256': sha(binary.read_bytes()), 'compile_command': command,
                   'sanitized': os.environ.get('AT1_LZR_SANITIZE') == '1', 'results': results}
         target = Path(report_dir) / 'native-lzr-checks.json'
         target.parent.mkdir(parents=True, exist_ok=True)

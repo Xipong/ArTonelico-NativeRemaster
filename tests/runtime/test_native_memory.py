@@ -1,5 +1,6 @@
 """Production-instrumented retail memset versus original AOT, no game run."""
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import shlex
@@ -8,9 +9,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_resource_units as hooks
-from native_compilation_fixture import write_stage_fixture, assert_raw_mutations_rejected
-from aot_stage import read_inputs
+from native_compilation_fixture import compilation, assert_raw_mutations_rejected
+from aot_slices import block
+
+OWNER = 'unit_00B5.cpp'
+MEMSET_ELF_SHA256 = '09c7829fb0e061976495f53e07fa77cde5f74607c3657deb18319097cf4a51be'
 
 
 def test_native_memset_actual_aot_and_production_binding(tmp_path):
@@ -20,29 +23,27 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
         import pytest
         pytest.skip('AT1_GENERATED and original AT1_ELF required; run_portable.py --aot supplies both')
     raw = Path(raw)
-    output = tmp_path / 'instrumented'
-    write_stage_fixture(hooks, raw, output, elf)
-    original = (raw / hooks.STRINGS_OWNER).read_text()
-    native = (output / hooks.STRINGS_OWNER).read_text()
+    product = compilation('resource', raw=raw, elf=elf)
+    original = product.original[OWNER].decode()
+    native = product.files[OWNER].decode()
     # The executable differential below checks the whole CPU/RAM result,
     # continuation, ordered accesses and rejects changed source input.
     # Original body/cost changes and instrumented code cannot enter as raw translation.
-    files = read_inputs(raw)
+    files = product.original
     bad = dict(files)
-    bad[hooks.STRINGS_OWNER] = original.replace('L_003D5BB8:\n', 'L_003D5BB8:\n    c.budget -= 1;\n', 1).encode()
+    bad[OWNER] = original.replace('L_003D5BB8:\n', 'L_003D5BB8:\n    c.budget -= 1;\n', 1).encode()
     wrong_entry = dict(files)
-    wrong_entry[hooks.STRINGS_OWNER] = original.replace(
+    wrong_entry[OWNER] = original.replace(
         'case 160u: goto L_003D5BDC;', 'case 160u: goto L_003D5BB8;', 1).encode()
     assert_raw_mutations_rejected(tmp_path,
-        [(hooks.STRINGS_OWNER, candidate[hooks.STRINGS_OWNER])
-         for candidate in (bad, wrong_entry, read_inputs(output))], raw=raw, elf=elf)
+        [(OWNER, candidate[OWNER]) for candidate in (bad, wrong_entry, product.files)], raw=raw, elf=elf)
     declarations = 'using namespace ps2;\nvoid run(Cpu &c) { switch(c.pc) {'
     declarations += ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in
                             (0x3d5b7c, 0x3d5bb8, 0x3d5bdc, 0x3d5c18))
     declarations += 'default:throw std::runtime_error("unexpected memset continuation");}\n'
     header = ''
     for name, text in (('original_aot', original), ('native_aot', native)):
-        body = hooks.block(text, 0x3d5b7c, 0x3d5c40)
+        body = block(text, 0x3d5b7c, 0x3d5c40)
         body = body.replace('ps2::at1_native_memory::fill(c,', 'ps2::fill(c,')
         header += 'namespace ' + name + '{' + declarations + body + '}}\n'
     (tmp_path / 'native_memory_aot.inc').write_text(header)
@@ -63,7 +64,7 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
     assert result['cases'] >= 289 and result['native_entries'] >= result['cases']
     assert result['routed_cases'] >= 40 and result['ordered_effects_equal']
     assert result['serialized_continuations_equal']
-    result['aot_sha256'] = hooks.sha(hooks.block(original, 0x3d5b7c, 0x3d5c40).encode())
-    result['elf_leaf_sha256'] = hooks.MEMSET_ELF_SHA256
+    result['aot_sha256'] = sha256(block(original, 0x3d5b7c, 0x3d5c40).encode()).hexdigest()
+    result['elf_leaf_sha256'] = MEMSET_ELF_SHA256
     if output_dir := os.environ.get('AGENT_OUT_DIR'):
         Path(output_dir, 'native-memory.json').write_text(json.dumps(result) + '\n')

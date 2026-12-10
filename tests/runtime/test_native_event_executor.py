@@ -1,6 +1,7 @@
 """Verify the shipped interpreter entries and native game-service continuations."""
 
 import os
+from hashlib import sha256
 from pathlib import Path
 import re
 import shlex
@@ -12,14 +13,18 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_resource_units as hooks
 from game_source_bindings import ElfImage
-import instrument_event_waits as waits
+from native_compilation_fixture import compilation
+from aot_slices import block
+
+EVENT_OWNER = 'unit_0025.cpp'
+EXECUTION_SPANS = ((0x195104, 0x1952ec), (0x1953a4, 0x195440))
+EXECUTION_RESUME = 0x1951a0
 
 
 def verify_unused_loader(image):
     low, high = 0x195BF8, 0x195CE8
-    assert waits.sha(image.read(low, high - low)) == '084041531620806fe7cbf194f13c05d758c59a77143f81243ec20c465498b088'
+    assert sha256(image.read(low, high - low)).hexdigest() == '084041531620806fe7cbf194f13c05d758c59a77143f81243ec20c465498b088'
     for offset, base, size in image.segments:
         words = struct.iter_unpack('<I', memoryview(image.data)[offset:offset + (size & ~3)])
         for i, (word,) in enumerate(words):
@@ -42,32 +47,29 @@ def executor(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("event-executor")
     aot = os.environ.get('AT1_EVENT_AOT_UNIT')
     if not aot and os.environ.get('AT1_GENERATED'):
-        aot = Path(os.environ['AT1_GENERATED']) / hooks.EVENT_VM_OWNER
+        aot = Path(os.environ['AT1_GENERATED']) / EVENT_OWNER
     if not aot:
         pytest.skip('set AT1_EVENT_AOT_UNIT or AT1_GENERATED to the original AOT')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-    source = Path(aot).read_text()
     image = ElfImage(elf.read_bytes())
-    hooks.validate_event_vm({hooks.EVENT_VM_OWNER: source.encode()}, image)
-    units = {name: (Path(aot).parent / name).read_bytes() for name in waits.SPANS}
-    waits.validate(units, image)
+    product = compilation('resource', raw=Path(aot).parent, elf=elf)
     verify_unused_loader(image)
-    active = hooks.instrument_event_vm(source)
-    entries = [start for start, *_ in hooks.EVENT_EXECUTION_BODIES] + [hooks.EVENT_EXECUTION_RESUME[0]]
+    active = product.files[EVENT_OWNER].decode()
+    entries = [start for start, _ in EXECUTION_SPANS] + [EXECUTION_RESUME]
     dispatch = ''.join(f'case {pc:#x}: goto L_{pc:08X};\n' for pc in entries)
-    bodies = ''.join(hooks.block(active, start, end) for start, end, *_ in hooks.EVENT_EXECUTION_BODIES)
+    bodies = ''.join(block(active, start, end) for start, end in EXECUTION_SPANS)
     (tmp_path / 'event_executor_entries.inc').write_text(
         'void execute_event(Cpu &c, unsigned pc, unsigned depth) {\nswitch (pc) {\n' + dispatch +
         'default: throw std::logic_error("unexpected event entry");\n}\n' + bodies + '}\n')
 
-    retail = {name: bytes_.decode() for name, bytes_ in units.items()}
-    world = hooks.block(retail['unit_0022.cpp'], 0x18B828, 0x18BDD0)
-    material_unit = (Path(aot).parent / 'unit_000C.cpp').read_text()
-    overlay = hooks.block(hooks.instrument_scene_fade(material_unit, image), 0x130E74, 0x13129C)
-    waiter = hooks.block(retail['unit_0023.cpp'], 0x18C110, 0x18C428)
-    predicates = (hooks.block(retail['unit_0026.cpp'], 0x1988BC, 0x1988CC) +
-                  hooks.block(retail['unit_0026.cpp'], 0x19A4EC, 0x19A524))
-    actor_motion = hooks.block(retail['unit_002D.cpp'], 0x1B447C, 0x1B44D8)
+    retail = {name: product.original[name].decode() for name in
+              ('unit_0022.cpp', 'unit_0023.cpp', 'unit_0026.cpp', 'unit_002D.cpp')}
+    world = block(retail['unit_0022.cpp'], 0x18B828, 0x18BDD0)
+    overlay = block(product.files['unit_000C.cpp'].decode(), 0x130E74, 0x13129C)
+    waiter = block(retail['unit_0023.cpp'], 0x18C110, 0x18C428)
+    predicates = (block(retail['unit_0026.cpp'], 0x1988BC, 0x1988CC) +
+                  block(retail['unit_0026.cpp'], 0x19A4EC, 0x19A524))
+    actor_motion = block(retail['unit_002D.cpp'], 0x1B447C, 0x1B44D8)
     dispatch = 'switch (c.r[15].w[0]) { '
     targets = {image.u32(0xa09cac + 4*i) for i in range(18)}
     dispatch += ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in sorted(targets))
@@ -83,7 +85,7 @@ def executor(tmp_path_factory):
     body = '#include "at1_scene_fade.hpp"\n'
     for flavor, text, addresses in (
         ('retail_wait', world + overlay + waiter + predicates + actor_motion, (*entries, 0x1B447C)),
-        ('native_world', waits.advance_overlays(world + 'L_0018BDD0:\n').removesuffix('L_0018BDD0:\n'), (0x18B828,)),
+        ('native_world', block(product.files['unit_0022.cpp'].decode(), 0x18B828, 0x18BDD0), (0x18B828,)),
     ):
         body += f'namespace {flavor} {{ using namespace ps2; void run(Cpu& c) {{ switch(c.pc) {{\n'
         body += ''.join(f'case {pc:#x}: goto L_{pc:08X};\n' for pc in addresses)
