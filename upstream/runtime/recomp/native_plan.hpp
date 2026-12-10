@@ -6,6 +6,7 @@
 #include <cctype>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -15,9 +16,9 @@ namespace recomp {
 
 // Native integration names guest instructions and ABI values. It never names
 // generated labels, C++ statements, unit numbers or dispatch-entry ordinals.
-enum class NativeEvent { Before, After, Load, Replace };
-enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, JumpTrue, JumpFalse, CallTrue, Word, Value };
-enum class NativeValue { Cpu, Pc, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol, GuestCall };
+enum class NativeEvent { Before, After, Load, Branch, Replace, Owner };
+enum class NativeResult { Continue, ReturnTrue, ReturnFalse, Return, GuestReturn, Jump, JumpTrue, JumpFalse, CallTrue, Word, Value, NotValue };
+enum class NativeValue { Cpu, Pc, Depth, SourceRam, WritableSourceRam, Word, Doubleword, Constant, Loaded, Symbol, GuestCall };
 struct NativeArgument {
     NativeValue kind;
     std::uint32_t value{};
@@ -40,10 +41,12 @@ struct NativeCall {
 struct NativeRange {
     std::uint32_t end;
     bool trap;
+    std::optional<NativeCall> owner;
 };
 struct NativePlan {
     std::map<std::uint32_t, std::vector<NativeCall>> calls;
     std::map<std::uint32_t, NativeRange> ranges;
+    std::map<std::uint32_t, std::vector<std::pair<std::uint32_t, std::string>>> includes;
 
     const NativeRange *range_at(std::uint32_t pc) const {
         auto range = ranges.upper_bound(pc);
@@ -78,28 +81,38 @@ inline NativePlan read_native_plan(const std::string &path) {
         }
         return false;
     };
+    auto valid_header = [](const std::string &header) {
+        return !header.empty() && header.find("..") == std::string::npos && header.front() != '/' &&
+            header.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.") == std::string::npos;
+    };
     while (std::getline(input, row)) {
         std::istringstream fields(row);
         std::vector<std::string> values;
         for (std::string value; std::getline(fields, value, '\t');) values.push_back(value);
+        if (values.size() == 4 && values[0] == "include") {
+            const auto pc = number(values[1], 16), word = number(values[2], 16);
+            if (pc & 3u || !valid_header(values[3])) throw std::runtime_error("invalid native include");
+            plan.includes[pc].emplace_back(word, values[3]);
+            continue;
+        }
         if (values.size() == 4 && values[0] == "range") {
             const auto first = number(values[1], 16), end = number(values[2], 16);
             if ((first | end) & 3u || end <= first || (values[3] != "trap" && values[3] != "remove") ||
-                    !plan.ranges.emplace(first, NativeRange{end, values[3] == "trap"}).second)
+                    !plan.ranges.emplace(first, NativeRange{end, values[3] == "trap", {}}).second)
                 throw std::runtime_error("invalid native plan range");
             continue;
         }
         if (values.size() < 6 || (values[0] != "before" && values[0] != "after" &&
-                                values[0] != "load" && values[0] != "replace"))
+                                values[0] != "load" && values[0] != "branch" && values[0] != "owner" && values[0] != "replace"))
             throw std::runtime_error("invalid native plan event");
         const auto pc = number(values[1], 16);
         NativeCall call{values[0] == "before" ? NativeEvent::Before :
                         values[0] == "after" ? NativeEvent::After :
+                        values[0] == "branch" ? NativeEvent::Branch :
+                        values[0] == "owner" ? NativeEvent::Owner :
                         values[0] == "load" ? NativeEvent::Load : NativeEvent::Replace,
                         number(values[2], 16), values[3], values[4], NativeResult::Continue, {}};
-        if (pc & 3u || call.header.empty() || call.header.find("..") != std::string::npos ||
-                call.header.front() == '/' || call.header.find_first_not_of(
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_/.") != std::string::npos ||
+        if (pc & 3u || !valid_header(call.header) ||
                 call.callee.empty() || call.callee.find_first_not_of(
                     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:().") != std::string::npos)
             throw std::runtime_error("invalid native plan binding");
@@ -124,19 +137,26 @@ inline NativePlan read_native_plan(const std::string &path) {
             } else if (split != std::string::npos) throw std::runtime_error("invalid native jump target");
         }
         else if (values[5] == "value") call.result = NativeResult::Value;
+        else if (values[5] == "not_value") call.result = NativeResult::NotValue;
         else if (values[5].starts_with("word:")) {
             call.result = NativeResult::Word;
             call.result_register = number(values[5].substr(5), 10);
             if (call.result_register >= 32) throw std::runtime_error("invalid native plan result register");
         }
         else if (values[5] != "continue") throw std::runtime_error("invalid native plan result");
+        std::optional<std::uint32_t> owned_end;
         for (std::size_t n = 6; n < values.size(); ++n) {
             const auto &value = values[n];
             if (value == "cpu") call.arguments.push_back({NativeValue::Cpu});
             else if (value == "pc") call.arguments.push_back({NativeValue::Pc});
+            else if (value == "depth") call.arguments.push_back({NativeValue::Depth});
             else if (value == "source_ram") call.arguments.push_back({NativeValue::SourceRam});
             else if (value == "writable_source_ram") call.arguments.push_back({NativeValue::WritableSourceRam});
             else if (value == "loaded") call.arguments.push_back({NativeValue::Loaded});
+            else if (value.starts_with("end:")) {
+                if (call.event != NativeEvent::Owner || owned_end) throw std::runtime_error("invalid native owner end");
+                owned_end = number(value.substr(4), 16);
+            }
             else if (value.starts_with("budget:")) {
                 if (call.budget) throw std::runtime_error("duplicate native budget");
                 call.budget = number(value.substr(7), 10);
@@ -173,7 +193,11 @@ inline NativePlan read_native_plan(const std::string &path) {
                 else throw std::runtime_error("invalid native plan argument kind/register");
             }
         }
-        plan.calls[pc].push_back(std::move(call));
+        if (call.event == NativeEvent::Owner) {
+            if (!owned_end || *owned_end <= pc || (*owned_end & 3u) ||
+                    !plan.ranges.emplace(pc, NativeRange{*owned_end, false, std::move(call)}).second)
+                throw std::runtime_error("invalid native owner range");
+        } else plan.calls[pc].push_back(std::move(call));
     }
     if (!input.eof()) throw std::runtime_error("cannot read native plan");
     std::uint32_t end = 0;

@@ -49,4 +49,22 @@ inline void wrapped(ps2::Cpu &cpu, auto guest) {
     ++cpu.r[24].d[0];
     if (guest()) finish_wrapped(cpu);
 }
+inline bool select_branch(ps2::Cpu &cpu, unsigned pc, unsigned depth) {
+    assert(pc == 0x10044 && depth == cpu.r[12].w[0]);
+    assert(cpu.budget == 97 && !cpu.r[5].w[0] && cpu.r[7].w[0] == 1);
+    ++cpu.r[11].d[0];
+    return cpu.r[10].w[0] != 0;
+}
+inline bool after_setup(ps2::Cpu &cpu) {
+    assert(cpu.budget == 99 && cpu.r[7].w[0] == 1);
+    ++cpu.r[13].d[0];
+    return cpu.r[4].w[0] != 0;
+}
+inline unsigned asset_registrations{};
+inline void own(ps2::Cpu &cpu, unsigned pc, unsigned depth) {
+    cpu.r[20].d[0] = pc;
+    cpu.r[21].d[0] = depth;
+    ++cpu.r[22].d[0];
+    cpu.pc = cpu.r[31].w[0];
+}
 }

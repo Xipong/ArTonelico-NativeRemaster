@@ -55,6 +55,20 @@ class NativePlan:
     def load(self, pc, word, header, callee, *arguments):
         self.add(('load', f'{pc:08X}', f'{word:08X}', header, callee, 'value', *arguments))
 
+    def branch(self, pc, word, header, callee, *arguments, invert=False):
+        self.add(('branch', f'{pc:08X}', f'{word:08X}', header, callee,
+                  'not_value' if invert else 'value', *arguments))
+
+    def include(self, pc, word, header):
+        self.add(('include', f'{pc:08X}', f'{word:08X}', header))
+
+    def own(self, pc, end, word, header, callee, *arguments, result='return', budget=0):
+        if budget:
+            arguments += (f'budget:{budget}',)
+        self.add(('owner', f'{pc:08X}', f'{word:08X}', header, callee, result,
+                  *arguments, f'end:{end:08X}'))
+        self.feature_ranges.append(('owner', f'{pc:08X}', f'{end:08X}', 'owner'))
+
     def retire(self, pc, end, *, retired='remove'):
         region = ('range', f'{pc:08X}', f'{end:08X}', retired)
         self.ranges.append(region)
@@ -144,7 +158,8 @@ def plan_for(modes, image, *, stages):
         else:
             raise ValueError('unknown native plan: ' + mode)
         record.update(format='at1-native-plan-v1', hooks={
-            event[1]: {'event': event[0], 'callee': event[4], 'result': event[5], 'arguments': list(event[6:])}
+            event[1]: ({'event': 'include', 'header': event[3]} if event[0] == 'include' else
+                       {'event': event[0], 'callee': event[4], 'result': event[5], 'arguments': list(event[6:])})
             for event in plan.feature_events})
         if plan.feature_ranges:
             record['ranges'] = {region[1]: {'end': region[2], 'retired': region[3]}

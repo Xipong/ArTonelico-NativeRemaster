@@ -188,6 +188,11 @@ def test_native_instruction_plan_preserves_load_abi_delay_slots_and_budget(toolc
     ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcall_true:00070000:00010000\tcpu', 'not a live source instruction'),
     ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcontinue\tcpu\twhen:32:00000000', 'predicate register'),
     ('before\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::retry\tcontinue\tcpu\tbudget:0', 'invalid native budget'),
+    ('branch\t00010000\t248EFFF9\tnative_plan_probe.hpp\tnative_probe::select_branch\tvalue\tcpu', 'conditional predicate'),
+    ('branch\t00010008\t11E0000D\tnative_plan_probe.hpp\tnative_probe::select_branch\tvalue\tcpu\twhen:4:00000000', 'conditional predicate'),
+    ('include\t00010000\t00000000\tnative_plan_asset.hpp', 'include opcode mismatch'),
+    ('include\t00010000\t248EFFF9\t../native_plan_asset.hpp', 'invalid native include'),
+    ('owner\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu', 'owner range'),
 ))
 def test_native_plan_rejects_unproven_events_before_publication(toolchain, tmp_path, row, reason):
     _, translator = toolchain
@@ -259,6 +264,58 @@ def test_native_control_preserves_retry_unwind_and_local_label_identity(toolchai
     subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
                     ROOT/'tests/runtime/native_plan_control.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
+    subprocess.run([executable], check=True, timeout=10)
+
+
+@pytest.mark.parametrize('variant', ('branch', 'likely'))
+def test_native_branch_predicate_keeps_delay_slot_budget_and_depth(toolchain, tmp_path, variant):
+    compiler, translator = toolchain
+    elf, entries, plan = (tmp_path / name for name in ('branch.elf', 'entries.txt', 'branch.tsv'))
+    elf_fixture(elf)
+    image = bytearray(elf.read_bytes())
+    branch = 0x50800006 if variant == 'likely' else 0x14800006
+    struct.pack_into('<6I', image, 0x140, 0x24e70001, branch, 0x24a50001, 0x24c60001, 0x03e00008, 0)
+    struct.pack_into('<3I', image, 0x160, 0x25080001, 0x03e00008, 0)
+    elf.write_bytes(image)
+    entries.write_text('10040\n')
+    result = 'not_value' if variant == 'likely' else 'value'
+    plan.write_text('at1-native-plan-v1\n'
+                    'after\t00010040\t24E70001\tnative_plan_probe.hpp\tnative_probe::after_setup\tjump_true:00010044\tcpu\n'
+                    f'branch\t00010044\t{branch:08X}\tnative_plan_probe.hpp\t'
+                    f'native_probe::select_branch\t{result}\tcpu\tpc\tdepth\n')
+    generated, executable = tmp_path / 'generated', tmp_path / 'native-branch'
+    subprocess.run([translator, elf, '--entries', entries, '--native-plan', plan, '--out', generated], check=True, timeout=30)
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_branches.cpp', RUNTIME/'runtime/src/dispatch.cpp',
+                    *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
+    subprocess.run([executable, variant], check=True, timeout=10)
+
+
+def test_native_range_owner_preserves_original_entries_across_units(toolchain, tmp_path):
+    compiler, translator = toolchain
+    elf, entries, plan = (tmp_path / name for name in ('owner.elf', 'entries.txt', 'owner.tsv'))
+    elf_fixture(elf)
+    image = bytearray(elf.read_bytes())
+    struct.pack_into('<3I', image, 0x100 + 0x3ffc, 0x24a50001, 0x03e00008, 0)
+    elf.write_bytes(image)
+    entries.write_text('10040\n10060\n10064\n10070\n13ffc\n')
+    plan.write_text('at1-native-plan-v1\n'
+                    'owner\t00010060\t10000003\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu\tpc\tdepth\tbudget:3\tend:0001007C\n'
+                    'owner\t00013FFC\t24A50001\tnative_plan_probe.hpp\tnative_probe::own\treturn\tcpu\tpc\tdepth\tbudget:3\tend:00014008\n'
+                    'before\t00010040\t24020099\tnative_plan_probe.hpp\tnative_probe::skip_prefix\tjump_true:00010074\tcpu\n'
+                    'include\t00010060\t10000003\tnative_plan_asset.hpp\n')
+    raw, generated, executable = tmp_path / 'raw', tmp_path / 'generated', tmp_path / 'native-owner'
+    command = [translator, elf, '--entries', entries, '--discover-indexed-jump-tables']
+    subprocess.run([*command, '--out', raw], check=True, timeout=30)
+    subprocess.run([*command, '--native-plan', plan, '--out', generated], check=True, timeout=30)
+    for unit in ('unit_0000.cpp', 'unit_0001.cpp'):
+        table = lambda folder: re.search(r'entries_[0-9A-F]+\[4096\] = \{(.*?)\};', (folder/unit).read_text(), re.S)[1]
+        assert table(raw) == table(generated)
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
+                    ROOT/'tests/runtime/native_plan_owners.cpp', RUNTIME/'runtime/src/dispatch.cpp',
                     *sorted(generated.glob('*.cpp')), '-o', executable], check=True, timeout=90)
     subprocess.run([executable], check=True, timeout=10)
 
