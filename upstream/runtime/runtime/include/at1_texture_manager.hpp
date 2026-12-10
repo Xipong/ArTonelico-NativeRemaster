@@ -66,6 +66,8 @@ inline bool image_ready(unsigned address) {
     const auto source=image_source(ram_address::offset(address));
     return at1_tim2_transfer::published({source.object,source.part,source.bank});
 }
+inline void resume_image_author(Cpu &c,std::uint64_t source) {c.r[4].d[0]=source;}
+inline void resume_image_from_stack(Cpu &c) {set32(c.r[4],ld32(c.r[29].w[0]+240u));}
 inline bool palette_ready(unsigned address) {
     address=ram_address::offset(address);
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");

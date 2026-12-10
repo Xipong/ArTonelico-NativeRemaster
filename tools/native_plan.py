@@ -200,9 +200,9 @@ def plan_for(modes, image, *, stages):
             effect_assets(plan, image, stages=stages)
             words = {int(event[1], 16): int(event[2], 16) for event in plan.feature_events}
             record = {'elf': retail_elf_binding(image, words)}
-        elif mode == 'screen':
-            from native_screen_plan import screen
-            screen(plan, image)
+        elif mode in ('screen', 'texture_readiness'):
+            from native_screen_plan import screen, texture_readiness
+            (screen if mode == 'screen' else texture_readiness)(plan, image)
             words = {int(event[1], 16): int(event[2], 16) for event in plan.feature_events}
             record = {'elf': retail_elf_binding(image, words)}
         elif mode == 'widescreen':

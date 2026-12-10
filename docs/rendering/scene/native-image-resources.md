@@ -37,8 +37,10 @@ samples; запись между callback и flush входит в публик�
 невыбранного цвета или тех же байтов сохраняет image/palette revisions.
 [HiP](../textures/native-hip-textures.md).
 
-`instrument_texture_residency_units.py` связывает исходные вызовы `10D954`
-с native readiness и удаляет `10D804..10DD30` с entry/continuations.
+[`native_screen_plan.py`](../../../tools/native_screen_plan.py) связывает 40 живых
+мест вызова `10D954` с готовностью опубликованных image/palette. Генератор
+проверяет коды ветвей и delay slot и убирает старые вызовы до записи C++.
+Старые продолжения и диапазон `10D804..10DD30` не исполняются.
 Descriptors `2/3/4` выбирают [display/capture SurfaceId](../presentation/native-display-resources.md).
 Для обычного image readiness placement `+0/+4` не читается.
 

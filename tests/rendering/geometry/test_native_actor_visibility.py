@@ -21,7 +21,6 @@ def test_original_actor_visibility_and_packets(tmp_path):
     from aot_stage import ELF_SIZE, ELF_SHA256
     from ui_source_oracle import wide_features
     from aot_stage import source_block as block
-    import instrument_texture_residency_units as residency
     import instrument_authored_effect_units as effects
     import instrument_hse_transform as hse_transform
     import instrument_hse_pose as hse_pose
@@ -117,7 +116,8 @@ def test_original_actor_visibility_and_packets(tmp_path):
              '\nL_00128724: c.pc=0; return; } }\n')
     authored = {n: effects.graph_unit(n, text) for n, text in motion.items()}
     authored = {n: hse_transform.instrument_unit(n,text) for n,text in authored.items()}
-    warm = {name: residency.instrument_unit(name, text, data) for name, text in motion.items()}
+    ready = planned_sources(Path(generated), elf, ('widescreen', 'resource', 'texture_readiness'))
+    warm = {name: ready[name] for name in motion}
     authored = {name: hse_pose.instrument_unit(name,text) for name,text in authored.items()}
     motion = {name: hse_pose.instrument_unit(name,hse_transform.instrument_unit(name,text)) for name,text in motion.items()}
     warm = {name: hse_pose.instrument_unit(name,hse_transform.instrument_unit(name,text)) for name,text in warm.items()}

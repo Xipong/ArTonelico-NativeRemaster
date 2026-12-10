@@ -37,10 +37,11 @@ def observer_prefix(pc, files, original):
 
 
 @lru_cache(maxsize=None)
-def wide_features(raw=None, elf=None):
+def wide_features(raw=None, elf=None, *, texture_readiness=False):
     """Compile the actual observers; retain raw independently for CPU oracles."""
     from native_compilation_fixture import compilation, emit_features
     elf = Path(elf or os.environ['AT1_ELF'])
     source = compilation('text', raw=raw, elf=elf)
-    files, _ = emit_features(source, elf, ('widescreen',))
+    modes = ('widescreen', 'texture_readiness') if texture_readiness else ('widescreen',)
+    files, _ = emit_features(source, elf, modes)
     return source.original, files

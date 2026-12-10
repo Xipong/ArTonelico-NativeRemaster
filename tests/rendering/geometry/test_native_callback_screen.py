@@ -12,11 +12,9 @@ from retail_render_probe import build_probe, check_case, dispatch_body, load_sta
 def callbacks(tmp_path_factory):
     raw, elf = retail_inputs()
     folder=tmp_path_factory.mktemp('callback-screen')
-    residency = load_stage('instrument_texture_residency_units').instrument_unit
     spans=((0x110080,0x1102f4), (0x1115e8,0x1116b8), (0x1116b8,0x111788))
     source=(Path(raw)/'unit_0004.cpp').read_text()
     native=planned_sources(raw, elf, ('screen',))['unit_0004.cpp']
-    native=residency('unit_0004.cpp',native,Path(elf).read_bytes())
     lines=[]
     for kind,text in (('raw',source),('native',native)):
         body=''.join(source_block(text,a,b) for a,b in spans)

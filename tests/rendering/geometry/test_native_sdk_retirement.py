@@ -26,7 +26,8 @@ def extract(raw,elf,out):
     from native_compilation_fixture import planned_sources
     from aot_stage import source_block as block
     import instrument_authored_effect_units as effects
-    import instrument_texture_residency_units as residency
+    from aot_slices import unit_file
+    from native_screen_plan import TEXTURE_EVICTION_RANGE, TEXTURE_TOUCH_SITES
     # Keep movie and menu callbacks independent of optional fastboot/input.
     sources = {name: (raw / name).read_text() for name in (*RETIRED, 'unit_0083.cpp')}
     changed = planned_sources(raw, elf, ('resource', 'screen'))
@@ -48,10 +49,20 @@ def extract(raw,elf,out):
         if body:
             key='retired_'+name[5:9]
             parts[key]=body;retired[key]=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
-    eviction=residency.instrument_unit('unit_0003.cpp',changed['unit_0003.cpp'],elf.read_bytes())
-    body=block(eviction,residency.FIRST,residency.LAST)
+    body=block(changed['unit_0003.cpp'],*TEXTURE_EVICTION_RANGE)
     parts['retired_texture_eviction']=body
     retired['retired_texture_eviction']=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
+    # A resumed retail call may land at its original return PC. That is
+    # not a second ingress into the native readiness path.
+    resumes = {}
+    for call, _ in TEXTURE_TOUCH_SITES:
+        pc = call + 8
+        source = changed[unit_file(pc)]
+        label = f'{pc:08X}'
+        suffix = source[source.index(f'L_{label}:\n'):]
+        resumes[label] = re.split(r'^L_[0-9A-F]{8}:', suffix[1:], maxsplit=1, flags=re.M)[0]
+    parts['retired_texture_resume'] = ''.join('L' + span for span in resumes.values())
+    retired['retired_texture_resume'] = list(resumes)
     calls=sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,',''.join(parts.values()))))
     lines=['namespace proof {']+[f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in calls]+['}',
            'namespace extracted {using namespace ps2;using namespace proof;']

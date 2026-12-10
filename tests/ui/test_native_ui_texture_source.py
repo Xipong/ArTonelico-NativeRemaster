@@ -9,17 +9,14 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_screen_ui_units as native
-import instrument_texture_residency_units as residency
 from ui_source_oracle import wide_features
 
 
 def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
     elf = Path(os.environ['AT1_ELF'])
-    files, transformed = wide_features(elf=elf)
+    files, transformed = wide_features(elf=elf, texture_readiness=True)
     transformed = {name:native.instrument_unit(name,value.decode(),elf.read_bytes()).encode()
                    if name in native.SPANS else value for name,value in (files | transformed).items()}
-    transformed = {name:residency.instrument_unit(name,value.decode(),elf.read_bytes()).encode()
-                   if name in native.SPANS else value for name,value in transformed.items()}
 
     def author(name, text, first, last, prefix=''):
         body = prefix + text[text.index(f'L_{first:08X}:\n'):text.index(f'L_{last:08X}:\n')]

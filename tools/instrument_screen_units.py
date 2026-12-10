@@ -15,8 +15,7 @@ import instrument_screen_primitive_units as primitive
 import instrument_screen_ribbon_units as ribbon
 import instrument_screen_ui_leaf_units as ui_leaf
 import instrument_screen_ui_units as ui
-import instrument_texture_residency_units as residency
-from native_screen_plan import SDK_RANGES, VRAM_RANGES, FONT_RANGES, MATERIAL_RANGES, PLACEMENT_RANGES
+from native_screen_plan import SDK_RANGES, VRAM_RANGES, FONT_RANGES, MATERIAL_RANGES, PLACEMENT_RANGES, TEXTURE_EVICTION_RANGE
 from aot_stage import ELF_SHA256, plain_path, require_retail_elf, sha
 
 # Keep the dependency order for authors sharing a unit. Untouched units
@@ -26,7 +25,7 @@ for module, units in ((ribbon, ribbon.UNITS), (geometry_record, geometry_record.
                       (animated_strip, animated_strip.UNITS), (projected, projected.SPANS),
                       (primitive, primitive.UNITS), (ui, ui.SPANS), (ui_leaf, ui_leaf.UNITS),
                       (backdrop, backdrop.SPANS), (effect_mesh, effect_mesh.SPANS),
-                      (residency, residency.SITES), (hse_transform, hse_transform.UNITS),
+                      (hse_transform, hse_transform.UNITS),
                       (hse_pose, hse_pose.UNITS)):
     for unit in units:
         AUTHORS.setdefault(unit, []).append(module.instrument_unit)
@@ -34,7 +33,7 @@ for module, units in ((ribbon, ribbon.UNITS), (geometry_record, geometry_record.
 MODULES=(
  'tools/aot_stage.py','tools/game_source_bindings.py',
  'upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
- 'tools/instrument_texture_residency_units.py','upstream/runtime/runtime/include/at1_texture_manager.hpp',
+ 'upstream/runtime/runtime/include/at1_texture_manager.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
  'upstream/runtime/runtime/include/at1_frame_finish_source.hpp',
  'upstream/runtime/runtime/include/at1_game_cadence.hpp',
@@ -83,7 +82,7 @@ def validate_retired_calls(files):
         ('SDK font', FONT_RANGES), ('SDK material', MATERIAL_RANGES),
         ('SDK entry', SDK_RANGES), ('VRAM owner', VRAM_RANGES),
         ('texture placement', PLACEMENT_RANGES),
-        ('texture eviction', ((residency.FIRST, residency.LAST),)),
+        ('texture eviction', (TEXTURE_EVICTION_RANGE,)),
     )
     retired = {}
     for family, ranges in families:

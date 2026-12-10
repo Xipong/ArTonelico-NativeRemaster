@@ -9,13 +9,11 @@ from retail_render_probe import build_probe, check_case, dispatch_body, load_sta
 
 
 def extract(raw,elf,out):
-    residency = load_stage('instrument_texture_residency_units').instrument_unit
     ranges={'unit_0004.cpp': ((0x1104e8, 0x11074c), (0x111b00, 0x111d2c)),
             'unit_0008.cpp': ((0x123068, 0x1231a8), (0x123408, 0x123550))}
     sources={name:(raw/name).read_text() for name in ranges}
     decoded=planned_sources(raw, elf, ('screen',))
-    data=elf.read_bytes()
-    native={name:residency(name,decoded[name],data) for name in ranges}
+    native={name:decoded[name] for name in ranges}
     lines=[]
     for kind,files in (('raw',sources),('native',native)):
         for name,spans in ranges.items():

@@ -5,7 +5,7 @@ import os
 import shlex
 import subprocess
 import pytest
-from native_compilation_fixture import compilation
+from native_compilation_fixture import compilation, planned_sources
 from ui_source_oracle import ui_features
 ROOT=Path(__file__).resolve().parents[1]
 @pytest.fixture(scope="session")
@@ -16,13 +16,13 @@ def system_sprite_player(tmp_path_factory):
     sys.path.insert(0,str(ROOT/'tools'))
     import native_ui_plan as ui
     import instrument_screen_ui_units as screen
-    import instrument_texture_residency_units as residency
     from test_native_system_page import consumer_unit
     from native_input_link_profiles import PC_MOUSE_LINK_MODULES
 
     data=elf.read_bytes()
     original=compilation('text',raw=generated,elf=elf).original
     emitted,metadata=ui_features(raw=generated,elf=elf)
+    ready=planned_sources(generated,elf,('texture_readiness',))
     sources={f'unit_{x}.cpp':original[f'unit_{x}.cpp'].decode() for x in ('0001','0004','0005','0006','0007','0008','000C','0073','00B5')}
     header=('#include "ps2/generated.hpp"\n#include "at1_ui_screen.hpp"\n'
             '#include "at1_text_overlay.hpp"\n#include "at1_texture_labels.hpp"\n'
@@ -52,8 +52,7 @@ def system_sprite_player(tmp_path_factory):
         name=f'unit_{unit}.cpp'
         source=sources[name]
         if unit in ('0004','0005'):
-            source=screen.instrument_unit(name,source,data)
-            source=residency.instrument_unit(name,source,data)
+            source=screen.instrument_unit(name,ready[name],data)
         header+=consumer_unit(source,unit,ranges)
     header+=consumer_unit(emitted['unit_0073.cpp'].decode(),'0073',[(0x2cd43c,0x2cd860)])
     header+='}\n'

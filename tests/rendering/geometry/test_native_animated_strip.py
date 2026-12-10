@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pytest
+from native_compilation_fixture import planned_sources
 
 from retail_render_probe import build_probe, check_case, dispatch_body, load_stage, retail_inputs
 
@@ -12,11 +13,10 @@ ROOT=Path(__file__).resolve().parents[3]
 def strips(tmp_path_factory):
     raw, elf = retail_inputs()
     folder=tmp_path_factory.mktemp('animated-strip')
-    residency = load_stage('instrument_texture_residency_units').instrument_unit
     stage = load_stage('instrument_animated_strip_units')
     sources={name:(Path(raw)/f'unit_{name:04X}.cpp').read_text() for name in (0x1a,0xb,0x90)}
-    changed=stage.instrument_unit('unit_001A.cpp',sources[0x1a],Path(elf).read_bytes())
-    changed=residency('unit_001A.cpp',changed,Path(elf).read_bytes())
+    planned=planned_sources(raw,elf,('texture_readiness',))
+    changed=stage.instrument_unit('unit_001A.cpp',planned['unit_001A.cpp'],Path(elf).read_bytes())
     functions={kind:''.join(stage.block(text,a,b) for a,b,*_ in stage.SPANS)
                for kind,text in (('raw',sources[0x1a]),('native',changed))}
     first=sources[0xb].index('L_0012CB38:\n');last=sources[0xb].index('c.pc = t; return; }',first)+len('c.pc = t; return; }')

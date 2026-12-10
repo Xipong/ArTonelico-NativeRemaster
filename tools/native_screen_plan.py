@@ -256,6 +256,49 @@ def callback_rectangle(plan, image):
         plan.discard(pc, instruction(image, pc))
 
 
+# Only calls retained by live authors: retired author ranges have no image
+# readiness query. Raw C++ text is not the source of the resource decision.
+TEXTURE_TOUCH_SITES = tuple(sorted((pc, offset) for offset, sites in (
+    (60, (
+        0x113f84, 0x1145e8, 0x114888, 0x114b2c, 0x114d74, 0x115104, 0x1154ec,
+        0x115ad8, 0x119f9c, 0x120428, 0x120618, 0x1208a4, 0x120b64, 0x126704,
+        0x126a30, 0x127e7c, 0x128180, 0x128534, 0x12cef4, 0x135e58, 0x136018,
+        0x1625fc, 0x16bdac, 0x181b24, 0x181c10, 0x181e1c, 0x181f44, 0x1ccc98,
+        0x1ccd88, 0x2f2e70, 0x306828, 0x306c40,
+    )),
+    (64, (
+        0x1100d4, 0x111898, 0x111b84, 0x11213c, 0x1122e4, 0x156c04, 0x157230,
+        0x16951c,
+    )),
+) for pc in sites))
+TEXTURE_EVICTION_RANGE = (0x10d804, 0x10dd30)
+
+
+def texture_readiness(plan, image):
+    header = 'at1_texture_manager.hpp'
+    owner = 'ps2::at1_texture_manager::'
+    plan.retire(*TEXTURE_EVICTION_RANGE, retired='trap')
+    for pc, palette_offset in TEXTURE_TOUCH_SITES:
+        plan.discard(pc - 16, 0x8dcf0000)
+        plan.branch(pc - 12, 0x05e00006, header, owner + 'image_ready', 'word:14', invert=True)
+        for offset, expected in ((0, 0x0c043655), (4, 0x95c5001a), (8, 0x10000004)):
+            if instruction(image, pc + offset) != expected:
+                raise ValueError(f'texture residency source changed: {pc:08X}')
+        delay = instruction(image, pc + 12)
+        if delay == 0x8fa400f0:  # Reload the original author from the stack.
+            method, args = 'resume_image_from_stack', ('cpu',)
+        elif delay & ~(31 << 21) == 0x202d:  # daddu a0, rs, zero
+            method, args = 'resume_image_author', ('cpu', f'doubleword:{(delay >> 21) & 31}')
+        else:
+            raise ValueError(f'texture residency delay slot changed: {pc:08X}')
+        plan.replace(pc - 4, pc + 16, 0x95c40000, header, owner + method, *args,
+                     result=f'jump:{pc+28:08X}', budget=5)
+        palette = pc + palette_offset
+        plan.discard(palette, 0x8daf0004)
+        plan.branch(palette + 4, instruction(image, palette + 4),
+                    header, owner + 'palette_ready', 'word:13', invert=True)
+
+
 def capture_surfaces(plan, image):
     header, owner = 'at1_capture_source.hpp', 'ps2::at1_capture_source::'
     for first, last, method in (
@@ -290,3 +333,4 @@ def screen(plan, image):
     callback_rectangle(plan, image)
     screen_records(plan, image)
     capture_surfaces(plan, image)
+    texture_readiness(plan, image)
