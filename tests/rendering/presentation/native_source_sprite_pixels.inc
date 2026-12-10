@@ -522,7 +522,8 @@ static void retained_sprite_damage_pixels() {
         for (auto &action:scene->actions) {
             auto &draw=std::get<OwnedScene::Draw>(action);
             auto &run=draw.run;
-            auto setup=scene->setup_for(draw);
+            OwnedScene::RasterSetup setup;
+            std::ranges::copy(scene->setup_for(draw),setup.begin());
             setup[7]=0x44200;setup[48]=++ordinal==2 ? 91 : 43;setup[51]=0;
             draw.destination=true;
             run.look.ct24_depth_sprite=run.look.direct_color=false;

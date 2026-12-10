@@ -225,7 +225,9 @@ struct PhysicalPrefixCache {
             const auto &setup=scene.setup_for(draw);
             if (draw.self_source || draw.run.look.reads_fork_alpha || ((setup[0]&2u) && !draw.texture))return {};
             const auto vertices=raster.subspan(draw.run.first_vertex,draw.run.vertices);
-            key->screen.push_back({draw,setup,{vertices.begin(),vertices.end()}});
+            OwnedScene::RasterSetup words;
+            std::ranges::copy(setup,words.begin());
+            key->screen.push_back({draw,words,{vertices.begin(),vertices.end()}});
         }
         const auto same_start=[&](const Key &old) {
             return old && key->base==old->base && key->screen==old->screen;

@@ -260,7 +260,7 @@ scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &
     using scene_snapshot_batch::Rect;
     scene_snapshot_batch::DisjointRects damage;
     const auto matches=[&](const Draw &a,const Draw &b) {
-        if (!same_raster_state(a,b) || setup_for(a)!=prior.setup_for(b)) return false;
+        if (!same_raster_state(a,b) || !std::ranges::equal(setup_for(a),prior.setup_for(b))) return false;
         const auto left=std::span(raster_vertices()).subspan(a.run.first_vertex,a.run.vertices);
         const auto right=std::span(prior.raster_vertices()).subspan(b.run.first_vertex,b.run.vertices);
         return std::ranges::equal(left,right,[](const Vtx &x,const Vtx &y) {
