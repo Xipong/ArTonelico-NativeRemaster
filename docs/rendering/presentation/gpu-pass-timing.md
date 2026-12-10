@@ -31,6 +31,23 @@ journal per log. `AT1_VK_PASS_QUERIES` (8192 default, 65536 max) bounds one list
 `AT1_VK_PASS_MAX_SCOPES` (500000 default, 2000000 max) bounds retained scopes.
 `AT1_VK_PASS_FROM_SUBMIT`/`AT1_VK_PASS_TO_SUBMIT` select retained submissions.
 
+## Ordinary Field chart comparison
+
+`AT1_VK_FIELD_CHART=0` keeps GPU matrix composition for ordinary Field
+draws. The default admits larger meshes (at least 12 emitted vertices) or
+already changing poses with at least six vertices. Certified binary32
+matrix products occupy the existing billboard slot; authored pose data,
+material bindings and the 224-byte uniform ABI do not grow. Tiny held quads,
+special panorama/floor/particle programs and uncertain matrix products keep
+the general shader. A moving camera may still refresh a larger held pose's
+packed slice, so compare CPU recording/upload traffic as well as GPU timing.
+
+For a matched A/B, use the same PLAYER and driver, route and settings with
+the flag set to 0 and 1. Compare ordinary World graphics scopes and indirect
+culling, then total GPU work per present. Run the
+`native-field-chart` Vulkan fixture (also in `native-pc-materials`) for
+RGBA8, R32 and D32 equivalence independently of timing.
+
 ## Radeon and cache comparisons
 
 Build the PLAYER from the revision under test. On native Linux with the
