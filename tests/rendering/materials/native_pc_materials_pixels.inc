@@ -2498,8 +2498,8 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
                         need((prepared_vertex_draws[2]!=prepared_before)==(address==16),
                              "the prepared vertex buffer executes the admitted material mode");
                     need(world_stock_feedback_draws,"sampled ordered stock map material was drawn");
-                    need(bool(world_repeat_over_draws)==(address==16),
-                        "only exact bilinear repeat draws select the signed source-over program");
+                    need(bool(world_repeat_over_draws)==(address==16 && g_gpu.unlit_ordered_repeat_over),
+                        "only exact bilinear repeat draws select an available signed source-over program");
                     const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
                     const auto unlit_stock=std::exchange(g_gpu.unlit_ordered_stock,nullptr);
                     const auto general=render_map(true,false,false,false,false,{width,height},address);
