@@ -153,9 +153,9 @@ public:
     struct Reservation {
         Slot *target{};
         Fence completed{};
-        std::optional<std::int64_t> checked_time;
-        std::optional<Reuse> source_sample;
-        std::optional<Cached> cached;
+        std::optional<std::int64_t> checked_time{};
+        std::optional<Reuse> source_sample{};
+        std::optional<Cached> cached{};
     };
     std::optional<Reservation> reserve(Fence completed,auto &&make_group,bool allow_fixed_reuse=false) {
         if (!scene_ && !has_source())return {};
