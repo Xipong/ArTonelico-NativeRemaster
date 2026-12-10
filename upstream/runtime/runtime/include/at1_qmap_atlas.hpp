@@ -699,13 +699,13 @@ inline void prepare_field_record_basis(Cpu &c) {
     ld128(r[15].w[0]&~15u,r[6]);
     st128(r[Selected ? 19 : 17].w[0]&~15u,r[6]);
     publish_field_basis(c,Selected ? 17 : 19);
-    c.budget-=Selected ? 52 : 51;
+    c.budget-=Selected ? 50 : 51;
 }
 inline void prepare_field_list_basis(Cpu &c) {
-    publish_field_basis(c,22);c.budget-=16;
+    publish_field_basis(c,22);c.budget-=14;
 }
 inline void resume_field_list_basis(Cpu &c) {
-    publish_field_basis(c,22);c.budget-=16;
+    publish_field_basis(c,22);c.budget-=14;
 }
 
 // A room anchor projection is independent of the residency decision. Keep
@@ -1663,7 +1663,7 @@ inline void author_local_compact_plain_pair(Cpu &c) { // 0x161548
 // Kind 4's original initializer call and its resume edge stay in AOT.
 inline void author_local_compact_pair(Cpu &c) { // 0x161628
     write_local_compact_pair<16>(c);
-    c.budget-=42;
+    c.budget-=40;
 }
 
 inline void finish_local_compact_pair(Cpu &c) { // 0x1616D0

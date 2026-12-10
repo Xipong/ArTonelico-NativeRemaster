@@ -128,7 +128,7 @@ TEXTURE_LABEL_DEPENDENCIES = (
     'tools/native_ui_plan.py', 'tools/game_source_bindings.py',
     'config/game-bindings/slps-25604-ui.json',
     'tools/native_input_plan.py', 'tools/native_service_plan.py',
-    'tools/instrument_widescreen_units.py',
+    'tools/native_visual_plan.py',
     'tools/native_plan.py', 'tools/input_source_profiles.py',
 )
 

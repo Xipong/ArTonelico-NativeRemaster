@@ -156,6 +156,8 @@ public:
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t camp_timer_x(const Cpu &) noexcept;
+    void prepare_camp_timer(Cpu &) noexcept;
+    void observe_tiled_panel(const Cpu &, std::uint64_t) noexcept;
     // AFTER the unchanged original XYZ store. The source witness is independent
     // of the widescreen preference; placement belongs to the native renderer.
     // The pinned encounter caller prepares the whole family before entering
@@ -169,6 +171,7 @@ public:
     // End of the synchronous list call, while all of its tail stores are
     // still unsubmitted; a yielded or incomplete invocation cannot commit.
     void finish_prepared_encounter(Cpu &);
+    void prepare_encounter_fill(Cpu &, unsigned depth);
     // Exact type-0 AT_ENCOUNT leaf. Material setup, queue reservation and any
     // yield already happened on the retail route; a refusal writes nothing.
     void submit_screen(Cpu &,screen_source::Draw &);

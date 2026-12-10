@@ -8,10 +8,10 @@ from aot_stage import ELF_VMA_BIAS, plain_path, read_inputs, retail_elf_binding,
 
 
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
-                    'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio', 'texture_label', 'save_backgrounds')
+                    'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio', 'texture_label', 'save_backgrounds', 'widescreen')
 PLANNED_STAGES = (*GENERATED_STAGES, 'menu_keyboard')
 PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
-                'tools/native_ui_plan.py', 'tools/native_audio_plan.py')
+                'tools/native_ui_plan.py', 'tools/native_audio_plan.py', 'tools/native_visual_plan.py')
 TEXT_WORDS = {
     0x195d74: 0x27bdfed0, 0x196014: 0x24020001, 0x1321d4: 0x01cf7021,
     0x132cd8: 0x01af6821, 0x13f2e8: 0xae300040, 0x13f444: 0x27bdffe0,
@@ -175,6 +175,9 @@ def plan_for(modes, image, *, stages):
         elif mode == 'save_backgrounds':
             from native_ui_plan import save_backgrounds
             record = save_backgrounds(plan, image)
+        elif mode == 'widescreen':
+            from native_visual_plan import widescreen
+            record = widescreen(plan, image, stages=stages)
         else:
             raise ValueError('unknown native plan: ' + mode)
         hooks = {}

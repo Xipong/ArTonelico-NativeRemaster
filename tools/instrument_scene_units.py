@@ -6,6 +6,7 @@ their original ordered continuations.
 """
 from aot_stage import sha, source_block as block
 import re
+from aot_stage import original_unit as _raw_unit
 
 
 # Source camera pose is captured from the original temporary camera-world
@@ -187,8 +188,7 @@ def instrument_sprite_capture(source,owner):
     row=next(row for row in SPRITE_SPANS if row[0]==owner)
     original = source
     if 'native_sprite_visible' in original:
-        import instrument_widescreen_units as wide
-        original = wide.visibility_original(original, owner)
+        original = _raw_unit(owner, original)
     if owner == 'unit_0009.cpp':
         for pc,hook in ACTOR_SCENE_HOOKS.items():
             anchor=f'L_{pc:08X}:\n'
@@ -501,8 +501,7 @@ def instrument_qmap_atlas(source, image=None):
         raise ValueError('already Qmap atlas instrumented')
     pinned = source
     if '.observe_q38(' in source:
-        from instrument_widescreen_units import q38_sprite_original
-        pinned = q38_sprite_original(source)
+        pinned = _raw_unit('unit_0017.cpp', source)
     for lo, hi, entry, aot, elf in QMAP_SPANS:
         if (image is not None and sha(image.read(lo, hi - lo)) != elf or source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')

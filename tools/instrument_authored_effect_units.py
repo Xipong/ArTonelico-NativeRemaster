@@ -14,7 +14,6 @@ from pathlib import Path
 from struct import unpack
 
 from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
-from instrument_widescreen_units import VISIBILITY_SITES, sprite_visibility_rejection
 import instrument_glyph_cache_units as glyph_cache
 
 HIP_SDK_UNIT = 'unit_008B.cpp'
