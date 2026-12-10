@@ -161,7 +161,7 @@ bool init_scene(Context &ctx) {
     release_idle_source_snapshots();
     LV.replay_scratch={}; LV.source_replay.reset();
     LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};LV.world_vertex_pages={};
-    LV.world_images.clear();LV.world_image_cursor={};
+    LV.world_images.clear();LV.world_image_cursor={};LV.hse_morph_atlases.clear();
     LV.ctx = ctx;
     g_gpu.ctx = &LV.ctx;
     g_native_color_state=at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_DynamicColorState);

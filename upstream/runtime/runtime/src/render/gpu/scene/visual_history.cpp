@@ -141,6 +141,80 @@ std::shared_ptr<const OwnedScene::CanvasEvents> OwnedScene::canvas_event(
     return std::shared_ptr<const CanvasEvents>(std::move(events));
 }
 
+namespace {
+std::shared_ptr<const OwnedScene::HseMorphFrames> prepare_hse_morph(
+        const std::shared_ptr<const WorldInstance> &old,const std::shared_ptr<const WorldInstance> &next) {
+    if(!visual_state::animation_transitions_enabled() || !LV.ctx.device || !old || !next ||
+       !old->material || old->material!=next->material || old->mesh!=next->mesh ||
+       old->sampled_surface || next->sampled_surface || old->texture || next->texture)return {};
+    const auto &a=old->source.object,&b=next->source.object;
+    const auto &material=*old->material;
+    if(!a.actor_local_revision || b.actor_previous_revision!=a.actor_local_revision ||
+       a.actor_local_revision==b.actor_local_revision || a.instance!=b.instance ||
+       a.lifetime!=b.lifetime || a.actor_opacity!=b.actor_opacity || a.tex0!=b.tex0 ||
+       a.image_source!=b.image_source || a.palette_source!=b.palette_source ||
+       a.uv_transform==b.uv_transform || a.program || b.program || a.animation || b.animation ||
+       material.replacement || material.atlas_taps || material.qmap_chart ||
+       old->source.native_image!=next->source.native_image || !material.native_image)return {};
+    const auto &image=*material.native_image;
+    const auto &words=material.setup;
+    const auto &raster=material.authored;
+    // The synthesized atlas has the original sampling dimensions and GS
+    // alpha domain. Keep special address modes, HD overrides, mip chains,
+    // alpha/depth side effects and surface readers on their original path.
+    if(!image.palette || image.levels!=1 || !image.images[0] || image.width>256 || image.height>256 ||
+       (words[0]&(2u|16u))!=(2u|16u) || words[52] ||
+       (words[41]&~(4u|32u|262144u|1048576u)) ||
+       ((words[7]>>24)&3u)>1 || ((words[7]>>26)&3u)>1 ||
+       !qmap_alpha_support::zero_opacity_is_inert(raster))return {};
+    const auto cell=[](const scene_source::Vector &uv)->std::optional<::at1::hse_morph::Cell> {
+        for(float value:uv)if(!(value>=0.f && value<=256.f) || std::floor(value)!=value)return {};
+        return ::at1::hse_morph::Cell{unsigned(uv[2]),unsigned(uv[3]),unsigned(uv[0]),unsigned(uv[1])};
+    };
+    const auto ca=cell(a.uv_transform),cb=cell(b.uv_transform);
+    if(!ca || !cb)return {};
+    const SceneWork::HseMorphKey key{image.decoded_key(),*ca,*cb};
+    auto &cache=LV.hse_morph_atlases;
+    auto found=std::ranges::find(cache,key,&SceneWork::HseMorphEntry::key);
+    if(found!=cache.end()) {
+        // Bounded LRU, including rejected pairs. Repeated loops never
+        // decode, compare, warp or upload the same resident pair again.
+        std::rotate(found,found+1,cache.end());
+    } else {
+        SceneWork::HseMorphEntry entry{key,{},{}};
+        try {
+            const auto decoded=native_image::decode(*image.images[0],image.palette.get(),
+                std::uint64_t(image.texa&255u)|(std::uint64_t((image.texa>>8)&255u)<<32),
+                image.aem,image.width,image.height,image.palette_format,image.palette_first);
+            if(decoded)if(auto atlas=::at1::hse_morph::prepare(*decoded,image.width,image.height,*ca,*cb)) {
+                auto texture=make_sampled_texture(LV.ctx.device,At1VkTextureFormat_RGBA8Unorm,image.width,image.height,1);
+                upload_sampled_texture(LV.ctx.device,texture->texture,0,image.width,image.height,atlas->words);
+                texture->alpha=pc_material::alpha_range(atlas->words,&texture->binary_level_zero);
+                texture->bytes=atlas->words.size()*sizeof(std::uint32_t);
+                entry.texture=std::move(texture);entry.origin=atlas->origin;
+            }
+        } catch(const std::exception &) {
+            // The optional experiment never makes an original cel fail
+            // admission solely because a generated image could not exist.
+        }
+        if(cache.size()>=32)cache.erase(cache.begin());
+        cache.push_back(std::move(entry));
+    }
+    const auto &atlas=cache.back();
+    if(!atlas.texture)return {};
+    auto frames=std::make_shared<OwnedScene::HseMorphFrames>();
+    for(unsigned phase=0;phase<3;++phase) {
+        auto frame=std::make_shared<WorldInstance>(*old);
+        frame->texture=atlas.texture;
+        frame->visual_morph_id=atlas.texture->content_id;
+        frame->source.object.uv_transform[2]=float(atlas.origin[phase][0]);
+        frame->source.object.uv_transform[3]=float(atlas.origin[phase][1]);
+        (*frames)[phase]=std::move(frame);
+    }
+    return frames;
+}
+} // namespace
+
 void OwnedScene::publish_events(std::int64_t game_ns) {
     if(game_ns<0)throw std::runtime_error("Visual owner publication has no game time");
     // The marker schedules the visual roster. The ordered source tape
@@ -214,8 +288,12 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 }
                 std::shared_ptr<const WorldResourceEvent> history;
                 for(auto it=retained.rbegin();it!=retained.rend();++it)
-                    history=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{(*it)->value,(*it)->activation_ns,std::move(history)});
-                world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,std::move(history)});
+                    history=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{
+                        (*it)->value,(*it)->activation_ns,std::move(history),(*it)->morph});
+                const auto morph=history && history->activation_ns<game_ns ?
+                    prepare_hse_morph(history->value,world->object) : nullptr;
+                world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{
+                    world->object,game_ns,std::move(history),morph});
             }
         }
         LV.visual_roster.insert_or_assign(key,SceneWork::VisualRosterEntry{*world,i,revision});

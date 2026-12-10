@@ -707,7 +707,7 @@ void scene_world_draw(SceneWorldDraw draw) {
 #endif
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
-    instance->texture.reset();
+    instance->texture.reset();instance->visual_morph_id=0;
     if(object.program) {
         instance->program_state=world_model_uniform({object,object.source.camera});
         // A queued native UV dependency resolves before this node is encoded.

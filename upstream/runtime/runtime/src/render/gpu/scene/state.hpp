@@ -324,6 +324,20 @@ struct SceneWork {
     };
     std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
     WorldImageKey world_image_cursor{};
+    // Only completed texture pairs are cached. Every retained visual event
+    // has its own lease. 32 entries cap resident morph atlas retention at
+    // 8 MiB (256x256 RGBA8 each), including cached refusals.
+    struct HseMorphKey {
+        native_image::Texture::Key image;
+        ::at1::hse_morph::Cell from,to;
+        bool operator==(const HseMorphKey &) const=default;
+    };
+    struct HseMorphEntry {
+        HseMorphKey key;
+        std::shared_ptr<DecodedTexture> texture;
+        std::array<std::array<unsigned,2>,3> origin{};
+    };
+    std::vector<HseMorphEntry> hse_morph_atlases;
     std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,world_vertex_pages;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;

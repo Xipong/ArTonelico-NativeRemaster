@@ -44,7 +44,7 @@ void scene_reset(bool source_replaced) {
     if(source_replaced) {
         live::LV.world_resources.clear();live::LV.world_states.clear();
         live::world_geometry_pages.reset();live::world_index_streams={};
-        live::LV.world_images.clear();live::LV.world_image_cursor={};
+        live::LV.world_images.clear();live::LV.world_image_cursor={};live::LV.hse_morph_atlases.clear();
         live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
         live::world_materials.reset();
         live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};live::LV.world_vertex_pages={};
@@ -515,7 +515,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
     LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.sealed_motion.reset();
-    LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
+    LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear(); LV.hse_morph_atlases.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};LV.world_vertex_pages={};
     reset_physical_prefix();
     LV.capture_receipt.reset();

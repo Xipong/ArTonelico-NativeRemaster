@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world.hpp"
+#include "at1/hse_morph.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -187,10 +188,12 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             return {event.ink,event.bounds};
         }
     };
+    using HseMorphFrames=std::array<std::shared_ptr<const WorldInstance>,3>;
     struct WorldResourceEvent {
         std::shared_ptr<const WorldInstance> value;
         std::int64_t activation_ns{};
         std::shared_ptr<const WorldResourceEvent> previous;
+        std::shared_ptr<const HseMorphFrames> morph{};
     };
     using WorldLifetime=visual_state::WorldLifetime;
     struct World {
@@ -236,7 +239,15 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 if(const auto *prior=prior_at(time_ns)) {
                     event=prior->resources.get();value=prior->object.get();
                 }
-            while(event && time_ns<event->activation_ns && event->previous)event=event->previous.get();
+            const WorldResourceEvent *next=nullptr;
+            while(event && time_ns<event->activation_ns && event->previous) {
+                next=event;event=event->previous.get();
+            }
+            if(next && next->morph && visual_state::smooth_animation_transitions()) {
+                const auto begin=std::max(event->activation_ns,next->activation_ns-visual_state::tick_ns);
+                const auto phase=::at1::hse_morph::phase(begin,next->activation_ns,time_ns);
+                if(phase)return *(*next->morph)[phase-1];
+            }
             return event ? *event->value : *value;
         }
     };

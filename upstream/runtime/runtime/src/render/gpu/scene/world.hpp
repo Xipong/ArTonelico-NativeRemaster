@@ -612,6 +612,7 @@ struct WorldInstance {
     // The paint owns exact sampled color; the cached material owns only its chart.
     SceneColorRead sampled_surface;
     std::shared_ptr<DecodedTexture> texture;
+    std::uint64_t visual_morph_id{}; // derived atlas identity, never an authored source
     const std::shared_ptr<DecodedTexture> &sampled_texture() const {
         return texture ? texture : material->texture;
     }

@@ -13,9 +13,12 @@ bool same_rigid_world_chart(const WorldInstance &,const WorldInstance &);
 void sample_hse_bridge(scene_source::WorldSample &pose,const OwnedScene::World &world,
                        const WorldInstance &node,std::int64_t time) {
     if(world.lifetime && !visual_state::world_visible(world.lifetime,time))return;
-    const auto &old=node.source.object;
     for(auto at=world.resources.get();at && at->previous;at=at->previous.get()) {
-        if(at->previous->value.get()!=&node)continue;
+        const auto &previous=*at->previous->value;
+        const bool morphed=at->morph && std::ranges::any_of(*at->morph,
+            [&](const auto &frame){return frame.get()==&node;});
+        if(&previous!=&node && !morphed)continue;
+        const auto &old=previous.source.object;
         const auto &next=*at->value;
         const auto &target=next.source.object;
         const auto begin=std::max(at->previous->activation_ns,at->activation_ns-visual_state::tick_ns);
@@ -23,10 +26,11 @@ void sample_hse_bridge(scene_source::WorldSample &pose,const OwnedScene::World &
            target.actor_previous_revision!=old.actor_local_revision ||
            target.actor_local_revision==old.actor_local_revision ||
            target.instance!=old.instance || target.lifetime!=old.lifetime ||
-           target.actor_opacity!=old.actor_opacity || target.uv_transform!=old.uv_transform ||
+           target.actor_opacity!=old.actor_opacity ||
+           (target.uv_transform!=old.uv_transform && !at->morph) ||
            target.tex0!=old.tex0 || target.image_source!=old.image_source ||
            target.palette_source!=old.palette_source ||
-           !same_rigid_world_chart(node,next))return;
+           !same_rigid_world_chart(previous,next))return;
         const auto phase=float(double(time-begin)/double(at->activation_ns-begin));
         // Pure translation does not need transform decomposition.
         if(pose.model[0]==target.model[0] && pose.model[1]==target.model[1] && pose.model[2]==target.model[2]) {
@@ -258,7 +262,10 @@ std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sam
          node.sampled_surface ? node.sampled_surface.generation : 0,program ? XXH3_64bits(program,sizeof(*program)) : 0},
         node.source.object.source.local,sample.pose,sample.camera.view,sample.camera.projection,
         std::uint32_t(bool(node.sampled_surface))};
-    return XXH3_64bits(&inputs,sizeof(inputs));
+    const auto digest=XXH3_64bits(&inputs,sizeof(inputs));
+    if(!node.visual_morph_id)return digest;
+    const std::array derived{digest,node.visual_morph_id};
+    return XXH3_64bits(derived.data(),sizeof(derived));
 }
 
 void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &target) const {

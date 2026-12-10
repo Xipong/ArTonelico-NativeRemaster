@@ -211,6 +211,18 @@ struct ActorState {
         };
         return unique(common_group) && unique(edit.group);
     }
+    bool compatible_morph_part(unsigned ordinal,const Parameters &old,const Parameters &next) const {
+        // Initially admit only a single-part cel in each group. This avoids
+        // inventing correspondences between limbs that swap draw ordinals.
+        if(!edit.adjacent || ordinal || !common_group || !edit.group ||
+           common_group->size()!=1 || edit.group->size()!=1 || old.sprites!=next.sprites)return false;
+        auto before=common_group->front(),after=edit.group->front();
+        before.offset=after.offset=0;
+        const auto &a=old.part,&b=next.part;
+        return before==a && after==b && a.flags==b.flags && a.size_flags==b.size_flags &&
+            a.image==b.image && a.width==b.width && a.height==b.height &&
+            (a.u!=b.u || a.v!=b.v);
+    }
     void publish_state(scene_source::VisualTime time,bool parent_changed=false,bool commit_parts=true) {
         if(!parent_changed && (!commit_parts || !parts_dirty))return;
         const auto prior=updates->lease();
@@ -366,8 +378,9 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
             // cel. Texture/palette/material leases are checked by the
             // renderer before using it. The original chart remains exact.
             updated.actor_previous_revision=draw.geometry && updated.geometry==draw.geometry &&
-                updated.uv_transform==draw.uv_transform &&
-                actor.compatible_cel_part(ordinal,node.parameters,source) ? draw.actor_local_revision : 0;
+                ((updated.uv_transform==draw.uv_transform &&
+                  actor.compatible_cel_part(ordinal,node.parameters,source)) ||
+                 actor.compatible_morph_part(ordinal,node.parameters,source)) ? draw.actor_local_revision : 0;
             updated.actor_local_revision=++actor.next_local_revision;
             node.visual.reset();
         }
