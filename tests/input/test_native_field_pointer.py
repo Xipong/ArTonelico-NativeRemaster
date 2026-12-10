@@ -1,39 +1,40 @@
 """Field click-to-walk admission, projection, and original sweep hand-off."""
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
-import subprocess
 
 import pytest
-from aot_slices import block, unit_file
+from aot_slices import block, emit_fixture, unit_file
+from native_fixture_build import NativeProgram, SANITIZERS, run_native
 from native_compilation_fixture import compilation
 
 ROOT = Path(__file__).resolve().parents[2]
 INCLUDE = ROOT / 'upstream/runtime/runtime/include'
 
-def cpp_consumer(src, tmp_path, *args, avx=False, name=None, extra_sources=()):
-    compiler = shlex.split(os.environ['CXX']) if os.environ.get('CXX') else [shutil.which('g++') or shutil.which('clang++')]
-    assert compiler[0], 'C++20 compiler required'
-    if avx:
-        # The original production VU helper uses GCC AVX2 intrinsics when
-        # building with GCC rather than Clang; avoid unhandled generic builtin.
+def build_consumer(src, tmp_path, *, avx=False, extra_sources=()):
+    compiler = os.getenv('CXX') or shutil.which('g++') or shutil.which('clang++')
+    assert compiler, 'C++20 compiler required'
+    flags = ['-O1', '-g', '-Wno-attributes', *SANITIZERS]
+    if avx and 'clang' not in Path(shlex.split(compiler)[0]).name:
         cpuinfo = Path('/proc/cpuinfo')
-        if 'clang' not in Path(compiler[0]).name:
-            if not cpuinfo.is_file() or not re.search(r'\bavx2\b',cpuinfo.read_text()):
-                pytest.skip('retail VU AOT oracle requires Clang or a GCC AVX2 host')
-            compiler += ['-mavx2']
-    out = tmp_path / (name or src.stem)
-    subprocess.run([*compiler, '-std=c++20','-O1','-g','-Wno-attributes',
-                    '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-                    '-I'+str(ROOT/'native'),'-I'+str(INCLUDE),'-I'+str(ROOT/'upstream/runtime/engine/include'),
-                    str(src), *extra_sources, '-o',str(out)],
-                   check=True,timeout=120)
-    subprocess.run([str(out),*map(str,args)],check=True,timeout=30,
-                   env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+        if not cpuinfo.is_file() or not re.search(r'\bavx2\b', cpuinfo.read_text()):
+            pytest.skip('retail VU AOT oracle requires Clang or a GCC AVX2 host')
+        flags.append('-mavx2')
+    program = NativeProgram((src, *extra_sources), compiler=compiler, flags=tuple(flags),
+                            includes=(tmp_path, 'native', INCLUDE, 'upstream/runtime/engine/include'))
+    return program.build(tmp_path / src.stem)
+
+
+def run_consumer(binary, *args):
+    run_native(binary, *args, environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+
+
+def cpp_consumer(src, tmp_path, *args, **kwargs):
+    run_consumer(build_consumer(src, tmp_path, **kwargs), *args)
+
 
 @pytest.mark.parametrize('name',('native_field_grid_cpu','native_field_floor_picker_cpu','native_field_pointer_cpu'))
 def test_field_portable(tmp_path,name):
@@ -48,63 +49,55 @@ def part(source, lo, hi):
 def private_inputs():
     elf = os.environ.get('AT1_ELF') or os.environ.get('AT1_RETAIL_ELF')
     raw = os.environ.get('AT1_GENERATED')
-    if not elf or not raw: pytest.skip('provide pinned AT1_ELF and AT1_GENERATED')
+    if not elf or not raw or not os.environ.get('AT1_TRANSLATOR') or not os.environ.get('AT1_ENTRIES'):
+        pytest.skip('provide pinned retail translation inputs')
     elf, raw = Path(elf), Path(raw)
     assert sha(elf.read_bytes()) == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
     return elf,raw
 
-def test_field_retail_decoder(tmp_path):
-    elf,raw=private_inputs()
-    data=(raw/'unit_0029.cpp').read_bytes()
-    assert sha(data)=='9ba2558116a4200343620d1ae5c80fe4cf4f5d6681d496c8540a87353eb147bc'
-    s=data.decode()
-    shape=part(s,0x1a69a8,0x1a6f50)
-    edge,=[line for line in shape.splitlines() if 'entries_0029' in line]
-    cases=''.join(f'case 0x{l}:goto L_{l};' for l in re.findall(r'^L_([A-F0-9]+):',shape,re.M))
-    # The same original jump-table RAM load precedes bounded local dispatch.
-    shape=shape.replace(edge,'switch(c.r[15].w[0]){'+cases+'default:throw std::runtime_error("out of shape closure");}')
-    template=(ROOT/'tests/native_field_grid_oracle.cpp.in').read_text()
-    src=tmp_path/'field-grid-retail.cpp'
-    src.write_text(template.replace('@HEIGHT@',part(s,0x1a6320,0x1a64f4)).replace('@SHAPE@',shape))
-    cpp_consumer(src,tmp_path,elf)
-
-
-def test_field_collision_retail_queries(tmp_path):
+@pytest.fixture(scope='module')
+def terrain(tmp_path_factory):
     elf, raw = private_inputs()
-    product = compilation('resource', raw=raw, elf=elf)
-    original = product.original['unit_0027.cpp'].decode()
-    assert b'at1_field_collision_source::point_height' in product.files['unit_0027.cpp']
-    height = part((raw / 'unit_0029.cpp').read_text(), 0x1A6320, 0x1A64F4)
-    queries = part(original, 0x19F818, 0x19FBA8)
-    template = (ROOT / 'tests/input/field_collision_oracle.cpp.in').read_text()
-    src = tmp_path / 'field-collision-retail.cpp'
-    src.write_text(template.replace('@HEIGHT@', height).replace('@QUERIES@', queries))
-    cpp_consumer(src, tmp_path, elf)
+    assert sha((raw / 'unit_0029.cpp').read_bytes()) == '9ba2558116a4200343620d1ae5c80fe4cf4f5d6681d496c8540a87353eb147bc'
+    directory = tmp_path_factory.mktemp('terrain')
+    height = (0x1a6320, 0x1a64f4)
+    emit_fixture(directory, {
+        'height': [height], 'shape': [(0x1a69a8, 0x1a6f50)],
+        'query': [(0x19f818, 0x19fba8), height],
+    }, namespace='original', boundary='unexpected', elf=elf)
+    binary = build_consumer(Path(__file__).with_name('field_terrain.cpp'), directory)
+    return lambda probe: run_consumer(binary, probe, elf)
 
 
-def test_field_collision_retail_support(tmp_path):
+@pytest.fixture(scope='module')
+def vectors(tmp_path_factory):
     elf, raw = private_inputs()
-    product = compilation('resource', raw=raw, elf=elf)
-    original = product.original['unit_0029.cpp'].decode()
-    assert b'at1_field_collision_source::support' in product.files['unit_0029.cpp']
-    source = ''.join(part(original, lo, hi) for lo, hi in (
-        (0x1A5E74, 0x1A6010), (0x1A6060, 0x1A64F4), (0x1A6668, 0x1A76BC),
-    ))
-    cases = ''.join(f'case 0x{label}: goto L_{label};\n'
-                    for label in re.findall(r'^L_([0-9A-F]{8}):', source, re.MULTILINE))
-    source, jumps = re.subn(r'^    \{ const std::uint32_t t = c\.r\[15\].w\[0\];.*entries_0029.*$',
-                           '    c.pc = c.r[15].w[0]; goto shape_dispatch;', source, flags=re.MULTILINE)
-    assert jumps > 2
-    source += 'shape_dispatch:\n    switch (c.pc) {\n' + cases + \
-        'default: throw std::runtime_error("unexpected source shape dispatch");\n}\n'
-    angle = part((raw / 'unit_00B2.cpp').read_text(), 0x3CB078, 0x3CB090)
-    math = (raw / 'unit_00B3.cpp').read_text()
-    trig = part(math, 0x3CCD58, 0x3CD168) + part(math, 0x3CE258, 0x3CE338)
-    src = tmp_path / 'field-support-retail.cpp'
-    template = (ROOT / 'tests/input/field_support_oracle.cpp.in').read_text()
-    src.write_text(template.replace('@FIELD_SOURCE@', source).replace('@ANGLE_WRAPPER@', angle)
-                   .replace('@TRIGONOMETRY@', trig))
-    cpp_consumer(src, tmp_path, elf, avx=True)
+    assert sha((raw / 'unit_0016.cpp').read_bytes()) == '6eee63d10c1166845049a93a5105f2ebc3b9572163a8fded4add17bebfe8e9af'
+    assert sha((raw / 'unit_0030.cpp').read_bytes()) == 'd909a16d6d746e0607a147eafe6e500b26e5c39a72938d0ff12cd48b44f81441'
+    directory = tmp_path_factory.mktemp('vectors')
+    emit_fixture(directory, {
+        'support': [(0x1a5e74, 0x1a6010), (0x1a6060, 0x1a64f4), (0x1a6668, 0x1a76bc),
+                    (0x3cb078, 0x3cb090), (0x3ccd58, 0x3cd168), (0x3ce258, 0x3ce338)],
+        'project': [(0x15873c, 0x15884c)],
+        'step': [(0x1c1548, 0x1c15a4)],
+    }, namespace='original', boundary='step_boundary', elf=elf)
+    binary = build_consumer(Path(__file__).with_name('field_vectors.cpp'), directory, avx=True)
+    return lambda probe: run_consumer(binary, probe, elf)
+
+
+def test_field_retail_decoder(terrain):
+    terrain('decoder')
+
+
+def test_field_collision_retail_queries(terrain):
+    assert b'at1_field_collision_source::point_height' in compilation('resource', elf=private_inputs()[0]).files['unit_0027.cpp']
+    terrain('queries')
+
+
+def test_field_collision_retail_support(vectors):
+    assert b'at1_field_collision_source::support' in compilation('resource', elf=private_inputs()[0]).files['unit_0029.cpp']
+    vectors('support')
+
 
 def test_retail_room_object_membership(tmp_path):
     elf, raw = private_inputs()
@@ -221,14 +214,9 @@ def test_retail_field_movement(tmp_path, hotaru):
     cpp_consumer(src, tmp_path, elf, *extra_args, avx=True, extra_sources=extra_sources)
 
 
-def test_field_retail_projection(tmp_path):
-    _,raw=private_inputs()
-    data=(raw/'unit_0016.cpp').read_bytes()
-    assert sha(data)=='6eee63d10c1166845049a93a5105f2ebc3b9572163a8fded4add17bebfe8e9af'
-    template=(ROOT/'tests/native_field_projection_oracle.cpp.in').read_text()
-    src=tmp_path/'field-projection-retail.cpp'
-    src.write_text(template.replace('@PROJECTION@',part(data.decode(),0x15873c,0x15884c)))
-    cpp_consumer(src,tmp_path,avx=True)
+def test_field_retail_projection(vectors):
+    vectors('projection')
+
 
 def test_field_retail_binding(tmp_path):
     elf,raw=private_inputs()
@@ -246,11 +234,5 @@ def test_field_retail_binding(tmp_path):
     assert hooks['00199650']['result']=='jump:00199754'
     assert_raw_mutations_rejected(tmp_path,[('unit_0030.cpp',product.original['unit_0030.cpp']+b'\n')],raw=raw,elf=elf)
 
-def test_field_retail_motion_call(tmp_path):
-    _,raw=private_inputs()
-    data=(raw/'unit_0030.cpp').read_bytes()
-    assert sha(data)=='d909a16d6d746e0607a147eafe6e500b26e5c39a72938d0ff12cd48b44f81441'
-    template=(ROOT/'tests/native_field_move_oracle.cpp.in').read_text()
-    src=tmp_path/'field-move-retail.cpp'
-    src.write_text(template.replace('@STEP@',part(data.decode(),0x1c1548,0x1c15a4)))
-    cpp_consumer(src,tmp_path,avx=True)
+def test_field_retail_motion_call(vectors):
+    vectors('motion')

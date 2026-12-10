@@ -1,40 +1,20 @@
-#include "ps2/fpu.hpp"
-#include "ps2/memory.hpp"
-#include "at1_field_collision.hpp"
-namespace ps2 { inline void set32(Reg128 &r,std::uint32_t x){r.sd[0]=static_cast<std::int32_t>(x);} }
-#include <bit>
-#include <algorithm>
-#include <cmath>
-namespace ps2 { inline void fpu_compare(Cpu &c,bool pred){if(pred)c.fcr31|=kFpuCondition;else c.fcr31&=~kFpuCondition;} }
-#include <fstream>
-#include <iostream>
-#include <stdexcept>
-#include <vector>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected I/O read"); }
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected I/O write"); }
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
+#include "field_terrain.hpp"
+
+void unexpected(Cpu&, unsigned pc, unsigned) {
+    throw std::runtime_error("unexpected terrain target " + std::to_string(pc));
 }
-using namespace ps2;
-void check(bool ok,const char*reason){if(!ok)throw std::runtime_error(reason);}
-void height(Cpu&c){
-@HEIGHT@
-}
-void shape(Cpu&c){
-@SHAPE@
-}
+
+#include "fixture.hpp"
+
+namespace footprint {
+using namespace original;
+
 constexpr std::uint32_t Stack=0x1e00000, Rec=0x1600000, Verts=Rec+16, Count=Rec+80, P=Rec+96, Ret=0x140180;
 std::uint32_t bits(float f){return std::bit_cast<std::uint32_t>(f);}
 float readf(std::uint32_t a){return std::bit_cast<float>(ld32(a));}
 Cpu cpu(){Cpu c{};c.r[29].w[0]=Stack;c.r[31].w[0]=Ret;return c;}
 bool close(double a,double b){return std::abs(a-b)<0.005;}
-int main(int n,char**argv){
-    check(n==2,"ELF required");
-    std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> e((std::istreambuf_iterator<char>(f)),{});
-    check(e.size()==9974324,"ELF size");
-    std::copy_n(e.begin()+0x1000,9938616,g_ram+0x100000);
+void run() {
     const double cell=readf(0xa788d4), height_unit=readf(0xa788dc);
     unsigned count=0;
     for(unsigned mode=0;mode<8;++mode)for(unsigned kind=0;kind<21;++kind){
@@ -78,4 +58,61 @@ int main(int n,char**argv){
         }
     }
     std::cout<<"PASS: "<<count<<" original floor height queries, 168 original footprint decodes. Synthetic descriptors; no live map."<<std::endl;
+}
+}
+
+namespace terrain {
+void queries() {
+    st32(Map, 1 | (Width << 16) | (Width << 24));
+    st32(Map+12, Cells);
+    set_cell(0,0,{{0,0,0},{0x20,1,1},{0x40,10,10},{1,5,5}});
+    set_cell(1,0,{{0x80 | 17,3,7},{0,10,10}});
+    set_cell(0,1,{{18,0,7},{0,10,10}});
+    set_cell(1,1,{{0x60 | 19,7,3},{12,6,6}});
+    set_cell(2,2,{{20,4,0},{31,0,5}});
+    at1_field_collision_source::publish(Map);
+
+    for (const float x : {-2.0f,-0.5f,0.0f,0.5f,1.0f,1.25f,1.75f,2.25f,2.75f,3.0f,4.0f}) {
+        for (const float z : {-1.0f,-0.25f,0.0f,0.25f,0.75f,1.0f,1.25f,2.25f,2.75f,3.0f,4.0f}) {
+            for (const float y : {-2.0f,0.0f,1.0f,2.5f,4.0f,6.0f,8.0f,10.0f,255.0f}) {
+                for (unsigned kind = 0; kind < 2; ++kind) {
+                    auto stock = cpu();
+                    stock.f[12] = std::bit_cast<std::uint32_t>(x);
+                    stock.f[13] = std::bit_cast<std::uint32_t>(z);
+                    stock.f[14] = std::bit_cast<std::uint32_t>(y);
+                    auto native = stock;
+                    original::query(stock, kind == 0 ? 0x19f818 : 0x19f980);
+                    at1_field_collision_source::point_height(native, kind == 0);
+                    check(stock.pc == Return && native.pc == Return, "point height return");
+                    check(stock.f[0] == native.f[0], "native point height changed retail output");
+                }
+            }
+        }
+    }
+
+    for (int x = -1; x <= 4; ++x) for (int z = -1; z <= 4; ++z) {
+        for (int lower = -1; lower <= 12; ++lower) for (int upper = lower; upper <= 13; ++upper) {
+            auto stock = cpu();
+            stock.r[5].sd[0] = x;
+            stock.r[6].sd[0] = z;
+            stock.r[7].sd[0] = lower;
+            stock.r[8].sd[0] = upper;
+            auto native = stock;
+            original::query(stock, 0x19fac4);
+            at1_field_collision_source::obstacle(native);
+            check(stock.pc == Return && native.pc == Return && stock.r[2].d[0] == native.r[2].d[0],
+                  "native obstacle result changed retail output");
+        }
+    }
+    std::cout << "PASS authored-cell queries match retail point height and obstacle results\n";
+}
+}
+
+int main(int argc, char** argv) {
+    check(argc == 3, "expected oracle and retail ELF");
+    ee_fixture::load_retail_payload(argv[2], g_ram, 9974324);
+    const std::string_view probe = argv[1];
+    if (probe == "decoder") footprint::run();
+    else if (probe == "queries") terrain::queries();
+    else throw std::runtime_error("unknown terrain oracle");
 }
