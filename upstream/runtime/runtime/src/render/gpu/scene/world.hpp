@@ -373,8 +373,15 @@ struct WorldImage {
 struct WorldMaterialPlan {
     pc_material::Material material;
     std::optional<pc_material::Proof> proof;
+    // Borrowed from g_gpu.pc_pipelines. Every plan retires with its material
+    // before the device clears that cache.
     mutable std::array<std::array<At1VkRenderPipeline,4>,world_path_count> pipelines{};
     mutable std::array<At1VkRenderPipeline,4> paired_repeat{};
+    // Ordered coverage first pass, by [path][floating_input][repeat].
+    mutable std::array<std::array<std::array<At1VkRenderPipeline,2>,2>,world_path_count> covered{};
+    // Literal paired vertices, and local rosters by [signed_over][literal].
+    mutable At1VkRenderPipeline paired_literal{};
+    mutable std::array<std::array<At1VkRenderPipeline,2>,2> paired_roster{};
 };
 struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
@@ -393,6 +400,19 @@ struct WorldMaterial {
     std::shared_ptr<DecodedTexture> texture;
     native_image::TextureLease native_image;
     std::shared_ptr<const WorldImage> replacement;
+    // Route preconditions of setup, native image and replacement. Those inputs
+    // are fixed for a material's lifetime: a changed source builds a new one.
+    // resolve_world_texture derives them once, before the first consumer.
+    struct Routes {
+        bool resolved{};
+        bool stock_level_zero{};
+        bool repeat_texture{};  // stock decoded view addressed by repeating ST/Q
+        bool repeat_modulate{}; // stock owner half of repeat_modulate_material
+        bool repeat_over{};     // signed source-over over repeat_texture
+        bool repeat_roster{};   // repeat_over with the full RGB mask
+        bool covered_repeat{};  // ordered coverage over repeat_texture
+    };
+    Routes routes;
     // Keep the source and sampled pass layouts resident when a fade crosses
     // a threshold. A changed proof within the same layout keeps its PSOs.
     struct Plans {
@@ -553,6 +573,14 @@ struct WorldPanoramaSample {
     std::optional<WorldUniform> panel;
 };
 struct WorldDrawPreparation {
+    // Publication inputs of a pooled instance. Each group resets its readers;
+    // an unchanged publication keeps the whole preparation.
+    enum Change : unsigned {
+        native_inputs=1u,   // scissor, room visibility, target extent: prepared paint
+        material_inputs=2u, // material, images, sampled surface, model: and opacity proof
+        pose_inputs=4u,     // source pose, motion, geometry, chart: every pose-bound field
+        all_inputs=7u,
+    };
     WorldDrawParameters state;
     WorldParameters uniform;
     std::optional<scene_source::Matrix> uploaded_chart;
@@ -562,7 +590,7 @@ struct WorldDrawPreparation {
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
     bool pending_source_pose{true};
-    void republish();
+    void republish(unsigned changes=all_inputs);
 };
 struct WorldDrawPreparations {
     WorldDrawPreparation visual;

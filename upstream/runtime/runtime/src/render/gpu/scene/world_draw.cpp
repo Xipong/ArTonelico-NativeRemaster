@@ -209,7 +209,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         (raster.flags&(512u|32u|128u))==(512u|32u) && raster.alpha==pc_material::AlphaCompare::always &&
         (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) && depth_mask==0xffffu &&
         (setup[41]&~1048576u)==0 && !setup[51] && look.hardware_z &&
-        color && depth_view && can_use_stock_level_zero(*node.material);
+        color && depth_view && node.material->routes.stock_level_zero;
     const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
     const auto field_input=field_color_feedback ? target.bind_field_color(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets && !field_input;
@@ -330,7 +330,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
                 : pc.premultiply==pc_material::Premultiply::none) &&
-            can_use_stock_level_zero(*node.material) && repeat_modulate_material(*node.material,pc) &&
+            repeat_modulate_material(*node.material,pc) &&
             (attachments.local_inputs=target.bind_ordered_feedback(color));
         if (paired_depth) attachments.exact=z.integer;
         if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
@@ -400,8 +400,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         if (paired_depth) prepare_vertices();
         if (paired_depth && paint.literal.buffer) {
-            paint.pipelines[0]=pc_pipeline_for(pc,pc.passes[0],WorldPath::unlit_model,false,PipelineUse::Draw,
+            auto &literal=pc_plan.paired_literal;
+            if (!literal) literal=pc_pipeline_for(pc,pc.passes[0],WorldPath::unlit_model,false,PipelineUse::Draw,
                 true,false,true,false,true,false,PairedMaterial::ordinary,true);
+            paint.pipelines[0]=literal;
             if(!paint.pipelines[0] || !world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,
                     attachments.local_inputs,paint,true))throw std::runtime_error("Cannot draw prepared World vertices");
             own_raster(paint);
@@ -414,7 +416,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
-                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage,prepare_vertices)) {
+                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage,prepare_vertices,
+                    [&]() -> const WorldMaterialPlan & {return pc_plan;})) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
@@ -474,19 +477,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             own_raster(paint);
             return true;
         }
-        const bool stock=g_gpu.map_ordered_stock && can_use_stock_level_zero(*node.material);
-        const bool repeat_over=stock && unlit_model && !node.sampled_surface && node.sampled_texture()==node.material->texture &&
-            raster.color_format==1 && !setup[4] &&
-            (raster.flags&(2u|4u))==2u && raster.blend_a==0 && raster.blend_b==1 &&
-            raster.blend_c==0 && raster.blend_d==1 && decoded_repeat_modulate_texture(*node.material);
+        const auto &routes=node.material->routes;
+        const bool stock=g_gpu.map_ordered_stock && routes.stock_level_zero;
+        const bool repeat_over=stock && routes.repeat_over && unlit_model && !node.sampled_surface &&
+            node.sampled_texture()==node.material->texture;
         acquire_raw_depth();
-        const bool roster=repeat_over && look.mask==7 && can_share_paired_roster(depth);
+        const bool roster=repeat_over && routes.repeat_roster && can_share_paired_roster(depth);
         if (roster) {
             prepare_vertices();
-            pc_material::Material copy;
-            copy.depth=pc_material::DepthCompare::greater_equal;
-            const pc_material::CoveragePass signed_pass{pc_material::Gate::all,7,true};
-            if (!prepare_local_roster(paint,node,uniform,uploads.materials,copy,signed_pass,PairedMaterial::signed_over))
+            if (!prepare_local_roster(paint,node,uniform,uploads.materials,pc_plan,PairedMaterial::signed_over))
                 throw std::runtime_error("Cannot bind paired World composition");
         } else {
             paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ?
