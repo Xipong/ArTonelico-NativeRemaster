@@ -95,7 +95,25 @@ void source_service(Cpu& c) {
 }
 }
 
-#include "room_tick_aot.inc"
+void room_boundary(ps2::Cpu&, unsigned, unsigned);
+#include "stock/fixture.hpp"
+#include "installed/fixture.hpp"
+
+void room_boundary(ps2::Cpu& c, unsigned pc, unsigned depth) {
+    switch (pc) {
+    case 0x1bae6c:
+        ++fixture::object_entries;
+        return (fixture::installed_source ? installed::run : oracle::run)(c, pc, depth);
+    case 0x1b907c: // The rest of the volume builder is outside this witness.
+        c.pc = ps2::ld32(c.r[29].w[0] + 16);
+        ps2::set32(c.r[29], c.r[29].w[0] + 32);
+        return;
+    case 0x1c378c: case 0x1c3e1c: case 0x1c4114: case 0x1c4914:
+        c.pc = c.r[31].w[0]; // Capture/restore ends before the next script action.
+        return;
+    default: fixture::source_service(c);
+    }
+}
 
 namespace fixture {
 
@@ -209,8 +227,7 @@ Observation run(bool installed) {
         set32(c.r[31], ret);
         do {
             c.pc &= ~kUnwind;
-            if (installed) native::run(c);
-            else original::run(c);
+            (installed ? installed::frame : oracle::frame)(c, c.pc, 0);
         } while (c.pc & kUnwind);
         check(c.pc == ret && c.r[29].w[0] == stack, "room tick return");
         if (installed && frame < 4) {
@@ -256,7 +273,7 @@ std::array<std::uint32_t, 6> script_translation(bool installed) {
     c.f[12] = bits(20.f);
     c.f[13] = bits(2.f);
     c.f[14] = bits(1.f);
-    (installed ? native::run : original::run)(c);
+    (installed ? installed::run : oracle::run)(c, c.pc, 0);
     check(c.pc == ret, "authored room translation did not return");
     if (installed) {
         const auto old_cells = spatial.cell({1, 0});
@@ -289,7 +306,7 @@ std::pair<std::array<std::uint32_t, 6>, std::array<std::uint32_t, 3>> construct_
     set32(c.r[5], resource);
     set32(c.r[29], stack);
     set32(c.r[31], ret);
-    (installed ? native::run : original::run)(c);
+    (installed ? installed::run : oracle::run)(c, c.pc, 0);
     check(c.pc == ret && c.r[29].w[0] == stack, "room extent construction did not return");
     if (installed) check(ld32(motion + 4) == 0xdeadbeefu, "constructor copied its native extent to guest RAM");
     const auto extent = installed ? at1_room_geometry::geometry.at(motion).extent :
@@ -329,8 +346,8 @@ std::pair<PlaneWords, PlaneWords> script_extent_snapshot(bool installed, bool pa
     set32(c.r[17], companion);
     set32(c.r[29], stack);
     set32(c.r[31], ret);
-    const auto run = installed ? native::run : original::run;
-    run(c);
+    const auto run = installed ? installed::run : oracle::run;
+    run(c, c.pc, 0);
     auto other_at_capture = second_extent;
     if (crosses_event) {
         check(c.pc == ((pair ? 0x1c4010u : 0x1c3710u) | kUnwind), "snapshot lost the script scheduler boundary");
@@ -340,14 +357,14 @@ std::pair<PlaneWords, PlaneWords> script_extent_snapshot(bool installed, bool pa
             set(companion, other_at_capture);
         }
         c.pc &= ~kUnwind;
-        run(c);
+        run(c, c.pc, 0);
     }
     check(c.pc == ret, "authored geometry snapshot did not complete");
     // The scenario queue may move both objects before its caller resumes.
     set(motion, second_extent);
     if (pair) set(companion, first_extent);
     c.pc = pair ? 0x1c48b4 : 0x1c3dec;
-    run(c);
+    run(c, c.pc, 0);
     const auto read = [&](std::uint32_t object) {
         return installed ? geometry.at(object).extent.planes : load_extent(object + 4).planes;
     };
