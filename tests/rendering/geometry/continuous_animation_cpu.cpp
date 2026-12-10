@@ -592,6 +592,93 @@ void clip_events() {
     at(0,200,"new timeline reused a previous epoch's animation event");
 }
 
+void visual_clip_transitions() {
+    constexpr std::int64_t tick=ps2::scene_source::nominal_tick_ns;
+    constexpr auto duration=PoseTransition::duration_ns;
+    const auto clip=[](float x,float angle,float scale,bool step=false) {
+        auto position=translation(step ? Interpolation::step : Interpolation::linear);
+        position.times={0,120};position.set_keys({{x,0,0,1},{x+120,0,0,1}});
+        auto rotation=translation(Interpolation::linear);
+        rotation.group={false,true,false};rotation.times={0,120};
+        rotation.set_keys({{0,0,angle,0},{0,0,angle,0}});
+        auto size=translation(Interpolation::linear);
+        size.group={false,false,true};size.times={0,120};
+        size.set_keys({{scale,scale,scale,0},{scale,scale,scale,0}});
+        return std::make_shared<AnimationClip>(std::vector{position,rotation,size},1);
+    };
+    const auto a=clip(0,0,1),b=clip(20,1,2),c=clip(40,-.5f,1.5f),step=clip(90,0,1,true);
+    auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    AnimationClock clock;SkeletonEvents events(true);
+    std::shared_ptr<const ps2::scene_source::WorldAnimation> publication;
+    ps2::scene_source::VisualTime previous{51,0};
+    auto root=identity;
+    const auto publish=[&](const auto &authored,Word frame,std::int64_t ns,bool cut=false,unsigned epoch=51) {
+        const ps2::scene_source::VisualTime time{epoch,ns};
+        auto parent=identity;parent[3][0]=float(double(ns)/tick);
+        const ParentMotion motion{previous,time,root,parent};
+        clock.publish(authored,frame,time,false);
+        std::vector<LocalJoint> local{initial()};authored->sample(frame,local);
+        const auto exact=compose_joint(local[0],{},parent,identity,0);
+        auto pose=std::make_shared<VisualSkeletonPose>(topology,local,
+            std::vector<JointTransform>{exact},parent,0,clock,time,motion);
+        publication=events.publish(std::move(pose),clock,time,motion,cut);
+        root=parent;previous=time;
+    };
+    const auto sample=[&](std::int64_t time,bool smooth,
+                          ps2::visual_state::SceneHistory history=ps2::visual_state::SceneHistory::visual) {
+        ps2::visual_state::SceneSampleScope scope(nullptr,false,{}, {},time,history,smooth);
+        ps2::scene_source::WorldDraw draw;
+        draw.animation=publication;
+        auto program=std::make_shared<ps2::scene_source::WorldModelState>();
+        auto skin=std::make_shared<ps2::scene_source::WorldSkin>();
+        // At an authored timestamp the source palette normally bypasses
+        // evaluation. The visual transition must update it with the model.
+        Matrix world{},normal{};
+        publication->sample(time,0,world,normal);
+        skin->matrices[0]=world;
+        skin->joints[0]={publication,0,identity,{previous.epoch,time}};
+        program->skin=skin;draw.program=program;
+        return ps2::visual_state::evaluate(draw,{previous.epoch,time});
+    };
+    publish(a,0,0);publish(a,1,tick);publish(b,0,2*tick);
+    const auto start=2*tick;
+    const auto old_publication=publication;
+    const auto source=sample(start,false);
+    near(source.model[3][0],22,"disabled transition changed authored pose");
+    const auto physical=sample(start,true,ps2::visual_state::SceneHistory::authored);
+    near(physical.model[3][0],22,"authored scope applied visual transition");
+    const auto begin=sample(start,true);
+    near(begin.model[3][0],4,"transition did not meet outgoing trajectory");
+    near(begin.model[0][0],1,"transition did not preserve outgoing orientation/scale");
+    near((*begin.skin)[0][3][0],4,"skin bypassed transition at source time");
+    publish(b,1,3*tick);publish(b,2,4*tick);
+    const auto middle=start+duration/2;
+    const auto eased=sample(middle,true);
+    const auto frame=double(middle-start)/tick;
+    near(eased.model[3][0],double(middle)/tick+20+frame-9,"pose delta did not decay over absolute game time");
+    near(std::hypot(eased.model[0][0],eased.model[0][1]),1.5,"scale transition did not preserve positive basis");
+    near(std::atan2(eased.model[0][1],eased.model[0][0]),.5,"rotation transition did not follow shortest local arc");
+    publish(b,3,5*tick);
+    const auto end=sample(5*tick,true),plain=sample(5*tick,false);
+    if(end.model!=plain.model)throw std::runtime_error("expired transition changed a source pose");
+    // Interruption must meet the already corrected pose, not restart from
+    // the unmodified outgoing animation. Revisit immutable older publications.
+    publish(c,0,6*tick);publish(c,1,7*tick);
+    const auto interrupt=7*tick+tick/2;
+    const auto before=sample(interrupt,true);
+    publish(a,0,interrupt);
+    const auto after=sample(interrupt,true);
+    near(after.model[3][0],before.model[3][0],"interrupted transition lost outgoing correction");
+    near(after.model[0][0],before.model[0][0],"interrupted transition lost outgoing rotation");
+    const auto latest=publication;publication=old_publication;
+    near(sample(start,true).model[3][0],4,"later publication rewrote old transition");
+    publication=latest;
+    publish(step,0,9*tick);
+    near(sample(9*tick,true).model[3][0],99,"authored stepped translation was blended");
+    publish(b,0,0,true,52);
+    near(sample(0,true).model[3][0],20,"new epoch inherited a prior transition");
+}
+
 void irregular_clip_timing() {
     // Drive the same hierarchy publication and scene-sampling path used by
     // retained meshes. The source cursor advances at irregular intervals;
@@ -782,6 +869,6 @@ void same_time_publications() {
 }
 int main() {
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();irregular_clip_timing();early_publication();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();visual_clip_transitions();irregular_clip_timing();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

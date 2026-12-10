@@ -4,6 +4,7 @@
 #include "at1_published_lease.hpp"
 #include "ps2/at1_scene_trace.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -862,11 +863,14 @@ private:
     };
     Samples<std::shared_ptr<WorldLifetime>,Membership> memberships_;
     SceneHistory history_{SceneHistory::visual};
+    bool smooth_transitions_{};
 public:
     CameraSampler cameras;
 
-    void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
+    void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history,
+               bool smooth_transitions=false) {
         history_=scene_history;
+        smooth_transitions_=smooth_transitions && history_==SceneHistory::visual;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
         uvs_.begin();memberships_.begin();observations_.begin();
@@ -885,6 +889,8 @@ public:
         }
         return membership.end;
     }
+
+    bool smooth_transitions() const noexcept {return smooth_transitions_;}
 
     Animation::Reader *reader(const std::shared_ptr<const Animation> &publication) {
         auto &sample=animations_.get(publication,*publication);
@@ -917,6 +923,18 @@ public:
 };
 inline thread_local SceneSampler *active_scene_sampler=nullptr;
 
+// A process-start experiment, not a simulation or save-state setting.
+inline bool animation_transitions_enabled() noexcept {
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_ANIMATION_TRANSITIONS");
+        return value && value[0]=='1' && value[1]=='\0';
+    }();
+    return enabled;
+}
+inline bool smooth_animation_transitions() noexcept {
+    return active_scene_sampler && active_scene_sampler->smooth_transitions();
+}
+
 inline auto sample_uv_literal(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
     return active_scene_sampler ? active_scene_sampler->sample_uv(clip,time) : clip->sample(time);
 }
@@ -935,10 +953,10 @@ public:
     explicit SceneSampleScope(SceneSampler *persistent=nullptr,bool inherit=true,
                               std::span<const CameraBinding> source={},
                               std::span<const CameraBinding> recording={},std::int64_t time=-1,
-                              SceneHistory scene_history=SceneHistory::visual) {
+                              SceneHistory scene_history=SceneHistory::visual,bool smooth_transitions=false) {
         if(!previous_ || !inherit) {
             auto *sampler=persistent ? persistent : &local_.emplace();
-            sampler->begin(source,time,scene_history);
+            sampler->begin(source,time,scene_history,smooth_transitions);
             active_scene_sampler=sampler;
         }
         active_scene_sampler->cameras.bind_recording(recording,time);
@@ -1036,7 +1054,10 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
     if(animated) {
         const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
             const auto &skin=*motion.program->skin;
-            const auto active=[&](const auto &joint) {return joint.animation && joint.time.time_ns!=time.time_ns;};
+            const auto active=[&](const auto &joint) {
+                return joint.animation && (joint.time.time_ns!=time.time_ns ||
+                    (smooth_animation_transitions() && lease(joint.animation).value->visual_adjusted_at(time.time_ns)));
+            };
             if(std::ranges::none_of(skin.joints,active)) {palette.reset();return;}
             // Every slot is assigned below. A retained mesh keeps its prior
             // palette, while an unreferenced sample can reuse its allocation.

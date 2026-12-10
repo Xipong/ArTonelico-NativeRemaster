@@ -393,6 +393,15 @@ struct AnimationClip {
         sample_joint(joint,clocks,local,interval);
     }
     const std::array<bool,3> &keyed_channels(unsigned joint) const {return joint_tracks_[joint].keyed;}
+    bool continuous_channel(unsigned joint,unsigned channel) const noexcept {
+        if(joint>=joint_tracks_.size() || !joint_tracks_[joint].keyed[channel])return false;
+        for(auto i=joint_tracks_[joint].first;i!=~0u;i=bindings_[i].next) {
+            const auto &track=tracks[i];
+            if(track.has_keys() && track.group[channel] &&
+               (track.interpolation==Interpolation::step || track.interpolation==Interpolation::hold))return false;
+        }
+        return true;
+    }
     std::size_t joint_count() const noexcept {return joint_tracks_.size();}
 private:
     struct Binding {unsigned clock{},next{},grid{};};
@@ -876,6 +885,24 @@ struct ParentMotion {
     }
 };
 
+// Immutable pose differences, calculated once at a compatible clip switch.
+// The render reader evaluates only the incoming hierarchy. Retained events
+// own offsets rather than an outgoing hierarchy or a chain of blends.
+struct JointPoseOffset {
+    Vector translation{},rotation{origin},scale{1,1,1,0};
+    unsigned fields{};
+};
+struct PoseTransition {
+    static constexpr std::int64_t duration_ns=50'000'000;
+    scene_source::VisualTime activation;
+    std::vector<JointPoseOffset> joints;
+    float weight(std::int64_t time) const noexcept {
+        if(time<activation.time_ns || time-activation.time_ns>=duration_ns)return 0.f;
+        const auto t=float(double(time-activation.time_ns)/duration_ns);
+        const auto rest=1.f-t;
+        return rest*rest*(1.f+2.f*t);
+    }
+};
 struct SkeletonSample : JointPathCache {
     JointPathCache exact_paths;
     std::vector<double> clocks;
@@ -886,6 +913,8 @@ struct SkeletonSample : JointPathCache {
     bool exact{},overridden{},clocks_ready{};
     JointTransform root;
     std::optional<double> cursor;
+    const PoseTransition *transition{};
+    float transition_weight{};
 
     std::uint64_t timeline{};
     std::int64_t event_time{};
@@ -975,6 +1004,69 @@ public:
         return std::make_unique<SkeletonReader<VisualSkeletonPose>>(*this);
     }
     const AnimationClock &clock() const noexcept {return clock_;}
+
+    std::shared_ptr<const PoseTransition> transition_from(const VisualSkeletonPose &old,
+            scene_source::VisualTime time,const PoseTransition *prior) const {
+        if(!clock_.clip || !old.clock_.clip || clock_.clip==old.clock_.clip ||
+           !topology_ || topology_!=old.topology_ || rotation_order_!=old.rotation_order_ ||
+           !visual_state::ordered(old.source_time_,time) || time!=source_time_ ||
+           time.time_ns-old.source_time_.time_ns>scene_source::visual_history_ns ||
+           source_->size()!=old.source_->size())return {};
+        SkeletonSample scratch;
+        scratch.time=time.time_ns;scratch.phase=1.f;
+        scratch.transition=prior;scratch.transition_weight=prior ? prior->weight(time.time_ns) : 0.f;
+        auto out=std::make_shared<PoseTransition>();
+        out->activation=time;out->joints.resize(source_->size());
+        bool any=false;
+        for(const auto &node:topology_->order) {
+            const auto joint=node.ordinal;
+            const auto &to=(*source_)[joint];
+            const auto a=old.owner_channels_.fields(*old.clock_.clip,joint,(*old.source_)[joint]);
+            const auto b=owner_channels_.fields(*clock_.clip,joint,to);
+            const auto eligible=[&](unsigned channel) {
+                return !a[channel] && !b[channel] &&
+                    old.clock_.clip->continuous_channel(joint,channel) &&
+                    clock_.clip->continuous_channel(joint,channel);
+            };
+            const bool translation=eligible(0),rotation_channel=eligible(1),scale=eligible(2);
+            if(!translation && !rotation_channel && !scale)continue;
+            std::optional<Matrix> old_rotation;
+            const auto from=old.local_at(scratch,joint,old_rotation);
+            auto &offset=out->joints[joint];
+            if(translation && scene_camera::detail::finite(from.translation) &&
+               scene_camera::detail::finite(to.translation)) {
+                for(unsigned axis=0;axis<3;++axis)offset.translation[axis]=from.translation[axis]-to.translation[axis];
+                if(offset.translation!=Vector{} && scene_camera::detail::finite(offset.translation))offset.fields|=1u;
+            }
+            if(rotation_channel && scene_camera::detail::finite(from.euler) &&
+               scene_camera::detail::finite(to.euler)) {
+                const auto before=old_rotation ? scene_camera::detail::quaternion(
+                    scene_source::Basis{(*old_rotation)[0],(*old_rotation)[1],(*old_rotation)[2]}) :
+                    joint_orientation(from.euler,rotation_order_);
+                auto after=joint_orientation(to.euler,rotation_order_);
+                if(scene_camera::detail::finite(before) && scene_camera::detail::finite(after) &&
+                   scene_camera::detail::dot(before,before,4)>0 && scene_camera::detail::dot(after,after,4)>0) {
+                    after=scene_camera::detail::normalize(after);
+                    for(unsigned axis=0;axis<3;++axis)after[axis]=-after[axis];
+                    offset.rotation=scene_camera::detail::normalize(compose(scene_camera::detail::normalize(before),after));
+                    if(offset.rotation[3]<0)for(auto &v:offset.rotation)v=-v;
+                    if(offset.rotation[0]!=0 || offset.rotation[1]!=0 || offset.rotation[2]!=0)offset.fields|=2u;
+                }
+            }
+            if(scale) {
+                bool valid=true,changed=false;
+                for(unsigned axis=0;axis<3;++axis) {
+                    if(!(from.scale[axis]>0 && to.scale[axis]>0)) {valid=false;break;}
+                    const auto ratio=from.scale[axis]/to.scale[axis];
+                    if(!std::isfinite(ratio) || ratio<=0) {valid=false;break;}
+                    offset.scale[axis]=ratio;changed|=ratio!=1.f;
+                }
+                if(valid && changed)offset.fields|=4u;
+            }
+            any|=offset.fields!=0;
+        }
+        return any ? std::shared_ptr<const PoseTransition>(std::move(out)) : nullptr;
+    }
     // Clip activation and the object's root trajectory are independent owners.
     // A previous clip may still be active while the root already moves toward
     // its next key. Keep that root motion when selecting an earlier clip event.
@@ -984,16 +1076,20 @@ public:
     }
     bool sample_cached(SkeletonSample &cache,std::int64_t game_time_ns,unsigned joint,Matrix &world,
                        Matrix &normal,const Matrix *parent_override=nullptr,
-                       std::optional<double> cursor={}) const {
+                       std::optional<double> cursor={},const PoseTransition *transition=nullptr) const {
         if(joint>=exact_->size() || !topology_ || source_time_.time_ns<0)return false;
-        if(game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to)) {
+        const auto weight=transition ? transition->weight(game_time_ns) : 0.f;
+        if(!weight)transition=nullptr;
+        if(!transition && game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to)) {
             const auto &row=exact_->at(joint,cache.exact_paths);
             world=row.world;normal=row.normal;return true;
         }
         const bool same_parent=parent_override ? cache.overridden && cache.root.world==*parent_override : !cache.overridden;
-        if(cache.pose!=publication_ || cache.time!=game_time_ns || !same_parent || cache.cursor!=cursor) {
+        if(cache.pose!=publication_ || cache.time!=game_time_ns || !same_parent || cache.cursor!=cursor ||
+           cache.transition!=transition) {
             cache.pose=publication_;
             cache.cursor=cursor;
+            cache.transition=transition;cache.transition_weight=weight;
             const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
             const auto time=std::max(game_time_ns,first);
             cache.phase=visual_state::phase(previous_time_,source_time_,game_time_ns);
@@ -1002,7 +1098,7 @@ public:
             cache.overridden=parent_override!=nullptr;
             const bool exact_cursor=cursor ? *cursor==double(clock_.frame) :
                 clock_.rate==0. || time==source_time_.time_ns;
-            cache.exact=cache.phase==1.f && cache.root.world==parent_.to &&
+            cache.exact=!transition && cache.phase==1.f && cache.root.world==parent_.to &&
                 (!clock_.clip || exact_cursor);
             // A selected joint can be completely source-owned, or outside
             // the hierarchy. Do not prepare the clip clock until a joint
@@ -1066,6 +1162,23 @@ private:
             }
         }
         if(fields[2])local.scale=visual_state::mix(from.scale,to.scale,cache.phase);
+        // Corrections are local to the authored clip channels. A script that
+        // takes ownership after activation immediately regains its exact channel.
+        if(cache.transition && cache.transition_weight>0 && joint<cache.transition->joints.size()) {
+            const auto &offset=cache.transition->joints[joint];
+            const auto weight=cache.transition_weight;
+            if((offset.fields&1u) && !fields[0])
+                for(unsigned axis=0;axis<3;++axis)local.translation[axis]+=weight*offset.translation[axis];
+            if((offset.fields&2u) && !fields[1]) {
+                const auto q=scene_camera::detail::normalize(joint_orientation(local.euler,rotation_order_));
+                const auto delta=visual_state::rotation(origin,offset.rotation,weight);
+                sampled_rotation=visual_state::basis_matrix(scene_camera::detail::basis(
+                    scene_camera::detail::normalize(compose(delta,q))));
+            }
+            if((offset.fields&4u) && !fields[2])
+                for(unsigned axis=0;axis<3;++axis)if(local.scale[axis]>0)
+                    local.scale[axis]*=std::lerp(1.f,offset.scale[axis],weight);
+        }
         return local;
     }
     const JointTransform &joint_at(SkeletonSample &cache,unsigned joint) const {
@@ -1083,6 +1196,8 @@ struct SkeletonEvent {
     std::shared_ptr<const VisualSkeletonPose> pose;
     ParentMotion parent;
     bool discrete{};
+    std::shared_ptr<const PoseTransition> transition{};
+    bool hard_cut{};
 };
 
 // Only animation-owner events are retained: decoded clips, hierarchy and
@@ -1092,6 +1207,14 @@ class VisualSkeletonTimeline final : public scene_source::WorldAnimation {
     const std::uint64_t publication_=skeleton_publication_id();
 public:
     explicit VisualSkeletonTimeline(std::vector<SkeletonEvent> events):events_(std::move(events)) {}
+    bool visual_adjusted_at(std::int64_t time) const noexcept override {
+        if(events_.empty())return false;
+        auto at=std::lower_bound(events_.begin(),events_.end(),time,
+            [](const auto &entry,auto t){return entry.activation.time_ns<t;});
+        if(at==events_.end())--at;
+        else if(at!=events_.begin() && at->discrete && time<at->activation.time_ns)--at;
+        return at->transition && at->transition->weight(time)>0;
+    }
     std::unique_ptr<Reader> make_reader() const override {
         return std::make_unique<SkeletonReader<VisualSkeletonTimeline>>(*this);
     }
@@ -1136,9 +1259,10 @@ public:
             cache.timeline=publication_;
             cache.event_time=game_time_ns;
         }
-        const auto &pose=events_[cache.event].pose;
-        return pose && pose->sample_cached(cache,game_time_ns,joint,world,normal,
-                                           cache.parent ? &*cache.parent : nullptr,cache.event_cursor);
+        const auto &event=events_[cache.event];
+        return event.pose && event.pose->sample_cached(cache,game_time_ns,joint,world,normal,
+            cache.parent ? &*cache.parent : nullptr,cache.event_cursor,
+            visual_state::smooth_animation_transitions() ? event.transition.get() : nullptr);
     }
 };
 
@@ -1147,7 +1271,9 @@ class SkeletonEvents {
     AnimationClock clock_;
     scene_source::VisualTime time_;
     ParentMotion parent_;
+    bool smooth_transitions_{};
 public:
+    explicit SkeletonEvents(bool smooth=visual_state::animation_transitions_enabled()):smooth_transitions_(smooth) {}
     std::shared_ptr<const scene_source::WorldAnimation> publish(
             std::shared_ptr<const VisualSkeletonPose> pose,const AnimationClock &clock,
             scene_source::VisualTime time,const ParentMotion &parent,bool cut) {
@@ -1160,18 +1286,32 @@ public:
         // identity of the clip. A known interval must still connect its two
         // actual cursor values; extrapolating through a hold invents motion.
         const bool event=cut || clock_.clip!=clock.clip || clock_.start_ns!=clock.start_ns;
-        if(events_.empty() || time.time_ns>events_.back().activation.time_ns)
-            events_.push_back({time,std::move(pose),parent_,event});
+        const bool coalesced=!events_.empty() && events_.back().activation==time;
+        const bool hard_cut=cut || (coalesced && events_.back().hard_cut) ||
+            (!events_.empty() && clock_.clip==clock.clip && clock_.start_ns!=clock.start_ns);
+        std::shared_ptr<const PoseTransition> transition;
+        const auto distinct=events_.size()-std::size_t(coalesced);
+        if(smooth_transitions_ && !hard_cut && distinct && pose) {
+            const auto &left=events_[distinct-1];
+            if(left.pose && left.pose->clock().clip!=clock.clip)
+                transition=pose->transition_from(*left.pose,time,left.transition.get());
+            else if(left.pose && left.pose->clock().start_ns==clock.start_ns &&
+                    left.transition && left.transition->weight(time.time_ns)>0)
+                transition=left.transition;
+        }
+        if(!coalesced)
+            events_.push_back({time,std::move(pose),parent_,event,std::move(transition),hard_cut});
         else {
             auto &key=events_.back(); // same timestamp coalesces the final authored value
             key.pose=std::move(pose);key.parent=parent_;key.discrete|=event;
+            key.transition=std::move(transition);key.hard_cut=hard_cut;
         }
         clock_=clock;time_=time;
         const auto oldest=time.time_ns-scene_source::visual_history_ns;
         auto keep=std::upper_bound(events_.begin(),events_.end(),oldest,
             [](auto value,const auto &entry){return value<entry.activation.time_ns;});
         if(keep!=events_.begin())events_.erase(events_.begin(),keep-1); // retain the active predecessor
-        if(events_.size()==1 && !same_time)return events_.front().pose;
+        if(events_.size()==1 && !same_time && !events_.front().transition)return events_.front().pose;
         return std::make_shared<VisualSkeletonTimeline>(events_);
     }
 };
