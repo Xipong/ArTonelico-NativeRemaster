@@ -616,8 +616,10 @@ inline void animate_attack_caption(Cpu &c) { c.r[4].d[0] = c.r[17].d[0]; }
         bound(pc, 'ps2::at1_system_menu::' + method, page_arg, result=result)
     # Named texture ingress can yield; use the compiler's ordinary guest-call
     # continuation at the same admitted list boundary, before any native draw.
-    bound(0x1163e4, 'ps2::at1_system_menu::prepare_native_list_texture', page_arg,
-          result='call_true:0010CB58:001163E4')
+    if 'screen' in stages:
+        plan.before(0x1163e4, image.u32(0x1163e4), BINDINGS_HEADER,
+                    'ps2::at1_system_menu::prepare_native_list_texture', 'cpu', page_arg,
+                    result='call_true:0010CB58:001163E4', first=True)
     bound(0x1163e4, 'ps2::at1_system_menu::draw_native_list', page_arg,
           result='jump_true:00116404')
     after(0x2cdb2c, 'ps2::at1_system_menu::release_page', page_arg, header=BINDINGS_HEADER)

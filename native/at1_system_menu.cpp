@@ -1388,6 +1388,7 @@ bool prepare_native_list_texture(Cpu &c,const PageBinding &b) {
     saved.hi=c.hi;saved.lo=c.lo;saved.sa=c.sa;saved.facc=c.facc;saved.fcr31=c.fcr31;
     const auto next_sp=sp-chrome_load_bytes;
     write(next_sp+chrome_load_home,saved);
+    pointer_pending_draw=false;
     c.r[29].sd[0]=next_sp;c.r[4].sd[0]=request.descriptor;
     // The AOT call_true owns the return address and any scheduler unwind.
     return true;
