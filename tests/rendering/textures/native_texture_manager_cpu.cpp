@@ -121,7 +121,7 @@ Cpu seed(const Case &test,bool palette,bool pending,bool unloaded=false) {
     images.clear();events.clear();retired.clear();graphics_calls=0;
     (void)palette;return cpu;
 }
-void run(Cpu &cpu,bool palette,bool native,bool pause) {
+void run(Cpu &cpu,bool palette,bool native,bool pause,unsigned result=1) {
     native_execution=native;yielding=pause;
     const auto owner=native ? native_manager : retail_manager;
     owner(cpu,palette ? 0x10cd80 : 0x10cbd4,0);
@@ -136,7 +136,11 @@ void run(Cpu &cpu,bool palette,bool native,bool pause) {
         }
         owner(cpu,cpu.r[31].w[0],0);
     }
-    assert(cpu.pc==returned && cpu.r[29].w[0]==stack && cpu.r[2].w[0]==1);
+    if(cpu.pc!=returned || cpu.r[29].w[0]!=stack || cpu.r[2].w[0]!=result) {
+        std::fprintf(stderr,"texture manager ABI: slot=%u palette=%d native=%d pc=%08x sp=%08x v0=%u expected=%u\n",
+            texture,palette,native,cpu.pc,cpu.r[29].w[0],cpu.r[2].w[0],result);
+        std::abort();
+    }
 }
 void exercise(const Case &test,bool palette,bool pending,bool pause,bool unloaded) {
     const auto d=at1_texture_manager::descriptors+320*texture;
@@ -228,9 +232,10 @@ void deferred_upload(bool palette) {
     assert(ld8(before)==1 && completed==std::vector<unsigned>{before});
 }
 
-// Enter the same decoded manager upload tail as the PLAYER, not just
-// the readiness predicate. The former RAM pointers of a display/capture
-// resource need never be valid, even if a caller requests it cold.
+// The retail image entry returns zero for indices below seven, before its
+// upload tail. Preserve that ABI; separately exercise the native image upload
+// owner with the exact post-prologue registers, and the decoded palette entry
+// (which has no such index guard). Neither may read a surface's former RAM.
 void surface_uploads() {
     const auto previous_texture=texture;
     namespace model=at1::display_resources;
@@ -250,9 +255,26 @@ void surface_uploads() {
         }
         st32(d+96,~0u);st32(d+100,~0u);
         const auto policy=ld64(d+32);
-        run(c,false,true,false);
+        // 10CC08: SLTI index,7; 10CC0C: branch to the epilogue,
+        // with v0=0 in the delay slot. Both decoded entries must agree.
+        auto retail=c;
+        run(retail,false,false,false,0);
+        run(c,false,true,false,0);
         assert(images.empty() && events.empty() && !graphics_calls);
-        assert(!at1_tim2_transfer::published({d,0,0}));
+        // Exercise the owner independently of the retail entry guard.
+        // These are the registers authored by the image prologue.
+        auto tail=c;
+        set32(tail.r[16],d);set32(tail.r[17],index);set32(tail.r[18],display);
+        const auto budget=tail.budget;
+        at1_texture_manager::upload(tail,false);
+        assert(tail.r[2].w[0]==1 && tail.budget==budget-16);
+        // The palette entry reaches its real AOT upload tail for these slots.
+        set32(c.r[4],display);set32(c.r[5],index);
+        run(c,true,true,false);
+        assert(images.empty() && events.empty() && !graphics_calls);
+        assert(!at1_tim2_transfer::published({d,0,0}) &&
+               !at1_tim2_transfer::published({d,1,0}));
+        assert(ld16(d+306)==0);
         assert(ld32(d+96)==~0u && ld32(d+100)==~0u && ld64(d+32)==policy);
         at1_surface_source::clear();at1::surface_resources::retire(display);
         at1_display_source::owner.reset();
