@@ -56,6 +56,7 @@ def field(plan, data):
     image = retail_image(data)
     membership(plan, image)
     geometry(plan, image)
+    tick(plan, image)
     plan.assets[COVERAGE] = native_rules_source(coverage_rules(image)).encode()
     plan.include(0x1a3b4c, image.u32(0x1a3b4c), COVERAGE)
     for pc, end, method in (
@@ -138,7 +139,8 @@ def membership(plan, image):
 
     # Only the authored active-room loops use the 8312-byte base displacement.
     # Movement owns the skipped wall probes, and reverse_lookup owns its scan.
-    for first, end in ((0x1aae40, 0x1ab564), (0x1b0818, 0x1b1238), (0x1b14dc, 0x1b23e4)):
+    for first, end in ((0x1aae40, 0x1ab564), (0x1b0818, 0x1b0dcc),
+                       (0x1b0fc0, 0x1b1238), (0x1b14dc, 0x1b23e4)):
         for pc in range(first, end, 4):
             word = image.u32(pc)
             if word >> 26 == 35 and word & 0xffff == 8312:
@@ -228,3 +230,40 @@ def geometry(plan, image):
         end = first + 48
         plan.replace(first, end, image.u32(first), header, tick + 'restore_source',
                      'cpu', f'word:{obj}', f'constant:{stack:X}', result=f'jump:{end:08X}', budget=12)
+
+
+def tick(plan, image):
+    header, owner = 'at1_room_tick_source.hpp', 'ps2::at1_room_tick_source::'
+    for pc, end, method, targets in (
+            (0x1b0dfc, 0x1b0e0c, 'next_update', '001B0E0C,001B0E20'),
+            (0x1b0e60, 0x1b0f10, 'next_ambient', '001B0E60,001B0FA0,001B0F9C,001B0F10'),
+            (0x1b0f18, 0x1b0f94, 'ambient_candidate', '001B0F10,001B0F94')):
+        plan.replace(pc, end, image.u32(pc), header, owner + method, 'cpu', result='select:' + targets)
+    for pc, offset in ((0x1b0e14, 56), (0x1b239c, 8)):
+        plan.before(pc, image.u32(pc), header, owner + 'changed_after_call', 'cpu', f'constant:{offset:X}')
+    for pc, reg in ((0x1b2368, 0), (0x1b2390, 5)):
+        plan.before(pc, image.u32(pc), header, owner + 'save_object', 'cpu', 'constant:8', f'word:{reg}')
+    for pc, method, target, args in (
+            (0x1baec8, 'admit_attachment', 0x1baed0, ()),
+            (0x1baed0, 'admit_motion', 0x1baed8, ()),
+            (0x1bb0fc, 'admit_visual', 0x1bb2dc, ('doubleword:15',))):
+        plan.before(pc, image.u32(pc), header, owner + method, 'cpu', 'word:16', *args,
+                    result=f'jump_false:{target:08X}')
+    for pc, obj, dirty in (
+            (0x1b3678, 19, 0), (0x1bad64, 18, 0), (0x1bad6c, 19, 0), (0x1bfd0c, 19, 0),
+            (0x1bfe24, 19, 0), (0x1bfe50, 19, 0), (0x1ba094, 17, 1), (0x1b9fb0, 18, 1), (0x1badc0, 4, 1)):
+        plan.before(pc, image.u32(pc), header, owner + 'changed', f'word:{obj}', f'constant:{dirty}')
+    # Bind the stores themselves, including the ones in return delay slots.
+    for method, sites in (
+            ('write_flags', (0x1b08a8, 0x1b08cc, 0x1b0964, 0x1b0988, 0x1b2348, 0x1b2b60,
+                             0x1b2b78, 0x1b2cf8, 0x1b2d10, 0x1b36bc, 0x1b9598, 0x1b95f4,
+                             0x1bdc28, 0x1bdfd0, 0x1be9b0, 0x1beac4, 0x1bed14, 0x1bff90,
+                             0x1bffdc, 0x1c04ec, 0x1c8f5c, 0x1c95f0, 0x1c9708)),
+            ('write_ambient_timer', (0x1b8dd8,)),
+            ('write_attachment_progress', (0x1cb0e4, 0x1cb0f0, 0x1cb12c, 0x1cb138, 0x1cb238, 0x1cb258, 0x1cb278)),
+            ('write_anchor', (0x1c91a8,))):
+        for pc in sites:
+            word = image.u32(pc)
+            offset = (f'constant:{word & 0xffff:X}',) if word >> 26 == 43 else ()
+            value = ('doubleword:' if word >> 26 == 63 else 'word:') + str(word >> 16 & 31)
+            plan.instruction(pc, word, header, owner + method, f'word:{word >> 21 & 31}', *offset, value)

@@ -251,4 +251,67 @@ inline bool advance_ambient(unsigned slot, int& budget) {
     return true;
 }
 
+inline bool admit_attachment(Cpu& c, std::uint32_t object) {
+    if (start_attachment(object)) return true;
+    c.budget -= 12;
+    return false;
+}
+
+inline void save_object(Cpu& c, unsigned offset, std::uint32_t object) {
+    st32(c.r[29].w[0] + offset, object);
+}
+
+inline void changed_after_call(Cpu& c, unsigned offset) {
+    changed(ld32(c.r[29].w[0] + offset));
+}
+
+// Keep the real update, RNG and playback calls and their return addresses in
+// the decoder. Each selected back edge is also the original scheduling point.
+inline std::uint32_t next_update(Cpu& c) {
+    if (seek_update(c)) return 0;
+    const auto slot = c.r[16].w[0];
+    if (slot == end) return 0x1b0e20;
+    set32(c.r[4], active_room_objects.at(slot));
+    save_object(c, 56, c.r[4].w[0]);
+    set32(c.r[16], slot + 1);
+    c.budget -= 4;
+    return 0x1b0e0c;
+}
+
+inline std::uint32_t next_ambient(Cpu& c) {
+    if (seek_ambient(c)) return 0;
+    const auto slot = c.r[16].w[0];
+    if (slot < end) {
+        record_ambient(c, slot, slot + 1);
+        if (advance_ambient(slot, c.budget)) set32(c.r[7], 1);
+        set32(c.r[16], slot + 1);
+        if (slot + 1 < end) return 0x1b0e60;
+    }
+    c.budget -= 2;
+    if (!c.r[8].w[0]) {
+        c.r[16].d[0] = ld64(c.r[29].w[0]);
+        return 0x1b0fa0;
+    }
+    c.budget -= 2;
+    if (c.r[7].w[0]) return 0x1b0f9c;
+    set32(c.r[16], c.r[12].w[0] + 1);
+    c.budget -= 6;
+    return 0x1b0f10;
+}
+
+inline std::uint32_t ambient_candidate(Cpu& c) {
+    const auto rng = static_cast<std::int32_t>(c.r[2].w[0]) >> 8;
+    const auto slot = static_cast<unsigned>(rng % static_cast<int>(c.r[16].w[0]));
+    const auto object = active_room_objects.at(slot);
+    c.budget -= 10 + (object ? 6 : 0) + (room_tick.enabled.at(slot) ? 6 : 0);
+    if (!room_tick.ambient.at(slot)) return 0x1b0f10;
+    // The last eligible slot owns the cooldown regardless of the RNG result.
+    const auto timer = c.r[21].w[0];
+    write_ambient_timer(timer, static_cast<std::uint8_t>(ld8(timer) + 1u));
+    set32(c.r[5], object + 32);
+    set32(c.r[4], 144);
+    c.budget -= 9;
+    return 0x1b0f94;
+}
+
 } // namespace ps2::at1_room_tick_source

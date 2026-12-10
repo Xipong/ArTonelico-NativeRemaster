@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import resource_profile as profiles
 from native_field_plan import INTERACTION_CELLS, SCRIPT_VOLUME_QUERIES
-import instrument_room_tick as room_tick
 import instrument_field_rooms as field_rooms
 import instrument_battle_targets as battle_targets
 import instrument_battle_initiative as battle_initiative
@@ -120,7 +119,6 @@ def input_binding(files, data, image):
     labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in loader_labels}
     sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
     validate_archive(files[OWNER].decode(), image)
-    room_tick.validate(files, image)
     text = files[OWNER].decode('utf-8')
     instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
     validate_qmap_field_projection(files['unit_002B.cpp'].decode(),image)
@@ -260,8 +258,6 @@ def transform(stage, elf, *, runtime=None):
         transformed[owner]=field_rooms.instrument(
             transformed[owner].decode(),owner,verify_text=False).encode()
     transformed[QMAP_OWNER]=instrument_qmap_atlas(files[QMAP_OWNER].decode()).encode()
-    for unit in room_tick.SPANS:
-        transformed[unit] = room_tick.instrument_unit(transformed[unit].decode(), unit).encode()
     for unit in battle_targets.SPANS:
         transformed[unit] = battle_targets.instrument(transformed[unit].decode(), unit).encode()
     for unit in battle_initiative.UNITS:
