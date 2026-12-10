@@ -16,7 +16,6 @@ import resource_profile as profiles
 import instrument_room_objects as room_objects
 import instrument_room_geometry as room_geometry
 import instrument_room_tick as room_tick
-import instrument_event_waits as event_waits
 import instrument_field_rooms as field_rooms
 import instrument_battle_targets as battle_targets
 import instrument_battle_initiative as battle_initiative
@@ -433,7 +432,6 @@ def input_binding(files, data, image):
     labels = {pc: f'L_{pc:08X}:\n'.encode() for pc in
               (*SCENE_QUERIES, *loader_labels)}
     sites = source_sites({name: body for name, body in files.items() if name.endswith('.cpp')}, labels.values())
-    event_waits.validate(files, image)
     validate_archive(files[OWNER].decode(), image)
     instrument_field_collision(files[COLLISION_OWNER].decode(), image)
     instrument_field_support(files[FIELD_SUPPORT_OWNER].decode(), image)
@@ -735,8 +733,6 @@ def transform(stage, elf, *, runtime=None):
     battle_result_owner = 'unit_0038.cpp'
     transformed[battle_result_owner] = instrument_battle_result_roster(
         transformed[battle_result_owner].decode(), image).encode()
-    for unit in event_waits.SPANS:
-        transformed[unit] = event_waits.instrument_unit(transformed[unit].decode(), unit).encode()
     receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,

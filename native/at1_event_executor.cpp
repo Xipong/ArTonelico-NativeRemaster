@@ -348,11 +348,12 @@ void publish_labels(std::uint32_t address, const event::LabelIndex &index) {
     scene.label_words = index.words;
 }
 
-std::uint32_t label_target(std::uint32_t address, std::uint32_t label) {
+std::uint32_t label_target(std::uint32_t address, std::uint32_t label, std::uint32_t offset) {
     const auto scene = contexts.find(address);
     if (scene == contexts.end() || !scene->second.label_words)
         throw std::runtime_error("event context has no linked labels");
     const auto &labels = scene->second.labels;
+    label += offset;
     return label < labels.size() ? labels[label] : absent_label;
 }
 
@@ -383,6 +384,28 @@ void start_overlay(Cpu& c, std::uint32_t address, OverlayLayer layer, bool color
         static_cast<std::int32_t>(c.r[colored ? 9 : 6].w[0]));
     scene.refresh(layer);
     c.budget -= 23 + (colored ? 19 : 0) + (normal_rate ? 0 : 6);
+}
+
+unsigned start_source_overlay(Cpu &c, OverlayLayer layer, bool colored) {
+    const auto args = c.r[19].w[0] + 4u * c.r[20].w[0];
+    if (colored) {
+        for (unsigned i = 0; i < 5; ++i) set32(c.r[5 + i], ld32(args + 4 + 4 * i));
+        start_overlay(c, c.r[18].w[0], layer, true);
+        set32(c.r[14], ld32(args));
+        c.budget -= 12;
+        return 0x194f88;
+    }
+    const auto value = ld32(args + 4), duration = ld32(args + 8);
+    if (static_cast<std::int32_t>(duration) > 0) {
+        set32(c.r[5], value);
+        set32(c.r[6], duration);
+        start_overlay(c, c.r[18].w[0], layer, false);
+        c.budget -= 13;
+    } else {
+        snap_overlay(c.r[18].w[0], layer, value);
+        c.budget -= 14;
+    }
+    return 0x194ee0;
 }
 
 void apply_overlay(Cpu& c, std::uint32_t address, OverlayLayer layer) {

@@ -45,7 +45,7 @@ EDIT_INPUTS = ('tools/edit_native_resources.py',)
 RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
     'native/at1_event_script.hpp', 'native/at1_event_script.cpp', 'native/at1_event_executor.cpp',
-    'native/at1_event_state.hpp', 'tools/instrument_event_waits.py',
+    'native/at1_event_state.hpp',
     'native/at1_archive_io.hpp', 'native/at1_archive_io.cpp', 'native/at1_movie_read_source.hpp',
     'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
     'native/at1_leaf_wallet.hpp',
