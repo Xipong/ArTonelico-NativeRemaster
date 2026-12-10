@@ -2006,6 +2006,9 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         {0xd304d020u,425,4,0}, // later primitive at equal Z
         {0x000b91cdu,426,-1,-3}, // zero alpha writes Z at AREF=0 even when CT24 color is a no-op
     };
+    // The timing controls keep raster geometry, material and color fixed.
+    // Only the incoming plane changes from exact equality to all occluded.
+    constexpr unsigned visibility_depth=450;
     const auto ordered_pipeline=g_gpu.map_ordered_pipeline;
     const bool local=g_gpu.map_ordered_local;
     const auto gather=g_gpu.world_feedback_gather;
@@ -2096,7 +2099,7 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                     vertex.local[0]+=layers[primitive].dx;
                     vertex.local[1]+=layers[primitive].dy;
                 }
-                vertex.local[2]=layers[primitive].z;
+                vertex.local[2]=benchmark_tiled && incoming_z ? visibility_depth : layers[primitive].z;
                 // Half weight on the first joint translates the model. The
                 // other half exercises its separately bound normal prefix.
                 if (masked_reverse) {
@@ -2219,11 +2222,11 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
                 submit(enc);
                 fence();
                 const auto completed=std::chrono::steady_clock::now();
-                std::printf("MAP_FEEDBACK mode=%s submit=%llu gathers=%u copies=%u record_ms=%.6f complete_ms=%.6f\n",
+                std::printf("MAP_FEEDBACK mode=%s submit=%llu gathers=%u copies=%u record_ms=%.6f complete_ms=%.6f initial_z=%u\n",
                     fold ? "tiled" : "reference",static_cast<unsigned long long>(last_submission),
                     world_feedback_gathers,world_color_copies+world_depth_copies,
                     std::chrono::duration<double,std::milli>(recorded-start).count(),
-                    std::chrono::duration<double,std::milli>(completed-start).count());
+                    std::chrono::duration<double,std::milli>(completed-start).count(),incoming_z);
                 read_encoder=at1VkBeginEncoding(g_device);
             }
             auto pixels=read(read_encoder,SC.target().gen->color,SC.target().gen->depth,extent[0],extent[1],SC.target().gen->depth_owner->integer);
@@ -2233,26 +2236,41 @@ void map_ordered_feedback(bool benchmark_tiled=false) {
         };
         if (benchmark_tiled) {
             need(gather,"tiled map benchmark requires the portable gather pipeline");
-            const auto render=[&](bool fold) {
-                return render_map(false,false,fold,false,false,{3200,1800});
+            const auto render=[&](bool fold,unsigned initial) {
+                return render_map(false,false,fold,false,false,{3200,1800},-1,false,initial);
             };
-            // Exercise the production gather first, including a real cold use.
-            // Readback and the independent snapshot reference are outside its timing.
-            const auto first=render(true);
-            for (bool fold:{true,true,true,true,false}) {
-                const auto next=render(fold);
-                need((!fold || world_feedback_gathers>1) && first==next,"tiled benchmark RGBA8/R32/D32 mismatch");
-            }
-            const auto digest=[](const char *name,const auto &plane) {
+            const std::array<unsigned,3> cohort{0u,visibility_depth,visibility_depth+1};
+            const auto digest=[](const char *name,const auto &plane,unsigned initial) {
                 const auto bytes=std::as_bytes(std::span(plane));
                 const auto hash=::at1::identity::sha256({reinterpret_cast<const std::uint8_t *>(bytes.data()),bytes.size()});
                 std::printf("MAP_FEEDBACK_PIXELS %s=",name);
                 for (auto byte:hash) std::printf("%02x",static_cast<unsigned>(byte));
-                std::putchar('\n');
+                std::printf(" initial_z=%u\n",initial);
             };
-            digest("rgba8",first.color);
-            digest("r32",first.exact);
-            digest("d32",first.depth);
+            // Cold use, then five warm rounds. Rotate the cohort order so
+            // progressively changing clocks cannot favor one input.
+            const std::array<Pixels,3> first{render(true,cohort[0]),render(true,cohort[1]),render(true,cohort[2])};
+            for (unsigned round=0;round<5;++round) for (unsigned slot=0;slot<cohort.size();++slot) {
+                const auto i=(round+slot)%cohort.size();
+                const auto next=render(true,cohort[i]);
+                need(world_feedback_gathers>1 && first[i]==next,
+                    "tiled benchmark preserves RGBA8/R32/D32 on every warm repeat");
+            }
+            for (unsigned i=0;i<cohort.size();++i) {
+                need(first[i]==render(false,cohort[i]),
+                    "tiled benchmark matches the per-draw reference");
+                if(i) {
+                    const auto &pixels=first[i];
+                    const auto changed=std::ranges::any_of(pixels.color,[](unsigned rgba){return rgba!=background;});
+                    need(changed==(i==1) &&
+                         std::ranges::all_of(pixels.exact,[=](unsigned z){return z==cohort[i];}) &&
+                         std::ranges::all_of(pixels.depth,[=](float z){return z==float(cohort[i])*depth_unit;}),
+                         "map benchmark equality/occlusion controls have the intended visible effect");
+                }
+                digest("rgba8",first[i].color,cohort[i]);
+                digest("r32",first[i].exact,cohort[i]);
+                digest("d32",first[i].depth,cohort[i]);
+            }
             g_gpu.world_feedback_gather=gather;
             g_gpu.map_ordered_pipeline=ordered_pipeline;
             at1VkFinishQueueTiming(g_device);

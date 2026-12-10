@@ -4,6 +4,8 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
+import re
+from statistics import median
 import subprocess
 import sys
 
@@ -144,6 +146,33 @@ def verify_draw_frame(stdout, stderr):
         raise RuntimeError('GPU bucket counts must agree with the independent executed Vulkan arguments')
 
 
+def map_feedback_queue_summary(output, journal):
+    timestamps = {}
+    for submit, elapsed in re.findall(r'^\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)$', journal, re.M):
+        if submit in timestamps:
+            raise RuntimeError(f'duplicate GPU timestamp for submission {submit}')
+        timestamps[submit] = int(elapsed)
+    samples = {0: [], 450: [], 451: []}
+    seen = set()
+    for line in output.splitlines():
+        if not line.startswith('MAP_FEEDBACK mode=tiled '):
+            continue
+        row = dict(word.split('=', 1) for word in line.split()[1:])
+        submit, incoming = row['submit'], int(row['initial_z'])
+        if incoming not in samples or submit in seen or submit not in timestamps:
+            raise RuntimeError(f'invalid or missing tiled GPU timestamp: {line}')
+        seen.add(submit)
+        samples[incoming].append(timestamps[submit])
+    for incoming, times in samples.items():
+        if len(times) != 6:
+            raise RuntimeError(f'expected one initial and five warm GPU samples at Z={incoming}, got {len(times)}')
+    return ''.join(
+        f'MAP_FEEDBACK_QUEUE initial_z={incoming} first_ns={times[0]} warm_p50_ns={median(times[1:])} '
+        f'warm_min_ns={min(times[1:])} warm_max_ns={max(times[1:])}\n'
+        for incoming, times in samples.items()
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--optimize', action='store_true', help='compile the production renderer with -O2')
@@ -237,6 +266,7 @@ def main():
                     len(observed) not in (12, 24) or observed != planes(reference)):
                 raise RuntimeError(f'rigid and general Model shaders differ\n{log}\n{reference.stdout}{reference.stderr}')
         if fixture == 'native-map-feedback-bench':
+            output.append(map_feedback_queue_summary(run.stdout, run.stderr))
             output.extend(line + '\n' for line in run.stderr.splitlines()
                           if line.startswith(('[gpu] Vulkan:', '[at1-gpu-queue]')))
         if fixture and fixture.startswith('retained-feedback-qhd'):
