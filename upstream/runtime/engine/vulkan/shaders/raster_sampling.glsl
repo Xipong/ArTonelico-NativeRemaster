@@ -668,8 +668,8 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
         ivec2 p=stock_triangle_cell(ivec2(floor(uv)),mask,bits,low,high,extent-1);
         return roundEven(texelFetch(decoded_tex,p,0)*255.0);
     }
-    bool exact=source_texture_has_alpha_test(b) && (flags&F_TCC)!=0u &&
-        (raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u);
+    bool exact=(raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u) &&
+        (flags&F_TCC)!=0u && source_texture_has_alpha_test(b);
     if (!exact && (address&1u)!=0u && all(equal(extent,size))) {
         bvec2 region=notEqual(uvec2(address)&uvec2(2u,4u),uvec2(0));
         precise vec2 position=clamp(uv,mix(vec2(-1e30),vec2(low)+0.5,region),
@@ -810,8 +810,11 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         // GEQUAL alpha coverage always needs the exact GS bilinear taps.
         const bool exact_texel_filter=true;
 #else
-        bool exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
-            (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
+        // Check the uniform native-pass contract before fetching the alpha
+        // test operands. Unconditional RGB-only passes need no exact taps.
+        bool exact_texel_filter=field || ((raster.pc_material==0u ||
+            ((raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u) && (flags&F_TCC)!=0u)) &&
+            source_texture_has_alpha_test(b));
 #endif
 #ifndef AT1_STOCK_LEVEL_ZERO
         // The admitted native level-zero program needs only decoded point or

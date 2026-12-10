@@ -444,6 +444,11 @@ extern std::map<WorldMaterialWords, WorldMaterialSlot> world_material_buffers;
 extern NativeParameterArena<kHwSetup, At1VkBufferUsage_Storage, At1VkMemory_Upload, 1024> world_materials;
 extern WorldMaterialWords world_material_cursor;
 extern At1VkDevice world_material_device;
+// The ordinary Field raster can carry its composed chart in the billboard slot.
+inline constexpr unsigned world_field_chart_bit=512u;
+inline constexpr unsigned world_model_axes_bit=1024u,world_model_identity_bit=2048u,world_billboard_axes_bit=4096u;
+inline constexpr unsigned camera_world_chart_bit=1u,camera_billboard_chart_bit=2u,camera_alternate_axes_bit=4u;
+inline constexpr scene_source::Matrix world_chart_identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
 struct WorldUniform {
     std::array<float,4> rect{};
     scene_source::Matrix model{},billboard{};
@@ -458,6 +463,52 @@ struct WorldUniform {
 };
 static_assert(sizeof(WorldUniform)==kWorldUniformBytes);
 extern NativeParameterArena<sizeof(WorldUniform) / sizeof(std::uint32_t), At1VkBufferUsage_Uniform | At1VkBufferUsage_Storage> world_parameters;
+class RigidTriangleChart {
+    using Matrix=scene_source::Matrix;
+    Matrix camera_{},local_{},chart_{};
+    bool initialized_{},admitted_{},anchor_only_{};
+    static bool ordinary(const Matrix &matrix,bool identity_product=false) {
+        for(const auto &column:matrix)for(const auto value:column) {
+            const auto magnitude=std::bit_cast<std::uint32_t>(value)&0x7fffffffu;
+            if(!magnitude)continue;
+            if(identity_product) {
+                if(magnitude<0x00800000u || magnitude>=0x7f800000u)return false;
+            } else if(magnitude<0x30800000u || magnitude>0x4e800000u)return false;
+        }
+        return true;
+    }
+public:
+    const Matrix *sample(const Matrix &camera,const Matrix &local,bool anchor_only=false) {
+        if(!initialized_ || anchor_only_!=anchor_only || std::memcmp(&camera,&camera_,sizeof(camera)) ||
+           std::memcmp(&local,&local_,sizeof(local))) {
+            initialized_=true;camera_=camera;local_=local;anchor_only_=anchor_only;
+            // With nonzero operands between 2^-30 and 2^30, every product
+            // and intermediate sum is normal or zero. The smallest quantum
+            // of the rounded products is 2^-83. Device denorm modes agree.
+            constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+            // The retail map mostly uses identity locals. Its products retain
+            // all normal camera exponents, including very small rotations.
+            const bool identity_product=local==identity;
+            admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera,identity_product) &&
+                (identity_product || ordinary(local));
+            // Billboard axes are already in view space. Transform only the
+            // anchor, not the three authored axes.
+            if(anchor_only)chart_=local;
+            if(admitted_)for(unsigned col=anchor_only ? 3u : 0u;col<4;++col)for(unsigned row=0;row<4;++row) {
+                volatile float first=camera[0][row]*local[col][0];
+                float sum=first;
+                for(unsigned axis=1;axis<4;++axis) {
+                    // GLSL model_product marks every multiply and add precise.
+                    volatile float term=camera[axis][row]*local[col][axis];
+                    sum=sum+term;
+                }
+                chart_[col][row]=sum;
+            }
+        }
+        return admitted_ ? &chart_ : nullptr;
+    }
+};
+
 struct WorldCameraUniform {
     scene_source::Matrix view{},projection{};
     bool operator==(const WorldCameraUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
@@ -471,11 +522,26 @@ struct WorldDrawParameters : WorldUniform {
             !std::memcmp(floor_planes.data(),other.floor_planes.data(),floor_info[0]*sizeof(floor_planes[0]));
     }
 };
-extern NativeParameterArena<sizeof(WorldCameraUniform) / sizeof(std::uint32_t), At1VkBufferUsage_Uniform | At1VkBufferUsage_Storage> world_cameras;
+// Shared by every object that samples this numeric camera and basis. Keep
+// the raw 128-byte camera in pose comparisons and particle preparation.
+struct WorldRasterCameraUniform {
+    WorldCameraUniform source;
+    scene_source::Matrix identity_chart{};
+    scene_source::Basis projected_axes{};
+    std::array<std::uint32_t,4> flags{};
+};
+static_assert(sizeof(WorldRasterCameraUniform)==kWorldCameraUniformBytes);
+static_assert(offsetof(WorldRasterCameraUniform,identity_chart)==128 &&
+              offsetof(WorldRasterCameraUniform,projected_axes)==192 &&
+              offsetof(WorldRasterCameraUniform,flags)==240);
+extern NativeParameterArena<sizeof(WorldRasterCameraUniform) / sizeof(std::uint32_t), At1VkBufferUsage_Uniform | At1VkBufferUsage_Storage> world_cameras;
 struct WorldCameraLease {
     WorldCameraUniform state;
     NativeBufferSlice slice;
     std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>> group;
+    scene_source::Basis axes{};
+    unsigned chart_flags{};
+    bool share_charts{},alternate_axes{};
 };
 extern std::array<WorldCameraLease, 8> world_camera_leases;
 extern unsigned int next_world_camera;
@@ -586,6 +652,7 @@ struct WorldDrawPreparation {
     std::optional<scene_source::Matrix> uploaded_chart;
     std::unique_ptr<WorldPanoramaSample> panorama;
     float uploaded_edge{};
+    bool uploaded_field_chart{};
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;

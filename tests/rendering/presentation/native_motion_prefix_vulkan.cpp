@@ -2928,8 +2928,10 @@ constexpr PixelFixture pixel_fixtures[]{
         for (auto fixture : {pc::DamageFixture::Canvas, pc::DamageFixture::Screen, pc::DamageFixture::DistantScreen})
             pc::canvas_damage_pixels(fixture);
     }},
+    {"native-field-chart", pc::precomposed_field_planes},
     {"native-pc-materials", [] {
         pc::pixels();
+        pc::precomposed_field_planes();
         pc::overbright();
         pc::texture_motion();
         pc::atlas_framebuffer_only_coverage();

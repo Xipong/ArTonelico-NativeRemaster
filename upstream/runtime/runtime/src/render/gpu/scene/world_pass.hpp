@@ -1,52 +1,39 @@
 #pragma once
 
 #include "world_commands.hpp"
+#include <cstdlib>
+#include <string_view>
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
 
-class RigidTriangleChart {
-    using Matrix=scene_source::Matrix;
-    Matrix camera_{},local_{},chart_{};
-    bool initialized_{},admitted_{};
-    static bool ordinary(const Matrix &matrix,bool identity_product=false) {
-        for(const auto &column:matrix)for(const auto value:column) {
-            const auto magnitude=std::bit_cast<std::uint32_t>(value)&0x7fffffffu;
-            if(!magnitude)continue;
-            if(identity_product) {
-                if(magnitude<0x00800000u || magnitude>=0x7f800000u)return false;
-            } else if(magnitude<0x30800000u || magnitude>0x4e800000u)return false;
-        }
-        return true;
-    }
+
+// Preserve the two original Field matrix groupings: P*(V*M) for World
+// space, and P*basis(V*anchor) followed by M*local for billboards. The
+// independently certified products also cache consecutive shared inputs.
+class FieldProjectionChart {
+    RigidTriangleChart view_,projection_;
 public:
-    const Matrix *sample(const Matrix &camera,const Matrix &local) {
-        if(!initialized_ || std::memcmp(&camera,&camera_,sizeof(camera)) ||
-           std::memcmp(&local,&local_,sizeof(local))) {
-            initialized_=true;camera_=camera;local_=local;
-            // With nonzero operands between 2^-30 and 2^30, every product
-            // and intermediate sum is normal or zero. The smallest quantum
-            // of the rounded products is 2^-83. Device denorm modes agree.
-            constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-            // The retail map mostly uses identity locals. Its products retain
-            // all normal camera exponents, including very small rotations.
-            const bool identity_product=local==identity;
-            admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera,identity_product) &&
-                (identity_product || ordinary(local));
-            if(admitted_)for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row) {
-                volatile float first=camera[0][row]*local[col][0];
-                float sum=first;
-                for(unsigned axis=1;axis<4;++axis) {
-                    // GLSL model_product marks every multiply and add precise.
-                    volatile float term=camera[axis][row]*local[col][axis];
-                    sum=sum+term;
-                }
-                chart_[col][row]=sum;
-            }
-        }
-        return admitted_ ? &chart_ : nullptr;
+    const scene_source::Matrix *sample(const WorldUniform &state,const scene_source::Camera &camera) {
+        const bool billboard=(unsigned(state.xy_kind[2])&1u)==0;
+        const auto *basis=view_.sample(camera.view,billboard ? state.billboard : state.model,billboard);
+        return basis ? projection_.sample(camera.projection,*basis) : nullptr;
     }
 };
+inline bool camera_chart_enabled() {
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_VK_CAMERA_CHART");
+        return !value || std::string_view(value)!="0";
+    }();
+    return enabled;
+}
+inline bool field_chart_enabled() {
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_VK_FIELD_CHART");
+        return !value || std::string_view(value)!="0";
+    }();
+    return enabled;
+}
 // Different meshes can refer to the same local position in the same chart.
 // Cache only quantities determined by these two inputs. A collision replaces
 // its entry and leaves coordinate, material and submission order unchanged.
@@ -224,6 +211,9 @@ struct VisualWorldUploads {
     std::int64_t time_ns{};
     WorldUvSamples uv_samples;
     RigidTriangleChart triangle_chart;
+    FieldProjectionChart field_chart;
+    bool precompose_field=field_chart_enabled();
+    bool precompose_camera=camera_chart_enabled();
 
     PreparedVertexCache &prepared=prepared_world_vertices();
 

@@ -74,11 +74,6 @@ bool world_is_particle() {
 #endif
 }
 
-mat4 world_billboard_chart() {
-    precise vec4 camera_anchor=model_product(world_camera.view,world_view.billboard[3]);
-    precise mat4 basis=mat4(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
-    return model_compose(world_camera.projection,basis);
-}
 mat4 qmap_chart;
 
 // All corners of a primitive use one sampled pose. Preserve the shader's
@@ -87,9 +82,7 @@ mat4 world_field_chart;
 bool separate_field_model;
 void prepare_field_chart() {
     separate_field_model=(uint(world_view.xy_kind.z)&1u)==0u || world_view.floor_info.y!=0u;
-    if ((uint(world_view.xy_kind.z)&1u)==0u) world_field_chart=world_billboard_chart();
-    else if (world_view.floor_info.y!=0u) world_field_chart=model_compose(world_camera.projection,world_camera.view);
-    else world_field_chart=model_compose(world_camera.projection,model_compose(world_camera.view,world_view.model));
+    world_field_chart=world_field_projection();
 }
 vec4 world_clip(vec4 local) {
     if(world_is_particle()) {return particle_clip(local);}
@@ -105,6 +98,25 @@ vec4 world_unskinned_clip(uint index) {
         return model_product(world_rigid_chart,vec4(local.xyz,1.0));
     }
     return world_clip(local);
+}
+
+// Non-model triangle neighbors only contribute clip Z/W (near-plane test,
+// native depth origin and flat-depth proof). Keep the exact multiply/add
+// grouping of model_product while omitting its unused final X/Y rows.
+vec2 world_product_zw(mat4 matrix, vec4 value) {
+    precise vec2 sum=matrix[0].zw*value.x;
+    sum=sum+matrix[1].zw*value.y;
+    sum=sum+matrix[2].zw*value.z;
+    sum=sum+matrix[3].zw*value.w;
+    return sum;
+}
+vec4 world_field_neighbor_depth(uint index) {
+    precise vec4 local=world_local_vec4(index*4u);
+    if(QMAP_BILLBOARD)
+        return vec4(0.0,0.0,world_product_zw(qmap_chart,model_product(world_view.model,local)));
+    precise vec4 source=local;
+    if(separate_field_model) source=model_product(world_view.model,local);
+    return vec4(0.0,0.0,world_product_zw(world_field_chart,source));
 }
 
 // The covered field only consumes the neighbors' Z/W. The identity model
@@ -565,9 +577,13 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
             if(source_index!=first_index) {first=qmap_neighbor_depth(first_index);}
             if(source_index!=second_index) {second=qmap_neighbor_depth(second_index);}
             if(source_index!=third_index) {third=qmap_neighbor_depth(third_index);}
+        } else if(!modeled && !particle) {
+            if(source_index!=first_index) {first=world_field_neighbor_depth(first_index);}
+            if(source_index!=second_index) {second=world_field_neighbor_depth(second_index);}
+            if(source_index!=third_index) {third=world_field_neighbor_depth(third_index);}
         } else {
             if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
-            if((!modeled && !particle) || model_clip) {
+            if(model_clip) {
                 if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
                 if(source_index!=third_index) {third=lit_provoking ? other.clip : world_unskinned_clip(third_index);}
             }

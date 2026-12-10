@@ -151,6 +151,21 @@ void target_leases(At1VkDevice device) {
 
 void repeated_visual_output(At1VkDevice device) {
     struct TimedClear : gpu::VisualScene {
+        mutable unsigned incremental{};
+        const gpu::VisualTarget *reusable_target{};
+        std::int64_t reusable_time{};
+        std::optional<gpu::VisualReuse> reuse_recording(const gpu::VisualScene &previous,
+                const gpu::VisualTarget &target,std::int64_t time) const override {
+            if (&previous==this && &target==reusable_target && time==reusable_time)
+                return gpu::VisualReuse{99,{}};
+            return {};
+        }
+        bool reusable_recording(const gpu::VisualTarget &) const noexcept override { return true; }
+        bool record_over(const gpu::VisualScene &,std::int64_t time,At1VkEncoder encoder,
+                const gpu::VisualTarget &output) const override {
+            ++incremental;
+            return record_at(time,encoder,output);
+        }
         bool record_at(std::int64_t time, At1VkEncoder encoder, const gpu::VisualTarget &output) const override {
             auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             color.view=output.views().color;
@@ -193,17 +208,21 @@ void repeated_visual_output(At1VkDevice device) {
     // A chart can be published from a temporary bank lease. No visual
     // output samples that bank, even when two display images are in flight.
     std::weak_ptr<const gpu::VisualTarget> bank;
+    auto timed=std::make_shared<TimedClear>();
     {
         auto temporary=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
         bank=temporary;
-        output.publish({},ps2::renderer::gpu::VisualPublication{.target=temporary,.scene=std::make_shared<TimedClear>()});
+        output.publish({},ps2::renderer::gpu::VisualPublication{.target=temporary,.scene=timed});
     }
     assert(bank.expired());
 
-    const auto render=[&](Output::Slot &slot, int time) {
+    const auto render=[&](Output::Slot &slot, int time,Output::Reservation reserved={}) {
         auto encoder=at1VkBeginEncoding(device);
         assert(encoder);
-        const auto image=output.sample({&slot},{7,at1VkDeviceGetCompletedSubmissionIndex(device)},time,false,encoder,time);
+        const bool incremental=reserved.target!=nullptr;
+        // A reservation can know more than the retired queue ledger.
+        const auto image=output.sample(incremental ? reserved : Output::Reservation{&slot},
+            {7,incremental ? 0 : at1VkDeviceGetCompletedSubmissionIndex(device)},time,incremental,encoder,time);
         assert(image.recording.slot==&slot && !image.reused);
         auto commands=at1VkEncoderFinish(encoder);
         assert(commands);
@@ -226,6 +245,24 @@ void repeated_visual_output(At1VkDevice device) {
     assert(second && created==2 && second->target->disjoint(*first->target));
     render(*second,2);
     assert(!reserve({7,0}));
+    // A fixed sample can read a busy slot in queue order without reserving
+    // either of the two writable images.
+    timed->reusable_target=first->target.get();
+    timed->reusable_time=1;
+    output.publish({},Output::Publication{.target=source_target,.scene=timed,.fixed_sample_ns=1});
+    assert(!output.reserve({7,0},group,false));
+    const auto held=output.reserve({7,0},group,true);
+    assert(held && !held->target && created==2);
+    const auto same=output.sample(*held,{7,0},1,true,nullptr,4);
+    assert(same.reused && same.recording.slot==first && same.sample.content==99);
+    // Neither a different authored sample nor a different queue epoch
+    // may use the proof to bypass capacity.
+    output.publish({},Output::Publication{.target=source_target,.scene=timed,.fixed_sample_ns=3});
+    assert(!output.reserve({7,0},group,true));
+    output.publish({},Output::Publication{.target=source_target,.scene=timed,.fixed_sample_ns=1});
+    assert(!output.reserve({8,0},group,true));
+    timed->reusable_target=nullptr;
+    output.publish({},Output::Publication{.target=source_target,.scene=timed});
     const auto pixels=[&](const Output::Slot &slot, Color expected) {
         auto image=readback(device,slot.target->color(),[](At1VkEncoder){});
         assert(std::ranges::all_of(image,[expected](Color value){return value==expected;}));
@@ -233,10 +270,11 @@ void repeated_visual_output(At1VkDevice device) {
     pixels(*first,red);
     pixels(*second,green);
     assert(at1VkDevicePoll(device,true,&first_index));
-    auto reused=reserve({7,first_index});
-    assert(reused==first && created==2);
-    render(*reused,3);
-    pixels(*reused,blue);
+    const auto reserved=output.reserve({7,first_index},group);
+    assert(reserved && reserved->target==first && created==2);
+    render(*reserved->target,3,*reserved);
+    assert(timed->incremental==1);
+    pixels(*reserved->target,blue);
     pixels(*second,green);
     output.reset();
     assert(!output.scene() && !reserve({7,first_index}));
@@ -245,6 +283,20 @@ void repeated_visual_output(At1VkDevice device) {
         assert(TimedClear{}.record_at(2,encoder,*source_target));
     });
     assert(std::ranges::all_of(physical,[](Color pixel) { return pixel==green; }));
+    // A non-raster source receipt is conditional, not a direct publication.
+    // Once its fixed sample is proven it needs only the physical color lease.
+    timed->reusable_target=source_target.get();
+    timed->reusable_time=2;
+    output.publish({source.image,source_target,1,71,true},
+        Output::Publication{.target=source_target,.scene=timed,.fixed_sample_ns=2,
+                            .source_recording=source_target});
+    assert(output.needs_sample() && !output.reserve({7,0},group,false));
+    const auto source_only=output.reserve({7,0},group,true);
+    assert(source_only && !source_only->target);
+    const auto from_source=output.sample(*source_only,{7,0},2,true,nullptr,5);
+    assert(from_source.source_pixels && from_source.reused && !from_source.recording.slot &&
+           from_source.recording.source_seal && from_source.sample.content==99);
+    output.reset();
     // The source seal is a native read permission, separate from the Vulkan
     // target. A selected image keeps it even if FIFO publishes another scene
     // while the deferred visual commands are still awaiting admission.

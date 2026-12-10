@@ -84,6 +84,19 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     state.source_count=mesh.source_count;
     if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
     state.floor_info[3]=mesh.local_words;
+    // These are properties of the immutable local pose, not of its camera.
+    // Camera motion therefore never invalidates this certification or slice.
+    if(!object.program && object.space!=scene_source::WorldSpace::particle && !extend && !pose.floor_plane_count) {
+        const auto &identity=live::world_chart_identity;
+        if(object.space==scene_source::WorldSpace::world &&
+           !std::memcmp(state.model.data(),identity.data(),3*sizeof(scene_source::Vector))) {
+            state.xy_kind[2]+=float(live::world_model_axes_bit);
+            if(!std::memcmp(&state.model,&identity,sizeof(identity)))
+                state.xy_kind[2]+=float(live::world_model_identity_bit);
+        } else if(object.space==scene_source::WorldSpace::billboard &&
+                  !std::memcmp(state.billboard.data(),identity.data(),3*sizeof(scene_source::Vector)))
+            state.xy_kind[2]+=float(live::world_billboard_axes_bit);
+    }
     if (sample.author.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
         !object.program && !pose.floor_plane_count) {
         constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -265,31 +278,62 @@ live::WorldUniform pack_world_particle_parameters(const live::WorldDrawParameter
     return packed;
 }
 
-const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera) {
+const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera,
+        const live::WorldUniform &pose,bool share_charts) {
     using namespace live;
     const WorldCameraUniform state{camera.view,camera.projection};
-    if (const auto &recent=world_camera_leases[last_world_camera]; recent.group && recent.state==state)
+    const auto kind=unsigned(pose.xy_kind[2]);
+    // Share at most two projected billboard bases per camera: canonical
+    // axes and the camera's own axes. Arbitrary per-instance rotations use
+    // the object chart or the shader, rather than polluting this cache.
+    const bool alternate=share_charts && !(kind&(1u|4u|world_billboard_axes_bit)) &&
+        !pose.parameters[2] && !pose.floor_info[1] &&
+        !std::memcmp(pose.billboard.data(),camera.axes.data(),sizeof(camera.axes));
+    const auto matches=[&](const WorldCameraLease &lease) {
+        return lease.group && lease.state==state && lease.share_charts==share_charts &&
+            lease.alternate_axes==alternate &&
+            (!alternate || !std::memcmp(&lease.axes,&camera.axes,sizeof(camera.axes)));
+    };
+    if (const auto &recent=world_camera_leases[last_world_camera]; matches(recent))
         return &recent;
     for (unsigned i=0;i<world_camera_leases.size();++i) {
         const auto &lease=world_camera_leases[i];
-        if(lease.group && lease.state==state) { last_world_camera=i; return &lease; }
+        if(matches(lease)) { last_world_camera=i; return &lease; }
     }
-    using Words=std::array<std::uint32_t,sizeof(state)/sizeof(std::uint32_t)>;
-    const auto slice=world_cameras.upload(g_gpu.ctx->device,std::bit_cast<Words>(state));
+    WorldRasterCameraUniform raster{state};
+    if(share_charts) {
+        // Match the exact shader grouping P*(V*I), including signed zero.
+        // Never substitute (P*V)*M for an arbitrary model matrix.
+        RigidTriangleChart view,projection;
+        if(const auto *basis=view.sample(camera.view,world_chart_identity))
+            if(const auto *chart=projection.sample(camera.projection,*basis)) {
+                raster.identity_chart=*chart;
+                raster.flags[0]|=camera_world_chart_bit;
+            }
+        auto basis=world_chart_identity;
+        if(alternate)std::copy(camera.axes.begin(),camera.axes.end(),basis.begin());
+        if(const auto *projected=projection.sample(camera.projection,basis)) {
+            std::copy_n(projected->begin(),3,raster.projected_axes.begin());
+            raster.flags[0]|=camera_billboard_chart_bit|(alternate ? camera_alternate_axes_bit : 0u);
+        }
+    }
+    using Words=std::array<std::uint32_t,sizeof(raster)/sizeof(std::uint32_t)>;
+    const auto slice=world_cameras.upload(g_gpu.ctx->device,std::bit_cast<Words>(raster));
     auto page=std::ranges::find_if(world_camera_leases,[&](const auto &lease) {
         return lease.group && lease.slice.buffer==slice.buffer;
     });
     auto group=page==world_camera_leases.end() ? nullptr : page->group;
     if(!group) {
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
-        entry.binding=2;entry.buffer=slice.buffer;entry.size=sizeof(state);
+        entry.binding=2;entry.buffer=slice.buffer;entry.size=sizeof(raster);
         const auto binding=make_group(g_gpu.ctx->device,g_gpu.world_camera_layout,{&entry,1});
         if(!binding)return nullptr;
         group={binding,at1VkDescriptorSetRelease};
     }
     const auto slot=next_world_camera;
     auto &lease=world_camera_leases[slot];
-    lease={state,slice,std::move(group)};
+    lease={state,slice,std::move(group),alternate ? camera.axes : scene_source::Basis{},
+           raster.flags[0],share_charts,alternate};
     last_world_camera=slot;
     next_world_camera=(slot+1)%world_camera_leases.size();
     return &lease;
