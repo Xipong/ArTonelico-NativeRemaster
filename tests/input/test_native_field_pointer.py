@@ -43,9 +43,6 @@ def test_field_portable(tmp_path,name):
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
-def part(source, lo, hi):
-    return source[source.index(f'L_{lo:08X}:\n'):source.index(f'L_{hi:08X}:\n')]
-
 def private_inputs():
     elf = os.environ.get('AT1_ELF') or os.environ.get('AT1_RETAIL_ELF')
     raw = os.environ.get('AT1_GENERATED')
@@ -100,24 +97,15 @@ def test_field_collision_retail_support(vectors):
 
 
 def test_retail_room_object_membership(tmp_path):
-    elf, raw = private_inputs()
-    product = compilation('resource', raw=raw, elf=elf)
-    spans = ((0x1B16A8, 0x1B18DC), (0x1B1B74, 0x1B1FD8), (0x1B23E4, 0x1B2420),
-             (0x1B2DA8, 0x1B2DF8), (0x1B0B04, 0x1B0B40))
-    original = (raw / 'unit_002C.cpp').read_text()
-    template = (ROOT / 'tests/input/room_objects_oracle.cpp.in').read_text()
-    src = tmp_path / 'room-objects-retail.cpp'
-    room_unit = 'unit_002F.cpp'
-    stock_geometry = (raw / room_unit).read_text()
-    native_geometry = product.files[room_unit].decode()
-    leaves = ((0x1BCA88, 0x1BCF9C), (0x1BD1F8, 0x1BD6AC))
-    leaf = ''.join(part(stock_geometry, *span) for span in leaves)
-    native_leaf = ''.join(part(native_geometry, *span) for span in leaves).replace('L_', 'native_')
-    src.write_text(template.replace('@CELL_CONTACT@', leaf)
-                   .replace('@NATIVE_CELL_CONTACT@', native_leaf)
-                   .replace('@ORIGINAL@', ''.join(part(original, *span) for span in spans))
-                   .replace('@NATIVE@', ''.join(part(product.files['unit_002C.cpp'].decode(), *span) for span in spans)))
-    cpp_consumer(src, tmp_path, elf)
+    elf, _ = private_inputs()
+    groups = {
+        'membership': [(0x1b0b04, 0x1b0b40), (0x1b16a8, 0x1b18dc), (0x1b1b74, 0x1b1fd8),
+                       (0x1b23e4, 0x1b2420), (0x1b2da8, 0x1b2df8)],
+        'contact': [(0x1bca88, 0x1bcf9c), (0x1bd1f8, 0x1bd6ac)],
+    }
+    for name, modes in (('stock', ()), ('installed', ('resource',))):
+        emit_fixture(tmp_path / name, groups, namespace=name, boundary='room_call', modes=modes, elf=elf)
+    cpp_consumer(Path(__file__).with_name('room_objects_oracle.cpp'), tmp_path, elf)
 
 
 @pytest.fixture(scope='module')

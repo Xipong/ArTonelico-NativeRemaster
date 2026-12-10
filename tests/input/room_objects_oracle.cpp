@@ -1,4 +1,6 @@
 #include "at1_room_objects_source.hpp"
+#include "../fixtures/ee_ram_only.hpp"
+#include "../fixtures/retail_ee_image.hpp"
 
 #include <fstream>
 #include <initializer_list>
@@ -41,10 +43,10 @@ void set_extent(std::uint32_t room, float left, float near, float bottom, float 
 
 namespace ps2 {
 
-alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool g_watch_on = false;
 std::uint32_t g_watch_base{}, g_watch_end{};
 void watch_hit(std::uint32_t, std::uint32_t, const char*) { throw std::runtime_error("unexpected RAM watch"); }
+void breakpoint(Cpu&, unsigned) { throw std::runtime_error("unexpected room breakpoint"); }
 bool preempt(Cpu& c) {
     c.budget = 100000;
     if (std::exchange(move_on_refill, false)) {
@@ -61,51 +63,18 @@ bool preempt(Cpu& c) {
     return std::exchange(yield_once, false);
 }
 
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected I/O read"); }
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected I/O write"); }
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(unsigned, Reg128&) { throw std::runtime_error("unexpected vector read"); }
-void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("unexpected vector write"); }
-
-void unit_0027(Cpu&, unsigned, unsigned);
-void unit_0029(Cpu&, unsigned, unsigned);
-
-void unit_002F(Cpu& c, unsigned entry, unsigned depth) {
-    if (entry == 17) {
-        if (installed_contact) goto native_001BCA88;
-        goto L_001BCA88;
-    }
-    if (entry == 28) {
-        if (installed_contact) goto native_001BD1F8;
-        goto L_001BD1F8;
-    }
-    if (entry == 29) {
-        visits.push_back(c.r[4].w[0]);
-        if (installed_contact) goto native_001BD2EC;
-        goto L_001BD2EC;
-    }
-    visits.push_back(c.r[4].w[0]);
-    if (trace_receivers) {
-        evaluating_room = c.r[4].w[0];
-        switch (entry) {
-        case 20: if (installed_contact) goto native_001BCC60; goto L_001BCC60;
-        case 30: if (installed_contact) goto native_001BD3A4; goto L_001BD3A4;
-        case 32: if (installed_contact) goto native_001BD4D4; goto L_001BD4D4;
-        default: break;
-        }
-    }
-    if (entry != 20) throw std::runtime_error("unexpected room object receiver");
-    c.pc = c.r[31].w[0];
-    return;
-@CELL_CONTACT@
-@NATIVE_CELL_CONTACT@
 }
 
-void unit_0029(Cpu& c, unsigned entry, unsigned) {
-    check(entry == 90 || entry == 93, "unexpected projected support service");
+void room_call(ps2::Cpu&, unsigned, unsigned);
+#include "stock/fixture.hpp"
+#include "installed/fixture.hpp"
+
+namespace {
+using namespace ps2;
+
+void projection(Cpu& c, unsigned pc) {
     if (trace_receivers) {
-        check(entry == 90, "support fixture was expected to return a projection on the first attempt");
+        check(pc == 0x1a6060, "support fixture was expected to return a projection on the first attempt");
         callbacks.emplace_back(evaluating_room, ld32(c.r[5].w[0]));
         if (callbacks.size() == 1) set_extent(C, 2.01f, 0.f, 0.f, 2.4f, 1.f, 6.f, !installed_contact);
         set32(c.r[2], 1);
@@ -116,55 +85,48 @@ void unit_0029(Cpu& c, unsigned entry, unsigned) {
         set32(c.r[2], x >= real(shape) && x <= real(shape + 32) &&
                      z >= real(shape + 8) && z <= real(shape + 24));
     }
-    c.pc = c.r[31].w[0];
+}
 }
 
-void unit_0027(Cpu& c, unsigned entry, unsigned) {
-    check(entry == 372, "unexpected room translation receiver");
-    callbacks.emplace_back(c.r[4].w[0], c.r[5].w[0]);
-    if (callbacks.size() == 1) set_extent(TriggerObject, 30.f, 0.1f, 2.f, 30.5f, 0.9f, 4.f, !installed_contact);
-    c.pc = c.r[31].w[0];
-}
-
-void unit_002C(Cpu& c, unsigned entry, unsigned) {
-    check(entry == 277 && c.r[4].w[0] == 36u, "unexpected room-event queue command");
-    callbacks.emplace_back(c.r[5].w[0], ld32(c.r[6].w[0] + 4));
-    if (callbacks.size() == 1) set_extent(C, 3.25f, 0.25f, 0.f, 4.25f, 1.25f, 4.f, !installed_contact);
-    c.pc = c.r[31].w[0];
-}
-
-void unit_0026(Cpu& c, unsigned entry, unsigned) {
-    if (entry != 244 && entry != 320) throw std::runtime_error("unexpected interaction service");
-    set32(c.r[2], 1); // The fixture uses prepositioned cells and no terrain obstruction.
-    c.pc = c.r[31].w[0];
-}
-
-#define ENTRIES \
-    switch (entry) { \
-    case 0x1B0B04: goto L_001B0B04; \
-    case 0x1B16A8: goto L_001B16A8; case 0x1B16E0: goto L_001B16E0; \
-    case 0x1B1730: goto L_001B1730; case 0x1B1794: goto L_001B1794; \
-    case 0x1B1844: goto L_001B1844; case 0x1B1884: goto L_001B1884; \
-    case 0x1B1D94: goto L_001B1D94; case 0x1B1E0C: goto L_001B1E0C; \
-    case 0x1B1EA0: goto L_001B1EA0; case 0x1B1F34: goto L_001B1F34; \
-    case 0x1B23E4: goto L_001B23E4; case 0x1B2DA8: goto L_001B2DA8; \
-    default: throw std::runtime_error("unexpected room object caller"); \
+void room_call(ps2::Cpu& c, unsigned pc, unsigned depth) {
+    using namespace ps2;
+    switch (pc) {
+    case 0x1bca88: case 0x1bd1f8: break;
+    case 0x1bd2ec: visits.push_back(c.r[4].w[0]); break;
+    case 0x1bcc60: case 0x1bd3a4: case 0x1bd4d4:
+        visits.push_back(c.r[4].w[0]);
+        if (trace_receivers) {
+            evaluating_room = c.r[4].w[0];
+            break;
+        }
+        check(pc == 0x1bcc60, "unexpected room object receiver");
+        c.pc = c.r[31].w[0];
+        return;
+    case 0x1a6060: case 0x1a6210:
+        projection(c, pc);
+        c.pc = c.r[31].w[0];
+        return;
+    case 0x19fc5c:
+        callbacks.emplace_back(c.r[4].w[0], c.r[5].w[0]);
+        if (callbacks.size() == 1) set_extent(TriggerObject, 30.f, 0.1f, 2.f, 30.5f, 0.9f, 4.f, !installed_contact);
+        c.pc = c.r[31].w[0];
+        return;
+    case 0x1b2ed8:
+        check(c.r[4].w[0] == 36u, "unexpected room-event queue command");
+        callbacks.emplace_back(c.r[5].w[0], ld32(c.r[6].w[0] + 4));
+        if (callbacks.size() == 1) set_extent(C, 3.25f, 0.25f, 0.f, 4.25f, 1.25f, 4.f, !installed_contact);
+        c.pc = c.r[31].w[0];
+        return;
+    case 0x199e38: case 0x19b074:
+        set32(c.r[2], 1); // Prepositioned cells and no terrain obstruction.
+        c.pc = c.r[31].w[0];
+        return;
+    default: throw std::runtime_error("unexpected room call " + std::to_string(pc));
     }
-
-void original(Cpu& c, unsigned entry, unsigned depth = 0) {
-    ENTRIES
-@ORIGINAL@
-}
-
-void native(Cpu& c, unsigned entry, unsigned depth = 0) {
-    ENTRIES
-@NATIVE@
-}
-
+    (installed_contact ? installed::contact : stock::contact)(c, pc, depth);
 }
 
 namespace {
-
 using namespace ps2;
 
 Cpu cpu(std::uint32_t argument = 0) {
@@ -180,9 +142,9 @@ void assign(std::initializer_list<std::pair<unsigned, std::uint32_t>> records) {
     for (unsigned i = 0; i < 256; ++i) st32(Room + 4 + 4 * i, 0);
     for (auto [slot, object] : records) st32(Room + 4 + slot * 4, object);
     auto c = cpu(Room);
-    original(c, 0x1B2DA8);
+    stock::membership(c, 0x1B2DA8);
     auto n = cpu(Room);
-    native(n, 0x1B2DA8);
+    installed::membership(n, 0x1B2DA8);
     check(n.pc == Return, "native room activation did not return to the room loader");
 }
 
@@ -190,7 +152,7 @@ std::vector<std::uint32_t> support(bool host, bool suspend = false) {
     auto c = cpu(Actor);
     st32(Actor + 24, std::bit_cast<std::uint32_t>(80000.f));
     visits.clear();
-    auto caller = host ? native : original;
+    auto caller = host ? installed::membership : stock::membership;
     if (suspend) {
         c.budget = 40;
         yield_once = true;
@@ -228,7 +190,7 @@ std::pair<unsigned, unsigned> interaction_cell(bool host, unsigned address, bool
         move_on_refill = move;
     }
     visits.clear();
-    auto run = host ? native : original;
+    auto run = host ? installed::membership : stock::membership;
     run(c, address, 0);
     if (suspend) {
         check(c.pc == (address | kUnwind), "room interaction passed its scheduler boundary");
@@ -257,13 +219,13 @@ void check_other_owned_predicates() {
         installed_contact = host;
         auto stand = cpu(B);
         set32(stand.r[5], Actor);
-        unit_002F(stand, 17, 0);
+        room_call(stand, 0x1bca88, 0);
         auto wall = cpu(B);
         set32(wall.r[5], 1);
         set32(wall.r[6], 1);
         set32(wall.r[7], 2);
         set32(wall.r[8], 5);
-        unit_002F(wall, 28, 0);
+        room_call(wall, 0x1bd1f8, 0);
         return std::pair{stand.r[2].w[0], wall.r[2].w[0]};
     };
     const auto retail = query(false);
@@ -331,7 +293,7 @@ Work scripted_volume_query(unsigned entry, bool host) {
     }
     visits.clear();
     callbacks.clear();
-    (host ? native : original)(c, entry, 0);
+    (host ? installed::membership : stock::membership)(c, entry, 0);
     check(c.pc == Return && c.r[29].w[0] == Stack, "room volume query did not return");
     Work work{callbacks, {}, unsigned(visits.size())};
     if (entry == 0x1B16A8) {
@@ -345,10 +307,7 @@ Work scripted_volume_query(unsigned entry, bool host) {
 
 int main(int argc, char** argv) {
     check(argc == 2, "retail ELF required");
-    std::ifstream input(argv[1], std::ios::binary);
-    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)), {});
-    check(elf.size() == 9974324, "invalid retail ELF");
-    std::copy_n(elf.begin() + 0x1000, 9938616, g_ram + 0x100000);
+    ee_fixture::load_retail_payload(argv[1], g_ram, 9974324);
     const auto set_extent = [](auto room, float left) {
         st32(room + 4, std::bit_cast<std::uint32_t>(left));
         st32(room + 8, std::bit_cast<std::uint32_t>(0.f));
@@ -386,15 +345,15 @@ int main(int argc, char** argv) {
     assign({{1, A}, {20, C}, {135, A}});
     for (auto key : {0u, A, B, C}) {
         auto a = cpu(key), b = cpu(key);
-        original(a, 0x1B23E4);
-        native(b, 0x1B23E4);
+        stock::membership(a, 0x1B23E4);
+        installed::membership(b, 0x1B23E4);
         check(b.r[2].d[0] == a.r[2].d[0], "script lookup changed the first matching slot");
     }
 
     state::Writer saved;
     at1_room_objects_source::state(saved);
     auto retire = cpu();
-    native(retire, 0x1B0B04);
+    installed::membership(retire, 0x1B0B04);
     check(support(true).empty(), "retirement left live room objects");
     check(spatial.cell({1, 0}).next(0) == 256, "retirement left a spatial candidate");
     set_extent(A, 50.0f);
