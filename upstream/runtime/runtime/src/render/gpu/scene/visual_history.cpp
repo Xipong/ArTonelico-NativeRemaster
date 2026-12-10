@@ -144,7 +144,7 @@ std::shared_ptr<const OwnedScene::CanvasEvents> OwnedScene::canvas_event(
 namespace {
 std::shared_ptr<const OwnedScene::HseMorphFrames> prepare_hse_morph(
         const std::shared_ptr<const WorldInstance> &old,const std::shared_ptr<const WorldInstance> &next) {
-    if(!visual_state::animation_transitions_enabled() || !LV.ctx.device || !old || !next ||
+    if(!LV.ctx.device || !old || !next ||
        !old->material || old->material!=next->material || old->mesh!=next->mesh ||
        old->sampled_surface || next->sampled_surface || old->texture || next->texture)return {};
     const auto &a=old->source.object,&b=next->source.object;
@@ -215,7 +215,7 @@ std::shared_ptr<const OwnedScene::HseMorphFrames> prepare_hse_morph(
 }
 } // namespace
 
-void OwnedScene::publish_events(std::int64_t game_ns) {
+void OwnedScene::publish_events(std::int64_t game_ns,bool reconstruct_hse) {
     if(game_ns<0)throw std::runtime_error("Visual owner publication has no game time");
     // The marker schedules the visual roster. The ordered source tape
     // retains its own authored time for fixed output and later readbacks.
@@ -290,7 +290,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 for(auto it=retained.rbegin();it!=retained.rend();++it)
                     history=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{
                         (*it)->value,(*it)->activation_ns,std::move(history),(*it)->morph});
-                const auto morph=history && history->activation_ns<game_ns ?
+                const auto morph=reconstruct_hse && history && history->activation_ns<game_ns ?
                     prepare_hse_morph(history->value,world->object) : nullptr;
                 world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{
                     world->object,game_ns,std::move(history),morph});

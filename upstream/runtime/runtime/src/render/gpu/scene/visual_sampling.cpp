@@ -74,6 +74,8 @@ SampledWorld OwnedScene::sample_world(WorldPose &sample,const World &world,const
     auto &pose=sample.sampled;
     pose=scene_source::WorldSample(author,discrete_part ? current.source.camera : author.source.camera);
     visual_state::evaluate_into(pose,author,{0,time},parent);
+    // A parent motion channel can never replace the generated atlas chart.
+    if(node.visual_morph_id)pose.uv_transform=source.uv_transform;
     if(discrete_part && !physical && visual_state::smooth_animation_transitions())
         sample_hse_bridge(pose,world,node,time);
     SampledWorld result(author,pose,pose.camera,&pose,parent);
@@ -264,7 +266,7 @@ std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sam
         std::uint32_t(bool(node.sampled_surface))};
     const auto digest=XXH3_64bits(&inputs,sizeof(inputs));
     if(!node.visual_morph_id)return digest;
-    const std::array derived{digest,node.visual_morph_id};
+    const std::array<std::uint64_t,2> derived{digest,node.visual_morph_id};
     return XXH3_64bits(derived.data(),sizeof(derived));
 }
 

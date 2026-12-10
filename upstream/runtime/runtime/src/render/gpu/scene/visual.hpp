@@ -262,7 +262,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // A fixed source can later enter the live roster. Preserve the fixed
     // recording's action order and membership while the source is promoted.
     std::shared_ptr<const OwnedScene> fixed_publication;
-    void publish_events(std::int64_t);
+    void publish_events(std::int64_t,bool reconstruct_hse=visual_state::animation_transitions_enabled());
     bool trace{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float projection{};

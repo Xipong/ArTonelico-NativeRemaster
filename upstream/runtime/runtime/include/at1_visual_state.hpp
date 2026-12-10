@@ -954,7 +954,7 @@ public:
                               std::span<const CameraBinding> source={},
                               std::span<const CameraBinding> recording={},std::int64_t time=-1,
                               SceneHistory scene_history=SceneHistory::visual,bool smooth_transitions=false) {
-        if(!previous_ || !inherit) {
+        if(!previous_ || !inherit || (scene_history==SceneHistory::authored && previous_->smooth_transitions())) {
             auto *sampler=persistent ? persistent : &local_.emplace();
             sampler->begin(source,time,scene_history,smooth_transitions);
             active_scene_sampler=sampler;

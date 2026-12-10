@@ -190,6 +190,78 @@ static void hse_chart_events() {
         need(sample_bridge(1,time,true)==(phase==8 ? 8.f : 0.f),"changed atlas blended despite refusal");
         need(sample_bridge(2,time,true)==(phase==8 ? 8.f : 0.f),"unwitnessed part blended despite refusal");
     }
+    // Exercise decoded indexed art through the real resource-event and
+    // Vulkan atlas admission path, without requiring the private game ELF.
+    auto pixels=std::make_shared<native_image::ImagePixels>();
+    pixels->revision=90101;pixels->packed.resize(64*64);
+    for(unsigned y=1;y<5;++y)for(unsigned x=1;x<5;++x)
+        pixels->packed[(2+y)*64+2+x]=x<3 ? 1 : 2;
+    for(unsigned y=5;y<11;++y)for(unsigned x=5;x<9;++x)
+        pixels->packed[(2+y)*64+20+x]=x<7 ? 1 : 2;
+    auto image=std::make_shared<native_image::Image>();
+    image->id=90102;image->revision=90101;image->width=image->height=64;
+    image->format=0x13;image->pixels=pixels;
+    auto palette=std::make_shared<native_image::Palette>();
+    palette->id=90103;palette->revision=90104;
+    palette->valid.set();
+    palette->entries[1]=0x800000ffu;palette->entries[2]=0x80ff0000u;
+    auto atlas_source=std::make_shared<native_image::Texture>();
+    atlas_source->width=atlas_source->height=64;atlas_source->levels=1;
+    atlas_source->images[0]=image;atlas_source->palette=palette;
+    auto atlas_material=std::make_shared<WorldMaterial>();
+    atlas_material->native_image=atlas_source;
+    auto &setup=atlas_material->setup;
+    setup[0]=2u|8u|16u|64u|512u|2048u|8192u|16384u;
+    setup[3]=1;setup[7]=5u|(1u<<4)|(2u<<8)|(1u<<14)|(1u<<18)|(1u<<24)|(1u<<26);
+    setup[8]=64;setup[14]=0x13;setup[15]=6u|(6u<<8);
+    atlas_material->authored=pc_material::decode(setup.data());
+    need(qmap_alpha_support::zero_opacity_is_inert(atlas_material->authored),"morph fixture has a safe alpha material");
+    const auto morph_pair=[&](unsigned instance,std::int64_t start) {
+        auto a=part(instance,1,0,2,128),b=part(instance,2,8,20,128);
+        for(auto &node:{a,b}) {
+            node->mesh=mesh;node->material=atlas_material;node->source.native_image=atlas_source;
+            node->source.object.uv_transform[0]=node->source.object.uv_transform[1]=12;
+            node->source.object.uv_transform[3]=2;
+        }
+        b->source.object.actor_previous_revision=1;
+        OwnedScene left;left.continuity=1;
+        left.actions.emplace_back(OwnedScene::World(a));left.publish_events(start,true);
+        OwnedScene right;right.continuity=1;
+        right.actions.emplace_back(OwnedScene::World(b));right.publish_events(start+1000,true);
+        return std::get<OwnedScene::World>(right.actions.front());
+    };
+    const auto reconstructed=morph_pair(101,3000);
+    need(reconstructed.resources && reconstructed.resources->morph,"adjacent art prepared three texture phases");
+    const auto &frames=*reconstructed.resources->morph;
+    need(frames[0]->texture && frames[0]->texture->texture &&
+         frames[0]->texture==frames[1]->texture && frames[1]->texture==frames[2]->texture,
+         "three generated cells share a real uploaded Vulkan atlas");
+    const std::array<std::array<float,2>,3> origin{{{1,1},{15,1},{1,15}}};
+    for(unsigned phase=0;phase<=4;++phase) {
+        const auto time=3000+250*phase;
+        visual_state::SceneSampleScope smooth(nullptr,false,{}, {},time,visual_state::SceneHistory::visual,true);
+        const auto &chosen=reconstructed.resource_at(time);
+        if(phase==0 || phase==4) {
+            need(!chosen.visual_morph_id && chosen.source.object.uv_transform[2]==(phase==4 ? 20.f : 2.f),
+                 "morph retains exact authored endpoint");
+        } else {
+            need(&chosen==frames[phase-1].get(),"intermediate source time selects the generated cell");
+            const auto sample=OwnedScene::sample_world(pose,reconstructed,chosen,time);
+            need(sample.pose.model[3][0]==2.f*phase &&
+                 sample.pose.uv_transform[2]==origin[phase-1][0] &&
+                 sample.pose.uv_transform[3]==origin[phase-1][1],"morph chart and placement sampled together");
+            {
+                visual_state::SceneSampleScope authored(nullptr,true,{}, {},time,visual_state::SceneHistory::authored);
+                need(!reconstructed.resource_at(time).visual_morph_id,"nested authored read must bypass experimental art");
+            }
+        }
+    }
+    const auto repeated=morph_pair(102,5000);
+    need(repeated.resources && repeated.resources->morph &&
+         (*repeated.resources->morph)[0]->texture==frames[0]->texture,
+         "repeat cel transition reuses the already uploaded atlas");
+    need(atlas_source->images[0]->pixels==pixels && pixels->packed[(2+1)*64+2+1]==1,
+         "synthesis never modifies source pixels");
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     auto guest=std::make_shared<WorldInstance>(*new_head);
     guest->source.object.actor_local_revision=0;
