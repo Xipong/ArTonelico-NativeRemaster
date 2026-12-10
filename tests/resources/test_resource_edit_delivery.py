@@ -49,6 +49,10 @@ def edited_delivery(tmp_path_factory):
         runtime_sources = ROOT/'upstream/runtime'
         shutil.copytree(runtime_sources, case.project/'upstream/runtime', dirs_exist_ok=True)
         shutil.copytree(runtime_sources, case.runtime, dirs_exist_ok=True)
+        for folder in ('assets/cursors', 'licenses/renderer'):
+            shutil.copytree(ROOT / folder, case.project / folder, dirs_exist_ok=True)
+        case.native_receipt['cursor_assets'] = {name: port.binding(case.project / name)
+                                                for name in port.CURSOR_FILES}
         blob, baseline, *_ = fixture.package_fixture(work/'baseline', 2)
         (work/'baseline.at1res').write_bytes(blob)
         (work/'baseline.json').write_text(json.dumps(baseline))
@@ -69,7 +73,8 @@ def edited_delivery(tmp_path_factory):
         receipt['resource_manifest'] = build.resource_manifest_binding(case.project)
         case.rebind_runtime_receipt()
         generated = work/'generated'
-        compilation = build.compile_native_sources(raw, elf, case.runtime, project=case.project)
+        compilation = build.compile_native_sources(raw, elf, case.runtime, project=case.project,
+            translator=Path(os.environ['AT1_TRANSLATOR']), entries=Path(os.environ['AT1_ENTRIES']))
         compilation.write(generated)
         path = generated / port.COMPILATION_RECEIPT
         receipt['native_compilation'] = {'path': str(path), **port.binding(path)}

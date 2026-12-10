@@ -497,9 +497,10 @@ def read_native_compilation(generated, native, project=None):
     if (path.is_symlink() or not path.is_file() or
             {key: value for key, value in selected.items() if key != 'path'} != file_binding(path)):
         raise ValueError('native compilation selected receipt drift')
+    sources = source_inventory(project)
     record = validate_compilation_record(load_binding(path), elf_sha=native.get('elf_sha256'),
-                                         source_hashes=source_inventory(project))
-    same_binding(record['sources'], source_inventory(project), 'native compilation source closure')
+                                         source_hashes=sources)
+    same_binding(record['sources'], sources, 'native compilation source closure')
     files = read_inputs(generated)
     files.pop(COMPILATION_RECEIPT)
     if file_hashes(files) != record['output']:

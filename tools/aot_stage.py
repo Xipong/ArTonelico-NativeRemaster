@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -118,18 +117,23 @@ def original_unit(name, current=None):
     return compilation._original_text[name]
 
 
-def original_span(current, first, last, *, owner=None, leading_newline=False):
-    if owner is None:
-        owner = f'unit_{(first - 0x100000) // 0x4000:04X}.cpp'
-    return source_block(original_unit(owner, current), first, last,
-                        leading_newline=leading_newline)
-
-
 def previous_stage(mode):
     compilation = _current_compilation.get()
     if compilation is None or mode not in compilation.stages:
         raise ValueError('missing native compilation predecessor: ' + mode)
     return compilation.stages[mode]
+
+
+@lru_cache(maxsize=96)
+def _imports(data):
+    """Parse identical tool bytes once. Resolve paths and reread files on every pass."""
+    modules = set()
+    for node in ast.walk(ast.parse(data)):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name.split('.')[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module.split('.')[0])
+    return frozenset(modules)
 
 
 def source_inventory(project):
@@ -139,6 +143,10 @@ def source_inventory(project):
     pending = list((project / 'tools').glob('instrument*.py')) + [
         project / 'tools' / name for name in ('aot_stage.py', 'native_compilation.py', 'compile_native_ui_text.py', 'build_native_resources.py',
                                             'at1_lzr.py', 'at1_iso_root.py')]
+    # An edited package selects a different producer without importing it.
+    from resource_profile import PACKAGE_FILE, EDIT_INPUTS, selected_package
+    if (project / PACKAGE_FILE).exists() and selected_package(project)['format'] == 'at1-native-resources-edited-v1':
+        pending.extend(project / name for name in EDIT_INPUTS)
     while pending:
         path = pending.pop()
         name = path.relative_to(project).as_posix()
@@ -146,16 +154,7 @@ def source_inventory(project):
             continue
         data = plain_path(path).read_bytes()
         files[name] = sha(data)
-        dependencies = set()
-        for node in ast.walk(ast.parse(data)):
-            if isinstance(node, ast.Import):
-                dependencies.update(alias.name.split('.')[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                dependencies.add(node.module.split('.')[0])
-            elif isinstance(node, ast.Call) and getattr(node.func, 'id', '') == 'load_sibling':
-                if len(node.args) > 1 and isinstance(node.args[1], ast.Constant):
-                    dependencies.add(node.args[1].value)
-        pending.extend(candidate for module in dependencies
+        pending.extend(candidate for module in _imports(data)
                        if (candidate := project / 'tools' / (module + '.py')).is_file())
     for pattern in ('config/**/*.json', 'native/**/*',
                     'upstream/runtime/runtime/include/**/*', 'upstream/runtime/runtime/src/**/*',
@@ -295,14 +294,6 @@ class SourceEdit:
     def __init__(self, inputs):
         self.inputs = MappingProxyType(dict(inputs))
 
-    def publish_native(self, files, *, format_name, elf_sha256, producer, module_sources):
-        return self.publish(files, {
-            'format': format_name,
-            'input': {'elf_sha256': elf_sha256},
-            'instrumenter_sha256': sha(Path(producer).read_bytes()),
-            'module_sources': module_sources,
-        })
-
     def publish(self, files, record):
         """Return immutable source edits and semantic metadata to the compiler.
 
@@ -341,29 +332,6 @@ def publish(output, files):
         raise
 
 
-def retire_dispatch_entries(source, unit, retired, *, check_unit_calls=False):
-    """Remove local jumps and entry slots made unreachable by a native replacement."""
-    removed = set()
-
-    def remove_case(match):
-        if match[2] not in retired:
-            return match[0]
-        removed.add(match[1])
-        return ''
-
-    source = re.sub(r'^    case (\d+)u: goto L_([0-9A-F]{8});\n', remove_case, source, flags=re.M)
-    if retired.intersection(re.findall(r'goto L_([0-9A-F]{8});', source)):
-        raise ValueError(f'live branch to a retired continuation in unit {unit}')
-    if check_unit_calls and removed.intersection(re.findall(rf'\bunit_{unit}\(c, (\d+)u,', source)):
-        raise ValueError(f'live dispatch to a retired continuation in unit {unit}')
-    table = re.search(rf'const std::uint16_t entries_{unit}\[4096\] = \{{(.*?)\n\}};', source, re.S)
-    values = re.findall(r'\b\d+\b', table[1]) if table else []
-    if len(values) != 4096 or not removed.issubset(values):
-        raise ValueError(f'continuation table drift in unit {unit}')
-    cleared = re.sub(r'\b\d+\b', lambda match: '0' if match[0] in removed else match[0], table[1])
-    return source[:table.start(1)] + cleared + source[table.end(1):]
-
-
 def source_block(text, first, last, *, leading_newline=False):
     """Select a complete half-open interval of labels, or the tail of a unit."""
     def position(pc):
@@ -382,23 +350,6 @@ def source_block(text, first, last, *, leading_newline=False):
 
 def source_block_with_newline(text, first, last):
     return source_block(text, first, last, leading_newline=True)
-
-
-def source_sites(sources, tokens):
-    """Index all occurrences of exact labels or hook expressions in one pass."""
-    sites = {token: [] for token in tokens}
-    if sites:
-        separator = b'|' if isinstance(next(iter(sites)), bytes) else '|'
-        pattern = re.compile(separator.join(map(re.escape, sites)))
-        for name, text in sources.items():
-            for hit in pattern.finditer(text):
-                sites[hit[0]].append((name, hit.start(), hit.end()))
-    return sites
-
-
-def skip_probe(text, offset, pc):
-    probe = f'    probe(c, 0x{pc:08X}u);\n'
-    return offset + len(probe) if text.startswith(probe, offset) else offset
 
 
 def replace_once(text, old, new):
@@ -420,18 +371,6 @@ def replace_retired_span(text, first, last, new, statement):
     old = source_block(text, first, last)
     keep = {int(pc, 16) for pc in re.findall(r'^L_([0-9A-F]{8}):$', new, re.M)}
     return replace_once(text, old, new + retired_labels(old, keep, statement))
-
-
-
-def load_sibling(owner, module):
-    """Load a checked-out producer dependency relative to its caller."""
-    path = Path(owner).with_name(module + '.py')
-    if not path.is_file() or path.is_symlink():
-        raise ValueError(f'missing or symlinked AOT dependency: {path.name}')
-    spec = importlib.util.spec_from_file_location(module, path)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
 
 
 def retail_word_sites(image, words, offset=0):

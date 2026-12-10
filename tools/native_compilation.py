@@ -61,9 +61,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
                     compilation.stages[mode] = generated[mode]
                 else:
                     transform = importlib.import_module('instrument_' + mode + '_units').transform
-                    options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-                    if mode in ('controller', 'card', 'movie_file', 'resource'):
-                        options['runtime'] = runtime
+                    options = {'runtime': runtime} if mode == 'resource' else {}
                     def produce():
                         return transform(SourceEdit(compilation.files), elf, **options)
                     compilation.files, compilation.stages[mode] = (produce() if cache is None else
