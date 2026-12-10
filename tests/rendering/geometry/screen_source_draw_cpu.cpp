@@ -46,7 +46,7 @@ bool allow_canvas=true;
 bool fail_draw=false;
 void (*observe_render_turn)(){};
 std::vector<std::uint64_t> *effect_raster_order{};
-void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption) {
+void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption,bool) {
     if(fail_draw)throw std::runtime_error("test refusal");
     if(caption)selected_captions.push_back(*caption);
     if(observe_render_turn)observe_render_turn();
