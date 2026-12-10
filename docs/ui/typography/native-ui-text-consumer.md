@@ -10,7 +10,7 @@ Cache keys include decoded text, ink role, cell metrics, fractional pen phase an
 
 ## Direct strings and their owners
 
-[catalog.cpp](../../../native/ui/text/catalog.cpp) verifies the retail ELF, maps one PT_LOAD file span and checks the NUL-inclusive bytes against guest RAM. The [instrumenter](../../../tools/instrument_ui_text_units.py) reads hooks and order from the [binding](../../../config/game-bindings/slps-25604-ui.json). The opening .at1ui includes 264 records. 263 are direct candidates. The bound 使用【%s】 at file offset 0092e128 requires a formatted-string producer.
+[catalog.cpp](../../../native/ui/text/catalog.cpp) verifies the retail ELF, maps one PT_LOAD file span and checks the NUL-inclusive bytes against guest RAM. The [UI plan](../../../tools/native_ui_plan.py) reads instruction events and ordering from the [binding](../../../config/game-bindings/slps-25604-ui.json); the translator emits their calls and continuations with the decoded instructions. The opening .at1ui includes 264 records. 263 are direct candidates. The bound 使用【%s】 at file offset 0092e128 requires a formatted-string producer.
 
 | Source | Admission and effect |
 |---|---|

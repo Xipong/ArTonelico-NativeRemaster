@@ -68,7 +68,9 @@ def test_changed_actual_packet_or_owner_is_refused(predecessor, change, tmp_path
         assert source.count(current) == 1
         changed = source.replace(current, store.replace('c.r[14].d[0]', expression), 1)
     elif change == 'missing-target':
-        call = next(line + '\n' for line in source.splitlines() if '.items_target_observe(c, 0x11715cu,' in line)
+        call = observer_prefix(0x11715c, product.files, product.original)
+        assert '.items_target_observe(' in call
+        assert source.count(call) == 1
         changed = source.replace(call, '', 1)
     elif change == 'duplicate-row':
         call = next(line + '\n' for line in source.splitlines() if 'Seam::row_rendered,' in line)

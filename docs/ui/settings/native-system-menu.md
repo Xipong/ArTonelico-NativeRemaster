@@ -4,7 +4,7 @@ The seventh entry in the retail System menu opens the native PC settings panel. 
 
 ## Verified original path
 
-The [SLPS-25604 UI binding](../../../config/game-bindings/slps-25604-ui.json) pins the retail ELF and the source instructions and data consumed by this menu. [The native compiler](../../../tools/native_compilation.py) admits the authenticated raw translation once. [The UI transform](../../../tools/instrument_ui_text_units.py) decodes addresses through ELF32 `PT_LOAD` mappings and checks the required instruction, label, dispatch and insertion boundaries. Its metadata belongs to the single final compilation record, together with the source inventory; it cannot publish a separate intermediate AOT product.
+The [SLPS-25604 UI binding](../../../config/game-bindings/slps-25604-ui.json) pins the retail ELF and the source instructions and data consumed by this menu. [The native compiler](../../../tools/native_compilation.py) admits the authenticated raw translation once. [The UI plan](../../../tools/native_ui_plan.py) decodes addresses through ELF32 `PT_LOAD` mappings and extracts the shared menu, widget and page operands into `at1_ui_bindings.hpp`. Native entry points, instruction events and guest continuations belong to the translator; they do not depend on generated C++ labels or unit ordinals. The binding asset and plan metadata belong to the single final compilation record, together with the source inventory.
 
 | Boundary | Retail owner and admitted behavior |
 | --- | --- |
