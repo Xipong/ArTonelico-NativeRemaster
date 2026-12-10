@@ -423,6 +423,28 @@ inline void release(Cpu &c,unsigned handle) {
         ++material_binding_revision;
     pending.push_back({value,true,{}});assets.erase(found);c.r[2].d[0]=0;
 }
+
+// Retail plugin ABI. The game keeps allocation, error callbacks and handle
+// storage; the image owner replaces only the retired SDK packet operations.
+inline void section_image_source(Cpu &c) {
+    require_source();c.r[6].sd[0]=static_cast<std::int32_t>(c.r[16].w[0]+4);
+}
+inline void section_material_source(Cpu &c) {
+    require_source();c.r[4].sd[0]=static_cast<std::int32_t>(ld32(c.r[4].w[0]));
+}
+inline unsigned allocation_continuation(std::uint64_t handle) { return handle?1:2; }
+inline unsigned complete_embedded_prepare(Cpu &c) {
+    if(c.r[2].d[0]) {c.r[31].d[0]=ld64(c.r[29].w[0]+80);return 1;}
+    st32(c.r[18].w[0]+24,c.r[17].w[0]);c.budget-=4;return 2;
+}
+template<unsigned Plugin,unsigned Handle> inline unsigned enqueue_plugin(Cpu &c) {
+    c.r[Handle].sd[0]=static_cast<std::int32_t>(ld32(c.r[Plugin].w[0]+24));
+    if(!c.r[Handle].d[0])return 2;
+    enqueue(c,c.r[Handle].w[0]);return 1;
+}
+inline void release_embedded(Cpu &c) {
+    release(c,c.r[17].w[0]);c.r[16].d[0]=0x0fffffffu;
+}
 inline Captured capture(const Samples &source) {
     const auto start=address(source.source,source.bytes);
     Captured result{source.id,source.width,source.height,source.format,{}};
