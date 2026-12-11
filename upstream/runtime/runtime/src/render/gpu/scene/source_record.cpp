@@ -446,7 +446,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if ((op.g->visual_dirty=std::exchange(op.src->visual_dirty,false))) {
                 // Ordered source reads of the old generation precede its fork.
                 // Subsequent reads name this new color at the same Z frontier.
-                auto &writer=op.g->depth_owner->pending_writer;
+                auto &writer=op.g->depth_owner->pending_color;
                 if (writer==op.src)writer=op.g;
             }
             op.g->motion_clean_color=op.src->motion_clean_color;
@@ -502,12 +502,16 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
         };
         const auto resolve_depth=[&](Gen *surface) {
-            if (surface && surface->depth_owner && surface->depth_owner->pending_writer) {
+            if (surface && surface->depth_owner && surface->depth_owner->pending_recipe) {
                 close_world();check_world();materialize_shared_depth(enc,*surface->depth_owner);
             }
         };
         if(op.src && op.src!=op.g && op.kind!=LOp::SceneFork && op.kind!=LOp::SurfaceResize)resolve(op.src);
-        if(op.g && (op.kind==LOp::Copy || op.kind==LOp::SourceCopy || op.kind==LOp::VisualResolve))resolve(op.g);
+        if(op.g && (op.kind==LOp::Copy || op.kind==LOp::SourceCopy || op.kind==LOp::VisualResolve)) {
+            if(op.kind==LOp::VisualResolve ? op.read_shared_depth : op.copy_exact_depth && !op.snapshot_consumer_distance)
+                resolve_depth(op.g);
+            resolve(op.g);
+        }
         bool authored_depth=op.surface_layout.depth;
         switch (op.kind) {
         case LOp::LayoutCut:
@@ -516,7 +520,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             op.g->motion_clean_color={};
             break;
         case LOp::VisualResolve:
-            if (op.read_shared_depth) resolve_depth(op.g);
             break;
         case LOp::Absorbed: break;
         case LOp::WorldUv:
@@ -539,8 +542,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 surface.defer_visual(surface.motion->native);
                 break;
             }
-            resolve(op.g);
             resolve_depth(op.g);
+            resolve(op.g);
             const auto record=work.record;
             using Recording=::at1::vulkan_scene::EffectRenderer::Recording;
             static_assert(kSceneAuthoredLimit<=::at1::vulkan_scene::EffectRenderer::max_recordings);
@@ -760,8 +763,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             auto *source=replaced.depth ? nullptr : op.resize_depth;
             // Owning a lease is not a physical read. Preserve the recipes
             // for those readers; execute only the planes this transfer uses.
-            if(color || (retained && !replaced.color))resolve(op.src);
             resolve_depth(source);
+            if(color || (retained && !replaced.color))resolve(op.src);
             if(!color && !source)break;
             LV.encoded_work=true;
             const auto chart=[](const Gen &g) {
@@ -789,12 +792,15 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto &words=op.rgb24;
             const auto clear=has_clear_only(g) ? std::optional{g.pending_visual->clear} : std::nullopt;
             const bool depth_ready=clear && g.depth_owner->backdrop_depth_clear &&
-                (!g.depth_owner->pending_writer || g.depth_owner->pending_writer==&g);
+                (!g.depth_owner->pending_recipe || g.depth_owner->pending_recipe==g.pending_visual);
             // The import replaces the ordered color owner, not just its pixels.
             // Earlier queued commands can have created a new tape after the
             // admission-time reset in scene_surface_rgb24(). A later Canvas
             // must seed from the imported image, never append to that stale tape.
             const auto replace_owner=[&] {
+                // This proof concerns an already-cleared Z plane, separately
+                // from the RGB write and the color recipe being retired.
+                if(depth_ready)g.depth_owner->clear_pending();
                 g.motion.reset();
                 g.pending_visual.reset();
                 g.published_scene.reset();
@@ -931,6 +937,13 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         case LOp::Draw: {
             Gen &g = *op.g;
+            const auto uses_depth=[&](const LOp *draw) {
+                if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
+                const auto runs=std::span(LV.runs).subspan(draw->run_first,draw->run_count);
+                return std::ranges::any_of(runs,[&](const Run &run) {
+                    return scene_attachment_writes(texture_setup(run).second).needs_depth;
+                });
+            };
             const bool depth_only_clear=op.clear_depth && !op.clear && !op.clear_color &&
                 !op.initialize_replaced_color && !op.run_count && !op.surface_layout.color;
             if (op.motion_clear) {
@@ -993,7 +1006,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // fresh seed with this newly cleared shared depth.
                 g.motion.reset();
             } else if(op.clear || (op.clear_color && op.clear_depth))g.discard_deferred();
-            else resolve(&g);
+            else {
+                if(op.run_count && uses_depth(&op))resolve_depth(&g);
+                resolve(&g);
+            }
             g.backdrop_pixels={};
             // A physical resource writer replaces the previous publication.
             // Only a newly owned composition may be selected after this write.
@@ -1049,14 +1065,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const bool color_only_clear=!run_count && op.clear_color && !op.clear && !op.clear_depth;
             const bool replaces_depth=op.clear || op.clear_depth;
             if (g.depth_owner && !color_only_clear)g.depth_owner->backdrop_depth_clear=false;
-            if (g.depth_owner && !replaces_depth && g.depth_owner->pending_writer) {
-                const auto uses_depth=[&](const LOp *draw) {
-                    if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
-                    const auto runs=std::span(LV.runs).subspan(draw->run_first,draw->run_count);
-                    return std::ranges::any_of(runs,[&](const Run &run) {
-                        return scene_attachment_writes(texture_setup(run).second).needs_depth;
-                    });
-                };
+            if (g.depth_owner && !replaces_depth && g.depth_owner->pending_recipe) {
                 if (std::ranges::any_of(std::span(ordered).first(op_count),uses_depth))
                     resolve_depth(&g);
             }

@@ -66,20 +66,17 @@ struct Gen {
     OwnedScene::SourcePaint source_paint;
     std::shared_ptr<const OwnedScene> published_scene;
     std::shared_ptr<const OwnedScene> pending_visual;
-    bool visual_dirty{},color_retired{};
+    bool visual_dirty{};
     void discard_deferred() {
-        if (depth_owner && depth_owner->pending_writer==this) depth_owner->clear_pending();
+        if (depth_owner && depth_owner->pending_color==this) depth_owner->pending_color=nullptr;
         visual_dirty=false;
     }
     void defer_visual(std::shared_ptr<const OwnedScene> scene) {
         if (!scene) throw std::runtime_error("Native deferred surface has no scene owner");
-        if (!scene->uses_shared_source_depth() && visual_dirty && pending_visual->uses_shared_source_depth())
-            discard_deferred();
+        if (depth_owner && depth_owner->pending_color==this) depth_owner->pending_color=nullptr;
         if (scene->uses_shared_source_depth()) {
-            auto *previous=std::exchange(depth_owner->pending_writer,this);
+            depth_owner->pending_color=this;
             depth_owner->pending_recipe=scene;
-            if (previous && previous!=this && previous->color_retired)
-                previous->discard_deferred();
         }
         source_paint={};
         pending_visual=std::move(scene);
@@ -520,6 +517,10 @@ struct SceneWork {
     // This one extent is reused in source order and is never published as Z.
     std::unique_ptr<Gen> source_depth;
     ::at1::vulkan::UploadReceipt source_depth_initialization;
+    // A depth consumer can outlive its original color or follow a color-only
+    // restore. Only that reader needs this private RGBA intermediate.
+    std::unique_ptr<Gen> source_color;
+    ::at1::vulkan::UploadReceipt source_color_initialization;
     // Consecutive source reads can extend the actual attachment frontier.
     // A just-captured seed still occupies these planes before its first draw.
     // Any intervening physical writer or encoder handoff ends the proof.

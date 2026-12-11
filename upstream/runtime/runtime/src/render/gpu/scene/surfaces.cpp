@@ -75,7 +75,7 @@ bool logical_source_step(std::span<const LOp> suffix,std::uint32_t upto) noexcep
         return op.motion_clear ? !op.overwrite_canvas_bank : retains_raster_draw(op);
     case LOp::VisualResolve:
         return !op.g->visual_dirty && (!op.read_shared_depth || !op.g->depth_owner ||
-            !op.g->depth_owner->pending_writer);
+            !op.g->depth_owner->pending_recipe);
     default:
         return false;
     }
@@ -527,6 +527,20 @@ Gen &private_source_planes(At1VkEncoder encoder,const Gen &surface) {
     target->surface_layout=surface.surface_layout;
     return *target;
 }
+
+Gen &private_source_color(At1VkEncoder encoder,const OwnedScene &scene) {
+    auto &target=LV.source_color;
+    if (!target || target->w!=int(scene.width) || target->h!=int(scene.height)) {
+        ::at1::vulkan::UploadStream initializer(LV.ctx.device);
+        auto capture=initializer.capture();
+        auto next=make_gen(scene.width,scene.height,scene.logical_w,scene.logical_h,false);
+        if (!next || !next->color)throw std::runtime_error("Cannot allocate private source color");
+        LV.source_color_initialization=capture.seal();
+        target=std::move(next);
+    }
+    LV.source_color_initialization.use(encoder);
+    return *target;
+}
 } // namespace live
 
 std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &b) {
@@ -966,7 +980,7 @@ void queue_visual_read(live::Gen &g,bool depth) {
     using namespace live;
     // Admission takes an immutable color lease. Once every preceding op has
     // been encoded, a clean image already contains the requested version.
-    if(LV.cursor==LV.ops.size() && !g.visual_dirty && (!depth || !g.depth_owner || !g.depth_owner->pending_writer))return;
+    if(LV.cursor==LV.ops.size() && !g.visual_dirty && (!depth || !g.depth_owner || !g.depth_owner->pending_recipe))return;
     // All reads of this generation before its next operation see the same
     // ordered image. Only the first needs to put a materialization on tape.
     const auto at=g.visual_read_op;
@@ -1007,8 +1021,8 @@ SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &surface) {
        g->depth_owner!=surface.depth_owner)return result;
     if(!g->visual_dirty)result.planes[0]=g->checkpoint_color;
     const auto &z=*surface.depth_owner;
-    result.raster_depth=!z.pending_writer && z.raster_supplies_integer();
-    if(!z.pending_writer && (!z.integer_pending() || result.raster_depth)) {
+    result.raster_depth=!z.pending_recipe && z.raster_supplies_integer();
+    if(!z.pending_recipe && (!z.integer_pending() || result.raster_depth)) {
         result.planes[1]=z.checkpoint_z[0];
         result.planes[2]=z.checkpoint_z[1];
     }
@@ -1024,7 +1038,7 @@ void scene_publish_checkpoint_planes(const SceneSurfaceRead &surface,const Scene
     if(value.planes[0] && value.planes[0].pixels.size()==pixels)
         g->checkpoint_color=value.planes[0];
     auto &z=*surface.depth_owner;
-    if(!z.pending_writer && value.exact_float==z.exact_float_view &&
+    if(!z.pending_recipe && value.exact_float==z.exact_float_view &&
        ((value.raster_depth && z.raster_supplies_integer()) ||
         (!z.integer_pending() && value.planes[1] && value.planes[1].pixels.size()==pixels)) &&
        value.planes[2] && value.planes[2].pixels.size()==pixels) {
@@ -1068,8 +1082,8 @@ void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource) {
     if (!selected || !selected->depth_owner || !selected->depth_owner->resource)
         throw std::runtime_error("Native surface depth export has no published owner");
     live::restore_saved_planes(encoder,*selected,true,true);
-    live::materialize_visual_surface(encoder,*selected,true);
     live::materialize_shared_depth(encoder,*selected->depth_owner);
+    live::materialize_visual_surface(encoder,*selected,true);
     selected->depth_owner->ensure_integer(encoder,unsigned(selected->w),unsigned(selected->h));
 }
 

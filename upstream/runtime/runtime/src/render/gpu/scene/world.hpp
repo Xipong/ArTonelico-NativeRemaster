@@ -49,13 +49,13 @@ constexpr bool raw_depth_pending(DepthAuthority value) noexcept {
     return value==DepthAuthority::raster || value==DepthAuthority::raster_and_raw_ceiling;
 }
 struct SceneDepth {
-    // The latest scene owns the next shared Z value. Earlier color recipes
-    // own their complete clear/seed and are not inputs to this producer.
-    // Metadata changes during recording do not consume this pending value.
-    Gen *pending_writer{};
+    // Z owns its immutable recipe independently of any color generation.
+    // A still-dirty color may share one replay with the depth consumer; this
+    // hint never supplies the recipe's lifetime or proves that Z was read.
+    Gen *pending_color{};
     std::shared_ptr<const OwnedScene> pending_recipe;
     void clear_pending() {
-        pending_writer=nullptr;
+        pending_color=nullptr;
         pending_recipe.reset();
     }
     std::shared_ptr<const SceneSurfaceValue> saved;

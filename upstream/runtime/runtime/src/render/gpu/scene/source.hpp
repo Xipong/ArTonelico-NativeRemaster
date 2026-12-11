@@ -130,6 +130,7 @@ SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned
 
 Gen *native_replay_scratch(At1VkEncoder encoder,std::uint32_t width,std::uint32_t height);
 Gen &private_source_planes(At1VkEncoder,const Gen &);
+Gen &private_source_color(At1VkEncoder,const OwnedScene &);
 
 bool decodable_of(const std::uint32_t *s);
 

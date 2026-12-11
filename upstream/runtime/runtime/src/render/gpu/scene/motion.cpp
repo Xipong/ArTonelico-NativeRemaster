@@ -162,8 +162,8 @@ void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
 }
 
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {
-    materialize_visual_surface(enc,g);
     materialize_shared_depth(enc,*g.depth_owner);
+    materialize_visual_surface(enc,g);
     auto &replay=*g.motion->native;
     auto &z=*g.depth_owner;
     if (!z.independent_writes.empty()) z.ensure_integer(enc,g.w,g.h,g.depth);

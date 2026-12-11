@@ -1636,7 +1636,7 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
     return true;
 }
 
-void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
+void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested=false) {
     const auto scene=surface.pending_visual;
     if (!scene)throw std::runtime_error("Missing visual surface owner");
     surface.checkpoint_color={};
@@ -1651,7 +1651,7 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
     const bool raster=scene->geometry->bounds.size()==scene->actions.size() && scene->geometry->fields.empty();
     const auto prior=std::exchange(LV.applied_raster,{});
     std::optional<std::size_t> applied;
-    const bool owns_depth=surface.depth_owner->pending_writer==&surface;
+    const bool owns_depth=surface.depth_owner->pending_recipe==scene;
     const bool owns_tuple=owns_depth || !scene->uses_shared_source_depth();
     const bool seed_current=owns_tuple && prior.matches(encoder,surface) && prior.contains_seed(*scene);
     if (owns_tuple && raster && !prior.captured_seed && prior.matches(encoder,surface)) {
@@ -1663,7 +1663,8 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
     std::optional<OwnedScene::Execution> observation;
     if(!scene->geometry->raster_only)observation.emplace(*scene,scene->source_time_ns,true);
     const auto *execution=observation ? &*observation : nullptr;
-    if (!scene->restore_source(encoder,surface,*output,owns_depth,execution)) {
+    bool published_depth=depth_requested && owns_depth;
+    if (!scene->restore_source(encoder,surface,*output,published_depth,execution)) {
         // The superseded color owns a complete clear/seed. Its original Z is
         // an intermediate for that color, not the current shared depth value.
         auto &target=owns_tuple ? surface : private_source_planes(encoder,surface);
@@ -1673,6 +1674,9 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
         if (!scene->record(scene->source_time_ns,encoder,*output,&target,applied,nullptr,
                 &surface.source_paint,nullptr,seed_current,execution))
             throw std::runtime_error("Native visual surface materialization failed");
+        // A necessary color replay already computes the producer's depth.
+        // Coalesce those real writes; a color-only image copy does not do so.
+        published_depth=owns_depth;
     }
     surface.source_paint.scene=scene;
     if (scene->reusable_recording(*output)) surface.source_paint.recording=output;
@@ -1685,8 +1689,12 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
         sealed->source_recording=surface.source_paint.recording;
     }
     surface.backdrop_pixels={};
-    if (owns_depth) surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
-    if (observed && raster && owns_tuple) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
+    if (published_depth) {
+        surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
+        surface.depth_owner->clear_pending();
+    }
+    if (observed && raster && (published_depth || !scene->uses_shared_source_depth()))
+        LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
     surface.discard_deferred();
 }
 
@@ -1697,7 +1705,26 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
 }
 
 void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
-    if (depth.pending_writer)materialize_visual_surface(encoder,*depth.pending_writer);
+    const auto scene=depth.pending_recipe;
+    if (!scene)return;
+    if (auto *color=depth.pending_color; color && color->visual_dirty && color->pending_visual==scene) {
+        paint_source_bank(encoder,*color,false,true);
+        return;
+    }
+    // The color may already have been copied, overwritten or retired. Replay
+    // the Z recipe against a private RGBA intermediate so a late depth reader
+    // cannot modify a newer source color or a sealed old image.
+    auto &storage=private_source_color(encoder,*scene);
+    Gen target;
+    target.w=scene->width;target.h=scene->height;
+    target.logical_w=scene->logical_w;target.logical_h=scene->logical_h;target.scale=scene->scale;
+    target.x_scale=scene->projection;target.widescreen=scene->projection<1.f;
+    target.id=storage.id;target.color=storage.color;target.depth=depth.texture;
+    // The caller owns depth throughout this synchronous recording. Neither
+    // the temporary Gen nor a recorded image lease retains this alias.
+    target.depth_owner=std::shared_ptr<SceneDepth>(&depth,[](SceneDepth *){});
+    target.pending_visual=scene;target.visual_dirty=true;
+    paint_source_bank(encoder,target,false,true);
 }
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

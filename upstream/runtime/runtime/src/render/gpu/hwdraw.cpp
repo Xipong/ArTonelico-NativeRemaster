@@ -431,8 +431,8 @@ void scene_submitted() {
     // A recycled backing never reuses a prior author recipe, captured
     // paint, checkpoint value or input geometry. Keeping these owners in
     // the pool pins textures, descriptors and old scene seeds outside the
-    // backing budget. Selected generations and live shared-Z writers are
-    // excluded; actual queued/display readers own their independent leases.
+    // backing budget. The Z owner retains its own recipe independently;
+    // actual queued/display readers own their independent leases.
     const auto release_history=[](Gen &g) {
         g.motion.reset();
         g.published_scene.reset();
@@ -448,18 +448,8 @@ void scene_submitted() {
         if (spare.get()!=SC.selection) release_history(*spare);
         pooled_bytes+=bytes(*spare);
     }
-    std::vector<std::unique_ptr<Gen>> depth_writers;
     for (auto &retired:LV.retired) {
         if (!retired) continue;
-        // The last writer can outlive its color registration while another
-        // bank still owns this Z. Its recipe alone can reconstruct that Z.
-        if (retired->visual_dirty && retired->pending_visual->uses_shared_source_depth() &&
-            retired->depth_owner.use_count()>1 &&
-            retired->depth_owner->pending_writer==retired.get()) {
-            retired->color_retired=true;
-            depth_writers.push_back(std::move(retired));
-            continue;
-        }
         if (retired->obsolete_extent) continue;
         // A spare allocation is not the former checkpoint owner.
         retired->discard_deferred();
@@ -496,8 +486,7 @@ void scene_submitted() {
         *slot=std::move(retired);
         pooled_bytes+=retired_bytes;
     }
-    if (depth_writers.empty()) LV.retired.clear();
-    else LV.retired=std::move(depth_writers);
+    LV.retired.clear();
 }
 
 void retire_world_uv_releases() noexcept {live::world_uv_releases.drain();}
@@ -525,6 +514,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.capture_receipt.reset();
     LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={}; LV.source_replay.reset();
     LV.source_depth.reset(); LV.source_depth_initialization={};
+    LV.source_color.reset(); LV.source_color_initialization={};
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();
