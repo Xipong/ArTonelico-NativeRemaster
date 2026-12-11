@@ -188,19 +188,21 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     using Matrix=scene_source::Matrix;
     using MatrixBits=std::array<std::uint32_t,16>;
     std::vector<EffectCameraUniform> camera_projectors;
-    std::vector<std::optional<EffectUpload::Entry>> camera_entries;
+    std::vector<EffectUpload::Entry> camera_entries;
     std::uint64_t effect_camera_groups=0;
     // A compatible run is admitted as a group, or not at all. Share the
     // camera matrix and one conservative homogeneous bound for the complete
     // run instead of projecting its individual vertices on the CPU.
     if(sample_effects && g_gpu.effect_projection_module && !authored_samples && !source_raster &&
        std::ranges::any_of(effect_ordinals,[&](const auto &item) {
-           return bool(std::get<Draw>(actions[item.action]).run.effect->geometry->camera);
+           const auto &draw=std::get<Draw>(actions[item.action]);
+           return direct_gpu(draw) && !draw.run.look.sloped_depth &&
+               draw.run.effect->camera_recipe() && bool(draw.run.effect->geometry->camera);
        })) {
-        camera_entries.resize(effect_ordinals.size());
         for(std::size_t first=0;first<effect_ordinals.size();) {
             auto end=first+1;
             while(end<effect_ordinals.size() && direct_neighbors(effect_ordinals[end-1].action,effect_ordinals[end].action))++end;
+            const auto start=camera_entries.size();
             const auto &first_draw=std::get<Draw>(actions[effect_ordinals[first].action]);
             bool admitted=direct_gpu(first_draw) && !first_draw.run.look.sloped_depth;
             screen_source::EffectLocalBounds local_bounds;
@@ -226,7 +228,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 }
                 moving|=input->paired;
                 fixed4|=key.depth==screen_source::EffectKey::Depth::fixed4_24;
-                camera_entries[j]=EffectUpload::Entry::select_camera(i,raster,draw,std::move(*input));
+                camera_entries.push_back(EffectUpload::Entry::select_camera(i,raster,draw,std::move(*input)));
             }
             const auto bounds=admitted ? local_bounds.project(projector,fixed4,moving) : std::nullopt;
             if(bounds) {
@@ -241,27 +243,40 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 });
                 const auto index=std::uint32_t(it-camera_projectors.begin());
                 if(it==camera_projectors.end())camera_projectors.push_back({projector,{phase,0,0,0}});
-                for(auto j=first;j<end;++j) {
-                    auto &entry=*camera_entries[j];
+                for(auto &entry:std::span(camera_entries).subspan(start)) {
                     entry.projector_index=index;
                     entry.bounds=entry.source->camera_bounds(*bounds,entry.scissor);
                 }
                 ++effect_camera_groups;
-            } else for(auto j=first;j<end;++j)camera_entries[j].reset();
+            } else camera_entries.resize(start);
             first=end;
         }
     }
-    Buffer camera_buffer;
+    // Use the existing encoder-owned mapped replay slabs for the one
+    // tightly packed camera table. No per-output device allocation or
+    // separate queue upload is needed in the normal working set.
+    At1VkBuffer camera_buffer{};
+    Buffer large_camera_buffer;
     if(!camera_projectors.empty()) {
-        camera_buffer=upload_scene_range(device,std::as_bytes(std::span(camera_projectors)),At1VkBufferUsage_Storage);
-        if(!camera_buffer)throw std::runtime_error("Cannot upload effect camera table");
+        const auto bytes=std::as_bytes(std::span(camera_projectors));
+        ReplayParameterSlab cameras(device,encoder,At1VkBufferUsage_Storage,LV.effect_camera_pages,"effect camera table");
+        if(cameras.fits_page(bytes.size())) {
+            const auto slice=cameras.append(bytes.size(),bytes.size(),[&](auto out) {
+                std::memcpy(out,bytes.data(),bytes.size());
+            });
+            camera_buffer=slice.buffer;
+            if(slice.offset || !cameras.finish())throw std::runtime_error("Cannot seal effect camera table");
+        } else {
+            large_camera_buffer=upload_scene_range(device,bytes,At1VkBufferUsage_Storage);
+            camera_buffer=large_camera_buffer.get();
+            if(!camera_buffer)throw std::runtime_error("Cannot upload oversized effect camera table");
+        }
     }
     std::unordered_map<const screen_source::EffectGeometry *,screen_source::EffectCameraSample> effect_samples;
-    std::size_t effect_ordinal=0;
+    std::size_t camera_ordinal=0;
     if(sample_effects)for(const auto [i,raster]:effect_ordinals) {
-        const auto ordinal=effect_ordinal++;
-        if(!camera_entries.empty() && camera_entries[ordinal]) {
-            auto input=std::move(*camera_entries[ordinal]);
+        if(camera_ordinal<camera_entries.size() && camera_entries[camera_ordinal].action==i) {
+            auto input=std::move(camera_entries[camera_ordinal++]);
             camera.observe(input.camera->camera,projection);
             // The deterministic shader inputs are the receipt. No host
             // projection or readback is necessary for image-reuse proof.
@@ -1387,7 +1402,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             replay_depth.ensure_integer(encoder,width,height,actual.depth,
                 replay_depth.authority==DepthAuthority::raster ? draw_bounds : Box{});
         }
-        const auto projectors=look.camera_effect ? camera_buffer.get() : nullptr;
+        const auto projectors=look.camera_effect ? camera_buffer : nullptr;
         const auto bind=bind_for(draw,draw.destination && !local && !ordered,exact_depth,under,projectors);
         if (!bind) throw std::runtime_error("Cannot create Screen material descriptor");
         if (!raster) {

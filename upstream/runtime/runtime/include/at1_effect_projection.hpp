@@ -129,8 +129,8 @@ inline std::uint32_t effect_ratio_code(float x,float w,unsigned fraction) noexce
         return shift<0 ? mx>>(-shift) : mx<<shift;
     }
     const auto r=effect_reciprocal_significand(mw);
-    const auto bottom=(r&0xffffffffull)*mx,top=(r>>32)*mx;
-    const auto low=bottom+(top<<32),high=(top>>32)+std::uint64_t(low<bottom);
+    const std::uint64_t bottom=(r&0xffffffffull)*mx,top=(r>>32)*mx;
+    const std::uint64_t low=bottom+(top<<32),high=(top>>32)+std::uint64_t(low<bottom);
     const unsigned drop=high>=4096 ? 24u : 23u;
     auto sig=(low>>drop)|(high<<(64-drop));
     const auto rem=low&((1ull<<drop)-1),half=1ull<<(drop-1);

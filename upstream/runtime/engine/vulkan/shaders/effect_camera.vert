@@ -76,9 +76,9 @@ uint ratio_code(float x,uint w_bits,uint64_t reciprocal,uint fraction) {
 }
 
 void main() {
-    EffectCameraUniform sample=projectors[uint(gl_InstanceIndex)];
-    mat4 m=sample.projector;
-    float phase=sample.sample_time.x;
+    EffectCameraUniform camera_sample=projectors[uint(gl_InstanceIndex)];
+    mat4 m=camera_sample.projector;
+    float phase=camera_sample.sample_time.x;
     vec4 local_point=vec4(effect_lerp(local_from.x,local_to.x,phase),effect_lerp(local_from.y,local_to.y,phase),
                          effect_lerp(local_from.z,local_to.z,phase),effect_lerp(local_from.w,local_to.w,phase));
     uint depth_mode=mode&3u;

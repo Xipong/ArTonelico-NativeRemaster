@@ -182,7 +182,7 @@ bool init_scene(Context &ctx) {
     LV.shadows.clear();
     release_idle_source_snapshots();
     LV.replay_scratch={}; LV.source_replay.reset();
-    LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};LV.world_vertex_pages={};
+    LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};LV.world_vertex_pages={};LV.effect_camera_pages={};
     LV.world_images.clear();LV.world_image_cursor={};
     LV.ctx = ctx;
     g_gpu.ctx = &LV.ctx;
