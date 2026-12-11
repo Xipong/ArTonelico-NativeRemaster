@@ -199,7 +199,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
            !draw->material && !look.zwrite && !look.ztest && !look.two_pass && !look.hardware_z &&
            !look.live_exact_depth && !look.fused_afail && !look.reads_fork_alpha && !look.solid_screen &&
            !look.ct24_sprite && !look.ct24_depth_sprite && !look.surface_rgb && !look.captured_band) {
-            if(const auto shifted=effect.translation(sample,input.scissor)) {
+            if(const auto morphed=effect.morph(sample,at->second.interval,input.scissor)) {
+                auto program=look;program.morphed_effect=true;
+                if(pipeline_for(program,false)) {
+                    input.morph=*morphed;
+                    input.bounds=morphed->bounds;
+                }
+            }
+            if(!input.morph)if(const auto shifted=effect.translation(sample,input.scissor)) {
                 auto program=look;program.translated_effect=true;
                 // Optional shader specialization: a failed pipeline retains
                 // the ordinary CPU vertex path without changing the image.
@@ -224,23 +231,26 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         auto end=first+1;
         bool uniform=true;
         while(end<pending_effects.size() && direct_neighbors(pending_effects[end-1],pending_effects[end])) {
-            uniform &= pending_effects[end].translation==pending_effects[first].translation;
+            uniform &= pending_effects[end].gpu_mode()==pending_effects[first].gpu_mode() &&
+                pending_effects[end].parameter()==pending_effects[first].parameter();
             ++end;
         }
-        if(!uniform)for(auto &input:std::span(pending_effects).subspan(first,end-first))input.translation.reset();
+        if(!uniform)for(auto &input:std::span(pending_effects).subspan(first,end-first))input.clear_gpu();
         first=end;
     }
     const bool retain_upload=!source_raster && sample_effects;
     const auto previous_effects=retain_upload ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
     auto selected_effects=pending_effects.empty() ? nullptr : std::make_shared<EffectUpload>();
-    std::uint64_t effect_upload_bytes=0,effect_upload_pages=0,effect_reused_pages=0,effect_culled=0,effect_translated_shapes=0;
+    std::uint64_t effect_upload_bytes=0,effect_upload_pages=0,effect_reused_pages=0,effect_culled=0,effect_translated_shapes=0,effect_morphed_shapes=0;
     for(std::size_t first=0;first<pending_effects.size();) {
         // Lines expand into up to thousands of cells; keep them separate so
         // a long changing line cannot invalidate the neighboring strip page.
         const auto line=[](const EffectUpload::Entry &input){return input.source->kind==ScenePrimitive::Kind::line;};
         auto end=first+1;
+        const bool morph_page=bool(pending_effects[first].morph);
         if(!line(pending_effects[first]))
-            while(end<pending_effects.size() && end-first<EffectUpload::page_shapes && !line(pending_effects[end]))++end;
+            while(end<pending_effects.size() && end-first<EffectUpload::page_shapes && !line(pending_effects[end]) &&
+                  bool(pending_effects[end].morph)==morph_page)++end;
         const auto inputs=std::span(pending_effects).subspan(first,end-first);
         const auto page_index=selected_effects->pages.size();
         std::shared_ptr<const EffectUpload::Page> page;
@@ -255,9 +265,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             auto compiled=std::make_shared<EffectUpload::Page>();
             compiled->inputs.assign(inputs.begin(),inputs.end());
             std::vector<Vtx> effect_vertices;
-            effect_vertices.reserve(inputs.size()*6);
+            std::vector<EffectMorphVertex> morph_vertices;
+            if(morph_page)morph_vertices.reserve(inputs.size()*3);
+            else effect_vertices.reserve(inputs.size()*6);
             for(auto &input:compiled->inputs) {
                 const auto &effect=*input.source;
+                if(input.morph) {
+                    const auto vertices=effect.morph_vertices(*input.morph->segment,input.setup);
+                    input.first=static_cast<unsigned>(morph_vertices.size());
+                    input.vertices=vertices.size();
+                    morph_vertices.insert(morph_vertices.end(),vertices.begin(),vertices.end());
+                    continue;
+                }
                 input.first=static_cast<unsigned>(effect_vertices.size());
                 if(input.endpoint || input.translation) {
                     effect_vertices.insert(effect_vertices.end(),effect.authored_vertices.begin(),effect.authored_vertices.end());
@@ -277,8 +296,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     input.vertices=0;
                 }
             }
-            if(!effect_vertices.empty()) {
-                const auto bytes=std::as_bytes(std::span(effect_vertices));
+            const auto bytes=morph_page ? std::as_bytes(std::span(morph_vertices)) : std::as_bytes(std::span(effect_vertices));
+            if(!bytes.empty()) {
                 compiled->buffer=upload_scene_range(device,bytes,At1VkBufferUsage_Vertex);
                 if(!compiled->buffer)throw std::runtime_error("Cannot upload sampled effect vertices");
                 effect_upload_bytes+=bytes.size_bytes();
@@ -293,12 +312,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &stored=page->inputs[j];
             auto &input=pending_effects[first+j];
             input.first=stored.first;input.vertices=stored.vertices;
-            if(!input.translation)input.bounds=stored.bounds;
+            if(!input.gpu_mode())input.bounds=stored.bounds;
             input.field_triangle=stored.field_triangle;
             auto &changed=effect_draws.emplace_back(input.action,std::get<Draw>(actions[input.action]).run,page->buffer.get(),
-                input.translation.value_or(0u));
+                input.parameter());
             changed.run.look.translated_effect=bool(input.translation);
+            changed.run.look.morphed_effect=bool(input.morph);
             effect_translated_shapes+=bool(input.translation);
+            effect_morphed_shapes+=bool(input.morph);
             changed.run.first_vertex=input.first;
             changed.run.vertices=input.vertices;
             const bool cells=input.source->kind==ScenePrimitive::Kind::line || input.source->kind==ScenePrimitive::Kind::point;
@@ -321,6 +342,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         stats->effect_upload_bytes+=effect_upload_bytes;
         stats->effect_culled+=effect_culled;
         stats->effect_translated_shapes+=effect_translated_shapes;
+        stats->effect_morphed_shapes+=effect_morphed_shapes;
     }
     // The publication keeps conservative scissors, but one output knows the
     // actual raster footprint. Every copy, depth dependency and background
@@ -1387,10 +1409,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             binding_creates,field_groups,field_members,gather_passes,snapshot_groups,joined,worlds->pass.pass_count,worlds->pass.draw_count,ms,
             worlds->pass.native_draws,worlds->pass.effect_draws,worlds->pass.color_copies,worlds->pass.depth_copies,
             static_cast<unsigned long long>(worlds->pass.copied_bytes),unsigned(seed_z16));
-        std::fprintf(stderr,"[visual-effect-uploads] pages=%llu reused=%llu bytes=%llu culled=%llu translated=%llu\n",
+        std::fprintf(stderr,"[visual-effect-uploads] pages=%llu reused=%llu bytes=%llu culled=%llu translated=%llu morphed=%llu\n",
             static_cast<unsigned long long>(effect_upload_pages),static_cast<unsigned long long>(effect_reused_pages),
             static_cast<unsigned long long>(effect_upload_bytes),static_cast<unsigned long long>(effect_culled),
-            static_cast<unsigned long long>(effect_translated_shapes));
+            static_cast<unsigned long long>(effect_translated_shapes),static_cast<unsigned long long>(effect_morphed_shapes));
         std::fprintf(stderr,"[visual-uploads] source=%llu game_ns=%llu pose_slices=%u pose_payload=%llu pose_copy=%llu prepared_worlds=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(game_time_ns),
             worlds->uploads.poses.slices(),static_cast<unsigned long long>(worlds->uploads.poses.payload_bytes()),

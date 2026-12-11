@@ -128,6 +128,105 @@ struct EffectRaster {
         return Translation{packed,bounds};
     }
 
+    struct Morph {
+        std::shared_ptr<const screen_source::EffectSegment> segment;
+        std::uint32_t phase{};
+        scene_snapshot_batch::Rect bounds;
+    };
+
+    static std::uint32_t morph_component(std::uint32_t a,std::uint32_t b,std::uint32_t phase,
+                                         std::uint32_t rounding=0) noexcept {
+        // a,b are <=65535. Their weighted sum fits uint32, with rounding
+        // used only for byte colors. This is the exact shader integer path.
+        return (a*(65536u-phase)+b*phase+rounding)>>16;
+    }
+
+    static std::uint32_t morph_rgba(std::uint32_t a,std::uint32_t b,std::uint32_t phase) noexcept {
+        std::uint32_t result{};
+        for(unsigned shift=0;shift<32;shift+=8)
+            result|=morph_component((a>>shift)&255u,(b>>shift)&255u,phase,32768u)<<shift;
+        return result;
+    }
+
+    static bool same_morph_attributes(const Vtx &a,const Vtx &b) noexcept {
+        return std::bit_cast<std::uint32_t>(a.z)==std::bit_cast<std::uint32_t>(b.z) &&
+            std::bit_cast<std::uint32_t>(a.s)==std::bit_cast<std::uint32_t>(b.s) &&
+            std::bit_cast<std::uint32_t>(a.t)==std::bit_cast<std::uint32_t>(b.t) &&
+            std::bit_cast<std::uint32_t>(a.q)==std::bit_cast<std::uint32_t>(b.q) &&
+            std::bit_cast<std::uint32_t>(a.fog)==std::bit_cast<std::uint32_t>(b.fog);
+    }
+
+    // General deformation and color fade can keep both endpoint operands
+    // resident. The usual homogeneous CPU sampler remains authoritative:
+    // this specialization is selected only when integer interpolation of
+    // the two *quantized* keys reproduces its exact selected raster values.
+    // In particular, changing perspective or camera need not be linear.
+    std::optional<Morph> morph(const screen_source::EffectSample &sample,
+            const screen_source::EffectInterval &interval,scene_snapshot_batch::Rect scissor) const {
+        if(!translation_base || !interval.segment || !std::isfinite(interval.phase) ||
+           interval.phase<0.f || interval.phase>1.f || (x_scale!=1.f && x_scale!=.75f) ||
+           logical_w>65535 || std::ranges::any_of(origin,[](int n){return n<-65535 || n>65535;}))return {};
+        const auto &segment=*interval.segment;
+        const screen_source::EffectSample from{segment.from.endpoint,segment.from.count},to{segment.to.endpoint,segment.to.count};
+        if(!visual_state::ordered(segment.begin,segment.end) ||
+           from.count!=geometry->count || to.count!=from.count || sample.count!=from.count)return {};
+        bool rigid=true;
+        const auto dx=std::int64_t(to.vertices[indices[0]].x)-from.vertices[indices[0]].x;
+        const auto dy=std::int64_t(to.vertices[indices[0]].y)-from.vertices[indices[0]].y;
+        std::array<Vtx,3> target;
+        for(unsigned i=0;i<3;++i) {
+            const auto idx=indices[i],color_idx=smooth ? idx : indices[2];
+            const auto &a=from.vertices[idx],&b=to.vertices[idx],&c=sample.vertices[idx];
+            if(a.x>65535 || a.y>65535 || b.x>65535 || b.y>65535 || c.x>65535 || c.y>65535)return {};
+            rigid &= std::int64_t(b.x)-a.x==dx && std::int64_t(b.y)-a.y==dy &&
+                from.vertices[color_idx].rgba==to.vertices[color_idx].rgba;
+            const auto first=triangle_vertex(from,0,i),last=triangle_vertex(to,0,i);
+            target[i]=triangle_vertex(sample,0,i);
+            if(!same_morph_attributes(first,last) || !same_morph_attributes(first,target[i]))return {};
+        }
+        // A rigid shift already has a cheaper one-key shader path.
+        if(rigid)return {};
+        const auto q=int(std::lround(double(interval.phase)*65536.0));
+        for(const auto correction:{0,-1,1}) {
+            if((q==0 || q==65536) && correction)continue;
+            if(q+correction<0 || q+correction>65536)continue;
+            const auto phase=std::uint32_t(q+correction);
+            bool exact=true;
+            for(unsigned i=0;i<3 && exact;++i) {
+                const auto idx=indices[i],color_idx=smooth ? idx : indices[2];
+                const auto &a=from.vertices[idx],&b=to.vertices[idx],&c=sample.vertices[idx];
+                const auto x=morph_component(a.x,b.x,phase),y=morph_component(a.y,b.y,phase);
+                const auto rgba=morph_rgba(from.vertices[color_idx].rgba,to.vertices[color_idx].rgba,phase);
+                const int ix=(int(x)-origin[0])*(x_scale==1.f ? 4 : 3)+(x_scale==1.f ? 0 : int(logical_w)*8);
+                const int iy=(int(y)-origin[1])*4;
+                exact=x==c.x && y==c.y && rgba==sample.vertices[color_idx].rgba &&
+                    std::bit_cast<std::uint32_t>(float(ix)*(1.f/64.f))==std::bit_cast<std::uint32_t>(target[i].x) &&
+                    std::bit_cast<std::uint32_t>(float(iy)*(1.f/64.f))==std::bit_cast<std::uint32_t>(target[i].y);
+            }
+            if(exact) {
+                const auto bounds=sampled_screen_bounds(target,scissor,width,height,logical_w,logical_h);
+                if(bounds.area())return Morph{interval.segment,phase,bounds};
+                return {};
+            }
+        }
+        return {};
+    }
+
+    std::array<EffectMorphVertex,3> morph_vertices(const screen_source::EffectSegment &segment,std::uint32_t setup) const {
+        const screen_source::EffectSample from{segment.from.endpoint,segment.from.count},to{segment.to.endpoint,segment.to.count};
+        const std::array chart{std::uint32_t(origin[0]),std::uint32_t(origin[1]),x_scale==1.f ? 4u : 3u,
+            x_scale==1.f ? 0u : logical_w*8u};
+        std::array<EffectMorphVertex,3> vertices;
+        for(unsigned i=0;i<3;++i) {
+            const auto idx=indices[i],color_idx=smooth ? idx : indices[2];
+            const auto &a=from.vertices[idx],&b=to.vertices[idx];
+            const auto base=triangle_vertex(from,setup,i);
+            vertices[i]={{a.x|(a.y<<16),b.x|(b.y<<16),from.vertices[color_idx].rgba,to.vertices[color_idx].rgba},
+                base.z,chart,base.s,base.t,base.q,base.fog,setup};
+        }
+        return vertices;
+    }
+
     void compile_into(const screen_source::EffectSample &sample,std::uint32_t setup,std::vector<Vtx> &out) const {
         const auto begin=out.size();
         const auto vertex=[&](unsigned i)->const screen_source::Vertex & {return sample.vertices[indices[i]];};

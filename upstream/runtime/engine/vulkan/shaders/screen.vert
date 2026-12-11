@@ -6,15 +6,36 @@
 #else
 layout(std140,set=0,binding=2) uniform ScreenView { vec4 view; };
 #endif
+#ifdef AT1_SCREEN_MORPHED
+layout(location=0) in uvec4 endpoints;
+layout(location=2) in uvec4 chart;
+#else
 layout(location=0) in vec2 position;
-layout(location=1) in float depth;
 layout(location=2) in vec4 color;
+#endif
+layout(location=1) in float depth;
 layout(location=3) in vec3 st;
 layout(location=4) in float fog;
 layout(location=5) in uint setup_index;
 
 void screen_vertex(float clip_z, uint shape) {
-#ifdef AT1_SCREEN_TRANSLATED
+#ifdef AT1_SCREEN_MORPHED
+    // The Q16 phase is certified against the selected homogeneous sample.
+    // Unsigned weighted sums of 16-bit coordinates cannot overflow.
+    uint phase=uint(gl_InstanceIndex);
+    uint inverse=65536u-phase;
+    uvec2 a=uvec2(endpoints.x&65535u,endpoints.x>>16u);
+    uvec2 b=uvec2(endpoints.y&65535u,endpoints.y>>16u);
+    uvec2 xy=(a*inverse+b*phase)>>16u;
+    ivec2 logical=ivec2((int(xy.x)-int(chart.x))*int(chart.z)+int(chart.w),
+                        (int(xy.y)-int(chart.y))*4);
+    precise vec2 position=vec2(logical)*(1.0/64.0);
+    precise vec2 p=position/view.xy;
+    uvec4 shifts=uvec4(0,8,16,24);
+    uvec4 ca=(uvec4(endpoints.z)>>shifts)&uvec4(255);
+    uvec4 cb=(uvec4(endpoints.w)>>shifts)&uvec4(255);
+    vec4 color=vec4((ca*inverse+cb*phase+uvec4(32768))>>16u);
+#elif defined(AT1_SCREEN_TRANSLATED)
     // Direct draw firstInstance is a compact, exact translation receipt.
     // The CPU proved this addition matches the selected raster coordinates.
     uint packed=uint(gl_InstanceIndex);

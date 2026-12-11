@@ -5,6 +5,7 @@
 
 namespace ps2::screen_source {
 struct EffectGeometry;
+struct EffectSegment;
 // Completed source values, captured before the author would have written a
 // transport envelope. Positions and fixed UVs retain the source's 12.4 units;
 // texture resources have native identities independent of their source words.
@@ -45,8 +46,14 @@ inline bool same_effect_upload(const EffectSample &a,const EffectSample &b) noex
     return true;
 }
 
+struct EffectInterval {
+    std::shared_ptr<const EffectSegment> segment;
+    float phase{};
+};
+
 struct EffectCameraSample {
     EffectSample geometry;
     std::optional<scene_source::Camera> camera;
+    EffectInterval interval;
 };
 } // namespace ps2::screen_source

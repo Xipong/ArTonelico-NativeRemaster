@@ -19,12 +19,12 @@ constexpr std::int64_t tick=scene_source::nominal_tick_ns;
 constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
 void need(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 
-Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77,float top=8,float stretch=0) {
+Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77,float top=8,float stretch=0,std::uint32_t tint=0x806040c0u,unsigned depth_offset=0) {
     Draw draw;draw.frame=frame;draw.topology=scene_source::WorldTopology::triangles;draw.count=3;draw.smooth=true;
     const std::array<std::array<float,2>,3> points{{{left,top},{left+12+stretch,top},{left,top+16}}};
     EffectGeometry geometry;geometry.owner=owner;geometry.lifetime=1;geometry.time={1,std::int64_t(frame-1)*tick};geometry.projector=identity;
     for(unsigned i=0;i<3;++i) {
-        draw.vertices[i]={unsigned(points[i][0]*16),unsigned(points[i][1]*16),400u+100u*i,0x806040c0u};
+        draw.vertices[i]={unsigned(points[i][0]*16),unsigned(points[i][1]*16),400u+100u*i+depth_offset,tint};
         geometry.positions[i]={points[i][0],points[i][1],float(draw.vertices[i].z),1};
     }
     publish_effect_geometry(draw,std::move(geometry));return draw;
@@ -229,12 +229,38 @@ void gpu_translation_reuses_endpoint() {
             "translated GPU sample matches independently authored RGBA/D32");
     }
     // A deformation is not a common shift. It must take the general path.
-    const auto changed=source(3,8,0x1300,20,4);
+    const auto changed=source(3,8,0x1300,20,4,0x806040c0u,20);
     OwnedScene::RasterStats fallback{};
     const auto deformed=render(scene,2*tick,&fallback);
-    need(fallback.effect_translated_shapes==0 && fallback.effect_upload_bytes>0 &&
+    need(fallback.effect_translated_shapes==0 && fallback.effect_morphed_shapes==0 && fallback.effect_upload_bytes>0 &&
          deformed.pixels==render(admit(changed,false,false,false,6),0).pixels,
          "deforming triangle keeps the full numerical sampling path");
+}
+
+void gpu_morph_reuses_key_pair() {
+    const auto first=source(1,8,0x1301,8,0,0x20202020u);
+    const auto last=source(2,20,0x1301,12,8,0x60606060u);
+    const auto scene=admit(first,true,false,false,6);
+    OwnedScene::RasterStats initial{};
+    const auto start=render(scene,0,&initial);
+    need(initial.effect_morphed_shapes==1 && initial.effect_upload_bytes==3*sizeof(EffectMorphVertex),
+        "deforming and fading triangle uploads its exact key pair once");
+    const auto page=scene->effect_upload->pages.front();
+    for(unsigned i=1;i<=4;++i) {
+        OwnedScene::RasterStats stats{};
+        const auto actual=render(scene,tick*i/4,&stats);
+        need(scene->effect_upload->pages.front()==page && stats.effect_morphed_shapes==1 &&
+             stats.effect_upload_bytes==0,"deformation and color changes update only the draw phase");
+        auto reference=first;
+        for(unsigned j=0;j<3;++j) {
+            auto &vertex=reference.vertices[j];
+            vertex.x+=16*(3*i+(j==1 ? 2*i : 0));
+            vertex.y+=16*i;
+            vertex.rgba=0x20202020u+0x10101010u*i;
+        }
+        need(actual.pixels!=start.pixels && actual.pixels==render(admit(reference,false,false,false,6),0).pixels,
+            "GPU morph preserves independent exact RGBA and depth at each selected time");
+    }
 }
 
 void segmented_effect_upload() {
@@ -447,7 +473,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

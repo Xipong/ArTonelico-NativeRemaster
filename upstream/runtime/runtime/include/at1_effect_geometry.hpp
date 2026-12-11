@@ -141,8 +141,10 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
 }
 
 inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t time,bool authored=false,
-                                 std::optional<scene_source::Camera> *observed_camera=nullptr) {
+                                 std::optional<scene_source::Camera> *observed_camera=nullptr,
+                                 EffectInterval *interval=nullptr) {
     if(observed_camera)observed_camera->reset();
+    if(interval)*interval={};
     if(authored) {
         if(observed_camera && geometry.camera)*observed_camera=geometry.source_camera;
         return {geometry.endpoint,geometry.count};
@@ -152,8 +154,14 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
     const EffectKey *a=&geometry,*b=&geometry;
     float phase=1.f;
     if(curve) {
-        const auto &segment=visual_state::coefficient_at<EffectSegment>(curve->segments.view(),time);
+        const auto leaves=curve->segments.view();
+        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time,[](const auto &leaf,std::int64_t t) {
+            return leaf->end.time_ns<t;
+        });
+        const auto &leaf=*(at==leaves.end() ? leaves.end()-1 : at);
+        const auto &segment=*leaf;
         a=&segment.from;b=&segment.to;phase=visual_state::phase(segment.begin,segment.end,time);
+        if(interval)*interval={leaf,phase};
     }
     const auto &endpoint=phase==0 ? *a : *b;
     EffectSample result{endpoint.endpoint,endpoint.count};
@@ -234,7 +242,7 @@ inline EffectCameraSample sample_effect_for_output(const std::shared_ptr<const E
                                                    std::int64_t time,bool authored=false) {
     const auto build=[&] {
         EffectCameraSample sample;
-        sample.geometry=sample_effect(*geometry,time,authored,&sample.camera);
+        sample.geometry=sample_effect(*geometry,time,authored,&sample.camera,&sample.interval);
         return sample;
     };
     if(!authored && visual_state::active_scene_sampler)
