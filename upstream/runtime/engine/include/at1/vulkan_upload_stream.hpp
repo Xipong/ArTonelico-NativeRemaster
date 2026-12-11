@@ -74,8 +74,8 @@ public:
         }
         [[nodiscard]] UploadReceipt seal() {
             const auto receipt=at1VkUploadStreamEndCapture(stream_);
-            stream_=nullptr;
             if (!receipt) throw std::runtime_error("cannot seal Vulkan resource initialization");
+            stream_=nullptr;
             return UploadReceipt(receipt);
         }
     private:

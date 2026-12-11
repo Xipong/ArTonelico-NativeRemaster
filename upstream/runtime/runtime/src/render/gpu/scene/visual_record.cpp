@@ -266,13 +266,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     At1VkTexture color_snapshot{},depth_snapshot{};
     if (!physical) {
         ++LV.replay_depth_revision;
-        scratch=native_replay_scratch(width,height);
+        scratch=native_replay_scratch(encoder,width,height);
     }
     At1VkTexture frozen_source{}; // populated only by the ordered Copy below
     const auto feedback_planes=[&](bool color,bool depth) {
         auto &pool=replay_feedback(physical!=nullptr,width,height);
-        if (color && !color_snapshot) color_snapshot=pool.image(pool.color,At1VkTextureFormat_RGBA8Unorm);
-        if (depth && !depth_snapshot) depth_snapshot=pool.image(pool.depth,At1VkTextureFormat_R32Uint);
+        if (color && !color_snapshot) color_snapshot=pool.image(encoder,pool.color,At1VkTextureFormat_RGBA8Unorm);
+        if (depth && !depth_snapshot) depth_snapshot=pool.image(encoder,pool.depth,At1VkTextureFormat_R32Uint);
     };
     // Source banks share their ordered depth owner. Display recordings
     // publish a reusable prefix only after queue submission.
@@ -791,7 +791,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             finish_pass();
             source_copies=source_copies.subspan(1);
             auto &pool=replay_feedback(physical!=nullptr,width,height);
-            frozen_source=pool.image(pool.frozen,At1VkTextureFormat_RGBA8Unorm,false);
+            frozen_source=pool.image(encoder,pool.frozen,At1VkTextureFormat_RGBA8Unorm,false);
             copy_box(output.color(),frozen_source,c->source,At1VkTextureAspect_All);
             continue;
         }
