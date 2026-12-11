@@ -1496,6 +1496,13 @@ pub unsafe extern "C" fn at1VkCreateRasterMaterial(
 
 
 #[cfg(test)]
+#[path = "pipeline/interface_tests.rs"]
+mod interface_tests;
+
+#[cfg(test)]
+pub(crate) use interface_tests::canonical_binding_interfaces;
+
+#[cfg(test)]
 mod profile_stage_tests {
     use super::*;
 

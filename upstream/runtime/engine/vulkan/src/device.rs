@@ -1362,7 +1362,8 @@ mod tests {
         userdata: *mut std::ffi::c_void,
     ) {
         let message = str_view(message);
-        let expected = kind == At1VkErrorType_Validation && message.contains("independentBlend");
+        let expected = kind == At1VkErrorType_Validation && (message.contains("independentBlend") ||
+            message == "Bind group does not match pipeline layout/device");
         (&*userdata.cast::<AtomicUsize>())
             .fetch_add(if expected { 1 } else { 1000 }, Ordering::Relaxed);
         if !expected {
@@ -1780,6 +1781,9 @@ mod tests {
         let handle = arc_handle(device.clone());
         baseline_shader_outputs(handle);
         shared_storage_and_local_layout_readback(handle);
+        let (pipeline, equivalent_group) = canonical_binding_interfaces(handle, &capability_errors);
+        assert_eq!(compute_readback(handle, pipeline, equivalent_group, 4), 7u32.to_ne_bytes());
+        at1VkDescriptorSetLayoutRelease(equivalent_group);
         at1VkDeviceRelease(handle);
         let retired = Arc::downgrade(&device);
         drop(device);
@@ -1787,8 +1791,8 @@ mod tests {
         drop(instance);
         assert_eq!(
             capability_errors.load(Ordering::Acquire),
-            1,
-            "one named unsupported MRT error"
+            2,
+            "one unsupported MRT error and one incompatible binding error"
         );
         assert_eq!(
             errors.load(Ordering::Acquire),
