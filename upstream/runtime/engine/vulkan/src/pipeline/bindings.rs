@@ -1,8 +1,8 @@
-//! A layout compiles descriptor admission once. Immutable binding tuples share
-//! one live descriptor set; new tuples validate their resources and fill the
-//! same native update template without rebuilding VkWriteDescriptorSet arrays.
+//! A layout compiles descriptor admission once. The scene owner retains and
+//! reuses its immutable sets. Each new set validates its resources and fills
+//! the native update template without another cross-scene binding index.
 use super::*;
-use declarations::LiveDeclarations;
+use std::sync::atomic::AtomicU64;
 use smallvec::SmallVec;
 
 #[derive(Clone, Copy)]
@@ -10,15 +10,6 @@ pub(super) enum BindingRule {
     Buffer { usage: u32, alignment: u64, limit: u64, dynamic: bool },
     Image { usage: u32, local: bool },
     Sampler,
-}
-impl BindingRule {
-    fn identity(self, input: &At1VkDescriptorSetEntry) -> (usize, u64, u64) {
-        match self {
-            Self::Buffer { .. } => (input.buffer as usize, input.offset, input.size),
-            Self::Image { .. } => (input.textureView as usize, 0, 0),
-            Self::Sampler => (input.sampler as usize, 0, 0),
-        }
-    }
 }
 
 pub(super) fn compile_bindings(device: &Device, entries: &[At1VkDescriptorSetLayoutEntry])
@@ -54,11 +45,12 @@ union DescriptorValue {
     image: vk::DescriptorImageInfo,
 }
 
-type BindingKey = SmallVec<[(usize, u64, u64); 8]>;
 pub(super) struct BindingPlan {
     rules: Vec<BindingRule>,
     update: Option<vk::DescriptorUpdateTemplate>,
-    admitted: LiveDeclarations<BindingKey, DescriptorSet>,
+    requests: AtomicU64,
+    created: AtomicU64,
+    failed: AtomicU64,
 }
 impl BindingPlan {
     pub(super) unsafe fn new(device: &Device, raw: vk::DescriptorSetLayout,
@@ -74,7 +66,8 @@ impl BindingPlan {
                 .descriptor_set_layout(raw).descriptor_update_entries(&mappings), None)
                 .map_err(|error| format!("Vulkan descriptor update program: {error}"))?)
         };
-        Ok(Self { rules, update, admitted: LiveDeclarations::default() })
+        Ok(Self { rules, update, requests: AtomicU64::new(0),
+            created: AtomicU64::new(0), failed: AtomicU64::new(0) })
     }
 
     pub(super) unsafe fn destroy(&mut self, device: &Device) {
@@ -91,11 +84,14 @@ impl BindingPlan {
         if source.iter().zip(&layout.entries).any(|(input, entry)| input.binding != entry.binding) {
             return Err("descriptor binding numbers differ from layout".into());
         }
-        let key = self.rules.iter().zip(&source).map(|(&rule, input)| rule.identity(input)).collect();
-        // A live admitted descriptor pins every resource whose address enters
-        // its key. A dead weak entry cannot match a reused address. Hits reuse
-        // that exact immutable admission, not a mutable native set or view.
-        self.admitted.get_or_create(key, || self.materialize(layout, &source))
+        // Logical resources already own reusable native sets. A second weak
+        // index here would re-key every new source generation and scan all
+        // live queue entries, although the caller requested a new binding.
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        let result = self.materialize(layout, &source);
+        if result.is_ok() { self.created.fetch_add(1, Ordering::Relaxed); }
+        else { self.failed.fetch_add(1, Ordering::Relaxed); }
+        result
     }
 
     unsafe fn materialize(&self, layout: &Arc<DescriptorSetLayout>, source: &[&At1VkDescriptorSetEntry])
@@ -145,7 +141,7 @@ impl BindingPlan {
             });
         }
         // The layout pool returns only unallocated or fully retired sets.
-        // A cache hit never reaches this write or mutates a submitted binding.
+        // A new logical binding never mutates an earlier submitted binding.
         let raw = layout.allocate()?;
         if let Some(update) = self.update {
             device.raw.update_descriptor_set_with_template(raw, update, values.as_ptr().cast());
@@ -178,10 +174,12 @@ pub unsafe extern "C" fn at1VkDescriptorSetLayoutGetWorkCounts(handle: At1VkDesc
     out: *mut At1VkDescriptorWorkCounts) -> At1VkBool {
     if handle.is_null() || out.is_null() { return 0; }
     let layout = ref_handle::<DescriptorSetLayout, _>(handle);
-    let counts = layout.binding_plan.admitted.counts();
+    let plan = &layout.binding_plan;
+    let created = plan.created.load(Ordering::Relaxed);
     *out = At1VkDescriptorWorkCounts {
-        requests: counts.requests, reused: counts.reused, materializations: counts.created, failures: counts.failed,
-        nativeUpdates: if layout.entries.is_empty() { 0 } else { counts.created },
+        requests: plan.requests.load(Ordering::Relaxed), reused: 0, materializations: created,
+        failures: plan.failed.load(Ordering::Relaxed),
+        nativeUpdates: if layout.entries.is_empty() { 0 } else { created },
     };
     1
 }

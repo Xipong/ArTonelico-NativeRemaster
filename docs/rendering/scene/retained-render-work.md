@@ -14,7 +14,7 @@
 | HD и локализованное artwork | Получение нового shared owner неизменённого каталога на каждом материале; lookup заведомо неподходящей формы | [`PublishedLease::Observer`](../../../upstream/runtime/runtime/include/at1_published_lease.hpp), `at1::hd::Consumer` |
 | Боевые подписи | Получение publication lease и линейный поиск атласа при каждом обращении | [`battle_materials::SourceBindings`](../../../native/at1_battle_materials.hpp) с тремя выбранными атласами |
 | Видимость комнаты | Построение маски при неизменных численных границах камеры | [`RoomVisibility::sample`](../../../upstream/runtime/runtime/include/at1_room_visibility.hpp) конкретного неизменяемого room roster |
-| Объявления Vulkan | Создание одинаковых живых shader/layout/descriptor объектов разными потребителями | [`LiveDeclarations`](../../../upstream/runtime/engine/vulkan/src/pipeline/declarations.rs), [`BindingPlan`](../../../upstream/runtime/engine/vulkan/src/pipeline/bindings.rs) |
+| Объявления Vulkan | Создание одинаковых живых shader/layout объектов; подготовленный допуск новых descriptor sets | [`LiveDeclarations`](../../../upstream/runtime/engine/vulkan/src/pipeline/declarations.rs), [`BindingPlan`](../../../upstream/runtime/engine/vulkan/src/pipeline/bindings.rs) |
 | Запись Vulkan | Повторные bind и dynamic-state команды после окончания логической rendering scope | [`CommandState`](../../../upstream/runtime/engine/vulkan/src/commands/state.rs) конкретного command buffer |
 | Чтение установленного RPK | Разбор имени и повторный обход каждого закреплённого родителя при открытии члена | [`installed_file::Source`](../../../native/at1_installed_file_source.hpp) и Windows opener закреплённого корня |
 
@@ -121,12 +121,16 @@ UNC/WSL, mapped remote drives и неизвестные/другие тома с
 
 ### Объявления и команды Vulkan
 
-Device индексирует живые объявления слабыми ссылками. Одинаковые параллельные
-запросы разделяют один результат; независимое native creation выполняется
-вне mutex индекса. Отказ удаляет незавершённую запись и будит ожидающих.
-Успешный descriptor удерживает каждый ресурс, входящий в его ключ.
-Совпадение использует прежний неизменяемый descriptor без allocate/update;
-истёкшая запись проходит проверки и материализацию заново.
+Device индексирует живые shader/layout объявления слабыми ссылками. Одинаковые
+параллельные запросы разделяют один результат; независимое native creation
+выполняется вне mutex индекса. Отказ удаляет незавершённую запись и будит ожидающих.
+
+Владелец сцены удерживает и повторно использует готовые descriptor sets. Новый
+запрос проходит подготовленные правила layout и заполняет native update template;
+результат удерживает все свои ресурсы до последнего потребителя. Второго индекса
+всех живых комбинаций ресурсов в Vulkan нет: подготовка новой сцены не обходит
+bindings ранее опубликованных кадров. Пул layout выдаёт только свободные native
+sets; новый запрос не перезаписывает set, который ещё читает GPU.
 
 `CommandState` живёт ровно до reset command buffer. Graphics и compute имеют
 раздельные bindings. Layout compatibility, dynamic offsets и disturbance
@@ -172,7 +176,7 @@ Alpha, TEXA/AEM, palette coverage, scissor, mip, depth/blend и color masks
 | Battle sources | `SourceBindings::Work`: `requests`, `publications`, `catalog_scans`, `asset_checks`, `reused` |
 | Room visibility | `sample_work()`: `requests`, `reused`, `materialized`; попадание не строит массив и не обходит дерево |
 | Vulkan recorder | `at1VkEncoderGetWorkCounts`: state requests/commands, material requests/commands, descriptor sets и native bind calls |
-| Vulkan descriptor | `at1VkDescriptorSetLayoutGetWorkCounts`: `requests`, `reused`, `materializations`, `failures`, `nativeUpdates` |
+| Vulkan descriptor | `at1VkDescriptorSetLayoutGetWorkCounts`: `requests`, `materializations`, `failures`, `nativeUpdates`; `reused` оставлен для ABI и равен нулю, повторное использование handle происходит у владельца |
 | RPK open | `[rpk-open] relative_attempts`, `relative_opened`, `unsupported`, `rejected` показывают фактически выбранный маршрут |
 
 Encoder work читается единственным host owner до `Finish`, без ожидания GPU.

@@ -934,9 +934,9 @@ typedef struct At1VkEncodingWorkCounts {
 /* Query from the encoder's single host owner, before Finish. No GPU wait. */
 At1VkBool at1VkEncoderGetWorkCounts(At1VkEncoder encoder, At1VkEncodingWorkCounts *counts);
 
-/* Immutable binding admission work. Malformed input shape is
- * rejected before admission. Reused bindings never allocate or update a native
- * descriptor set; expired bindings are materialized and validated anew. */
+/* New native binding work. Malformed input shape is rejected before admission.
+ * Scene owners reuse their retained descriptor handles without a creation call.
+ * The legacy reused field is zero; creation has no cross-scene binding index. */
 typedef struct At1VkDescriptorWorkCounts {
     uint64_t requests, reused, materializations, failures, nativeUpdates;
 } At1VkDescriptorWorkCounts;

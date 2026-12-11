@@ -4,13 +4,6 @@
 use super::*;
 use std::sync::Weak;
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct DeclarationCounts {
-    pub requests: u64,
-    pub reused: u64,
-    pub created: u64,
-    pub failed: u64,
-}
 enum Declaration<T> {
     Live(Weak<T>),
     Building(Arc<Pending<T>>),
@@ -30,11 +23,10 @@ impl<T> Pending<T> {
 struct Entries<K, T> {
     values: BTreeMap<K, Declaration<T>>,
     insertions: usize,
-    counts: DeclarationCounts,
 }
 impl<K, T> Default for Entries<K, T> {
     fn default() -> Self {
-        Self { values: BTreeMap::new(), insertions: 0, counts: DeclarationCounts::default() }
+        Self { values: BTreeMap::new(), insertions: 0 }
     }
 }
 
@@ -50,10 +42,8 @@ impl<K: Ord + Clone, T> LiveDeclarations<K, T> {
         create: impl FnOnce() -> Result<Arc<T>, String>) -> Result<Arc<T>, String> {
         let (pending, creator) = {
             let mut entries = self.0.lock();
-            entries.counts.requests += 1;
             if let Some(Declaration::Live(old)) = entries.values.get(&key) {
                 if let Some(value) = old.upgrade() {
-                    entries.counts.reused += 1;
                     return Ok(value);
                 }
             }
@@ -65,13 +55,7 @@ impl<K: Ord + Clone, T> LiveDeclarations<K, T> {
                 (pending, true)
             }
         };
-        if !creator {
-            let result = pending.wait();
-            let mut entries = self.0.lock();
-            if result.is_ok() { entries.counts.reused += 1; }
-            else { entries.counts.failed += 1; }
-            return result;
-        }
+        if !creator { return pending.wait(); }
         // If a Rust factory unwinds, wake peer requests before propagating
         // that panic. A failed owner must not strand another recording lane.
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(create)) {
@@ -89,7 +73,6 @@ impl<K: Ord + Clone, T> LiveDeclarations<K, T> {
             let mut entries = self.0.lock();
             match &result {
                 Ok(value) => {
-                    entries.counts.created += 1;
                     if entries.insertions >= 64 {
                         entries.values.retain(|_, value| match value {
                             Declaration::Live(value) => value.strong_count() != 0,
@@ -102,7 +85,6 @@ impl<K: Ord + Clone, T> LiveDeclarations<K, T> {
                 }
                 Err(_) => {
                     entries.values.remove(&key);
-                    entries.counts.failed += 1;
                 }
             }
         }
@@ -110,7 +92,6 @@ impl<K: Ord + Clone, T> LiveDeclarations<K, T> {
         pending.ready.notify_all();
         result
     }
-    pub(super) fn counts(&self) -> DeclarationCounts { self.0.lock().counts }
 }
 
 #[derive(Default)]

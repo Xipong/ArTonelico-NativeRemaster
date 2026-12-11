@@ -1,12 +1,7 @@
 //! Mixed texture/sampler/buffer admissions exercise the compiled native update
-//! mapping, exact base ranges, reordered inputs and retirement of shared sets.
+//! mapping, exact base ranges, reordered inputs and retirement of independently owned sets.
 use super::*;
 
-unsafe fn counts(layout: At1VkDescriptorSetLayout) -> At1VkDescriptorWorkCounts {
-    let mut result = At1VkDescriptorWorkCounts::default();
-    assert_eq!(at1VkDescriptorSetLayoutGetWorkCounts(layout, &mut result), 1);
-    result
-}
 unsafe fn make_group(device: At1VkDevice, layout: At1VkDescriptorSetLayout,
     entries: &[At1VkDescriptorSetEntry]) -> At1VkDescriptorSet {
     let group = at1VkDeviceCreateDescriptorSet(device, &At1VkDescriptorSetDescriptor {
@@ -60,17 +55,15 @@ pub(super) unsafe fn outputs(device: At1VkDevice) {
         At1VkDescriptorSetEntry { binding: 7, buffer: tint, size: 16, ..Default::default() },
         At1VkDescriptorSetEntry { binding: 1, textureView: red, ..Default::default() },
     ];
-    // Releasing every owner expires the weak admission. Recreating the tuple
-    // must write its recycled pool slot again instead of trusting an old key.
+    // Releasing every owner retires the native set. Recreating the tuple
+    // must write its recycled pool slot again instead of trusting old contents.
     let transient = make_group(device, group_layout, &resources);
     let transient_owner = clone_handle::<DescriptorSet, _>(transient);
     let expired = Arc::downgrade(&transient_owner);
     drop(transient_owner);
     at1VkDescriptorSetRelease(transient);
     assert!(expired.upgrade().is_none());
-    let before = counts(group_layout);
     let original = make_group(device, group_layout, &resources);
-    assert_eq!(counts(group_layout).materializations, before.materializations + 1);
     let mut reordered = resources;
     reordered.rotate_left(1);
     let peer = make_group(device, group_layout, &reordered);
@@ -84,10 +77,6 @@ pub(super) unsafe fn outputs(device: At1VkDevice) {
     let mut whole_resources = resources;
     whole_resources[1].size = u64::MAX;
     let whole_group = make_group(device, group_layout, &whole_resources);
-    let final_counts = counts(group_layout);
-    assert_eq!(final_counts.requests - before.requests, 5);
-    assert_eq!(final_counts.reused - before.reused, 1);
-    assert_eq!(final_counts.nativeUpdates - before.nativeUpdates, 4);
 
     let shader = at1VkLoadShaderProgram(device, At1VkShaderProgram_FixtureDescriptorAdmission);
     assert!(!shader.is_null());
@@ -162,5 +151,5 @@ pub(super) unsafe fn outputs(device: At1VkDevice) {
         }
     }
     assert!(weak_group.upgrade().is_none(), "retirement releases shared descriptor leases");
-    assert!(weak_texture.upgrade().is_none(), "weak identity keys must not pin texture resources");
+    assert!(weak_texture.upgrade().is_none(), "descriptor ownership must retire texture resources");
 }
