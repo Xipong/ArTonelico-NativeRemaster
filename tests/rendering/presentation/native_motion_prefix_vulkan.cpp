@@ -1166,6 +1166,46 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
              "different starting alpha must invalidate all cached World planes");
         reset_physical_prefix();
 
+        // A Screen writer between two four-draw World runs is part of the
+        // attachment dependency, not a reason to discard the entire prefix.
+        // Compare both Z planes as well as color, including a changed Screen
+        // operand that must invalidate the submitted mixed capture.
+        {
+            auto mixed=make_scene();
+            for(unsigned i=1;i<4;++i)mixed->actions.emplace_back(OwnedScene::World{node});
+            OwnedScene::RasterSetup setup{};
+            setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
+            setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=91;
+            OwnedScene::Draw tile{};
+            tile.run.look.zwrite=true;tile.run.look.mask=7;
+            tile.run.shapes=1;tile.run.vertices=6;
+            tile.run.scissor[2]=width;tile.run.scissor[3]=height;
+            const auto v=[](float x,float y) {
+                return Vtx{x,y,91.f/16777216.f,90,110,130,128,0,0,1,0,0};
+            };
+            const std::array corners{v(0,0),v(width/2,0),v(0,height/2),
+                                     v(width/2,0),v(width/2,height/2),v(0,height/2)};
+            mixed->hold_draw(tile,setup.data(),corners);
+            for(unsigned i=0;i<4;++i)mixed->actions.emplace_back(OwnedScene::World{node});
+            const auto cold=physical_paint(true,mixed.get());
+            need(physical_paint(true,mixed.get())==cold && physical_prefix.captures==1,
+                 "capture mixed Screen and World frontier");
+            need(physical_paint(true,mixed.get())==cold && physical_prefix.restores==1,
+                 "mixed prefix restores all three planes");
+            auto changed=make_scene();
+            for(unsigned i=1;i<4;++i)changed->actions.emplace_back(OwnedScene::World{node});
+            auto altered=corners;
+            for(auto &vertex:altered)vertex.r=31;
+            changed->hold_draw(tile,setup.data(),altered);
+            for(unsigned i=0;i<4;++i)changed->actions.emplace_back(OwnedScene::World{node});
+            const auto changed_planes=physical_paint(true,changed.get());
+            need(physical_prefix.restores==1,"changed intermediate Screen rejects mixed prefix");
+            reset_physical_prefix();
+            need(physical_paint(true,changed.get())==changed_planes,
+                 "rejected mixed prefix reproduces cold color and depth");
+            reset_physical_prefix();
+        }
+
         auto room_source=source;
         room_source.source.kind=scene_source::qmap_quad;
         room_source.space=scene_source::WorldSpace::billboard;

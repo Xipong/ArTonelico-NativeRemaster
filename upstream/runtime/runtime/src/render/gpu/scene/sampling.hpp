@@ -321,21 +321,19 @@ struct PhysicalPrefixCache {
         if(worlds<minimum_worlds)return {};
         if(comparable && !previous_probe) {
             const auto common=std::ranges::mismatch(previous->actions,key->actions);
-            key->actions.resize(std::size_t(common.in2-key->actions.begin()));
-            key->finish();
+            auto matched=std::size_t(common.in2-key->actions.begin());
+            while(matched>first_world && std::holds_alternative<Screen>(key->actions[matched-1]))--matched;
             // Count real World draws, not culled entries or Screen gaps.
             const auto draws=[](const Operand &operand) {
                 const auto *op=std::get_if<PhysicalWorldOperand>(&operand);
                 return op && op->mesh && (!op->recipe.hardware() || op->recipe.pass_count!=0);
             };
-            if(std::ranges::count_if(key->actions,draws)>=minimum_worlds) {
+            if(std::ranges::count_if(std::span(key->actions).first(matched),draws)>=minimum_worlds) {
+                key->actions.erase(key->actions.begin()+matched,key->actions.end());
+                key->finish();
                 previous=key;
                 return {std::move(key),{},true,std::move(samples)};
             }
-            // A short common prefix is not a useful candidate. Keep the
-            // complete observation for recovery on the next stable frame.
-            // Reconstructing it would repeat sampling, so probe afresh.
-            previous.reset();previous_probe=false;return {};
         }
         previous=std::move(key);
         previous_probe=false;
