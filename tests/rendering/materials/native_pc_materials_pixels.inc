@@ -410,7 +410,7 @@ void indirect_pixels(bool counted) {
             auto mesh=std::make_shared<scene_source::WorldGeometry>(*item->source.geometry);
             if(item==&narrow_mesh) {
                 // A distinct vertex range in the same material bucket
-                // still requires GPU command generation.
+                // still requires distinct authored commands.
                 mesh->count=3;
                 item->layer.upper_left_triangle=true;
             }
@@ -440,9 +440,10 @@ void indirect_pixels(bool counted) {
             visible+=input.x<width;
             queue(item);
         }
-        world_compact_dispatches=0;
+        world_compute_dispatches=world_visibility_dispatches=0;
         const auto work=verify_indirect(expected);
-        need(world_compact_dispatches==0,"authored ranges need no compute dispatch to rebuild an identical roster");
+        need(world_compute_dispatches==unsigned(!homogeneous) && world_visibility_dispatches==world_compute_dispatches,
+             "only cullable ranges need a visibility dispatch");
         need(work.counted_calls==(counted ? work.api_calls : 0u),"fixture used the requested indirect API");
         need(work.instances==visible,"GPU culling keeps every visible instance and omits the offscreen instance");
         // The independent pixel oracle inside verify_indirect checks order,
@@ -467,21 +468,82 @@ void indirect_pixels(bool counted) {
         for(float &value:vertex.local)value*=2.0f;
     fixed.source.geometry=std::move(mesh);
     std::vector<Layer> mixed;
+    std::shared_ptr<const WorldInstance> affine;
     for(unsigned i=0;i<6;++i) {
         auto item=i%2 ? fixed : dynamic;
         item.source.instance=20+i;
         item.source.model[3]={i==2 ? offscreen_x : float(i*2),0,float(i*5),1};
         mixed.push_back(translated(item.layer,item.source.model[3]));
-        queue(item);
+        const auto instance=queue(item);
+        if(!i)affine=instance;
     }
-    world_visibility_dispatches=world_compact_dispatches=0;
+    world_visibility_dispatches=world_compute_dispatches=0;
     measure_world=true;
     const auto encoder=encode();
     measure_world=false;
-    need(world_visibility_dispatches==1 && world_compact_dispatches==0,
+    need(world_visibility_dispatches==1 && world_compute_dispatches==1,
          "only the dynamic visibility block dispatches compute");
     oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),mixed,PSMCT24,
          "mixed fixed and dynamic rosters preserve ordered pixels and depth",3);
+    // Distinct camera pages consume every block without filling a single
+    // roster. The last fixed block must then accept cullable candidates on
+    // the same page. Use the real material, pose and mesh of the first quad.
+    auto &target=*SC.target().gen;
+    const auto replay=at1VkBeginEncoding(g_device);
+    {
+        const auto &source=affine->source.object;
+        SceneRenderPass warm;
+        SceneBindings bindings;
+        VisualWorldUploads uploads(g_device,replay,0);
+        need(record_world_instance(replay,warm,bindings,*affine,{source,source,source.source.camera},
+            target,target.color,target.depth,false,affine->program_state(),uploads) && warm.finish() && uploads.finish(),
+            "prepare the affine World paint for a saturated visibility batch");
+    }
+    const auto &prepared=affine->preparation(false).prepared_native;
+    need(prepared && prepared->ready && prepared->paint.indirect && prepared->paint.cull,
+        "the retained affine quad admits GPU visibility");
+    auto paint=prepared->paint;
+    const std::array<scene_source::Vector,4> shifts{{
+        {offscreen_x,0,0,1},{4,0,5,1},{8,0,10,1},{12,0,15,1}}};
+    std::array<WorldRasterCameraUniform,shifts.size()> cameras{};
+    for(unsigned i=0;i<cameras.size();++i) {
+        cameras[i].source={identity,identity};
+        cameras[i].source.view[3]=shifts[i];
+    }
+    clear(replay,target);
+    SceneRenderPass saturated;
+    const WorldAttachments attachments{target.color,nullptr,target.depth};
+    paint.cull=false;
+    for(unsigned i=0;i<world_indirect_block_limit;++i) {
+        const auto page=hw::internal::resident_buffer(std::span<const WorldRasterCameraUniform>(cameras),
+            At1VkBufferUsage_Storage,"saturated World camera page");
+        paint.camera_page=page.get();
+        paint.camera_offset=i+1==world_indirect_block_limit ? sizeof(cameras[0]) : 0;
+        need(saturated.record(replay,attachments,paint),"fill one fixed camera block");
+    }
+    // Hidden fixed instances survive GPU preparation. The two hidden
+    // dynamic ones must disappear. Increasing Z makes reordering visible
+    // in the number of blended layers, even with one shared material.
+    for(const auto &[camera,cull]:std::array{std::pair{0u,true},std::pair{2u,true},
+            std::pair{0u,false},std::pair{0u,true},std::pair{3u,false}}) {
+        paint.camera_offset=camera*sizeof(cameras[0]);
+        paint.cull=cull;
+        need(saturated.record(replay,attachments,paint),"record a mixed visibility candidate under pressure");
+    }
+    std::vector<IndirectCall> calls;
+    capture_indirect_calls=&calls;
+    world_raster_draws=world_compute_dispatches=world_visibility_dispatches=0;
+    measure_world=true;
+    const auto complete=saturated.finish();
+    measure_world=false;
+    capture_indirect_calls=nullptr;
+    need(complete && world_compute_dispatches==1 && world_visibility_dispatches==1 &&
+         saturated.indirect_candidates==6 && saturated.native_draws==world_indirect_block_limit-1,
+         "only the saturated mixed block dispatches visibility");
+    const std::array visible_layers{translated(layer,shifts[1]),translated(layer,shifts[2]),translated(layer,shifts[3])};
+    const auto work=verify_indirect_commands(calls,std::span(&replay,1),target.color,target.depth,visible_layers);
+    need(work.api_calls==1 && work.draws==1 && work.instances==4 && work.counted_calls==unsigned(counted),
+         "the GPU retains all fixed instances and only visible dynamic instances in the mixed block");
     std::printf("PASS World %s indirect preserves ordered color/depth and the surviving instances.\n",
         counted ? "counted" : "fixed-length");
 }

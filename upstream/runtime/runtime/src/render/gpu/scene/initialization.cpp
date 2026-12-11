@@ -205,13 +205,10 @@ bool init_scene(Context &ctx) {
         compute.compute.module=g_gpu.raster_utility_module;
         compute.compute.entryPoint=sv("generate_world_indirect");
         g_gpu.world_indirect_compute=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
-        compute.label=sv("native world GPU command compaction");
-        compute.compute.entryPoint=sv("compact_world_indirect");
-        g_gpu.world_indirect_compact=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
         g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes,
             At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_Vertex|
             At1VkBufferUsage_CopySrc);
-        if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_compact || !g_gpu.world_indirect_commands) return false;
+        if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
         g_gpu.world_indirect_output_group=make_group(ctx.device,g_gpu.world_indirect_output,{&entry,1});

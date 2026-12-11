@@ -281,7 +281,7 @@ struct Gpu {
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{},paired_roster_layout{},paired_vertex_layout{};
-    At1VkComputePipeline world_indirect_compute{},world_indirect_compact{};
+    At1VkComputePipeline world_indirect_compute{};
     At1VkBuffer world_indirect_commands{};
     At1VkDescriptorSet world_indirect_output_group{};
     bool world_indirect{},world_indirect_count{};

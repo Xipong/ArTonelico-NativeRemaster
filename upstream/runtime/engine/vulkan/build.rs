@@ -386,7 +386,6 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER"), (1, 4, "STORAGE_BUFFER"),
             (1, 5, "STORAGE_BUFFER"),
         ]),
-        shader("compact_world_indirect", "world_indirect_compact.comp", &[(0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER")]),
         shader("vs", "screen.vert", SCREEN_TRANSFORM),
         shader("vs_field_interlock", "screen_field_interlock.vert", &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")])
             .from_source("screen.vert", &["AT1_INTERLOCK_DEPTH"]),
