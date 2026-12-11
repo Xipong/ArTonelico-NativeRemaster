@@ -81,6 +81,48 @@ int main(int argc,char**argv){try{
   check(!std::memcmp(&original,&native,sizeof(Cpu)) && !std::memcmp(output.data(),g_ram+object,output.size()));
   check(*ram_access_range(capture,1)==91 && capture_joined);
  }
+ {
+  // The admitted object can alias an immutable source subscription. Exercise
+  // the actual reducer, not a notification helper called directly by a test.
+  namespace revisions=source_memory_revision;
+  constexpr auto proof=revisions::Proof::battle_stats_font;
+  constexpr auto other=revisions::Proof::battle_burst_font;
+  constexpr unsigned first=0x49da60,object=first-90,observed_bytes=84;
+  static_assert(revisions::covers_data(proof,first,observed_bytes));
+  revisions::replace_ram(g_ram);
+  for(unsigned mode=0;mode<3;++mode) {
+   fill_ram(object,0,174);
+   const std::uint16_t widths[]{std::uint16_t(mode==0?30:mode==1?10:2),
+       std::uint16_t(mode==2?2:12),std::uint16_t(mode==2?2:8)};
+   copy_to_ram(first,widths,sizeof widths);
+   st16(object+24,mode==0?10:0);st16(object+26,mode==0?2:mode==1?0:1);
+   st16(object+132,mode==0?7:0);
+   st16(object+170,mode==1?12:10);st16(object+172,mode==0?0:5);
+   Cpu initial{};initial.r[16].d[0]=object;initial.r[10].d[0]=2;
+   initial.r[8].d[0]=initial.r[11].d[0]=100;
+   initial.r[9].d[0]=ld16(object+26);initial.budget=10000;
+   std::array<std::uint8_t,observed_bytes> admitted{};
+   std::memcpy(admitted.data(),g_ram+first,admitted.size());
+   revisions::CachedCheck cached;
+   unsigned scans=0;
+   const auto matches=[&] {
+    return cached.matches(revisions::revision(g_ram,proof),[&] {
+     ++scans;return !std::memcmp(ram_access_range(first,admitted.size()),admitted.data(),admitted.size());
+    });
+   };
+   check(matches() && matches() && scans==1);
+   const auto before_revision=revisions::revision(g_ram,proof);
+   const auto other_revision=revisions::revision(g_ram,other);
+   auto refused=initial;refused.budget=0;
+   check(!at1_text_layout::reduce(refused));
+   check(revisions::revision(g_ram,proof)==before_revision && matches() && scans==1);
+   check(at1_text_layout::reduce(initial));
+   const unsigned changed_spans=mode==0?3:mode==1?0:1;
+   check(revisions::revision(g_ram,proof)==before_revision+changed_spans);
+   check(revisions::revision(g_ram,other)==other_revision);
+   check(matches()==(mode==1) && scans==(mode==1?1u:2u));
+  }
+ }
  // Failure is observationally inert, including budget, upper lanes and RAM.
  for(unsigned fault=1;fault<12;++fault){auto c=last_initial;c.r[16].d[0]=0x1a00000;c.budget=10000;
   c.r[9].d[0]=ld16(0x1a00000+26);auto code=g_ram[0x132d70];
