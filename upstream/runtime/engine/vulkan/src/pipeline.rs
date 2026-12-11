@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, ptr, sync::OnceLock};
 
 mod declarations;
 mod bindings;
+#[cfg(test)]
 pub(crate) use bindings::{at1VkDeviceCreateDescriptorSet, at1VkDescriptorSetLayoutGetWorkCounts};
 pub(crate) use declarations::Declarations;
 
