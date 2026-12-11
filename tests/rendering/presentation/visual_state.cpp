@@ -719,12 +719,12 @@ int main() {
         const Basis basis{identity[0],identity[1],identity[2]};
         auto aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
         assert(aperture);
-        assert((room.visible_mask(*aperture)==std::vector<std::uint8_t>{1,0}));
+        assert((*room.sample(*aperture)==std::vector<std::uint8_t>{1,0}));
         view.view[3][0]=-680;
         aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
         assert(aperture);
-        assert((room.visible_mask(*aperture)==std::vector<std::uint8_t>{0,1}));
-        assert(RoomVisibility({}).visible_mask(*aperture).empty());
+        assert((*room.sample(*aperture)==std::vector<std::uint8_t>{0,1}));
+        assert(RoomVisibility({}).sample(*aperture)->empty());
         // A padded last subtree is wholly inside, while an uncertifiable
         // sibling must not hide a small child that can still be rejected.
         view.view=identity;
@@ -735,7 +735,7 @@ int main() {
         unknown.anchor[3]=0;
         upper.anchor={320,-10,0,1};
         edge.anchor={640.25f,224,0,1};
-        assert((RoomVisibility({huge,right,unknown,upper,edge,left,left}).visible_mask(*aperture)==
+        assert((*RoomVisibility({huge,right,unknown,upper,edge,left,left}).sample(*aperture)==
                 std::vector<std::uint8_t>{1,0,1,0,1,1,1}));
     }
 
