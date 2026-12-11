@@ -352,7 +352,9 @@ struct RasterProgramSource {
     std::array<At1VkColorTargetState,2> colors{};
     std::array<At1VkBlendState,2> blends{};
     std::array<At1VkVertexBufferLayout,2> streams{};
-    std::array<std::array<At1VkVertexAttribute,6>,2> attributes{};
+    // Each optional vertex program owns its complete input layout. Native
+    // perspective/camera effects exceed the ordinary Screen's six fields.
+    std::array<std::vector<At1VkVertexAttribute>,2> attributes;
     explicit RasterProgramSource(const At1VkRenderPipelineDescriptor &source)
         : descriptor(source),fragment(*source.fragment) {
         assert(fragment.targetCount<=colors.size() && source.vertex.bufferCount<=streams.size());
@@ -365,8 +367,7 @@ struct RasterProgramSource {
         descriptor.vertex.buffers=streams.data();
         for(unsigned i=0;i<source.vertex.bufferCount;++i) {
             streams[i]=source.vertex.buffers[i];
-            assert(streams[i].attributeCount<=attributes[i].size());
-            std::copy_n(streams[i].attributes,streams[i].attributeCount,attributes[i].begin());
+            attributes[i].assign(streams[i].attributes,streams[i].attributes+streams[i].attributeCount);
             streams[i].attributes=attributes[i].data();
         }
     }
