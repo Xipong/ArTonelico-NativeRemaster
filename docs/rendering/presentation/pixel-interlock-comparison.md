@@ -45,7 +45,26 @@ hardware depth test; смену владельцев и форматов глу�
 пределами областей и между ними, смена исходного изображения и пустые входы.
 `pipeline_outputs.cpp` дополнительно проверяет sampled-read и ранний depth
 test одного read-only D32 с сохранением его значений как в одной записи,
-так и между submissions.
+так и между submissions. Его color-only storage fixture отдельно проверяет
+полный viewport, ограниченный renderArea и зависимость между двумя проходами
+без color/depth attachments. Для этой проверки не требуется Pixel Interlock.
+
+`native-ct24-sprite-interlock` сравнивает обычные снимки destination, local
+attachment и доступный storage Interlock на одинаковой смешанной стопке.
+Проверяются point/bilinear sampling, wrap modes, source-over/replace/cutout/
+additive, alpha 0 и больше 128, сохранение исходной destination alpha,
+независимых raw Z и дробного D32, а также ограниченное исправление damage.
+На реальном storage route fixture требует ненулевой draw witness, отсутствие
+копий/dispatch и отсутствие color/depth attachments у прохода.
+
+`native-source-seed-receipt` сравнивает сохранение физического seed на месте
+с принудительным восстановлением. Encoder handoff, другой банк, новая
+версия seed и реальная запись в shared depth должны вернуть копирование.
+Отдельный Screen writer создаёт seed и затем меняет RGB внутри того же
+source operation: последующее восстановление обязано применить дробное
+смешивание ровно один раз. Независимый visual output продолжает загружать
+свои исходные planes. Проверяются канонический D32-only seed и независимая
+пара high-bit R32 / дробный D32.
 
 В `interlock-comparison.json` записаны:
 
