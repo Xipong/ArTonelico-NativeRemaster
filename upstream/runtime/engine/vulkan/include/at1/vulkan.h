@@ -843,7 +843,8 @@ typedef struct At1VkRenderPassDescriptor {
     At1VkTexture orderedColor, orderedDepth;
     /* Feedback loops keep storage-backed color planes in GENERAL. */
     At1VkBool snapshotFeedback;
-    /* Physical x, y, width and height. All zero selects the full target. */
+    /* Physical x, y, width and height. All zero selects the full target.
+     * Explicit draw scissors are intersected with this area. */
     uint32_t renderArea[4];
 } At1VkRenderPassDescriptor;
 

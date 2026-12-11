@@ -41,8 +41,7 @@ struct SampledCamera {
 // from this scene and own only a selected pose/camera and sampled coefficients.
 struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
     static constexpr auto absent=std::numeric_limits<std::size_t>::max();
-    struct WorldValue {
-        const WorldInstance *node{};
+    struct WorldValue : World::Selection {
         std::variant<std::monostate,scene_source::Camera,scene_source::WorldSample> value;
         // The evaluator writes directly into value. Every later consumer
         // borrows this one view, including the final consume-only suffix.
@@ -55,7 +54,7 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         WorldValue &operator=(const WorldValue &)=delete;
         void clear() noexcept {
             sampled.reset();value.emplace<std::monostate>();
-            node=nullptr;model=absent;source_program=false;
+            node=author=nullptr;model=absent;source_program=false;
         }
         const SampledWorld &sample() const;
     };

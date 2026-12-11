@@ -45,19 +45,12 @@ void world_resource_demand(bool strict) {
         }
         return node;
     };
-    const auto observe=[&]<class Scene=OwnedScene>(const std::shared_ptr<const WorldInstance> &node,Gen &target) {
-        const auto operand=[&] {
-            const auto outside=[](const auto &,const auto &) {return false;};
-            if constexpr(requires{typename Scene::Execution;}) {
-                Scene scene;scene.actions.emplace_back(typename Scene::World{node});
-                typename Scene::Execution execution(scene,0);
-                visual_state::SceneSampleScope scope(*execution.sampler);
-                return physical_world_operand(execution,0,target,outside);
-            } else {
-                typename Scene::WorldPose pose;
-                return physical_world_operand(pose,typename Scene::World{node},target,0,outside);
-            }
-        }();
+    const auto observe=[&](const std::shared_ptr<const WorldInstance> &node,Gen &target) {
+        const auto outside=[](const auto &,const auto &) {return false;};
+        OwnedScene scene;scene.actions.emplace_back(OwnedScene::World{node});
+        OwnedScene::Execution execution(scene,0);
+        visual_state::SceneSampleScope scope(*execution.sampler);
+        const auto operand=physical_world_operand(execution,0,target,outside);
         need(bool(operand) && operand->texture,"prefix observation retains the sampled resource identity");
     };
     const auto record=[&](At1VkEncoder encoder,const WorldInstance &node,Gen &target) {

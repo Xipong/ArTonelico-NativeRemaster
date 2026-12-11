@@ -161,6 +161,22 @@ void retained_preparations() {
         "warm frame preparation repeated source, palette or recipe work");
     require(uploaded_bytes==uploads && allocation_calls==allocations && f.decoder.cache_usage().bytes==0,
         "CPU recipe retention charged, allocated or uploaded sampled storage");
+    // Retire alternating images while their neighbours stay live. The source
+    // stream must reclaim those recipes without rebuilding the survivors.
+    for(unsigned i=1;i<inputs.size();i+=2) {
+        f.images.release({i+1});
+        inputs[i]={};
+    }
+    for(unsigned i=0;i<64;++i)f.decoder.prepare(f.native(2000+i,1,1,0x80800000u+i));
+    require(f.decoder.preparation_work().recipe_retirements>=inputs.size()/2,
+        "retired source images stayed pinned between live neighbours");
+    for(unsigned i=0;i<inputs.size();i+=2) {
+        require(f.decoder.prepare(inputs[i])->content_id==identities[i],
+            "reclaiming retired source images evicted a live neighbour");
+        inputs[i+1]=f.indexed(i+2,16,16,i+1,colors);
+        f.decoder.prepare(inputs[i+1]);
+    }
+    const auto retired=f.decoder.preparation_work().recipe_retirements;
     std::weak_ptr<const source::Palette> old_publication=colors;
     auto old_draw=f.decoder.prepare(inputs[0]);
     const auto original=*source::decode(*inputs[0].images[0],colors.get(),0,false,16,16);
@@ -170,7 +186,7 @@ void retained_preparations() {
     require(old_publication.expired(),"CPU recipes pinned obsolete logical palette publications");
     for(auto &input:inputs)f.decoder.prepare(input);
     for(unsigned i=0;i<32;++i)f.decoder.prepare(f.native(1000+i,1,1,0x80000000u+i));
-    require(f.decoder.preparation_work().recipe_retirements>=inputs.size(),
+    require(f.decoder.preparation_work().recipe_retirements-retired>=inputs.size(),
         "retired palette recipes outlived their bounded observation sweep");
     require(pixels(f.gpu,f.decoder.image(old_draw))==original,
         "palette retirement changed the pixels of a retained unsampled draw");

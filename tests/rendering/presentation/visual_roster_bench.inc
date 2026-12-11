@@ -44,7 +44,7 @@ void visual_roster_bench(unsigned count,unsigned warmup,unsigned samples) {
             const auto &world=std::get<OwnedScene::World>(second.actions[i]);
             const auto id=expected[i]->source.object.instance;
             need(world.object==expected[i],"retained object ordering");
-            need(world.visible(event-1)==(id<count) && world.visible(event)==(id>=count || id%2),
+            need(bool(world.select(event-1).node)==(id<count) && bool(world.select(event).node)==(id>=count || id%2),
                 "exact visual membership around room event");
         }
     };

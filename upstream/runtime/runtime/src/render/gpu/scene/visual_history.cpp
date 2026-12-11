@@ -246,15 +246,16 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");
         // Preserve the producer's draw order rather than collapsing repeated
         // parts or treating a legitimate repeated paint as a fatal invariant.
-        auto key=std::pair{canvas->owner,std::size_t{0}};
-        auto prior=LV.canvas_roster.find(key);
-        while(prior!=LV.canvas_roster.end() && prior->second.seen==revision) {
-            ++key.second;
-            prior=LV.canvas_roster.find(key);
-        }
-        canvas->events=canvas_event(prior==LV.canvas_roster.end() ? nullptr : prior->second.canvas.events,
-            canvas->ink,canvas->bounds,game_ns);
-        LV.canvas_roster.insert_or_assign(key,SceneWork::CanvasRosterEntry{*canvas,i,revision});
+        // A widget can emit many interleaved pieces. The first occurrence
+        // tracks this publication's ordinal without rescanning earlier pieces.
+        auto &first=LV.canvas_roster[{canvas->owner,0}];
+        if(first.seen!=revision)first.occurrences=0;
+        const auto ordinal=first.occurrences++;
+        auto &entry=ordinal ? LV.canvas_roster[{canvas->owner,ordinal}] : first;
+        canvas->events=canvas_event(entry.canvas.events,canvas->ink,canvas->bounds,game_ns);
+        entry.canvas=*canvas;
+        entry.ordinal=i;
+        entry.seen=revision;
     }
     std::vector<std::pair<std::size_t,Action>> retiring;
     for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {

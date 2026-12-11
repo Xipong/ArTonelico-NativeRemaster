@@ -455,6 +455,7 @@ struct SceneWork {
         OwnedScene::Canvas canvas;
         std::size_t ordinal{};
         std::uint64_t seen{};
+        std::size_t occurrences{}; // counted by the first piece of each owner
     };
     // An authored widget may emit several ordered pieces with the same logical owner.
     // Each occurrence needs its own visibility/content history, even when it overlaps.

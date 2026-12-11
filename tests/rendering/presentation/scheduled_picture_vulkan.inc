@@ -5,6 +5,7 @@ struct At1VkSurfaceImpl {
 };
 namespace {
 At1VkTexture scheduled_drawable{};
+std::atomic<bool> hold_scheduled_acquire{};
 unsigned scheduled_surfaces{};
 At1VkTexture retained_drawable{};
 std::uint64_t retained_tag{},pending_tag{};
@@ -29,6 +30,7 @@ extern "C" void at1VkSurfaceConfigurePreservingContents(At1VkSurface surface,con
     surface->height=config->height;
 }
 extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface surface,At1VkBool,At1VkSurfaceTexture *out) {
+    hold_scheduled_acquire.wait(true);
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={surface->width,surface->height,1};
     desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
@@ -149,7 +151,21 @@ void scheduled_picture_pixels() {
             throw std::runtime_error("completed drawable changed across the handoff");
         }
     };
-    picture(0x800000ff,0);present();check(80,60,0xff);
+    picture(0x800000ff,0);
+    // Keep the cap closed while WSI blocks. Only a ready drawable may
+    // constrain the ordered source slice to the remaining cap budget.
+    host_presentation::boundary.configure(1);
+    need(host_presentation::boundary.begin(PresentationClock::now()+std::chrono::seconds(30)),
+         "arm a future presentation deadline");
+    hold_scheduled_acquire.store(true);
+    const auto waiting=present_scheduled_picture();
+    hold_scheduled_acquire.store(false);
+    hold_scheduled_acquire.notify_one();
+    surface_worker->wait();
+    need(waiting==PictureAdmission::pending && present_scheduled_picture()==PictureAdmission::deferred,
+         "report a cap-limited turn only after drawable acquisition");
+    host_presentation::boundary.configure(0);
+    present();check(80,60,0xff);
     sparse_visual_presentation();
 
     HeldVisualSubmit held;

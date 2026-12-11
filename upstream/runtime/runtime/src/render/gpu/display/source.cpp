@@ -405,8 +405,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     } else if (canvas.glyph_mode) {
         if (!canvas.glyph_opacity || (canvas.glyphs.empty() && canvas.chrome.empty())) return true;
         try {
-            if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
-            direct_high=at1::native_ui::direct_high_coverage(canvas);
+            if (!at1::native_ui::make_glyph_stream(canvas, glyph_words, direct_high)) return refuse("glyph-stream-invalid");
             chrome_offset=at1::native_ui::append_chrome(canvas.chrome,canvas.height,glyph_words);
             if(chrome_offset)glyph_words[3]=128; // Fade the complete panel once after compositing.
         }

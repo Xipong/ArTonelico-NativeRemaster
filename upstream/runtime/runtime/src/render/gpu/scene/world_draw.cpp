@@ -94,7 +94,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             } else if (!state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f && particle) {
                 write_footprint=particle_sample_bounds(full,pose());
             } else if (!state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f && node.mesh->unit_w) {
-                write_footprint=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
+                write_footprint=world_sample_bounds(node,state,sample_camera);
             } else write_footprint=full;
         }
         return *write_footprint;
@@ -240,11 +240,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto &sc=node.scissor;
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
     const bool clipped=state.floor_info[0]!=0;
-    // Camera projection treats each point as (x,y,z,1). Homogeneous
-    // meshes need the full scissor; particles use their packed billboard bounds.
-    if ((snapshot_color || snapshot_depth) && !state.parameters[2] && !program.info[1] && state.xy_kind[3]<2.f &&
-        (particle || node.mesh->unit_w))
-        bounds=particle ? particle_sample_bounds(bounds,pose()) : world_sample_bounds(node,state,sample_camera);
+    // Snapshot reads must cover the same shader positions as later repairs.
+    // Reuse the conservative footprint, including matrix cancellation and
+    // the fixed-point snap. Homogeneous and clipped draws keep the scissor.
+    if ((snapshot_color || snapshot_depth) && !program.info[1])bounds=write_bounds();
     // Mixed native coverage is recorded directly, outside the single-pass
     // indirect culler. Reject the entire source draw only when its affine
     // projection cannot reach the scissor in either coverage pass.

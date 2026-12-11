@@ -2000,7 +2000,32 @@ void rigid_connector_planes() {
     }
 }
 
+void field_snapshot_cancellation() {
+    // The Field shader composes P*V before multiplying by local coordinates.
+    // Separate CPU products lose all X between 8 and 15 at this translation.
+    WorldInstance node;
+    auto mesh=std::make_shared<WorldMesh>();
+    node.mesh=mesh;
+    node.scissor={8,12,8,12};
+    mesh->bounds={scene_source::Vector{9,13,0,1},scene_source::Vector{15,23,0,1}};
+    WorldUniform pose{};
+    pose.model=identity;
+    pose.xy_kind[2]=1;
+    pose.rect={640,448,448,1};pose.parameters[1]=640;
+    scene_source::Camera camera{};
+    camera.view=camera.projection=identity;
+    camera.view[3][0]=0x1p28f;
+    camera.projection[3][0]=-0x1p28f;
+    auto bounds=world_sample_bounds(node,pose,camera);
+    need(bounds.x<=9 && bounds.x+bounds.w>=15 && bounds.y<=13 && bounds.y+bounds.h>=23,
+         "snapshot must cover the shader's visible Field quad after cancellation");
+    camera.view[3][0]=64;
+    camera.projection[3][0]=0;
+    need(!world_sample_bounds(node,pose,camera).area(),"separated Field quad should still cull");
+}
+
 void unlit_triangle_planes() {
+    field_snapshot_cancellation();
     // The native chart preserves each GPU multiply/add rounding, even on
     // FMA hosts. A changed camera must invalidate the last sampled chart.
     const scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};

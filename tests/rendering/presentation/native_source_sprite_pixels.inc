@@ -11,18 +11,13 @@ static void physical_world_operands() {
     node->texture=std::make_shared<DecodedTexture>();
     Gen target;
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
-    const auto operand=[&]<class Scene=OwnedScene>(const typename Scene::World &world,std::int64_t time,
-                                                   const PhysicalWorldOperand *prior=nullptr) {
+    const auto operand=[&](const OwnedScene::World &world,std::int64_t time,
+                           const PhysicalWorldOperand *prior=nullptr) {
         const auto visible=[](const auto &,const auto &){return false;};
-        if constexpr(requires{typename Scene::Execution;}) {
-            Scene scene;scene.actions.emplace_back(world);
-            typename Scene::Execution execution(scene,time);
-            visual_state::SceneSampleScope scope(*execution.sampler);
-            return physical_world_operand(execution,0,target,visible,prior);
-        } else {
-            typename Scene::WorldPose pose;
-            return physical_world_operand(pose,world,target,time,visible,prior);
-        }
+        OwnedScene scene;scene.actions.emplace_back(world);
+        OwnedScene::Execution execution(scene,time);
+        visual_state::SceneSampleScope scope(*execution.sampler);
+        return physical_world_operand(execution,0,target,visible,prior);
     };
     const OwnedScene::World first(node);
     const auto original=operand(first,1);
@@ -108,13 +103,13 @@ static void physical_world_operands() {
     ps2::visual_state::SceneSampler sampler;
     {
         ps2::visual_state::SceneSampleScope frame(&sampler);
-        need(current.visible(8),"first World member is live at the sampled time");
+        need(current.select(8).node,"first World member is live at the sampled time");
         current.lifetime->retire(8,true);
-        need(second_node.visible(8),"one recording observes the same membership at both nodes");
+        need(second_node.select(8).node,"one recording observes the same membership at both nodes");
     }
     {
         ps2::visual_state::SceneSampleScope next_frame(&sampler);
-        need(second_node.visible(7) && !second_node.visible(8),
+        need(second_node.select(7).node && !second_node.select(8).node,
              "the next recording observes the exact World retirement boundary");
     }
 }
@@ -158,23 +153,22 @@ static void hse_chart_events() {
     second.actions.emplace_back(OwnedScene::World(new_body));
     second.actions.emplace_back(OwnedScene::World(new_extra));
     second.publish_events(200);
-    OwnedScene::WorldPose pose;
     for(unsigned i=0;i<2;++i) {
-        const auto &world=std::get<OwnedScene::World>(second.actions[i]);
         const auto &old=i ? old_body : old_head;
         const auto &next=i ? new_body : new_head;
         for(auto time:{100,150,199,200,201}) {
-            const auto &selected=world.resource_at(time);
-            const auto sample=OwnedScene::sample_world(pose,world,selected,time);
+            OwnedScene::Execution execution(second,time);
+            const auto &selected=execution.world(i);
+            const auto &sample=selected.sample();
             const auto &expected=(time<200 ? old : next)->source.object;
-            need(&selected==(time<200 ? old : next).get() &&
+            need(selected.node==(time<200 ? old : next).get() &&
                  sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
                  sample.author.actor_opacity==expected.actor_opacity,
                  "HSE source seal must select one compatible local chart, including atlas coordinates and opacity");
         }
     }
     const auto &extra=std::get<OwnedScene::World>(second.actions[2]);
-    need(!extra.visible(199) && extra.visible(200),"new HSE part cannot appear before its sealed roster");
+    need(!extra.select(199).node && extra.select(200).node,"new HSE part cannot appear before its sealed roster");
     OwnedScene third;third.continuity=1;
     third.actions.emplace_back(OwnedScene::World(new_head));
     third.actions.emplace_back(OwnedScene::World(new_body));
@@ -186,12 +180,12 @@ static void hse_chart_events() {
     fourth.actions.emplace_back(OwnedScene::World(returned));
     fourth.publish_events(400);
     const auto &reappeared=std::get<OwnedScene::World>(fourth.actions[2]);
-    need(reappeared.visible(250) && !reappeared.visible(300) &&
-         !reappeared.visible(399) && reappeared.visible(400),
+    need(reappeared.select(250).node && !reappeared.select(300).node &&
+         !reappeared.select(399).node && reappeared.select(400).node,
          "rapid omission and reappearance must preserve both visibility intervals");
     for(auto time:{250,400}) {
-        const auto &selected=reappeared.resource_at(time);
-        const auto sample=OwnedScene::sample_world(pose,reappeared,selected,time);
+        OwnedScene::Execution execution(fourth,time);
+        const auto &sample=execution.world(2).sample();
         const auto &expected=(time==250 ? new_extra : returned)->source.object;
         need(sample.pose.model==expected.model && sample.pose.uv_transform==expected.uv_transform &&
              sample.author.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
@@ -212,12 +206,21 @@ static void hse_chart_events() {
     const auto before=field(500);
     scene_close_visual_roster(550);
     scene_close_visual_roster(575);
+    guest=std::make_shared<WorldInstance>(*guest);
+    guest->source.object.model[3][0]=42.f;
     const auto after=field(600);
     const auto &old_world=std::get<OwnedScene::World>(before.actions[0]);
     const auto &returning=std::get<OwnedScene::World>(after.actions[0]);
-    need(old_world.visible(549) && !old_world.visible(550) && returning.visible(549) &&
-         !returning.visible(550) && !returning.visible(599) && returning.visible(600),
+    need(old_world.select(549).node && !old_world.select(550).node && returning.select(549).node &&
+         !returning.select(550).node && !returning.select(599).node && returning.select(600).node,
          "a complete physical source ends the roster and a returning guest owner starts at the new publication");
+    for(auto time:{549,550,599,600}) {
+        OwnedScene::Execution execution(after,time);
+        const auto &observed=execution.world(0);
+        if(time==550 || time==599)need(!observed.node,"no draw while the roster is closed");
+        else need(observed.sample().pose.model[3][0]==(time==549 ? -10.f : 42.f),
+            "a delayed output samples the numerical author of the visible interval");
+    }
     need(before.roster_revision==LV.closed_roster_revision && after.roster_revision>LV.closed_roster_revision,
          "resuming the roster does not make an older sealed bank continuous");
     const auto &old_canvas=std::get<OwnedScene::Canvas>(before.actions[1]);
@@ -225,6 +228,24 @@ static void hse_chart_events() {
     need(old_canvas.sample(549) && new_canvas.sample(549) && !new_canvas.sample(550) &&
          !new_canvas.sample(599) && new_canvas.sample(600),
          "Canvas history retains its earlier sample and the physical gap");
+    const auto widgets=[&](std::int64_t time,unsigned pieces) {
+        OwnedScene scene;scene.continuity=2;
+        for(unsigned i=0;i<pieces;++i)for(unsigned owner:{1u,2u})
+            scene.actions.emplace_back(OwnedScene::Canvas{label,{i,owner,1,1},
+                {at1::native_ui::VisualProducer::menu_label,owner,1},{}});
+        scene.publish_events(time);
+        return scene;
+    };
+    widgets(700,32);
+    widgets(800,1);
+    const auto restored=widgets(900,32);
+    for(unsigned i=0;i<64;++i) {
+        const auto &piece=std::get<OwnedScene::Canvas>(restored.actions[i]);
+        const auto old=piece.sample(799),now=piece.sample(900);
+        need(old && now && old.bounds.x==i/2 && old.bounds.y==i%2+1 &&
+            now.bounds==old.bounds && bool(piece.sample(800))==(i<2),
+            "interleaved canvas owners retain independent piece histories");
+    }
     LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
     LV.visual_roster_chart=saved_chart;LV.visual_roster_revision=saved_revision;
     LV.closed_roster_revision=saved_closed;

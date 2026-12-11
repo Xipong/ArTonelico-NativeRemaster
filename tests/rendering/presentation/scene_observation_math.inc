@@ -207,7 +207,38 @@ void benchmark(Fixture &fixture,const char *kind) {
     }
 }
 
+void repeated_timestamp() {
+    // Reuse and recording pin one value, but an independent publication may
+    // change the same channel at exactly the same presentation timestamp.
+    auto updates=std::make_shared<scene_source::VisualWorldChannel>();
+    auto node=std::make_shared<WorldInstance>();
+    auto &source=node->source.object;
+    source.visual_updates=updates;
+    const auto publish=[&](float x) {
+        visual_state::ObjectOwner motion;
+        auto draw=source;draw.model[3][0]=x;
+        motion.publish(draw,beginning);
+        updates->publish(std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{ending,motion.publish(draw,ending),{},{}}));
+    };
+    OwnedScene scene;
+    scene.actions.emplace_back(OwnedScene::World(node));
+    const auto time=sample_times.front();
+    publish(3.f);
+    {
+        OwnedScene::Execution execution(scene,time);
+        visual_state::SceneSampleScope scope(*execution.sampler);
+        need(execution.world(0).sample().pose.model[3][0]==3.f,"first output observes current channel");
+        publish(9.f);
+        need(execution.world(0,true,false).sample().pose.model[3][0]==3.f,"recording retains probed pose");
+    }
+    OwnedScene::Execution next(scene,time);
+    visual_state::SceneSampleScope scope(*next.sampler);
+    need(next.world(0,true,false).sample().pose.model[3][0]==9.f,"new output reacquires the same-time revision");
+}
+
 void run() {
+    repeated_timestamp();
     for(const auto [kind,label]:std::array{std::pair{Fixture::Kind::held,"held"},
             std::pair{Fixture::Kind::curves,"curves"},std::pair{Fixture::Kind::skin,"skin"}}) {
         Fixture fixture(kind);verify(fixture);benchmark(fixture,label);

@@ -46,12 +46,15 @@ def build_benchmark(root, fixture_root, objects, output, compiler, headers, libr
     objects.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix='recording-bench-', dir=objects))
-    fixture_root = stage_fixture(root, fixture_root, directory)
+    if workload != 'observation':
+        fixture_root = stage_fixture(root, fixture_root, directory)
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
     fixture = fixture_root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
-    if workload == 'dense':
+    if workload == 'observation':
+        source = ROOT / 'tests/rendering/presentation/visual_observation_bench.cpp'
+    elif workload == 'dense':
         source = fixture
     else:
         source_name = {'field': 'native_pc_recording_bench.cpp', 'rigid': 'native_rigid_recording_bench.cpp',

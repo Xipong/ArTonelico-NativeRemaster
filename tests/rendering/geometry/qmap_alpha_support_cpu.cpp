@@ -180,6 +180,23 @@ void compare_packed_support() {
     }
 }
 
+void fractional_chart_edges() {
+    coverage::Image image;
+    assert(image.allocate(16,16));
+    image.set_nonzero(5*16+5);
+    constexpr coverage::AddressAxis clamp{16,1,0,0};
+    // Texel (5,5) supports [4,7] on both axes. The same tapped cells
+    // can intersect an authored chart, touch its edge, or miss it entirely.
+    for(const float start:{7.25f,6.75f,7.f,7.125f,6.875f}) {
+        const auto footprint=image.support({{start,4.125f,10.f,6.875f},{clamp,clamp}});
+        assert(footprint && footprint->count==unsigned(start<=7.f));
+        if(footprint->count) {
+            const coverage::Bounds expected{{start,4.125},{7.,6.875}};
+            assert(footprint->bounds()==expected);
+        }
+    }
+}
+
 void run() {
     constexpr Pixel prior{32,20};
     assert(reference_overlay(prior,0,500)==prior);
@@ -280,4 +297,4 @@ void run() {
 }
 }
 
-int main() {compare_packed_support();run();}
+int main() {compare_packed_support();fractional_chart_edges();run();}

@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import statistics
 import subprocess
+from tempfile import TemporaryDirectory
+
+from build_native_recording_bench import build_benchmark
 
 
 def main():
@@ -22,22 +25,19 @@ def main():
     if not 1 <= args.pairs <= 100:
         parser.error('--pairs must be between 1 and 100')
     args.output.mkdir(parents=True, exist_ok=True)
-    fixture = Path(__file__).resolve().with_name('visual_observation_bench.cpp')
+    fixture_root = Path(__file__).resolve().parents[3]
     sdk = args.sdk.resolve(strict=True)
     binaries = []
     for side in ('baseline', 'candidate'):
         root = getattr(args, side).resolve(strict=True)
-        runtime = root / 'upstream/runtime'
+        # Link the same execution and resource owners as the recorder.
+        # Each side consumes this checkout's identical workload.
         binary = (args.output / side).resolve()
-        command = [os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-ffp-contract=off',
-                   '-ffunction-sections', '-fdata-sections', '-pthread',
-                   '-I' + str(root / 'native'), '-I' + str(runtime / 'runtime/include'),
-                   '-I' + str(runtime / 'runtime/src'), '-I' + str(runtime / 'engine/include'),
-                   '-I' + str(sdk / 'include'), str(fixture),
-                   str(runtime / 'runtime/src/render/gpu/scene/visual_sampling.cpp'),
-                   '-Wl,--gc-sections', str(sdk / 'lib/libat1_vulkan.so'),
-                   '-Wl,-rpath,' + str(sdk / 'lib'), '-o', str(binary)]
-        subprocess.run(command, check=True, timeout=180)
+        with TemporaryDirectory(dir=args.output) as objects:
+            program, *_ = build_benchmark(root, fixture_root, Path(objects).resolve(),
+                                          Path(objects).resolve(), [os.environ.get('CXX', 'clang++')],
+                                          sdk / 'include', sdk / 'lib/libat1_vulkan.so', 2, 'observation')
+            program.replace(binary)
         binaries.append(binary)
     results = {}
     for traversals in (1, 2, 3):

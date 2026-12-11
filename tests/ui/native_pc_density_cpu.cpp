@@ -149,7 +149,8 @@ int main(int argc, char **argv) {
         check(wide.glyphs[i].glyph.alpha4==captured.glyphs[i].glyph.alpha4);
     }
     std::vector<unsigned> atlas_words;
-    if (!ui::make_glyph_stream(captured,atlas_words)) throw std::runtime_error("atlas producer");
+    bool direct_high{};
+    if (!ui::make_glyph_stream(captured,atlas_words,direct_high)) throw std::runtime_error("atlas producer");
     const auto glyph_count = captured.glyphs.size();
     const auto original_quads = captured.glyphs;
     auto rasterize_capture = [&] {

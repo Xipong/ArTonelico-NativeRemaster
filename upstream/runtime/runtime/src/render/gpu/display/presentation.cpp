@@ -289,20 +289,20 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         return PictureAdmission::pending;
     }
     surface_worker->acquire(g_surface);
+    auto &output=*visual::output;
+    // Only the cap can shorten the source slice. Until WSI has delivered
+    // a drawable and the scene clock is ready, keep the full source budget
+    // and leave the last recording credit available to the ordered journal.
+    if (!surface_worker->acquired_status() || (output.needs_sample() && !visual::clock.available())) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::pending;
+    }
     if (!host_presentation::boundary.ready()) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::deferred;
     }
-    const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
-    auto &output=*visual::output;
-    // Do not reserve the last recording credit while waiting for an unrelated
-    // WSI or clock event. Source work can use it in the meantime.
-    if (surface_worker->busy() || !surface_worker->acquired_status() ||
-        (output.needs_sample() && !visual::clock.available())) {
-        submission_turns.cancel(SubmissionTurns::Work::visual);
-        return PictureAdmission::pending;
-    }
     if (!can_record(SubmissionTurns::Work::visual)) return PictureAdmission::pending;
+    const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
     const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
     auto reservation=output.reserve(visual::completed(),make_blit_group,allow_reuse);
     if (!reservation) {

@@ -52,6 +52,7 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
     at1::hud_source::roster_writer={};
     if (wide.enabled() && !wide.begin_frame(next_frame))
         throw std::runtime_error("invalid native presentation timeline start");
+    host_presentation::source_stamp={}; // A restored frame can reuse the previous timeline's token.
     g_source_aspect.sealed_frame=0;
     g_source_aspect.queued_aspect=0;
     scene_source::visual_epoch=++g_source_aspect.generation;
@@ -114,8 +115,13 @@ void post_present() {
     const auto queued_aspect = submit_source_aspect(frame);
     const auto content = at1_widescreen::session().take_source_content();
     const auto &stamp=host_presentation::source_stamp;
-    const auto host=stamp.token==frame ? stamp.deadline : host_presentation::Clock::now();
-    const auto period=stamp.token==frame ? stamp.period : std::chrono::nanoseconds(1'000'000'000/(g_options.pal ? 50 : 60));
+    // Cross-clock observation can reject a preempted SDL sample. Bind the
+    // scene to its actual publication in that case, never to the GPU drain
+    // or to a zero edge that VisualClock would ignore.
+    using Clock=host_presentation::Clock;
+    const bool paced=stamp.token==frame && stamp.period>Clock::duration::zero();
+    const auto host=paced && stamp.deadline!=Clock::time_point{} ? stamp.deadline : Clock::now();
+    const auto period=paced ? stamp.period : std::chrono::nanoseconds(1'000'000'000/(g_options.pal ? 50 : 60));
     const scene_source::Frame source{static_cast<std::uint32_t>(frame),g_source_aspect.generation,
         scene_source::source_time_ns(ps2::now(),kEeClock),
         std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),

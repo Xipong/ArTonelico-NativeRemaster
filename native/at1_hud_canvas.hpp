@@ -187,12 +187,14 @@ inline bool image(const Pair &p,const CanvasSpace &space,const TextureView &text
     if(x0>=x1 || y0>=y1 || x1>texture.width || y1>texture.height || std::uint64_t(x1-x0)*(y1-y0)>4u*1024u*1024u)return false;
     try {
         ImageQuad next;next.bounds=mapping.bounds;next.width=x1-x0;next.height=y1-y0;
-        next.pixels.reserve(std::size_t(next.width)*next.height);
+        std::vector<std::uint32_t> pixels;
+        pixels.reserve(std::size_t(next.width)*next.height);
         for(unsigned y=y0;y<y1;++y)for(unsigned x=x0;x<x1;++x) {
             std::uint32_t pixel;
             if(!material_pixel(texture.pixels[std::size_t(y)*texture.width+x],material,pixel))return false;
-            next.pixels.push_back(pixel);
+            pixels.push_back(pixel);
         }
+        next.pixels=std::move(pixels);
         next.source_uv=RectD{uv.left-x0,uv.top-y0,uv.right-x0,uv.bottom-y0};
         next.sampling=window_ui::ImageSampling::nearest;
         next.hud_anchor=placement(p.first.family).anchor;

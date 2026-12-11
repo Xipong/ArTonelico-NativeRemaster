@@ -107,13 +107,20 @@ inline std::optional<Chart> authored_chart(const std::uint32_t *setup,const UvQu
 // support. Only zero vs. nonzero is required for conservative geometry.
 class Image {
     static constexpr unsigned chart_limit=256;
+    // Fractional UV changes can move a chart's edges while preserving every
+    // bilinear tap. Cache the untrimmed texel footprint, not its first crop.
+    struct ScanKey {
+        std::array<int,2> low{},high{};
+        std::array<AddressAxis,2> axes;
+        auto operator<=>(const ScanKey &) const = default;
+    };
 public:
     static std::size_t retention_limit(unsigned width,unsigned height) noexcept {
         if(!width || !height || std::uint64_t(width)*height>(1u<<20))return 0;
         // Include the complete future chart working set and tree links, not
         // just today's bit plane. Required live consumers own excess work.
         return sizeof(Image)+((std::size_t(width)*height+63)/64)*sizeof(std::uint64_t)+
-            chart_limit*(sizeof(Chart)+sizeof(std::optional<AtlasFootprint>)+4*sizeof(void *));
+            chart_limit*(sizeof(ScanKey)+sizeof(std::optional<AtlasFootprint>)+4*sizeof(void *));
     }
     bool allocate(unsigned width,unsigned height) {
         charts_.clear();
@@ -130,10 +137,29 @@ public:
 
     std::optional<AtlasFootprint> support(const Chart &chart) const {
         if(nonzero_.empty())return {};
-        if(const auto prior=charts_.find(chart);prior!=charts_.end())return prior->second;
-        auto value=scan(chart);
-        if(charts_.size()<chart_limit)charts_.emplace(chart,value);
-        return value;
+        ScanKey key{{},{},chart.axes};
+        for(unsigned axis=0;axis<2;++axis) {
+            key.low[axis]=int(std::floor(chart.extrema[axis]-.5f))-1;
+            key.high[axis]=int(std::floor(chart.extrema[axis+2]-.5f))+1;
+        }
+        std::optional<AtlasFootprint> taps;
+        if(const auto prior=charts_.find(key);prior!=charts_.end())taps=prior->second;
+        else {
+            taps=scan(key);
+            if(charts_.size()<chart_limit)charts_.emplace(key,taps);
+        }
+        if(!taps)return {};
+        AtlasFootprint result;
+        for(unsigned i=0;i<taps->count;++i) {
+            auto region=taps->regions[i];
+            for(unsigned axis=0;axis<2;++axis) {
+                region.low[axis]=std::max(double(chart.extrema[axis]),region.low[axis]);
+                region.high[axis]=std::min(double(chart.extrema[axis+2]),region.high[axis]);
+            }
+            if(region.low[0]<=region.high[0] && region.low[1]<=region.high[1])
+                result.regions[result.count++]=region;
+        }
+        return result;
     }
 
 private:
@@ -157,15 +183,11 @@ private:
                          64*last+63-std::countl_zero(bits(last))-left};
     }
 
-    std::optional<AtlasFootprint> scan(const Chart &chart) const {
+    std::optional<AtlasFootprint> scan(const ScanKey &chart) const {
         // Include neighboring cells at the authored UV boundary and carry a
         // further half-texel halo into the projected chart. Any uncertainty
         // at a texel center enlarges raster support.
-        std::array<int,2> low{},high{};
-        for(unsigned axis=0;axis<2;++axis) {
-            low[axis]=int(std::floor(chart.extrema[axis]-.5f))-1;
-            high[axis]=int(std::floor(chart.extrema[axis+2]-.5f))+1;
-        }
+        const auto &low=chart.low,&high=chart.high;
         if(std::uint64_t(high[0]-low[0]+1)*(high[1]-low[1]+1)>(1u<<20))return {};
         // Along a chart, adjacent taps normally address adjacent texels. Split
         // at wrap/mask discontinuities and collapse repeated clamp-edge taps.
@@ -205,22 +227,18 @@ private:
                 last[1]=std::max(last[1],std::min(high[1],y));
             }
         }
-        const Bounds area{{double(chart.extrema[0]),double(chart.extrema[1])},
-                          {double(chart.extrema[2]),double(chart.extrema[3])}};
         AtlasFootprint result;
         for(const auto &[first,last]:ranges) {
             if(first[0]>last[0])continue;
-            Bounds region{{std::max(area.low[0],double(first[0])),std::max(area.low[1],double(first[1]))},
-                          {std::min(area.high[0],double(last[0])+2),std::min(area.high[1],double(last[1])+2)}};
-            if(region.low[0]<=region.high[0] && region.low[1]<=region.high[1])
-                result.regions[result.count++]=region;
+            result.regions[result.count++]={{double(first[0]),double(first[1])},
+                                            {double(last[0]+2),double(last[1]+2)}};
         }
         return result;
     }
 
     unsigned width_{},height_{};
     std::vector<std::uint64_t> nonzero_;
-    mutable std::map<Chart,std::optional<AtlasFootprint>> charts_;
+    mutable std::map<ScanKey,std::optional<AtlasFootprint>> charts_;
 };
 
 inline double cross(const Point &a,const Point &b,const Point &p) noexcept {

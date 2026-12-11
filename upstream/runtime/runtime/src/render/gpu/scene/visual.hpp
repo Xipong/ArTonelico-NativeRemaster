@@ -324,14 +324,27 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         World(std::shared_ptr<const WorldInstance> value) :object(std::move(value)) {}
         const WorldInstance *operator->() const {return object.get();}
         const WorldInstance &operator*() const {return *object;}
-        const Membership *prior_at(std::int64_t time) const {
-            if(prior_memberships)for(const auto &entry:*prior_memberships)
-                if(visual_state::world_visible(entry.life,time))return &entry;
-            return nullptr;
-        }
-        bool visible(std::int64_t time_ns,bool authored_only=false) const {
-            if(authored_only)return authored;
-            return !lifetime || visual_state::world_visible(lifetime,time_ns) || prior_at(time_ns);
+        // A resumed owner may have a new numerical trajectory even when
+        // the mesh and local chart are unchanged. Select both from the same
+        // membership interval, including samples before a gap.
+        struct Selection {
+            const WorldInstance *node{},*author{};
+        };
+        Selection select(std::int64_t time,bool authored_only=false) const {
+            if(authored_only)return authored ? Selection{object.get(),object.get()} : Selection{};
+            auto event=resources.get();
+            auto author=object.get();
+            if(lifetime && !visual_state::world_visible(lifetime,time)) {
+                if(!prior_memberships)return {};
+                const auto prior=std::ranges::find_if(*prior_memberships,[&](const auto &entry) {
+                    return visual_state::world_visible(entry.life,time);
+                });
+                if(prior==prior_memberships->end())return {};
+                event=prior->resources.get();
+                author=prior->object.get();
+            }
+            while(event && time<event->activation_ns && event->previous)event=event->previous.get();
+            return {event ? event->value.get() : author,author};
         }
         void initialize_lifetime(bool fixed=false) {
             if(lifetime && (fixed || !lifetime->fixed_source))return;
@@ -342,17 +355,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             lifetime=std::make_shared<WorldLifetime>(birth.epoch ? birth.epoch : time.epoch,
                 birth.time_ns>=0 ? birth.time_ns : 0,lifetime ? lifetime->retirement() : INT64_MAX,
                 fixed,lifetime && lifetime->explicit_retirement);
-        }
-        const WorldInstance &resource_at(std::int64_t time_ns,bool authored_only=false) const {
-            if(authored_only)return *object;
-            auto event=resources.get();
-            const auto *value=object.get();
-            if(lifetime && !visual_state::world_visible(lifetime,time_ns))
-                if(const auto *prior=prior_at(time_ns)) {
-                    event=prior->resources.get();value=prior->object.get();
-                }
-            while(event && time_ns<event->activation_ns && event->previous)event=event->previous.get();
-            return event ? *event->value : *value;
         }
     };
     using Action=std::variant<Draw,Copy,Authored,Canvas,World>;
@@ -709,15 +711,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         if (const auto *paint=paint_for(target)) return paint->bounds;
         return {};
     }
-    struct WorldPose {
-        SampledModelCamera model_camera;
-        scene_source::WorldSample sampled;
-        scene_source::Camera camera;
-    };
     struct Execution;
     std::unique_ptr<::at1::vulkan_scene::VisualScene::Sample> sample_at(std::int64_t) const override;
-    static SampledWorld sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,
-                                    bool physical=false);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         const auto *paint=paint_for(target);
         return paint && paint->submitted && paint->reusable;

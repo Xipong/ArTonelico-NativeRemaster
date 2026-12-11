@@ -107,10 +107,12 @@ bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::nati
     try {
         at1::window_ui::ImageQuad image;image.bounds=geometry.bounds;
         image.width=canvas.width*canvas.raster_scale;image.height=canvas.height*canvas.raster_scale;
-        image.pixels.reserve(std::size_t(image.width)*image.height);
+        std::vector<std::uint32_t> pixels;
+        pixels.reserve(std::size_t(image.width)*image.height);
         for(const auto pixel:canvas.pixels()) {
-            image.pixels.push_back(at1::hud_canvas::conventional_alpha(at1::native_ui::tint_pixel(pixel,canvas.tint)));
+            pixels.push_back(at1::hud_canvas::conventional_alpha(at1::native_ui::tint_pixel(pixel,canvas.tint)));
         }
+        image.pixels=std::move(pixels);
         const auto uv=geometry.fraction;
         image.source_uv=at1::ui_coordinates::RectD{uv.left*image.width,uv.top*image.height,
             uv.right*image.width,uv.bottom*image.height};

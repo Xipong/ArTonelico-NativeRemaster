@@ -276,50 +276,6 @@ static void sampled_pose_ownership() {
     assert(sampled.camera==view);
 }
 
-static void shared_draw_observation() {
-    visual_state::SceneSampler sampler;
-    auto author=object(0),parent=object(10);
-    WorldSample pose;
-    unsigned evaluations=0;
-    const auto observe=[&](const WorldDraw *placement,std::int64_t time,bool retain) {
-        visual_state::active_scene_sampler->sample_draw(pose,author,placement,time,retain,[&] {
-            ++evaluations;
-            pose=WorldSample(author,placement ? placement->source.camera : author.source.camera);
-            visual_state::evaluate_into(pose,author,{0,time},placement);
-        });
-    };
-    {
-        visual_state::SceneSampleScope output(&sampler);
-        observe(nullptr,10,true);
-        const auto first=pose;
-        { // Reuse and recording enter nested scopes for the same output.
-            visual_state::SceneSampleScope recording;
-            observe(nullptr,10,false);
-            assert(evaluations==1 && pose.model==first.model && pose.camera.sample==first.camera.sample);
-            observe(&parent,10,true);
-            assert(evaluations==2 && pose.camera.sample==parent.source.camera.sample);
-            observe(&parent,20,false);
-            assert(evaluations==3);
-        }
-        { // A physical source is independent of the current visual sample.
-            visual_state::SceneSampleScope physical(nullptr,false);
-            observe(&parent,10,false);
-            assert(evaluations==4);
-        }
-        observe(&parent,10,false);
-        assert(evaluations==4);
-    }
-    {
-        // A new publication at the same timestamp must reacquire its owners.
-        author.model[3][0]=123.f;
-        visual_state::SceneSampleScope next(&sampler);
-        observe(&parent,10,false);
-        assert(evaluations==5 && pose.model[3][0]==123.f);
-        observe(&parent,10,false);
-        assert(evaluations==6); // recorder-only draws never allocate a cache entry
-    }
-}
-
 static void shared_world_observation() {
     struct CountedModel final : visual_state::ObjectSegment {
         float offset;
@@ -381,7 +337,6 @@ static void shared_world_observation() {
 }
 
 int main() {
-    shared_draw_observation();
     shared_world_observation();
     sampled_pose_ownership();
     authored_camera_reads();

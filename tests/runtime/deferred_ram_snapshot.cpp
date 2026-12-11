@@ -136,6 +136,18 @@ static void check_combined_owner_gaps() {
     assert(held.expired());
     assert(std::string_view(reinterpret_cast<char *>(ram_access_range(base,4)),4)=="new!");
     assert(!deferred_ram::pending.load());
+
+    // Refresh a surviving tail and a middle slice without reading either.
+    // The tail replacement starts at its own byte zero, not the old offset.
+    auto full=std::make_shared<Bytes>("ABCDEF");
+    auto tail=std::make_shared<Bytes>("xy");
+    full->ready=tail->ready=true;
+    publish_device_ram(base,6,full);
+    publish_device_ram(base+2,2,std::make_shared<Bytes>("!!"));
+    publish_device_ram(base+4,2,tail);
+    publish_device_ram(base+2,2,tail);
+    assert(std::string_view(reinterpret_cast<char *>(ram_access_range(base,6)),6)=="ABxyxy");
+    assert(!deferred_ram::pending.load());
 }
 
 int main() {
@@ -292,6 +304,30 @@ int main() {
     scene_registry_revision::watch_world_page(target_bank>>ram_write_pages::shift,false);
     assert(notified==1 && ld8(target_bank)=='p' && ld8(target_bank+7)=='G');
     ram_observe_all();
+
+    // Materializing a copied slice inside a write observer must not
+    // destroy CPU bytes still needed by the overlapping move.
+    for(const bool backward : {false,true}) {
+        const unsigned from=source_bank+(backward?0:2), to=source_bank+(backward?2:0);
+        const auto offset=backward?0u:4u;
+        copy_to_ram(from,"abcdef",6);
+        auto pair=std::make_shared<Bytes>("XY");
+        pair->ready=true;
+        publish_device_ram(from+offset,2,pair);
+        scene_registry_revision::watch_world_page(to>>ram_write_pages::shift,true);
+        scene_source::world_write_observer=+[](unsigned at,unsigned size) {
+            assert(size==6);
+            ram_observe(at,size);
+            ++notified;
+        };
+        move_ram(to,from,6);
+        scene_source::world_write_observer=nullptr;
+        scene_registry_revision::watch_world_page(to>>ram_write_pages::shift,false);
+        const auto moved=std::string_view(reinterpret_cast<char *>(ram_access_range(to,6)),6);
+        assert(moved==(backward?"XYcdef":"abcdXY"));
+        ram_observe_all();
+    }
+    assert(notified==3);
 
     // Two uncovered spans alias each other's input when a mixed bank moves.
     // The global memmove direction must be retained across gaps as well.

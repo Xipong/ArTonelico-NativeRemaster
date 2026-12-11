@@ -20,6 +20,8 @@
 #include "at1_tim2_transfer.hpp"
 #include "render/gpu/gpu.hpp"
 #include "render/queue.hpp"
+#include "../../../upstream/runtime/host/presentation.hpp"
+#include "../../../upstream/runtime/host/visual_clock.hpp"
 #include "render/authored_scene.hpp"
 #include "ps2/state.hpp"
 #include "ps2/at1_session_timing.hpp"
@@ -1289,6 +1291,13 @@ void stalled_presentation() {
     auto &ring=queue::render();
     assert(ring.capacity()==4096);
     const unsigned turns=unsigned(ring.capacity())+513;
+    using VisualClock=host_presentation::VisualClock;
+    using namespace std::chrono;
+    constexpr auto tick=nanoseconds(1'000'000'000/60);
+    const auto ns=[](auto t){return duration_cast<nanoseconds>(t.time_since_epoch()).count();};
+    // Restoring a timeline may reuse the token of the last paced source.
+    const auto before=VisualClock::Clock::now();
+    host_presentation::source_stamp={fixture_frame,before-seconds(1),tick};
     const auto epoch=reset_source_timeline(fixture_frame);
     display::Owner owner;
     owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -1305,12 +1314,21 @@ void stalled_presentation() {
     ps2::renderer::profile_frame_boundary(first,first);
     assert(!gpu::idle_waits && !ps2::renderer::profile_report_pending());
     submit(0);
+    const auto first_end=VisualClock::Clock::now();
     gpu::source_progress=gpu::SourceProgress::waiting_gpu;
     assert(ps2::renderer::render_pending(true,{},1000)==Rendered::waiting_gpu);
     assert(gpu::publications==1 && !gpu::presented_source.token);
     assert(gpu::idle_waits==1);
     queue::role()=queue::Role::Emulation;
-    for(unsigned n=1;n<turns;++n) {
+    // A preempted SDL counter observation yields no deadline. The source
+    // must still carry its publication edge, before the stalled GPU resumes.
+    const auto retry=VisualClock::Clock::now();
+    host_presentation::source_stamp={++fixture_frame,{},tick};
+    submit(1);
+    const auto retry_end=VisualClock::Clock::now();
+    const auto paced=retry_end+tick;
+    host_presentation::source_stamp={first+2,paced,tick};
+    for(unsigned n=2;n<turns;++n) {
         ++fixture_frame;
         submit(n);
     }
@@ -1324,6 +1342,15 @@ void stalled_presentation() {
     for(unsigned n=0;n<turns;++n) {
         assert(ps2::renderer::render_pending(true,{},1000)==Rendered::presented);
         assert(gpu::presented_source.token==first+n && gpu::presented_source.epoch==epoch);
+        if (n<3) {
+            const auto &s=gpu::presented_source;
+            if (n==0) assert(ns(before)<=s.host_time_ns && s.host_time_ns<=ns(first_end));
+            if (n==1) assert(ns(retry)<=s.host_time_ns && s.host_time_ns<=ns(retry_end));
+            if (n==2) assert(s.host_time_ns==ns(paced));
+            VisualClock clock;
+            clock.publish(s.epoch,s.time_ns,s.host_time_ns,s.period_ns);
+            assert(clock.sample(paced+tick).time_ns==s.time_ns);
+        }
         if(n)assert(gpu::flush_frames.back()==first+n-1);
         assert(gpu::scanned.native_color==colors[n&1] && gpu::published->source_counter==n);
         assert(gpu::published->clear.rgba==0x80000000u+n);

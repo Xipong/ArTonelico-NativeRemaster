@@ -56,7 +56,7 @@ struct DescriptorBindings {
 impl DescriptorBindings {
     fn unchanged(&self, layout: &PipelineLayout, index: usize, bound: &BoundDescriptorSet) -> bool {
         self.sets[index].as_ref().is_some_and(|old| old.valid && old.raw == bound.set.raw
-            && old.offsets.as_slice() == bound.offsets
+            && old.offsets == bound.offsets
             && old.layout.compatible_for_set(layout, index))
     }
 

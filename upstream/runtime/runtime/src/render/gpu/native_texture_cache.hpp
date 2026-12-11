@@ -335,17 +335,12 @@ class TextureDecoder {
     template<class Map>
     void prune(Map &entries,typename Map::key_type &cursor,bool retire_unused_rgb=true) {
         // Bounded cold-admission cleanup also retires weak oversized entries.
-        const auto count=std::min<std::size_t>(8,entries.size());
-        for(std::size_t i=0;i<count && !entries.empty();++i) {
-            auto old=entries.upper_bound(cursor);
-            if(old==entries.end())old=entries.begin();
-            cursor=old->first;
-            auto &entry=old->second;
+        texture_program::prune_expired(entries,cursor,[&](OwnedEntry &entry) {
             if(entry.prepared && !entry.has_live_source()) {release_prepared(entry);++recipe_retirements_;}
             if(retire_unused_rgb && entry.retained && entry.retained->rgb_words && !entry.has_live_source())
                 unretain(entry);
-            if(entry.resident.expired())entries.erase(old);
-        }
+            return entry.resident.expired();
+        });
     }
     At1VkTexture take_retired(const StorageLayout &layout) {
         prune(owned_,owned_cursor_);
