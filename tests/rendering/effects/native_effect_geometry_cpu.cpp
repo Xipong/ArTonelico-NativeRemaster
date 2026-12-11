@@ -183,7 +183,80 @@ static void shared_projection_matches_original_arithmetic() {
     }
 }
 
+static EffectProjectedPoint original_project(const Matrix &m,const Vector &p,bool fixed4) {
+    Vector clip{};
+    for(unsigned row=0;row<4;++row) {
+        auto sum=m[0][row]*p[0];sum+=m[1][row]*p[1];
+        sum+=m[2][row]*p[2];clip[row]=sum+m[3][row]*p[3];
+    }
+    if(!scene_source::finite(clip) || !(clip[3]>0))return {};
+    const auto q=1.0/double(clip[3]);
+    const auto x=std::trunc(double(clip[0])*q*16),y=std::trunc(double(clip[1])*q*16);
+    const auto z=std::trunc(double(clip[2])*q*(fixed4 ? 16 : 1));
+    if(x<0 || x>65535 || y<0 || y>65535 || !std::isfinite(z) || z<INT32_MIN || z>INT32_MAX)return {};
+    return {std::uint32_t(x),std::uint32_t(y),std::uint32_t(std::int32_t(z)),clip[3],true};
+}
+
+static void prepared_effect_projection() {
+    // Includes varying perspective W, invariant rows, cancellation and
+    // multiple fixed products before/after a single moving product.
+    Matrix m{{{.875f,.125f,-.5f,.03125f},{.5f,2.f,.125f,.0625f},
+              {.25f,.125f,1.f,.0078125f},{12.f,9.f,300.f,1.f}}};
+    const Vector from{4.f,5.f,8.f,1.f};
+    for(unsigned moving=0;moving<4;++moving) {
+        auto to=from;to[moving]+=3.125f;
+        for(bool fixed4:{false,true}) {
+            EffectProjectionProgram plan;plan.prepare(0,m,from,to,fixed4);
+            assert(plan.prepared(0));
+            for(unsigned j=0;j<=1024;++j) {
+                const auto point=visual_state::mix(from,to,float(j)/1024.f);
+                assert(plan.project(0,point,fixed4)==original_project(m,point,fixed4));
+            }
+        }
+    }
+    EffectProjectionProgram dense;
+    dense.prepare(0,m,from,{8.f,9.f,10.f,1.f},false);
+    assert(!dense.prepared(0));
+
+    // On the real sampling path, the same immutable interval uses its
+    // prepared projector rather than a full four-by-four product.
+    const auto lifetime=effect_lifetime::begin(0x456);
+    auto first=shape(1,10),last=shape(2,30);
+    publish_effect_geometry(first,key(0x456,lifetime,0,10));
+    publish_effect_geometry(last,key(0x456,lifetime,1000,30));
+    visual_state::SceneSampler sampler;
+    for(std::int64_t time:{125,375,500,875}) {
+        const auto expected=sample_effect(*first.effect_geometry,time);
+        visual_state::SceneSampleScope scope(&sampler,false,{}, {},time);
+        const auto result=sample_effect_for_output(first.effect_geometry,time);
+        assert(same_effect_upload(expected,result.geometry));
+        assert(sampler.effect_prepared_points==3 && !sampler.effect_points.computed());
+    }
+}
+
+static void shared_effect_points() {
+    EffectPointCache cache;
+    auto m=identity;
+    const Vector a{10,8,400,1},b{20,8,400,1},c{10,24,400,1},d{20,24,400,1};
+    // Adjacent triangles of a strip have distinct author/material identity
+    // but their two shared projections must be computed just once.
+    for(const auto &p:{a,b,c,b,c,d})
+        assert(cache.project(m,p,false)==original_project(m,p,false));
+    assert(cache.computed()==4 && cache.reused()==2);
+    assert(cache.project(m,b,true)==original_project(m,b,true));
+    m[3][0]=.125f;
+    assert(cache.project(m,b,false)==original_project(m,b,false));
+    assert(cache.computed()==6);
+    // Signed-zero/projector bits, varying W, invalid samples and eviction
+    // must not authorize another matrix's projected result.
+    for(unsigned j=0;j<20;++j) {
+        m[3][0]=float(j);
+        auto p=b;p[3]=j%3 ? float(j+1) : 0.f;
+        assert(cache.project(m,p,j%2)==original_project(m,p,j%2));
+    }
+}
+
 int main() {
-    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();shared_projection_matches_original_arithmetic();
+    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();shared_projection_matches_original_arithmetic();prepared_effect_projection();shared_effect_points();
     std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";
 }

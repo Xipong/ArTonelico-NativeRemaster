@@ -152,6 +152,7 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
     const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
     const auto curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
     const EffectKey *a=&geometry,*b=&geometry;
+    std::shared_ptr<const EffectSegment> selected_segment;
     float phase=1.f;
     if(curve) {
         const auto leaves=curve->segments.view();
@@ -159,6 +160,7 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
             return leaf->end.time_ns<t;
         });
         const auto &leaf=*(at==leaves.end() ? leaves.end()-1 : at);
+        selected_segment=leaf;
         const auto &segment=*leaf;
         a=&segment.from;b=&segment.to;phase=visual_state::phase(segment.begin,segment.end,time);
         if(interval)*interval={leaf,phase};
@@ -196,26 +198,36 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         // authored position/depth and their original perspective division.
         if(a->texture_coordinates==b->texture_coordinates && a->endpoint==b->endpoint)return result;
     }
+    const auto fixed4=endpoint.depth==EffectKey::Depth::fixed4_24;
+    auto *sampler=visual_state::active_scene_sampler;
+    const EffectProjectionProgram *program=nullptr;
+    // The interior uses b's actual projector. A moving sampled camera has
+    // another projector and must not consume the fixed interval program.
+    // Build on the render owner, never on every EE publication.
+    if(reproject && interior && !projectors && selected_segment && sampler) {
+        program=sampler->effect_program(selected_segment,[&] {
+            EffectProjectionProgram prepared;
+            for(unsigned i=0;i<result.count;++i)
+                prepared.prepare(i,endpoint.transforms ? endpoint.transforms->projectors[i] : endpoint.projector,
+                    a->positions[i],b->positions[i],fixed4);
+            return prepared;
+        });
+    }
     for(unsigned i=0;i<result.count;++i) {
         auto &out=result.vertices[i];
-        scene_source::Vector clip{};
+        EffectProjectedPoint projected{};
         if(reproject) {
             if(endpoint.transforms)projector=projectors ? projectors->project(endpoint.transforms->models[i]) :
                 endpoint.transforms->projectors[i];
             const auto point=interior ? visual_state::mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
-            for(unsigned row=0;row<4;++row) {
-                auto sum=projector[0][row]*point[0];sum+=projector[1][row]*point[1];
-                sum+=projector[2][row]*point[2];clip[row]=sum+projector[3][row]*point[3];
-            }
-            if(!scene_source::finite(clip) || !(clip[3]>0))return hold();
-            const auto q=1.0/double(clip[3]);
-            const auto x=std::trunc(double(clip[0])*q*16),y=std::trunc(double(clip[1])*q*16);
-            const auto z=std::trunc(double(clip[2])*q*(endpoint.depth==EffectKey::Depth::fixed4_24 ? 16 : 1));
-            if(x<0 || x>65535 || y<0 || y>65535 || !std::isfinite(z) || z<INT32_MIN || z>INT32_MAX)
-                return hold();
-            out.x=std::uint32_t(x);out.y=std::uint32_t(y);
-            auto depth=std::uint32_t(std::int32_t(z));
-            if(endpoint.depth==EffectKey::Depth::fixed4_24)depth>>=4;
+            if(program && program->prepared(i)) {
+                projected=program->project(i,point,fixed4);++sampler->effect_prepared_points;
+            } else if(sampler)projected=sampler->effect_points.project(projector,point,fixed4);
+            else projected=quantize_effect_clip(effect_clip(projector,point),fixed4);
+            if(!projected.valid)return hold();
+            out.x=projected.x;out.y=projected.y;
+            auto depth=projected.z;
+            if(fixed4)depth>>=4;
             out.z=endpoint.depth==EffectKey::Depth::integer ? depth : depth&0xffffffu;
         }
         if(interior) {
@@ -227,7 +239,7 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
             out.s=std::lerp(before.s,after.s,phase);out.t=std::lerp(before.t,after.t,phase);out.q=std::lerp(before.q,after.q,phase);
         }
         if(reproject && endpoint.texture==EffectKey::Texture::integer_w) {
-            const auto w=std::trunc(double(clip[3]));
+            const auto w=std::trunc(double(projected.w));
             if(w<=0 || w>INT32_MAX)return hold();
             const auto uv=interior ? visual_state::mix(a->texture_coordinates[i],b->texture_coordinates[i],phase) : endpoint.texture_coordinates[i];
             out.s=float(uv[0]/w);out.t=float(uv[1]/w);out.q=float(uv[2]/w);

@@ -2,6 +2,7 @@
 
 #include "at1_scene_camera.hpp"
 #include "at1_effect_sample.hpp"
+#include "at1_effect_projection.hpp"
 #include "at1_published_lease.hpp"
 #include "ps2/at1_scene_trace.hpp"
 #include <algorithm>
@@ -866,6 +867,11 @@ class SceneSampler {
         bool used{};
     };
     Samples<std::shared_ptr<const screen_source::EffectGeometry>,OutputEffect> effects_;
+    struct ProjectionProgram {
+        std::unique_ptr<screen_source::EffectProjectionProgram> value;
+        bool initialized{},used{};
+    };
+    Samples<std::shared_ptr<const screen_source::EffectSegment>,ProjectionProgram> effect_programs_;
     Samples<std::shared_ptr<const ActorCurve>,Timed<ActorSegment::Sample>> actors_;
     using Animation=scene_source::WorldAnimation;
     struct SampledAnimation {
@@ -905,17 +911,21 @@ private:
 public:
     CameraSampler cameras;
     EffectProjectors effect_projectors;
+    screen_source::EffectPointCache effect_points;
+    std::uint64_t effect_prepared_points{};
 
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
         history_=scene_history;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
-        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();
+        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();
+        effect_points.reset();effect_prepared_points=0;
     }
     void reset() {
         cameras.reset();effect_projectors.reset();
         actors_.reset();animations_.reset();skins_.reset();
-        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();
+        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();
+        effect_points.reset();effect_prepared_points=0;
     }
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
@@ -941,6 +951,19 @@ public:
 
     void sample_actor(WorldPose &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time,unsigned opacity) {
         actors_.get(curve).at(time,[&] {return curve->at(time);}).apply(draw,opacity);
+    }
+
+    template<class Build>
+    const screen_source::EffectProjectionProgram *effect_program(
+        const std::shared_ptr<const screen_source::EffectSegment> &segment,Build build) {
+        auto &entry=effect_programs_.get(segment);
+        if(!entry.initialized) {
+            auto value=build();
+            if(value.any())entry.value=std::make_unique<screen_source::EffectProjectionProgram>(std::move(value));
+            entry.initialized=true;
+        }
+        entry.used=true;
+        return entry.value.get();
     }
 
     template<class Build>
