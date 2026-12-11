@@ -49,6 +49,8 @@ python3 -B tests/run_no_game.py --group vulkan --vulkan-sdk build/vulkan-sdk
 
 ## Сквозные retail-сценарии
 
+[Мышь в реальном PLAYER](mouse-player-e2e.md) проверяется отдельно от source-only CI: реальное окно X11, независимые снимки до/после и частные QA-входы.
+
 Задайте `AT1_RETAIL_PLAYER` и `AT1_INSTALLED_GAME_DATA`. Ролику и
 восстановлению передайте `AT1_RETAIL_MOVIE_STATE` (EE9600) и
 `AT1_RETAIL_MOVIE_CARD`. Диалогу нужны `AT1_DIALOGUE_STATE` (EE15000) и
