@@ -182,6 +182,7 @@ typedef enum At1VkFeatureName {
     At1VkFeatureName_DynamicColorState = 0x00030027,
     At1VkFeatureName_OrderedColorAttachmentRead = 0x00030028,
     At1VkFeatureName_IndependentBlend = 0x00030029,
+    At1VkFeatureName_ExactEffectProjection = 0x0003002A,
 
 } At1VkFeatureName;
 
@@ -695,6 +696,7 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_FieldSignedColor = 19,
     At1VkShaderProgram_MaterialColorLocal = 20,
     At1VkShaderProgram_DepthImport = 21,
+    At1VkShaderProgram_EffectProjection = 22,
     /* SDK-only conformance programs; not present in the shipped registry. */
     At1VkShaderProgram_FixtureComputeStep = 1000,
     At1VkShaderProgram_FixtureComputeGrouped = 1001,

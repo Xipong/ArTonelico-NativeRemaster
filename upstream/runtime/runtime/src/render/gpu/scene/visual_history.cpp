@@ -38,7 +38,7 @@ bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> verti
 
 std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> actions,
         std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted,
-        bool transient,bool ordered) {
+        bool transient,bool ordered,std::size_t split) {
     // Interlock never allocates per-shape samples or loops over a fold stack.
     // One contiguous run can share its read-only D32 and publish depth once.
     // Keep a bounded set of publication regions instead of a fold rectangle.
@@ -59,6 +59,7 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         std::uint64_t pixels=0, accepted_pixels=0;
         unsigned members=0;
         for (unsigned j=0;j<max_stack && i+j<actions.size();++j) {
+            if(j && i+j==split)break;
             const auto *next=std::get_if<OwnedScene::Draw>(&actions[i+j]);
             if (!next) break;
             const auto box=sampled[n+j];
@@ -299,7 +300,7 @@ std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const
 }
 
 bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
-    if (a.run.look.ct24_depth_sprite!=b.run.look.ct24_depth_sprite) return false;
+    if (a.run.effect || b.run.effect || a.run.look.ct24_depth_sprite!=b.run.look.ct24_depth_sprite) return false;
     const auto x=screen_sprite_rect(scene,a),y=screen_sprite_rect(scene,b);
     if (!x || !y) return false;
     const bool vertical=x->top==y->top && x->bottom==y->bottom && (x->right==y->left || y->right==x->left);
@@ -320,7 +321,7 @@ bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a
             !l.solid_screen && !l.ct24_sprite && !l.ct24_depth_sprite && !l.surface_rgb && !l.scene_rgba8 &&
             scene.setup_for(draw)[3]==PSMCT24;
     };
-    if (!raw(a) || !raw(b))return false;
+    if (a.run.effect || b.run.effect || !raw(a) || !raw(b))return false;
     const auto *v=scene.raster_vertices().data()+a.run.first_vertex;
     const float left=std::min({v[0].x,v[1].x,v[2].x}),right=std::max({v[0].x,v[1].x,v[2].x});
     const float top=std::min({v[0].y,v[1].y,v[2].y}),bottom=std::max({v[0].y,v[1].y,v[2].y});
@@ -434,9 +435,13 @@ void OwnedScene::prepare_source() const {
     if(geometry_current)return;
     const auto input_vertices=raster_vertices();
     const auto &input_setups=raster_setups();
-    effect_actions=std::count_if(actions.begin(),actions.end(),[](const Action &action) {
-        const auto *draw=std::get_if<Draw>(&action);return draw && bool(draw->run.effect);
-    });
+    effect_ordinals.clear();
+    for(std::size_t i=0,n=0;i<actions.size();++i)
+        if(const auto *draw=std::get_if<Draw>(&actions[i])) {
+            if(draw->run.effect)effect_ordinals.push_back({i,n});
+            ++n;
+        }
+    effect_actions=effect_ordinals.size();
     // Effects own their exact endpoint vertices separately. Their changing
     // coordinates must not invalidate or reupload the entire static Screen
     // buffer at every game tick. Keep stable slots in the shared chart; the
@@ -661,6 +666,8 @@ void OwnedScene::prepare_source() const {
             if (!candidate->vertices || !candidate->setups || !candidate->view)
                 throw std::runtime_error("Cannot upload retained Screen vertices, setups or view");
         }
+        if(!source_raster && effect_actions && g_gpu.field_ordered)
+            candidate->field_admission.assign(admission.begin(),admission.begin()+admitted);
         candidate->fields=plan_held_fields(actions,candidate->bounds,admission.first(admitted),
             bool(source_raster),g_gpu.field_ordered!=nullptr);
         const auto first_other=std::ranges::find_if_not(actions,[&](const Action &action) {
@@ -820,11 +827,19 @@ void OwnedScene::prepare_source() const {
     }
     // Both a held canvas and CT24 Screen feedback read only the destination
     // at the pixel they write. Other action types can observe a wider region.
-    candidate->pixel_local_screen=!source_raster && !effect_actions && candidate->bounded_writers && candidate->fields.empty() &&
+    candidate->pixel_local_screen=!source_raster && candidate->bounded_writers && candidate->fields.empty() &&
         std::ranges::all_of(actions,[&](const Action &action) {
             if (std::holds_alternative<Canvas>(action))return true;
             const auto *draw=std::get_if<Draw>(&action);
-            return draw && !draw->self_source && !draw->run.look.reads_fork_alpha && setup_for(*draw)[3]==PSMCT24;
+            if(!draw || draw->self_source || draw->run.look.reads_fork_alpha || setup_for(*draw)[3]!=PSMCT24)return false;
+            // The moving geometry is now bounded at output time. Only
+            // pixel-local, ordinary Screen effects enter damage repair.
+            if(draw->run.effect) {
+                const auto &look=draw->run.look;
+                return !draw->source && !draw->material && !look.surface_rgb && !look.captured_band &&
+                    !look.zwrite && !look.ztest && !look.two_pass && !look.sloped_depth && !look.live_exact_depth;
+            }
+            return true;
         });
     if (!source_raster) LV.visual_geometry.push_back(candidate);
     publish(std::move(candidate));
@@ -843,6 +858,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
     world_actions=source.world_actions;effect_actions=source.effect_actions;
     sample_actions=source.sample_actions;
+    effect_ordinals=source.effect_ordinals;effect_upload.reset();
     held_vertices.clear(); held_setups.clear(); topology.clear();
     roster_revision=0;
     events_published=false; fixed_lifetimes=true; fixed_publication.reset();

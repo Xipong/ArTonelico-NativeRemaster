@@ -750,7 +750,7 @@ jobs:
           VK_VALIDATION_VALIDATE_SYNC: 1
         run: |
           status=0
-          python -B -m pytest -q tests/rendering/presentation/test_native_rgb_surface_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py || status=1
+          python -B -m pytest -q tests/rendering/presentation/test_native_rgb_surface_vulkan.py tests/rendering/effects/test_surface_compositor_vulkan.py tests/rendering/effects/test_native_effect_geometry_vulkan.py || status=1
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py \
             $MOTION_INDIRECT_CASES $MOTION_SURFACE_CASES native-pc-translation $MOTION_MATERIAL_CASES \
             native-depth-owner partial-replay-snapshots native-pc-transitions scene-fork-liveness \

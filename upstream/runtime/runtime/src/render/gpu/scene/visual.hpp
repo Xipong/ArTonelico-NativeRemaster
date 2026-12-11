@@ -69,10 +69,108 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
     };
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
+    // Divide the dynamic tape into bounded immutable vertex pages. A source
+    // tick can replace every EffectRaster object without invalidating pages
+    // whose compiler inputs and selected vertices remain identical.
+    struct EffectUpload {
+        static constexpr std::size_t page_shapes=32;
+        using Box=scene_snapshot_batch::Rect;
+        struct Entry {
+            std::size_t action{},raster{};
+            std::shared_ptr<const internal::EffectRaster> source;
+            std::uint32_t setup{};
+            screen_source::EffectSample sample;
+            Box scissor{};
+            bool endpoint{};
+            unsigned first{},vertices{};
+            Box bounds{};
+            bool field_triangle{};
+            std::optional<std::uint32_t> translation;
+            std::optional<internal::EffectRaster::Morph> morph;
+            std::optional<screen_source::EffectCameraInput> camera;
+            std::uint32_t projector_index{};
+
+            unsigned gpu_mode() const noexcept {return camera ? 4u : morph ? morph->perspective ? 3u : 2u : translation ? 1u : 0u;}
+            std::uint32_t parameter() const noexcept {return camera ? projector_index : morph ? morph->phase : translation.value_or(0u);}
+            void clear_gpu() noexcept {translation.reset();morph.reset();}
+
+            static Entry select(std::size_t action,std::size_t raster,const Draw &draw,
+                                const screen_source::EffectSample &sample) {
+                const auto &effect=*draw.run.effect;
+                const auto *sc=draw.run.scissor;
+                const auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
+                const auto endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
+                return {action,raster,draw.run.effect,setup,sample,{sc[0],sc[1],sc[2],sc[3]},endpoint};
+            }
+
+            static Entry select_camera(std::size_t action,std::size_t raster,const Draw &draw,
+                    screen_source::EffectCameraInput input) {
+                const auto &key=input.key(*draw.run.effect->geometry);
+                auto entry=select(action,raster,draw,{key.endpoint,key.count});
+                entry.endpoint=false;
+                entry.camera=std::move(input);
+                return entry;
+            }
+
+            bool same_camera_vertices(const Entry &other) const noexcept {
+                return camera && other.camera && source->recipe()==other.source->recipe() &&
+                    screen_source::same_effect_camera_vertices(camera->first(*source->geometry),
+                                                                other.camera->first(*other.source->geometry)) &&
+                    screen_source::same_effect_camera_vertices(camera->last(*source->geometry),
+                                                                other.camera->last(*other.source->geometry));
+            }
+
+            bool same_base(const Entry &other) const noexcept {
+                return source==other.source || (source->recipe()==other.source->recipe() &&
+                    std::ranges::equal(source->authored_vertices,other.source->authored_vertices,
+                        [](const Vtx &a,const Vtx &b){return !std::memcmp(&a,&b,offsetof(Vtx,si));}));
+            }
+
+            // A GPU-translated page contains the exact authored vertices,
+            // independent of the selected output shift. Its receipt still
+            // compares the actual selected sample using matches().
+            bool same_upload(const Entry &other) const noexcept {
+                if(gpu_mode()!=other.gpu_mode())return false;
+                if(!gpu_mode())return matches(other);
+                if(action!=other.action || raster!=other.raster || setup!=other.setup || scissor!=other.scissor)return false;
+                if(camera)return same_camera_vertices(other);
+                if(morph)return morph->segment==other.morph->segment && source->recipe()==other.source->recipe() &&
+                    (!morph->perspective || morph->perspective==other.morph->perspective ||
+                     *morph->perspective==*other.morph->perspective);
+                return same_base(other);
+            }
+
+            bool matches(const Entry &other) const noexcept {
+                if(camera || other.camera)
+                    return action==other.action && raster==other.raster && setup==other.setup &&
+                        scissor==other.scissor && same_camera_vertices(other) &&
+                        std::bit_cast<std::uint32_t>(camera->phase)==std::bit_cast<std::uint32_t>(other.camera->phase) &&
+                        std::bit_cast<std::array<std::uint32_t,16>>(camera->projector)==
+                        std::bit_cast<std::array<std::uint32_t,16>>(other.camera->projector);
+                if(action!=other.action || raster!=other.raster || setup!=other.setup ||
+                   scissor!=other.scissor || endpoint!=other.endpoint ||
+                   !screen_source::same_effect_upload(sample,other.sample))return false;
+                if(source==other.source)return true;
+                if(source->recipe()!=other.source->recipe())return false;
+                // Interior compilation is completely determined by recipe
+                // and sample. The exact endpoint may instead have additional
+                // authored raster rounding. Check its actual upload operands.
+                return !endpoint || std::ranges::equal(source->authored_vertices,other.source->authored_vertices,
+                    [](const Vtx &a,const Vtx &b){return !std::memcmp(&a,&b,offsetof(Vtx,si));});
+            }
+        };
+        struct Page {
+            std::vector<Entry> inputs;
+            Buffer buffer;
+        };
+        std::vector<std::shared_ptr<const Page>> pages;
+    };
     // UI raster is held at its source pose. Persistent world
     // meshes and authored effect states never enter this vertex allocation.
     struct Geometry {
         Buffer vertices,setups,view,metadata;
+        // Renderer-owned weak lookup: the retained scene pins the pages.
+        mutable std::weak_ptr<const EffectUpload> sampled_effects;
         // These immutable upload operands have their own identity, independent
         // of the World/Canvas action roster and the indices of its consumers.
         std::array<float,4> view_words{};
@@ -95,6 +193,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         bool bounded_writers{true},pixel_local_screen{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
+        std::vector<std::uint8_t> field_admission; // frozen inputs for sampled ordered waves
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
         scene_snapshot_batch::Rect prefix_patch{};
         // Share identity only after comparing the frozen operands of a complete
@@ -159,6 +258,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // ordinals. Immutable raster/copy operands need no same-owner resampling.
     mutable std::vector<std::size_t> sample_actions;
     mutable std::size_t effect_actions{};
+    struct EffectOrdinal {std::size_t action,raster;};
+    mutable std::vector<EffectOrdinal> effect_ordinals;
+    mutable std::shared_ptr<const EffectUpload> effect_upload;
     mutable std::vector<std::uint32_t> topology;
     mutable std::uint64_t static_content_key{};
     // Geometry/material resources are prepared at publication. Visual time
@@ -387,6 +489,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RasterStats {
         std::uint64_t passes{},draws{},joined{},snapshot_groups{},snapshot_shapes{},field_groups{},field_shapes{},field_bytes{};
         std::uint64_t binding_creates{},binding_hits{};
+        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{},damage_pixels{},effect_ordered_shapes{},effect_translated_shapes{},effect_morphed_shapes{},effect_perspective_shapes{},effect_camera_shapes{},effect_camera_bytes{},effect_camera_groups{};
         std::array<std::uint64_t,3> copies{},copy_bytes{};
         std::function<void(std::size_t,unsigned,unsigned)> snapshot;
     };
@@ -409,6 +512,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     void actions_changed() {
         paint_owner.lifetime.reset();paint_owner.submitted_output.reset();
         geometry_current=false;
+        effect_upload.reset();effect_ordinals.clear();effect_actions=0;
         fixed_publication.reset();
         fixed_lifetimes=false;
     }
@@ -566,7 +670,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time{};
         ::at1::vulkan_scene::VisualReuse sample;
         std::vector<Canvas::Sample> canvases;
-        std::vector<screen_source::EffectSample> effects;
+        std::vector<EffectUpload::Entry> effects; // exact selected compiler inputs and raster footprint
         WorldSamples worlds;
         std::shared_ptr<const Seed> seed;
         std::shared_ptr<std::atomic_bool> model_capture;
@@ -636,7 +740,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
     }
-    scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
+    scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,const TargetPaint &paint,
+        std::span<const scene_snapshot_batch::Rect> selected_bounds,std::span<const EffectUpload::Entry> effects,
+        std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr,
         RasterStats *stats=nullptr,bool source_seed_current=false,const Execution *execution=nullptr) const;

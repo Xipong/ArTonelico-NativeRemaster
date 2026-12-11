@@ -1,6 +1,8 @@
 #pragma once
 
 #include "at1_scene_camera.hpp"
+#include "at1_effect_sample.hpp"
+#include "at1_effect_projection.hpp"
 #include "at1_published_lease.hpp"
 #include "ps2/at1_scene_trace.hpp"
 #include <algorithm>
@@ -785,6 +787,37 @@ private:
 // Parts of one actor and separate resource bindings can reference the same
 // live owner. Pin its publication at first use for the entire output, across
 // reuse probes, visibility, geometry recording and the camera receipt.
+// Camera projection and model products are pure functions of their matrix
+// bits. Many native effects (and the vertices of a strip) share these values.
+// A small bounded cache avoids multiplying the same matrices per primitive.
+class EffectProjectors {
+    using Bits=std::array<std::uint32_t,16>;
+    static Bits bits(const Matrix &m) noexcept {return std::bit_cast<Bits>(m);}
+    struct Model {Bits key;Matrix product;};
+    std::optional<Bits> view_,projection_;
+    Matrix camera_{};
+    std::array<Model,4> models_{};
+    unsigned count_{},next_{};
+public:
+    void reset() noexcept {view_.reset();projection_.reset();count_=next_=0;}
+    void select(const Camera &camera) {
+        const auto v=bits(camera.view),p=bits(camera.projection);
+        if(view_==v && projection_==p)return;
+        view_=v;projection_=p;
+        camera_=scene_camera::multiply(camera.projection,camera.view);
+        count_=next_=0;
+    }
+    const Matrix &project(const Matrix &model) {
+        const auto key=bits(model);
+        for(unsigned i=0;i<count_;++i)if(models_[i].key==key)return models_[i].product;
+        const auto at=next_;
+        models_[at]={key,scene_camera::multiply(camera_,model)};
+        if(count_<models_.size())++count_;
+        next_=(next_+1)%models_.size();
+        return models_[at].product;
+    }
+};
+
 class SceneSampler {
     inline static std::atomic<std::uint64_t> next_observation_{};
     std::uint64_t observation_{};
@@ -837,6 +870,24 @@ class SceneSampler {
         WorldSample value;
     };
     std::unordered_map<const WorldDraw *,DrawObservation> draw_observations_;
+    // Unlike immutable actor coefficients, an effect can see a newly
+    // published curve or camera at the same timestamp in the next output.
+    struct OutputEffect {
+        screen_source::EffectCameraSample value;
+        std::int64_t time{};
+        bool used{},authored{};
+    };
+    Samples<std::shared_ptr<const screen_source::EffectGeometry>,OutputEffect> effects_;
+    struct ProjectionProgram {
+        std::unique_ptr<screen_source::EffectProjectionProgram> value;
+        bool initialized{},phase_initialized{},used{};
+    };
+    Samples<std::shared_ptr<const screen_source::EffectSegment>,ProjectionProgram> effect_programs_;
+    struct PerspectiveProgram {
+        std::shared_ptr<const screen_source::EffectPerspectiveKeys> value;
+        bool initialized{},used{};
+    };
+    Samples<std::shared_ptr<const screen_source::EffectSegment>,PerspectiveProgram> effect_perspectives_;
     Samples<std::shared_ptr<const ActorCurve>,Timed<ActorSegment::Sample>> actors_;
     using Animation=scene_source::WorldAnimation;
     struct SampledAnimation {
@@ -875,6 +926,9 @@ private:
     SceneHistory history_{SceneHistory::visual};
 public:
     CameraSampler cameras;
+    EffectProjectors effect_projectors;
+    screen_source::EffectPointCache effect_points;
+    std::uint64_t effect_prepared_points{},effect_coefficient_points{};
 
     // One identity covers the reuse proof and recording of this output.
     // A later output always observes again, even at the same game time.
@@ -886,14 +940,16 @@ public:
         end_draw_observations();
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
-        uvs_.begin();memberships_.begin();observations_.begin();
+        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
+        effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
     void reset() {
         observation_=0;
-        cameras.reset();
+        cameras.reset();effect_projectors.reset();
         end_draw_observations();
         actors_.reset();animations_.reset();skins_.reset();
-        uvs_.reset();memberships_.reset();observations_.reset();
+        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
+        effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
 
     void end_draw_observations() noexcept {draw_observations_.clear();}
@@ -936,6 +992,54 @@ public:
 
     void sample_actor(WorldPose &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time,unsigned opacity) {
         actors_.get(curve).at(time,[&] {return curve->at(time);}).apply(draw,opacity);
+    }
+
+    template<class Build>
+    const screen_source::EffectProjectionProgram *effect_program(
+        const std::shared_ptr<const screen_source::EffectSegment> &segment,bool phase_requested,Build build) {
+        auto &entry=effect_programs_.get(segment);
+        const bool rows=!entry.initialized;
+        const bool coefficients=phase_requested && !entry.phase_initialized;
+        if(rows || coefficients) {
+            // Irregular output phases cannot consume a dyadic proof at all.
+            // Delay that work until a compatible phase actually asks for it.
+            if(entry.value)build(*entry.value,rows,coefficients);
+            else {
+                screen_source::EffectProjectionProgram value;
+                build(value,rows,coefficients);
+                if(value.any())entry.value=std::make_unique<screen_source::EffectProjectionProgram>(std::move(value));
+            }
+            entry.initialized=true;
+            entry.phase_initialized|=coefficients;
+        }
+        entry.used=true;
+        return entry.value.get();
+    }
+
+    template<class Build>
+    std::shared_ptr<const screen_source::EffectPerspectiveKeys> effect_perspective(
+        const std::shared_ptr<const screen_source::EffectSegment> &segment,Build build) {
+        auto &entry=effect_perspectives_.get(segment);
+        if(!entry.initialized) {
+            if(auto value=build())entry.value=std::make_shared<const screen_source::EffectPerspectiveKeys>(*value);
+            entry.initialized=true;
+        }
+        entry.used=true;
+        return entry.value;
+    }
+
+    template<class Build>
+    const screen_source::EffectCameraSample &effect(
+        const std::shared_ptr<const screen_source::EffectGeometry> &source,
+        std::int64_t time,Build build,bool authored=false) {
+        auto &entry=effects_.get(source);
+        if(!entry.used || entry.time!=time || entry.authored!=authored) {
+            entry.value=build();
+            entry.time=time;
+            entry.authored=authored;
+            entry.used=true;
+        }
+        return entry.value;
     }
 
     template<class Channel>
