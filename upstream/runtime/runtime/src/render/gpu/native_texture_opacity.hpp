@@ -76,6 +76,11 @@ class AtlasOpacity {
         return bounds;
     }
 public:
+    std::size_t retention_charge() const noexcept {
+        if(!program_)return 0;
+        return std::size_t(program_->tile_count())*sizeof(std::uint32_t)+
+            qmap_alpha_support::Image::retention_limit(width_,height_);
+    }
     void bind(const std::shared_ptr<const texture_program::Pixels> &program,
               texture_program::Mapping mapping,pc_material::AlphaRange alpha,
               const std::shared_ptr<TextureSupportCache> &cache) {

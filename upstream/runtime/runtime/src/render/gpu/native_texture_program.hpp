@@ -112,8 +112,12 @@ public:
         last_=nullptr;retained_bytes_=0;entries_resolved_=builds_=hits_=0;
     }
     Mapping acquire(const std::shared_ptr<const native_image::Palette> &palette,
-                    unsigned format,unsigned first,unsigned texa,bool aem) {
-        if(!palette)return mapping(nullptr,format,first,texa,aem);
+                    unsigned format,unsigned first,unsigned texa,bool aem,bool *reused=nullptr) {
+        if(reused)*reused=false;
+        if(!palette) {
+            if(reused)*reused=true;
+            return mapping(nullptr,format,first,texa,aem);
+        }
         if(!native_image::palette_format(format) || first>=512)
             throw std::runtime_error("Invalid native palette mapping");
         auto contents=palette->contents.lock();
@@ -122,6 +126,7 @@ public:
         const auto alpha=narrow ? (texa&65535u)|(unsigned(aem)<<16) : 0u;
         if(last_ && last_->key.same(owner,first,alpha,narrow)) {
             ++hits_;
+            if(reused)*reused=true;
             return {last_->colors,texa&255u,(texa>>8)&255u,aem};
         }
         auto &set=sets_[Key::hash(owner.get(),first,alpha,narrow)&(set_count-1)];
@@ -129,6 +134,7 @@ public:
             auto &entry=set.ways[i];
             if(entry.colors && entry.key.same(owner,first,alpha,narrow)) {
                 ++hits_;set.victim=i^1u;last_=&entry;
+                if(reused)*reused=true;
                 return {entry.colors,texa&255u,(texa>>8)&255u,aem};
             }
         }
@@ -393,10 +399,13 @@ public:
         entries_.clear();cursor_={};oldest_=newest_=nullptr;retained_bytes_=0;
         scanned_texels_=builds_=hits_=0;
     }
-    std::shared_ptr<const Pixels> acquire(const native_image::Image &image,unsigned width,unsigned height) {
+    std::shared_ptr<const Pixels> acquire(const native_image::Image &image,unsigned width,unsigned height,bool *reused=nullptr) {
+        if(reused)*reused=false;
         const Key key{image.pixels,{image.width,image.height,image.format,width,height}};
         if(const auto prior=entries_.find(key);prior!=entries_.end()) {
-            if(auto program=prior->second.live.lock()) {++hits_;touch(prior->second,program);return program;}
+            if(auto program=prior->second.live.lock()) {
+                ++hits_;if(reused)*reused=true;touch(prior->second,program);return program;
+            }
             entries_.erase(prior);
         }
         prune();

@@ -8,6 +8,8 @@
 
 // Measure work at the real Vulkan API boundary, not cache entries or handles.
 static std::uint64_t allocation_calls{}, uploaded_bytes{};
+static std::uint64_t release_calls{};
+static bool fail_allocation{},fail_upload{};
 // The decoder must produce the same integer pixels on devices without BC.
 static bool disable_bc{};
 extern "C" At1VkBool __real_at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName);
@@ -26,6 +28,7 @@ extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device, const At1VkTe
 extern "C" At1VkBool __real_at1VkUploadRgba8MipChain(At1VkDevice, At1VkTexture, uint32_t, const At1VkRgba8MipData*);
 extern "C" At1VkBool __wrap_at1VkUploadRgba8MipChain(At1VkDevice device, At1VkTexture texture,
     uint32_t count, const At1VkRgba8MipData *mips) {
+    if(std::exchange(fail_upload,false))return false;
     const auto ok=__real_at1VkUploadRgba8MipChain(device,texture,count,mips);
     if(ok) for(uint32_t i=0;i<count;++i) uploaded_bytes += mips[i].wordCount*sizeof(uint32_t);
     return ok;
@@ -37,7 +40,13 @@ extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const
     auto desc=*input;
     desc.usage |= At1VkTextureUsage_CopySrc;
     ++allocation_calls;
+    if(std::exchange(fail_allocation,false))return nullptr;
     return __real_at1VkDeviceCreateTexture(device,&desc);
+}
+extern "C" void __real_at1VkTextureRelease(At1VkTexture);
+extern "C" void __wrap_at1VkTextureRelease(At1VkTexture texture) {
+    ++release_calls;
+    __real_at1VkTextureRelease(texture);
 }
 
 namespace {
@@ -82,6 +91,21 @@ struct Fixture {
         require(bool(texture.images[0]),"native source publication");
         return texture;
     }
+    source::Texture indexed(std::uint64_t object,unsigned width,unsigned height,unsigned salt,
+                            const std::shared_ptr<const source::Palette> &palette) {
+        std::vector<std::uint8_t> indices(std::size_t(width)*height);
+        for(std::size_t i=0;i<indices.size();++i)indices[i]=std::uint8_t((i*37)^salt);
+        source::Texture texture;
+        texture.width=width;texture.height=height;texture.palette=palette;
+        texture.images[0]=images.upload({object},{width,height,0x13},indices);
+        return texture;
+    }
+    auto palette(unsigned salt=0) {
+        std::array<std::uint32_t,512> entries{};
+        for(unsigned i=0;i<entries.size();++i)entries[i]=((i%3 ? 128u : 0u)<<24)|((i*0x10203u+salt)&0xffffffu);
+        std::bitset<512> valid;valid.set();
+        return images.intern_palette(entries,valid);
+    }
     auto replacement(unsigned width,unsigned height,std::uint32_t color) {
         auto value=std::make_shared<at1::hd::Image>();
         value->width=width;value->height=height;value->format=4;
@@ -102,6 +126,119 @@ struct Fixture {
             decoder.acquire_replacement(replacement(2048,2048,0x80010000u+i),false);
     }
 };
+
+void retained_preparations() {
+    Fixture f;
+    auto colors=f.palette();
+    std::array<source::Texture,64> inputs;
+    std::array<std::uint64_t,64> identities{};
+    for(unsigned i=0;i<inputs.size();++i)inputs[i]=f.indexed(i+1,16,16,i,colors);
+    const auto uploads=uploaded_bytes,allocations=allocation_calls;
+    // Two frame handoffs establish repeated source/palette use. Each draw is
+    // released before the next frame and none is sampled by a recorder.
+    for(unsigned frame=0;frame<2;++frame)for(unsigned i=0;i<inputs.size();++i)
+        identities[i]=f.decoder.prepare(inputs[i])->content_id;
+    const auto before=f.decoder.preparation_work();
+    for(unsigned frame=0;frame<32;++frame)for(unsigned i=0;i<inputs.size();++i) {
+        const auto draw=f.decoder.prepare(inputs[i]);
+        require(draw->content_id==identities[i] && draw->alpha==hw::pc_material::AlphaRange{0,128,true},
+            "frame handoff reconstructed an identical native preparation");
+    }
+    const auto after=f.decoder.preparation_work();
+    require(after.recipes==before.recipes && after.palette_programs==1 && after.palette_entries==256 &&
+            after.scanned_texels==64*256 && after.expanded_texels==0 &&
+            after.recipe_hits-before.recipe_hits==32*64 && after.retained_recipe_bytes<=(8u<<20),
+        "warm frame preparation repeated source, palette or recipe work");
+    require(uploaded_bytes==uploads && allocation_calls==allocations && f.decoder.cache_usage().bytes==0,
+        "CPU recipe retention charged, allocated or uploaded sampled storage");
+    std::weak_ptr<const source::Palette> old_publication=colors;
+    auto old_draw=f.decoder.prepare(inputs[0]);
+    const auto original=*source::decode(*inputs[0].images[0],colors.get(),0,false,16,16);
+    const auto replacement=f.palette(73);
+    for(auto &input:inputs)input.palette=replacement;
+    colors.reset();
+    require(old_publication.expired(),"CPU recipes pinned obsolete logical palette publications");
+    for(auto &input:inputs)f.decoder.prepare(input);
+    for(unsigned i=0;i<32;++i)f.decoder.prepare(f.native(1000+i,1,1,0x80000000u+i));
+    require(f.decoder.preparation_work().recipe_retirements>=inputs.size(),
+        "retired palette recipes outlived their bounded observation sweep");
+    require(pixels(f.gpu,f.decoder.image(old_draw))==original,
+        "palette retirement changed the pixels of a retained unsampled draw");
+    std::printf("prepared-frames: recipes=%llu palette_programs=%llu reused=%llu cpu_bytes=%llu\n",
+        (unsigned long long)after.recipes,(unsigned long long)after.palette_programs,
+        (unsigned long long)(after.recipe_hits-before.recipe_hits),(unsigned long long)after.retained_recipe_bytes);
+}
+
+void preparation_budget() {
+    Fixture f;
+    auto gpu_source=f.native(900,8,8,0x80554433u);
+    std::weak_ptr<hw::DecodedTexture> gpu_owner=f.decoder.acquire(gpu_source);
+    const auto colors=f.palette();
+    std::vector<source::Texture> inputs;
+    std::weak_ptr<hw::DecodedTexture> evicted;
+    std::shared_ptr<hw::DecodedTexture> live;
+    const auto uploads=uploaded_bytes,allocations=allocation_calls;
+    for(unsigned i=0;i<128;++i) {
+        inputs.push_back(f.indexed(i+1,128,128,i,colors));
+        auto value=f.decoder.prepare(inputs.back());
+        f.decoder.prepare(inputs.back()); // an actual live recipe reuse admits it
+        if(!i)evicted=value;
+        if(i==1)live=value;
+    }
+    const auto work=f.decoder.preparation_work();
+    require(work.recipe_evictions && work.retained_recipe_bytes<=(8u<<20) && evicted.expired(),
+        "CPU recipe pressure failed to release its oldest cache-only owner");
+    require(!gpu_owner.expired() && allocation_calls==allocations && uploaded_bytes==uploads,
+        "CPU recipe pressure evicted or materialized GPU storage");
+    const auto reference=*source::decode(*inputs[1].images[0],colors.get(),0,false,128,128);
+    require(pixels(f.gpu,f.decoder.image(live))==reference,
+        "CPU eviction invalidated a still-required draw's source program");
+    const auto before=f.decoder.preparation_work().retained_recipe_bytes;
+    auto oversized=f.indexed(1000,2048,2048,7,colors);
+    std::weak_ptr<hw::DecodedTexture> oversized_owner;
+    {
+        auto draw=f.decoder.prepare(oversized);oversized_owner=draw;
+        f.decoder.prepare(oversized);
+    }
+    require(oversized_owner.expired() && f.decoder.preparation_work().retained_recipe_bytes==before,
+        "oversized CPU recipe displaced the bounded warm working set");
+}
+
+void preparation_cancellation() {
+    Fixture f;
+    auto input=f.indexed(1,8,8,3,f.palette());
+    const auto reference=*source::decode(*input.images[0],input.palette.get(),0,false,8,8);
+    auto draw=f.decoder.prepare(input);
+    f.decoder.prepare(input);
+    std::weak_ptr<hw::DecodedTexture> canceled=draw;
+    const auto uploaded=uploaded_bytes,released=release_calls;
+    fail_allocation=true;
+    bool threw=false;
+    try {f.decoder.image(draw);} catch(const std::runtime_error &) {threw=true;}
+    require(threw && !draw->texture && f.decoder.preparation_work().retained_recipe_bytes==0 &&
+            uploaded_bytes==uploaded && release_calls==released,
+        "failed GPU allocation retained a CPU-owned promotion or released a nonexistent image");
+    require(f.decoder.prepare(input)==draw && f.decoder.preparation_work().retained_recipe_bytes==0,
+        "preparing a failed promotion readmitted expanded mip storage into CPU retention");
+    draw.reset();
+    require(canceled.expired(),"cancelled promotion remained pinned by CPU retention");
+    draw=f.decoder.prepare(input);
+    fail_upload=true;threw=false;
+    try {f.decoder.image(draw);} catch(const std::runtime_error &) {threw=true;}
+    const auto expanded=f.decoder.preparation_work().expanded_texels;
+    require(threw && !draw->texture && draw->upload && uploaded_bytes==uploaded &&
+            release_calls==released+1 && f.decoder.preparation_work().retained_recipe_bytes==0,
+        "failed upload leaked its allocated image or poisoned the prepared owner");
+    require(f.decoder.prepare(input)==draw && f.decoder.preparation_work().retained_recipe_bytes==0,
+        "a source lookup after failed upload reinstated CPU retention");
+    require(pixels(f.gpu,f.decoder.image(draw))==reference &&
+            f.decoder.preparation_work().expanded_texels==expanded && uploaded_bytes==uploaded+256,
+        "upload retry repeated expansion or changed retained source pixels");
+    std::weak_ptr<hw::DecodedTexture> promoted=draw;
+    draw.reset();input={};f.images.release({1});
+    f.native_pressure();
+    require(promoted.expired(),"promoted image survived GPU LRU eviction through CPU retention");
+}
 
 void deferred_sampling() {
     Fixture f;
@@ -660,6 +797,9 @@ int main(int argc,char **argv) {
     if(test=="native-leases")native_leases();
     else if(test=="deferred-sampling")deferred_sampling();
     else if(test=="texture-program")retained_texture_program();
+    else if(test=="prepared-frames")retained_preparations();
+    else if(test=="prepared-budget")preparation_budget();
+    else if(test=="prepared-cancellation")preparation_cancellation();
     else if(test=="retired-storage"){retired_sampled_storage();same_layout_retirement();
         republished_source_keeps_warm_storage();lower_mip_retirement();}
     else if(test=="replacement-leases")replacement_leases();
