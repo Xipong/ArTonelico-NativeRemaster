@@ -358,7 +358,7 @@ public:
     ReplayParameterSlab(At1VkDevice device,At1VkEncoder encoder,At1VkBufferUsage usage,
                         std::span<SceneBuffer> cache,const char *label,WorldVertexPages *vertex_pages=nullptr)
         :device_(device),encoder_(encoder),usage_(usage),cache_(cache),label_(label),vertex_pages_(vertex_pages),
-         recording_(vertex_pages ? identity() : 0) {}
+         recording_(vertex_pages ? at1VkEncoderGetRecordingId(encoder) : 0) {}
     ReplayParameterSlab(const ReplayParameterSlab &)=delete;
 
     bool fits_page(std::uint64_t bytes) {
