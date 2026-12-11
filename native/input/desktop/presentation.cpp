@@ -1,3 +1,5 @@
+#include "at1_pointer_trace.hpp"
+#include <cstdio>
 // Seal immutable action images, apply present acknowledgements and publish geometry.
 #include "coordinator.hpp"
 #include "desktop_pointer.hpp"
@@ -184,6 +186,18 @@ void Coordinator::publish_geometry(const MenuImage &author) {
 void Coordinator::flush(SourceRam ram) {
     presentation_.drain([&](auto ready) {
     for (auto &[source, result, ack_frame] : ready) {
+        if (::at1::pointer_trace::enabled()) {
+            const auto *g=result.geometry.get();
+            std::fprintf(stderr,"[at1-pointer-ee-ack] frame=%llu source=%llu owner=%u source_owner=%u epoch=%llu revision=%llu shown=%u viewport=%u geometry=%llu geometry_owner=%u geometry_epoch=%llu geometry_revision=%llu current=%u\n",
+                static_cast<unsigned long long>(frame_),static_cast<unsigned long long>(ack_frame),
+                unsigned(owner_),source?unsigned(source->owner):0u,
+                static_cast<unsigned long long>(epoch_),static_cast<unsigned long long>(environment_.revision()),
+                unsigned(result.shown),unsigned(result.viewport_matches),
+                static_cast<unsigned long long>(g?g->identity.source:0),g?g->identity.owner:0,
+                static_cast<unsigned long long>(g?g->identity.epoch:0),
+                static_cast<unsigned long long>(g?g->identity.viewport:0),
+                unsigned(g && transport_.image_current(result.geometry)));
+        }
         if (!result.shown || (source && (source->epoch != epoch_ || source->owner != owner_))) continue;
         if (owner_==Owner::pc_page && recover_system(ack_frame,result.viewport_matches)) continue;
         if (!source) {
@@ -462,6 +476,14 @@ void Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
     // the existing collection token FIRST; do not begin/reset the next interval.
     refresh(ram,false);
     if (presentation_.has_acknowledged())flush(ram);
+    if (::at1::pointer_trace::enabled()) {
+        const auto &ticket=::at1::presented_geometry::active;
+        std::fprintf(stderr,"[at1-pointer-ee-submit] frame=%llu collection=%llu owner=%u enabled=%u clock=%u viewport=%u revision=%llu ticket=%llu parts=%u\n",
+            static_cast<unsigned long long>(frame),static_cast<unsigned long long>(collection_token_),
+            unsigned(owner_),unsigned(enabled_),unsigned(clock_ok(frame)),unsigned(viewport_matches),
+            static_cast<unsigned long long>(environment_.revision()),
+            static_cast<unsigned long long>(ticket.identity.source),::at1::presented_geometry::parts);
+    }
     if (!enabled_ || !clock_ok(frame) || frame<=last_submitted_ || collection_token_!=frame) { revoke(); return; }
 
     last_submitted_=frame;
