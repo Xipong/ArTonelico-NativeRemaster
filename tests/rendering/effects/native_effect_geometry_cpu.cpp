@@ -1,0 +1,141 @@
+#include "at1_effect_geometry.hpp"
+#include <cassert>
+#include <iostream>
+
+using namespace ps2;
+using namespace ps2::screen_source;
+using scene_source::Matrix;
+using scene_source::Vector;
+constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+
+static Draw shape(std::uint64_t frame,float x,float z=1) {
+    Draw draw;draw.frame=frame;draw.count=3;draw.topology=scene_source::WorldTopology::triangles;
+    for(unsigned i=0;i<3;++i) {
+        draw.vertices[i].x=unsigned(16*(x+i)/z);draw.vertices[i].y=unsigned(16*(8+i)/z);
+        draw.vertices[i].z=400;draw.vertices[i].rgba=0x80808080u;
+    }
+    return draw;
+}
+static EffectGeometry key(std::uint64_t owner,std::uint64_t lifetime,std::int64_t time,float x,float w=1) {
+    EffectGeometry value;value.owner=owner;value.lifetime=lifetime;value.time={1,time};
+    value.projector=identity;
+    for(unsigned i=0;i<3;++i)value.positions[i]={x+i,8.f+i,400.f*w,w};
+    return value;
+}
+
+static void local_motion_and_lifetime() {
+    scene_source::visual_epoch=1;
+    constexpr auto tick=scene_source::nominal_tick_ns;
+    const auto lifetime=effect_lifetime::begin(17);
+    auto first=shape(1,10),last=shape(2,30,2);
+    publish_effect_geometry(first,key(17,lifetime,0,10));
+    publish_effect_geometry(last,key(17,lifetime,tick,30,2));
+    assert(sample_effect(*first.effect_geometry,0).vertices==first.vertices);
+    assert(sample_effect(*last.effect_geometry,tick).vertices==last.vertices);
+    const auto middle=sample_effect(*first.effect_geometry,tick/2);
+    // Interpolate homogeneous geometry before perspective division. A linear
+    // blend of endpoint screen X would be 200, instead of this 213.
+    assert(middle.vertices[0].x==213 && middle.vertices[0].x!=(160+240)/2);
+    for(unsigned step=1;step<8;++step) {
+        const auto time=tick*step/8;
+        const auto sample=sample_effect(*last.effect_geometry,time);
+        const auto t=double(time)/tick;
+        assert(std::abs(int(sample.vertices[0].x)-int(16*(10+20*t)/(1+t)))<=1);
+    }
+    effect_lifetime::retire(17);
+    const auto reborn=effect_lifetime::begin(17);
+    assert(reborn!=lifetime);
+    auto replacement=shape(3,60);
+    publish_effect_geometry(replacement,key(17,reborn,2*tick,60));
+    assert(sample_effect(*replacement.effect_geometry,3*tick/2).vertices==replacement.vertices);
+    assert(sample_effect(*first.effect_geometry,tick/2)==middle);
+    auto cut=shape(8,70);
+    publish_effect_geometry(cut,key(17,reborn,8*tick,70));
+    assert(sample_effect(*cut.effect_geometry,7*tick).vertices==cut.vertices);
+    ++scene_source::world_epoch;
+    assert(effect_lifetime::current(17)!=reborn);
+}
+
+static scene_source::Camera camera(std::int64_t time,unsigned sample,float eye_x) {
+    scene_source::Camera c;c.identity=11;c.generation=12;c.sample=sample;c.time={1,time};
+    c.axes={Vector{1,0,0,0},Vector{0,1,0,0},Vector{0,0,1,0}};
+    c.eye={eye_x,0,0,1};c.bias_zoom={0,0,1,0};
+    c.view=scene_camera::view_from_pose(c.axes,c.eye,c.bias_zoom);c.projection=identity;
+    return c;
+}
+
+static void camera_and_vertex_models() {
+    const auto a=camera(0,1,0),b=camera(1000,2,10);
+    auto curve=std::make_shared<const visual_state::CameraCurve>(a,b,false);
+    auto state=std::make_shared<scene_source::VisualWorldState>();state->time=b.time;state->camera=curve;
+    auto draw=shape(1,20);
+    auto value=key(0,0,0,20);value.camera=state;value.source_camera=a;
+    auto transforms=std::make_shared<EffectTransforms>();
+    for(unsigned i=0;i<3;++i) {
+        transforms->models[i]=identity;transforms->models[i][3][0]=float(i*2);
+        transforms->projectors[i]=transforms->models[i];
+        draw.vertices[i].x+=32*i;
+    }
+    value.transforms=transforms;
+    publish_effect_geometry(draw,value);
+    assert(sample_effect(*draw.effect_geometry,0).vertices==draw.vertices);
+    const auto middle=sample_effect(*draw.effect_geometry,500);
+    for(unsigned i=0;i<3;++i)assert(middle.vertices[i].x==16*(15+3*i));
+    // Endpoint and original source recording must stay independent of the
+    // latest camera curve that the presenter can already observe.
+    assert(sample_effect(*draw.effect_geometry,500,true).vertices==draw.vertices);
+    auto detached=value;detached.camera.reset();
+    auto fixed=draw;publish_effect_geometry(fixed,detached);
+    assert(sample_effect(*fixed.effect_geometry,500).vertices==draw.vertices);
+}
+
+static void stq_and_depth() {
+    auto draw=shape(1,20);auto value=key(0,0,0,20);
+    const auto a=camera(0,1,0),b=camera(1000,2,5);
+    auto state=std::make_shared<scene_source::VisualWorldState>();state->time=b.time;
+    state->camera=std::make_shared<const visual_state::CameraCurve>(a,b,false);
+    value.camera=state;value.source_camera=a;value.texture=EffectKey::Texture::integer_w;
+    for(unsigned i=0;i<3;++i) {value.positions[i][3]=2.75f;value.texture_coordinates[i]={3,5,7,0};}
+    publish_effect_geometry(draw,value);
+    const auto sample=sample_effect(*draw.effect_geometry,500);
+    assert(sample.vertices[0].s==1.5f && sample.vertices[0].t==2.5f && sample.vertices[0].q==3.5f);
+    // Degenerate camera-space inputs hold the exact original primitive.
+    value.positions[0][3]=0;publish_effect_geometry(draw,value);
+    assert(sample_effect(*draw.effect_geometry,500).vertices==draw.vertices);
+}
+
+static void stationary_attributes_preserve_source_geometry() {
+    constexpr auto tick=scene_source::nominal_tick_ns;
+    for(unsigned mode=0;mode<2;++mode) {
+        const auto owner=41+mode;
+        const auto lifetime=effect_lifetime::begin(owner);
+        auto first=shape(1,20),last=shape(2,20);
+        auto before=key(owner,lifetime,0,20),after=key(owner,lifetime,tick,20);
+        before.texture=after.texture=mode ? EffectKey::Texture::integer_w : EffectKey::Texture::literal;
+        for(unsigned i=0;i<3;++i) {
+            // The authored VU endpoint is the rounding oracle. Give it values
+            // different from a fresh host projection, including its STQ.
+            auto &a=first.vertices[i],&b=last.vertices[i];
+            ++a.x;++a.y;++a.z;b=a;
+            a.rgba=0x20202020u;b.rgba=0x60606060u;a.fog=20;b.fog=60;
+            a.u=20;b.u=60;a.v=40;b.v=80;
+            a.s=1.25f;b.s=2.25f;a.t=2.5f;b.t=4.5f;a.q=.5f;b.q=1.5f;
+            before.texture_coordinates[i]={3,5,7,0};after.texture_coordinates[i]={5,9,11,0};
+        }
+        publish_effect_geometry(first,before);publish_effect_geometry(last,after);
+        assert(sample_effect(*last.effect_geometry,0).vertices==first.vertices);
+        assert(sample_effect(*last.effect_geometry,tick).vertices==last.vertices);
+        const auto middle=sample_effect(*last.effect_geometry,tick/2);
+        for(unsigned i=0;i<3;++i) {
+            const auto &v=middle.vertices[i],&source=first.vertices[i];
+            assert(v.x==source.x && v.y==source.y && v.z==source.z);
+            assert(v.rgba==0x40404040u && v.fog==40 && v.u==40 && v.v==60);
+            assert(v.s==1.75f && v.t==3.5f && v.q==1.f);
+        }
+    }
+}
+
+int main() {
+    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();
+    std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";
+}
