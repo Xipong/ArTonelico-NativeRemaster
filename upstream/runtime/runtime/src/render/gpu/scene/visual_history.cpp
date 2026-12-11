@@ -66,11 +66,13 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
             if (!box.area() || box.area()>max_samples-pixels || !admitted[n+j]) break;
             if (ordered) {
                 auto next=publication;
-                next.include(box);
-                // Including a ninth separate cluster can collapse the bounded
-                // region set. Split before that collapse expands depth work
-                // beyond the admitted raster area. Every accepted prefix is
-                // usable, including a single draw, so no suffix is rescanned.
+                // A ninth isolated region requires extra pixels. Only
+                // search for a padded pair if earlier draws overlap enough
+                // to leave room in the admitted raster area.
+                if (!next.try_include(box)) {
+                    if (publication.area()>=pixels) break;
+                    next.include(box);
+                }
                 if (next.area()>pixels+box.area()) break;
                 publication=next;
             }
@@ -196,6 +198,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         const bool same_lifetime=!resumes && prior!=LV.visual_roster.end() && !new_birth &&
             (prior->second.world.lifetime->retirement()>game_ns ||
              prior->second.world.lifetime->explicit_retirement);
+        auto since=game_ns;
         if(!same_lifetime) {
             world->initialize_lifetime();
             // A local part or a freshly resumed roster joins at this
@@ -205,7 +208,8 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 world->lifetime=std::make_shared<WorldLifetime>(life.epoch,game_ns,
                     life.retirement(),false,life.explicit_retirement);
             }
-            world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,{}});
+            world->resources.reset();
+            world->prior_memberships.reset();
             // An owner can return within the clock's history.
             // Retain its earlier non-overlapping interval and chart, rather
             // than rewriting the previous birth/death into the new one.
@@ -224,23 +228,33 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         } else {
             const auto &previous=prior->second.world;
             world->lifetime=previous.lifetime;
-            world->resources=previous.resources;
+            const auto cutoff=game_ns-visual_history_ns;
             world->prior_memberships=previous.prior_memberships;
-            if(!world->resources || !same_resource(*world->object,*world->resources->value)) {
-                // Copy only the short resource event chain. Each event owns
-                // immutable mesh/material allocations, not an earlier scene.
-                std::vector<const WorldResourceEvent *> retained;
-                for(auto event=world->resources.get();event;event=event->previous.get()) {
-                    retained.push_back(event);
-                    if(event->activation_ns<=game_ns-visual_history_ns)break;
+            if(world->prior_memberships && world->prior_memberships->back().life->retirement()<cutoff)
+                world->prior_memberships.reset();
+
+            // Repeated seals at one timestamp replace the current value.
+            // Earlier readers retain their immutable scene. Never extend the
+            // history for an empty interval or pin expired rows on stable draws.
+            const bool changed=!same_resource(*world->object,*previous.object);
+            if(!changed)since=prior->second.resource_since;
+            const bool append=changed && prior->second.resource_since<game_ns;
+            const auto &past=previous.resources;
+            if(!append && (!past || past->front().until_ns>cutoff))world->resources=past;
+            else {
+                std::span<const PastResource> kept;
+                if(past)kept={std::ranges::upper_bound(*past,cutoff,{},&PastResource::until_ns),past->end()};
+                if(kept.empty() && !append)world->resources.reset();
+                else {
+                    auto history=std::make_shared<PastResources>();
+                    history->reserve(kept.size()+append);
+                    history->assign(kept.begin(),kept.end());
+                    if(append)history->push_back({previous.object,game_ns});
+                    world->resources=std::move(history);
                 }
-                std::shared_ptr<const WorldResourceEvent> history;
-                for(auto it=retained.rbegin();it!=retained.rend();++it)
-                    history=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{(*it)->value,(*it)->activation_ns,std::move(history)});
-                world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,std::move(history)});
             }
         }
-        LV.visual_roster.insert_or_assign(key,SceneWork::VisualRosterEntry{*world,i,revision});
+        LV.visual_roster.insert_or_assign(key,SceneWork::VisualRosterEntry{*world,i,revision,since});
     }
     for(std::size_t i=0;i<actions.size();++i) if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
         if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");

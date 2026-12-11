@@ -4752,88 +4752,77 @@ void field_coverage_bench(bool moving_tail=false,bool moving_masks=false) {
     at1VkFinishQueueTiming(g_device);
 }
 
-void interlock_depth_publication(auto &sync) {
-    using Sync=std::remove_reference_t<decltype(sync)>;
-    if constexpr (requires(typename Sync::CachedGroup &cache) {
-        sync.prepare_interlock();
-        sync.sync_raster_depth(At1VkEncoder{},At1VkTexture{},At1VkTexture{},scene_snapshot_batch::Rect{},cache);
-    }) {
-        initialize(PSMCT24,width,height,PSMZ16);
-        need(sync.prepare_interlock(),"prepare depth publication without requiring fragment interlock");
-        SceneSurfaceValue seed;
-        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
-        constexpr std::array<unsigned,4> pattern{0,1,32767,65535};
+void interlock_depth_publication_pixels() {
+    auto &sync=native_depth_sync;
+    initialize(PSMCT24,width,height,PSMZ16);
+    need(sync.prepare_interlock(),"prepare depth publication without requiring fragment interlock");
+    SceneSurfaceValue seed;
+    seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+    constexpr std::array<unsigned,4> pattern{0,1,32767,65535};
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        seed.color.push_back(background);seed.integer.push_back(pattern[x%pattern.size()]);
+        seed.depth.push_back(std::bit_cast<unsigned>((123.25f+float(y))*depth_unit));
+    }
+    scene_restore_surface_values({std::move(seed)});
+    const auto surface=scene_read_surface(fixture_color);
+    need(surface && surface.integer,"retain imported raw and raster depth for publication test");
+    NativeDepthSync::CachedGroup cache;
+    constexpr scene_snapshot_batch::Rect first{11,7,19,17},second{20,15,31,19};
+    // Restoring a surface does not select it as the current draw target.
+    // Encode the read queued above, then publish against retained views.
+    hw::scene_prepare();
+    auto encoder=at1VkBeginEncoding(g_device);
+    hw::scene_encode(encoder,~0u);
+    sync.sync_raster_depth(encoder,surface.integer,surface.depth,first,cache);
+    const auto published=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
+    const auto contains=[](auto box,unsigned x,unsigned y) {
+        return x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h;
+    };
+    const auto check=[&](const Pixels &pixels,bool switched) {
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-            seed.color.push_back(background);seed.integer.push_back(pattern[x%pattern.size()]);
-            seed.depth.push_back(std::bit_cast<unsigned>((123.25f+float(y))*depth_unit));
+            const auto at=y*width+x;
+            const auto raw=pattern[x%pattern.size()];
+            const float expected=switched && contains(second,x,y) ? 65535.f :
+                contains(first,x,y) ? float(raw) : 123.25f+float(y);
+            need(pixels.color[at]==background && pixels.exact[at]==raw && pixels.depth[at]==expected*depth_unit,
+                "bounded publication changes only D32 inside its rectangle and preserves raw Z and fractional surroundings");
         }
-        scene_restore_surface_values({std::move(seed)});
-        const auto surface=scene_read_surface(fixture_color);
-        need(surface && surface.integer,"retain imported raw and raster depth for publication test");
-        typename Sync::CachedGroup cache;
-        constexpr scene_snapshot_batch::Rect first{11,7,19,17},second{20,15,31,19};
-        // Restoring a surface does not select it as the current draw target.
-        // Encode the read queued above, then publish against retained views.
-        hw::scene_prepare();
-        auto encoder=at1VkBeginEncoding(g_device);
-        hw::scene_encode(encoder,~0u);
-        sync.sync_raster_depth(encoder,surface.integer,surface.depth,first,cache);
-        const auto published=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
-        const auto contains=[](auto box,unsigned x,unsigned y) {
-            return x>=box.x && x<box.x+box.w && y>=box.y && y<box.y+box.h;
-        };
-        const auto check=[&](const Pixels &pixels,bool switched) {
-            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-                const auto at=y*width+x;
-                const auto raw=pattern[x%pattern.size()];
-                const float expected=switched && contains(second,x,y) ? 65535.f :
-                    contains(first,x,y) ? float(raw) : 123.25f+float(y);
-                need(pixels.color[at]==background && pixels.exact[at]==raw && pixels.depth[at]==expected*depth_unit,
-                    "bounded publication changes only D32 inside its rectangle and preserves raw Z and fractional surroundings");
-            }
-        };
-        check(published,false);
-        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-        desc.size={width,height,1};desc.format=At1VkTextureFormat_R32Uint;
-        desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_ColorAttachment;
-        using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
-        Texture replacement(at1VkDeviceCreateTexture(g_device,&desc),at1VkTextureRelease);
-        need(bool(replacement),"allocate replacement publication source");
-        encoder=at1VkBeginEncoding(g_device);
-        auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        attachment.view=replacement.get();attachment.clearValue.r=65535;
-        attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
-        auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        pass_desc.colorAttachmentCount=1;pass_desc.colorAttachments=&attachment;
-        const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
-        need(pass,"clear replacement raw depth");at1VkRenderPassEnd(pass);
-        sync.sync_raster_depth(encoder,replacement.get(),surface.depth,second,cache);
-        sync.sync_raster_depth(encoder,replacement.get(),surface.depth,{},cache);
-        const auto prior=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
-        check(prior,true);
-        if constexpr(requires(std::span<const scene_snapshot_batch::Rect> regions) {
-            sync.sync_raster_depth_regions(encoder,replacement.get(),surface.depth,regions,cache);
-        }) {
-            constexpr std::array<scene_snapshot_batch::Rect,3> regions{{{2,2,4,3},{},{57,39,4,3}}};
-            encoder=at1VkBeginEncoding(g_device);
-            sync.sync_raster_depth_regions(encoder,replacement.get(),surface.depth,regions,cache);
-            sync.sync_raster_depth_regions(encoder,replacement.get(),surface.depth,{},cache);
-            const auto sparse=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
-            need(sparse.color==prior.color && sparse.exact==prior.exact,"sparse depth publication preserves color and R32");
-            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-                const auto at=y*width+x;
-                const auto expected=contains(regions[0],x,y) || contains(regions[2],x,y) ?
-                    65535.f*depth_unit : prior.depth[at];
-                need(sparse.depth[at]==expected,"sparse publication preserves every gap, including fractional depth");
-            }
-            std::puts("PASS sparse interlock depth publication: disjoint regions, empty inputs and unchanged fractional gaps.");
-        }
-        std::puts("PASS interlock depth publication: bounded raw-to-D32, exact zero/max Z16, fractional surroundings, source replacement and empty region.");
-    } else std::puts("SKIP interlock depth publication: baseline has no publication helper.");
+    };
+    check(published,false);
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    desc.size={width,height,1};desc.format=At1VkTextureFormat_R32Uint;
+    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_ColorAttachment;
+    using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+    Texture replacement(at1VkDeviceCreateTexture(g_device,&desc),at1VkTextureRelease);
+    need(bool(replacement),"allocate replacement publication source");
+    encoder=at1VkBeginEncoding(g_device);
+    auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    attachment.view=replacement.get();attachment.clearValue.r=65535;
+    attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
+    auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    pass_desc.colorAttachmentCount=1;pass_desc.colorAttachments=&attachment;
+    const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
+    need(pass,"clear replacement raw depth");at1VkRenderPassEnd(pass);
+    sync.sync_raster_depth(encoder,replacement.get(),surface.depth,second,cache);
+    sync.sync_raster_depth(encoder,replacement.get(),surface.depth,{},cache);
+    const auto prior=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
+    check(prior,true);
+    constexpr std::array<scene_snapshot_batch::Rect,3> regions{{{2,2,4,3},{},{57,39,4,3}}};
+    encoder=at1VkBeginEncoding(g_device);
+    sync.sync_raster_depth_regions(encoder,replacement.get(),surface.depth,regions,cache);
+    sync.sync_raster_depth_regions(encoder,replacement.get(),surface.depth,{},cache);
+    const auto sparse=read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
+    need(sparse.color==prior.color && sparse.exact==prior.exact,"sparse depth publication preserves color and R32");
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        const auto at=y*width+x;
+        const auto expected=contains(regions[0],x,y) || contains(regions[2],x,y) ?
+            65535.f*depth_unit : prior.depth[at];
+        need(sparse.depth[at]==expected,"sparse publication preserves every gap, including fractional depth");
+    }
+    std::puts("PASS sparse interlock depth publication: disjoint regions, empty inputs and unchanged fractional gaps.");
+    std::puts("PASS interlock depth publication: bounded raw-to-D32, exact zero/max Z16, fractional surroundings, source replacement and empty region.");
 }
-
-void interlock_depth_publication_pixels() {interlock_depth_publication(native_depth_sync);}
 
 void field_feedback_extrapolated_pixels() {
     struct LayerValue { unsigned color,z; int dx,dy; };
@@ -4842,14 +4831,13 @@ void field_feedback_extrapolated_pixels() {
         {0x400082e7u,425,-3,8}, {0xb4ffff00u,424,7,-2},
         {0xd304d020u,425,4,0}, {0x000b91cdu,426,-1,-3},
     };
-    const auto pipelines=field_feedback_pipelines(g_gpu);
-    const std::array saved{pipelines[0] ? *pipelines[0] : nullptr,pipelines[1] ? *pipelines[1] : nullptr};
+    const std::array saved{g_gpu.field_feedback_ordered,g_gpu.field_feedback_stock};
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S})
     for (const bool fractional:{false,true}) {
         const auto run=[&](bool enabled,bool stock=true) {
             initialize(format,width,height,zfmt);
-            if (pipelines[0])*pipelines[0]=enabled ? saved[0] : nullptr;
-            if (pipelines[1])*pipelines[1]=enabled && stock ? saved[1] : nullptr;
+            g_gpu.field_feedback_ordered=enabled ? saved[0] : nullptr;
+            g_gpu.field_feedback_stock=enabled && stock ? saved[1] : nullptr;
             if (fractional) {
                 SceneSurfaceValue seed;
                 seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
@@ -4920,15 +4908,14 @@ void field_feedback_extrapolated_pixels() {
         std::printf("PASS Field extrapolated feedback format=%u zfmt=%u fractional=%u ordered=%u; signed overlap, FB_ONLY, occlusion and later attachment depth\n",
             format,zfmt,unsigned(fractional),unsigned(saved[0] && !fractional));
     }
-    if(pipelines[0])*pipelines[0]=saved[0];
-    if(pipelines[1])*pipelines[1]=saved[1];
+    g_gpu.field_feedback_ordered=saved[0];
+    g_gpu.field_feedback_stock=saved[1];
 }
 
 void field_local_feedback_pixels() {
     initialize(PSMCT24,width,height,PSMZ16S);
     const auto local_pipeline=g_gpu.field_ordered_read_only;
-    const auto interlock=field_color_interlock_pipeline(g_gpu);
-    const auto interlock_pipeline=interlock ? *interlock : nullptr;
+    const auto interlock_pipeline=g_gpu.field_color_interlock;
     if (!local_pipeline && !interlock_pipeline) {
         need(!at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead),
              "expected Field destination-color pipeline on this device");
@@ -4947,7 +4934,7 @@ void field_local_feedback_pixels() {
         const auto run=[&](bool local) {
             initialize(PSMCT24,width,height,PSMZ16S);
             g_gpu.field_ordered_read_only=local ? local_pipeline : nullptr;
-            if(interlock)*interlock=local ? interlock_pipeline : nullptr;
+            g_gpu.field_color_interlock=local ? interlock_pipeline : nullptr;
             auto current=effect;
             current.zwrite=variant==Case::write_depth;
             auto item=recipe(current,PSMCT24,14,PSMZ16S);
@@ -4975,7 +4962,7 @@ void field_local_feedback_pixels() {
              "signed Field test must shade visible pixels and retain its occluder");
     }
     g_gpu.field_ordered_read_only=local_pipeline;
-    if(interlock)*interlock=interlock_pipeline;
+    g_gpu.field_color_interlock=interlock_pipeline;
     std::cout<<"PASS Field destination color matches snapshots for overlapping, clipped, masked and Z-writing effects.\n";
 }
 

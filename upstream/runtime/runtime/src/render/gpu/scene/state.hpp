@@ -449,6 +449,7 @@ struct SceneWork {
         OwnedScene::World world;
         std::size_t ordinal{};
         std::uint64_t seen{};
+        std::int64_t resource_since{};
     };
     std::map<std::pair<std::uint64_t,std::uint64_t>,VisualRosterEntry> visual_roster;
     struct CanvasRosterEntry {

@@ -302,21 +302,23 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             return {event.ink,event.bounds};
         }
     };
-    struct WorldResourceEvent {
+    // The current resource lives on the draw itself. Only a change within
+    // the sampling window needs a history, ordered by exclusive end time.
+    struct PastResource {
         std::shared_ptr<const WorldInstance> value;
-        std::int64_t activation_ns{};
-        std::shared_ptr<const WorldResourceEvent> previous;
+        std::int64_t until_ns{};
     };
+    using PastResources=std::vector<PastResource>;
     using WorldLifetime=visual_state::WorldLifetime;
     struct World {
         std::shared_ptr<const WorldInstance> object;
-        std::shared_ptr<const WorldResourceEvent> resources;
+        std::shared_ptr<const PastResources> resources;
         // Membership is an independently published owner channel. Every
         // composition holding this instance observes its exact death event.
         std::shared_ptr<WorldLifetime> lifetime;
         struct Membership {
             std::shared_ptr<WorldLifetime> life;
-            std::shared_ptr<const WorldResourceEvent> resources;
+            std::shared_ptr<const PastResources> resources;
             std::shared_ptr<const WorldInstance> object;
         };
         std::shared_ptr<const std::vector<Membership>> prior_memberships;
@@ -332,7 +334,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         };
         Selection select(std::int64_t time,bool authored_only=false) const {
             if(authored_only)return authored ? Selection{object.get(),object.get()} : Selection{};
-            auto event=resources.get();
+            auto past=resources.get();
             auto author=object.get();
             if(lifetime && !visual_state::world_visible(lifetime,time)) {
                 if(!prior_memberships)return {};
@@ -340,11 +342,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                     return visual_state::world_visible(entry.life,time);
                 });
                 if(prior==prior_memberships->end())return {};
-                event=prior->resources.get();
+                past=prior->resources.get();
                 author=prior->object.get();
             }
-            while(event && time<event->activation_ns && event->previous)event=event->previous.get();
-            return {event ? event->value.get() : author,author};
+            if(past && time<past->back().until_ns) {
+                const auto event=std::ranges::upper_bound(*past,time,{},&PastResource::until_ns);
+                return {event->value.get(),author};
+            }
+            return {author,author};
         }
         void initialize_lifetime(bool fixed=false) {
             if(lifetime && (fixed || !lifetime->fixed_source))return;

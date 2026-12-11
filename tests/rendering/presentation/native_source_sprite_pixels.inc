@@ -40,8 +40,7 @@ static void physical_world_operands() {
     need(operand(moved,2)!=original && operand(identical,2)==original,"a different sampled pose repaints World");
     need(operand(camera,2)!=original && operand(first,2)==original,"a new camera repaints World");
     auto current=publish(*node,[](auto &value){value.texture=std::make_shared<DecodedTexture>();});
-    current.resources=std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{
-        current.object,4,std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{node,0,{}})});
+    current.resources=std::make_shared<const OwnedScene::PastResources>(OwnedScene::PastResources{{node,4}});
     need(operand(current,3)==original && operand(current,4)!=original,
         "a decoded texture revision takes effect at its own publication time");
     const auto rigid=publish(*current.object,[](auto &value){
@@ -228,6 +227,28 @@ static void hse_chart_events() {
     need(old_canvas.sample(549) && new_canvas.sample(549) && !new_canvas.sample(550) &&
          !new_canvas.sample(599) && new_canvas.sample(600),
          "Canvas history retains its earlier sample and the physical gap");
+    // Keep an older sealed scene alive while the same owner changes
+    // repeatedly at a single game time. Only that reader may pin its cel.
+    std::weak_ptr<const WorldInstance> superseded;
+    {
+        guest=part(1,10,9,0,128);
+        superseded=guest;
+        const auto pinned=field(650);
+        for(unsigned i=0;i<32;++i) {
+            guest=part(1,11+i,float(i),0,128);
+            const auto revised=field(650);
+            OwnedScene::Execution prior(revised,649),now(revised,650);
+            need(prior.world(0).node==returning.object.get() && now.world(0).node==guest.get(),
+                "same-time edits leave the preceding resource interval unchanged");
+        }
+        OwnedScene::Execution reader(pinned,650);
+        need(reader.world(0).node==superseded.lock().get(),"a held scene keeps its own cel");
+    }
+    need(superseded.expired(),"the roster must release superseded same-time resources");
+    const auto settled=field(650+visual_history_ns);
+    const auto &stable=std::get<OwnedScene::World>(settled.actions[0]);
+    need(!stable.resources && !stable.prior_memberships && stable.select(650).node==guest.get(),
+         "a stable seal drops expired resources and membership history");
     const auto widgets=[&](std::int64_t time,unsigned pieces) {
         OwnedScene scene;scene.continuity=2;
         for(unsigned i=0;i<pieces;++i)for(unsigned owner:{1u,2u})

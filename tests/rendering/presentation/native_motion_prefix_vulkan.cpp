@@ -32,21 +32,6 @@ extern std::function<void(std::uint64_t,bool,bool,desktop_input::GeometryReceipt
 
 namespace {
 bool measure_world{};
-// The same harness also builds against the baseline before Field acquired
-// these pipelines. Keep the optional production fields in a dependent context.
-auto field_feedback_pipelines(auto &gpu) {
-    if constexpr (requires { gpu.field_feedback_ordered; gpu.field_feedback_stock; })
-        return std::array{&gpu.field_feedback_ordered,&gpu.field_feedback_stock};
-    else return std::array<At1VkRenderPipeline *,2>{};
-}
-auto field_color_interlock_pipeline(auto &gpu) {
-    if constexpr (requires { gpu.field_color_interlock; })return &gpu.field_color_interlock;
-    else return static_cast<At1VkRenderPipeline *>(nullptr);
-}
-auto sprite_interlock_pipeline(auto &gpu) {
-    if constexpr (requires { gpu.sprite_ordered_pipeline; })return &gpu.sprite_ordered_pipeline;
-    else return static_cast<At1VkRenderPipeline *>(nullptr);
-}
 bool drew_field_full_feedback{};
 std::uint64_t interlock_storage_draws{};
 std::uint64_t sprite_interlock_draws{};
@@ -640,14 +625,10 @@ static bool drew_general_map_feedback{},drew_local_field_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (!state || !state->pipeline) return;
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
-    const auto color_interlock=field_color_interlock_pipeline(gpu);
-    const bool field_color=color_interlock && *color_interlock && state->pipeline==*color_interlock;
-    const auto sprite_interlock=sprite_interlock_pipeline(gpu);
-    const bool sprite=sprite_interlock && *sprite_interlock && state->pipeline==*sprite_interlock;
+    const bool field_color=state->pipeline==gpu.field_color_interlock;
+    const bool sprite=state->pipeline==gpu.sprite_ordered_pipeline;
     sprite_interlock_draws+=sprite;
-    bool field_feedback=false;
-    for (const auto pipeline:field_feedback_pipelines(gpu))
-        field_feedback|=pipeline && *pipeline && state->pipeline==*pipeline;
+    const bool field_feedback=state->pipeline==gpu.field_feedback_ordered || state->pipeline==gpu.field_feedback_stock;
     interlock_storage_draws+=sprite || state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
         (field_feedback || state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.map_ordered_stock ||
          state->pipeline==gpu.unlit_ordered_pipeline || state->pipeline==gpu.unlit_ordered_stock));
@@ -3677,11 +3658,10 @@ int main(int argc,char **argv) try {
     if (mode=="native-interlock-capabilities") {
         auto info=AT1_VK_DEVICE_INFO_INIT;
         need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"query benchmark device identity");
-        const auto field=field_feedback_pipelines(hw::g_gpu);
         std::printf("INTERLOCK_CAPS device_type=%u vendor_id=%u device_id=%u api_version=%u interlock=%u local_read=%u map_pipeline=%u field_pipeline=%u screen_pipeline=%u\n",
             unsigned(info.deviceType),info.vendorID,info.deviceID,info.apiVersion,
             unsigned(at1VkDeviceHasOrderedFragmentInterlock(g_device)),unsigned(hw::g_gpu.map_ordered_local),
-            unsigned(bool(hw::g_gpu.map_ordered_pipeline)),unsigned(field[0] && *field[0]),unsigned(bool(hw::g_gpu.field_ordered)));
+            unsigned(bool(hw::g_gpu.map_ordered_pipeline)),unsigned(bool(hw::g_gpu.field_feedback_ordered)),unsigned(bool(hw::g_gpu.field_ordered)));
         return 0;
     }
     if (check_unlit_triangles) {
