@@ -36,6 +36,95 @@ struct SampledCamera {
 };
 }
 
+// Numerical execution is independent of every output image that it probes.
+// Values are addressed by the immutable action ordinal; they borrow resources
+// from this scene and own only a selected pose/camera and sampled coefficients.
+struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
+    static constexpr auto absent=std::numeric_limits<std::size_t>::max();
+    struct WorldValue {
+        const WorldInstance *node{};
+        std::variant<std::monostate,scene_source::Camera,scene_source::WorldSample> value;
+        // The evaluator writes directly into value. Every later consumer
+        // borrows this one view, including the final consume-only suffix.
+        std::optional<SampledWorld> sampled;
+        mutable std::size_t model{absent};
+        bool source_program{};
+        WorldValue()=default;
+        WorldValue(WorldValue &&) noexcept;
+        WorldValue(const WorldValue &)=delete;
+        WorldValue &operator=(const WorldValue &)=delete;
+        void clear() noexcept {
+            sampled.reset();value.emplace<std::monostate>();
+            node=nullptr;model=absent;source_program=false;
+        }
+        const SampledWorld &sample() const;
+    };
+    using EffectValue=screen_source::EffectCameraSample;
+    const OwnedScene &scene;
+    const bool physical,authored_samples;
+    std::unique_ptr<visual_state::SceneSampler> local_sampler;
+    visual_state::SceneSampler *sampler{};
+    template<class Value>
+    class SampleValues {
+        // A failed reuse probe usually observes only the opening World
+        // actions. Grow stable storage for those observations, not for the
+        // whole scene, and keep pages for the next execution.
+        static constexpr std::size_t page_size=16;
+        std::vector<std::unique_ptr<std::array<Value,page_size>>> pages_;
+        std::size_t size_{};
+    public:
+        bool empty() const noexcept {return !size_;}
+        std::size_t size() const noexcept {return size_;}
+        std::size_t capacity() const noexcept {return pages_.size()*page_size;}
+        Value &operator[](std::size_t index) const noexcept {
+            return (*pages_[index/page_size])[index%page_size];
+        }
+        Value &emplace_back() {
+            if(size_==capacity())pages_.push_back(std::make_unique<std::array<Value,page_size>>());
+            return (*this)[size_++];
+        }
+        void push_back(Value value) {emplace_back()=std::move(value);}
+        void clear() noexcept {
+            if constexpr(std::is_same_v<Value,WorldValue>)
+                for(std::size_t i=0;i<size_;++i)(*this)[i].clear();
+            size_=0;
+        }
+    };
+    struct Storage {
+        struct Index {std::size_t observation{},value{};};
+        std::vector<Index> world_indices;
+        std::size_t observation{1};
+        SampleValues<WorldValue> worlds;
+        SampleValues<WorldModelUniform> models;
+        SampledModelCamera model_camera;
+        WorldValue transient;
+        WorldModelUniform transient_model;
+        void clear() noexcept {
+            if(!++observation) {world_indices.clear();observation=1;}
+            worlds.clear();models.clear();
+            model_camera={};transient.clear();
+        }
+        std::size_t capacity_bytes() const noexcept {
+            return world_indices.capacity()*sizeof(Index)+worlds.capacity()*sizeof(WorldValue)+
+                models.capacity()*sizeof(WorldModelUniform);
+        }
+    };
+    mutable std::unique_ptr<Storage> storage;
+    mutable Work sampled_work;
+    Work work() const noexcept override {return sampled_work;}
+    Storage &workspace() const;
+    Execution(const OwnedScene &,std::int64_t,bool physical=false);
+    ~Execution() override;
+    const WorldValue &world(std::size_t action,bool sample_pose=true,bool retain=true) const;
+    const WorldModelUniform &model(const WorldValue &) const;
+    const EffectValue &effect(const std::shared_ptr<const screen_source::EffectGeometry> &) const;
+    std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(
+        const ::at1::vulkan_scene::VisualScene &,const ::at1::vulkan_scene::VisualTarget &) const override;
+    bool record_at(At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &) const override;
+    bool record_over(const ::at1::vulkan_scene::VisualScene &,At1VkEncoder,
+        const ::at1::vulkan_scene::VisualTarget &) const override;
+};
+
 // A new EE publication may acquire a fresh instance for the same rigid draw
 // while its preceding image is in flight. Compare the retained raster inputs
 // separately from the local pose and camera sampled at presentation time.
@@ -65,41 +154,20 @@ struct PhysicalWorldOperand {
     bool operator==(const PhysicalWorldOperand &) const = default;
 };
 
-// A room's mutable camera channel can publish at the same timestamp. Keep
-// the exact observation used to choose a cached visual background for its
-// subsequent raster and presentation receipt.
-struct PrefixWorldSample {
-    const scene_source::WorldDraw *author{};
-    const scene_source::WorldPose *pose{};
-    const scene_source::WorldModelState *program{};
-    std::unique_ptr<scene_source::WorldSample> evaluated;
-    scene_source::Camera camera;
-    bool camera_driven{};
-    SampledWorld sample() const {
-        SampledWorld result(*author,evaluated ? *evaluated : *pose,camera,evaluated.get());
-        result.program=program;result.camera_driven=camera_driven;
-        return result;
-    }
-};
-
 std::optional<PhysicalWorldOperand> physical_world_operand(
-        OwnedScene::WorldPose &pose,const OwnedScene::World &world,const Gen &target,std::int64_t time,const auto &room_outside,
-        const PhysicalWorldOperand *prior=nullptr,std::vector<PrefixWorldSample> *samples=nullptr,
-        bool physical=false,bool authored_samples=false) {
-    if (time<0 || !world.object || !world.visible(time,authored_samples)) return {};
-    const auto &node=world.resource_at(time,authored_samples);
+        const OwnedScene::Execution &execution,std::size_t action,const Gen &target,const auto &room_outside,
+        const PhysicalWorldOperand *prior=nullptr) {
+    const auto &world=std::get<OwnedScene::World>(execution.scene.actions[action]);
+    if (execution.time_ns<0 || !world.object) return {};
+    const auto &observed=execution.world(action,false);
+    if(!observed.node)return {};
+    const auto &node=*observed.node;
     if (!node.mesh || !node.mesh->source || !node.material || node.sampled_surface ||
         !node.source.object.geometry) return {};
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
-    const auto sample=OwnedScene::sample_world(pose,world,node,time,physical);
-    if (samples) {
-        auto &saved=samples->emplace_back();
-        saved.author=&sample.author;saved.pose=&node.source.object;
-        saved.program=sample.program;saved.camera=sample.camera;saved.camera_driven=sample.camera_driven;
-        if (&sample.pose!=saved.pose) saved.evaluated=std::make_unique<scene_source::WorldSample>(pose.sampled);
-    }
+    const auto &sample=execution.world(action).sample();
     // A culled member contributes no samples to any attachment. The recording
     // shares this exact sampled aperture with the remaining World actions.
     if(room_outside(node.source,sample))return PhysicalWorldOperand{};
@@ -118,18 +186,18 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     const auto &texture=material.replacement ? material.replacement->texture : node.sampled_texture();
     if ((material.replacement || node.source.native_image) && !texture) return {};
     std::optional<WorldDrawParameters> evaluated;
-    const auto &parameters=sampled_world_uniform(evaluated,node,sample,target,physical);
+    const auto &parameters=sampled_world_uniform(evaluated,node,sample,target,execution.physical);
     const auto &camera=sample.camera;
     // A pose can change the compiled coverage/depth recipe even when it
     // keeps the same material. Snapshot the chosen recipe by value.
     std::shared_ptr<const WorldModelUniform> program;
     static const WorldModelUniform field{};
     if (sample.program) {
-        const auto current=world_model_uniform(sample.model());
+        const auto &current=execution.model(observed);
         program=prior && prior->program && *prior->program==current ? prior->program :
             std::make_shared<const WorldModelUniform>(current);
     }
-    const auto &plan=world_pc_material(node,sample,parameters,program ? *program : field,physical);
+    const auto &plan=world_pc_material(node,sample,parameters,program ? *program : field,execution.physical);
     return PhysicalWorldOperand{node.mesh,node.material,texture,parameters,
         {camera.view,camera.projection},plan.material,node.scissor,std::move(program)};
 }
@@ -181,7 +249,6 @@ struct PhysicalPrefixCache {
         Key key;
         Planes restore;
         bool capture{};
-        std::vector<PrefixWorldSample> samples;
     };
     struct Capture {
         Key key;
@@ -199,8 +266,10 @@ struct PhysicalPrefixCache {
     std::uint64_t restores{},captures{};
     bool previous_probe{};
 
-    Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time,const auto &room_outside,
-                     bool visual,const PhysicalPrefixCache &other) {
+    Selection select(const OwnedScene::Execution &execution,const Gen &target,const auto &room_outside,
+                     const PhysicalPrefixCache &other) {
+        const auto &scene=execution.scene;
+        const bool visual=!execution.physical;
         // Three copies can cost more than a short batch. Bound speculative
         // storage and only capture a substantial World layer after it recurs.
         constexpr unsigned minimum_worlds=8;
@@ -219,7 +288,6 @@ struct PhysicalPrefixCache {
         const auto kind=opening->source.object.source.kind;
         const bool room=kind==scene_source::qmap_rectangle || kind==scene_source::qmap_quad;
         if (visual && !room && !opening->source.object.program)return {};
-        std::vector<PrefixWorldSample> samples;
         auto key=std::make_shared<PhysicalPrefixKey>();
         key->base=physical_paint_base(scene);
         const auto raster=std::span(scene.raster_vertices());
@@ -249,24 +317,18 @@ struct PhysicalPrefixCache {
         const auto full_size=std::size_t(it-first_world);
         const bool comparable=same_start(previous);
         const auto opening_size=comparable ? minimum_worlds : full_size;
-        const bool authored_samples=!visual || scene.authored_only();
-        // Observation-only probes cannot yield a replay plan. Only retain a
-        // sampled pose when this draw could supply a restored or new capture.
-        auto *capture_samples=room && (cached || (comparable && !previous_probe)) ? &samples : nullptr;
         if (!cached)key->world.reserve(opening_size);
-        OwnedScene::WorldPose pose;
         std::size_t restored=0;
         for (auto action=first_world;action!=it;++action) {
             const auto index=std::size_t(action-first_world);
             const auto &prior=cached ? cached->key : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
-            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,
-                room_outside,value,capture_samples,!visual,authored_samples);
+            auto operand=physical_world_operand(execution,std::size_t(action-scene.actions.begin()),target,room_outside,value);
             if (!operand)break;
             if(cached && cached->key->world[index]==*operand) {
                 if(++restored==cached->key->world.size()) {
                     ++restores;
-                    return {cached->key,cached->planes,false,std::move(samples)};
+                    return {cached->key,cached->planes,false};
                 }
                 continue;
             }
@@ -307,7 +369,7 @@ struct PhysicalPrefixCache {
             if(matched>=minimum_worlds && std::ranges::count_if(visible,draws)>=minimum_worlds) {
                 key->world.resize(matched);
                 previous=key;
-                return {std::move(key),{},true,std::move(samples)};
+                return {std::move(key),{},true};
             }
         }
         previous=std::move(key);

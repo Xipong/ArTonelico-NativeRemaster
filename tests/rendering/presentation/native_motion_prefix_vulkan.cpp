@@ -1135,6 +1135,90 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             scene->actions.emplace_back(OwnedScene::World{node});
             return scene;
         };
+        // A physical reader first probes the submitted visual image. Its
+        // authored animation differs, so it must replay with the same sampled
+        // coefficients. Count the actual animation provider, not a mock of
+        // the reuse decision, and verify RGBA8, R32Uint and D32 independently.
+        {
+            struct Clip final : scene_source::WorldAnimation {
+                mutable unsigned evaluations{};
+                scene_source::Matrix basis;
+                float shift{};
+                bool sample(std::int64_t time,unsigned,scene_source::Matrix &world,
+                            scene_source::Matrix &normal) const override {
+                    ++evaluations;
+                    world=normal=basis;
+                    if(time>=200)world[3][0]=shift;
+                    return true;
+                }
+            };
+            auto clip=std::make_shared<Clip>();
+            clip->basis=identity;clip->shift=shift;
+            auto animated=std::make_shared<WorldInstance>(*node);
+            animated->source.object.animation=clip;
+            reset_world_preparation(*animated);
+            auto scene=make_scene();
+            scene->source_time_ns=200;scene->layout_generation=77;
+            scene->actions.front()=OwnedScene::World{animated};
+            auto display=make_gen(width,height,width,height);
+            const auto prior=visual::VisualTarget::retain({77,width,height},display->id,
+                display->color,display->depth,0xffffffu);
+            auto encoder=at1VkBeginEncoding(g_device);
+            need(scene->record_at(100,encoder,*prior),"paint the earlier animation sample");
+            expect_pixels(read(encoder,*display,LV.replay_scratch.planes->depth_owner.get()),
+                expected_pose(source.tint,0),"earlier visual sample matches its authored triangle");
+            scene->recording_submitted(*prior);
+            auto bank=make_gen(width,height,width,height);
+            bank->defer_visual(scene);
+            clip->evaluations=0;
+            encoder=at1VkBeginEncoding(g_device);
+            paint_source_bank(encoder,*bank,true);
+            need(clip->evaluations==1,
+                 "failed source restore and physical replay share one animation observation");
+            expect_pixels(read(encoder,*bank),expected_pose(source.tint,shift),
+                "failed source restore paints every authored RGBA, R32 and D32 sample");
+
+            // Several old targets can miss before one output is recorded.
+            // Every comparison and that output consume the same observation.
+            auto selected=scene->sample_at(200);
+            clip->evaluations=0;
+            need(!selected->reuse_recording(*scene,*prior) &&
+                 !selected->reuse_recording(*scene,*prior),"two old images reject the moved animation");
+            auto moved=make_gen(width,height,width,height);
+            const auto current=visual::VisualTarget::retain({77,width,height},moved->id,
+                moved->color,moved->depth,0xffffffu);
+            encoder=at1VkBeginEncoding(g_device);
+            need(selected->record_at(encoder,*current),"record the already observed visual sample");
+            const auto work=selected->work();
+            need(clip->evaluations==1 && work.world_requests==3 && work.world_evaluations==1 &&
+                 work.retained_worlds==1,"two failed probes and replay evaluate one World once");
+            expect_pixels(read(encoder,*moved,LV.replay_scratch.planes->depth_owner.get()),
+                expected_pose(source.tint,shift),"one observation supplies exact visual attachment pixels");
+            scene->recording_submitted(*current);
+            selected.reset();
+            clip->evaluations=0;
+            auto fresh=scene->sample_at(200);
+            need(fresh->reuse_recording(*scene,*current).has_value() && clip->evaluations==1,
+                 "another output at the same time starts a fresh numerical observation");
+            fresh.reset();
+
+            // Prefix selection also inspects World values. The opening is
+            // read once for the exact key and borrowed by all eight draws.
+            auto prefix=make_scene();
+            prefix->layout_generation=77;
+            prefix->actions.assign(8,OwnedScene::World{animated});
+            auto physical=make_gen(width,height,width,height);
+            const auto target=visual::VisualTarget::retain({77,width,height},physical->id,
+                physical->color,physical->depth,0xffffffu);
+            reset_physical_prefix();
+            clip->evaluations=0;
+            encoder=at1VkBeginEncoding(g_device);
+            need(prefix->record(200,encoder,*target,physical.get()),"record the sampled physical World prefix");
+            need(clip->evaluations==8,"prefix selection and raster evaluate each World exactly once");
+            expect_pixels(read(encoder,*physical),expected_pose(source.tint,shift),
+                "shared prefix observations preserve every physical attachment sample");
+            reset_physical_prefix();
+        }
         auto physical_scene=make_scene();
         for (unsigned i=1;i<8;++i)physical_scene->actions.emplace_back(OwnedScene::World{node});
         const auto physical_paint=[&](bool submit,const OwnedScene *scene=nullptr) {

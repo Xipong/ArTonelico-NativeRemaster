@@ -864,7 +864,7 @@ class SceneSampler {
     struct OutputEffect {
         screen_source::EffectCameraSample value;
         std::int64_t time{};
-        bool used{};
+        bool used{},authored{};
     };
     Samples<std::shared_ptr<const screen_source::EffectGeometry>,OutputEffect> effects_;
     struct ProjectionProgram {
@@ -995,11 +995,11 @@ public:
     template<class Build>
     const screen_source::EffectCameraSample &effect(
         const std::shared_ptr<const screen_source::EffectGeometry> &source,
-        std::int64_t time,Build build) {
+        std::int64_t time,Build build,bool authored=false) {
         auto &entry=effects_.get(source);
-        if(!entry.used || entry.time!=time) {
+        if(!entry.used || entry.time!=time || entry.authored!=authored) {
             entry.value=build();
-            entry.time=time;
+            entry.time=time;entry.authored=authored;
             entry.used=true;
         }
         return entry.value;
@@ -1034,7 +1034,13 @@ inline bool world_visible(const std::shared_ptr<WorldLifetime> &life,std::int64_
 class SceneSampleScope {
     std::optional<SceneSampler> local_;
     SceneSampler *previous_=active_scene_sampler;
+    bool resumed_{};
 public:
+    // Resume one decision between its probes without leaving thread-local
+    // state installed while the scheduler handles unrelated work.
+    explicit SceneSampleScope(SceneSampler &prepared):resumed_(true) {
+        active_scene_sampler=&prepared;
+    }
     explicit SceneSampleScope(SceneSampler *persistent=nullptr,bool inherit=true,
                               std::span<const CameraBinding> source={},
                               std::span<const CameraBinding> recording={},std::int64_t time=-1,
@@ -1047,7 +1053,7 @@ public:
         active_scene_sampler->cameras.bind_recording(recording,time);
     }
     ~SceneSampleScope() {
-        if(active_scene_sampler!=previous_)active_scene_sampler->cameras.reset();
+        if(!resumed_ && active_scene_sampler!=previous_)active_scene_sampler->cameras.reset();
         active_scene_sampler=previous_;
     }
     SceneSampleScope(const SceneSampleScope &)=delete;

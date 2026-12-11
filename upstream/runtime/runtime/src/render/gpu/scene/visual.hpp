@@ -699,6 +699,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_source::WorldSample sampled;
         scene_source::Camera camera;
     };
+    struct Execution;
+    std::unique_ptr<::at1::vulkan_scene::VisualScene::Sample> sample_at(std::int64_t) const override;
     static SampledWorld sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,bool physical=false);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         const auto *paint=paint_for(target);
@@ -712,8 +714,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(const ::at1::vulkan_scene::VisualScene &,
         const ::at1::vulkan_scene::VisualTarget &,std::int64_t) const override;
     std::optional<::at1::vulkan_scene::VisualReuse> match_paint(const OwnedScene &,
-        const ::at1::vulkan_scene::VisualTarget &,std::int64_t,bool physical) const;
-    bool restore_source(At1VkEncoder,Gen &,const ::at1::vulkan_scene::VisualTarget &,bool publish_depth=true) const;
+        const ::at1::vulkan_scene::VisualTarget &,std::int64_t,bool physical,const Execution *execution=nullptr) const;
+    bool restore_source(At1VkEncoder,Gen &,const ::at1::vulkan_scene::VisualTarget &,
+        bool publish_depth=true,const Execution *execution=nullptr) const;
     bool record_at(std::int64_t time,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr);
@@ -732,7 +735,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr,
-        RasterStats *stats=nullptr,bool source_seed_current=false) const;
+        RasterStats *stats=nullptr,bool source_seed_current=false,const Execution *execution=nullptr) const;
 
 };
 
