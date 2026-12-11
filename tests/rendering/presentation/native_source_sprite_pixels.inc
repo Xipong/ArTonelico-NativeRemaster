@@ -67,10 +67,40 @@ static void physical_world_operands() {
         model->uv=std::make_shared<scene_source::WorldUvValue>();value.source.object.program=std::move(model);
     });
     need(!operand(live_uv,4),"a live UV source must be sampled by the ordinary renderer");
-    const auto live_pose=publish(*recolored.object,[](auto &value){
-        value.source.object.visual_updates=std::make_shared<scene_source::VisualWorldChannel>();
+    auto live_author=recolored.object->source.object;
+    visual_state::ObjectOwner live_owner;
+    const auto updates=std::make_shared<scene_source::VisualWorldChannel>();
+    const auto publish_pose=[&] {
+        const scene_source::VisualTime time{1,4};
+        auto value=std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{time,live_owner.publish(live_author,time,true),{},{}});
+        updates->publish(value);
+        return value;
+    };
+    const auto captured=publish_pose();
+    const auto live_pose=publish(*recolored.object,[&](auto &value){
+        value.source.object.visual=captured;
+        value.source.object.visual_updates=updates;
     });
-    need(!operand(live_pose,4),"a live same-timestamp pose cannot certify a frozen raster prefix");
+    const auto live_first=operand(live_pose,4,&*changed);
+    need(live_first && live_first==changed,
+         "unchanged live pose certifies the same exact physical inputs");
+    {
+        OwnedScene scene;scene.actions.emplace_back(live_pose);
+        OwnedScene::Execution execution(scene,4);
+        visual_state::SceneSampleScope scope(*execution.sampler);
+        const auto visible=[](const auto &,const auto &){return false;};
+        const auto before=physical_world_operand(execution,0,target,visible,&*live_first);
+        need(before==live_first,"prefix selection pins the live World observation");
+        live_author.model[3][0]=9;
+        live_author.tint=0x80008000u;
+        publish_pose();
+        need(physical_world_operand(execution,0,target,visible,&*before)==before,
+             "a same-time publication cannot replace the inputs of an existing execution");
+    }
+    const auto live_changed=operand(live_pose,4,&*live_first);
+    need(live_changed && live_changed!=live_first,
+         "the next same-time execution rejects the prior prefix after a real pose and tint change");
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(1,0,8);
     need(!operand(current,8),"World retirement forbids a stale prefix operand");
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(1,0);
