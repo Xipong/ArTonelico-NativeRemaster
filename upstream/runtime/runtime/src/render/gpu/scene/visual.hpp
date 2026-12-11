@@ -85,6 +85,15 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             unsigned first{},vertices{};
             Box bounds{};
 
+            static Entry select(std::size_t action,std::size_t raster,const Draw &draw,
+                                const screen_source::EffectSample &sample) {
+                const auto &effect=*draw.run.effect;
+                const auto *sc=draw.run.scissor;
+                const auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
+                const auto endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
+                return {action,raster,draw.run.effect,setup,sample,{sc[0],sc[1],sc[2],sc[3]},endpoint};
+            }
+
             bool matches(const Entry &other) const noexcept {
                 if(action!=other.action || raster!=other.raster || setup!=other.setup ||
                    scissor!=other.scissor || endpoint!=other.endpoint ||
@@ -419,7 +428,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RasterStats {
         std::uint64_t passes{},draws{},joined{},snapshot_groups{},snapshot_shapes{},field_groups{},field_shapes{},field_bytes{};
         std::uint64_t binding_creates{},binding_hits{};
-        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{};
+        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{},damage_pixels{};
         std::array<std::uint64_t,3> copies{},copy_bytes{};
         std::function<void(std::size_t,unsigned,unsigned)> snapshot;
     };
@@ -597,7 +606,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time{};
         ::at1::vulkan_scene::VisualReuse sample;
         std::vector<Canvas::Sample> canvases;
-        std::vector<screen_source::EffectSample> effects;
+        std::vector<EffectUpload::Entry> effects; // exact selected compiler inputs and raster footprint
         WorldSamples worlds;
         std::shared_ptr<const Seed> seed;
         std::shared_ptr<std::atomic_bool> model_capture;
@@ -665,7 +674,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
     }
-    scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
+    scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,const TargetPaint &paint,
+        std::span<const scene_snapshot_batch::Rect> selected_bounds,std::span<const EffectUpload::Entry> effects,
+        std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr,
         RasterStats *stats=nullptr,bool source_seed_current=false) const;

@@ -806,11 +806,19 @@ void OwnedScene::prepare_source() const {
     }
     // Both a held canvas and CT24 Screen feedback read only the destination
     // at the pixel they write. Other action types can observe a wider region.
-    candidate->pixel_local_screen=!source_raster && !effect_actions && candidate->bounded_writers && candidate->fields.empty() &&
+    candidate->pixel_local_screen=!source_raster && candidate->bounded_writers && candidate->fields.empty() &&
         std::ranges::all_of(actions,[&](const Action &action) {
             if (std::holds_alternative<Canvas>(action))return true;
             const auto *draw=std::get_if<Draw>(&action);
-            return draw && !draw->self_source && !draw->run.look.reads_fork_alpha && setup_for(*draw)[3]==PSMCT24;
+            if(!draw || draw->self_source || draw->run.look.reads_fork_alpha || setup_for(*draw)[3]!=PSMCT24)return false;
+            // The moving geometry is now bounded at output time. Only
+            // pixel-local, ordinary Screen effects enter damage repair.
+            if(draw->run.effect) {
+                const auto &look=draw->run.look;
+                return !draw->source && !draw->material && !look.surface_rgb && !look.captured_band &&
+                    !look.zwrite && !look.ztest && !look.two_pass && !look.sloped_depth && !look.live_exact_depth;
+            }
+            return true;
         });
     if (!source_raster) LV.visual_geometry.push_back(candidate);
     publish(std::move(candidate));

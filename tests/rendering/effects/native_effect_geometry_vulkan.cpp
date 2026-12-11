@@ -42,6 +42,7 @@ std::shared_ptr<OwnedScene> admit_many(std::span<const Draw> draws,bool motion,b
     if(material==1) {state.prim|=64;c.alpha=0x44;}
     if(material==2)c.test|=1u|(5u<<1)|(64u<<4)|(3u<<12); // GREATER, RGB_ONLY
     if(material==3)c.test|=1u|(2u<<1)|(64u<<4)|(2u<<12); // LESS, ZB_ONLY
+    if(material==4) {c.frame|=std::uint64_t(PSMCT24)<<24;c.test=0x30000;}
     c.native_width=w;c.native_height=h;c.native_color=0xf501;c.native_depth=0xf502;
     scene_surface_bindings({SceneSurfaceBinding{c.native_color,c.native_depth,0,0x31,w,h},{}});
     SceneBatch target{};target.width=w;target.height=h;target.depth_format=0x31;
@@ -62,7 +63,7 @@ std::shared_ptr<OwnedScene> admit_many(std::span<const Draw> draws,bool motion,b
         for(unsigned i=0;i<3;++i) {
             fixed[i].x=16*(45+(i==1 ? 12 : 0));fixed[i].y=16*(28+(i==2 ? 12 : 0));
             fixed[i].r=30;fixed[i].g=180;fixed[i].b=60;fixed[i].a=128;
-            if(material) {fixed[i].x=i==1 ? 16*w : 0;fixed[i].y=i==2 ? 16*h : 0;fixed[i].z=100;}
+            if(material && material!=4) {fixed[i].x=i==1 ? 16*w : 0;fixed[i].y=i==2 ? 16*h : 0;fixed[i].z=100;}
         }
         gpu::draw(state,fixed.data(),3,{},0,nullptr,false);
     }
@@ -95,6 +96,8 @@ struct Rendered {
     ::at1::vulkan_scene::VisualTarget::Lease target;
 };
 Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time,OwnedScene::RasterStats *stats=nullptr);
+void record_into(Rendered &result,const std::shared_ptr<OwnedScene> &scene,std::int64_t time,
+                 const OwnedScene *prior,OwnedScene::RasterStats *stats=nullptr);
 
 scene_source::Camera camera(std::int64_t time,unsigned sample,float eye_x) {
     scene_source::Camera c;c.identity=11;c.generation=12;c.sample=sample;c.time={1,time};
@@ -257,6 +260,30 @@ void sampled_effect_footprints() {
         "culling the current sample never discards the effect's later publication");
 }
 
+void sampled_effect_damage() {
+    // Record a timestamp for which no next coefficient is published yet.
+    // The later coefficient can change that *same* timestamp; the previous
+    // image must be repaired from its actual receipt, not sampled again.
+    const auto first=source(1,8,0x904);
+    const auto scene=admit(first,true,false,true,4);
+    auto output=render(scene,tick/2);
+    need(scene->geometry->pixel_local_screen,"ordinary CT24 effect participates in pixel-local repair");
+    const auto original=output.pixels;
+    const auto last=source(2,32,0x904);
+    OwnedScene::RasterStats repair{};
+    record_into(output,scene,tick/2,scene.get(),&repair);
+    need(repair.damage_pixels>0 && repair.damage_pixels<std::uint64_t(w)*h/2 &&
+         output.pixels!=original,"new coefficients at the previous timestamp repair only old and new footprints");
+    const auto changed=scene->changed_bounds(*output.target);
+    need(changed && (*changed)[0]==7 && (*changed)[1]==7 && (*changed)[2]==26 && (*changed)[3]==18,
+        "damage receipt includes the pixels of the actual previous effect and the selected midpoint");
+    const auto repaired=output.pixels;
+    need(repaired==render(scene,tick/2).pixels,"partial effect repair matches full RGBA/D32 recording");
+    auto reference=first;for(auto &v:reference.vertices)v.x+=16*12;
+    need(repaired==render(admit(reference,false,false,true,4),0).pixels,
+        "partial effect repair agrees with independently authored geometry");
+}
+
 void clipped_endpoint() {
     const auto first=source(1,72,0xbb),last=source(2,24,0xbb);
     const auto scene=admit(first,true);
@@ -301,12 +328,10 @@ void effect_recipe_identity() {
     need(left_key!=right_key,"different effect compilers cannot publish an identical content stamp");
 }
 
-Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time,OwnedScene::RasterStats *stats) {
-    Rendered result;result.bank=make_gen(w,h,w,h);
-    need(bool(result.bank),"allocate effect target");
-    result.target=::at1::vulkan_scene::VisualTarget::retain({1,w,h},result.bank->id,result.bank->color,result.bank->depth,0xffffffu);
+void record_into(Rendered &result,const std::shared_ptr<OwnedScene> &scene,std::int64_t time,
+                 const OwnedScene *prior,OwnedScene::RasterStats *stats) {
     auto encoder=at1VkBeginEncoding(g_device);
-    need(scene->record(time,encoder,*result.target,nullptr,{},nullptr,nullptr,stats),"record native effect sample");
+    need(scene->record(time,encoder,*result.target,nullptr,{},prior,nullptr,stats),"record native effect sample");
     const vulkan_test::Readback output(g_device,w*h*8);
     vulkan_test::copy_to_buffer(encoder,result.bank->color,output.get(),{w,h,1},{0,w*4,h});
     vulkan_test::copy_to_buffer(encoder,result.bank->depth,output.get(),{w,h,1},{w*h*4,w*4,h},At1VkTextureAspect_DepthOnly);
@@ -314,6 +339,13 @@ Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time,Owned
     at1VkEncoderRelease(encoder);hw::scene_submitted();scene->recording_submitted(*result.target);
     result.pixels.resize(w*h*2);
     need(output.read(result.pixels.size()*4,result.pixels.data(),submission),"read RGBA and depth sample");
+}
+
+Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time,OwnedScene::RasterStats *stats) {
+    Rendered result;result.bank=make_gen(w,h,w,h);
+    need(bool(result.bank),"allocate effect target");
+    result.target=::at1::vulkan_scene::VisualTarget::retain({1,w,h},result.bank->id,result.bank->color,result.bank->depth,0xffffffu);
+    record_into(result,scene,time,nullptr,stats);
     return result;
 }
 
@@ -341,7 +373,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();segmented_effect_upload();sampled_effect_footprints();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();segmented_effect_upload();sampled_effect_footprints();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

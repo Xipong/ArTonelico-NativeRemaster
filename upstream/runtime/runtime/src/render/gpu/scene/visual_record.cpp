@@ -155,46 +155,23 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     std::optional<Box> content_bounds;
     const auto pixels=std::uint64_t(width)*height;
     ::at1::VisualContent content;content.add(static_content_key);
-    scene_snapshot_batch::DisjointRects damage_regions;
-    if (prior_paint && prior_paint->submitted && prior_paint->reusable && !trace && !trace_visual && !seed && !prior->seed &&
-        prior_paint->screen_depth_revision && prior_paint->screen_depth_revision==LV.replay_depth_revision &&
-        device==prior->device && chart()==prior->chart() && clear==prior->clear &&
-        geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
-        damage_regions=screen_damage(*prior,prior_paint->time,game_time_ns);
-        if (damage_regions.area()>=pixels/2)damage_regions={};
-    }
-    const auto damage=damage_regions.bounds();
-    const auto for_replay=[&](Box bounds,auto emit) {
-        if (damage.area()) damage_regions.clip(bounds,emit);
-        else if (bounds.area()) emit(bounds);
-    };
     bool content_known=!seed || seed->content_key;
     if(seed)content.add(seed->content_key);
     SampledCamera camera;
     TargetPaint *paint=nullptr;
-    if (!physical || source_paint) {
-        paint=dynamic_cast<TargetPaint *>(output.recording.get());
-        if (!paint) {
-            auto fresh=std::make_unique<TargetPaint>();
-            paint=fresh.get();
-            output.recording=std::move(fresh);
-        }
-        // Publish the owner only after the complete recording succeeds.
-        paint->lifetime.reset();
-        paint->room={};paint->bounds.reset();paint->model_capture.reset();
-        paint->submitted=false;paint->reusable=false;paint->seed.reset();
-        paint->canvases.clear();paint->worlds.clear();paint->effects.clear();
-    }
+    const bool capture_paint=!physical || source_paint;
+    std::vector<EffectUpload::Entry> effect_receipts;
     bool can_reuse=!trace && !trace_visual;
 #ifdef _WIN32
     can_reuse &= !at1_input_response::enabled();
 #endif
     struct EffectDrawSample {std::size_t action;Run run;At1VkBuffer buffer;};
-    const bool sample_effects=effect_actions && (!source_raster || paint);
+    const bool sample_effects=effect_actions && (!source_raster || capture_paint);
     std::vector<EffectDrawSample> effect_draws;
     if(sample_effects)effect_draws.reserve(effect_actions);
     std::vector<EffectUpload::Entry> pending_effects;
     if(sample_effects)pending_effects.reserve(effect_actions);
+    if(capture_paint && sample_effects)effect_receipts.reserve(effect_actions);
     std::unordered_map<const screen_source::EffectGeometry *,screen_source::EffectCameraSample> effect_samples;
     if(sample_effects)for(const auto [i,raster]:effect_ordinals) {
         const auto *draw=&std::get<Draw>(actions[i]);
@@ -205,7 +182,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(at->second.camera)camera.observe(*at->second.camera,projection);
         }
         const auto &sample=at->second.geometry;
-        if(paint)paint->effects.push_back(sample);
         if(source_raster)content.add(effect.recipe());
         content.add(i);content.add(sample.count);
         for(unsigned v=0;v<sample.count;++v) {
@@ -213,11 +189,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             content.add(p.x);content.add(p.y);content.add(p.z);content.add(p.rgba);
             content.add(p.u);content.add(p.v);content.add(p.s);content.add(p.t);content.add(p.q);content.add(p.fog);
         }
-        const bool endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
-        if(source_raster && endpoint)continue;
-        const auto original=draw->setup_index|(effect.authored_vertices.front().si&0xc0000000u);
-        const auto *sc=draw->run.scissor;
-        pending_effects.push_back({i,raster,draw->run.effect,original,sample,{sc[0],sc[1],sc[2],sc[3]},endpoint});
+        auto input=EffectUpload::Entry::select(i,raster,*draw,sample);
+        if(source_raster) {
+            if(capture_paint) {input.bounds=input.scissor;effect_receipts.push_back(input);}
+            if(input.endpoint)continue;
+        }
+        pending_effects.push_back(std::move(input));
     }
     const bool retain_upload=!source_raster && sample_effects;
     const auto previous_effects=retain_upload ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
@@ -304,7 +281,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if(retain_upload && selected_effects) {
         sampled_storage=geometry->bounds;
         for(const auto &page:selected_effects->pages)
-            for(const auto &input:page->inputs)sampled_storage[input.raster]=input.bounds;
+            for(const auto &input:page->inputs) {
+                sampled_storage[input.raster]=input.bounds;
+                if(capture_paint)effect_receipts.push_back(input);
+            }
         sampled=sampled_storage;
         screen_writes={};
         for(const auto box:sampled)if(box.area())screen_writes=scene_snapshot_batch::unite(screen_writes,box);
@@ -313,6 +293,33 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         geometry->bounded_writers && geometry->canvas_actions.empty() && world_actions<=64 &&
         screen_writes.area()<pixels-pixels/4)
         content_bounds=screen_writes;
+    scene_snapshot_batch::DisjointRects damage_regions;
+    if (can_reuse && prior_paint && prior_paint->submitted && prior_paint->reusable && !seed && !prior->seed &&
+        prior_paint->screen_depth_revision && prior_paint->screen_depth_revision==LV.replay_depth_revision &&
+        device==prior->device && chart()==prior->chart() && clear==prior->clear &&
+        geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
+        damage_regions=screen_damage(*prior,*prior_paint,sampled,effect_receipts,game_time_ns);
+        if (damage_regions.area()>=pixels/2)damage_regions={};
+    }
+    if(stats)stats->damage_pixels+=damage_regions.area();
+    const auto damage=damage_regions.bounds();
+    const auto for_replay=[&](Box bounds,auto emit) {
+        if (damage.area()) damage_regions.clip(bounds,emit);
+        else if (bounds.area()) emit(bounds);
+    };
+    if (capture_paint) {
+        paint=dynamic_cast<TargetPaint *>(output.recording.get());
+        if (!paint) {
+            auto fresh=std::make_unique<TargetPaint>();
+            paint=fresh.get();
+            output.recording=std::move(fresh);
+        }
+        // Publish the owner only after the complete recording succeeds.
+        paint->lifetime.reset();
+        paint->room={};paint->bounds.reset();paint->model_capture.reset();
+        paint->submitted=false;paint->reusable=false;paint->seed.reset();
+        paint->canvases.clear();paint->worlds.clear();paint->effects=std::move(effect_receipts);
+    }
     const auto selected_run=[&](const Draw &draw,std::size_t i)->const Run & {
         if(draw.run.effect) {
             const auto at=std::lower_bound(effect_draws.begin(),effect_draws.end(),i,
@@ -403,7 +410,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     // Source banks share their ordered depth owner. Display recordings
     // publish a reusable prefix only after queue submission.
-    const bool cache_prefix=!physical && !applied && !trace_visual && geometry->field_prefix &&
+    const bool cache_prefix=!physical && !applied && !trace_visual && !damage.area() && geometry->field_prefix &&
         (at1VkTextureGetUsage(output.depth())&At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_CopySrc);
     auto &prefixes=LV.replay_scratch.prefixes;
@@ -421,7 +428,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto room_outside=[&](const SceneWorldDraw &source,const SampledWorld &sample) {
         return room_member(source,sample)==RoomMember::outside;
     };
-    const auto world_prefix=!preserve_source_depth && !cache_prefix && !applied && !trace && !trace_visual && waves.empty() &&
+    const auto world_prefix=!preserve_source_depth && !cache_prefix && !applied && !trace && !trace_visual && !damage.area() && waves.empty() &&
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
         world_cache.select(*this,target,game_time_ns,room_outside,!physical,physical ? visual_model_prefix : physical_prefix) : PhysicalPrefixCache::Selection{};
