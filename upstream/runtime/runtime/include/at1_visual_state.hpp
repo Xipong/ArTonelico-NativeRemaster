@@ -786,6 +786,8 @@ private:
 // live owner. Pin its publication at first use for the entire output, across
 // reuse probes, visibility, geometry recording and the camera receipt.
 class SceneSampler {
+    inline static std::atomic<std::uint64_t> next_observation_{};
+    std::uint64_t observation_{};
     // A draw often has several parts from the same publication. References to
     // hash nodes survive rehash; discard the shortcut before any node can die.
     template<class Key,class Sample>
@@ -865,13 +867,19 @@ private:
 public:
     CameraSampler cameras;
 
+    // One identity covers the reuse proof and recording of this output.
+    // A later output always observes again, even at the same game time.
+    std::uint64_t observation() const noexcept {return observation_;}
+
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
+        observation_=next_observation_.fetch_add(1,std::memory_order_relaxed)+1;
         history_=scene_history;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
         uvs_.begin();memberships_.begin();observations_.begin();
     }
     void reset() {
+        observation_=0;
         cameras.reset();
         actors_.reset();animations_.reset();skins_.reset();
         uvs_.reset();memberships_.reset();observations_.reset();
@@ -1056,6 +1064,41 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
         draw.skin=skin.at(motion.program->skin,time.time_ns,build);
     }
 }
+
+// Numerical consumers of an immutable author share one observation, including
+// an unsuccessful reuse proof followed by raster recording. Resource/geometry
+// selection stays with the scene. The key pointers are compared only inside
+// one pinned SceneSampler observation; no author is retained by this scratch.
+class WorldObservation {
+    std::uint64_t observation_{};
+    const WorldDraw *source_{};
+    const WorldMotion *placement_{};
+    const Camera *camera_{};
+    VisualTime time_;
+    WorldSample value_;
+public:
+    struct Reading {const WorldSample &value;bool refreshed;};
+    void invalidate() noexcept {observation_=0;}
+    const WorldSample *find(const WorldDraw &source,const Camera &camera,VisualTime time,
+                            const WorldMotion *placement=nullptr) const noexcept {
+        const auto observation=active_scene_sampler ? active_scene_sampler->observation() : 0;
+        return observation && observation_==observation && source_==&source && placement_==placement &&
+            camera_==&camera && time_==time ? &value_ : nullptr;
+    }
+    Reading read(const WorldDraw &source,const Camera &camera,VisualTime time,
+                 const WorldMotion *placement=nullptr) {
+        if(const auto *value=find(source,camera,time,placement))return {*value,false};
+        const auto observation=active_scene_sampler ? active_scene_sampler->observation() : 0;
+        // Do not publish a partially evaluated value after an exception.
+        observation_=0;
+        value_=WorldSample(source,camera);
+        evaluate_into(value_,source,time,placement);
+        source_=&source;placement_=placement;camera_=&camera;time_=time;
+        observation_=observation;
+        return {value_,true};
+    }
+};
+
 inline WorldSample evaluate(const WorldDraw &source,VisualTime time) {
     WorldSample draw(source,source.source.camera);
     if(active_scene_sampler) {

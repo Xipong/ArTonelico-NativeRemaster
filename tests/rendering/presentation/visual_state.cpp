@@ -276,7 +276,68 @@ static void sampled_pose_ownership() {
     assert(sampled.camera==view);
 }
 
+static void shared_world_observation() {
+    struct CountedModel final : visual_state::ObjectSegment {
+        float offset;
+        mutable unsigned reads{};
+        explicit CountedModel(float x):ObjectSegment({1,0},{1,100},false,model),offset(x) {}
+        void sample(WorldPose &pose,std::int64_t time) const noexcept override {
+            ++reads;
+            pose.model=identity;pose.model[3][0]=offset+float(time)*.25f;
+        }
+    };
+    const auto first=std::make_shared<CountedModel>(2),next=std::make_shared<CountedModel>(10);
+    const auto state=[](const auto &segment) {
+        return std::make_shared<const VisualWorldState>(VisualWorldState{
+            {1,100},std::make_shared<const visual_state::ObjectCurve>(segment,nullptr),{},{}});
+    };
+    auto channel=std::make_shared<VisualWorldChannel>();
+    auto source=object(0);
+    source.visual=state(first);source.visual_updates=channel;
+    channel->publish(source.visual);
+    visual_state::WorldObservation visual,physical;
+    visual_state::SceneSampler sampler;
+    const VisualTime time{1,40};
+    const auto read=[&](auto &observation) {return observation.read(source,source.source.camera,time);};
+    {
+        visual_state::SceneSampleScope output(&sampler);
+        const auto candidate=read(visual);
+        assert(candidate.refreshed);close(candidate.value.model[3][0],12);
+        channel->publish(state(next));
+        {
+            // Reuse, prefix selection and recording inherit this observation.
+            visual_state::SceneSampleScope recording;
+            const auto encoded=read(visual);
+            assert(!encoded.refreshed && &encoded.value==&candidate.value);
+            close(encoded.value.model[3][0],12);
+            assert(first->reads==1 && next->reads==0);
+        }
+        {
+            visual_state::SceneSampleScope source_read(nullptr,false,{}, {},40,visual_state::SceneHistory::authored);
+            close(read(physical).value.model[3][0],12);
+        }
+        assert(!read(visual).refreshed);
+        close(read(visual).value.model[3][0],12);
+    }
+    {
+        // Same requested time in a new output observes the new publication.
+        visual_state::SceneSampleScope output(&sampler);
+        const auto changed=read(visual);
+        assert(changed.refreshed);close(changed.value.model[3][0],20);
+        assert(next->reads==1);
+        close(visual.read(source,source.source.camera,{1,80}).value.model[3][0],30);
+        assert(next->reads==2);
+        visual.invalidate();
+        assert(visual.read(source,source.source.camera,{1,80}).refreshed);
+        assert(next->reads==3);
+    }
+    // Standalone calls have no output observation to certify a cached value.
+    assert(read(visual).refreshed && read(visual).refreshed);
+    close(read(visual).value.model[3][0],20);
+}
+
 int main() {
+    shared_world_observation();
     sampled_pose_ownership();
     authored_camera_reads();
     independent_scene_readers();
