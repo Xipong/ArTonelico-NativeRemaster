@@ -1395,14 +1395,6 @@ inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joi
     entry.output.sample();
 }
 
-inline void bind_blend_reference(Cpu &c,unsigned first) {
-    // The optional dynamic Blend mode still consumes the inverse basis in VU0.
-    // Its source lookup supplies the Clip block and a one-based joint ordinal.
-    const auto pose=clip_transforms(address(c.r[7].w[0]));
-    const auto &matrix=pose->at(c.r[16].w[0]-1).world;
-    for(unsigned column=0;column<matrix.size();++column)
-        c.vu0.vf[first+column]=std::bit_cast<Reg128>(matrix[column]);
-}
 inline bool update_hierarchy_node(unsigned node) {
     const auto state=ptr(node+24);
     if (!state) return false;

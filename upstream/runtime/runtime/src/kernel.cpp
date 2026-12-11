@@ -24,6 +24,7 @@
 #include "at1_model_collection.hpp"
 #include "at1_game_cadence.hpp"
 #include "at1_projected_strip.hpp"
+#include "at1_dynamic_blend.hpp"
 #include "at1_event_vm.hpp"
 #include <chrono>
 #include <thread>
@@ -359,6 +360,7 @@ void reset_thread(Thread &t, std::uint32_t argument) {
     at1_model_collection::discard_thread(t.id);
     at1_game_cadence::discard_thread(t.id);
     projected_strip::discard_thread(t.id);
+    dynamic_blend::discard_thread(t.id);
     at1_event_vm::discard_thread(t.id);
     renew_thread_incarnation(t.id);
     std::memset(&t.context, 0, sizeof t.context);
@@ -379,6 +381,7 @@ void make_dormant(Thread &t) {
     at1_model_collection::discard_thread(t.id);
     at1_game_cadence::discard_thread(t.id);
     projected_strip::discard_thread(t.id);
+    dynamic_blend::discard_thread(t.id);
     at1_event_vm::discard_thread(t.id);
     if (t.id>0 && t.id<static_cast<int>(g_thread_incarnations.size())) g_thread_incarnations[t.id]=0;
     t.status = kDormant;
@@ -1637,6 +1640,22 @@ void validate_projected_strips() {
         ++count;
     }
     if(count!=projected_strip::parked.size())throw std::runtime_error("Saved projected strip has no EE continuation");
+}
+
+void validate_dynamic_blends() {
+    for(const auto &[id,p]:dynamic_blend::active) {
+        const auto thread=g_threads.find(int(id));
+        if(thread==g_threads.end() || thread->second.status==kDormant)
+            throw std::runtime_error("Saved dynamic Blend has no live EE thread");
+        const auto &t=thread->second;
+        const auto *regs=int(id)==g_current ? g_cpu.r : t.context.r;
+        const auto pc=(int(id)==g_current ? g_cpu.pc : t.context.pc)&~kUnwind;
+        const bool boundary=pc==0x33cac0u ||
+            (pc==0x34c158u && regs[31].w[0]==0x33cb6cu);
+        if(!boundary || p.stack!=ram_address::offset(regs[29].w[0]) ||
+           p.owner!=ram_address::offset(regs[18].w[0]) || p.reference!=regs[22].w[0])
+            throw std::runtime_error("Saved EE Blend registers do not match their source owner");
+    }
 }
 
 void state(ps2::state::Stream &s) {
