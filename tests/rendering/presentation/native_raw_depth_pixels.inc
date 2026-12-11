@@ -35,6 +35,11 @@ SceneDepth &depth(const output::Target &target) {
     need(planes && planes->depth_owner,"a recorded output retains depth authority");
     return *planes->depth_owner;
 }
+template<class Depth>
+bool virtual_scalar(const Depth &depth,unsigned raw) {
+    if constexpr(requires{depth.deferred_integer_clear;})return !depth.integer && depth.deferred_integer_clear==raw;
+    else return false;
+}
 std::shared_ptr<OwnedScene> scene() {
     auto value=output::scene(width,height);
     value->clear={std::uint8_t(background),std::uint8_t(background>>8),
@@ -302,6 +307,58 @@ void raw_depth_demand_pixels(bool strict) {
             "failed first raw allocation publishes no output proof");
         test::Work retry;
         need(test::paint(*mixed,*target,retry,true)==mixed_pixels,"retry after first raw allocation failure restores all planes");
+    }
+    // A uniform exact seed can be independent of fractional D32 while still
+    // owning no raw texture. Canceling a physical consumer must not mutate
+    // that submitted source into a false materialization receipt.
+    {
+        constexpr unsigned raw_value=321,poison=0xfedcba98u;
+        constexpr float floating=.375019f,old_floating=.625031f;
+        auto bank=make_gen(width,height,width,height);
+        const std::vector<unsigned> rgba(width*height,background),raw(width*height,poison),
+            floating_words(width*height,std::bit_cast<unsigned>(floating));
+        auto encoder=at1VkBeginEncoding(g_device);
+        surface_resampler.restore(g_device,encoder,{bank->color,bank->depth_owner->integer,bank->depth},
+            width,height,rgba,raw,floating_words);
+        auto source=test::scene();source->seed=std::make_shared<OwnedScene::Seed>();
+        auto &seed=*source->seed;
+        need(seed.prepare(g_device,{width,height,1},{SeedDepthValue{raw_value,false},false}),
+            "allocate independent scalar seed without raw storage");
+        seed.authority=DepthAuthority::paired;seed.content_key=0x7e5000;
+        copy_seed_attachments(encoder,{width,height,1},{{{bank->color,seed.color},{bank->depth,seed.depth}}});
+        submit(encoder);fence();
+        auto target=output::target(width,height);test::Work recording;
+        const auto source_pixels=test::paint(*source,*target,recording);
+        if(strict)need(test::virtual_scalar(test::depth(*target),raw_value) && !recording.allocations,
+            "the independent scalar stays virtual after submitted D32-only output");
+        encoder=at1VkBeginEncoding(g_device);
+        const std::vector<unsigned> old_depth(width*height,std::bit_cast<unsigned>(old_floating));
+        surface_resampler.restore(g_device,encoder,{bank->color,bank->depth_owner->integer,bank->depth},
+            width,height,rgba,raw,old_depth);
+        submit(encoder);fence();
+        bank->defer_visual(source);
+        const auto abandoned=at1VkBeginEncoding(g_device);
+        materialize_visual_surface(abandoned,*bank,true);
+        at1VkEncoderRelease(abandoned);
+        need(source->reusable_recording(*target),"an abandoned scalar reader preserves the submitted source proof");
+        if(strict)need(test::virtual_scalar(test::depth(*target),raw_value),
+            "an abandoned scalar reader cannot create unsubmitted source raw authority");
+        const auto unchanged=read(at1VkBeginEncoding(g_device),bank->color,bank->depth,width,height,bank->depth_owner->integer);
+        need(std::ranges::all_of(unchanged.exact,[](unsigned value){return value==poison;}) &&
+            std::ranges::all_of(unchanged.depth,[=](float value){return std::bit_cast<unsigned>(value)==std::bit_cast<unsigned>(old_floating);}),
+            "canceled physical import leaves the destination's old GPU bytes unchanged");
+        bank->defer_visual(source);encoder=at1VkBeginEncoding(g_device);
+        test::Work work;
+        {test::Measure measure(work);materialize_visual_surface(encoder,*bank,true);}
+        const auto pixels=read_exact_planes(encoder,*bank);
+        need(pixels.color==source_pixels.color && pixels.depth==source_pixels.depth &&
+            std::ranges::all_of(pixels.exact,[](unsigned value){return value==raw_value;}),
+            "scalar import retry preserves independent raw and every fractional D32 bit");
+        if(strict)need(test::virtual_scalar(test::depth(*target),raw_value) && !work.allocations &&
+            work.commands.image_copies==2 && work.raw.clear_pixels==width*height && !work.commands.dispatches,
+            "physical scalar import copies two planes and clears only its own raw image");
+        test::report("independent-scalar-source",work);
+        output::digest("raw-demand-independent-scalar",pixels);
     }
     const auto owner=output::lease<OwnedScene::TargetPaint>(*native_target);
     native_target.reset();
