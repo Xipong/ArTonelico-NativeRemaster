@@ -701,7 +701,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                             throw std::runtime_error("Frozen native source descriptor is out of range");
                         const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
                         if(!source_needs_decode(setup,run.look.scene_rgba8) || frozen.contains(si)) continue;
-                        frozen.emplace(si,native_texture_decoder.acquire(image_source(setup)));
+                        frozen.emplace(si,native_texture_decoder.acquire(image_source(setup),enc));
                     }
                 }
             }
@@ -835,7 +835,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 }
             } else {
                 const auto width=op.surface_layout.logical_w,height=op.surface_layout.logical_h;
-                const auto source=native_texture_decoder.acquire_rgb_surface(width,height,::at1::hd::BlockPayload(words));
+                const auto source=native_texture_decoder.acquire_rgb_surface(width,height,::at1::hd::BlockPayload(words),enc);
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
                     {width,height,source->rgb_words,source->texture,source->rgb_binding},op.rgb24_surround,color_clear);
             }
@@ -1114,14 +1114,14 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (guest_band) texture=guest_band_texture(enc,draw->sampled_color,setup);
                 else if (run.look.scene_rgba8) {
                     const auto &replacement=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources[si]);
-                    texture=native_texture_decoder.acquire_replacement(replacement,replacement_requires_exact_alpha(setup));
+                    texture=native_texture_decoder.acquire_replacement(replacement,replacement_requires_exact_alpha(setup),enc);
                 } else if (source_needs_decode(setup,false)) {
                     if (draw->src && draw->src_frozen) {
                         const auto source=frozen_sources.find(draw->src->id);
                         if (source==frozen_sources.end() || !source->second.contains(si))
                             throw std::runtime_error("Native feedback has no frozen decoded source");
                         texture=source->second.at(si);
-                    } else texture=native_texture_decoder.acquire(image_source(setup));
+                    } else texture=native_texture_decoder.acquire(image_source(setup),enc);
                 }
                 const auto source=draw->sampled_color && !guest_band ? draw->sampled_color.raster->color :
                     draw->src ? (draw->src_frozen ? draw->src->source_snapshot : draw->src->color) : nullptr;

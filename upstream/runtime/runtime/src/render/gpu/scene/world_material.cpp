@@ -283,7 +283,7 @@ static WorldMaterial::Routes world_material_routes(const WorldMaterial &owner) {
 
 bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const NativeBufferSlice &pose,
         SceneBindings &bindings,const WorldMaterialPlan &plan,PairedMaterial mode) {
-    if (!paint.literal.buffer && paint.pose_page && paint.camera_page) {
+    if (!paint.literal && paint.pose_page && paint.camera_page) {
         // The instance roster supplies this draw's real pose and setup offsets.
         // Its material descriptor covers their full immutable setup page.
         auto &key=paint.indirect_key;
@@ -293,12 +293,12 @@ bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const Nati
         if(!paint.material)return false;
         paint.indirect=true;paint.native=true;paint.cull=false;
         paint.copy_color=paint.copy_depth=false;
-    } else if (!paint.literal.buffer) {
+    } else if (!paint.literal) {
         paint.camera=ordered_rigid_pose(pose,bindings);
         paint.camera_offset=0;
     }
     paint.count=3u*node.mesh->rigid_triangles;
-    const bool literal=paint.literal.buffer!=nullptr;
+    const bool literal=bool(paint.literal);
     const bool signed_over=mode==PairedMaterial::signed_over;
     auto &pipeline=plan.paired_roster[signed_over][literal];
     if (!pipeline) {
@@ -419,7 +419,7 @@ void resolve_world_texture(const WorldInstance &node) {
     if (!material.routes.resolved) material.routes=world_material_routes(material);
     if(node.texture || !material.native_image || material.replacement)return;
     if (!material.texture) {
-        material.texture=native_texture_decoder.acquire(*material.native_image);
+        material.texture=native_texture_decoder.acquire(*material.native_image,nullptr,true);
         if (material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture) {
             auto words=material.setup;
             const auto alpha=material.texture->alpha;

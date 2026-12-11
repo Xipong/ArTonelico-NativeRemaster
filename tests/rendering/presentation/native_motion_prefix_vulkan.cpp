@@ -1930,7 +1930,8 @@ void partial_replay_snapshot_pixels() {
     constexpr unsigned rgba=0x76543210u,raw_z=0xfedcba98u;
     hw::scene_extent(width,height,width,height);
     auto source=make_gen(width,height,width,height);
-    const auto scratch=native_replay_scratch(width,height);
+    const auto initialize=at1VkBeginEncoding(g_device);
+    const auto scratch=native_replay_scratch(initialize,width,height);
     need(source && scratch,"allocate the replay fixture");
 
     const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureReplayRead);
@@ -1950,8 +1951,8 @@ void partial_replay_snapshot_pixels() {
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
     auto &feedback=replay_feedback(false,width,height);
-    const std::array snapshots{feedback.image(feedback.color,At1VkTextureFormat_RGBA8Unorm),
-                               feedback.image(feedback.depth,At1VkTextureFormat_R32Uint)};
+    const std::array snapshots{feedback.image(initialize,feedback.color,At1VkTextureFormat_RGBA8Unorm),
+                               feedback.image(initialize,feedback.depth,At1VkTextureFormat_R32Uint)};
     entries[0].textureView=snapshots[0];
     entries[1].textureView=snapshots[1];
     entries[2].buffer=result;entries[2].size=sizeof(Readback);
@@ -1959,6 +1960,7 @@ void partial_replay_snapshot_pixels() {
     binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
     const auto group=at1VkDeviceCreateDescriptorSet(g_device,&binds);
     need(group,"bind the real private replay snapshots");
+    submit_replay(initialize,"initialize private replay fixture allocations");
 
     const Pixel copied{rgba,raw_z},untouched{0xa1b2c3d4u,0x13579bdfu};
     auto layout_bytes=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -2209,8 +2211,10 @@ void split_z16s_seed_fixture() {
     const auto output_depth=texture(At1VkTextureFormat_Depth32Float,
         At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
     const auto output=Target::retain({layout,w,h},991,output_color.get(),output_depth.get(),0xffffff,source->x_scale);
-    const auto scratch=native_replay_scratch(w,h);
+    const auto initialize=at1VkBeginEncoding(g_device);
+    const auto scratch=native_replay_scratch(initialize,w,h);
     need(bool(output) && scratch,"exclusive replay target");
+    submit_replay(initialize,"initialize split-depth replay fixture allocations");
     const auto submit=[&](At1VkEncoder enc,bool handoff=true) {
         const auto producing=submit_replay(enc);
         if(handoff) scene_submitted();

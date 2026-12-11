@@ -2,6 +2,7 @@
 // Immutable source images own their decoded texture storage. No source address,
 // packed memory, page revision or GPU palette slot enters this cache.
 #include <at1/vulkan.h>
+#include <at1/vulkan_upload_stream.hpp>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -131,6 +132,10 @@ struct DecodedTexture {
         return next.fetch_add(1,std::memory_order_relaxed);
     }();
     At1VkTexture texture{};
+    // Every recorder that can sample these immutable pixels keeps the same
+    // one-shot initialization. Cancelling its first consumer leaves it ready
+    // for a later source or visual recorder, independently of upload streams.
+    ::at1::vulkan::UploadReceipt initialization;
     // Texture identity and opacity belong to the immutable pixels. A retained
     // command can classify or discard them before a recorder needs an image.
     std::unique_ptr<SampledUpload> upload;
@@ -147,6 +152,11 @@ struct DecodedTexture {
     std::optional<std::uint32_t> uniform_rgb_texel; // first decoded texel when all RGB bytes agree
     bool binary_level_zero{}; // decoded alpha is always 0 or GS unit (128)
     std::uint64_t bytes{};
+    void use(At1VkEncoder encoder) {
+        if(!encoder && initialization.pending())
+            throw std::logic_error("Captured sampled image requires a recording consumer");
+        initialization.use(encoder);
+    }
     ~DecodedTexture() {
         if(rgb_words)at1VkBufferRelease(rgb_words);
         if(texture)at1VkTextureRelease(texture);
@@ -188,6 +198,9 @@ class TextureDecoder {
     using ReleaseBindings=void (*)(const std::shared_ptr<DecodedTexture> &);
     ReleaseBindings release_cached_bindings_{};
     At1VkDevice device_{};
+    // One graphics-owned staging stream serves all immutable image recipes.
+    // Its reusable pages are independent of any cancellable output recording.
+    std::unique_ptr<::at1::vulkan::UploadStream> initialization_;
     std::array<At1VkSampler,4> linear_samplers_{};
     bool supports_bc_{};
     using StorageLayout=SampledStorageLayout;
@@ -354,6 +367,7 @@ public:
     void reset() {
         oldest_=newest_=nullptr;
         storage_.clear();owned_.clear();replacements_.clear();
+        initialization_.reset();
         owned_cursor_={};replacement_cursor_={};
         retained_bytes_=0;device_=nullptr;supports_bc_=false;
         for(auto &sampler:linear_samplers_) {
@@ -469,18 +483,26 @@ public:
         return value;
     }
 
-    std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
+    // Compatibility callers outside a recording scope retain the eager
+    // device-upload API. Runtime consumers pass their encoder, including cache
+    // hits; a pending captured image cannot be consumed through the old API.
+    std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source,At1VkEncoder encoder=nullptr,
+            bool retain_only=false) {
         auto value=prepare(source,true);
-        image(value);
+        image(value,encoder,retain_only);
         return value;
     }
 
-    std::shared_ptr<DecodedTexture> acquire_rgb_surface(unsigned width,unsigned height,const ::at1::hd::BlockPayload &pixels) {
+    std::shared_ptr<DecodedTexture> acquire_rgb_surface(unsigned width,unsigned height,const ::at1::hd::BlockPayload &pixels,
+            At1VkEncoder encoder=nullptr) {
         if(!width || !height || std::uint64_t(width)*height!=pixels.size())
             throw std::invalid_argument("Invalid native RGB dimensions");
         const ReplacementKey key{pixels.storage_identity(),pixels.data(),{width,height,4,false}};
         auto value=reuse(replacements_,key,key.payload,true);
-        if(value && (value->rgb_words || value->texture))return value;
+        if(value && (value->rgb_words || value->texture)) {
+            value->use(encoder);
+            return value;
+        }
         prune(replacements_,replacement_cursor_);
         const auto bytes=std::uint64_t(pixels.size())*sizeof(std::uint32_t);
         make_room(bytes);
@@ -513,47 +535,72 @@ public:
         return value;
     }
 
-    std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha) {
+    std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha,At1VkEncoder encoder=nullptr,
+            bool retain_only=false) {
         auto value=prepare_replacement(source,exact_alpha,true);
-        image(value);
+        image(value,encoder,retain_only);
         return value;
     }
 
-    At1VkTexture image(const std::shared_ptr<DecodedTexture> &value) {
-        if(value->texture)return value->texture;
+    // World preparation keeps its existing eager image admission. It may
+    // precede the actual encoder, so retain the initialization with the image
+    // and let every raster consumer claim it, without delaying materialization.
+    At1VkTexture image(const std::shared_ptr<DecodedTexture> &value,At1VkEncoder encoder=nullptr,bool retain_only=false) {
+        if(value->texture) {
+            if(!retain_only)value->use(encoder);
+            return value->texture;
+        }
         if(!value->upload)throw std::logic_error("Sampled image has no prepared upload");
         const auto &upload=*value->upload;
         const auto [format,width,height,levels]=upload.layout;
         using Image=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
-        Image texture(take_retired(upload.layout),at1VkTextureRelease);
-        if(!value->rgb_words)make_room(value->bytes);
-        if(!texture)texture.reset(allocate_sampled_texture(device_,format,width,height,levels));
+        Image texture(nullptr,at1VkTextureRelease);
+        const auto populate=[&] {
+            texture.reset(take_retired(upload.layout));
+            if(!value->rgb_words)make_room(value->bytes);
+            // Fresh initial layouts and every uploaded level belong to one
+            // receipt. Recycled allocations keep the same pixel dependency.
+            if(!texture)texture.reset(allocate_sampled_texture(device_,format,width,height,levels));
+            if(value->rgb_words) {
+                auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+                to.texture=texture.get();
+                const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+                const At1VkExtent3D extent{width,height,1};
+                if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent))
+                    throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
+            } else if(std::holds_alternative<native_image::Texture::Key>(upload.key)) {
+                std::array<At1VkRgba8MipData,7> mips{};
+                for(unsigned i=0;i<levels;++i) {
+                    const auto words=upload.levels[i].words;
+                    mips[i]={words.data(),words.size()};
+                }
+                const hitch_history::Scope copy("texture-mip-upload","graphics",tail_trace::source_frame,
+                    upload.revision,value->bytes);
+                if(!at1VkUploadRgba8MipChain(device_,texture.get(),levels,mips.data()))
+                    throw std::runtime_error("Cannot upload native sampled texture");
+            } else upload_sampled_texture(device_,texture.get(),0,width,height,upload.levels[0].words);
+        };
+        ::at1::vulkan::UploadReceipt initialized;
+        if(encoder || retain_only) {
+            if(!initialization_)initialization_=std::make_unique<::at1::vulkan::UploadStream>(device_);
+            auto capture=initialization_->capture();
+            populate();
+            initialized=capture.seal();
+        } else populate();
+        // Publish only the complete image and its dependency. A failed
+        // capture leaves both the CPU staging and RGB fallback available.
+        const auto key=std::move(value->upload->key);
+        value->initialization=std::move(initialized);
+        value->texture=texture.release();
         if(value->rgb_words) {
-            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            to.texture=texture.get();
-            const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-            const At1VkExtent3D extent{width,height,1};
-            if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent))
-                throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
             value->rgb_binding.reset();
             at1VkBufferRelease(std::exchange(value->rgb_words,nullptr));
-        } else if(std::holds_alternative<native_image::Texture::Key>(upload.key)) {
-            std::array<At1VkRgba8MipData,7> mips{};
-            for(unsigned i=0;i<levels;++i) {
-                const auto words=upload.levels[i].words;
-                mips[i]={words.data(),words.size()};
-            }
-            const hitch_history::Scope copy("texture-mip-upload","graphics",tail_trace::source_frame,
-                upload.revision,value->bytes);
-            if(!at1VkUploadRgba8MipChain(device_,texture.get(),levels,mips.data()))
-                throw std::runtime_error("Cannot upload native sampled texture");
-        } else upload_sampled_texture(device_,texture.get(),0,width,height,upload.levels[0].words);
-        const auto key=std::move(value->upload->key);
-        value->texture=texture.release();
+        }
         value->upload.reset();
         if(const auto *original=std::get_if<native_image::Texture::Key>(&key))
             retain(owned_.at(*original),value);
         else retain(replacements_.at(std::get<ReplacementKey>(key)),value);
+        if(!retain_only)value->use(encoder);
         return value->texture;
     }
 
