@@ -10,6 +10,7 @@
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
 #include "at1_sha256.hpp"
+#include "../../../upstream/runtime/host/desktop_pointer.hpp"
 #define __wrap_at1VkEncoderBeginRenderPass source_field_begin_pass
 #ifdef AT1_NATIVE_PC_ONLY
 #include "../../native_scene_consumer_vulkan.cpp"
