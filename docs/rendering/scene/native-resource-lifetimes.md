@@ -145,6 +145,51 @@ indirect firstInstance используются обычные нативные 
 и обрабатывается обычным опросом завершений. Поля и включение трассы описаны
 в [руководстве по замерам PLAYER](../../testing/native-player-baseline.md#render-tail-counters-and-pso-trial).
 
+## Интерфейсы и зависимости Vulkan
+
+[`BindingInterfaces`](../../../upstream/runtime/engine/vulkan/src/pipeline.rs)
+принадлежит устройству и канонизирует живые layouts по точному интерфейсу:
+
+| Layout | Поля ключа |
+|---|---|
+| Descriptor set | Отсортированные binding number, descriptor type и shader visibility каждого binding |
+| Pipeline | Упорядоченные canonical set layouts, включая пустые позиции, размер push constants и create flags, включая `INDEPENDENT_SETS_EXT` |
+
+Текущий ABI задаёт один descriptor на binding, без binding flags и immutable
+samplers. Push constants занимают один диапазон от нуля с visibility
+vertex/fragment; нулевой размер означает отсутствие диапазона. Расширение
+этих возможностей требует расширить ключ. Некорректные bindings, visibility,
+типы, диапазоны push constants и чужое устройство отклоняются до поиска
+готового layout. Перестановка входных descriptor entries сохраняет интерфейс;
+смена номера set, типа или visibility создаёт другой.
+
+Одинаковые конкурентные запросы делят один layout и его descriptor pools.
+Создание сериализуется только внутри одного ключа; вызовы драйвера не
+удерживают общий lock реестра. Реестр хранит слабые ссылки и удаляет мёртвые
+ключи при холодных обращениях. Descriptor sets, pipeline layouts, pipelines
+и stage libraries удерживают свои зависимости; последний реальный владелец
+освобождает native resource. Освобождение пользовательского handle не отзывает
+layout у уже записанной работы.
+
+[`EncoderState`](../../../upstream/runtime/engine/vulkan/src/commands/recording.rs)
+владеет ожидающими зависимостями buffer целиком и диапазонов mip/layer image.
+Общий depth/stencil формат использует один layout для обеих частей.
+Явные copy, fill и upload изменяют только свои operands. Повторное обращение
+к тому же диапазону получает прямую зависимость от его последнего использования.
+При частичном перекрытии ранее использованные перекрывающиеся диапазоны
+сначала возвращаются в стабильное состояние; непересекающиеся сохраняются.
+Стабильное состояние определяется назначением ресурса и служит границей между
+завершёнными записями команд.
+
+Перед неявными descriptor/vertex readers записываются ожидающие зависимости
+соответствующего класса ресурсов. Compute с доказанным отсутствием image
+доступов сохраняет ожидающие состояния images; raster draw публикует оба
+класса. `EncoderFinish` публикует остаток до окончания записи. Первичные
+image transitions также принадлежат записи. Encoder и готовая запись
+удерживают ресурсы, после submit их освобождение ждёт timeline completion.
+Отмена уничтожает локальные зависимости и leases; она не объявляет GPU
+переходы выполненными и не переносит их в следующий encoder из пула.
+
 ## Очередь и ошибка
 
 EE публикует draw, Present, capture и освобождение ресурсов в одну

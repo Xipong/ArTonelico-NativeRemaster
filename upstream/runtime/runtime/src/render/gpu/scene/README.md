@@ -27,6 +27,15 @@ defined once in `state.cpp`, in their original initialization order. Function-lo
 Fixtures that inspect those internals include `internal.hpp` and link the same
 production translation units as PLAYER.
 
+World admission retains immutable native and replacement image selections and
+CPU material words. Material classification and retained-output proofs prepare
+opacity metadata without a sampled GPU image. The recording path admits that
+image and the setup range when it binds a raster consumer. A certified repeat
+program using a constant RGBA value reads the packed value from setup instead;
+another program can still promote the same retained pixels to an image later.
+Replacement and source retirement preserve every earlier selection until its
+last scene and submitted GPU reader release it.
+
 Source raster groups and retained scenes execute the same `OwnedScene` actions.
 The ordered source lends its sealed vertex/setup upload and reuses an encoding
 scope's descriptor cache and preparation workspace. A retained scene owns its
