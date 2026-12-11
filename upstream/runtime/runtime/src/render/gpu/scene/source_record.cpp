@@ -446,8 +446,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if ((op.g->visual_dirty=std::exchange(op.src->visual_dirty,false))) {
                 // Ordered source reads of the old generation precede its fork.
                 // Subsequent reads name this new color at the same Z frontier.
-                auto &banks=op.g->depth_owner->pending_banks;
-                std::replace(banks.begin(),banks.end(),op.src,op.g);
+                auto &writer=op.g->depth_owner->pending_writer;
+                if (writer==op.src)writer=op.g;
             }
             op.g->motion_clean_color=op.src->motion_clean_color;
             op.g->motion_alpha_from_mover=op.src->motion_alpha_from_mover;
@@ -502,7 +502,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
         };
         const auto resolve_depth=[&](Gen *surface) {
-            if (surface && surface->depth_owner && !surface->depth_owner->pending_banks.empty()) {
+            if (surface && surface->depth_owner && surface->depth_owner->pending_writer) {
                 close_world();check_world();materialize_shared_depth(enc,*surface->depth_owner);
             }
         };
@@ -793,7 +793,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto &words=op.rgb24;
             const auto clear=has_clear_only(g) ? std::optional{g.pending_visual->clear} : std::nullopt;
             const bool depth_ready=clear && g.depth_owner->backdrop_depth_clear &&
-                g.depth_owner->pending_banks.size()==unsigned(g.pending_visual->uses_shared_source_depth());
+                (!g.depth_owner->pending_writer || g.depth_owner->pending_writer==&g);
             // The import replaces the ordered color owner, not just its pixels.
             // Earlier queued commands can have created a new tape after the
             // admission-time reset in scene_surface_rgb24(). A later Canvas
@@ -1041,7 +1041,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // depth plane would add a load/store and synchronize unrelated Z.
             const bool color_only_clear=!run_count && op.clear_color && !op.clear && !op.clear_depth;
             if (g.depth_owner && !color_only_clear)g.depth_owner->backdrop_depth_clear=false;
-            if (g.depth_owner && !g.depth_owner->pending_banks.empty()) {
+            if (g.depth_owner && g.depth_owner->pending_writer) {
                 const auto uses_depth=[&](const LOp *draw) {
                     if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
                     const auto runs=std::span(LV.runs).subspan(draw->run_first,draw->run_count);

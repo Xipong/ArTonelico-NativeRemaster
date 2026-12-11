@@ -75,7 +75,7 @@ bool logical_source_step(std::span<const LOp> suffix,std::uint32_t upto) noexcep
         return op.motion_clear ? !op.overwrite_canvas_bank : retains_raster_draw(op);
     case LOp::VisualResolve:
         return !op.g->visual_dirty && (!op.read_shared_depth || !op.g->depth_owner ||
-            op.g->depth_owner->pending_banks.empty());
+            !op.g->depth_owner->pending_writer);
     default:
         return false;
     }
@@ -503,6 +503,29 @@ Gen *native_replay_scratch(At1VkEncoder encoder,std::uint32_t width,std::uint32_
     pool={ctx.device,width,height,std::move(planes),std::move(receipt),{},{}};
     pool.initialization.use(encoder);
     return pool.planes.get();
+}
+
+Gen &private_source_planes(At1VkEncoder encoder,const Gen &surface) {
+    auto &target=LV.source_depth;
+    if (!target || target->w!=surface.w || target->h!=surface.h) {
+        auto next=std::make_unique<Gen>();
+        next->w=surface.w;next->h=surface.h;
+        // Initialization belongs to the allocation, including when its first
+        // reader is abandoned. The next reader imports it and replays its seed.
+        ::at1::vulkan::UploadStream initializer(LV.ctx.device);
+        auto capture=initializer.capture();
+        make_depth(*next);
+        if (!next->depth || !next->depth_owner->integer)
+            throw std::runtime_error("Cannot allocate private source depth");
+        LV.source_depth_initialization=capture.seal();
+        target=std::move(next);
+    }
+    LV.source_depth_initialization.use(encoder);
+    target->color=surface.color;target->id=surface.id;
+    target->logical_w=surface.logical_w;target->logical_h=surface.logical_h;
+    target->scale=surface.scale;target->x_scale=surface.x_scale;target->widescreen=surface.widescreen;
+    target->surface_layout=surface.surface_layout;
+    return *target;
 }
 } // namespace live
 
@@ -943,7 +966,7 @@ void queue_visual_read(live::Gen &g,bool depth) {
     using namespace live;
     // Admission takes an immutable color lease. Once every preceding op has
     // been encoded, a clean image already contains the requested version.
-    if(LV.cursor==LV.ops.size() && !g.visual_dirty && (!depth || !g.depth_owner || g.depth_owner->pending_banks.empty()))return;
+    if(LV.cursor==LV.ops.size() && !g.visual_dirty && (!depth || !g.depth_owner || !g.depth_owner->pending_writer))return;
     // All reads of this generation before its next operation see the same
     // ordered image. Only the first needs to put a materialization on tape.
     const auto at=g.visual_read_op;
@@ -984,8 +1007,8 @@ SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &surface) {
        g->depth_owner!=surface.depth_owner)return result;
     if(!g->visual_dirty)result.planes[0]=g->checkpoint_color;
     const auto &z=*surface.depth_owner;
-    result.raster_depth=z.pending_banks.empty() && z.raster_supplies_integer();
-    if(z.pending_banks.empty() && (!z.integer_pending() || result.raster_depth)) {
+    result.raster_depth=!z.pending_writer && z.raster_supplies_integer();
+    if(!z.pending_writer && (!z.integer_pending() || result.raster_depth)) {
         result.planes[1]=z.checkpoint_z[0];
         result.planes[2]=z.checkpoint_z[1];
     }
@@ -1001,7 +1024,7 @@ void scene_publish_checkpoint_planes(const SceneSurfaceRead &surface,const Scene
     if(value.planes[0] && value.planes[0].pixels.size()==pixels)
         g->checkpoint_color=value.planes[0];
     auto &z=*surface.depth_owner;
-    if(z.pending_banks.empty() && value.exact_float==z.exact_float_view &&
+    if(!z.pending_writer && value.exact_float==z.exact_float_view &&
        ((value.raster_depth && z.raster_supplies_integer()) ||
         (!z.integer_pending() && value.planes[1] && value.planes[1].pixels.size()==pixels)) &&
        value.planes[2] && value.planes[2].pixels.size()==pixels) {

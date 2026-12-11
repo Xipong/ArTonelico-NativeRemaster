@@ -129,6 +129,7 @@ void make_source_snapshot(Gen &g);
 SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned height);
 
 Gen *native_replay_scratch(At1VkEncoder encoder,std::uint32_t width,std::uint32_t height);
+Gen &private_source_planes(At1VkEncoder,const Gen &);
 
 bool decodable_of(const std::uint32_t *s);
 

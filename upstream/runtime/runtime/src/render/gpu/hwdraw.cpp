@@ -455,7 +455,7 @@ void scene_submitted() {
         // bank still owns this Z. Its recipe alone can reconstruct that Z.
         if (retired->visual_dirty && retired->pending_visual->uses_shared_source_depth() &&
             retired->depth_owner.use_count()>1 &&
-            retired->depth_owner->pending_banks.back()==retired.get()) {
+            retired->depth_owner->pending_writer==retired.get()) {
             retired->color_retired=true;
             depth_writers.push_back(std::move(retired));
             continue;
@@ -524,6 +524,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     reset_physical_prefix();
     LV.capture_receipt.reset();
     LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={}; LV.source_replay.reset();
+    LV.source_depth.reset(); LV.source_depth_initialization={};
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();

@@ -68,20 +68,17 @@ struct Gen {
     std::shared_ptr<const OwnedScene> pending_visual;
     bool visual_dirty{},color_retired{};
     void discard_deferred() {
-        if (visual_dirty && depth_owner) std::erase(depth_owner->pending_banks,this);
+        if (depth_owner && depth_owner->pending_writer==this) depth_owner->pending_writer=nullptr;
         visual_dirty=false;
     }
     void defer_visual(std::shared_ptr<const OwnedScene> scene) {
         if (!scene) throw std::runtime_error("Native deferred surface has no scene owner");
-        auto &banks=depth_owner->pending_banks;
-        const bool uses_depth=scene->uses_shared_source_depth();
-        if (!uses_depth && visual_dirty && pending_visual->uses_shared_source_depth())
+        if (!scene->uses_shared_source_depth() && visual_dirty && pending_visual->uses_shared_source_depth())
             discard_deferred();
-        if (uses_depth && (banks.empty() || banks.back()!=this)) {
-            discard_deferred();
-            if (!banks.empty() && banks.back()->color_retired)
-                banks.back()->discard_deferred();
-            banks.push_back(this);
+        if (scene->uses_shared_source_depth()) {
+            auto *previous=std::exchange(depth_owner->pending_writer,this);
+            if (previous && previous!=this && previous->color_retired)
+                previous->discard_deferred();
         }
         source_paint={};
         pending_visual=std::move(scene);
@@ -518,6 +515,10 @@ struct SceneWork {
         } prefixes;
     } replay_scratch;
     std::unique_ptr<ReplayFeedback> source_replay;
+    // Superseded colors reconstruct against their own temporary depth.
+    // This one extent is reused in source order and is never published as Z.
+    std::unique_ptr<Gen> source_depth;
+    ::at1::vulkan::UploadReceipt source_depth_initialization;
     // Consecutive source reads can extend the actual attachment frontier.
     // A just-captured seed still occupies these planes before its first draw.
     // Any intervening physical writer or encoder handoff ends the proof.

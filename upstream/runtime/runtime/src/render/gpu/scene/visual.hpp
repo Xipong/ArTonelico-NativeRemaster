@@ -713,7 +713,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const ::at1::vulkan_scene::VisualTarget &,std::int64_t) const override;
     std::optional<::at1::vulkan_scene::VisualReuse> match_paint(const OwnedScene &,
         const ::at1::vulkan_scene::VisualTarget &,std::int64_t,bool physical) const;
-    bool restore_source(At1VkEncoder,Gen &,const ::at1::vulkan_scene::VisualTarget &) const;
+    bool restore_source(At1VkEncoder,Gen &,const ::at1::vulkan_scene::VisualTarget &,bool publish_depth=true) const;
     bool record_at(std::int64_t time,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr);

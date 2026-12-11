@@ -1603,14 +1603,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
 }
 
 bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
-        const ::at1::vulkan_scene::VisualTarget &output) const {
+        const ::at1::vulkan_scene::VisualTarget &output,bool publish_depth) const {
     const auto *previous=this;
     auto submitted=paint_owner.submitted_output.lock();
     if (!submitted && fixed_publication) {
         previous=fixed_publication.get();
         submitted=previous->paint_owner.submitted_output.lock();
     }
-    const bool uses_depth=uses_shared_source_depth();
+    const bool uses_depth=publish_depth && uses_shared_source_depth();
     if (!submitted || tail_trace::includes(picture) ||
         output.layout()!=submitted->layout() || output.views().x_scale!=submitted->views().x_scale ||
         submitted->color()==output.color() ||
@@ -1647,7 +1647,7 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
     surface.checkpoint_color={};
     LV.encoded_work=true;
     scene->prepare_source();
-    const auto output=::at1::vulkan_scene::VisualTarget::retain(
+    auto output=::at1::vulkan_scene::VisualTarget::retain(
         {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
         surface.id,surface.color,surface.depth,0xffffffu,surface.x_scale);
     // A stream consisting entirely of static Screen draws has one bounds
@@ -1656,15 +1656,24 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
     const bool raster=scene->geometry->bounds.size()==scene->actions.size() && scene->geometry->fields.empty();
     const auto prior=std::exchange(LV.applied_raster,{});
     std::optional<std::size_t> applied;
-    const bool seed_current=prior.matches(encoder,surface) && prior.contains_seed(*scene);
-    if (raster && !prior.captured_seed && prior.matches(encoder,surface)) {
+    const bool owns_depth=surface.depth_owner->pending_writer==&surface;
+    const bool owns_tuple=owns_depth || !scene->uses_shared_source_depth();
+    const bool seed_current=owns_tuple && prior.matches(encoder,surface) && prior.contains_seed(*scene);
+    if (owns_tuple && raster && !prior.captured_seed && prior.matches(encoder,surface)) {
         if (prior.scene==scene.get()) applied=prior.draws;
         else if (!prior.scene && !scene->seed && scene->clear==std::array<std::uint8_t,4>{}) applied=0;
     }
-    const bool owns_depth=scene->uses_shared_source_depth();
-    if (!scene->restore_source(encoder,surface,*output) &&
-        !scene->record(scene->source_time_ns,encoder,*output,&surface,applied,nullptr,&surface.source_paint,nullptr,seed_current))
-        throw std::runtime_error("Native visual surface materialization failed");
+    if (!scene->restore_source(encoder,surface,*output,owns_depth)) {
+        // The superseded color owns a complete clear/seed. Its original Z is
+        // an intermediate for that color, not the current shared depth value.
+        auto &target=owns_tuple ? surface : private_source_planes(encoder,surface);
+        if (!owns_tuple)output=::at1::vulkan_scene::VisualTarget::retain(
+            {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
+            surface.id,surface.color,target.depth,0xffffffu,surface.x_scale);
+        if (!scene->record(scene->source_time_ns,encoder,*output,&target,applied,nullptr,
+                &surface.source_paint,nullptr,seed_current))
+            throw std::runtime_error("Native visual surface materialization failed");
+    }
     surface.source_paint.scene=scene;
     if (scene->reusable_recording(*output)) surface.source_paint.recording=output;
     // A source reader can also follow the display seal in the same command
@@ -1677,29 +1686,18 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
     }
     surface.backdrop_pixels={};
     if (owns_depth) surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
-    if (observed && raster) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
+    if (observed && raster && owns_tuple) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
     surface.discard_deferred();
 }
 
 void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
     if (!surface.visual_dirty) return;
     if (!surface.pending_visual) throw std::runtime_error("Missing visual surface owner");
-    if (!surface.pending_visual->uses_shared_source_depth()) {
-        paint_source_bank(encoder,surface,observed);
-        return;
-    }
-    auto &banks=surface.depth_owner->pending_banks;
-    for (;;) {
-        if (banks.empty()) throw std::logic_error("Deferred source has no ordered depth owner");
-        auto *next=banks.front();
-        paint_source_bank(encoder,*next,observed && next==&surface);
-        if (next==&surface) return;
-    }
+    paint_source_bank(encoder,surface,observed);
 }
 
 void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
-    if (!depth.pending_banks.empty())
-        materialize_visual_surface(encoder,*depth.pending_banks.back());
+    if (depth.pending_writer)materialize_visual_surface(encoder,*depth.pending_writer);
 }
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

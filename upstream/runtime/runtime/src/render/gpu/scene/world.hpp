@@ -48,9 +48,10 @@ constexpr bool raw_depth_pending(DepthAuthority value) noexcept {
     return value==DepthAuthority::raster || value==DepthAuthority::raster_and_raw_ceiling;
 }
 struct SceneDepth {
-    // Deferred banks that own a shared-Z dependency, in source order.
-    // A color-only continuation can remain dirty independently of this list.
-    std::vector<Gen *> pending_banks;
+    // The latest scene owns the next shared Z value. Earlier color recipes
+    // own their complete clear/seed and are not inputs to this producer.
+    // Metadata changes during recording do not consume this pending value.
+    Gen *pending_writer{};
     std::shared_ptr<const SceneSurfaceValue> saved;
     std::array<SceneCheckpointPlane,2> checkpoint_z;
     bool backdrop_depth_clear{};
