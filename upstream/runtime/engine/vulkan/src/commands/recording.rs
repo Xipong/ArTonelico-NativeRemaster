@@ -311,6 +311,19 @@ pub unsafe extern "C" fn at1VkEncoderReusePresentation(
     1
 }
 
+/// Read before Finish while this encoder's single host owner is recording.
+/// Deferred and immediate encoders count the same compiled native commands.
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderGetWorkCounts(handle: At1VkEncoder,
+    out: *mut At1VkEncodingWorkCounts) -> At1VkBool {
+    if handle.is_null() || out.is_null() { return 0; }
+    let encoder = ref_handle::<Encoder, _>(handle);
+    let state = &*encoder.state.get();
+    let Some(native) = &state.native else { return 0; };
+    *out = native.packet.state.work;
+    1
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderSealPendingUploads(handle: At1VkEncoder) -> At1VkBool {
     if handle.is_null() { return 0; }
@@ -383,11 +396,12 @@ pub unsafe extern "C" fn at1VkCommandBufferRelease(handle: At1VkCommandBuffer) {
 pub(super) unsafe fn bind_sets(
     encoder: &mut EncoderState,
     point: vk::PipelineBindPoint,
-    layout: vk::PipelineLayout,
+    layout: &Arc<PipelineLayout>,
     sets: &mut [Option<BoundDescriptorSet>],
-    mut dirty: u64,
+    dirty: u64,
 ) {
     let native = encoder.native.as_mut().unwrap();
+    let mut dirty = native.packet.state.descriptor_changes(point, layout, sets, dirty);
     while dirty != 0 {
         let first = dirty.trailing_zeros();
         let count = (dirty >> first).trailing_ones() as usize;
@@ -405,7 +419,7 @@ pub(super) unsafe fn bind_sets(
         }
         let offsets = if count == 1 { &range[0].as_ref().unwrap().offsets }
                       else { &native.bind_offsets };
-        native.packet.bind(&encoder.raw, native.command, point, layout, first,
+        native.packet.bind(&encoder.raw, native.command, point, layout.raw, first,
             &handles[..count], offsets);
         dirty &= !(((1 << count) - 1) << first);
     }

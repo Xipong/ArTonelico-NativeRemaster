@@ -161,16 +161,35 @@ enum class PaletteOrder { linear, csm1_4, csm1_8 };
 struct PalettePatch {
     std::uint32_t first{}, count{}, source_x{}, source_y{};
     PaletteOrder order{PaletteOrder::linear};
+    bool operator==(const PalettePatch &) const =default;
 };
 
 inline bool palette_format(std::uint32_t format) noexcept {
     return format == 0 || format == 1 || format == 2 || format == 0x0a;
 }
 
+// A binding can observe the current publication without retaining a source
+// address or polling the complete registry. Only the registry owns the token;
+// an old Image lease cannot keep a replaced/retired publication current.
+class SourceReceipt {
+    std::weak_ptr<const char> publication_;
+    explicit SourceReceipt(const std::shared_ptr<const char> &publication) : publication_(publication) {}
+    friend class Registry;
+public:
+    SourceReceipt()=default;
+    bool current() const noexcept { return !publication_.expired(); }
+};
+
 // A single ordered source owner publishes resources. Only the immutable
 // leases cross to render, interpolation and already recorded consumers.
 class Registry {
-    std::map<SourceKey, std::shared_ptr<const Image>> images_;
+    struct PublishedImage {
+        std::shared_ptr<const Image> image;
+        // Most uploads are never observed by a retained view. Allocate a
+        // revocation token only on its first actual binding.
+        std::shared_ptr<const char> receipt;
+    };
+    std::map<SourceKey, PublishedImage> images_;
     struct InternedPalette {
         std::weak_ptr<const Palette> contents;
         std::weak_ptr<const Palette> publication;
@@ -265,7 +284,18 @@ public:
     std::uint64_t image_generation() const noexcept {return image_generation_;}
     std::shared_ptr<const Image> find(SourceKey key) const {
         const auto found = images_.find(key);
-        return found == images_.end() ? nullptr : found->second;
+        return found == images_.end() ? nullptr : found->second.image;
+    }
+    struct Observation {
+        std::shared_ptr<const Image> image;
+        SourceReceipt receipt;
+    };
+    Observation observe(SourceKey key) {
+        const auto found=images_.find(key);
+        if(found==images_.end())return {};
+        auto &value=found->second;
+        if(!value.receipt)value.receipt=std::make_shared<const char>(0);
+        return {value.image,SourceReceipt{value.receipt}};
     }
     void release(SourceKey key) { invalidate(key,[] {}); }
     bool release_object(std::uint64_t object) {return release_object_ordered(object,[] {});}
@@ -293,7 +323,8 @@ public:
     }
     std::vector<SavedImage> snapshot() const {
         std::vector<SavedImage> result;result.reserve(images_.size());
-        for(const auto &[key,image]:images_) {
+        for(const auto &[key,published]:images_) {
+            const auto &image=published.image;
             const auto bytes=image->source_bytes();
             result.push_back({key,{image->width,image->height,image->format},{bytes.begin(),bytes.end()}});
         }
@@ -417,7 +448,7 @@ public:
             remember_pixels(hash,value);
         }
         change_images();
-        images_.insert_or_assign(key,value);
+        images_.insert_or_assign(key,PublishedImage{value,{}});
         co_return value;
     }
 

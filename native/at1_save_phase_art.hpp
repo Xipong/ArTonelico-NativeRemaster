@@ -65,8 +65,21 @@ inline Package load(const std::string &path) {
 inline constexpr unsigned offset(unsigned x,unsigned y) {
     return ((y/16)*40+x/16)*1024 + ((y%16)*16+x%16)*4;
 }
-inline bool apply(std::span<std::uint8_t> frame, unsigned selector, const Package &pack) {
-    if (selector<6 || selector>8 || frame.size()!=bytes || !pack.valid) return false;
+namespace detail {
+// Only an admitted frame and parsed pixel list reach this commit. RGB edits
+// are authored EE writes; alpha and unchanged pixels retain their ownership.
+inline void commit_pixels(unsigned rgb,std::span<const Pixel> pixels) {
+    for (const auto &p:pixels) {
+        const auto address=rgb+offset(x0+p.xy%cw,y0+p.xy/cw);
+        const auto *before=ram_access_range(address,p.rgb.size());
+        if (!std::equal(p.rgb.begin(),p.rgb.end(),before))
+            copy_to_ram(address,p.rgb.data(),p.rgb.size());
+    }
+}
+}
+inline bool apply(unsigned rgb, unsigned selector, const Package &pack) {
+    if (selector<6 || selector>8 || rgb>kRamSize-bytes || !pack.valid) return false;
+    const std::span<const std::uint8_t> frame(ram_access_range(rgb,bytes),bytes);
     std::uint64_t hash=0xcbf29ce484222325ull;
     for (std::size_t at=0;at<frame.size();at+=4) {
         for (unsigned k=0;k<3;++k) hash=(hash^frame[at+k])*0x100000001b3ull;
@@ -78,10 +91,7 @@ inline bool apply(std::span<std::uint8_t> frame, unsigned selector, const Packag
         for (unsigned k=0;k<3;++k) hash=(hash^frame[at+k])*0x100000001b3ull;
     }
     if (hash!=guard[selector-6]) return false;
-    for (const auto &p:pack.phases[selector-6]) {
-        auto *dst=frame.data()+offset(x0+p.xy%cw,y0+p.xy/cw);
-        std::copy(p.rgb.begin(),p.rgb.end(),dst);
-    }
+    detail::commit_pixels(rgb,pack.phases[selector-6]);
     return true;
 }
 inline bool draw_source(unsigned sp,unsigned rgb,const Package &pack) {
@@ -97,7 +107,7 @@ inline bool draw_source(unsigned sp,unsigned rgb,const Package &pack) {
     const auto backing=read(0x58e058);
     if(!backing || backing>kRamSize-frame_offset-bytes || rgb!=backing+frame_offset) return false;
     // The full decoded image participates in the original RGB fingerprint.
-    return apply(std::span(ram_access_range(rgb,bytes),bytes),selector,pack);
+    return apply(rgb,selector,pack);
 }
 inline void before_pack(const Cpu &c) {
     if (c.r[31].w[0]!=0x134248) return;

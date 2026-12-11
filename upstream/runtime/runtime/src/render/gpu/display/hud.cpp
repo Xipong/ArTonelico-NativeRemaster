@@ -38,9 +38,8 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
             at1::ui_coordinates::RectD uv;
             if(!at1::hud_canvas::gs_uv_to_window(pair,draw.uv,uv))return refused();
             const auto request=hd_request(state,state.prim);
-            std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
-            make_setup(state,state.prim,setup);make_mip(state,state.prim,mip);
-            const auto source_image=scene_sprite_image(image_source,setup,mip,request,caption);
+            const auto &program=compiled_material(state,state.prim);
+            const auto source_image=scene_sprite_image(image_source,program.setup.data(),program.mip.data(),request,caption);
             if(!source_image.image)return refused();
             const auto clamp_axis=[](unsigned mode,unsigned lo,unsigned hi,double a,double b) {
                 if(mode==3)return false; // region-repeat needs a different sampler

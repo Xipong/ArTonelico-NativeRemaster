@@ -200,7 +200,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         scene_source::Camera camera;
         scene_source::Basis billboard;
         std::array<std::uint32_t,2> origin;
-        std::vector<std::uint8_t> visible;
+        std::shared_ptr<const scene_source::RoomVisibility::Mask> visible;
     };
     std::unordered_map<const scene_source::RoomVisibility *,std::vector<RoomSample>> room_samples;
     const scene_source::RoomVisibility *last_room{};
@@ -219,8 +219,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             return entry.camera==c && entry.billboard==object.billboard && entry.origin==source.xy_offset;
         };
         const auto membership=[&](const RoomSample &entry) {
-            if (source.room_member>=entry.visible.size()) return RoomMember::untested;
-            return entry.visible[source.room_member] ? RoomMember::visible : RoomMember::outside;
+            if (!entry.visible || source.room_member>=entry.visible->size()) return RoomMember::untested;
+            return (*entry.visible)[source.room_member] ? RoomMember::visible : RoomMember::outside;
         };
         if(last_room==source.room_visibility.get() && last_sample && matches(*last_sample))
             return membership(*last_sample);
@@ -230,7 +230,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto aperture=scene_source::RoomAperture::make(c,object.billboard,
                 {logical_w,logical_h,projection},source.xy_offset);
             samples.push_back({c,object.billboard,source.xy_offset,
-                aperture ? source.room_visibility->visible_mask(*aperture) : std::vector<std::uint8_t>{}});
+                aperture ? source.room_visibility->sample(*aperture) : nullptr});
             sample=std::prev(samples.end());
         }
         last_room=source.room_visibility.get();last_sample=&*sample;
