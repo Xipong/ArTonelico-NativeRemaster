@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <ctime>
 
-// Real scheduler and interpreter, synthetic RAM only. No peripheral access.
+// Real scheduler and interpreter with synthetic RAM and a timed DMA stub.
 namespace ps2::iop {
 std::uint32_t g_watch_hi{};
 std::uint8_t read8(std::uint32_t) { std::abort(); }
@@ -15,7 +15,10 @@ std::uint16_t read16(std::uint32_t) { std::abort(); }
 std::uint32_t read32(std::uint32_t) { std::abort(); }
 void write8(std::uint32_t, std::uint8_t) { std::abort(); }
 void write16(std::uint32_t, std::uint16_t) { std::abort(); }
-void write32(std::uint32_t, std::uint32_t) { std::abort(); }
+void write32(std::uint32_t at, std::uint32_t) {
+    if (at != 0x1f801000u) std::abort();
+    kernel::schedule(kernel::now() + 65, kernel::Job{kernel::kJobDmaDone});
+}
 int hw::next_pending_interrupt() { return -1; }
 void hw::acknowledge_interrupt(unsigned) {}
 void hw::set_interrupt_mask(unsigned, bool) {}
@@ -52,6 +55,34 @@ int main(int argc, char **) {
         run(2 * kClockDivider);
     }
     if (argc > 1) return 0;
+
+    // The executing instruction itself can introduce an earlier deadline.
+    // DMA still advances under the mask, without consuming a pending switch.
+    static std::uint64_t dma_at;
+    register_job(kJobDmaDone, [](const Job &) { dma_at = now(); });
+    const auto issue = register_hle("fixture", 1, [](Cpu &) {
+        schedule(now() + 32, Job{kJobDmaDone});
+    });
+    set_ram32(entry + 0x200, (kHleOpcode << 26) | issue);
+    set_ram32(entry + 0x300, 0xad000000u); // sw zero,0(t0)
+    set_ram32(entry + 0x304, 0x08000000u | (entry >> 2));
+    for (bool masked : {true, false}) {
+        for (bool store : {false, true}) {
+            interrupt_state(masked);
+            if (masked) reschedule();
+            const auto start = now();
+            dma_at = 0;
+            g_cpu.pc = entry + (store ? 0x300 : 0x200);
+            g_cpu.npc = g_cpu.pc + 4;
+            g_cpu.r[31] = entry;
+            g_cpu.r[8] = 0x1f801000u;
+            run(513 * kClockDivider);
+            assert(dma_at == start + (store ? 65 : 32));
+            assert(current()->id == original && interrupts_suspended() == masked);
+            interrupt_state(false);
+            run(2 * kClockDivider);
+        }
+    }
 
     // Unmask inside a slice. A previously held completion must run at the
     // next instruction boundary, even when no thread switch was requested.

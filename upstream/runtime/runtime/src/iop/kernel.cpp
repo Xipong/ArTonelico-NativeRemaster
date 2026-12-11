@@ -27,6 +27,7 @@ bool g_trace_hle = false;
 bool g_trace_modules = false;
 // read by the interpreter's inline switch_pending() (kernel.hpp)
 bool g_switch = false;
+bool g_slice_shortened = false;
 int g_nesting = 0;
 bool g_nested_done = false;
 
@@ -37,6 +38,17 @@ constexpr std::uint32_t kUserBase = 0x00020000u;
 constexpr std::uint32_t kInterruptStack = 0x0001F000u;
 constexpr int kDefaultModulePriority = 8;
 constexpr std::int64_t kSlice = 512;
+
+// Only the outer execute() advances the IOP clock. A nested HLE call can
+// schedule work for this slice, but must first return its guest result.
+std::uint64_t g_slice_end = 0;
+struct ActiveSlice {
+    explicit ActiveSlice(std::uint64_t end) { g_slice_end = end; }
+    ~ActiveSlice() {
+        g_slice_end = 0;
+        g_slice_shortened = false;
+    }
+};
 
 struct Event {
     std::uint64_t at;
@@ -72,6 +84,7 @@ public:
         auto &heap = heap_for(event.job);
         heap.push_back(std::move(event));
         std::push_heap(heap.begin(), heap.end(), std::greater<Event>{});
+        reconsider_deadline();
     }
 
     const Event *next(bool software_enabled = true) const {
@@ -79,8 +92,10 @@ public:
         return heap.empty() ? nullptr : &heap.front();
     }
 
-    bool resume_needs_poll(std::uint64_t now) const {
-        return software_first(true) && software_.front().at < now + kSlice;
+    void reconsider_deadline() const {
+        if (!g_slice_end) return;
+        const auto *event = next(preemption_allowed());
+        if (event && event->at < g_slice_end) g_slice_shortened = true;
     }
 
     template<class F>
@@ -613,10 +628,11 @@ bool preemption_allowed() {
 }
 
 void interrupt_state(bool suspended) {
-    // The masked slice was budgeted against hardware alone. If a hidden
-    // software deadline can precede its end, return at CpuResumeIntr.
-    if (g_suspended && !suspended && g_events.resume_needs_poll(g_now)) g_switch = true;
+    if (g_suspended == suspended) return;
     g_suspended = suspended;
+    // The masked slice was budgeted against hardware alone. Unmasking
+    // may expose a software deadline without requesting a thread switch.
+    if (!suspended) g_events.reconsider_deadline();
 }
 bool interrupts_suspended() { return g_suspended; }
 
@@ -751,6 +767,7 @@ void run(std::uint64_t ee_cycles) {
         const std::int64_t given = budget;
         {
             const cost::Timer exec_time(cost::kIopExec);
+            const ActiveSlice slice(g_now + given);
             execute(g_cpu, budget);
         }
         if (cost::g_on) cost::g_exec_cycles += static_cast<std::uint64_t>(given - std::max<std::int64_t>(0, budget));

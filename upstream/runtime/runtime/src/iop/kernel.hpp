@@ -49,13 +49,15 @@ std::uint32_t fetch_special(std::uint32_t pc);
 void syscall(Cpu &c, std::uint32_t pc);
 void set_status(Cpu &c, std::uint32_t value);
 extern bool g_switch;
+extern bool g_slice_shortened;
 extern int g_nesting;
 extern bool g_nested_done;
 bool preemption_allowed();
 // A masked request stays pending, but must not end every instruction
 // until the running thread resumes interrupts, blocks or exits.
 inline bool switch_pending() {
-    return g_nesting ? (g_switch || g_nested_done) : (g_switch && preemption_allowed());
+    return g_nesting ? (g_switch || g_nested_done)
+                     : (g_slice_shortened || (g_switch && preemption_allowed()));
 }
 
 std::uint64_t now();
