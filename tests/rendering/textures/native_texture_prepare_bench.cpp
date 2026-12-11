@@ -23,16 +23,13 @@ void operator delete[](void *p) noexcept {::operator delete(p);}
 void operator delete(void *p,std::size_t) noexcept {::operator delete(p);}
 void operator delete[](void *p,std::size_t) noexcept {::operator delete(p);}
 
-// The baseline lacks these work counters. Keeping this dependent permits the
-// identical benchmark source to compile against both production revisions.
-template<class Work> void preparation_work(const Work &work) {
-    if constexpr(requires {work.recipes;})
-        std::printf(",\"recipes\":%llu,\"recipe_hits\":%llu,\"recipe_bytes\":%llu,\"recipe_evictions\":%llu"
-                    ",\"palette_entries\":%llu,\"palette_programs\":%llu,\"palette_hits\":%llu",
-            (unsigned long long)work.recipes,(unsigned long long)work.recipe_hits,
-            (unsigned long long)work.retained_recipe_bytes,(unsigned long long)work.recipe_evictions,
-            (unsigned long long)work.palette_entries,(unsigned long long)work.palette_programs,
-            (unsigned long long)work.palette_hits);
+void preparation_work(const ps2::renderer::gpu::hw::TextureDecoder::PreparationWork &work) {
+    std::printf(",\"recipes\":%llu,\"recipe_hits\":%llu,\"recipe_bytes\":%llu,\"recipe_evictions\":%llu"
+                ",\"palette_entries\":%llu,\"palette_programs\":%llu,\"palette_hits\":%llu",
+        (unsigned long long)work.recipes,(unsigned long long)work.recipe_hits,
+        (unsigned long long)work.retained_recipe_bytes,(unsigned long long)work.recipe_evictions,
+        (unsigned long long)work.palette_entries,(unsigned long long)work.palette_programs,
+        (unsigned long long)work.palette_hits);
 }
 
 int main(int argc,char **argv) {

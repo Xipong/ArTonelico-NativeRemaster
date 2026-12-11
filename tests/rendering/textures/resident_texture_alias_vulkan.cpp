@@ -56,13 +56,16 @@ void resident_material_pixels() {
         // The two resident textures together exceed the 96 MiB cache.
         constexpr unsigned size=3584;
         const auto evictions=cache.cache_usage().budget_evictions;
+        vulkan_test::Owned<At1VkEncoder,at1VkEncoderRelease> encoder(at1VkBeginEncoding(g_device));
         for(const auto rgba:{0x12345678u,0xdeadbeefu}) {
             auto image=std::make_shared<at1::hd::Image>();
             image->width=image->height=size;
             image->format=4;
             image->blocks=std::vector<std::uint32_t>(std::size_t(size)*size,rgba);
-            need(bool(cache.acquire_replacement(image,false)),"admit competing HD payload");
+            need(bool(cache.acquire_replacement(image,false,encoder.get())),"admit competing HD payload");
         }
+        const auto ticket=vulkan_test::submit_commands(g_device,encoder.get());
+        need(at1VkDevicePoll(g_device,true,&ticket),"complete competing HD upload");
         need(cache.cache_usage().budget_evictions>evictions,"evict a cache-owned sampled texture");
     };
     // Two caption-style aliases have the same owner but different words.

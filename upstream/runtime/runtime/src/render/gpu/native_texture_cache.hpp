@@ -64,7 +64,7 @@ struct SampledUpload {
         std::span<const std::uint32_t> words;
         std::shared_ptr<const texture_program::Pixels> program;
     };
-    using Key=std::variant<native_image::Texture::Key,TextureReplacementKey>;
+    using Key=std::variant<native_image::Texture::DecodedKey,TextureReplacementKey>;
     SampledStorageLayout layout;
     Key key;
     std::array<Level,7> levels;
@@ -100,8 +100,6 @@ struct DecodedTexture {
     bool binary_level_zero{}; // decoded alpha is always 0 or GS unit (128)
     std::uint64_t bytes{};
     void use(At1VkEncoder encoder) {
-        if(!encoder && initialization.pending())
-            throw std::logic_error("Captured sampled image requires a recording consumer");
         initialization.use(encoder);
     }
     ~DecodedTexture() {
@@ -187,6 +185,7 @@ class TextureDecoder {
             if(source.expired())source=published(input.images[0]);
             if (input.palette && (!palette_publication || palette_publication->expired()))
                 palette_publication=input.palette;
+            if(input.levels==1)return;
             lower_mips.resize(input.levels-1);
             for(unsigned i=1;i<input.levels;++i)
                 if(lower_mips[i-1].expired())lower_mips[i-1]=published(input.images[i]);
@@ -198,8 +197,8 @@ class TextureDecoder {
             return std::ranges::none_of(lower_mips,[](const auto &mip){return mip.expired();});
         }
     };
-    std::map<native_image::Texture::Key,OwnedEntry> owned_;
-    native_image::Texture::Key owned_cursor_{};
+    std::map<native_image::Texture::DecodedKey,OwnedEntry> owned_;
+    native_image::Texture::DecodedKey owned_cursor_{};
     using HdImage=std::shared_ptr<const ::at1::image::Data>;
     std::map<ReplacementKey,OwnedEntry> replacements_;
     ReplacementKey replacement_cursor_{};
@@ -226,7 +225,7 @@ class TextureDecoder {
         entry.prepared.reset();entry.prepared_charge=0;
     }
     static std::uint64_t preparation_charge(const OwnedEntry &entry,const DecodedTexture &value) noexcept {
-        auto bytes=std::uint64_t(sizeof(OwnedEntry)+sizeof(native_image::Texture::Key)+4*sizeof(void *)+
+        auto bytes=std::uint64_t(sizeof(OwnedEntry)+sizeof(native_image::Texture::DecodedKey)+4*sizeof(void *)+
             sizeof(DecodedTexture)+sizeof(SampledUpload));
         bytes+=entry.lower_mips.capacity()*sizeof(entry.lower_mips.front());
         bytes+=value.atlas_opacity.retention_charge();
@@ -253,7 +252,7 @@ class TextureDecoder {
         // Native sources have a distinct logical publication. Replacement
         // keys currently observe their borrowed payload itself, so retaining
         // that recipe would make its retirement observation self-owning.
-        if(!std::holds_alternative<native_image::Texture::Key>(value->upload->key))return;
+        if(!std::holds_alternative<native_image::Texture::DecodedKey>(value->upload->key))return;
         const auto charge=preparation_charge(entry,*value);
         if(charge>prepared_budget)return;
         while(oldest_prepared_ && prepared_bytes_+charge>prepared_budget) {
@@ -305,19 +304,22 @@ class TextureDecoder {
                                           const SourceOwner &source,bool sample) {
         const auto found=entries.find(key);
         if(found==entries.end())return {};
-        if(auto value=found->second.resident.lock()) {
+        auto &entry=found->second;
+        // A retained result is already owned. Only a genuinely weak lease
+        // needs the atomic promotion and expiry check.
+        if(auto value=entry.prepared ? entry.prepared : entry.retained ? entry.retained : entry.resident.lock()) {
             // A history hit can republish identical bytes after their previous
             // logical lifetime ended, while the decoded allocation is still warm.
-            found->second.observe(source);
-            if(found->second.prepared) {
+            entry.observe(source);
+            if(entry.prepared) {
                 ++recipe_hits_;
-                if(sample)release_prepared(found->second);
-                else retain_prepared(found->second,value);
-            } else if(!sample)retain_prepared(found->second,value);
+                if(sample)release_prepared(entry);
+                else retain_prepared(entry,value);
+            } else if(!sample)retain_prepared(entry,value);
             // A source recipe can touch an existing retention entry. Adding
             // a new entry can evict images and therefore belongs to sampling.
-            if(found->second.retained || (sample && (value->texture || value->rgb_words)))
-                retain(found->second,value);
+            if(entry.retained || (sample && (value->texture || value->rgb_words)))
+                retain(entry,value);
             return value;
         }
         entries.erase(found);
@@ -498,17 +500,16 @@ public:
         return value;
     }
 
-    // Compatibility callers outside a recording scope retain the eager
-    // device-upload API. Runtime consumers pass their encoder, including cache
-    // hits; a pending captured image cannot be consumed through the old API.
-    std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source,At1VkEncoder encoder=nullptr) {
+    std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source,At1VkEncoder encoder) {
+        if(!encoder)throw std::invalid_argument("Sampled image requires a recording consumer");
         auto value=prepare(source,true);
         image(value,encoder);
         return value;
     }
 
     std::shared_ptr<DecodedTexture> acquire_rgb_surface(unsigned width,unsigned height,const ::at1::hd::BlockPayload &pixels,
-            At1VkEncoder encoder=nullptr) {
+            At1VkEncoder encoder) {
+        if(!encoder)throw std::invalid_argument("RGB image requires a recording consumer");
         if(!width || !height || std::uint64_t(width)*height!=pixels.size())
             throw std::invalid_argument("Invalid native RGB dimensions");
         const ReplacementKey key{pixels.storage_identity(),pixels.data(),{width,height,4,false}};
@@ -549,28 +550,30 @@ public:
         return value;
     }
 
-    std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha,At1VkEncoder encoder=nullptr) {
+    std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha,At1VkEncoder encoder) {
+        if(!encoder)throw std::invalid_argument("Sampled image requires a recording consumer");
         auto value=prepare_replacement(source,exact_alpha,true);
         image(value,encoder);
         return value;
     }
 
-    At1VkTexture image(const std::shared_ptr<DecodedTexture> &value,At1VkEncoder encoder=nullptr) {
+    At1VkTexture image(const std::shared_ptr<DecodedTexture> &value,At1VkEncoder encoder) {
+        if(!encoder)throw std::invalid_argument("Sampled image requires a recording consumer");
         if(value->texture) {
             value->use(encoder);
             return value->texture;
         }
         if(!value->upload)throw std::logic_error("Sampled image has no prepared upload");
         auto &upload=*value->upload;
-        auto &entry=std::holds_alternative<native_image::Texture::Key>(upload.key) ?
-            owned_.at(std::get<native_image::Texture::Key>(upload.key)) :
+        auto &entry=std::holds_alternative<native_image::Texture::DecodedKey>(upload.key) ?
+            owned_.at(std::get<native_image::Texture::DecodedKey>(upload.key)) :
             replacements_.at(std::get<ReplacementKey>(upload.key));
         // Sampling, including a failed/cancelled upload, cannot leave GPU or
         // expanded mip storage pinned by the independent recipe cache.
         upload.sampling_started=true;
         if(entry.prepared)release_prepared(entry);
         const auto [format,width,height,levels]=upload.layout;
-        if(std::holds_alternative<native_image::Texture::Key>(upload.key)) {
+        if(std::holds_alternative<native_image::Texture::DecodedKey>(upload.key)) {
             for(unsigned i=0;i<levels;++i) {
                 auto &level=upload.levels[i];
                 if(!level.words.empty())continue;
@@ -584,41 +587,34 @@ public:
         }
         using Image=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
         Image texture(nullptr,at1VkTextureRelease);
-        const auto populate=[&] {
-            texture.reset(take_retired(upload.layout));
-            if(!value->rgb_words)make_room(value->bytes);
-            // Fresh initial layouts and every uploaded level belong to one
-            // receipt. Recycled allocations keep the same pixel dependency.
-            if(!texture)texture.reset(allocate_sampled_texture(device_,format,width,height,levels));
-            if(value->rgb_words) {
-                auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-                to.texture=texture.get();
-                const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-                const At1VkExtent3D extent{width,height,1};
-                if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent))
-                    throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
-            } else if(std::holds_alternative<native_image::Texture::Key>(upload.key)) {
-                std::array<At1VkRgba8MipData,7> mips{};
-                for(unsigned i=0;i<levels;++i) {
-                    const auto words=upload.levels[i].words;
-                    mips[i]={words.data(),words.size()};
-                }
-                const hitch_history::Scope copy("texture-mip-upload","graphics",tail_trace::source_frame,
-                    upload.revision,value->bytes);
-                if(!at1VkUploadRgba8MipChain(device_,texture.get(),levels,mips.data()))
-                    throw std::runtime_error("Cannot upload native sampled texture");
-            } else upload_sampled_texture(device_,texture.get(),0,width,height,upload.levels[0].words);
-        };
-        ::at1::vulkan::UploadReceipt initialized;
-        if(encoder) {
-            if(!initialization_)initialization_=std::make_unique<::at1::vulkan::UploadStream>(device_);
-            auto capture=initialization_->capture();
-            populate();
-            initialized=capture.seal();
-        } else populate();
-        // Publish only the complete image and its dependency. A failed
-        // capture leaves both the CPU staging and RGB fallback available.
-        value->initialization=std::move(initialized);
+        if(!initialization_)initialization_=std::make_unique<::at1::vulkan::UploadStream>(device_);
+        auto capture=initialization_->capture();
+        texture.reset(take_retired(upload.layout));
+        if(!value->rgb_words)make_room(value->bytes);
+        // Fresh initial layouts and every uploaded level belong to one
+        // receipt. Recycled allocations keep the same pixel dependency.
+        if(!texture)texture.reset(allocate_sampled_texture(device_,format,width,height,levels));
+        if(value->rgb_words) {
+            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+            to.texture=texture.get();
+            const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+            const At1VkExtent3D extent{width,height,1};
+            if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent))
+                throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
+        } else if(std::holds_alternative<native_image::Texture::DecodedKey>(upload.key)) {
+            std::array<At1VkRgba8MipData,7> mips{};
+            for(unsigned i=0;i<levels;++i) {
+                const auto words=upload.levels[i].words;
+                mips[i]={words.data(),words.size()};
+            }
+            const hitch_history::Scope copy("texture-mip-upload","graphics",tail_trace::source_frame,
+                upload.revision,value->bytes);
+            if(!at1VkUploadRgba8MipChain(device_,texture.get(),levels,mips.data()))
+                throw std::runtime_error("Cannot upload native sampled texture");
+        } else upload_sampled_texture(device_,texture.get(),0,width,height,upload.levels[0].words);
+        // Publish the image and its dependency together. On failure the
+        // immutable CPU words or RGB buffer still belong to this recipe.
+        value->initialization=capture.seal();
         value->texture=texture.release();
         if(value->rgb_words) {
             value->rgb_binding.reset();

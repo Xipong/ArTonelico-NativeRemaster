@@ -5,6 +5,7 @@
 // their identity nor their samples depend on an address in graphics memory.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <bitset>
 #include <compare>
@@ -146,8 +147,27 @@ public:
     const auto &result() const noexcept {return handle_.promise().result;}
 };
 
+// Images and CLUTs can outlive their source registry. Reserve disjoint
+// revision ranges so individual publications need no synchronization.
+inline std::uint64_t publication_revision() {
+    constexpr std::uint64_t block=1u<<16;
+    static thread_local std::uint64_t next{};
+    if(!(next&(block-1))) {
+        static std::atomic_uint64_t ranges{1};
+        const auto index=ranges.fetch_add(1,std::memory_order_relaxed);
+        if(index>UINT64_MAX/block)throw std::overflow_error("Native image revisions exhausted");
+        next=index*block;
+    }
+    return next++;
+}
+
 struct Palette {
-    std::uint64_t id{}, revision{};
+    std::uint64_t id{};
+    const std::uint64_t revision=publication_revision();
+    Palette()=default;
+    // A copy may be edited before publication. It cannot inherit the original
+    // immutable identity or a link to the original interned colors.
+    Palette(const Palette &other):id(other.id),entries(other.entries),valid(other.valid) {}
     std::array<std::uint32_t, 512> entries{};
     std::bitset<512> valid;
     // A decoded texture can retain interned colors without retaining the
@@ -204,7 +224,7 @@ class Registry {
         }
     };
     std::unordered_map<std::size_t,std::vector<InternedPalette>> palettes_;
-    std::uint64_t next_id_{1}, next_revision_{1};
+    std::uint64_t next_id_{1};
     std::uint64_t image_generation_{1};
     unsigned palette_insertions_{};
 
@@ -388,7 +408,7 @@ public:
         auto value=std::make_shared<Image>();
         value->width=upload.width;value->height=upload.height;value->format=upload.format;
         value->id=previous ? previous->id : take(next_id_);
-        value->revision=take(next_revision_);
+        value->revision=publication_revision();
         std::size_t hash=0;
         const auto whole=bytes.size()-unsigned(odd_nibble);
         for(std::size_t at=0;at<whole;) {
@@ -475,7 +495,7 @@ public:
         if (++palette_insertions_ == 64) { prune_palettes(); palette_insertions_ = 0; }
         auto value = std::make_shared<Palette>();
         value->entries = std::move(canonical); value->valid = valid;
-        value->id = take(next_id_); value->revision = take(next_revision_);
+        value->id = take(next_id_);
         value->contents=value;
         auto &entry=palettes_[hash].emplace_back(InternedPalette{value,{}});
         return entry.publish(value);

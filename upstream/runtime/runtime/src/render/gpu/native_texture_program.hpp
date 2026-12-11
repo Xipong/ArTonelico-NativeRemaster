@@ -274,16 +274,21 @@ public:
             if(!map.palette || map.palette->available<count || !map.palette->valid.includes(used_))
                 throw std::runtime_error("Incomplete native image palette");
             result.alpha={255,0,true};
-            result.uniform_rgb_texel=map.palette->rgba[first_];
-            unsigned bits=0;
-            used_.each([&](unsigned i) {
+            const auto first=map.palette->rgba[first_];
+            unsigned bits=0,difference=0;
+            const auto include=[&](unsigned i) {
                 const auto value=map.palette->rgba[i],alpha=value>>24;
                 result.alpha.minimum=std::min(result.alpha.minimum,alpha);
                 result.alpha.maximum=std::max(result.alpha.maximum,alpha);
                 bits|=alpha;
-                if(result.uniform_rgb_texel && ((value^*result.uniform_rgb_texel)&0xffffffu))
-                    result.uniform_rgb_texel.reset();
-            });
+                difference|=value^first;
+            };
+            // Consecutive colors need no bit scan when the image uses every
+            // index. Sparse crops still inspect only their own palette entries.
+            if(count==256 && std::ranges::all_of(used_.words,[](auto word){return word==UINT64_MAX;})) {
+                for(unsigned i=0;i<256;++i)include(i);
+            } else used_.each(include);
+            if(!(difference&0xffffffu))result.uniform_rgb_texel=first;
             result.binary=(bits&127u)==0;
         } else {
             result.alpha=direct_alpha_;
