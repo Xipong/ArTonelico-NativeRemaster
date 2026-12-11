@@ -1636,7 +1636,7 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
     return true;
 }
 
-void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested=false) {
+void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested) {
     const auto scene=surface.pending_visual;
     if (!scene)throw std::runtime_error("Missing visual surface owner");
     surface.checkpoint_color={};
