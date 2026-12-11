@@ -70,6 +70,9 @@ template<class T> class PublishedLease {
         if(auto *old=current_.exchange(next,std::memory_order_acq_rel))old->retire();
     }
 public:
+    // Observer operations have one caller at a time. Its immutable value may
+    // outlive the channel, but reset it before observing a new channel built
+    // at a previous channel's address: slot versions belong to one lifetime.
     class Observer {
         const PublishedLease *channel_{};
         Slot *slot_{};
@@ -77,6 +80,21 @@ public:
         Lease value_;
         friend class PublishedLease;
     public:
+        Observer()=default;
+        Observer(const Observer &)=default;
+        Observer &operator=(const Observer &)=default;
+        Observer(Observer &&other) noexcept
+            :channel_(std::exchange(other.channel_,nullptr)),slot_(std::exchange(other.slot_,nullptr)),
+             revision_(std::exchange(other.revision_,0)),value_(std::move(other.value_)) {}
+        Observer &operator=(Observer &&other) noexcept {
+            if(this!=&other) {
+                channel_=std::exchange(other.channel_,nullptr);
+                slot_=std::exchange(other.slot_,nullptr);
+                revision_=std::exchange(other.revision_,0);
+                value_=std::move(other.value_);
+            }
+            return *this;
+        }
         const Lease &value() const noexcept {return value_;}
         void reset() noexcept {channel_=nullptr;slot_=nullptr;revision_=0;value_.reset();}
     };

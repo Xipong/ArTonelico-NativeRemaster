@@ -71,6 +71,30 @@ static void concurrent_readers() {
     check(!errors.load() && retired.load()==10000,"concurrent observation corrupted or retained a retired version");
 }
 
+static void moved_observation() {
+    using Observer=ps2::PublishedLease<unsigned>::Observer;
+    ps2::PublishedLease<unsigned> channel;
+    const auto value=std::make_shared<const unsigned>(17);
+    channel.publish(value);
+    Observer original;
+    check(channel.refresh(original),"original observer did not admit its publication");
+    Observer moved(std::move(original));
+    check(moved.value()==value && !channel.refresh(moved),"move construction lost the admitted publication");
+    check(!original.value() && channel.refresh(original) && original.value()==value,
+          "move construction left the empty source marked current");
+    Observer assigned;
+    assigned=std::move(moved);
+    check(assigned.value()==value && !channel.refresh(assigned),"move assignment lost the admitted publication");
+    check(!moved.value() && channel.refresh(moved) && moved.value()==value,
+          "move assignment left the empty source marked current");
+    auto *same=&assigned;
+    assigned=std::move(*same);
+    check(assigned.value()==value && !channel.refresh(assigned),"self move lost the admitted publication");
+    channel.publish(nullptr);
+    check(channel.refresh(original) && channel.refresh(moved) && channel.refresh(assigned) &&
+          !original.value() && !moved.value() && !assigned.value(),"moved observers retained a retired publication");
+}
+
 static void stopped_destructor() {
     ps2::PublishedLease<unsigned> channel;
     ps2::PublishedLease<unsigned>::Observer observer;
@@ -92,6 +116,6 @@ static void stopped_destructor() {
 }
 
 int main() {
-    retained_observation();concurrent_readers();stopped_destructor();
+    retained_observation();concurrent_readers();moved_observation();stopped_destructor();
     std::cout<<"PUBLISHED_LEASE PASS\n";
 }
