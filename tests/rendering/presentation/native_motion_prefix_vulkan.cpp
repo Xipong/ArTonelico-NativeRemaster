@@ -46,6 +46,7 @@ std::uint64_t sprite_interlock_draws{};
 At1VkTexture observed_sprite_storage_target{};
 unsigned sprite_storage_passes{},sprite_storage_attachment_passes{};
 At1VkEncoder rejected_source_clear{};
+At1VkTexture rejected_source_clear_attachment{};
 unsigned rejected_source_clear_count{};
 bool pc_track_materials{};
 bool check_unlit_triangles{},reference_unlit_triangles{};
@@ -479,7 +480,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
-    if (encoder==rejected_source_clear && desc && desc->depthStencilAttachment &&
+    if (encoder==rejected_source_clear && desc && desc->colorAttachmentCount &&
+        desc->colorAttachments[0].view==rejected_source_clear_attachment && desc->depthStencilAttachment &&
         desc->depthStencilAttachment->depthLoadOp==At1VkLoadOp_Clear) {
         rejected_source_clear=nullptr;
         ++rejected_source_clear_count;

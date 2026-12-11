@@ -362,6 +362,7 @@ void demand(bool strict) {
         hw::scene_prepare();
         encoder=at1VkBeginEncoding(g_device);
         rejected_source_clear=encoder;
+        rejected_source_clear_attachment=mode ? replacement->color : replacement->depth_owner->integer;
         const auto before=rejected_source_clear_count;
         bool refused=false;
         try { hw::scene_encode(encoder,~0u); }
@@ -370,6 +371,7 @@ void demand(bool strict) {
                 "Cannot store uniform masked source clear" : "Cannot begin source clear");
         }
         rejected_source_clear=nullptr;
+        rejected_source_clear_attachment=nullptr;
         at1VkEncoderRelease(encoder);
         hw::scene_submitted();
         need(refused && rejected_source_clear_count==before+1,
