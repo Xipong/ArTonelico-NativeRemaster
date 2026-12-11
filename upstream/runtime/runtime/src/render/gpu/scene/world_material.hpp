@@ -5,6 +5,10 @@
 namespace ps2::renderer::gpu::hw {
 namespace live {
 
+// The first surviving raster consumer chooses the output's attachment
+// requirements before its deferred clear is recorded.
+using WorldTargetInitialization=std::function<void(bool raw_depth)>;
+
 pc_material::Proof world_pc_proof(const WorldInstance &node,
         const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
         WorldDrawPreparation &preparation);
@@ -65,7 +69,8 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances,
         bool physical,const auto &write_bounds,const NativeBufferSlice &pose,SceneBindings &bindings,
-        const qmap_alpha_support::RasterCoverage &coverage,const auto &prepare_vertices,const auto &plan_for) {
+        const qmap_alpha_support::RasterCoverage &coverage,const auto &prepare_vertices,const auto &plan_for,
+        const WorldTargetInitialization *initialize=nullptr) {
     using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
     const auto &a=material.passes[0],&b=material.passes[1];
@@ -84,6 +89,7 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         a.color_mask!=7 || b.color_mask!=a.color_mask || !a.depth_write || b.depth_write ||
         a.alpha_only || b.alpha_only || a.dual_source || b.dual_source) return {};
     if (!depth.exact_float_view && !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))return {};
+    if(initialize)(*initialize)(true);
     if(!depth.integer) {
         if(!pass.close(world_split_depth))return false;
         depth.materialize_integer(encoder,target.w,target.h,floating);
@@ -147,7 +153,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,const WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
         const scene_source::Camera &sample_camera,bool share_charts,bool room_visible,bool physical,
-        const auto &write_bounds,const auto &own_raster) {
+        const auto &write_bounds,const auto &own_raster,const WorldTargetInitialization *initialize) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
     qmap_alpha_support::RasterCoverage coverage;
@@ -196,11 +202,12 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         return alternate;
     };
     if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings,coverage,[]{},prepared_plan)) {
+            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings,coverage,[]{},prepared_plan,initialize)) {
         if(*folded)own_raster(paint);
         return *folded;
     }
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
+    if(initialize)(*initialize)(false);
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
     for(paint.instance=0;paint.instance<prepared.instances;++paint.instance)
@@ -249,7 +256,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
         VisualWorldUploads &uploads,
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false,
-        scene_snapshot_batch::Rect *suffix=nullptr,bool physical=false,std::uint64_t field_samples_in_use=0);
+        scene_snapshot_batch::Rect *suffix=nullptr,bool physical=false,std::uint64_t field_samples_in_use=0,
+        const WorldTargetInitialization *initialize=nullptr);
 
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

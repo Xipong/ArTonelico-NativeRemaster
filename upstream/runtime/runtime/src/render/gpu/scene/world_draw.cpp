@@ -10,7 +10,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
         VisualWorldUploads &uploads,
         std::optional<scene_snapshot_batch::Rect> *content_bounds,bool room_visible,
-        scene_snapshot_batch::Rect *suffix,bool physical,std::uint64_t field_samples_in_use) {
+        scene_snapshot_batch::Rect *suffix,bool physical,std::uint64_t field_samples_in_use,
+        const WorldTargetInitialization *initialize) {
     const auto &sample_camera=sample.camera;
     auto &preparation=node.preparation(physical);
     if (draw_trace::current) [[unlikely]] {
@@ -166,7 +167,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(state.parameters[2])preparation.prepared_native->instances=instances;
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
-            color,depth_view,sample_camera,uploads.precompose_camera,room_visible,physical,write_bounds,own_raster);
+            color,depth_view,sample_camera,uploads.precompose_camera,room_visible,physical,write_bounds,own_raster,initialize);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -313,6 +314,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // or reads it explicitly. Native D32 materials and the color-only field
     // route do not create this representation. Test route eligibility before
     // availability so a cold output keeps every optimized raw path.
+    if(!native && initialize)(*initialize)(!field_input);
     if(!native && !field_input && !depth.integer) {
         if(!world_pass.close(world_split_depth))throw std::runtime_error("Cannot close World pass before raw allocation");
         depth.materialize_integer(encoder,target.w,target.h,depth_view);
@@ -367,15 +369,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
                 : pc.premultiply==pc_material::Premultiply::none) &&
             repeat_modulate_material(*node.material,pc) && target.supports_ordered_feedback(color,depth_view);
-        if (paired_depth) {
-            if(!depth.integer) {
-                if(!world_pass.close(world_split_depth))throw std::runtime_error("Cannot close World pass before paired depth");
-                depth.ensure_integer(encoder,target.w,target.h,depth_view);
-            }
-            attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
-            if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
-            attachments.exact=z.integer;
-        }
         if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
@@ -441,7 +434,17 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
             return true;
         }
-        if (paired_depth) prepare_vertices();
+        if (paired_depth) {
+            if(initialize)(*initialize)(true);
+            if(!depth.integer) {
+                if(!world_pass.close(world_split_depth))throw std::runtime_error("Cannot close World pass before paired depth");
+                depth.ensure_integer(encoder,target.w,target.h,depth_view);
+            }
+            attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
+            if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
+            attachments.exact=z.integer;
+            prepare_vertices();
+        }
         if (paired_depth && paint.literal.buffer) {
             auto &literal=pc_plan.paired_literal;
             if (!literal) literal=pc_pipeline_for(pc,pc.passes[0],WorldPath::unlit_model,false,PipelineUse::Draw,
@@ -460,7 +463,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
                     color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage,prepare_vertices,
-                    [&]() -> const WorldMaterialPlan & {return pc_plan;})) {
+                    [&]() -> const WorldMaterialPlan & {return pc_plan;},initialize)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
@@ -470,6 +473,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");
+        if(initialize)(*initialize)(paired_depth);
         const auto &mesh=*node.mesh->source;
         if (path==WorldPath::model && paint.paired_coverage && draw_count>=9 && instances==1 &&
             (mesh.topology==scene_source::WorldTopology::triangles || mesh.topology==scene_source::WorldTopology::strip ||

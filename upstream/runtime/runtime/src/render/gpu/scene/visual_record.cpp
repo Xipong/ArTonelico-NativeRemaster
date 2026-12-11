@@ -356,8 +356,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto view=source_raster ? source_raster->setup_buffer : geometry->view ? geometry->view.get() : LV.dummy_buf;
     const auto metadata=geometry->metadata ? geometry->metadata.get() : LV.dummy_buf;
 
-    // Initialize all three private planes from the exact ordered prefix or
-    // the authored clear; never use a finished endpoint as the background.
+    // Initialize the demanded planes from the exact ordered prefix or the
+    // authored clear; never use a finished endpoint as the background.
     const auto actual=output.views();
     At1VkRenderPassColorAttachment colors[2]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view=actual.color;colors[1].view=target.depth_owner->integer;
@@ -490,41 +490,58 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto zero_sprite_end=!initial && !applied ? geometry->zero_depth_sprite_end : 0;
     const bool starts_local=color_readable && !sprite_spans.empty() && !sprite_spans.front().first;
     const Box patch=field_patch;
+    bool clear_pending=false;
+    const auto initialize_clear=[&](bool raw_depth) {
+        if(!clear_pending)return;
+        if(raw_depth && !replay_depth.integer && !replay_depth.allocate_integer(width,height))
+            throw std::runtime_error("Cannot allocate the first raw attachment");
+        const auto start=folded_draws;
+        const auto *opening=!damage.area() && start<actions.size() ?
+            std::get_if<World>(&actions[start]) : nullptr;
+        const auto *object=opening && opening->object && opening->visible(game_time_ns,authored_samples) ?
+            &opening->resource_at(game_time_ns,authored_samples).source.object : nullptr;
+        const bool qmap=raw_depth && object && g_gpu.covered_field_module &&
+            (at1VkTextureGetUsage(replay_depth.integer)&At1VkTextureUsage_InputAttachment) &&
+            object->space==scene_source::WorldSpace::billboard && !object->program &&
+            object->source.version==scene_source::qmap_version &&
+            (object->source.kind==scene_source::qmap_rectangle || object->source.kind==scene_source::qmap_quad);
+        if (const auto input=qmap ? covered_depth_input(replay_depth.integer,replay_depth.local_input) : nullptr) {
+            // The Vulkan recorder starts rendering lazily. A compatible
+            // World consumes this clear in its own pass. Switching owners
+            // or finishing an empty scene ends it and executes the clear.
+            if (!worlds->pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
+                    input,&colors[0].clearValue)) throw std::runtime_error("Cannot begin covered Field clear");
+        } else if (damage_regions.parts().size()>1) {
+            std::array<At1VkRect2D,scene_snapshot_batch::DisjointRects::capacity> rectangles;
+            std::size_t count=0;
+            for (auto part:damage_regions.parts())
+                rectangles[count++]={part.x,part.y,part.w,part.h};
+            const auto desc=pass_descriptor(false,false,damage);
+            if (!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
+                throw std::runtime_error("Cannot clear retained Screen damage");
+        } else {
+            local_scope=starts_local;
+            if (!raster.begin(pass(true,false,damage,starts_local),vb))
+                throw std::runtime_error("Cannot begin retained Screen pass");
+        }
+        if (!preserve_source_depth) replay_depth.native_clear();
+        clear_pending=false;
+    };
+    const WorldTargetInitialization initialize_world=[&](bool raw_depth) {
+        initialize_clear(raw_depth);
+        finish_pass();
+    };
     if (source_raster && (source_raster->clear_color || source_raster->clear_depth)) {
         if (!raster.begin(pass(true),vb)) throw std::runtime_error("Cannot begin ordered Screen clear");
         if (source_raster->clear_depth) replay_depth.native_clear();
     } else if (!applied) {
         if (!initial) {
-            const auto start=folded_draws;
-            const auto *opening=!damage.area() && start<actions.size() ?
-                std::get_if<World>(&actions[start]) : nullptr;
-            const auto *object=opening && opening->object && opening->visible(game_time_ns,authored_samples) ?
-                &opening->resource_at(game_time_ns,authored_samples).source.object : nullptr;
-            const bool qmap=object && g_gpu.covered_field_module &&
-                (at1VkTextureGetUsage(replay_depth.integer)&At1VkTextureUsage_InputAttachment) &&
-                object->space==scene_source::WorldSpace::billboard && !object->program &&
-                object->source.version==scene_source::qmap_version &&
-                (object->source.kind==scene_source::qmap_rectangle || object->source.kind==scene_source::qmap_quad);
-            if (const auto input=qmap ? covered_depth_input(replay_depth.integer,replay_depth.local_input) : nullptr) {
-                // The Vulkan recorder starts rendering lazily. A compatible
-                // World consumes this clear in its own pass. Switching owners
-                // or finishing an empty scene ends it and executes the clear.
-                if (!worlds->pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
-                        input,&colors[0].clearValue)) throw std::runtime_error("Cannot begin covered Field clear");
-            } else if (damage_regions.parts().size()>1) {
-                std::array<At1VkRect2D,scene_snapshot_batch::DisjointRects::capacity> rectangles;
-                std::size_t count=0;
-                for (auto part:damage_regions.parts())
-                    rectangles[count++]={part.x,part.y,part.w,part.h};
-                const auto desc=pass_descriptor(false,false,damage);
-                if (!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
-                    throw std::runtime_error("Cannot clear retained Screen damage");
-            } else {
-                local_scope=starts_local;
-                if (!raster.begin(pass(true,false,damage,starts_local),vb))
-                    throw std::runtime_error("Cannot begin retained Screen pass");
-            }
-            if (!preserve_source_depth) replay_depth.native_clear();
+            // Publish only the logical clear to the planner. The first
+            // surviving writer opens its actual attachment set; an empty
+            // scene consumes this clear at the end of the ordered tape.
+            clear_pending=true;
+            if(!preserve_source_depth)replay_depth.native_clear();
+            if(physical || source_raster)initialize_clear(true);
         }
         if (patch.area()) {
             // The clipped Field seed supplies every plane inside its rectangle.
@@ -721,6 +738,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     std::unique_ptr<FieldPrefix> capture;
     const auto capture_world_prefix=[&]() {
+        initialize_clear(false);
         finish_pass();
         if (!worlds->pass.close()) throw std::runtime_error("Cannot close World pass for prefix capture");
         const auto captured=world_cache.capture(world_prefix.key,device,encoder,output,replay_depth,physical!=nullptr);
@@ -739,6 +757,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // No time-varying owner or source-copy operand precedes this
             // frontier. Copy the actual planes, including off-grid D32 and
             // authoritative high integer bits, before the first moving draw.
+            initialize_clear(false);
             finish_pass();
             capture=std::make_unique<FieldPrefix>();
             capture->recorder=&output;
@@ -759,17 +778,20 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 const At1VkExtent3D extent{area.w,area.h,1};
                 const At1VkOrigin3D origin{area.x,area.y,0};
                 if(cached_prefix)prefixes.reserve(area.area(),frame_pixels);
-                if(planes.prepare(device,extent,{{},false})) {
+                const bool derive=!replay_depth.integer && replay_depth.raster_supplies_integer();
+                if(planes.prepare(device,extent,{{},derive})) {
+                    if(!derive && !replay_depth.integer)
+                        replay_depth.ensure_integer(encoder,width,height,actual.depth);
                     if (!replay_depth.independent_writes.empty())
                         replay_depth.ensure_integer(encoder,width,height,actual.depth);
                     capture->description=geometry->describe_prefix();
                     capture->speculative=!cached_prefix;
                     capture->pixels=area.area();
                     copy_seed_attachments(encoder,extent,{{{output.color(),planes.color},
-                        {replay_depth.integer,planes.exact},{actual.depth,planes.depth}}},origin);
+                        {planes.exact ? replay_depth.integer : nullptr,planes.exact},{actual.depth,planes.depth}}},origin);
                     planes.exact_float_view=replay_depth.exact_float_view;
                     planes.z16_range=replay_depth.z16_range;planes.z24_range=replay_depth.z24_range;
-                    planes.authority=replay_depth.authority;
+                    planes.authority=derive ? DepthAuthority::raster : replay_depth.authority;
                     room_background=capture->planes;
                 } else capture->planes.reset();
             }
@@ -791,6 +813,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             std::size_t count=0;
             for_replay(event.bounds,[&](Box region) { regions[count++]=region; });
             if (!count)continue;
+            initialize_clear(false);
             finish_pass();
             binding_creates+=count;
             if (!replay_held_canvas(encoder,output.color(),*event.ink,event.bounds,std::span(regions).first(count)))
@@ -798,6 +821,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             continue;
         }
         if (const auto c=std::get_if<Copy>(&action)) {
+            initialize_clear(false);
             finish_pass();
             source_copies=source_copies.subspan(1);
             auto &pool=replay_feedback(physical!=nullptr,width,height);
@@ -806,6 +830,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             continue;
         }
         if (const auto a=std::get_if<Authored>(&action)) {
+            initialize_clear(false);
             finish_pass();
             auto &renderer=visual_effect_renderer();
             using Recording=::at1::vulkan_scene::EffectRenderer::Recording;
@@ -875,7 +900,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!record_world_instance(encoder,worlds->pass,*bindings.materials,node,sample,target,
                     output.color(),actual.depth,attachment_compare,program,worlds->uploads,&content_bounds,
                     membership==RoomMember::visible,suffix && i>=suffix_begin ? &*suffix : nullptr,physical!=nullptr,
-                    field_samples_in_use)) throw std::runtime_error("Cannot record World instance");
+                    field_samples_in_use,clear_pending ? &initialize_world : nullptr)) throw std::runtime_error("Cannot record World instance");
             continue;
         }
         // When one opaque sprite supplies every destination sample of the next
@@ -920,6 +945,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             continue;
         }
         const auto *batch=field_batch(wave_index,batch_index,i);
+        initialize_clear(!ordered);
         // Ordinary Screen pipelines preserve a second attachment even when
         // their color-only shader does not read it. Storage-only sprites own
         // no depth attachment and never create raw storage for that purpose.
@@ -1087,6 +1113,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         throw std::runtime_error(std::string(names[actions[i].index()])+" action "+std::to_string(i)+": "+error.what());
     }
     if (world_prefix.capture && actions.size()==world_prefix.key->end()) capture_world_prefix();
+    initialize_clear(false);
     finish_pass();
     if (worlds && !worlds->pass.finish()) throw std::runtime_error("Cannot finish World pass or publish indirect inputs");
     if (worlds && !worlds->uploads.finish()) throw std::runtime_error("Cannot seal World pose upload");

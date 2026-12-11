@@ -171,23 +171,25 @@ void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigne
     if(!deferred_integer_clear && !raster_supplies_integer())
         throw std::logic_error("Independent integer depth has no retained raw representation");
     if(!allocate_integer(width,height))throw std::runtime_error("Cannot allocate demanded integer depth");
-    try { if(deferred_integer_clear) {
-        auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        raw.view=integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
-        raw.clearValue.r=double(*deferred_integer_clear);
-        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        desc.colorAttachmentCount=1;desc.colorAttachments=&raw;
-        const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
-        if(!pass)throw std::runtime_error("Cannot initialize demanded integer depth");
-        at1VkRenderPassEnd(pass);
-        deferred_integer_clear.reset();
-    } else {
-        // A D32-only import has no separately retained raw baseline. Every
-        // texel is derived at its first real consumer, including untouched Z.
-        native_depth_sync.sync_authored_depth(encoder,floating,integer,{0,0,width,height},true,export_binding);
-        authority=DepthAuthority::paired_from_raster;
-        reset_dirty_integer();
-    } } catch(...) {
+    try {
+        if(deferred_integer_clear) {
+            auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            raw.view=integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
+            raw.clearValue.r=double(*deferred_integer_clear);
+            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+            desc.colorAttachmentCount=1;desc.colorAttachments=&raw;
+            const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
+            if(!pass)throw std::runtime_error("Cannot initialize demanded integer depth");
+            at1VkRenderPassEnd(pass);
+            deferred_integer_clear.reset();
+        } else {
+            // A D32-only import has no separately retained raw baseline. Every
+            // texel is derived at its first real consumer, including untouched Z.
+            native_depth_sync.sync_authored_depth(encoder,floating,integer,{0,0,width,height},true,export_binding);
+            authority=DepthAuthority::paired_from_raster;
+            reset_dirty_integer();
+        }
+    } catch(...) {
         export_binding.reset();
         at1VkTextureRelease(std::exchange(integer,nullptr));
         throw;
