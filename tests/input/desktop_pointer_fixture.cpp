@@ -258,7 +258,7 @@ void selector(ps2::Cpu &c,unsigned n=mf::N){
 bool keyboard_lease_active(){return desktop_input::keyboard_navigation().active(ps2::frame_count(),desktop_input::pointer_bridge().environment());}
 void field_stock_pad(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void field_stock_move(ps2::Cpu&,std::uint32_t,std::uint32_t);
-void field_source_input(){
+void field_source_input(bool sdl=false){
  using namespace ps2::at1_field_pointer;
  auto &bridge=transport;
  auto &field=co; // the same global coordinator called by the instrumented movement label
@@ -279,7 +279,10 @@ void field_source_input(){
  const auto put=[&](unsigned p,Position value){for(unsigned i=0;i<3;++i)ps2::st32(p+4*i,std::bit_cast<std::uint32_t>(value[i]));};
  constexpr Position start{26,0,24};
  constexpr desktop_input::ClientViewport fit{0,0,640,448};
- put(actor+96,start);bridge.publish_environment({true,true,false,54});
+ put(actor+96,start);
+ std::unique_ptr<mouse_route::Driver> mouse;
+ if(sdl)mouse=std::make_unique<mouse_route::Driver>(ps2::test_frame,1280,960);
+ else bridge.publish_environment({true,true,false,54});
  const auto begin=[&](unsigned frame){
    clock_at(frame);ps2::Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=0x199130;
    c.r[4].w[0]=actor;c.r[5].w[0]=grid;ps2::st32(sp+8,0x198f60);
@@ -324,6 +327,7 @@ void field_source_input(){
  check(present(1002,true),"superseded frame erased replacement ACK");
  begin(1002);
  const auto click=[&](unsigned f){
+   if(mouse){check(ps2::test_frame==f,"SDL field clock");mouse->click(842,300*960/448);return;}
    const auto result=bridge.click_window(f,421,300,fit,54,false);
    check(result.generation&&!result.buttons,"replacement not clickable or leaked pad input");
  };
@@ -352,6 +356,14 @@ void field_source_input(){
  check(c.pc==0x1a3b4c&&c.r[31].w[0]==sweep_pc && position(ram,sp-112)[2]>24 && position(ram,actor+96)==start,
        "neutral controller drift swallowed the click before the original field sweep");
  check_pad(0xffff0000u,0,127);
+ if(mouse){
+   // RMB reaches the actual field cancellation, not a second move or pad key.
+   mouse->click(20,20,SDL_BUTTON_RIGHT);
+   next_picture(1003);c=selector();move(c);
+   check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"SDL RMB failed to cancel field route");
+   check(mouse->game_events.empty(),"field mouse leaked global pad events");
+   field.cancel();std::cout<<"SDL field move and cancel PASS\n";return;
+ }
  // Genuine stick motion and keyboard D-pad retain the exact candidate that
  // original code produced. A press edge without motion also wins the tick.
  for(const auto &[lx,held,pressed,manual_move]: {
@@ -888,6 +900,7 @@ int main(int argc,char **argv){try{
  }
  if(argc==3){
   if(std::string_view(argv[2])=="sdl-mouse"){sdl_mouse_game_route();return 0;}
+  if(std::string_view(argv[2])=="sdl-field"){field_source_input(true);return 0;}
   if(std::string_view(argv[2])=="retained-menu"){retained_menu_input();std::cout<<"retained menu ACK PASS\n";return 0;}
   if(std::string_view(argv[2])=="dispatch"){menu_dispatch_refusal();std::cout<<"menu dispatch refusal PASS\n";return 0;}
   if(std::string_view(argv[2])=="dialogue-side"){shifted_dialogue_input();std::cout<<"dialogue side ACK PASS\n";return 0;}
