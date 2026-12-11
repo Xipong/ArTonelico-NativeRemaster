@@ -714,6 +714,53 @@ void early_publication() {
          "a new epoch replaced an already retained skeleton binding");
 }
 
+void coalesced_skin_anchor() {
+    using namespace ps2::scene_source;
+    constexpr VisualTime time{53,10'000'000};
+    const auto order=std::make_shared<const SkeletonTopology>(
+        std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
+    SkeletonEvents events;
+    auto channel=std::make_shared<SkeletonChannel>();
+    const auto publish=[&](float x) {
+        auto local=initial();local.translation[0]=x;
+        const auto row=compose_joint(local,{},identity,identity,0);
+        auto pose=std::make_shared<VisualSkeletonPose>(order,std::vector{local},
+            std::vector{row},identity,0,AnimationClock{},time);
+        auto publication=std::make_shared<SkeletonPublication>(SkeletonPublication{
+            time,events.publish(std::move(pose),{},time,{time,time,identity,identity},false)});
+        channel->publish(publication);
+        return publication;
+    };
+    auto binding=std::make_shared<SkeletonBinding>(channel,publish(1.f));
+    WorldDraw draw;
+    draw.animation=binding;
+    auto program=std::make_shared<WorldModelState>();
+    auto skin=std::make_shared<WorldSkin>();
+    draw.program=program;program->skin=skin;
+    auto inverse=identity;inverse[3][0]=.1f;
+    skin->joints[2]={binding,0,inverse,time};
+    auto first_world=identity;first_world[3]=initial().translation;first_world[3][0]=1.f;
+    skin->matrices[2]=clip_product(first_world,inverse);
+    skin->matrices[3]=identity;
+    std::shared_ptr<const SkinPalette> held;
+    {
+        ps2::visual_state::SceneSampleScope output;
+        const auto before=ps2::visual_state::evaluate(draw,time);
+        held=before.skin;
+        if(held.get()!=&skin->matrices)throw std::runtime_error("unchanged skin lost its source anchor");
+        publish(5.25f);
+        const auto pinned=ps2::visual_state::evaluate(draw,time);
+        if(pinned.model!=before.model || pinned.skin!=held)
+            throw std::runtime_error("same-time replacement split an in-flight model and palette");
+    }
+    const auto after=ps2::visual_state::evaluate(draw,time);
+    near(after.model[3][0],5.25,"retained draw missed the coalesced model");
+    auto expected=skin->matrices;
+    expected[2]=clip_product(after.model,inverse);
+    if(!after.skin || *after.skin!=expected || *held!=skin->matrices)
+        throw std::runtime_error("coalesced model and anchored skin used different joint publications");
+}
+
 void same_time_publications() {
     // Deterministically interleave a source publication with the model draw.
     // Its skin entries must use the same acquired pose, while a later draw
@@ -782,6 +829,6 @@ void same_time_publications() {
 }
 int main() {
     independent_coefficient_publication();concurrent_coefficient_readers();curves();cubic_publication_without_reader_join();sparse_visual_channel_ownership();
-    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();irregular_clip_timing();early_publication();same_time_publications();
+    arbitrary_rates();source_order();hierarchy();compound_procedural_rotation();parent_coefficients();partial_skin_palettes();simultaneous_scene_palettes();clip_events();irregular_clip_timing();early_publication();coalesced_skin_anchor();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

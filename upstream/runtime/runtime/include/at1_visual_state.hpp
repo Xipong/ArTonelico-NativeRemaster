@@ -1136,16 +1136,18 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
         const Animation *source{};
         std::shared_ptr<const Animation> value;
         Animation::Reader *reader{};
-        bool sample(std::int64_t t,unsigned joint,Matrix &world,Matrix &normal) const {
+        bool sample(std::int64_t t,unsigned joint,Matrix &world,Matrix &normal) {
+            // Merely comparing a skin anchor with its pinned publication
+            // needs no per-skeleton reader or joint scratch.
+            if(!reader && active_scene_sampler)reader=active_scene_sampler->reader(value);
             return reader ? reader->sample(t,joint,world,normal) : value->sample(t,joint,world,normal);
         }
     };
     std::array<Lease,5> leases;unsigned count{}; // one model plus four skin bindings
-    const auto lease=[&](const std::shared_ptr<const Animation> &source)->const Lease & {
+    const auto lease=[&](const std::shared_ptr<const Animation> &source)->Lease & {
         for(unsigned i=0;i<count;++i)if(leases[i].source==source.get())return leases[i];
         auto &entry=leases[count++];entry.source=source.get();entry.value=source->lease_at(time.time_ns);
         if(!entry.value)entry.value=source;
-        if(active_scene_sampler)entry.reader=active_scene_sampler->reader(entry.value);
         return entry;
     };
     if(motion.animation) {
@@ -1157,20 +1159,30 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
     if(animated) {
         const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
             const auto &skin=*motion.program->skin;
-            const auto active=[&](const auto &joint) {return joint.animation && joint.time.time_ns!=time.time_ns;};
-            if(std::ranges::none_of(skin.joints,active)) {palette.reset();return;}
-            // Every slot is assigned below. A retained mesh keeps its prior
-            // palette, while an unreferenced sample can reuse its allocation.
-            if(!palette || palette.use_count()!=1)palette=std::make_shared_for_overwrite<scene_source::SkinPalette>();
+            bool changed=false;
             for(unsigned i=0;i<skin.joints.size();++i) {
                 const auto &binding=skin.joints[i];
-                // The authored source palette uses EE multiply/add rounding.
-                if(!active(binding)) {(*palette)[i]=skin.matrices[i];continue;}
-                Matrix world,normal;
-                if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
-                    throw std::runtime_error("Invalid visual skin joint");
-                (*palette)[i]=scene_camera::multiply(world,binding.inverse_bind);
+                Matrix value;
+                if(binding.animation && binding.time.time_ns!=time.time_ns) {
+                    Matrix world,normal;
+                    if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
+                        throw std::runtime_error("Invalid visual skin joint");
+                    value=scene_camera::multiply(world,binding.inverse_bind);
+                } else if(!binding.animation || !binding.animation->refresh_skin_anchor(
+                        *lease(binding.animation).value,time.time_ns,binding.joint,binding.inverse_bind,value)) {
+                    if(changed)(*palette)[i]=skin.matrices[i];
+                    continue;
+                }
+                // Allocate only at the first changed slot. A fully authored
+                // palette keeps its original owner without copying any rows.
+                if(!changed) {
+                    if(!palette || palette.use_count()!=1)palette=std::make_shared_for_overwrite<scene_source::SkinPalette>();
+                    std::copy_n(skin.matrices.begin(),i,palette->begin());
+                    changed=true;
+                }
+                (*palette)[i]=value;
             }
+            if(!changed)palette.reset();
         };
         SceneSampler::SampledSkin standalone;
         auto &skin=active_scene_sampler ? active_scene_sampler->skin(motion.program->skin) : standalone;
