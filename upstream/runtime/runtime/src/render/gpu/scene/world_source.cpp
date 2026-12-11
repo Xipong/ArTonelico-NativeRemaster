@@ -675,7 +675,9 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         p.program==q.program && p.actor_opacity==q.actor_opacity && p.actor_local_revision==q.actor_local_revision &&
         p.visual==q.visual && p.placement_visual==q.placement_visual && p.animation==q.animation &&
         p.animation_joint==q.animation_joint && p.visual_updates==q.visual_updates && p.placement_updates==q.placement_updates &&
-        p.resource==q.resource && p.geometry==q.geometry && p.space==q.space && p.panorama_edge==q.panorama_edge &&
+        // The canonical mesh below already certifies all ordered vertex and
+        // guard inputs; a lazy snapshot's address is not another pose input.
+        p.resource==q.resource && p.space==q.space && p.panorama_edge==q.panorama_edge &&
         p.source.version==q.source.version && p.source.kind==q.source.kind && same(p.source.local,q.source.local) &&
         // Only particles carry a camera inside the local draw uniform.
         // Other draws bind the current camera separately at raster time.
