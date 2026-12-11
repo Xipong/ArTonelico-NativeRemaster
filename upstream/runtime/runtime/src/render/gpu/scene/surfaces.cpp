@@ -165,7 +165,8 @@ bool SceneDepth::allocate_integer(unsigned width,unsigned height,std::uint64_t t
     return integer!=nullptr;
 }
 
-void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating) {
+void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
+                                     bool full_raster_read) {
     if(integer)return;
     if(!floating)floating=texture;
     if(!encoder || !floating)throw std::logic_error("Integer depth materialization has no recorder or D32 owner");
@@ -173,7 +174,7 @@ void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigne
         throw std::logic_error("Independent integer depth has no retained raw representation");
     if(!allocate_integer(width,height))throw std::runtime_error("Cannot allocate demanded integer depth");
     try {
-        if(deferred_integer_clear) {
+        if(deferred_integer_clear && !(full_raster_read && authority==DepthAuthority::raster)) {
             auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             raw.view=integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
             raw.clearValue.r=double(*deferred_integer_clear);
@@ -184,9 +185,11 @@ void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigne
             at1VkRenderPassEnd(pass);
             deferred_integer_clear.reset();
         } else {
-            // A D32-only import has no separately retained raw baseline. Every
-            // texel is derived at its first real consumer, including untouched Z.
+            // A D32-only import has no separately retained raw baseline. A
+            // full raw read also needs every raster-derived texel immediately,
+            // so its export initializes the image without a preceding clear.
             native_depth_sync.sync_authored_depth(encoder,floating,integer,{0,0,width,height},true,export_binding);
+            deferred_integer_clear.reset();
             authority=DepthAuthority::paired_from_raster;
             reset_dirty_integer();
             // This export already served an integer consumer. Preserve its
@@ -202,8 +205,15 @@ void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigne
 
 void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
                                scene_snapshot_batch::Rect requested) {
-    materialize_integer(encoder,width,height,floating);
-    if (!integer_pending()) return;
+    const scene_snapshot_batch::Rect extent{0,0,width,height};
+    const bool full_read=!requested.area() || scene_snapshot_batch::intersection(extent,requested)==extent;
+    materialize_integer(encoder,width,height,floating,full_read);
+    // A resident paired image still has a raw consumer. Keep that demand
+    // when the next native writer chooses how tightly to track dirty depth.
+    if (!integer_pending()) {
+        sampled_integer_=true;
+        return;
+    }
     const auto frame=tail_trace::source_frame;
     const bool trace=tail_trace::includes(frame);
     const auto begin=trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};

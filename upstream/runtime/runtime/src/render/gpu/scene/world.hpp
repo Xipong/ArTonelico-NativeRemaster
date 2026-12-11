@@ -178,7 +178,10 @@ struct SceneDepth {
     bool allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source=0);
     // Create storage for an attachment without unnecessarily publishing
     // pending D32 changes that this attachment does not read or overwrite.
-    void materialize_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr);
+    // A complete raw read can initialize directly from an authoritative D32
+    // plane instead of clearing a baseline that it immediately overwrites.
+    void materialize_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
+                             bool full_raster_read=false);
     // The caller must close attachment passes first. Replay supplies its
     // private D32 output; its exact-depth owner has no second float texture.
     void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
