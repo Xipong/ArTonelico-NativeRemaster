@@ -60,7 +60,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
             if (!visible_geometry_->bounds[i].contains(command.x,command.y)) continue;
             const auto flags = ram[selector+i];
             if (flags != popup.flags[i] || !(flags & 1)) return original;
-            st16(selector+1030,static_cast<std::uint16_t>(i));
+            if (ram.u16(selector+1030)!=i) st16(selector+1030,static_cast<std::uint16_t>(i));
             return command.action == PointerAction::activate && (flags & 2) ? 0x2000u : original;
         }
         return original;
@@ -77,11 +77,10 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
             while (transport_.take(frame_,menu_surface_,command)) {}
             return original;
         }
-        if (!transport_.take(frame_,menu_surface_,command) ||
-            (command.action!=desktop_input::PointerAction::hover && command.action!=desktop_input::PointerAction::activate)) return original;
+        if (!transport_.take(frame_,menu_surface_,command) || !selects_row(command.action)) return original;
         for(unsigned i=0;i<visible_geometry_->count;++i) {
             if(!visible_geometry_->bounds[i].contains(command.x,command.y)) continue;
-            st16(widget+1030,static_cast<std::uint16_t>(i));
+            if (ram.u16(widget+1030)!=i) st16(widget+1030,static_cast<std::uint16_t>(i));
             return command.action==desktop_input::PointerAction::activate ? 0x2000u : original;
         }
         return original;

@@ -296,6 +296,24 @@ int main(int argc,char **argv){try{
  fixture();setup();check(session().before_draw(ram,draw)&&session().after_draw(ram,0x1401ec),"geometry mailbox capture");
  submitted=*session().completed();submitted_geometry=dialogue_fixture_render::image(submitted);session().begin_frame(11);ps2::st32(SLOT+48,101);
  check(!dialogue_fixture_render::acknowledge(submitted,11,submitted_geometry),"old mailbox resurrected moved body");
+ // An obsolete ACK can arrive during draw 11 or after the draw is complete.
+ for(bool sealed : {false,true}) {
+  fixture();setup();
+  check(session().before_draw(ram,draw)&&session().after_draw(ram,0x1401ec),"first draw");
+  submitted=*session().completed();
+  submitted_geometry=dialogue_fixture_render::image(submitted);
+  session().begin_frame(11);
+  ps2::st32(SLOT+48,101);
+  auto replacement=draw;
+  ++replacement.x;
+  check(session().before_draw(ram,replacement),"replacement draw");
+  if(sealed)check(session().after_draw(ram,0x1401ec),"replacement seal");
+  check(!dialogue_fixture_render::acknowledge(submitted,11,submitted_geometry),"obsolete ACK admitted");
+  if(!sealed)check(session().after_draw(ram,0x1401ec),"obsolete ACK erased staged draw");
+  check(dialogue_fixture_render::completed(11),"obsolete ACK erased completed draw");
+  click(110,220,11);
+  check(read(11)==0x2000,"lost click on replacement image");
+ }
  // A source-only ACK is never a hit-test authority. Even a well-formed receipt
  // must identify the exact submitted author and actually displayed image.
  for(unsigned fault=0;fault!=8;++fault) {

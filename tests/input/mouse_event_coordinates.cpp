@@ -76,6 +76,32 @@ int main() {
     SDL_Event leave{};leave.type=SDL_WINDOWEVENT;leave.window.windowID=SDL_GetWindowID(window);
     leave.window.event=SDL_WINDOWEVENT_LEAVE;state.handle(leave,true,false,10);
     assert(!bridge.take(10,77,command));
+    // A lost UP outside the client cannot swallow the next physical click.
+    state.handle(event(600,180),true,false,10);
+    assert(bridge.take(10,77,command));
+    state.handle(motion,true,false,10); // no button held
+    state.handle(event(600,330),true,false,10);
+    assert(bridge.take(10,77,command) && command.action==desktop_input::PointerAction::activate);
+    assert(command.y==330*65536/720);
+    e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
+
+    // High-resolution devices may send rounded y as well as preciseY.
+    // Use one signal, preserve direction, and never cross a focus boundary.
+    menu.can_adjust=true;
+    bridge.publish(menu);
+    scroll.wheel.preciseY=0.25f;
+    scroll.wheel.direction=SDL_MOUSEWHEEL_FLIPPED;
+    for(int i=0;i<3;++i) state.handle(scroll,true,false,10);
+    assert(!bridge.take(10,77,command));
+    state.set_focus(false);state.set_focus(true);
+    bridge.publish(menu);
+    scroll.wheel.y=0;
+    for(int i=0;i<3;++i) state.handle(scroll,true,false,10);
+    assert(!bridge.take(10,77,command));
+    state.handle(scroll,true,false,10);
+    assert(bridge.take(10,77,command) && command.action==desktop_input::PointerAction::decrement);
+    assert(!bridge.take(10,77,command));
+
     SDL_MouseWheelEvent wheel{};
     for(int value:{INT_MIN,-2,-1,0,1,2,INT_MAX}){
         wheel.y=value;wheel.direction=SDL_MOUSEWHEEL_NORMAL;

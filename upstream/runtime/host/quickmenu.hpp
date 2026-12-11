@@ -55,7 +55,7 @@ public:
     Command choose();                          // Enter, Cross, a click: what the highlighted entry does (Quit asks once: the first time it only arms itself)
     Command side() const;                      // left and right: the entries that go through values (look, resolution), else none
     bool quit_armed() const { return quit_armed_; }
-    bool select_at(int x, int y);
+    bool select_at(int x, int y, bool motion = false);
     // --- the keys page (Change keys): the same panel, one line per button ---
     bool on_keys_page() const { return page_ == Page::keys; }
     void set_key_rows(int count) { key_rows_ = count; }  // how many lines the page has (the window knows)

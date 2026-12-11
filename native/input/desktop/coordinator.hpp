@@ -21,11 +21,10 @@
 #include "at1_presentation_exchange.hpp"
 #include "at1_presented_history.hpp"
 #include "at1_hud_source.hpp"
+#include "native_input_protocol.hpp"
 #include <memory>
 #include <utility>
 #include <variant>
-
-namespace desktop_input { struct PointerCommand; struct Surface; }
 
 namespace ps2::at1_desktop_pointer {
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
@@ -56,6 +55,7 @@ public:
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
     void battle_observe(Cpu &, at1_battle_pointer::Seam, SourceRam ram);
     void battle_body_draw(const at1_battle_pointer::BodyDraw &, SourceRam ram);
+    bool battle_icon_hovered(unsigned stack,unsigned primitive,SourceRam ram);
     void battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &, SourceRam ram);
     at1_battle_pointer::Binding battle_binding() const noexcept { return battle_identity_; }
     void menu_keyboard_observe(Cpu &, std::uint32_t pc, SourceRam ram = guest_source_ram());
@@ -253,8 +253,7 @@ private:
     at1_items_categories::Bridge item_tabs_{""};
     at1_items_categories::Snapshot item_tabs_collected_{},item_tabs_presented_{};
     bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
-    struct ItemDeferred { int action{},x{},y{}; bool valid{}; std::uint64_t frame{},surface{}; };
-    ItemDeferred items_deferred_{};
+    desktop_input::PointerCommand items_deferred_{};
     at1_shop_pointer::ConfirmationBridge shop_confirm_{""};
     at1_shop_pointer::ConfirmationSnapshot shop_confirm_collected_{},shop_confirm_presented_{};
     bool shop_confirm_collected_valid_{},shop_confirm_presented_valid_{};
@@ -286,6 +285,8 @@ private:
     // EE-owned bounded history, separate from render's submitted ACK mailbox.
     // A click retains its immutable image even after a newer pulsing sword ACK.
     ::at1::input::PresentedHistory<at1_battle_pointer::Snapshot,3> battle_acked_;
+    int hovered_command_{-1};
+    std::uint64_t battle_hover_epoch_{};
     bool battle_collected_valid_{}, battle_presented_valid_{}, battle_pending_{};
     std::uint64_t battle_serial_{}, consumed_battle_{};
     std::uint32_t battle_setup_sp_{}, battle_setup_owner_{}, battle_turn_{};

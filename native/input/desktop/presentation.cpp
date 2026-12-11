@@ -13,28 +13,6 @@
 namespace ps2::at1_desktop_pointer {
 using ::at1::source_ui::native_menu_spec;
 
-namespace {
-bool same_choice(const at1_pointer::Snapshot &a, const at1_pointer::Snapshot &b) {
-    if (!(a.binding==b.binding) || a.menu!=b.menu || a.count!=b.count || a.viewport.revision!=b.viewport.revision) return false;
-    for (int i=0;i<a.count;++i) {
-        const auto &x=a.items[i], &y=b.items[i];
-        if (x.source!=y.source || x.selectable!=y.selectable || x.confirmable!=y.confirmable ||
-            x.rect!=y.rect) return false;
-    }
-    return true;
-}
-bool same_menu(const at1_crafting_pointer::Snapshot &a, const at1_crafting_pointer::Snapshot &b) {
-    if (!(a.binding==b.binding) || a.count!=b.count || a.craft_guard!=b.craft_guard || a.selector_flags!=b.selector_flags ||
-        a.viewport.revision!=b.viewport.revision) return false;
-    for (int i=0;i<a.count;++i) {
-        const auto &x=a.items[i], &y=b.items[i];
-        if (x.source!=y.source || x.flags!=y.flags || x.action_id!=y.action_id ||
-            x.rect!=y.rect) return false;
-    }
-    return true;
-}
-}
-
 void Coordinator::publish_surface(desktop_input::Surface surface) {
     switch (owner_) {
     case Owner::main_menu:
@@ -117,13 +95,6 @@ bool Coordinator::same_geometry_actions(const MenuActions &a,const MenuActions &
                 left.rows==right.rows;
         } else if constexpr (std::is_same_v<T, TitleActions>) {
             return left==right;
-        } else if constexpr (std::is_same_v<T, at1_dialogue_pointer::Snapshot>) {
-            return left.context == right.context && left.rect == right.rect &&
-                left.text == right.text && left.identity == right.identity;
-        } else if constexpr (std::is_same_v<T, at1_pointer::Snapshot>) {
-            return same_choice(left, right);
-        } else if constexpr (std::is_same_v<T, at1_crafting_pointer::Snapshot>) {
-            return same_menu(left, right);
         } else {
             return same_surface(left, right);
         }
@@ -432,7 +403,7 @@ void Coordinator::flush(SourceRam ram) {
             // Runtime supplies only native lifetime. Its old same-clock queue is
             // not submitted: all consumers share THIS producer-token mailbox.
             const bool pointer=viewport_matches && geometry;
-            if (pointer!=choice_presented_valid_ || (pointer&&!same_choice(choice_presented_,ui))) {
+            if (pointer!=choice_presented_valid_ || (pointer&&!same_surface(choice_presented_,ui))) {
                 transport_.clear();
                 choice_bridge_.cancel();
                 if (!serial(menu_surface_)) return;
@@ -455,7 +426,7 @@ void Coordinator::flush(SourceRam ram) {
         } else if (owner_==Owner::main_menu) {
             const auto ui = projected(std::get<at1_crafting_pointer::Snapshot>(actions->data));
             if (!(ui.binding==main_menu_binding()) || consumed_menu_==ui.binding.generation) continue;
-            if (!presented_valid_ || !same_menu(presented_,ui)) {
+            if (!presented_valid_ || !same_surface(presented_,ui)) {
                 main_cancel_pending_=false;main_cancel_image_={};
                 transport_.clear();
                 if (!serial(menu_surface_)) return;

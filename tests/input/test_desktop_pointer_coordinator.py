@@ -16,7 +16,7 @@ import pytest
 
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 from native_compilation_fixture import compilation, compile_until
-from sdl_host_build import sdl_flags
+from native_fixture_build import NativeProgram, WARNINGS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -429,19 +429,10 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     image=bytearray(32*1024*1024);image[0x100000:0x100000+9938616]=data[0x1000:0x1000+9938616]
     ramfile=tmp_path/'ram.bin';ramfile.write_bytes(image)
     binary=tmp_path/'coordinator'
-    sdl, libs = sdl_flags()
-    flags = ['-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc,*sdl]
     sources = [ROOT / 'native' / (name + '.cpp') for name in PC_DESKTOP_LINK_MODULES]
     sources.extend([cpp, slices, runtime/'host/keymap.cpp'])
-
-    def compile_source(src):
-        obj = tmp_path / (src.stem + '.o')
-        checked([cxx, *flags, '-c', src, '-o', obj])
-        return obj
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        objects = list(pool.map(compile_source, sources))
-    checked([cxx, '-pthread', *objects, *libs, '-o', binary])
+    NativeProgram(tuple(sources), compiler=cxx, compiler_env=None, sdl=True,
+                  flags=('-O1', *WARNINGS, '-Wno-unused-label', '-Wno-unused-parameter', '-pthread', *inc)).build(binary)
     assert 'SDL mouse game route PASS' in checked([binary,ramfile,'sdl-mouse'])
     assert 'SDL field move and cancel PASS' in checked([binary,ramfile,'sdl-field'])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
@@ -450,10 +441,3 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     assert 'source field input PASS' in checked([binary,ramfile,'field'])
     assert 'menu dispatch refusal PASS' in checked([binary,ramfile,'dispatch'])
     assert 'wide field menu artwork PASS' in checked([binary,ramfile,'menu-art',ELF])
-
-
-
-
-
-
-

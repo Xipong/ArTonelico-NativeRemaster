@@ -820,7 +820,7 @@ int main(int argc,char **argv){
     st32(stack+32,draw_done_pc);
     st32(camera_slot,address);
     const auto ram=Ram{PS2_RAM,kRamSize};
-    Image raw{}, qualified{};
+    CameraSample raw{}, qualified{};
     assert(camera_capture(c,ram,raw) && camera_capture(c,ram,qualified,cam));
     assert(raw.camera==address && raw.matrix==qualified.matrix);
 

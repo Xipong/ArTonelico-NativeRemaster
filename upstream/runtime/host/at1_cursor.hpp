@@ -69,7 +69,7 @@ public:
         if(!focused)return;
         if((e.type==SDL_MOUSEMOTION && e.motion.windowID==window_id && (e.motion.xrel||e.motion.yrel)) ||
            ((e.type==SDL_MOUSEBUTTONDOWN || e.type==SDL_MOUSEBUTTONUP) && e.button.windowID==window_id) ||
-           (e.type==SDL_MOUSEWHEEL && e.wheel.windowID==window_id && (e.wheel.x||e.wheel.y)))mouse_active_=true;
+           (e.type==SDL_MOUSEWHEEL && e.wheel.windowID==window_id && (e.wheel.x||e.wheel.y||e.wheel.preciseX||e.wheel.preciseY)))mouse_active_=true;
         if(port0<0)return;
         if(e.type==SDL_CONTROLLERBUTTONDOWN && e.cbutton.which==port0)mouse_active_=false;
         if(e.type==SDL_CONTROLLERAXISMOTION && e.caxis.which==port0 && e.caxis.axis<SDL_CONTROLLER_AXIS_MAX) {

@@ -28,6 +28,15 @@ auto row_action(const desktop_input::PointerCommand &command, const Snapshot &im
     event.kind = Kind::primary_up;
     return resolve(event);
 }
+// The presented selection may lag behind the last motion. Skip the native
+// setter only if this row is already focused in the live list widget.
+template<class Action>
+bool needs_list_focus(const desktop_input::PointerCommand &command, const Action &action,
+                      ::at1::source_ui::SourceRamView ram) {
+    return action.kind!=at1_pointer::ActionKind::none &&
+        (command.action!=PointerAction::hover || ram.s16(action.widget+1088)!=action.ordinal);
+}
+
 // Resolve a burst against one immutable presented list before changing it.
 // A click/cancel at the head is a barrier: it must never be replayed against
 // rows shifted by the wheel. The checked setter commits only the final focus.

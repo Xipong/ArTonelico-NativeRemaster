@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <functional>
@@ -193,6 +194,11 @@ public:
         auto lock=lock_input();
         return surface_.frame==source && fresh(frame);
     }
+    std::uint64_t hover_epoch() { auto lock=lock_input(); return hover_epoch_; }
+    std::uint64_t surface_epoch() {
+        auto lock=lock_input();
+        return surface_.kind == SurfaceKind::none ? 0 : epoch_;
+    }
     void cancel_hover() { auto lock=lock_input(); retire_hover_locked(); }
     void cancel_drag() { auto lock=lock_input();cancel_drag_locked(); }
     // Normalize under the same lock that selects the live surface. A source
@@ -210,12 +216,14 @@ public:
     }
     void hover_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision) {
         auto lock=lock_input();
+        // An unpressed motion also ends a capture whose UP was lost.
+        cancel_drag_locked();
         retire_hover_locked();
-        if (!surface_.can_hover || !fresh(frame) || captured_target_) return;
+        if (!surface_.can_hover || !fresh(frame)) return;
         int nx=0,ny=0;
         if (!window_point(x,y,scene,revision,nx,ny) || (surface_geometry_ && !contains_geometry(nx,ny))) return;
         if (uses_scene_picture(PointerAction::hover)) emit_scene_pick(PointerAction::hover,frame,nx,ny);
-        else emit({PointerAction::hover,surface_.generation,frame,nx,ny,surface_.frame});
+        else emit({PointerAction::hover,surface_.generation,frame,nx,ny,surface_.frame,hover_epoch_});
     }
     PointerResult drag_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool release=false) {
         auto lock=lock_input();
@@ -284,11 +292,15 @@ private:
         PointerResult result{true,0,surface_.generation};
         if(!fresh(frame) || !direction || x<0 || y<0 || x>=65536 || y>=65536 || size_==commands_.size())return result;
         const auto action=direction>0 ? PointerAction::increment : PointerAction::decrement;
-        const auto steps=unsigned(std::min<std::int64_t>(direction>0 ? std::int64_t(direction) : -std::int64_t(direction),
-                                                        commands_.size()-size_));
-        for(unsigned n=0;n<steps;++n) {
-            if (uses_scene_picture(action)) emit_scene_pick(action,frame,x,y);
-            else emit({action,surface_.generation,frame,x,y,surface_.frame});
+        // The battle selector changes the ACKed target or ring. Multiple
+        // detents cannot act on the next choice before it has been shown.
+        if (uses_scene_picture(action)) {
+            emit_scene_pick(action,frame,x,y);
+        } else {
+            const auto room = int(commands_.size() - size_);
+            const int steps = std::clamp(direction, -room, room);
+            for (int n=0; n<std::abs(steps); ++n)
+                emit({action,surface_.generation,frame,x,y,surface_.frame});
         }
         return result;
     }
@@ -376,12 +388,13 @@ private:
     bool uses_scene_picture(PointerAction action) const {
         if (surface_.scene_pointer==ScenePointer::none) return false;
         return action==PointerAction::activate || action==PointerAction::hover ||
-            (surface_.scene_pointer==ScenePointer::battle_commands &&
+            (surface_.scene_pointer!=ScenePointer::field &&
              (action==PointerAction::increment || action==PointerAction::decrement));
     }
     void emit_scene_pick(PointerAction action,std::uint64_t frame,int x,int y) {
         const auto shown=shown_scene_ ? shown_scene_ : surface_.frame;
         PointerCommand command{action,surface_.generation,frame,x,y,shown};
+        if(action==PointerAction::hover) command.gesture=hover_epoch_;
         if(surface_.scene_pointer==ScenePointer::field) {
             if(!shown_camera_)return;
             command.visual_camera=shown_camera_;

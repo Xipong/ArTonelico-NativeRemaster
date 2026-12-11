@@ -975,6 +975,9 @@ static int run_game(int argc, char **argv) {
             },
             [](const ps2::at1_battle_pointer::PrimitiveDraw &draw) {
                 ps2::at1_desktop_pointer::session().battle_primitive_draw(draw,ps2::guest_source_ram());
+            },
+            [](unsigned stack,unsigned primitive) {
+                return ps2::at1_desktop_pointer::session().battle_icon_hovered(stack,primitive,ps2::guest_source_ram());
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");
