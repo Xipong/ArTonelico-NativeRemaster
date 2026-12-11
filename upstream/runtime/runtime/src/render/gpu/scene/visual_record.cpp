@@ -1707,6 +1707,27 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
 void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
     const auto scene=depth.pending_recipe;
     if (!scene)return;
+    if (!scene->seed && scene->actions.empty()) {
+        // An empty recipe defines Z=0 without inspecting any color lane.
+        // Keep its color lazy and avoid a private RGBA allocation after RGB24.
+        auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        raw.view=depth.integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
+        auto floating=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        floating.view=depth.texture;
+        floating.depthLoadOp=At1VkLoadOp_Clear;floating.depthStoreOp=At1VkStoreOp_Store;
+        floating.depthClearValue=0;
+        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        desc.label=sv("pending source depth clear");
+        desc.colorAttachmentCount=depth.integer ? 1 : 0;
+        desc.colorAttachments=depth.integer ? &raw : nullptr;
+        desc.depthStencilAttachment=&floating;
+        const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
+        if (!pass)throw std::runtime_error("Cannot clear pending source depth");
+        at1VkRenderPassEnd(pass);
+        LV.encoded_work=true;LV.applied_raster={};
+        depth.native_clear();depth.backdrop_depth_clear=true;depth.clear_pending();
+        return;
+    }
     if (auto *color=depth.pending_color; color && color->visual_dirty && color->pending_visual==scene) {
         paint_source_bank(encoder,*color,false,true);
         return;
