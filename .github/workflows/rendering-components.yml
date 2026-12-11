@@ -122,6 +122,7 @@ jobs:
             tests/ui/test_system_settings_host.py
             tests/audio/test_audio_hd_adma_host.py
             tests/rendering/effects/test_effect_hse_geometry.py
+            tests/rendering/effects/test_native_effect_geometry.py
             tests/rendering/presentation/test_visual_state.py
             tests/rendering/presentation/test_visual_clock.py
             tests/rendering/geometry/test_continuous_animation.py
@@ -323,6 +324,7 @@ jobs:
               tests/input/test_native_recipe_pointer.py
               tests/ui/test_native_help_layout.py
               tests/rendering/geometry/test_projected_source.py
+              tests/rendering/geometry/test_effect_camera_provenance.py
               tests/rendering/effects/test_effect_projection.py
               tests/rendering/geometry/test_native_sdk_retirement.py
               tests/rendering/geometry/test_native_geometry_records.py
@@ -573,6 +575,7 @@ jobs:
         run: |
           python -m pytest -q tests/rendering/effects/test_effect_renderer_vulkan.py \
             tests/rendering/effects/test_surface_compositor_vulkan.py \
+            tests/rendering/effects/test_native_effect_geometry_vulkan.py \
             --junitxml="$RUNNER_TEMP/native-effect-gpu.xml" &
           surface_pid=$!
           python -m pytest -q tests/rendering/effects/test_effect_wave_family_vulkan.py \
