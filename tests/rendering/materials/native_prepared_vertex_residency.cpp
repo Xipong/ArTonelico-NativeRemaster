@@ -306,6 +306,27 @@ int main() try {
             static_cast<unsigned long long>(actual.copied),actual.calls);
     }
     need(forward.color!=reverse.color,"reversing overlapping objects changes the visible image");
+    // Renderer ownership returns to SDL after its worker has joined. Keep
+    // row identity, GPU residency and the same bounded cache through that
+    // serial handoff; no two threads touch the renderer concurrently.
+    const auto before_handoff=verify(*node,400,"handoff-first").first;
+    const auto worker=[&](unsigned phase,const char *label,std::uint64_t expected) {
+        std::exception_ptr failure;
+        std::optional<std::pair<Pixels,std::uint64_t>> result;
+        std::thread([&] {
+            try {result=verify(*node,phase,label);}
+            catch(...) {failure=std::current_exception();}
+        }).join();
+        if(failure)std::rethrow_exception(failure);
+        need(result && result->second==expected,"serial renderer handoff shares the retained row and GPU cache");
+        return std::move(result->first);
+    };
+    need(worker(400,"handoff-worker-held",0)==before_handoff,
+         "another recording thread observes the same retained pixels");
+    worker(401,"handoff-worker-new",row_bytes);
+    const auto returned=verify(*node,400,"handoff-returned");
+    need(returned.second==0 && returned.first==before_handoff,
+         "returning ownership preserves prior row identities and immutable page contents");
     fence();
     hw::scene_reset(true);
     need(LV.world_vertex_pages.resident.empty() && LV.world_vertex_pages.resident_bytes==0,

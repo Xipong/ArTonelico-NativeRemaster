@@ -258,7 +258,9 @@ public:
     }
 };
 inline PreparedVertexCache &prepared_world_vertices() {
-    thread_local PreparedVertexCache cache;
+    // Like LV, this cache follows the quiescent renderer owner when it moves
+    // between the graphics and SDL threads. IDs and the budget share its scope.
+    static PreparedVertexCache cache;
     return cache;
 }
 
@@ -816,7 +818,10 @@ class SceneRenderPass {
                 commands_.scissor(run.scissor.data());
                 commands_.draw(static_cast<unsigned>(slice.size/sizeof(PairedWorldVertex)),0);
                 ++native_draws;
-                if (draw_audit_) draw_audit_->direct(run,first_ordinal+static_cast<unsigned>(at),1,draw_flush);
+                if (draw_audit_) {
+                    auto bound=run;bound.vertices=slice.buffer;
+                    draw_audit_->direct(bound,first_ordinal+static_cast<unsigned>(at),1,draw_flush);
+                }
                 at=next;
                 continue;
             }
