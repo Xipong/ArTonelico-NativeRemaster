@@ -507,10 +507,14 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
         };
         if(op.src && op.src!=op.g && op.kind!=LOp::SceneFork && op.kind!=LOp::SurfaceResize)resolve(op.src);
-        if(op.g && (op.kind==LOp::Copy || op.kind==LOp::SourceCopy || op.kind==LOp::VisualResolve)) {
+        // Draw-owned snapshots are planned by that Draw, which requests its
+        // depth and color together. The marker itself consumes no image.
+        const bool explicit_copy=op.kind==LOp::Copy && !op.snapshot_consumer_distance &&
+            op.rect[2] && op.rect[3];
+        if(op.g && (explicit_copy || op.kind==LOp::SourceCopy || op.kind==LOp::VisualResolve)) {
             if(op.kind==LOp::VisualResolve ? op.read_shared_depth : op.copy_exact_depth && !op.snapshot_consumer_distance)
                 resolve_depth(op.g);
-            resolve(op.g);
+            if(op.kind!=LOp::Copy || op.copy_color)resolve(op.g);
         }
         bool authored_depth=op.surface_layout.depth;
         switch (op.kind) {
