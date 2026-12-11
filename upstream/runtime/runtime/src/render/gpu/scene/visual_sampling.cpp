@@ -169,6 +169,17 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
     return work.models[value.model];
 }
 
+const OwnedScene::Execution::EffectValue &OwnedScene::Execution::effect(
+        const screen_source::EffectGeometry &geometry) const {
+    ++sampled_work.effect_requests;
+    auto [at,inserted]=workspace().effects.try_emplace(&geometry);
+    if(inserted) {
+        at->second.geometry=screen_source::sample_effect(geometry,time_ns,authored_samples,&at->second.camera);
+        ++sampled_work.effect_evaluations;
+    }
+    return at->second;
+}
+
 std::unique_ptr<::at1::vulkan_scene::VisualScene::Sample> OwnedScene::sample_at(std::int64_t time) const {
     return std::make_unique<Execution>(*this,time);
 }
@@ -341,11 +352,10 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
                 !equal_raster_bytes(now.bounds,before.bounds))))return {};
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
             if(draw->run.effect) {
-                std::optional<scene_source::Camera> sampled_camera;
-                const auto sample=screen_source::sample_effect(*draw->run.effect->geometry,time,authored_samples,&sampled_camera);
+                const auto &observed=execution->effect(*draw->run.effect->geometry);
                 if(effect_index>=paint->effects.size() ||
-                   !(sample==paint->effects[effect_index++]))return {};
-                if(sampled_camera)camera.observe(*sampled_camera,projection);
+                   !(observed.geometry==paint->effects[effect_index++]))return {};
+                if(observed.camera)camera.observe(*observed.camera,projection);
             }
             if(this==old)continue;
             if (!same_raster_draw(*draw,std::get<Draw>(prior)))return {};

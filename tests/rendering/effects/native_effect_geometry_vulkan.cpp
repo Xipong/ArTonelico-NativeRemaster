@@ -82,7 +82,8 @@ struct Rendered {
     std::shared_ptr<Gen> bank;
     ::at1::vulkan_scene::VisualTarget::Lease target;
 };
-Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time);
+Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time,
+                const ::at1::vulkan_scene::VisualScene::Sample *observation=nullptr);
 
 scene_source::Camera camera(std::int64_t time,unsigned sample,float eye_x) {
     scene_source::Camera c;c.identity=11;c.generation=12;c.sample=sample;c.time={1,time};
@@ -185,12 +186,53 @@ void effect_recipe_identity() {
     need(left_key!=right_key,"different effect compilers cannot publish an identical content stamp");
 }
 
-Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time) {
+void shared_effect_observation() {
+    auto first=source(1,8,0xee),last=source(2,32,0xee);
+    auto reference=first;
+    for(auto &vertex:reference.vertices)vertex.x+=16*12;
+    const auto expected=render(admit(reference,false),0).pixels;
+    for(auto &vertex:reference.vertices)vertex.x+=16*8;
+    const auto replaced=render(admit(reference,false),0).pixels;
+
+    auto before=*first.effect_geometry,after=*last.effect_geometry;
+    // The nominal tick has an odd nanosecond duration. Use an exactly
+    // representable half phase for this independently authored pixel oracle.
+    after.time.time_ns=2*(tick/2);
+    auto channel=std::make_shared<EffectChannel>();
+    before.curve.reset();before.updates=channel;
+    channel->publish(std::make_shared<const EffectCurve>(before,after,nullptr));
+    first.effect_geometry=std::make_shared<const EffectGeometry>(before);
+    const auto scene=admit(first,true);
+    const auto old=render(scene,0),other=render(scene,0);
+    const auto sample=scene->sample_at(tick/2);
+    need(!sample->reuse_recording(*scene,*old.target) && !sample->reuse_recording(*scene,*other.target),
+        "both old images reject the moving effect sample");
+    need(sample->work().effect_requests==2 && sample->work().effect_evaluations==1,
+        "two output probes share one numerical effect observation");
+    // Publish a replacement curve at the same timestamp between the output
+    // probes and recording. This decision keeps its observed geometry; the
+    // next independent output must see the replacement.
+    for(unsigned i=0;i<after.count;++i) {
+        after.positions[i][0]+=16;
+        after.endpoint[i].x+=16*16;
+    }
+    channel->publish(std::make_shared<const EffectCurve>(before,after,nullptr));
+    need(render(scene,tick/2,sample.get()).pixels==expected,
+        "recording consumes the probed effect's RGBA and depth after same-time publication");
+    need(sample->work().effect_requests==3 && sample->work().effect_evaluations==1,
+        "recording does not project the probed effect again");
+    need(render(scene,tick/2).pixels==replaced,
+        "an independent output at the same time observes the replacement effect curve");
+}
+
+Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time,
+                const ::at1::vulkan_scene::VisualScene::Sample *observation) {
     Rendered result;result.bank=make_gen(w,h,w,h);
     need(bool(result.bank),"allocate effect target");
     result.target=::at1::vulkan_scene::VisualTarget::retain({1,w,h},result.bank->id,result.bank->color,result.bank->depth,0xffffffu);
     auto encoder=at1VkBeginEncoding(g_device);
-    need(scene->record_at(time,encoder,*result.target),"record native effect sample");
+    need(observation ? observation->record_at(encoder,*result.target) : scene->record_at(time,encoder,*result.target),
+        "record native effect sample");
     const vulkan_test::Readback output(g_device,w*h*8);
     vulkan_test::copy_to_buffer(encoder,result.bank->color,output.get(),{w,h,1},{0,w*4,h});
     vulkan_test::copy_to_buffer(encoder,result.bank->depth,output.get(),{w,h,1},{w*h*4,w*4,h},At1VkTextureAspect_DepthOnly);
@@ -226,6 +268,7 @@ void exercise() {
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
     camera_pixels();changing_attributes_and_static_buffers();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    shared_effect_observation();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

@@ -59,6 +59,10 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         }
         const SampledWorld &sample() const;
     };
+    struct EffectValue {
+        screen_source::EffectSample geometry;
+        std::optional<scene_source::Camera> camera;
+    };
     const OwnedScene &scene;
     const bool physical,authored_samples;
     std::unique_ptr<visual_state::SceneSampler> local_sampler;
@@ -98,14 +102,16 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         SampledModelCamera model_camera;
         WorldValue transient;
         WorldModelUniform transient_model;
+        std::unordered_map<const screen_source::EffectGeometry *,EffectValue> effects;
         void clear() noexcept {
             if(!++observation) {world_indices.clear();observation=1;}
             worlds.clear();models.clear();
             model_camera={};transient.clear();
+            effects.clear();
         }
         std::size_t capacity_bytes() const noexcept {
             return world_indices.capacity()*sizeof(Index)+worlds.capacity()*sizeof(WorldValue)+
-                models.capacity()*sizeof(WorldModelUniform);
+                models.capacity()*sizeof(WorldModelUniform)+effects.bucket_count()*sizeof(void *);
         }
     };
     mutable std::unique_ptr<Storage> storage;
@@ -116,6 +122,7 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
     ~Execution() override;
     const WorldValue &world(std::size_t action,bool sample_pose=true,bool retain=true) const;
     const WorldModelUniform &model(const WorldValue &) const;
+    const EffectValue &effect(const screen_source::EffectGeometry &) const;
     std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(
         const ::at1::vulkan_scene::VisualScene &,const ::at1::vulkan_scene::VisualTarget &) const override;
     bool record_at(At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &) const override;

@@ -67,6 +67,7 @@ public:
     public:
         struct Work {
             std::uint64_t world_requests{},world_evaluations{},model_requests{},model_evaluations{},retained_worlds{};
+            std::uint64_t effect_requests{},effect_evaluations{};
         };
         explicit Sample(std::int64_t time):time_ns(time) {}
         const std::int64_t time_ns;
