@@ -1234,10 +1234,27 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
         // its raw representation. Independent raw history still transfers
         // its own bytes, including values not representable by that D32.
         const bool derive=!depth.integer && depth.raster_supplies_integer();
-        if(!derive && !depth.integer)depth.ensure_integer(encoder,width,height,submitted->depth());
+        const auto uniform=!derive && !depth.integer ? depth.deferred_integer_clear : std::nullopt;
+        if(!derive && !uniform && !depth.integer)depth.ensure_integer(encoder,width,height,submitted->depth());
+        if(uniform && !surface.depth_owner->allocate_integer(width,height))
+            throw std::runtime_error("Cannot allocate imported uniform depth");
+        const bool copy_raw=!derive && !uniform;
         copy_seed_attachments(encoder,{width,height,1},{{{submitted->color(),output.color()},
-            {derive ? nullptr : depth.integer,derive ? nullptr : surface.depth_owner->integer},
+            {copy_raw ? depth.integer : nullptr,copy_raw ? surface.depth_owner->integer : nullptr},
             {submitted->depth(),output.depth()}}});
+        if(uniform) {
+            // This scalar is independent of fractional D32. Initialize the
+            // destination directly; the submitted source remains virtual and
+            // reusable even if this reader's command buffer is abandoned.
+            auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            raw.view=surface.depth_owner->integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
+            raw.clearValue.r=double(*uniform);
+            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+            desc.colorAttachmentCount=1;desc.colorAttachments=&raw;
+            const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
+            if(!pass)throw std::runtime_error("Cannot import independent uniform depth");
+            at1VkRenderPassEnd(pass);
+        }
         surface.depth_owner->adopt_copied_depth(depth);
         if(derive) {
             surface.depth_owner->authority=DepthAuthority::raster;
