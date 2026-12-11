@@ -241,7 +241,7 @@ public:
         // in retain(). Allocation/build exceptions therefore leave a retryable
         // key and never put one slot in both the free and active lists.
         entry.used=0;entry.valid=false;
-        if(!entry.rows || !entry.rows.unique())entry.rows=std::make_shared<PreparedWorldRows>();
+        if(!entry.rows || entry.rows.use_count()!=1)entry.rows=std::make_shared<PreparedWorldRows>();
         if(!(entry.rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
         return {entry,false};
     }
