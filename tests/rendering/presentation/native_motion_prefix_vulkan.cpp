@@ -9,6 +9,7 @@
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
+#include "at1_hip_game_pose.hpp"
 #include "at1_sha256.hpp"
 #define __wrap_at1VkEncoderBeginRenderPass source_field_begin_pass
 #ifdef AT1_NATIVE_PC_ONLY
@@ -3003,6 +3004,7 @@ void scene_fork_recycled_color_fixture() {
 #endif
 #include "../materials/native_pc_translation_pixels.inc"
 #include "scene_sample_execution.inc"
+#include "scene_observation_math.inc"
 #endif
 
 } // namespace
@@ -3116,6 +3118,7 @@ constexpr PixelFixture pixel_fixtures[]{
     }},
     {"visual-scene-reuse", [] { hw::persistent_world_source_fixture(false, 0x30u, true); }},
     {"scene-sample-execution", hw::scene_sample_test::execution_pixels},
+    {"scene-observation-math", hw::scene_observation_test::run},
     {"world-persistent-source", [] { hw::persistent_world_source_fixture(); }},
     {"world-native-images", [] {
         for (unsigned format : {0x30u, 0x32u, 0x3au}) hw::persistent_world_source_fixture(true, format);
