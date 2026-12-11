@@ -17,9 +17,27 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
 
 bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera);
 
-bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_material::Material &material,
+const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
+        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr,bool field_chart=false);
+
+struct WorldCoverage {
+    // One CPU decision, shared by resource admission and raster execution.
+    // A prepared draw resamples from the source scissor, never its prior crop.
+    std::array<unsigned,4> scissor;
+    qmap_alpha_support::RasterCoverage regions;
+    unsigned count{};
+    bool paired{};
+
+    void apply(WorldPaint &paint) const noexcept {
+        paint.scissor=scissor;
+        paint.count=count;
+        paint.paired_coverage=paired;
+    }
+};
+
+std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_material::Material &material,
         const SampledWorld &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera,qmap_alpha_support::RasterCoverage &coverage) noexcept;
+        const scene_source::Camera &camera,unsigned vertices) noexcept;
 
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
         WorldPaint paint,const WorldUniform &state,const WorldModelUniform &model,
@@ -140,20 +158,23 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
 }
 
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
-        SceneBindings &transient_bindings,const WorldInstance &node,const WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
+        SceneBindings &transient_bindings,const WorldInstance &node,WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
         const scene_source::Camera &sample_camera,bool share_charts,bool room_visible,bool physical,
+        const scene_source::Matrix *chart,const WorldUniform *panel,bool field_chart,
         const auto &write_bounds,const auto &own_raster) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
-    qmap_alpha_support::RasterCoverage coverage;
-    if(!apply_world_coverage(paint,node,prepared.material,SampledWorld{node.source.object,node.source.object,sample_camera},preparation.state,sample_camera,coverage)) {
+    const auto coverage=world_coverage(node,prepared.material,SampledWorld{node.source.object,node.source.object,sample_camera},
+        preparation.state,sample_camera,prepared.vertices);
+    if(!coverage) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
+    coverage->apply(paint);
     const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
     if(texture && prepared.key.image==texture->texture)texture->use(encoder);
-    const auto &uniform=preparation.uniform.slice;
+    const auto &uniform=world_source_parameters(preparation,chart,panel,field_chart).slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;
     if(paint.indirect || world_pass.audits_draws()) {
@@ -163,7 +184,6 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     if(uniform.buffer!=prepared.key.view) {
         if(!prepared.sample_group || prepared.sample_pose_page!=uniform.buffer) {
             auto key=prepared.key;key.view=uniform.buffer;
-            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
             const auto create=[&]{return create_scene_material_group(key);};
             const auto group=node.sampled_surface || node.sampled_texture()!=node.material->texture ?
                 transient_bindings.get(key,create,hit) : world_scene_bindings().get(key,texture,create,hit);
@@ -194,7 +214,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         return alternate;
     };
     if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings,coverage,[]{},prepared_plan)) {
+            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings,coverage->regions,[]{},prepared_plan)) {
         if(*folded)own_raster(paint);
         return *folded;
     }
@@ -238,9 +258,6 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
         const WorldInstance &node,const SampledWorld &sample,const Gen &target,bool physical=false);
 
 void resolve_world_texture(const WorldInstance &node);
-
-const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
-        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr,bool field_chart=false);
 
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,

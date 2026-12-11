@@ -162,11 +162,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto *packed_chart=triangle_chart ? triangle_chart : field_chart;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f && (!panel || panel->parameters[2]!=-3.f));
     if(prepared) {
-        world_source_parameters(preparation,packed_chart,panel,field_chart!=nullptr);
         if(state.parameters[2])preparation.prepared_native->instances=instances;
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
-            color,depth_view,sample_camera,uploads.precompose_camera,room_visible,physical,write_bounds,own_raster);
+            color,depth_view,sample_camera,uploads.precompose_camera,room_visible,physical,
+            packed_chart,panel,field_chart!=nullptr,write_bounds,own_raster);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -257,32 +257,45 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         return true;
     }
     const NativeBufferSlice *floor_corners=nullptr;
-    auto uniform=!clipped && held ? world_source_parameters(preparation,packed_chart,panel,field_chart!=nullptr).slice : NativeBufferSlice{};
+    WorldFloorClip *floor=nullptr;
+    NativeBufferSlice uniform{};
     const bool indirect=native && g_gpu.world_indirect && pc.pass_count==1;
     // Multi-pass recorders address original primitive ranges. The single-pass
     // rigid shader restores those ordinals from the packed mesh before shading.
     auto draw_count=indirect && unlit_model ? 3u*node.mesh->rigid_triangles : node.mesh->count;
     if (clipped) {
-        auto &floor=world_floor_clip(*node.mesh,state);
-        if(floor.count<3) {
+        floor=&world_floor_clip(*node.mesh,state);
+        if(floor->count<3) {
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"floor_clip");
             return true;
         }
-        draw_count=(floor.count-2)*3;
-        floor_corners=&floor.polygon.slice;
+        draw_count=(floor->count-2)*3;
+        floor_corners=&floor->polygon.slice;
+    }
+    // Exact coverage is a CPU observation of the selected material and pose.
+    // An empty support never admits images, uniforms, bindings or pipelines.
+    std::optional<WorldCoverage> coverage;
+    if(native) {
+        coverage=world_coverage(node,pc,sample,state,sample_camera,draw_count);
+        if(!coverage) {
+            world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
+            return true;
+        }
+    }
+    if(floor) {
         WorldUniform packed=state;
         packed.floor_info[2]=static_cast<std::uint32_t>(floor_corners->offset/16);
-        if(!floor.raster_uniform || floor.raster_state!=packed) {
-            floor.raster_uniform=upload_world_parameters(packed);
-            floor.raster_state=packed;
+        if(!floor->raster_uniform || floor->raster_state!=packed) {
+            floor->raster_uniform=upload_world_parameters(packed);
+            floor->raster_state=packed;
         }
-        uniform=floor.raster_uniform.slice;
+        uniform=floor->raster_uniform.slice;
         if(!world_floor_indices) {
             // The common world vertex entry consumes only vertex_index here.
             constexpr std::array<std::uint32_t,(floor_polygon_capacity-2)*3> vertices{};
             world_floor_indices=resident_buffer(std::span<const std::uint32_t>(vertices),At1VkBufferUsage_Vertex,"world floor fan");
         }
-    }
+    } else if(held)uniform=world_source_parameters(preparation,packed_chart,panel,field_chart!=nullptr).slice;
     auto program_uniform=world_source_program(node,program);
     const bool dirty_state=!clipped && !held;
     const bool dirty_program=!program_uniform.buffer;
@@ -364,6 +377,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
+        coverage->apply(paint);
         const bool paired_depth=indirect && unlit_model && can_share_paired_roster(z) && depth_mask==0xffffu && !pc.passes[0].dual_source &&
             !pc.passes[0].alpha_only && pc.passes[0].color_mask==7u && pc.depth==pc_material::DepthCompare::greater_equal &&
             (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
@@ -384,17 +398,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
 #endif
             if(pc.passes[i].depth_write)paint.writes|=scene_snapshot_batch::depth;
         }
-        using Gate=pc_material::Gate;
-        paint.paired_coverage=node.mesh->arity==3 && draw_count>3 && pc.pass_count==2 &&
-            pc.passes[0].gate==Gate::passed && pc.passes[1].gate==Gate::failed &&
-            !pc.passes[0].alpha_only && !pc.passes[1].alpha_only &&
-            pc.passes[0].dual_source==pc.passes[1].dual_source;
-        // The native blend reads only the written color components. With
-        // read-only depth, independent color masks keep triangle order on
-        // each component even when each pass consumes the whole mesh.
-        const bool independent_coverage=pc.pass_count==2 && !pc.passes[0].depth_write &&
-            !pc.passes[1].depth_write && !(pc.passes[0].color_mask&pc.passes[1].color_mask);
-        paint.count=pc.pass_count==1 || paint.paired_coverage || independent_coverage ? draw_count : node.mesh->arity;
         paint.indirect=indirect;
         if (paint.indirect) {
             paint.setup_words=setup_words;
@@ -432,11 +435,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // camera. Its one or two surviving triangles can use the hardware
         // scissor without constructing a second GPU visibility roster.
         if (room_visible && draw_count<=6) paint.cull=false;
-        qmap_alpha_support::RasterCoverage coverage;
-        if(!apply_world_coverage(paint,node,pc,sample,state,sample_camera,coverage)) {
-            world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
-            return true;
-        }
         if (paired_depth) prepare_vertices();
         if (paired_depth && paint.literal.buffer) {
             auto &literal=pc_plan.paired_literal;
@@ -455,7 +453,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
-                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage,prepare_vertices,
+                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage->regions,prepare_vertices,
                     [&]() -> const WorldMaterialPlan & {return pc_plan;})) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32

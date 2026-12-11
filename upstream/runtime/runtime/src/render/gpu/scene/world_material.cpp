@@ -156,11 +156,22 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
-bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_material::Material &material,
+std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_material::Material &material,
         const SampledWorld &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera,qmap_alpha_support::RasterCoverage &coverage) noexcept {
+        const scene_source::Camera &camera,unsigned vertices) noexcept {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
+    WorldCoverage coverage{node.scissor};
+    using Gate=pc_material::Gate;
+    coverage.paired=node.mesh->arity==3 && vertices>3 && material.pass_count==2 &&
+        material.passes[0].gate==Gate::passed && material.passes[1].gate==Gate::failed &&
+        !material.passes[0].alpha_only && !material.passes[1].alpha_only &&
+        material.passes[0].dual_source==material.passes[1].dual_source;
+    // Independent color masks with read-only depth preserve primitive order
+    // on each component even when a gate consumes the complete mesh.
+    const bool independent=material.pass_count==2 && !material.passes[0].depth_write &&
+        !material.passes[1].depth_write && !(material.passes[0].color_mask&material.passes[1].color_mask);
+    coverage.count=material.pass_count==1 || coverage.paired || independent ? vertices : node.mesh->arity;
     // The scissor trims raster work on the two native opacity outcomes. It
     // leaves their order, original mesh, sample interpolants and depth tests
     // intact. A sampled projection outside this affine billboard chart uses
@@ -170,29 +181,29 @@ bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_m
     // The two triangles of a certified rectangle own disjoint samples. Each
     // gate can draw the complete mesh without interleaving per triangle.
     // Recheck the camera on every sampled pose, including a prepared mesh.
-    if (paint.paired_coverage && node.mesh->rectangle_pair && !draw.program &&
+    if (coverage.paired && node.mesh->rectangle_pair && !draw.program &&
         source.space!=scene_source::WorldSpace::particle && !state.parameters[2] &&
         !state.floor_info[0] && !state.floor_info[1] && field_rectangle_chart(state,camera))
-        paint.paired_coverage=false;
+        coverage.paired=false;
     const auto &owner=*node.material;
     if(!owner.qmap_support || node.source.native_image!=owner.native_image || node.source.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
        source.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        source.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
-       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
+       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return coverage;
     const auto &asset=*owner.qmap_support;
-    if(!asset.count)return false;
+    if(!asset.count)return {};
     const auto crop=[&](const auto &bounds) {
         return qmap_alpha_support::project({bounds,asset.outer.original},state.billboard[3],camera,state.rect,
-                                           state.parameters[1],state.xy_kind,paint.scissor);
+                                           state.parameters[1],state.xy_kind,coverage.scissor);
     };
-    paint.scissor=crop(asset.outer.support);
+    coverage.scissor=crop(asset.outer.support);
     if(asset.count==2) {
-        coverage=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),paint.scissor);
-        if(!coverage.count)return false;
-        if(coverage.count==1)paint.scissor=coverage.strips[0];
+        coverage.regions=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),coverage.scissor);
+        if(!coverage.regions.count)return {};
+        if(coverage.regions.count==1)coverage.scissor=coverage.regions.strips[0];
     }
-    return paint.scissor[2] && paint.scissor[3];
+    return coverage.scissor[2] && coverage.scissor[3] ? std::optional{coverage} : std::nullopt;
 }
 
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
