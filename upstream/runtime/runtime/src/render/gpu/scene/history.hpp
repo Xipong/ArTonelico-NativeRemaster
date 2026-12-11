@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world_material.hpp"
+#include <limits>
 
 namespace ps2::renderer::gpu::hw {
 namespace live {

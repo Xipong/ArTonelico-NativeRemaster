@@ -45,14 +45,15 @@ std::shared_ptr<OwnedScene> admit_many(std::span<const Draw> draws,bool motion,b
     if(material==4) {c.frame|=std::uint64_t(PSMCT24)<<24;c.zbuf|=1ull<<32;}
     if(material==5) {
         c.frame|=std::uint64_t(PSMCT24)<<24;c.zbuf=0x0a000080u;
-        state.prim|=64;c.alpha=0x44u|(128ull<<32);
+        state.prim=3|64;c.alpha=0x44u|(128ull<<32);
         c.test=0x50000u|(1u<<12)|(64u<<4)|(5u<<1)|1u;
     }
     if(material==6)c.zbuf|=1ull<<32;
     c.native_width=w;c.native_height=h;c.native_color=0xf501;c.native_depth=0xf502;
     const unsigned depth_format=material==5 ? PSMZ16S : PSMZ24;
-    scene_surface_bindings({SceneSurfaceBinding{c.native_color,c.native_depth,0,depth_format,w,h},{}});
-    SceneBatch target{};target.width=w;target.height=h;target.depth_format=depth_format;
+    const unsigned color_format=(material==4 || material==5) ? PSMCT24 : PSMCT32;
+    scene_surface_bindings({SceneSurfaceBinding{c.native_color,c.native_depth,color_format,depth_format,w,h},{}});
+    SceneBatch target{};target.width=w;target.height=h;target.color_format=color_format;target.depth_format=depth_format;
     target.color_resource=c.native_color;target.depth_resource=c.native_depth;target.initialize_surfaces=true;
     scene_display_target(target);
     const auto convert=[](const Draw &draw) {
