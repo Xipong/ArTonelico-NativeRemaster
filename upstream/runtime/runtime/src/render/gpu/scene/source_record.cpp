@@ -778,7 +778,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 auto &z=*op.g->depth_owner;
                 const auto &from=*source->depth_owner;
                 z.adopt_copied_depth(from);
-                z.pending_writer=nullptr;
+                z.clear_pending();
                 z.reset_dirty_integer(); // The resampled extent has different coordinates.
             }
             break;
@@ -840,7 +840,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         case LOp::SurfaceRestore:
             restore_saved_planes(enc,*op.g,op.surface_layout.color,op.surface_layout.depth);
-            if(op.surface_layout.depth)op.g->depth_owner->pending_writer=nullptr;
+            if(op.surface_layout.depth)op.g->depth_owner->clear_pending();
             break;
         case LOp::SceneFork: {
 
@@ -955,7 +955,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (!pass) throw std::runtime_error("Cannot store uniform masked source clear");
                     at1VkRenderPassEnd(pass);
                     g.depth_owner->native_clear();
-                    g.depth_owner->pending_writer=nullptr;
+                    g.depth_owner->clear_pending();
                     g.motion->native->source_depth_initialized=true;
                     g.backdrop_pixels={};
                     g.depth_owner->backdrop_depth_clear=true;
@@ -1184,7 +1184,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // Replacement has no dependency on the old Z, but a failed
             // recorder has not replaced it. Keep another bank's producer
             // available until the clear and its draw program both succeed.
-            if (g.depth_owner && replaces_depth)g.depth_owner->pending_writer=nullptr;
+            if (g.depth_owner && replaces_depth)g.depth_owner->clear_pending();
             fork_alpha_group.reset();
             if (trace_copies) batched_ops+=op_count;
             if (op_count==1 && !run_count && op.clear_color && op.clear_depth)

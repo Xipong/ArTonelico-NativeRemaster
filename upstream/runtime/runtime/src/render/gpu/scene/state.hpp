@@ -68,7 +68,7 @@ struct Gen {
     std::shared_ptr<const OwnedScene> pending_visual;
     bool visual_dirty{},color_retired{};
     void discard_deferred() {
-        if (depth_owner && depth_owner->pending_writer==this) depth_owner->pending_writer=nullptr;
+        if (depth_owner && depth_owner->pending_writer==this) depth_owner->clear_pending();
         visual_dirty=false;
     }
     void defer_visual(std::shared_ptr<const OwnedScene> scene) {
@@ -77,6 +77,7 @@ struct Gen {
             discard_deferred();
         if (scene->uses_shared_source_depth()) {
             auto *previous=std::exchange(depth_owner->pending_writer,this);
+            depth_owner->pending_recipe=scene;
             if (previous && previous!=this && previous->color_retired)
                 previous->discard_deferred();
         }
