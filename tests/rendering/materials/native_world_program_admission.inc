@@ -334,12 +334,138 @@ void retained_model_reuse() {
     }
 }
 
+void observed_model_prefix() {
+    namespace visual=at1::vulkan_scene;
+    struct Animation final : scene_source::WorldAnimation {
+        bool suffix{};
+        explicit Animation(bool tail=false):suffix(tail) {}
+        bool sample(std::int64_t time,unsigned,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
+            world=normal=identity;
+            world[3][0]=suffix ? float(time%3)*2.f : time>=200 ? 5.f : 0.f;
+            return true;
+        }
+    };
+    enum class Author { animation,skin,channel };
+    constexpr unsigned prefix_size=16;
+    for(auto author:{Author::animation,Author::skin,Author::channel})for(bool physical:{false,true}) {
+        if(physical && author==Author::channel)continue; // physical source observes its captured publication
+        initialize(PSMCT32);
+        const auto animation=std::make_shared<Animation>();
+        const auto channel=std::make_shared<scene_source::VisualWorldChannel>();
+        visual_state::ObjectOwner owner;
+        scene_source::WorldDraw motion;
+        const auto publish=[&](float shift) {
+            motion.model[3][0]=shift;
+            const scene_source::VisualTime key{1,102};
+            auto state=std::make_shared<const scene_source::VisualWorldState>(
+                scene_source::VisualWorldState{key,owner.publish(motion,key,true),{},{}});
+            channel->publish(state);return state;
+        };
+        const auto captured=publish(0.f);
+        auto scene=std::make_shared<OwnedScene>();
+        scene->device=g_device;scene->continuity=0x50524740;
+        scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;scene->projection=1.f;
+        scene->clear={std::uint8_t(background),std::uint8_t(background>>8),
+            std::uint8_t(background>>16),std::uint8_t(background>>24)};
+        std::vector<Layer> layers;
+        for(unsigned i=0;i<=prefix_size;++i) {
+            Layer leaf;leaf.x=3.f+(i%4)*13;leaf.y=3.f+(i/4)*9;leaf.w=8;leaf.h=6;
+            leaf.z=180+i;leaf.color=0x80634b29u+i;
+            if(i==prefix_size) {leaf.x=40;leaf.y=4;leaf.z=400;}
+            auto item=modeled(leaf,PSMCT32,0x50524740+i);
+            if(i==prefix_size)item.source.animation=std::make_shared<Animation>(true);
+            else if(author==Author::animation)item.source.animation=animation;
+            else if(author==Author::channel) {
+                item.source.visual=captured;item.source.visual_updates=channel;
+            } else {
+                auto program=std::make_shared<scene_source::WorldModelState>(*item.source.program);
+                program->program=5;program->lights[0]={1,0,0,0};program->light_color[0]={1,1,1,0};
+                auto skin=std::make_shared<scene_source::WorldSkin>();
+                skin->matrices[0]=identity;skin->joints[0]={animation,0,identity,{1,0}};
+                program->skin=std::move(skin);item.source.program=std::move(program);
+                auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+                for(auto &vertex:geometry->vertices) {vertex.q=0.f;vertex.normal={1,0,0,0};}
+                item.source.geometry=std::move(geometry);
+            }
+            scene->actions.emplace_back(OwnedScene::World{queue(item)});
+            layers.push_back(leaf);
+        }
+        submit(encode(true,background,false));reset_physical_prefix();
+        const auto surface=make_gen(width,height,width,height);
+        surface->surface_layout.color_format=PSMCT32;surface->surface_layout.depth_format=0x31u;
+        const auto target=visual::VisualTarget::retain({0x50524740,width,height},surface->id,
+            surface->color,surface->depth,0xffffffu);
+        auto &cache=physical ? physical_prefix : visual_model_prefix;
+        const auto record=[&](std::int64_t time,float shift,const OwnedScene::Execution *pinned=nullptr) {
+            std::vector<Layer> expected=layers;
+            for(unsigned i=0;i<prefix_size;++i)expected[i].x+=shift;
+            expected.back().x+=float(time%3)*2.f;
+            BattleGpuWork work;
+            auto *prior_work=std::exchange(battle_gpu_work,&work);
+            std::vector<IndirectCall> indirect;
+            auto *prior_indirect=std::exchange(capture_indirect_calls,&indirect);
+            measure_world=true;const auto before=world_raster_draws;
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(scene->record(time,encoder,*target,physical ? surface.get() : nullptr,{},nullptr,nullptr,nullptr,false,pinned),
+                 "record observed model prefix");
+            auto &depth=physical ? *surface->depth_owner : *scene->paint_for(*target)->planes->depth_owner;
+            depth.ensure_integer(encoder,width,height,target->depth());
+            measure_world=false;battle_gpu_work=prior_work;
+            capture_indirect_calls=prior_indirect;
+            read_battle_indirect(encoder,indirect,work);
+            const auto pixels=read(at1VkBeginEncoding(g_device),target->color(),target->depth(),width,height,depth.integer);
+            scene->recording_submitted(*target);
+            oracle(pixels,expected,PSMCT32,"observed model prefix retains color and depth");
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+                need(pixels.exact[y*width+x]==unsigned(reference_pixel(expected,PSMCT32,x+.5f,y+.5f).z),
+                     "observed model prefix retains exact raw depth");
+            return std::tuple{pixels,world_raster_draws-before,work};
+        };
+        const auto cold=record(100,0.f);
+        record(101,0.f);
+        need(cache.captures==1,"recurring sampled models capture their unchanged ordered prefix");
+        const auto warm=record(102,0.f);
+        const auto &cold_work=std::get<2>(cold),&warm_work=std::get<2>(warm);
+        const auto vertices=[](const BattleGpuWork &work){return work.direct_vertices+work.indirect_vertices;};
+        std::printf("World observed prefix: author=%u physical=%u cold_draws=%u warm_draws=%u cold_vertices=%llu warm_vertices=%llu restores=%llu prefix_models=%u pixels=exact\n",
+                    unsigned(author),unsigned(physical),std::get<1>(cold),std::get<1>(warm),
+                    (unsigned long long)vertices(cold_work),(unsigned long long)vertices(warm_work),
+                    (unsigned long long)cache.restores,prefix_size);
+        need(cache.restores==1,"unchanged sampled prefix restores submitted attachment planes");
+        need(vertices(warm_work)<vertices(cold_work),
+             "unchanged sampled prefix removes submitted raster vertices before its moving suffix");
+
+        if(!physical) {
+            // Hold one complete observation while a later output evaluates
+            // new coefficients. The prior skin palette and live-channel
+            // observation must remain valid through the delayed recording.
+            OwnedScene::Execution pinned(*scene,102);
+            need(pinned.reuse_recording(*scene,*target).has_value(),"pin unchanged model operands");
+            if(author==Author::channel)publish(5.f);
+            const auto moved_time=author==Author::channel ? 102 : 200;
+            record(moved_time,5.f);
+            need(std::get<0>(record(102,0.f,&pinned))==std::get<0>(warm),
+                 "delayed sampled palette and same-time channel observation reproduce old pixels");
+            if(author==Author::channel) {
+                need(!scene->reuse_recording(*scene,*target,102),"next output observes same-time channel replacement");
+                record(102,5.f);
+            }
+        } else {
+            const auto restored=cache.restores;
+            record(200,5.f);
+            need(cache.restores==restored,"changed authored animation rejects old prefix pixels");
+            need(std::get<0>(record(102,0.f))==std::get<0>(warm),"older authored palette remains independently replayable");
+        }
+    }
+}
+
 void pixels() {
     invisible_and_shared();
     retained_and_cancelled();
     shared_parts_and_camera();
     publication_return_lifetime();
     retained_model_reuse();
+    observed_model_prefix();
     std::puts("PASS World program admission: invisible sources, shared values, retained publication lifetimes and private cancellation preserve exact color/depth.");
 }
 } // namespace pc_program_admission_test

@@ -142,6 +142,7 @@ inline bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw
 // republished independently of their immutable mesh and material resources.
 struct PhysicalWorldOperand {
     std::shared_ptr<const WorldMesh> mesh;
+    std::shared_ptr<const WorldSkinPrefix> skin_prefix;
     std::shared_ptr<const WorldMaterial> material;
     std::shared_ptr<const DecodedTexture> texture;
     WorldDrawParameters parameters;
@@ -165,7 +166,8 @@ struct PhysicalWorldObservation {
     const WorldModelUniform *program{};
     bool matches(const PhysicalWorldOperand &prior) const {
         if(!node)return prior==PhysicalWorldOperand{};
-        return prior.mesh==node->mesh && prior.material==node->material && prior.texture.get()==texture &&
+        return prior.mesh==node->mesh && prior.skin_prefix==node->skin_prefix &&
+            prior.material==node->material && prior.texture.get()==texture &&
             prior.parameters==parameters && prior.camera.view==camera->view && prior.camera.projection==camera->projection &&
             prior.recipe==recipe && prior.scissor==node->scissor &&
             bool(prior.program)==bool(program) && (!program || *prior.program==*program);
@@ -176,7 +178,7 @@ struct PhysicalWorldObservation {
         if(program)held_program=prior && prior->program && *prior->program==*program ? prior->program :
             std::make_shared<const WorldModelUniform>(*program);
         const auto &selected=node->material->replacement ? node->material->replacement->texture : node->sampled_texture();
-        return {node->mesh,node->material,selected,parameters,{camera->view,camera->projection},recipe,
+        return {node->mesh,node->skin_prefix,node->material,selected,parameters,{camera->view,camera->projection},recipe,
             node->scissor,std::move(held_program)};
     }
 };
@@ -197,16 +199,11 @@ std::optional<PhysicalWorldObservation> physical_world_observation(
     // A culled member contributes no samples to any attachment. The recording
     // shares this exact sampled aperture with the remaining World actions.
     if(room_outside(node.source,sample))return PhysicalWorldObservation{};
-    const auto &authored=sample.author;
-    if (sample.program) {
-        // The selector observes the prefix before the commands are recorded.
-        // A live pose can be republished at the same timestamp between them.
-        const auto live_camera=[](const auto &state){return state && state->camera_updates;};
-        if (sample.program->uv || authored.animation || authored.visual_updates || authored.placement_updates ||
-            live_camera(authored.visual) || live_camera(authored.placement_visual) ||
-            (sample.program->skin && sample.program->skin->animated()))
-            return {};
-    }
+    // Execution pins this action's pose, camera and sampled skin through
+    // prefix selection and recording. Live authors therefore participate in
+    // the same exact operand comparison as an immutable source model. A UV
+    // producer still has an ordered GPU dependency outside those operands.
+    if(sample.program && sample.program->uv)return {};
     resolve_world_texture(node);
     const auto &material=*node.material;
     const auto &texture=material.replacement ? material.replacement->texture : node.sampled_texture();
