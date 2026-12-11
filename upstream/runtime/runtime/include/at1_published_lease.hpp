@@ -16,11 +16,18 @@ template<class T> class PublishedLease {
     struct Slot {
         static constexpr std::uint32_t retired=1u<<31, free=~0u;
         std::atomic<std::uint32_t> pins{free};
+        // A retained observer can recognize its exact publication without
+        // taking another read pin. Slot addresses are recycled; this version
+        // changes under exclusive reservation before any new publication.
+        std::atomic<std::uint64_t> revision{};
         Lease value;
 
         bool reserve() noexcept {
             auto expected=free;
-            return pins.compare_exchange_strong(expected,retired,std::memory_order_acquire);
+            if(!pins.compare_exchange_strong(expected,retired,std::memory_order_acquire))return false;
+            const auto prior=revision.load(std::memory_order_relaxed);
+            revision.store(prior==UINT64_MAX ? prior : prior+1,std::memory_order_release);
+            return true;
         }
         bool pin() noexcept {
             auto n=pins.load(std::memory_order_relaxed);
@@ -63,6 +70,16 @@ template<class T> class PublishedLease {
         if(auto *old=current_.exchange(next,std::memory_order_acq_rel))old->retire();
     }
 public:
+    class Observer {
+        const PublishedLease *channel_{};
+        Slot *slot_{};
+        std::uint64_t revision_{};
+        Lease value_;
+        friend class PublishedLease;
+    public:
+        const Lease &value() const noexcept {return value_;}
+        void reset() noexcept {channel_=nullptr;slot_=nullptr;revision_=0;value_.reset();}
+    };
     PublishedLease()=default;
     PublishedLease(const PublishedLease &)=delete;
     PublishedLease &operator=(const PublishedLease &)=delete;
@@ -85,6 +102,37 @@ public:
         replace(next);
     }
     Lease lease() const noexcept {return lease([]() noexcept {});}
+
+    // The observer owns its immutable snapshot, not a read pin. Writers can
+    // retire/reuse any slot even while this value is held. Matching a current
+    // slot and its nonsaturated revision is a legal snapshot observation;
+    // otherwise acquire the value through the same pinned boundary as lease.
+    bool refresh(Observer &observer) const noexcept {
+        for(;;) {
+            auto *slot=current_.load(std::memory_order_acquire);
+            if(!slot) {
+                const bool changed=observer.channel_!=this || observer.slot_;
+                observer.reset();observer.channel_=this;
+                return changed;
+            }
+            const auto revision=slot->revision.load(std::memory_order_acquire);
+            if(observer.channel_==this && observer.slot_==slot &&
+               observer.revision_==revision && revision!=UINT64_MAX)return false;
+            if(!slot->pin())continue;
+            if(slot==current_.load(std::memory_order_acquire)) {
+                auto value=slot->value;
+                const auto admitted_revision=slot->revision.load(std::memory_order_relaxed);
+                slot->unpin();
+                observer.channel_=this;observer.slot_=slot;
+                observer.revision_=admitted_revision;
+                // Retiring the previous snapshot can run owner code. It may
+                // not keep a read pin on the new publication while it does.
+                observer.value_.swap(value);
+                return true;
+            }
+            slot->unpin();
+        }
+    }
     template<class Pinned> Lease lease(Pinned pinned) const noexcept {
         static_assert(noexcept(pinned()));
         while(auto *slot=current_.load(std::memory_order_acquire)) {
