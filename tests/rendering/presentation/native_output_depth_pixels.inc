@@ -86,7 +86,8 @@ Pixels paint(OwnedScene &scene,const Target &target,const OwnedScene *prior=null
              "record output ownership workload");
         if(work)*work=measured.work;
     }
-    auto *surface=visual_target_planes(target);
+    const auto *paint=scene.paint_for(target);
+    auto *surface=paint ? paint->planes.get() : nullptr;
     need(surface && surface->depth_owner,"recorded output owns an exact Z representation");
     auto &depth=*surface->depth_owner;
     const auto [generation,w,h]=target.layout();

@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import shlex
 import shutil
-import subprocess
+from unittest import SkipTest
+from native_fixture_build import NativeProgram, WARNINGS, SECTIONS, run_native
 import sys
 import pytest
 from retail_test_inputs import private_path
@@ -20,12 +21,6 @@ RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers
 sys.path.insert(0, str(ROOT/'tools'))
 import test_native_battle_pointer as fixture
 from native_compilation_fixture import compilation
-
-
-def checked(args):
-    p = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=180)
-    assert p.returncode == 0, p.stdout+p.stderr
-    return p.stdout
 
 
 HARNESS = r'''
@@ -590,7 +585,7 @@ int main(int argc,char **argv){try{
      [](unsigned stack,unsigned primitive){return co.battle_icon_hovered(stack,primitive,draw_ram(stack));}});
  check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
 #ifdef AT1_BATTLE_SDL_HOST
- sdl_battle_host();co.cancel();return 0;
+ if(argc==3 && std::string_view(argv[2])=="sdl"){sdl_battle_host();co.cancel();return 0;}
 #endif
  transport.publish_environment({true,true,false,7});
  if(argc==3) {
@@ -901,30 +896,32 @@ int main(int argc,char **argv){try{
 
 @pytest.fixture(scope='module')
 def battle_desktop(tmp_path_factory):
-    # Share only compilation. Each invocation gets fresh guest memory, hooks and input.
-    return build_battle_desktop(tmp_path_factory.mktemp('battle-desktop'))
+    # All scenarios start a fresh process. Compile the AOT and coordinator
+    # once even when the SDL queue is available alongside the bare transport.
+    try:
+        sdl = sdl_flags()
+    except SkipTest:
+        sdl = None
+    return build_battle_desktop(tmp_path_factory.mktemp('battle-desktop'), sdl)
 
 
 def test_battle_desktop_kernel_coordinator(battle_desktop):
-    output = checked(battle_desktop)
-    assert 'battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS' in output
-    print(output.strip())
+    run_native(*battle_desktop, expect=('battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS',))
 
 
 def test_battle_source_notifications_refuse_changed_instructions(battle_desktop):
     for case in range(18):
-        checked([*battle_desktop, case])
+        run_native(*battle_desktop, case)
 
 
 @pytest.mark.parametrize('scenario', ['target-cancel', 'target-wheel', 'ring', 'ring-wheel', 'hover'])
 def test_battle_navigation(battle_desktop, scenario):
-    assert f'{scenario} PASS' in checked([*battle_desktop, scenario])
+    run_native(*battle_desktop, scenario, expect=(f'{scenario} PASS',))
 
 
-def test_sdl_battle_desktop(tmp_path):
-    output = checked(build_battle_desktop(tmp_path, sdl_flags()))
-    assert 'SDL queued LMB -> original Attack0 -> original target commit enemy202/count1 PASS' in output
-    print(output.strip())
+def test_sdl_battle_desktop(battle_desktop):
+    sdl_flags()
+    run_native(*battle_desktop, 'sdl', expect=('SDL queued LMB -> original Attack0 -> original target commit enemy202/count1 PASS',))
 
 
 def sdl_host_fixture():
@@ -1029,19 +1026,16 @@ def build_battle_desktop(tmp_path, sdl=None):
                       '\nnamespace ps2{'+extras+'}\nusing namespace ps2;namespace bp=ps2::at1_battle_pointer;\nvoid check(bool b,const char*m){if(!b)throw std::runtime_error(m);}\n'+
                       constants+decls+'\nint native_stage=-1,draw_x=-1,draw_y=-1;\nauto ram(){return std::span<const std::uint8_t>(g_ram,kRamSize);}\n'+definitions+headers+bodies+harness)
     binary = tmp_path/'battle-desktop'
-    inc = ['-I'+str(RUNTIME/path) for path in ('runtime/include', 'engine/include', 'host')]
-    inc.extend('-I' + str(ROOT / directory) for directory in ('native', 'tests'))
-    flags, libs = sdl if sdl else ([], [])
-    sdl_sources = [RUNTIME/'host/keymap.cpp'] if sdl else []
-    # GCC diagnoses Clang's AOT tail attribute and the fixture's byte snapshot
-    # of Cpu; Clang does not recognize GCC's class-memaccess warning name.
-    compiler = shlex.split(cxx)
-    sanitize = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1' else []
-    gnu_flags=[] if 'clang' in Path(compiler[0]).name else ['-Wno-attributes','-Wno-class-memaccess']
-    checked([*compiler, *sanitize, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter','-Wno-misleading-indentation',*gnu_flags,
-             '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *inc, *flags,
-             *(['-DAT1_BATTLE_SDL_HOST'] if sdl else []),
-             '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"', source,
-             *[ROOT/'native'/(n+'.cpp') for n in PC_DESKTOP_LINK_MODULES],
-             *sdl_sources, *libs, '-Wl,--gc-sections', '-o', binary])
+    sources = [source, *(ROOT/'native'/(n+'.cpp') for n in PC_DESKTOP_LINK_MODULES)]
+    flags = ['-O1', *WARNINGS, *SECTIONS, '-pthread', '-Wno-unused-label', '-Wno-unused-parameter',
+             '-Wno-misleading-indentation', '-Wno-unused-function',
+             '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"']
+    if 'clang' not in Path(shlex.split(cxx)[0]).name:
+        flags.extend(('-Wno-attributes', '-Wno-class-memaccess'))
+    if sdl:
+        sources.append(RUNTIME/'host/keymap.cpp')
+        flags.extend(('-DAT1_BATTLE_SDL_HOST', *sdl[0]))
+    includes = (RUNTIME/'runtime/include', RUNTIME/'engine/include', RUNTIME/'host', ROOT/'native', ROOT/'tests')
+    NativeProgram(tuple(sources), includes, tuple(flags), ('-Wl,--gc-sections', *(sdl[1] if sdl else ())),
+                  compiler=cxx, compiler_env=None, sanitize_env='AT1_SYSTEM_MENU_SANITIZE', timeout=180).build(binary)
     return binary, ELF

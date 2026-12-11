@@ -6,9 +6,7 @@
 #include <fstream>
 #include <iostream>
 
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
-}
+#include "../../fixtures/ee_ram_only.hpp"
 
 namespace binding=ps2::at1_effect_recipe_binding;
 namespace author=ps2::at1_effect_author;

@@ -1,7 +1,7 @@
 """Native element geometry vs. exact retail author; no draw consumer or GPU."""
 import os
 from pathlib import Path
-import subprocess
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS, run_native
 
 import pytest
 import rendering.effects.test_effect_hse_source as retail
@@ -13,15 +13,11 @@ ENGINE = ROOT/'upstream/runtime/engine'
 
 def run_geometry(tmp_path, *inputs):
     exe = tmp_path/'hse-geometry'
-    flags = []
-    if inputs:
-        flags = ['-DAT1_HSE_GEOMETRY_AOT', '-I'+str(tmp_path),
-                 '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/host')]
-    subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(ENGINE/'include'),
-                    *flags, str(ENGINE/'hse_geometry.cpp'), str(ROOT/'tests/rendering/effects/effect_hse_geometry_cpu.cpp'),
-                    '-o', str(exe)], check=True)
-    subprocess.run([exe, *inputs], check=True)
+    includes = (ENGINE/'include', tmp_path, ENGINE.parent/'runtime/include', ROOT/'native', ENGINE.parent/'host')
+    flags = ('-DAT1_HSE_GEOMETRY_AOT',) if inputs else ()
+    NativeProgram((ENGINE/'hse_geometry.cpp', Path(__file__).with_name('effect_hse_geometry_cpu.cpp')),
+                  includes, ('-O1', *WARNINGS, *SANITIZERS, *flags), compiler='clang++').build(exe)
+    run_native(exe, *inputs)
 
 
 def test_hse_geometry_axis_and_atomic_refusal(tmp_path):
@@ -34,7 +30,7 @@ def test_hse_geometry_retail_author(tmp_path):
         pytest.skip('set AT1_SYSTEM_MENU_GENERATED to the exact retail AOT input')
     # Reuse the other test's archive, live route and retained slot verification;
     # no checked-in asset bytes or duplicate extraction contracts.
-    retail.test_native_hse_effect_sources(tmp_path)
+    assets = retail.extract_hse_effect_sources(tmp_path)
     gen = Path(generated)
     prefix = (ROOT/'tests/native_animation_timing.cpp').read_text().split('#include "animation_consumers.hpp"')[0]
     author = source_unit(gen/'unit_0009.cpp', '0009', 0x126328, 0x126f18,
@@ -74,4 +70,4 @@ void unit_00B3(Cpu &c, unsigned entry, unsigned depth) {
 }
 ''')
     elf = Path(os.environ['AT1_EFFECT_DATA'])/'boot.elf'
-    run_geometry(tmp_path, elf, *(tmp_path/n for n in ('M21B_01WA.hse', 'M21B_05EX1.hse', 'slots.bin')))
+    run_geometry(tmp_path, elf, *assets[:3])
