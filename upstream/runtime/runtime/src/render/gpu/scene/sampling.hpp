@@ -207,7 +207,10 @@ struct PhysicalPrefixCache {
         if (scene.actions.size()<minimum_worlds || std::uint64_t(scene.width)*scene.height*12>(128ull<<20))
             return {};
         auto it=scene.actions.begin();
-        while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::Draw>(*it))++it;
+        // Effect pixels depend on the sampled camera/curve, not only their
+        // authored vertices. They end the static prefix eligible for reuse.
+        while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::Draw>(*it) &&
+               !std::get<OwnedScene::Draw>(*it).run.effect)++it;
         const auto first_world=it;
         while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::World>(*it))++it;
         if (it-first_world<minimum_worlds || first_world-scene.actions.begin()>16)return {};

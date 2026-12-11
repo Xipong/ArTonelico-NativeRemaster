@@ -187,7 +187,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         paint->lifetime.reset();
         paint->room={};paint->bounds.reset();paint->model_capture.reset();
         paint->submitted=false;paint->reusable=false;paint->seed.reset();
-        paint->canvases.clear();paint->worlds.clear();
+        paint->canvases.clear();paint->worlds.clear();paint->effects.clear();
     }
     bool can_reuse=!trace && !trace_visual;
 #ifdef _WIN32
@@ -339,6 +339,49 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
         }
     }
+    struct EffectDrawSample {std::size_t action;Run run;};
+    struct EffectCameraSample {screen_source::EffectSample geometry;std::optional<scene_source::Camera> camera;};
+    const bool sample_effects=effect_actions && (!source_raster || paint);
+    std::vector<EffectDrawSample> effect_draws;
+    if(sample_effects)effect_draws.reserve(effect_actions);
+    std::vector<Vtx> effect_vertices;
+    std::unordered_map<const screen_source::EffectGeometry *,EffectCameraSample> effect_samples;
+    for(std::size_t i=0;sample_effects && i<actions.size();++i) {
+        const auto *draw=std::get_if<Draw>(&actions[i]);
+        if(!draw || !draw->run.effect)continue;
+        const auto &effect=*draw->run.effect;
+        auto [at,inserted]=effect_samples.try_emplace(effect.geometry.get());
+        if(inserted) {
+            at->second.geometry=screen_source::sample_effect(*effect.geometry,game_time_ns,authored_samples,&at->second.camera);
+            if(at->second.camera)camera.observe(*at->second.camera,projection);
+        }
+        const auto &sample=at->second.geometry;
+        if(paint)paint->effects.push_back(sample);
+        if(source_raster)content.add(effect.recipe());
+        content.add(i);content.add(sample.count);
+        for(unsigned v=0;v<sample.count;++v) {
+            const auto &p=sample.vertices[v];
+            content.add(p.x);content.add(p.y);content.add(p.z);content.add(p.rgba);
+            content.add(p.u);content.add(p.v);content.add(p.s);content.add(p.t);content.add(p.q);content.add(p.fog);
+        }
+        const bool endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
+        if(source_raster && endpoint)continue;
+        const auto original=draw->setup_index|(effect.authored_vertices.front().si&0xc0000000u);
+        auto &changed=effect_draws.emplace_back(i,draw->run);
+        changed.run.first_vertex=static_cast<unsigned>(effect_vertices.size());
+        if(endpoint) {
+            effect_vertices.insert(effect_vertices.end(),effect.authored_vertices.begin(),effect.authored_vertices.end());
+            for(auto &vertex:std::span(effect_vertices).subspan(changed.run.first_vertex))vertex.si=original;
+        } else effect.compile_into(sample,original,effect_vertices);
+        changed.run.vertices=static_cast<unsigned>(effect_vertices.size())-changed.run.first_vertex;
+        const bool cells=effect.kind==ScenePrimitive::Kind::line || effect.kind==ScenePrimitive::Kind::point;
+        changed.run.shapes=cells ? changed.run.vertices/6 : unsigned(changed.run.vertices!=0);
+        if(changed.run.look.two_pass)changed.run.counts.assign(changed.run.shapes,cells ? 6 : changed.run.vertices);
+    }
+    const auto effect_buffer=effect_vertices.empty() ? Buffer{} :
+        upload_scene_range(device,std::as_bytes(std::span(effect_vertices)),At1VkBufferUsage_Vertex);
+    if(!effect_vertices.empty() && !effect_buffer)throw std::runtime_error("Cannot upload sampled effect vertices");
+    std::size_t next_effect_draw=0;
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
     unsigned authored_depth_deferred=0;
     const auto vb=source_raster ? source_raster->vertex_buffer : geometry->vertices ? geometry->vertices.get() : LV.dummy_buf;
@@ -887,7 +930,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
         }
         const auto &draw=std::get<Draw>(actions[i]);
-        const auto &run=draw.run;
+        while(next_effect_draw<effect_draws.size() && effect_draws[next_effect_draw].action<i)++next_effect_draw;
+        const bool changed_effect=next_effect_draw<effect_draws.size() && effect_draws[next_effect_draw].action==i;
+        const auto &run=changed_effect ? effect_draws[next_effect_draw++].run : draw.run;
+        if(!run.vertices) {++n;continue;}
         auto look=run.look;
         look.ct24_pair=bool(under);
         const bool omit_depth=i<zero_sprite_end && look.ct24_depth_sprite;
@@ -1030,9 +1076,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         auto count=run.vertices;
         Look shader=look;
         if (!look.two_pass) {
-            if (!under && !damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
+            if (!run.effect && !under && !damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
-                if (!next || (omit_depth && i+1>=zero_sprite_end) || !sampled[n].area() || next->destination!=draw.destination ||
+                if (!next || next->run.effect || (omit_depth && i+1>=zero_sprite_end) || !sampled[n].area() || next->destination!=draw.destination ||
                     (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture || next->source!=draw.source || next->material!=draw.material ||
                     !(next->run.look==(omit_depth ? run.look : look)) || next->run.first_vertex!=at+count ||
                     next->run.look.live_exact_depth!=look.live_exact_depth ||
@@ -1062,6 +1108,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const bool clipped=damage.area() || snapshots;
         if (clipped) for_replay(draw_bounds,[&](Box part) {regions[region_count++]=part;});
         const RasterPipelines prepared{g_gpu.sprite_ordered_pipeline};
+        raster.vertices(changed_effect ? effect_buffer.get() : vb);
         const auto recorded=raster.record({run,shader,bind,count,ordered ? &prepared : nullptr,color_group,
                                           std::span(regions).first(region_count),clipped});
         if (!recorded.complete)
@@ -1120,7 +1167,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // FIFO paints enter queue order before their sealed color can be published.
         paint->submitted=physical!=nullptr;
         if (can_reuse) paint->seed=seed;
-        else { paint->canvases.clear();paint->worlds.clear(); }
+        else { paint->canvases.clear();paint->worlds.clear();paint->effects.clear(); }
         if (!paint_owner.lifetime)paint_owner.lifetime=std::make_shared<const unsigned char>(0);
         paint->lifetime=paint_owner.lifetime;
     }
@@ -1192,7 +1239,7 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
     // the copied pixels, independent of its bindings and damage history.
     auto copy=std::make_unique<TargetPaint>();
     copy->sample=*sample;copy->time=paint->time;copy->seed=paint->seed;
-    copy->canvases=paint->canvases;copy->worlds=paint->worlds;
+    copy->canvases=paint->canvases;copy->worlds=paint->worlds;copy->effects=paint->effects;
     if (!paint_owner.lifetime) paint_owner.lifetime=std::make_shared<const unsigned char>(0);
     copy->lifetime=paint_owner.lifetime;copy->submitted=copy->reusable=true;
     output.recording=std::move(copy);

@@ -154,8 +154,13 @@ struct EffectSample {
     }
 };
 
-inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t time,bool authored=false) {
-    if(authored)return {geometry.endpoint,geometry.count};
+inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t time,bool authored=false,
+                                 std::optional<scene_source::Camera> *observed_camera=nullptr) {
+    if(observed_camera)observed_camera->reset();
+    if(authored) {
+        if(observed_camera && geometry.camera)*observed_camera=geometry.source_camera;
+        return {geometry.endpoint,geometry.count};
+    }
     const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
     const auto curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
     const EffectKey *a=&geometry,*b=&geometry;
@@ -166,13 +171,19 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
     }
     const auto &endpoint=phase==0 ? *a : *b;
     EffectSample result{endpoint.endpoint,endpoint.count};
+    const auto hold=[&] {
+        if(observed_camera && endpoint.camera)*observed_camera=endpoint.source_camera;
+        return EffectSample{endpoint.endpoint,endpoint.count};
+    };
     auto projector=endpoint.projector;
     std::optional<scene_source::Matrix> camera_matrix;
     if(endpoint.camera) {
         auto camera=endpoint.source_camera;
-        if(visual_state::evaluate_camera(camera,*endpoint.camera,time) &&
-           camera.identity==endpoint.source_camera.identity && camera.generation==endpoint.source_camera.generation &&
-           (camera.view!=endpoint.source_camera.view || camera.projection!=endpoint.source_camera.projection))
+        if(!visual_state::evaluate_camera(camera,*endpoint.camera,time) ||
+           camera.identity!=endpoint.source_camera.identity || camera.generation!=endpoint.source_camera.generation)
+            camera=endpoint.source_camera;
+        if(observed_camera)*observed_camera=camera;
+        if(camera.view!=endpoint.source_camera.view || camera.projection!=endpoint.source_camera.projection)
             camera_matrix=scene_camera::multiply(camera.projection,camera.view);
     }
     if(camera_matrix)projector=scene_camera::multiply(*camera_matrix,endpoint.model);
@@ -196,12 +207,12 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
                 auto sum=projector[0][row]*point[0];sum+=projector[1][row]*point[1];
                 sum+=projector[2][row]*point[2];clip[row]=sum+projector[3][row]*point[3];
             }
-            if(!scene_source::finite(clip) || !(clip[3]>0))return {endpoint.endpoint,endpoint.count};
+            if(!scene_source::finite(clip) || !(clip[3]>0))return hold();
             const auto q=1.0/double(clip[3]);
             const auto x=std::trunc(double(clip[0])*q*16),y=std::trunc(double(clip[1])*q*16);
             const auto z=std::trunc(double(clip[2])*q*(endpoint.depth==EffectKey::Depth::fixed4_24 ? 16 : 1));
             if(x<0 || x>65535 || y<0 || y>65535 || !std::isfinite(z) || z<INT32_MIN || z>INT32_MAX)
-                return {endpoint.endpoint,endpoint.count};
+                return hold();
             out.x=std::uint32_t(x);out.y=std::uint32_t(y);
             auto depth=std::uint32_t(std::int32_t(z));
             if(endpoint.depth==EffectKey::Depth::fixed4_24)depth>>=4;
@@ -217,7 +228,7 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         }
         if(reproject && endpoint.texture==EffectKey::Texture::integer_w) {
             const auto w=std::trunc(double(clip[3]));
-            if(w<=0 || w>INT32_MAX)return {endpoint.endpoint,endpoint.count};
+            if(w<=0 || w>INT32_MAX)return hold();
             const auto uv=interior ? visual_state::mix(a->texture_coordinates[i],b->texture_coordinates[i],phase) : endpoint.texture_coordinates[i];
             out.s=float(uv[0]/w);out.t=float(uv[1]/w);out.q=float(uv[2]/w);
         }

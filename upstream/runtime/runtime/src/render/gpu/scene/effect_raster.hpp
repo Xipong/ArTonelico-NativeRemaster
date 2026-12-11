@@ -1,0 +1,126 @@
+#pragma once
+
+#include "raster.hpp"
+#include "at1_effect_geometry.hpp"
+
+namespace ps2::renderer::gpu::hw::internal {
+
+// One immutable source shape, with the original vertex ordering and material
+// chart. A sampled buffer contains only these small moving shapes; static
+// Screen geometry and all texture/setup buffers retain their allocations.
+struct EffectRaster {
+    std::shared_ptr<const screen_source::EffectGeometry> geometry;
+    std::vector<Vtx> authored_vertices;
+    std::array<std::uint8_t,3> indices{};
+    ScenePrimitive::Kind kind{};
+    std::array<int,2> origin{};
+    std::array<std::uint32_t,2> source_scissor{};
+    unsigned width{},height{},logical_w{},logical_h{},depth_origin{};
+    float x_scale{1};
+    bool fixed_uv{},smooth{},raw_depth{},cell_centers{},feedback_edges{};
+
+    std::array<std::uint32_t,14> recipe() const noexcept {
+        return {std::uint32_t(kind),std::uint32_t(indices[0])|(std::uint32_t(indices[1])<<8)|(std::uint32_t(indices[2])<<16),
+            std::uint32_t(origin[0]),std::uint32_t(origin[1]),source_scissor[0],source_scissor[1],
+            width,height,logical_w,logical_h,depth_origin,std::bit_cast<std::uint32_t>(x_scale),
+            unsigned(fixed_uv)|(unsigned(smooth)<<1)|(unsigned(raw_depth)<<2)|(unsigned(cell_centers)<<3)|(unsigned(feedback_edges)<<4),
+            authored_vertices.empty() ? 0u : authored_vertices.front().si&0xc0000000u};
+    }
+
+    void compile_into(const screen_source::EffectSample &sample,std::uint32_t setup,std::vector<Vtx> &out) const {
+        const auto begin=out.size();
+        const auto vertex=[&](unsigned i)->const screen_source::Vertex & {return sample.vertices[indices[i]];};
+        const auto x=[&](const auto &v){return (float(v.x)-float(origin[0]))/16.f;};
+        const auto y=[&](const auto &v){return (float(v.y)-float(origin[1]))/16.f;};
+        const auto uv=[&](const auto &v){return std::array{fixed_uv ? float(v.u) : v.s,fixed_uv ? float(v.v) : v.t,fixed_uv ? 1.f : v.q};};
+        const auto raw_z=[&](std::uint32_t z){return float(std::int64_t(z)-depth_origin);};
+        const auto emit=[&](float px,float py,std::uint32_t z,std::uint32_t rgba,std::array<float,3> stq,float fog,float dz) {
+            Vtx v{};
+            v.x=float(::at1::camera::project_x(px,logical_w,x_scale));v.y=py;
+            v.z=raw_depth ? dz : float(std::min(z,0xffffffu))/16777216.f;
+            v.r=float(rgba&255u);v.g=float((rgba>>8)&255u);v.b=float((rgba>>16)&255u);v.a=float(rgba>>24);
+            v.s=stq[0];v.t=stq[1];v.q=stq[2];v.fog=fog;v.si=setup;out.push_back(v);
+        };
+        if(kind==ScenePrimitive::Kind::triangle) {
+            for(unsigned i=0;i<3;++i) {
+                const auto &v=vertex(i);
+                emit(x(v),y(v),v.z,smooth ? v.rgba : vertex(2).rgba,uv(v),float(v.fog),raw_z(v.z));
+            }
+        } else if(kind==ScenePrimitive::Kind::rectangle) {
+            const auto &a=vertex(0),&b=vertex(1);
+            const auto left=x(a),top=y(a),right=x(b),bottom=y(b);
+            auto first=uv(a),last=uv(b);
+            if(cell_centers && right!=left && bottom!=top) {
+                const auto du=.5f*(last[0]-first[0])/(right-left),dv=.5f*(last[1]-first[1])/(bottom-top);
+                first[0]-=du;last[0]-=du;first[1]-=dv;last[1]-=dv;
+            }
+            const auto quad=[&](float px,float py,float s,float t){emit(px,py,b.z,b.rgba,{s,t,last[2]},float(b.fog),raw_z(b.z));};
+            quad(left,top,first[0],first[1]);quad(right,top,last[0],first[1]);quad(left,bottom,first[0],last[1]);
+            quad(right,top,last[0],first[1]);quad(right,bottom,last[0],last[1]);quad(left,bottom,first[0],last[1]);
+            if(feedback_edges) {
+                const auto edge=[](float at,unsigned pixels,unsigned logical) {
+                    const auto sample=std::clamp(std::ceil(double(at)*pixels/logical-.5),0.,double(pixels));
+                    return float(sample*logical/pixels);
+                };
+                const auto x_edge=[&](float at) {
+                    return edge(float(::at1::camera::project_x(std::ceil(at),logical_w,x_scale)),width,logical_w);
+                };
+                const auto x0=x_edge(left),x1=x_edge(right);
+                const auto y0=edge(std::ceil(top),height,logical_h),y1=edge(std::ceil(bottom),height,logical_h);
+                const std::array<std::array<float,2>,6> xy{{{x0,y0},{x1,y0},{x0,y1},{x1,y0},{x1,y1},{x0,y1}}};
+                for(unsigned i=0;i<xy.size();++i) {out[begin+i].x=xy[i][0];out[begin+i].y=xy[i][1];}
+            }
+        } else {
+            const auto &a=vertex(0),&b=kind==ScenePrimitive::Kind::line ? vertex(1) : a;
+            const auto x0=x(a),y0=y(a),dx=x(b)-x0,dy=y(b)-y0;
+            const auto steps=kind==ScenePrimitive::Kind::line ? unsigned(std::max(std::abs(dx),std::abs(dy))) : 0u;
+            if(steps>8192)return;
+            const auto first=uv(a),last=uv(b);
+            const auto channel=[](unsigned first,unsigned last,float phase) {
+                const auto delta=float(last)-float(first);
+                volatile float product=delta*phase;
+                return unsigned(float(first)+product);
+            };
+            float previous_x=INFINITY,previous_y=INFINITY;
+            for(unsigned k=0;k<std::max(steps,1u);++k) {
+                const auto t=steps ? float(k)/steps : 0.f;
+                const auto px=kind==ScenePrimitive::Kind::line ? std::round(x0+dx*t) : std::trunc(x0);
+                const auto py=kind==ScenePrimitive::Kind::line ? std::round(y0+dy*t) : std::trunc(y0);
+                if(px<float(source_scissor[0]&65535u) || px>float(source_scissor[0]>>16) ||
+                   py<float(source_scissor[1]&65535u) || py>float(source_scissor[1]>>16) ||
+                   (px==previous_x && py==previous_y))continue;
+                previous_x=px;previous_y=py;
+                auto rgba=b.rgba;
+                if(smooth) {
+                    rgba=0;
+                    for(unsigned shift=0;shift<32;shift+=8)
+                        rgba|=channel((a.rgba>>shift)&255u,(b.rgba>>shift)&255u,t)<<shift;
+                }
+                const auto delta=float(std::int64_t(b.z)-std::int64_t(a.z));
+                const auto dz=std::floor(delta*t);
+                const auto depth=std::uint32_t(std::clamp(double(a.z)+dz,0.,double(UINT32_MAX)));
+                // The source exports its rounded delta independently from
+                // integer Z, including -0 for a descending line's first cell.
+                const auto relative=a.z==depth_origin ? dz : float(double(a.z)-depth_origin+double(dz));
+                const std::array stq{first[0]*(1-t)+last[0]*t,first[1]*(1-t)+last[1]*t,first[2]*(1-t)+last[2]*t};
+                const auto fog=float(channel(a.fog,b.fog,t));
+                emit(px,py,depth,rgba,stq,fog,relative);emit(px+1,py,depth,rgba,stq,fog,relative);emit(px,py+1,depth,rgba,stq,fog,relative);
+                emit(px+1,py,depth,rgba,stq,fog,relative);emit(px+1,py+1,depth,rgba,stq,fog,relative);emit(px,py+1,depth,rgba,stq,fog,relative);
+            }
+            const auto edge=[](float at,unsigned pixels,unsigned logical) {
+                const auto clipped=unsigned(std::clamp(at,0.f,float(logical)));
+                const auto cell=(2ull*clipped*pixels+logical-1)/(2ull*logical);
+                return float(double(cell)*logical/pixels);
+            };
+            for(auto &v:std::span(out).subspan(begin)) {v.x=edge(v.x,width,logical_w);v.y=edge(v.y,height,logical_h);}
+        }
+    }
+
+    std::vector<Vtx> compile(const screen_source::EffectSample &sample,std::uint32_t setup) const {
+        std::vector<Vtx> out;
+        compile_into(sample,setup,out);
+        return out;
+    }
+};
+
+} // namespace ps2::renderer::gpu::hw::internal

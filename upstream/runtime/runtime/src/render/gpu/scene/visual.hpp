@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world.hpp"
+#include "effect_raster.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -149,6 +150,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable std::shared_ptr<const Geometry> geometry;
     mutable bool geometry_current{};
     mutable std::size_t world_actions{}; // actual roster, not the frozen Screen plan
+    mutable std::size_t effect_actions{};
     mutable std::vector<std::uint32_t> topology;
     mutable std::uint64_t static_content_key{};
     // Geometry/material resources are prepared at publication. Visual time
@@ -449,7 +451,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices) {
         unsigned source_mode=0;
         auto &look=draw.run.look;
-        if (look.ct24_sprite && (setup[0]&2u) && !setup[51] && draw.texture && !draw.self_source &&
+        if (!draw.run.effect && look.ct24_sprite && (setup[0]&2u) && !setup[51] && draw.texture && !draw.self_source &&
             draw.run.shapes==1 && !vertices.empty()) {
             if (repeats_opaque_sprite(draw,setup,vertices)) return;
             const auto vertex=vertices.front().a;
@@ -468,10 +470,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 }
             }
         }
-        if (look.ct24_sprite && !source_mode && draw.destination && !draw.self_source &&
+        if (!draw.run.effect && look.ct24_sprite && !source_mode && draw.destination && !draw.self_source &&
             draw.texture && draw.run.shapes==1 && !setup[51])
             draw.blends_previous_sprite=blends_previous_sprite(draw,setup,vertices);
-        if (ct24_depth_draw(draw,setup,vertices)) {
+        if (!draw.run.effect && ct24_depth_draw(draw,setup,vertices)) {
             look.ct24_depth_sprite=true;
             if (draw.texture->alpha==pc_material::AlphaRange::constant(128) &&
                 std::ranges::all_of(vertices,[](const Vtx &v){return v.a==128.f;})) {
@@ -553,6 +555,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time{};
         ::at1::vulkan_scene::VisualReuse sample;
         std::vector<Canvas::Sample> canvases;
+        std::vector<screen_source::EffectSample> effects;
         WorldSamples worlds;
         std::shared_ptr<const Seed> seed;
         std::shared_ptr<std::atomic_bool> model_capture;

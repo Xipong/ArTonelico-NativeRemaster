@@ -49,6 +49,7 @@ public:
         if (pass_) at1VkRenderPassEnd(std::exchange(pass_,nullptr));
         commands_.reset();
     }
+    void vertices(At1VkBuffer value) {commands_.vertices(0,value);}
     RasterRecorded record(const RasterCommand &command) {
         RasterRecorded result;
         commands_.binding(0,command.material);

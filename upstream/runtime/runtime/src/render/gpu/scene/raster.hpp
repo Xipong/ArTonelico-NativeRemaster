@@ -133,6 +133,7 @@ struct Run {
     // Split fixed-shape draws use vertices / shapes. Only the general
     // recorder needs a list because it can mix triangles and quads.
     std::vector<std::uint8_t> counts;
+    std::shared_ptr<const struct EffectRaster> effect;
 };
 
 // Fixed-function Z uses the depth attachment, not the R32Uint shadow.
