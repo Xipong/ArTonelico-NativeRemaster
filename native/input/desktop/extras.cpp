@@ -148,6 +148,7 @@ void Coordinator::reyvateil_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(pc==0x2d5044)revoke();
     if(pc!=0x1345e8 && pc!=0x1348a4 && pc!=0x2d4b60)frame_boundary(ram);
     if(pc==0x2d4928) {
+        extra_popup_={};
         reyvateil_draw_={};reyvateil_image_entered_=reyvateil_image_complete_=false;
         const auto b=reyvateil_binding(ram);
         if(owner_==Owner::reyvateil&&b.source.object&&c.r[5].w[0]==b.source.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+(b.phase==4?208u:b.phase?128u:48u)==b.source.object) {
@@ -299,13 +300,22 @@ void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     observe_media(c,pc,ram,movie_);
 }
 void Coordinator::capture_extra_popup(const Cpu &c, SourceRam ram) {
-    const auto binding = extra_evidence_.candidate();
-    const auto widget = binding.object + 1452;
-    const auto sp = c.r[29].w[0];
+    const auto sp = c.r[29].w[0], widget = c.r[16].w[0];
+    const bool viewer = owner_==Owner::reyvateil;
+    const auto binding = viewer ? reyvateil_draw_.source : extra_evidence_.candidate();
+    const unsigned count = viewer ? 3 : 7;
+    if (!binding.object || widget!=binding.object+(viewer && reyvateil_draw_.phase ? 2532 : 1452) ||
+        c.r[17].w[0]!=count || ram[widget+1070]!=128 || ram.u32(widget+1076)!=0x3f800000) return;
+    if (viewer) {
+        // The root and option list use the same popup renderer. Its caller
+        // must be this portrait draw, with the original 64-byte frame.
+        const auto ret=ram.u32(sp+88);
+        if (reyvateil_draw_.phase>1 || reyvateil_draw_frame_!=collection_token_ ||
+            std::uint64_t(sp)+96+64!=reyvateil_draw_stack_ || reyvateil_binding(ram)!=reyvateil_draw_ ||
+            ret<0x2d4930 || ret>0x2d4b60 || ram.u32(ret-8)!=(0x0c000000u | (0x2bec78u>>2))) return;
+    } else if (binding!=extra_binding(ram) || std::uint64_t(sp)+176!=binding.object ||
+               ram.u32(sp+88)!=0x2d41b4) return;
     const auto table = ram.u32(widget);
-    if (!binding.object || binding != extra_binding(ram) || c.r[16].w[0] != widget ||
-        std::uint64_t(sp) + 176 != binding.object || ram.u32(sp + 88) != 0x2d41b4 ||
-        c.r[17].w[0] != 7 || ram[widget + 1070] != 128 || ram.u32(widget + 1076) != 0x3f800000) return;
     // 2BEC78 measures the native row template into its stack, then repeats
     // that measurement at widget X, Y+i*pitch. The art ends before the gap.
     const int x = int(ram.u32(widget + 4)), y = int(ram.u32(widget + 8));
@@ -313,9 +323,11 @@ void Coordinator::capture_extra_popup(const Cpu &c, SourceRam ram) {
     const int pitch = int(std::int16_t(ram.u16(sp + 6))) + 1;
     if (ram.u16(sp) || ram.u16(sp + 2) || width <= 0 || width > 640 ||
         height <= 0 || height > 448 || ram.u16(sp + 4) != unsigned(width) ||
-        pitch != height + 1 || x < 0 || x > 640 - width || y < 0 || y > 448 - 6*pitch - height) return;
+        pitch != height + 1 || x < 0 || x > 640 - width || y < 0 || y > 448 - int(count-1)*pitch - height) return;
     extra_popup_.binding = binding;
-    for (unsigned i = 0; i < extra_popup_.rows.size(); ++i) {
+    extra_popup_.count = count;
+    if (viewer) extra_popup_.viewer = reyvateil_draw_;
+    for (unsigned i = 0; i < count; ++i) {
         const int top = y + int(i)*pitch;
         extra_popup_.rows[i] = {x,top,x+width,top+height};
         extra_popup_.flags[i] = ram[widget + 28 + i];

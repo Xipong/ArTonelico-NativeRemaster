@@ -125,7 +125,9 @@ private:
         KeyboardMenuBinding binding;
         std::array<at1_pointer::Rect, 7> rows{};
         std::array<std::uint8_t, 7> flags{};
-        at1_pointer::Viewport viewport{};
+        ReyvateilBinding viewer{};
+        unsigned count{};
+        bool operator==(const ExtraPopup &) const = default;
     };
     struct ItemsActions {
         at1_items_pointer::Snapshot items;
