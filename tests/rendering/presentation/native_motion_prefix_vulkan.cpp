@@ -11,6 +11,10 @@
 #include "at1_native_capture.hpp"
 #include "at1_sha256.hpp"
 #include "../../../upstream/runtime/host/desktop_pointer.hpp"
+namespace fixture {
+extern std::uint64_t source_frame,input_source;
+extern std::function<void(std::uint64_t,bool,bool,desktop_input::GeometryReceipt)> pointer_presented;
+}
 #define __wrap_at1VkEncoderBeginRenderPass source_field_begin_pass
 #ifdef AT1_NATIVE_PC_ONLY
 #include "../../native_scene_consumer_vulkan.cpp"
@@ -3060,6 +3064,7 @@ constexpr PixelFixture pixel_fixtures[]{
     {"battle-party-layout", hw::battle_party_pixels},
     {"qhd-portrait-dialogue", hw::qhd_portrait_dialogue_pixels},
     {"retained-pointer-geometry", hw::retained_pointer_geometry_pixels},
+    {"scheduled-pointer-geometry", hw::scheduled_pointer_geometry_pixels},
     {"scene-fork-recycled-color", hw::scene_fork_recycled_color_fixture},
     {"scene-fork-liveness", hw::scene_fork_liveness_fixture},
     {"retained-feedback-qhd-ties", [] { hw::repeated_feedback_qhd(false, true); }},
