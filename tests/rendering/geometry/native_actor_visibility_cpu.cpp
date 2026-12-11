@@ -355,6 +355,58 @@ void verify_normalized_pose() {
     finish(native);
 }
 
+void verify_hse_transition_witness() {
+    namespace scene=at1_scene_capture::actor_scene;
+    constexpr unsigned descriptor=0x1d01000,commands=descriptor+0x40,counts=descriptor+0x80,
+        parts=descriptor+0xa0,first=descriptor+0xc0,second=first+28,sprite=actor+0x400;
+    st8(descriptor,3);st8(descriptor+8,2);
+    st32(descriptor+4,commands);st32(descriptor+12,counts);st32(descriptor+16,parts);
+    for(unsigned i=0;i<3;++i) {
+        st16(commands+10*i,i==0 ? 0 : 1);
+        st16(commands+10*i+2,1);
+        st16(commands+10*i+6,0);st16(commands+10*i+8,0);
+    }
+    st8(counts,1);st8(counts+1,1);st32(parts,first);st32(parts+4,second);
+    for(const auto address:{first,second}) {
+        std::memset(g_ram+address,0,28);
+        st16(address+4,address==first ? 128 : 132);st16(address+6,128);
+        st16(address+12,8);st16(address+14,8);
+        st16(address+24,4096);st16(address+26,4096);
+    }
+    st32(sprite+8,descriptor);st16(sprite+124,0);st16(sprite+126,0);
+    at1_hse_timeline::publish(descriptor);
+    const auto &clip=at1_hse_timeline::resolve(descriptor,0);
+    const auto old=clip.group(clip[0]),next=clip.group(clip[1]);
+    scene::ActorState owner;
+    owner.updates=std::make_shared<scene_source::VisualWorldChannel>();
+    scene::Parameters a,b;
+    a.sx=a.sy=b.sx=b.sy=fp::kOne;a.sprites=b.sprites=true;
+    a.part=old->front();a.part.offset=0;b.part=next->front();b.part.offset=0;
+    owner.begin_pose(1,a,old,{71,0},sprite,true);
+    owner.finish_pose();
+    st16(sprite+126,1);
+    owner.begin_pose(1,b,next,{71,scene_source::nominal_tick_ns},sprite,true);
+    check(owner.edit.adjacent && owner.compatible_cel_part(0,a,b),"adjacent HSE pose lost unique atlas match");
+    auto changed=b;changed.part.u=1;
+    check(!owner.compatible_cel_part(0,a,changed),"different UV admitted as a compatible HSE cel");
+    auto duplicate=std::make_shared<at1_hse_timeline::Group>(*next);duplicate->push_back(next->front());
+    owner.edit.group=duplicate;
+    check(!owner.compatible_cel_part(0,a,b),"ambiguous repeated atlas cell was matched by ordinal");
+    owner.edit.group=next;
+    owner.finish_pose();
+    st16(sprite+126,0);
+    owner.begin_pose(1,a,old,{71,2*scene_source::nominal_tick_ns},sprite,true);
+    check(owner.edit.adjacent,"reverse HSE adjacency was not recognized");
+    owner.finish_pose();
+    owner.begin_pose(1,a,old,{71,2*scene_source::nominal_tick_ns+1},sprite,true);
+    check(!owner.edit.adjacent,"held cel was incorrectly treated as a transition");
+    owner.finish_pose();
+    st16(sprite+126,2);
+    owner.begin_pose(1,b,clip.group(clip[2]),{71,3*scene_source::nominal_tick_ns},sprite,true);
+    check(!owner.edit.adjacent,"HSE seek across an authored cel was treated as continuous");
+    at1_hse_timeline::retire(descriptor);
+}
+
 void verify_source_transform() {
     using namespace at1_actor_projection;
     constexpr auto state_sp=sp-0x1000,state_context=context+0x1000,sprite=actor+0x1000;
@@ -1517,6 +1569,7 @@ int main(int argc,char **argv) { try {
     at1_scene_capture::configure();
     verify_source_transform();
     verify_normalized_pose();
+    verify_hse_transition_witness();
     verify_battle_camera_fit();
     verify_effect_sources();
     verify_surface_sources();
