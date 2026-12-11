@@ -42,13 +42,13 @@ std::shared_ptr<OwnedScene> admit_many(std::span<const Draw> draws,bool motion,b
     if(material==1) {state.prim|=64;c.alpha=0x44;}
     if(material==2)c.test|=1u|(5u<<1)|(64u<<4)|(3u<<12); // GREATER, RGB_ONLY
     if(material==3)c.test|=1u|(2u<<1)|(64u<<4)|(2u<<12); // LESS, ZB_ONLY
-    if(material==4) {c.frame|=std::uint64_t(PSMCT24)<<24;c.zbuf|=1ull<<32;}
+    if(material==4) {c.frame|=std::uint64_t(PSMCT24)<<24;c.zbuf|=1ull<<32;c.test=0;}
     if(material==5) {
         c.frame|=std::uint64_t(PSMCT24)<<24;c.zbuf=0x0a000080u;
         state.prim=3|64;c.alpha=0x44u|(128ull<<32);
         c.test=0x50000u|(1u<<12)|(64u<<4)|(5u<<1)|1u;
     }
-    if(material==6)c.zbuf|=1ull<<32;
+    if(material==6) {c.zbuf|=1ull<<32;c.test=0;}
     c.native_width=w;c.native_height=h;c.native_color=0xf501;c.native_depth=0xf502;
     const unsigned depth_format=material==5 ? PSMZ16S : PSMZ24;
     const unsigned color_format=(material==4 || material==5) ? PSMCT24 : PSMCT32;
@@ -206,6 +206,40 @@ void compatible_effect_batch() {
     for(auto &draw:first)for(auto &v:draw.vertices)v.x+=16*6;
     need(actual.pixels==render(admit_many(first,false,false,false,6),0).pixels,
         "batched native effect pages preserve overlapping RGBA and depth");
+}
+
+void gpu_translation_reuses_endpoint() {
+    // Translation in both axes, including a negative component. A new
+    // output time changes actual pixels but must not upload another page.
+    auto first=source(1,32,0x1300),last=source(2,8,0x1300);
+    auto to=*last.effect_geometry;
+    for(unsigned i=0;i<3;++i) {last.vertices[i].y+=16*12;to.positions[i][1]+=12.f;}
+    publish_effect_geometry(last,std::move(to));
+    const auto scene=admit(first,true,false,false,6);
+    OwnedScene::RasterStats initial{};
+    const auto a=render(scene,0,&initial);
+    need(initial.effect_translated_shapes==1 && scene->effect_upload->pages.front()->buffer,
+        "eligible direct native triangle selects the certified GPU translation");
+    const auto page=scene->effect_upload->pages.front();
+    for(unsigned i=1;i<=4;++i) {
+        OwnedScene::RasterStats stats{};
+        const auto actual=render(scene,tick*i/4,&stats);
+        need(scene->effect_upload->pages.front()==page && stats.effect_upload_bytes==0 &&
+             stats.effect_translated_shapes==1,"visual motion reuses endpoint vertices with zero new vertex bytes");
+        auto reference=first;
+        for(auto &v:reference.vertices) {v.x-=16*6*i;v.y+=16*3*i;}
+        need(actual.pixels!=a.pixels && actual.pixels==render(admit(reference,false,false,false,6),0).pixels,
+            "translated GPU sample matches independently authored RGBA/D32");
+    }
+    // A deformation is not a common shift. It must take the general path.
+    auto changed=source(3,8,0x1300);auto key=*changed.effect_geometry;
+    changed.vertices[1].x+=64;key.positions[1][0]+=4.f;
+    publish_effect_geometry(changed,std::move(key));
+    OwnedScene::RasterStats fallback{};
+    const auto deformed=render(scene,2*tick,&fallback);
+    need(fallback.effect_translated_shapes==0 && fallback.effect_upload_bytes>0 &&
+         deformed.pixels==render(admit(changed,false,false,false,6),0).pixels,
+         "deforming triangle keeps the full numerical sampling path");
 }
 
 void segmented_effect_upload() {
@@ -418,7 +452,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

@@ -45,6 +45,7 @@ struct EffectRaster {
     unsigned width{},height{},logical_w{},logical_h{},depth_origin{};
     float x_scale{1};
     bool fixed_uv{},smooth{},raw_depth{},cell_centers{},feedback_edges{};
+    bool translation_base{}; // proved once against the authored vertex bytes
 
     std::array<std::uint32_t,14> recipe() const noexcept {
         return {std::uint32_t(kind),std::uint32_t(indices[0])|(std::uint32_t(indices[1])<<8)|(std::uint32_t(indices[2])<<16),
@@ -52,6 +53,79 @@ struct EffectRaster {
             width,height,logical_w,logical_h,depth_origin,std::bit_cast<std::uint32_t>(x_scale),
             unsigned(fixed_uv)|(unsigned(smooth)<<1)|(unsigned(raw_depth)<<2)|(unsigned(cell_centers)<<3)|(unsigned(feedback_edges)<<4),
             authored_vertices.empty() ? 0u : authored_vertices.front().si&0xc0000000u};
+    }
+
+    std::array<float,2> triangle_xy(const screen_source::Vertex &v) const noexcept {
+        const auto x=(float(v.x)-float(origin[0]))/16.f;
+        const auto y=(float(v.y)-float(origin[1]))/16.f;
+        return {float(::at1::camera::project_x(x,logical_w,x_scale)),y};
+    }
+
+    Vtx triangle_vertex(const screen_source::EffectSample &sample,std::uint32_t setup,unsigned i) const {
+        const auto &v=sample.vertices[indices[i]];
+        const auto xy=triangle_xy(v);
+        const auto rgba=smooth ? v.rgba : sample.vertices[indices[2]].rgba;
+        Vtx out{};
+        out.x=xy[0];out.y=xy[1];
+        out.z=raw_depth ? float(std::int64_t(v.z)-depth_origin) : float(std::min(v.z,0xffffffu))/16777216.f;
+        out.r=float(rgba&255u);out.g=float((rgba>>8)&255u);out.b=float((rgba>>16)&255u);out.a=float(rgba>>24);
+        out.s=fixed_uv ? float(v.u) : v.s;out.t=fixed_uv ? float(v.v) : v.t;out.q=fixed_uv ? 1.f : v.q;
+        out.fog=float(v.fog);out.si=setup;
+        return out;
+    }
+
+    bool prove_translation_base() const {
+        if(kind!=ScenePrimitive::Kind::triangle || authored_vertices.size()!=3 || feedback_edges || cell_centers ||
+           !geometry || std::ranges::any_of(indices,[&](unsigned i){return i>=geometry->count;}))return false;
+        const screen_source::EffectSample sample{geometry->endpoint,geometry->count};
+        for(unsigned i=0;i<3;++i) {
+            const auto v=triangle_vertex(sample,authored_vertices[i].si,i);
+            if(std::memcmp(&v,&authored_vertices[i],sizeof(Vtx)))return false;
+        }
+        return true;
+    }
+
+    struct Translation {
+        std::uint32_t packed{};
+        scene_snapshot_batch::Rect bounds;
+    };
+
+    // The sample itself remains the image/dependency oracle. A common shift
+    // can be encoded in the direct draw's firstInstance without a uniform
+    // update. Certify *every* vertex against the original float arithmetic;
+    // deformations, changed attributes and unrepresentable offsets fall back.
+    std::optional<Translation> translation(const screen_source::EffectSample &sample,
+            scene_snapshot_batch::Rect scissor) const {
+        if(!translation_base || sample.count!=geometry->count)return {};
+        auto attributes=sample;
+        for(unsigned i=0;i<sample.count;++i) {
+            attributes.vertices[i].x=geometry->endpoint[i].x;
+            attributes.vertices[i].y=geometry->endpoint[i].y;
+        }
+        if(!screen_source::same_effect_upload(attributes,{geometry->endpoint,geometry->count}))return {};
+        std::array<Vtx,3> positions{};
+        std::array<int,2> delta{};
+        for(unsigned i=0;i<3;++i) {
+            const auto xy=triangle_xy(sample.vertices[indices[i]]);
+            const auto &base=authored_vertices[i];
+            const std::array before{base.x,base.y};
+            for(unsigned axis=0;axis<2;++axis) {
+                if(!std::isfinite(xy[axis]) || !std::isfinite(before[axis]))return {};
+                if(!i) {
+                    const auto units=(double(xy[axis])-double(before[axis]))*64.0;
+                    if(units<-16384.0 || units>16383.0 || std::trunc(units)!=units)return {};
+                    delta[axis]=int(units);
+                }
+                const auto shifted=before[axis]+float(delta[axis])*(1.f/64.f);
+                if(std::bit_cast<std::uint32_t>(shifted)!=std::bit_cast<std::uint32_t>(xy[axis]))return {};
+            }
+            positions[i].x=xy[0];positions[i].y=xy[1];
+        }
+        const auto bounds=sampled_screen_bounds(positions,scissor,width,height,logical_w,logical_h);
+        if(!bounds.area())return {};
+        // Two biased signed 15-bit fields keep gl_InstanceIndex nonnegative.
+        const auto packed=std::uint32_t(delta[0]+16384)|(std::uint32_t(delta[1]+16384)<<15);
+        return Translation{packed,bounds};
     }
 
     void compile_into(const screen_source::EffectSample &sample,std::uint32_t setup,std::vector<Vtx> &out) const {
@@ -69,10 +143,7 @@ struct EffectRaster {
             v.s=stq[0];v.t=stq[1];v.q=stq[2];v.fog=fog;v.si=setup;out.push_back(v);
         };
         if(kind==ScenePrimitive::Kind::triangle) {
-            for(unsigned i=0;i<3;++i) {
-                const auto &v=vertex(i);
-                emit(x(v),y(v),v.z,smooth ? v.rgba : vertex(2).rgba,uv(v),float(v.fog),raw_z(v.z));
-            }
+            for(unsigned i=0;i<3;++i)out.push_back(triangle_vertex(sample,setup,i));
         } else if(kind==ScenePrimitive::Kind::rectangle) {
             const auto &a=vertex(0),&b=vertex(1);
             const auto left=x(a),top=y(a),right=x(b),bottom=y(b);

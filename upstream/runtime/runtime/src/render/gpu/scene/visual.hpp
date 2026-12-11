@@ -85,6 +85,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             unsigned first{},vertices{};
             Box bounds{};
             bool field_triangle{};
+            std::optional<std::uint32_t> translation;
 
             static Entry select(std::size_t action,std::size_t raster,const Draw &draw,
                                 const screen_source::EffectSample &sample) {
@@ -93,6 +94,22 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 const auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
                 const auto endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
                 return {action,raster,draw.run.effect,setup,sample,{sc[0],sc[1],sc[2],sc[3]},endpoint};
+            }
+
+            bool same_base(const Entry &other) const noexcept {
+                return source==other.source || (source->recipe()==other.source->recipe() &&
+                    std::ranges::equal(source->authored_vertices,other.source->authored_vertices,
+                        [](const Vtx &a,const Vtx &b){return !std::memcmp(&a,&b,offsetof(Vtx,si));}));
+            }
+
+            // A GPU-translated page contains the exact authored vertices,
+            // independent of the selected output shift. Its receipt still
+            // compares the actual selected sample using matches().
+            bool same_upload(const Entry &other) const noexcept {
+                if(bool(translation)!=bool(other.translation))return false;
+                if(!translation)return matches(other);
+                return action==other.action && raster==other.raster && setup==other.setup &&
+                    scissor==other.scissor && same_base(other);
             }
 
             bool matches(const Entry &other) const noexcept {
@@ -430,7 +447,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RasterStats {
         std::uint64_t passes{},draws{},joined{},snapshot_groups{},snapshot_shapes{},field_groups{},field_shapes{},field_bytes{};
         std::uint64_t binding_creates{},binding_hits{};
-        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{},damage_pixels{},effect_ordered_shapes{};
+        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{},damage_pixels{},effect_ordered_shapes{},effect_translated_shapes{};
         std::array<std::uint64_t,3> copies{},copy_bytes{};
         std::function<void(std::size_t,unsigned,unsigned)> snapshot;
     };

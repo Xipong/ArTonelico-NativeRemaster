@@ -165,7 +165,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
 #ifdef _WIN32
     can_reuse &= !at1_input_response::enabled();
 #endif
-    struct EffectDrawSample {std::size_t action;Run run;At1VkBuffer buffer;};
+    struct EffectDrawSample {std::size_t action;Run run;At1VkBuffer buffer;std::uint32_t first_instance{};};
     const bool sample_effects=effect_actions && (!source_raster || capture_paint);
     std::vector<EffectDrawSample> effect_draws;
     if(sample_effects)effect_draws.reserve(effect_actions);
@@ -194,12 +194,46 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(capture_paint) {input.bounds=input.scissor;effect_receipts.push_back(input);}
             if(input.endpoint)continue;
         }
+        const auto &look=draw->run.look;
+        if(!authored_samples && !source_raster && !draw->destination && !draw->self_source && !draw->source &&
+           !draw->material && !look.zwrite && !look.ztest && !look.two_pass && !look.hardware_z &&
+           !look.live_exact_depth && !look.fused_afail && !look.reads_fork_alpha && !look.solid_screen &&
+           !look.ct24_sprite && !look.ct24_depth_sprite && !look.surface_rgb && !look.captured_band) {
+            if(const auto shifted=effect.translation(sample,input.scissor)) {
+                auto program=look;program.translated_effect=true;
+                // Optional shader specialization: a failed pipeline retains
+                // the ordinary CPU vertex path without changing the image.
+                if(pipeline_for(program,false)) {
+                    input.translation=shifted->packed;
+                    input.bounds=shifted->bounds;
+                }
+            }
+        }
         pending_effects.push_back(std::move(input));
+    }
+    // A compact parameter must not replace one possible merged draw with
+    // many different firstInstance draws. Disable the specialization for
+    // contiguous same-material groups whose shifts cannot be shared.
+    const auto direct_neighbors=[&](const auto &a,const auto &b) {
+        const auto &x=std::get<Draw>(actions[a.action]),&y=std::get<Draw>(actions[b.action]);
+        return a.action+1==b.action && !x.destination && !y.destination && !x.self_source && !y.self_source &&
+            !x.run.look.two_pass && x.run.look==y.run.look && x.texture==y.texture && x.source==y.source &&
+            x.material==y.material && a.scissor==b.scissor;
+    };
+    for(std::size_t first=0;first<pending_effects.size();) {
+        auto end=first+1;
+        bool uniform=true;
+        while(end<pending_effects.size() && direct_neighbors(pending_effects[end-1],pending_effects[end])) {
+            uniform &= pending_effects[end].translation==pending_effects[first].translation;
+            ++end;
+        }
+        if(!uniform)for(auto &input:std::span(pending_effects).subspan(first,end-first))input.translation.reset();
+        first=end;
     }
     const bool retain_upload=!source_raster && sample_effects;
     const auto previous_effects=retain_upload ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
     auto selected_effects=pending_effects.empty() ? nullptr : std::make_shared<EffectUpload>();
-    std::uint64_t effect_upload_bytes=0,effect_upload_pages=0,effect_reused_pages=0,effect_culled=0;
+    std::uint64_t effect_upload_bytes=0,effect_upload_pages=0,effect_reused_pages=0,effect_culled=0,effect_translated_shapes=0;
     for(std::size_t first=0;first<pending_effects.size();) {
         // Lines expand into up to thousands of cells; keep them separate so
         // a long changing line cannot invalidate the neighboring strip page.
@@ -212,7 +246,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         std::shared_ptr<const EffectUpload::Page> page;
         if(previous_effects && page_index<previous_effects->pages.size()) {
             const auto &prior=previous_effects->pages[page_index];
-            if(std::ranges::equal(prior->inputs,inputs,[](const auto &a,const auto &b){return a.matches(b);})) {
+            if(std::ranges::equal(prior->inputs,inputs,[](const auto &a,const auto &b){return a.same_upload(b);})) {
                 page=prior;
                 ++effect_reused_pages;
             }
@@ -225,14 +259,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             for(auto &input:compiled->inputs) {
                 const auto &effect=*input.source;
                 input.first=static_cast<unsigned>(effect_vertices.size());
-                if(input.endpoint) {
+                if(input.endpoint || input.translation) {
                     effect_vertices.insert(effect_vertices.end(),effect.authored_vertices.begin(),effect.authored_vertices.end());
                     for(auto &vertex:std::span(effect_vertices).subspan(input.first))vertex.si=input.setup;
                 } else effect.compile_into(input.sample,input.setup,effect_vertices);
                 input.vertices=static_cast<unsigned>(effect_vertices.size())-input.first;
                 const auto vertices=std::span(effect_vertices).subspan(input.first,input.vertices);
-                input.bounds=internal::sampled_screen_bounds(vertices,input.scissor,width,height,logical_w,logical_h);
-                input.field_triangle=effect.kind==ScenePrimitive::Kind::triangle && vertices.size()==3 &&
+                if(!input.translation)input.bounds=internal::sampled_screen_bounds(vertices,input.scissor,width,height,logical_w,logical_h);
+                input.field_triangle=!input.translation && effect.kind==ScenePrimitive::Kind::triangle && vertices.size()==3 &&
                     input.bounds.area() && std::ranges::all_of(vertices,[](const Vtx &v) {
                         return std::isfinite(v.x) && std::isfinite(v.y);
                     });
@@ -252,8 +286,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
             page=std::move(compiled);
         }
-        for(const auto &input:page->inputs) {
-            auto &changed=effect_draws.emplace_back(input.action,std::get<Draw>(actions[input.action]).run,page->buffer.get());
+        // The upload page can be reused at another output shift. Its byte
+        // ranges are immutable; the actual current sample and bounds belong
+        // to the current pending entry, not to that older page's receipt.
+        for(std::size_t j=0;j<page->inputs.size();++j) {
+            const auto &stored=page->inputs[j];
+            auto &input=pending_effects[first+j];
+            input.first=stored.first;input.vertices=stored.vertices;
+            if(!input.translation)input.bounds=stored.bounds;
+            input.field_triangle=stored.field_triangle;
+            auto &changed=effect_draws.emplace_back(input.action,std::get<Draw>(actions[input.action]).run,page->buffer.get(),
+                input.translation.value_or(0u));
+            changed.run.look.translated_effect=bool(input.translation);
+            effect_translated_shapes+=bool(input.translation);
             changed.run.first_vertex=input.first;
             changed.run.vertices=input.vertices;
             const bool cells=input.source->kind==ScenePrimitive::Kind::line || input.source->kind==ScenePrimitive::Kind::point;
@@ -275,6 +320,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         stats->effect_reused_pages+=effect_reused_pages;
         stats->effect_upload_bytes+=effect_upload_bytes;
         stats->effect_culled+=effect_culled;
+        stats->effect_translated_shapes+=effect_translated_shapes;
     }
     // The publication keeps conservative scissors, but one output knows the
     // actual raster footprint. Every copy, depth dependency and background
@@ -284,11 +330,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     auto screen_writes=geometry->screen_writes;
     if(retain_upload && selected_effects) {
         sampled_storage=geometry->bounds;
-        for(const auto &page:selected_effects->pages)
-            for(const auto &input:page->inputs) {
-                sampled_storage[input.raster]=input.bounds;
-                if(capture_paint)effect_receipts.push_back(input);
-            }
+        for(const auto &input:pending_effects) {
+            sampled_storage[input.raster]=input.bounds;
+            if(capture_paint)effect_receipts.push_back(input);
+        }
         sampled=sampled_storage;
         screen_writes={};
         for(const auto box:sampled)if(box.area())screen_writes=scene_snapshot_batch::unite(screen_writes,box);
@@ -407,7 +452,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
        geometry->field_admission.size()==sampled.size() &&
        (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_StorageBinding)) {
         auto admission=geometry->field_admission;
-        for(const auto &page:selected_effects->pages)for(const auto &input:page->inputs) {
+        for(const auto &input:pending_effects) {
             if(!input.field_triangle)continue;
             const auto &draw=std::get<Draw>(actions[input.action]);
             const auto words=setup_for(draw);
@@ -1232,7 +1277,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                !look.fused_afail && !omit_depth) {
                 for(;i+1<actions.size() && next_effect_draw<effect_draws.size();) {
                     const auto &next_sample=effect_draws[next_effect_draw];
-                    if(next_sample.action!=i+1 || next_sample.buffer!=selected->buffer ||
+                    if(next_sample.action!=i+1 || next_sample.buffer!=selected->buffer || next_sample.first_instance!=selected->first_instance ||
                        (bounded_pass_end && i+1>=bounded_pass_end) || !sampled[n].area())break;
                     const auto *next=std::get_if<Draw>(&actions[i+1]);
                     const auto &next_run=next_sample.run;
@@ -1274,7 +1319,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const RasterPipelines prepared{g_gpu.sprite_ordered_pipeline};
         raster.vertices(selected ? selected->buffer : vb);
         const auto recorded=raster.record({run,shader,bind,count,ordered ? &prepared : nullptr,color_group,
-                                          std::span(regions).first(region_count),clipped});
+                                          std::span(regions).first(region_count),clipped,selected ? selected->first_instance : 0u});
         if (!recorded.complete)
             throw std::runtime_error("Cannot create sampled Screen pipeline");
         if (stats) stats->draws+=recorded.draws;
@@ -1342,9 +1387,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             binding_creates,field_groups,field_members,gather_passes,snapshot_groups,joined,worlds->pass.pass_count,worlds->pass.draw_count,ms,
             worlds->pass.native_draws,worlds->pass.effect_draws,worlds->pass.color_copies,worlds->pass.depth_copies,
             static_cast<unsigned long long>(worlds->pass.copied_bytes),unsigned(seed_z16));
-        std::fprintf(stderr,"[visual-effect-uploads] pages=%llu reused=%llu bytes=%llu culled=%llu\n",
+        std::fprintf(stderr,"[visual-effect-uploads] pages=%llu reused=%llu bytes=%llu culled=%llu translated=%llu\n",
             static_cast<unsigned long long>(effect_upload_pages),static_cast<unsigned long long>(effect_reused_pages),
-            static_cast<unsigned long long>(effect_upload_bytes),static_cast<unsigned long long>(effect_culled));
+            static_cast<unsigned long long>(effect_upload_bytes),static_cast<unsigned long long>(effect_culled),
+            static_cast<unsigned long long>(effect_translated_shapes));
         std::fprintf(stderr,"[visual-uploads] source=%llu game_ns=%llu pose_slices=%u pose_payload=%llu pose_copy=%llu prepared_worlds=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(game_time_ns),
             worlds->uploads.poses.slices(),static_cast<unsigned long long>(worlds->uploads.poses.payload_bytes()),

@@ -389,6 +389,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("screen.vert", &["AT1_INTERLOCK_DEPTH"]),
         shader("vs_depth", "screen_depth.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_DEPTH"]),
+        shader("vs_translated", "screen_translated.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_TRANSLATED"]),
+        shader("vs_depth_translated", "screen_depth_translated.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_TRANSLATED"]),
         shader("vs_field", "screen_field.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_FIELD"]),
         shader("vs_ct24_sprite", "ct24_sprite.vert", SCREEN_TRANSFORM),

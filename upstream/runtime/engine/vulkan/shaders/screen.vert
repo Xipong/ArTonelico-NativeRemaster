@@ -14,7 +14,16 @@ layout(location=4) in float fog;
 layout(location=5) in uint setup_index;
 
 void screen_vertex(float clip_z, uint shape) {
+#ifdef AT1_SCREEN_TRANSLATED
+    // Direct draw firstInstance is a compact, exact translation receipt.
+    // The CPU proved this addition matches the selected raster coordinates.
+    uint packed=uint(gl_InstanceIndex);
+    ivec2 units=ivec2(int(packed&32767u),int((packed>>15u)&32767u))-ivec2(16384);
+    precise vec2 shifted=position+vec2(units)*(1.0/64.0);
+    precise vec2 p=shifted/view.xy;
+#else
     precise vec2 p=position/view.xy;
+#endif
     RasterVertex v=RasterVertex(vec4(p.x*2.0-1.0,1.0-p.y*2.0,clip_z,1.0),
         color,st,fog,setup_index,depth,shape,0u,vec4(0.0),vec4(0.0),
         vec4(0.0),vec4(0.0),vec4(0.0),vec4(0.0),vec4(0.0));
