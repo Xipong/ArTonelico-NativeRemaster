@@ -302,6 +302,63 @@ void raw_depth_demand_pixels(bool strict) {
             "late integer export does not quantize or overwrite canonical fractional D32");
     }
 
+    // Importing a new D32-only output and serving its first raw reader must
+    // retain demand for bounded native writes, just like an eager raw owner.
+    // Record the next native tail directly so no scene clear or seed import
+    // can establish a different authority between the two actual readers.
+    {
+        auto bank=make_gen(width,height,width,height);
+        auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,*bank);
+        auto seeded=test::scene();seeded->seed=std::make_shared<OwnedScene::Seed>();
+        auto &seed=*seeded->seed;
+        need(seed.prepare(g_device,{width,height,1},{{},true}),"allocate fresh derivable seed");
+        seed.authority=DepthAuthority::raster;seed.content_key=0x7e6000;
+        seed.exact_float_view=seed.z16_range=seed.z24_range=true;
+        copy_seed_attachments(encoder,{width,height,1},{{{bank->color,seed.color},{bank->depth,seed.depth}}});
+        submit(encoder);fence();
+        auto target=output::target(width,height);test::Work imported;
+        const auto pixels=test::paint(*seeded,*target,imported);
+        oracle(pixels,{},PSMCT32,"fresh derivable seed before raw demand",0);
+        auto &z=test::depth(*target);
+        if(strict)need(!z.integer && !imported.allocations,"a fresh derivable import has no raw image");
+        encoder=at1VkBeginEncoding(g_device);test::Work first_reader;
+        {test::Measure measure(first_reader);z.ensure_integer(encoder,width,height,target->depth());}
+        const auto first=read(encoder,target->color(),target->depth(),width,height,z.integer);
+        test::verify_raw(first,{});
+        need(first_reader.commands.dispatches==1 && first_reader.commands.workgroups==((width+7)/8)*((height+7)/8),
+            "the first derivable reader exports the complete imported D32 plane");
+
+        encoder=at1VkBeginEncoding(g_device);
+        auto &planes=*output::planes<OwnedScene::TargetPaint>(*target,LV);
+        const auto &node=*std::get<OwnedScene::World>(native->actions.front()).object;
+        const auto &source=node.source.object;
+        const SampledWorld sample(source,source,source.source.camera);
+        SceneRenderPass pass;SceneBindings bindings;VisualWorldUploads uploads(g_device,encoder,0);
+        test::Work writer;
+        {
+            test::Measure measure(writer);
+            need(record_world_instance(encoder,pass,bindings,node,sample,planes,target->color(),target->depth(),
+                z.world_attachment_compare(node.material->setup[23]),node.program_state,uploads),
+                "record bounded native tail after the first raw reader");
+            need(pass.finish() && uploads.finish(),"finish bounded native tail");
+        }
+        need(z.integer_pending() && writer.commands.passes==1 && !writer.raw.attachment_passes && !writer.allocations,
+            "the bounded tail writes canonical D32 without touching raw storage");
+        test::Work next_reader;
+        {test::Measure measure(next_reader);z.ensure_integer(encoder,width,height,target->depth());}
+        const auto changed=read(encoder,target->color(),target->depth(),width,height,z.integer);
+        test::verify_raw(changed,std::span<const Layer>(layers).first(1));
+        test::report("derivable-import-first-reader",first_reader);
+        test::report("derivable-import-native-tail",writer);
+        test::report("derivable-import-tail-reader",next_reader);
+        output::digest("raw-demand-derivable-tail",changed);
+        need(next_reader.commands.dispatches==1 && next_reader.commands.workgroups>0 &&
+            next_reader.commands.workgroups<first_reader.commands.workgroups && !next_reader.allocations &&
+            !next_reader.raw.attachment_passes,
+            "a raw reader after fresh D32 materialization exports only the bounded native write");
+    }
+
     // Dropped command buffers never publish the logical clear. A retry must
     // execute it before the new reader, including failures at raw allocation.
     {
