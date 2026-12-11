@@ -85,7 +85,8 @@ OwnedScene::Execution::~Execution() {
 
 OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool source)
     :Sample(time),scene(owner),physical(source),authored_samples(source || owner.authored_only()) {
-    if(!physical) sampler=visual_state::active_scene_sampler;
+    if(!physical && (!authored_samples || !visual_state::smooth_animation_transitions()))
+        sampler=visual_state::active_scene_sampler;
     if(!sampler) {
         for(auto &available:sample_samplers)if(available) {
             local_sampler=std::move(available);break;
