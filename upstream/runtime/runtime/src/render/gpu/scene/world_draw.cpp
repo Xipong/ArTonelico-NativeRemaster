@@ -597,8 +597,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         auto binding=key;
         if (snapshot_color || snapshot_depth) {
             auto &pool=replay_feedback(physical,target.w,target.h);
-            if (snapshot_color) binding.destination=attachments.shadow=pool.image(pool.color,At1VkTextureFormat_RGBA8Unorm);
-            if (snapshot_depth) binding.depth=attachments.depth_snapshot=pool.image(pool.depth,At1VkTextureFormat_R32Uint);
+            if (snapshot_color) binding.destination=attachments.shadow=pool.image(encoder,pool.color,At1VkTextureFormat_RGBA8Unorm);
+            if (snapshot_depth) binding.depth=attachments.depth_snapshot=pool.image(encoder,pool.depth,At1VkTextureFormat_R32Uint);
         }
         material_lease.reset(bind_material(binding));
         paint.material=material_lease.get();
