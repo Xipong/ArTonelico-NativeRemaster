@@ -68,6 +68,53 @@ struct EffectSegment {
     EffectKey from,to;
     EffectSegment(const EffectKey &a,const EffectKey &b):begin(a.time),end(b.time),from(a),to(b) {}
 };
+// Build only when the render owner needs a perspective GPU pair. The
+// interior's fixed projector belongs to the later key. Endpoint codes
+// remain the oracle, including old authored rounding. A candidate may be
+// approximate between them; the raster owner admits only exact samples.
+inline std::optional<EffectPerspectiveKeys> effect_perspective_keys(const EffectSegment &segment) {
+    const auto &a=segment.from,&b=segment.to;
+    if(a.count!=b.count || !a.count || a.count>4)return {};
+    EffectPerspectiveKeys keys;
+    bool varying=false;
+    for(unsigned i=0;i<b.count;++i) {
+        const auto &m=b.transforms ? b.transforms->projectors[i] : b.projector;
+        const auto first=effect_clip(m,a.positions[i]),last=effect_clip(m,b.positions[i]);
+        if(!scene_source::finite(first) || !scene_source::finite(last) || !(first[3]>0) || !(last[3]>0))return {};
+        const auto maximum=std::max(double(first[3]),double(last[3]));
+        int exponent{};
+        std::frexp(maximum,&exponent);
+        auto wa=std::ldexp(double(first[3]),16-exponent),wb=std::ldexp(double(last[3]),16-exponent);
+        // Prefer an exactly scaled binary ratio (e.g. 1:2) whenever it
+        // fits, before approximating arbitrary floating homogeneous weights.
+        if(wa<1 || wb<1 || wa>65535 || wb>65535 ||
+           std::trunc(wa)!=wa || std::trunc(wb)!=wb) {
+            wa=std::round(double(first[3])/maximum*65535.0);
+            wb=std::round(double(last[3])/maximum*65535.0);
+        }
+        if(wa<1 || wb<1 || wa>65535 || wb>65535)return {};
+        const auto left=std::uint32_t(wa),right=std::uint32_t(wb);
+        auto &point=keys.points[i];
+        point.weights=left|(right<<16);varying|=left!=right;
+        for(unsigned endpoint=0;endpoint<2;++endpoint) {
+            const auto &clip=endpoint ? last : first;
+            const auto &source=endpoint ? b.endpoint[i] : a.endpoint[i];
+            const auto weight=endpoint ? right : left;
+            for(unsigned axis=0;axis<2;++axis) {
+                const auto code=axis ? source.y : source.x;
+                const auto projected=double(clip[axis])/double(clip[3])*16.0;
+                if(code>65535 || !std::isfinite(projected) || projected<0 || projected>65536)return {};
+                const auto low=std::uint64_t(code)*weight,high=low+weight-1;
+                // This clamp guarantees the two authored endpoints; a
+                // disagreement inside the interval cannot pass certification.
+                const auto value=std::clamp(std::round(projected*weight),double(low),double(high));
+                point.numerator[endpoint*2+axis]=std::uint32_t(value);
+            }
+        }
+    }
+    return varying ? std::optional{keys} : std::nullopt;
+}
+
 struct EffectCurve {
     visual_state::CoefficientHistory<EffectSegment> segments;
     EffectCurve(const EffectKey &a,const EffectKey &b,const EffectCurve *previous)

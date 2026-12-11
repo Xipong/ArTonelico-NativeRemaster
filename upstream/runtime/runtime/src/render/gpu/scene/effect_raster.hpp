@@ -132,6 +132,7 @@ struct EffectRaster {
         std::shared_ptr<const screen_source::EffectSegment> segment;
         std::uint32_t phase{};
         scene_snapshot_batch::Rect bounds;
+        std::shared_ptr<const screen_source::EffectPerspectiveKeys> perspective;
     };
 
     static std::uint32_t morph_component(std::uint32_t a,std::uint32_t b,std::uint32_t phase,
@@ -184,8 +185,15 @@ struct EffectRaster {
             target[i]=triangle_vertex(sample,0,i);
             if(!same_morph_attributes(first,last) || !same_morph_attributes(first,target[i]))return {};
         }
-        // A rigid shift already has a cheaper one-key shader path.
-        if(rigid)return {};
+        // A changing W requires a rational, not screen-linear, key pair.
+        // Prepare its immutable numerators once on the render owner.
+        std::shared_ptr<const screen_source::EffectPerspectiveKeys> perspective;
+        if(auto *sampler=visual_state::active_scene_sampler)
+            perspective=sampler->effect_perspective(interval.segment,[&] {return screen_source::effect_perspective_keys(segment);});
+        else if(auto keys=screen_source::effect_perspective_keys(segment))
+            perspective=std::make_shared<const screen_source::EffectPerspectiveKeys>(*keys);
+        // A rigid shift with constant weights has a cheaper one-key path.
+        if(rigid && !perspective)return {};
         const auto q=int(std::lround(double(interval.phase)*65536.0));
         for(const auto correction:{0,-1,1}) {
             if((q==0 || q==65536) && correction)continue;
@@ -195,7 +203,12 @@ struct EffectRaster {
             for(unsigned i=0;i<3 && exact;++i) {
                 const auto idx=indices[i],color_idx=smooth ? idx : indices[2];
                 const auto &a=from.vertices[idx],&b=to.vertices[idx],&c=sample.vertices[idx];
-                const auto x=morph_component(a.x,b.x,phase),y=morph_component(a.y,b.y,phase);
+                auto x=morph_component(a.x,b.x,phase),y=morph_component(a.y,b.y,phase);
+                if(perspective) {
+                    const auto &key=perspective->points[idx];
+                    x=screen_source::effect_rational_component(key.numerator[0],key.numerator[2],key.weights,phase);
+                    y=screen_source::effect_rational_component(key.numerator[1],key.numerator[3],key.weights,phase);
+                }
                 const auto rgba=morph_rgba(from.vertices[color_idx].rgba,to.vertices[color_idx].rgba,phase);
                 const int ix=(int(x)-origin[0])*(x_scale==1.f ? 4 : 3)+(x_scale==1.f ? 0 : int(logical_w)*8);
                 const int iy=(int(y)-origin[1])*4;
@@ -205,7 +218,7 @@ struct EffectRaster {
             }
             if(exact) {
                 const auto bounds=sampled_screen_bounds(target,scissor,width,height,logical_w,logical_h);
-                if(bounds.area())return Morph{interval.segment,phase,bounds};
+                if(bounds.area())return Morph{interval.segment,phase,bounds,perspective};
                 return {};
             }
         }
@@ -223,6 +236,22 @@ struct EffectRaster {
             const auto base=triangle_vertex(from,setup,i);
             vertices[i]={{a.x|(a.y<<16),b.x|(b.y<<16),from.vertices[color_idx].rgba,to.vertices[color_idx].rgba},
                 base.z,chart,base.s,base.t,base.q,base.fog,setup};
+        }
+        return vertices;
+    }
+
+    std::array<EffectPerspectiveVertex,3> perspective_vertices(const Morph &morph,std::uint32_t setup) const {
+        const auto &segment=*morph.segment;
+        const screen_source::EffectSample from{segment.from.endpoint,segment.from.count},to{segment.to.endpoint,segment.to.count};
+        const std::array chart{std::uint32_t(origin[0]),std::uint32_t(origin[1]),x_scale==1.f ? 4u : 3u,
+            x_scale==1.f ? 0u : logical_w*8u};
+        std::array<EffectPerspectiveVertex,3> vertices;
+        for(unsigned i=0;i<3;++i) {
+            const auto idx=indices[i],color_idx=smooth ? idx : indices[2];
+            const auto &key=morph.perspective->points[idx];
+            const auto base=triangle_vertex(from,setup,i);
+            vertices[i]={key.numerator,base.z,chart,base.s,base.t,base.q,base.fog,setup,
+                {from.vertices[color_idx].rgba,to.vertices[color_idx].rgba},key.weights};
         }
         return vertices;
     }

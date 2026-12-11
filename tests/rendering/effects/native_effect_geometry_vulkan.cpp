@@ -19,13 +19,14 @@ constexpr std::int64_t tick=scene_source::nominal_tick_ns;
 constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
 void need(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 
-Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77,float top=8,float stretch=0,std::uint32_t tint=0x806040c0u,unsigned depth_offset=0,std::int64_t period=tick) {
+Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77,float top=8,float stretch=0,std::uint32_t tint=0x806040c0u,unsigned depth_offset=0,std::int64_t period=tick,float homogeneous_w=1.f,bool zero_depth=false) {
     Draw draw;draw.frame=frame;draw.topology=scene_source::WorldTopology::triangles;draw.count=3;draw.smooth=true;
     const std::array<std::array<float,2>,3> points{{{left,top},{left+12+stretch,top},{left,top+16}}};
     EffectGeometry geometry;geometry.owner=owner;geometry.lifetime=1;geometry.time={1,std::int64_t(frame-1)*period};geometry.projector=identity;
     for(unsigned i=0;i<3;++i) {
-        draw.vertices[i]={unsigned(points[i][0]*16),unsigned(points[i][1]*16),400u+100u*i+depth_offset,tint};
-        geometry.positions[i]={points[i][0],points[i][1],float(draw.vertices[i].z),1};
+        draw.vertices[i]={unsigned(points[i][0]*16),unsigned(points[i][1]*16),zero_depth ? 0u : 400u+100u*i+depth_offset,tint};
+        geometry.positions[i]={points[i][0]*homogeneous_w,points[i][1]*homogeneous_w,
+            float(draw.vertices[i].z)*homogeneous_w,homogeneous_w};
     }
     publish_effect_geometry(draw,std::move(geometry));return draw;
 }
@@ -266,6 +267,32 @@ void gpu_morph_reuses_key_pair() {
     }
 }
 
+void gpu_perspective_reuses_homogeneous_keys() {
+    constexpr std::int64_t interval=4000000;
+    const auto first=source(1,8,0x1302,8,0,0x806040c0u,0,interval,1.f,true);
+    const auto last=source(2,22,0x1302,11,8,0x806040c0u,0,interval,2.f,true);
+    const auto scene=admit(first,true,false,false,6);
+    OwnedScene::RasterStats initial{};
+    const auto start=render(scene,0,&initial);
+    need(initial.effect_perspective_shapes==1 && initial.effect_upload_bytes==3*sizeof(EffectPerspectiveVertex),
+        "changing W selects one resident rational key pair");
+    const auto page=scene->effect_upload->pages.front();
+    for(unsigned i=1;i<=4;++i) {
+        OwnedScene::RasterStats stats{};
+        const auto actual=render(scene,interval*i/4,&stats);
+        need(scene->effect_upload->pages.front()==page && stats.effect_perspective_shapes==1 &&
+             !stats.effect_upload_bytes,"perspective motion changes phase without a new vertex upload");
+        auto reference=first;
+        const double t=double(i)/4.,q=1./(1.+t);
+        for(unsigned j=0;j<3;++j) {
+            reference.vertices[j].x=std::uint32_t(std::trunc((double(first.vertices[j].x)*(1.-t)+double(last.vertices[j].x)*2.*t)*q));
+            reference.vertices[j].y=std::uint32_t(std::trunc((double(first.vertices[j].y)*(1.-t)+double(last.vertices[j].y)*2.*t)*q));
+        }
+        need(actual.pixels!=start.pixels && actual.pixels==render(admit(reference,false,false,false,6),0).pixels,
+            "rational GPU sample agrees with independently projected RGBA/D32");
+    }
+}
+
 void segmented_effect_upload() {
     // All but the last effect keep the same selected vertices at the next
     // source publication. The last effect moves outside the first page.
@@ -476,7 +503,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

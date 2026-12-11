@@ -401,12 +401,13 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     const auto vertex=world ? "vs_world" :
         l.ct24_sprite || l.ct24_depth_sprite || l.surface_rgb ? "vs_ct24_sprite" :
         solid_screen ? "vs_solid_screen" : l.reads_fork_alpha ? "vs_ct24_fork" :
+        l.perspective_effect ? (fragment_depth ? "vs_depth_perspective" : "vs_perspective") :
         l.morphed_effect ? (fragment_depth ? "vs_depth_morphed" : "vs_morphed") :
         l.translated_effect ? (fragment_depth ? "vs_depth_translated" : "vs_translated") :
         fragment_depth ? "vs_depth" : "vs";
     const auto layout=local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
-    auto d=raster_descriptor(layout,vertex,{world ? &world_stream : l.morphed_effect ? &effect_morph_stream : &screen_stream,1},fs,&ds);
+    auto d=raster_descriptor(layout,vertex,{world ? &world_stream : l.perspective_effect ? &effect_perspective_stream : l.morphed_effect ? &effect_morph_stream : &screen_stream,1},fs,&ds);
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
     if (stock) fs.entryPoint=sv(stock_fragment(fragment));

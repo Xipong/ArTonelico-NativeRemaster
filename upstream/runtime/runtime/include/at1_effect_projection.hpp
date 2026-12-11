@@ -35,6 +35,26 @@ inline EffectProjectedPoint quantize_effect_clip(const scene_source::Vector &cli
     return {std::uint32_t(x),std::uint32_t(y),std::uint32_t(std::int32_t(z)),clip[3],true};
 }
 
+// A rational GPU key pair uses a common positive homogeneous weight for
+// each endpoint. Keep a full 32-bit weighted numerator instead of rounding
+// the projected endpoint to its authored 12.4 code before interpolation.
+struct EffectPerspectiveKeys {
+    struct Point {
+        std::array<std::uint32_t,4> numerator{}; // X0,Y0,X1,Y1
+        std::uint32_t weights{}; // two positive uint16 denominators
+        bool operator==(const Point &) const = default;
+    };
+    std::array<Point,4> points{};
+    bool operator==(const EffectPerspectiveKeys &) const = default;
+};
+
+inline std::uint32_t effect_rational_component(std::uint32_t a,std::uint32_t b,std::uint32_t weights,
+                                                std::uint32_t phase) noexcept {
+    const auto left=65536u-phase;
+    const auto denominator=(weights&65535u)*left+(weights>>16u)*phase;
+    return std::uint32_t((std::uint64_t(a)*left+std::uint64_t(b)*phase)/denominator);
+}
+
 // Consecutive ribbon/strip triangles share their actual homogeneous points.
 // Cache the pure projection including division and quantization, rather than
 // the effect owner: color, UV, generation and material can differ at a shared

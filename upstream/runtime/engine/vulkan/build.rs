@@ -397,6 +397,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("screen.vert", &["AT1_SCREEN_MORPHED"]),
         shader("vs_depth_morphed", "screen_depth_morphed.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_MORPHED"]),
+        shader("vs_perspective", "screen_perspective.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_PERSPECTIVE"]),
+        shader("vs_depth_perspective", "screen_depth_perspective.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_PERSPECTIVE"]),
         shader("vs_field", "screen_field.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_FIELD"]),
         shader("vs_ct24_sprite", "ct24_sprite.vert", SCREEN_TRANSFORM),

@@ -872,6 +872,11 @@ class SceneSampler {
         bool initialized{},used{};
     };
     Samples<std::shared_ptr<const screen_source::EffectSegment>,ProjectionProgram> effect_programs_;
+    struct PerspectiveProgram {
+        std::shared_ptr<const screen_source::EffectPerspectiveKeys> value;
+        bool initialized{},used{};
+    };
+    Samples<std::shared_ptr<const screen_source::EffectSegment>,PerspectiveProgram> effect_perspectives_;
     Samples<std::shared_ptr<const ActorCurve>,Timed<ActorSegment::Sample>> actors_;
     using Animation=scene_source::WorldAnimation;
     struct SampledAnimation {
@@ -918,13 +923,13 @@ public:
         history_=scene_history;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
-        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();
+        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
         effect_points.reset();effect_prepared_points=0;
     }
     void reset() {
         cameras.reset();effect_projectors.reset();
         actors_.reset();animations_.reset();skins_.reset();
-        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();
+        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
         effect_points.reset();effect_prepared_points=0;
     }
 
@@ -964,6 +969,18 @@ public:
         }
         entry.used=true;
         return entry.value.get();
+    }
+
+    template<class Build>
+    std::shared_ptr<const screen_source::EffectPerspectiveKeys> effect_perspective(
+        const std::shared_ptr<const screen_source::EffectSegment> &segment,Build build) {
+        auto &entry=effect_perspectives_.get(segment);
+        if(!entry.initialized) {
+            if(auto value=build())entry.value=std::make_shared<const screen_source::EffectPerspectiveKeys>(*value);
+            entry.initialized=true;
+        }
+        entry.used=true;
+        return entry.value;
     }
 
     template<class Build>
