@@ -32,7 +32,7 @@ RAM/шрифт, завершение хост-запроса и Present ACK — 
 После подготовки Vulkan SDK по [portable validation](portable-validation.md):
 
 ```sh
-python tests/rendering/presentation/run_native_motion_prefix_vulkan.py retained-pointer-geometry
+python tests/rendering/presentation/run_native_motion_prefix_vulkan.py retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide
 ```
 
 Проверяются реальные выбранные GPU-пиксели, связанная с ними immutable
@@ -40,7 +40,24 @@ geometry и доставка клика по заранее известной �
 повторно использованных кадров, eviction истории, depth-only fork,
 неполный draw, новое RGB-изображение и восстановление нового источника.
 Старый клик не должен переживать потерю авторитета картинки.
-Проверка offscreen Vulkan не заменяет настоящий WSI Present.
+Сценарии scheduled-pointer-geometry и scheduled-pointer-wide проводят обычный
+GPU draw, публикацию source и production present_scheduled_picture через
+SurfaceWorker и collect_display. Проверяется ACK, реально полученный от
+native_pointer_presented, а также пиксели drawable и последующий клик.
+Первый сценарий сдвигает часы перед отложенным flush; второй рисует кнопку
+за исходным scissor 4:3, но внутри широкого viewport. Повторный Present,
+замена pending source и кадр без proof проверяют lifetime. WSI здесь
+синтетический, EE-потребитель изолирован: настоящий Windows PLAYER не заменён.
+
+## Диагностика настоящего PLAYER
+
+Установите `AT1_POINTER_TRACE=1` перед запуском. В журнале будут
+`[at1-pointer-ee-submit]`, `[at1-pointer-render]`, `[at1-pointer-present]`,
+`[at1-pointer-ee-ack]` и `[at1-pointer-click]`. Сопоставьте frame/source,
+owner, epoch, viewport revision и geometry. Нулевой geometry при видимых
+пикселях, несовпадение roster/expected или несовпадающий ACK локализуют
+потерю авторитета картинки. Сбор диагностики выключен по умолчанию;
+не используйте его для замеров производительности.
 
 ## С оригинальными AOT-потребителями
 
@@ -67,5 +84,6 @@ WSI требуют дополнительных системных сценар�
 узкие проверки заменёнными, пока не выполнен новый эквивалентный маршрут.
 
 CI требует code-driven settings в source-only acceptance и включает
-retained-pointer-geometry в motion-prefix Vulkan. Не засчитывайте skipped
+retained-pointer-geometry, scheduled-pointer-geometry и scheduled-pointer-wide
+в обычный PR smoke и полный motion-prefix Vulkan. Не засчитывайте skipped
 retail cases как покрытие игры.
