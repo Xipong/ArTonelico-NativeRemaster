@@ -48,6 +48,7 @@ RUNTIME = CORE + (
     "tests/rendering/textures/test_native_image_resources.py",
     "tests/rendering/textures/test_native_image_views.py",
     "tests/rendering/textures/test_native_texture_program.py",
+    "tests/rendering/textures/test_texture_overrides.py::TextureOverrides::test_source_publications_retain_catalog_and_reject_shapes_before_lookup",
     "tests/rendering/materials/test_source_material_program.py",
     "tests/runtime/test_native_movie_stream.py::test_unbound_layout_cannot_enable_movie_route",
     "tests/rendering/presentation/test_native_display_control.py::test_source_draws",

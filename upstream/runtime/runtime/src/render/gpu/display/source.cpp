@@ -54,7 +54,8 @@ bool hd_material_tracking() {
 
 void hd_bind_sources() {
     // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
-    g_hd.bind_sources(source_material_trace() || g_hd.source_keys()?at1::resources::source_catalog.lease():nullptr);
+    if(source_material_trace() || g_hd.source_keys())g_hd.refresh_sources();
+    else g_hd.bind_sources(nullptr);
 }
 
 at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
@@ -837,8 +838,8 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
         ((draw.setup[7]>>8)&2u) && (draw.setup[14]<=2 || draw.setup[14]==0x0au)) {
         draw.static_texture=bool(draw.native_image);
     }
+    if(draw.native_image && g_hd.source_keys())g_hd.refresh_sources();
     if (draw.native_image && g_hd.may_replace(material.tex0)) try {
-        if (g_hd.source_keys()) g_hd.bind_sources(at1::resources::source_catalog.lease());
         const at1::hd::Request request{material.tex0,state.texa,material.clamp,
             ((material.tex1>>2)&7u)!=0 && ((material.tex1>>6)&7u)>=2};
         if (auto image=g_hd.lookup_native(request,draw.native_image)) {
