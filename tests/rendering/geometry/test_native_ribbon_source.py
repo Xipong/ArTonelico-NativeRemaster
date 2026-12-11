@@ -22,11 +22,15 @@ def ribbon(tmp_path_factory):
         lines += dispatch_body(kind if kind!="native" else "native_aot", body, 'ribbon')
     helper=(Path(raw)/'unit_0090.cpp').read_text()
     lines += dispatch_body('identity_helper',stage.source_block(helper,0x341f68,0x341f90),'ribbon identity')
+    leaf=(Path(raw)/'unit_0004.cpp').read_text()
+    screen=planned_sources(raw,elf,('screen',))
+    for name,text in (('raw_cap',leaf),('native_cap',screen['unit_0004.cpp'])):
+        lines += dispatch_body(name,stage.source_block(text,0x111b00,0x111d2c),'ribbon cap')
     (folder/'ribbon_oracle.inc').write_text('\n'.join(lines)+'\n')
     binary=folder/'native-ribbon'
     return build_probe(binary, elf, Path(__file__).with_name('native_ribbon_source_cpu.cpp'), timeout=180)
 
 
-@pytest.mark.parametrize('case',['geometry','resources','suspend','guards','temporal','lifetime'])
+@pytest.mark.parametrize('case',['geometry','resources','suspend','guards','temporal','lifetime','caps'])
 def test_native_ribbon_source(ribbon,case):
     check_case(ribbon, case, timeout=60)

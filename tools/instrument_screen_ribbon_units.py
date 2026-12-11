@@ -78,8 +78,8 @@ def instrument_unit(name,text,elf):
     require_retail_elf(elf)
     old=block(text)
     changed=old.replace('L_002F2944:\n','L_002F2944:\n    ps2::ribbon_source::enter(c);\n',1)
-    changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 1024u',1)
-    changed=changed.replace('c.r[29].w[0] + 672u','c.r[29].w[0] + 1024u',1)
+    changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 1152u',1)
+    changed=changed.replace('c.r[29].w[0] + 672u','c.r[29].w[0] + 1152u',1)
     expired='    { const bool t = 0ull == 0ull; st32((c.r[5].w[0]), 0u);  if (t) { goto L_002F380C; } }'
     if changed.count(expired)!=1:raise ValueError('ribbon expiration author changed')
     changed=changed.replace(expired,'    ps2::ribbon_source::retired(c.r[5].w[0]);\n'+expired,1)

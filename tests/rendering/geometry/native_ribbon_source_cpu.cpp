@@ -1,6 +1,7 @@
 #include "../../fixtures/retail_ee_image.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
 #include "at1_ribbon_source.hpp"
+#include "at1_screen_record_source.hpp"
 #include "../../native_image_source_fixture.hpp"
 #include <array>
 #include <cstdio>
@@ -15,11 +16,13 @@ constexpr unsigned image_index=12,descriptor=0xadeae0+320*image_index,recipe=0x4
 struct Call {unsigned pc;std::array<unsigned,8> args{};std::array<unsigned,40> cap{};bool operator==(const Call&)const=default;};
 std::vector<Call> calls;
 std::vector<screen_source::Draw> draws;
+std::vector<screen_source::Draw> caps;
 unsigned suspend_at{},random_state{},flushes{},checks{},cases{},yield_count{};
 bool native_mode{},accept=true,yield_all{};
+bool execute_caps{},publishing_caps{};
 std::uint64_t clock_cycles{},source_frame{};
 void check(bool value,const char *why) {++checks;if(!value)throw std::runtime_error(why);}
-bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
+bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;(publishing_caps?caps:draws).push_back(draw);return true;}
 void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
@@ -45,7 +48,7 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     unsigned pc{};
     if(unit==3)switch(entry){case 225:pc=0x10e490;break;case 229:pc=0x10e6b8;break;
         case 227:pc=0x10e5ec;break;case 175:pc=0x10d954;break;case 92:pc=0x10cbd4;break;
-        case 108:pc=0x10cd80;break;case 86:pc=0x10cb58;break;}
+        case 108:pc=0x10cd80;break;case 86:pc=0x10cb58;break;case 209:pc=0x10e194;break;}
     else if(unit==0xb5 && entry==181)pc=0x3d5f00;
     else if(unit==0x20 && entry==207)pc=0x182c10;
     else if(unit==0x0e && entry==19)pc=0x138374;
@@ -57,15 +60,35 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     check(pc!=0,"unexpected source ribbon callback");
     Call call;call.pc=pc;
     unsigned nargs=pc==0x10e490?8:pc==0x10e6b8?4:pc==0x10e5ec?3:
-        pc==0x3d5f00?0:pc==0x182c10 || pc==0x10d954 || pc==0x10cbd4 || pc==0x10cd80 || pc==0x111b00?2:1;
+        pc==0x3d5f00?0:pc==0x182c10 || pc==0x10d954 || pc==0x10cbd4 || pc==0x10cd80 || pc==0x111b00 || pc==0x10e194?2:1;
     for(unsigned i=0;i<nargs;++i)call.args[i]=c.r[4+i].w[0];
     if(pc==0x111b00) {
         for(unsigned i=0;i<40;++i)call.cap[i]=ld32(c.r[5].w[0]+4*i);
         call.args[1]=0; // the enlarged native stack preserves the same record values
     }
     calls.push_back(call);
+    if(pc==0x111b00 && execute_caps) {
+        const auto cursor=ld32(display),count=ld32(display+48);constexpr unsigned cap_output=output+0x10000;
+        if(!native_mode)st32(display,cap_output);
+        publishing_caps=true;(native_mode?native_cap:raw_cap)(c,0x111b00,depth);publishing_caps=false;
+        if(!native_mode) {
+            screen_source::Draw draw;const auto primitive=unsigned(ld64(cap_output)>>47)&2047u;
+            draw.count=4;draw.topology=scene_source::WorldTopology(primitive&7u);draw.smooth=primitive&8u;
+            draw.textured=primitive&16u;draw.fog=primitive&32u;draw.blend=primitive&64u;
+            draw.antialias=primitive&128u;draw.fixed_uv=primitive&256u;draw.context=primitive>>9&1u;
+            draw.texture.tex0=ld64(cap_output+32)&scene_source::material_texture_fields;
+            for(unsigned i=0;i<4;++i) {
+                auto &v=draw.vertices[i];const auto at=cap_output+64+32*i;
+                v.rgba=projected_source::color(cap_output+16);v.u=ld32(at-16)&16383u;v.v=ld32(at-12)&16383u;
+                v.x=ld32(at)&65535u;v.y=ld32(at+4)&65535u;v.z=ld32(at+8);
+            }
+            caps.push_back(draw);st32(display,cursor);st32(display+48,count);
+        }
+        return;
+    }
     if(pc==0x3d5f00){random_state=random_state*1664525u+1013904223u;set32(c.r[2],random_state&0x7fffffffu);}
     if(pc==0x138374)st64(object+1968,ld64(object+1968)^0x80u);
+    if(pc==0x10e194)st32(0xc26534,c.r[5].w[0]);
     if(native_mode)native_image_fixture::complete(pc,descriptor);
     else if(pc==0x10cbd4)st32(descriptor,0x2000);
     else if(pc==0x10cd80)st32(descriptor+4,0x2800);
@@ -77,7 +100,7 @@ void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f
 Cpu seed(unsigned variation,bool native_execution,unsigned resource=0) {
     ++scene_source::visual_epoch;clock_cycles=kEeClock/60;source_frame=1;
     at1::hud_source::frame_provider.store(+[]()->std::uint64_t{return source_frame;});
-    calls.clear();draws.clear();accept=true;suspend_at=0;random_state=0x12345678;flushes=0;yield_all=false;
+    calls.clear();draws.clear();caps.clear();execute_caps=publishing_caps=false;accept=true;suspend_at=0;random_state=0x12345678;flushes=0;yield_all=false;
     native_mode=native_execution;
     std::memset(PS2_RAM+object,0,8192);std::memset(PS2_RAM+context,0,2048);
     std::memset(PS2_RAM+output,0xa5,0x20000);std::memset(PS2_RAM+stack-4096,0x6a,4096);
@@ -236,6 +259,47 @@ void temporal_case() {
     check(screen_source::sample_effect(*first[0].effect_geometry,second_time).vertices==second_endpoint,
           "retired ribbon lost its immutable publication");
 }
+void caps_case() {
+    auto c=seed(15,false);execute_caps=true;raw(c,0x2f2944);
+    const auto expected=caps;const auto expected_calls=native_image_fixture::source_calls(calls);
+    check(expected.size()==2,"retail ribbon cap fixture did not create both endpoints");
+    c=seed(15,true);execute_caps=true;ribbon_source::born(object);native(c,0x2f2944);
+    check(caps.size()==2 && calls==expected_calls,"native cap changed resource callback order");
+    for(unsigned i=0;i<2;++i) {
+        const auto &a=expected[i],&b=caps[i];
+        check(a.vertices==b.vertices && a.topology==b.topology && a.texture.tex0==b.texture.tex0 &&
+              a.fixed_uv==b.fixed_uv && a.smooth==b.smooth && a.fog==b.fog && a.blend==b.blend,
+              "native cap changed the real record writer's output");
+        check(b.effect_geometry && b.effect_geometry->camera,"cap record lost its authored ribbon geometry");
+    }
+    const auto first=caps;const auto t0=first[0].effect_geometry->time.time_ns;
+    const auto advance=[&] {
+        caps.clear();draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+        for(unsigned i=0;i<60;++i)putf(object+48+16*i,std::bit_cast<float>(ld32(object+48+16*i))+32.f);
+        putf(object+1984,std::bit_cast<float>(ld32(object+1984))+32.f);
+        set32(c.r[4],context);set32(c.r[5],object);set32(c.r[29],stack);set32(c.r[31],returned);c.budget=100000000;
+        native(c,0x2f2944);check(caps.size()==2,"cap continuity fixture changed topology");
+    };
+    advance();const auto second=caps;const auto t1=second[0].effect_geometry->time.time_ns;
+    bool moved{};
+    for(unsigned i=0;i<2;++i) {
+        const auto start=screen_source::sample_effect(*first[i].effect_geometry,t0);
+        const auto end=screen_source::sample_effect(*first[i].effect_geometry,t1);
+        const auto middle=screen_source::sample_effect(*first[i].effect_geometry,(t0+t1)/2);
+        check(start.vertices==first[i].vertices && end.vertices==second[i].vertices,"cap sampling changed authored endpoints");
+        for(unsigned j=0;j<4;++j) {
+            check(std::abs(double(middle.vertices[j].x)-(double(first[i].vertices[j].x)+second[i].vertices[j].x)*.5)<=2,
+                  "ribbon cap remained pinned to source ticks");
+            moved|=middle.vertices[j].x!=first[i].vertices[j].x && middle.vertices[j].x!=second[i].vertices[j].x;
+        }
+    }
+    check(moved,"ribbon cap did not sample intermediate motion");ribbon_source::born(object);advance();
+    for(unsigned i=0;i<2;++i) {
+        check(screen_source::sample_effect(*caps[i].effect_geometry,t1+1).vertices==caps[i].vertices,"rebound ribbon cap blended into its previous lifetime");
+        check(screen_source::sample_effect(*first[i].effect_geometry,t1).vertices==second[i].vertices,"retired cap lost immutable source geometry");
+    }
+    unchanged_output(15);
+}
 void resources_case(){
     for(unsigned i=0;i<16;++i)compare(13,i);
     for(unsigned alias:{2u,3u,4u}) {
@@ -297,7 +361,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string test=argv[2];
-        if(test=="geometry")geometry_case();else if(test=="lifetime")lifetime_case();else if(test=="temporal")temporal_case();else if(test=="resources")resources_case();
+        if(test=="geometry")geometry_case();else if(test=="caps")caps_case();else if(test=="lifetime")lifetime_case();else if(test=="temporal")temporal_case();else if(test=="resources")resources_case();
         else if(test=="suspend")suspend_case();else if(test=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s: %u scenarios, %u checks, %u loop checkpoints\n",test.c_str(),cases,checks,yield_count);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}

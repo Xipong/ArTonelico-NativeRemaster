@@ -12,8 +12,8 @@ namespace ps2::ribbon_source {
 // Two completed source pairs live in its EE stack frame, so ordinary CPU/RAM
 // checkpoints own every value across resource callbacks and loop preemption.
 // These are native Vertex fields, with no tag, register list or output cursor.
-inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=1024;
-inline constexpr unsigned projector_at=832,positions_at=896,model_at=960;
+inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=1152;
+inline constexpr unsigned projector_at=832,positions_at=896,model_at=960,caps_at=1024,camera_token_at=664;
 
 inline void authenticate() {
     if (!source_witness::matches<source_witness::Proof::ribbon_source>())
@@ -65,16 +65,53 @@ inline void attributes(Cpu &c) {
         st32(at+12,rgba);st32(at+16,0);st32(at+20,0);st32(at+36,255);
     }
 }
+struct CameraBinding {
+    std::optional<effect_camera::Binding> binding;
+    scene_source::Matrix projector{};
+    std::uint64_t token{},ram{},epoch{},world{};
+    bool identity{};
+};
+inline const CameraBinding &camera_binding(unsigned stack) {
+    static CameraBinding cached;
+    const auto token=ld64(stack+camera_token_at),world=scene_source::world_epoch.load(std::memory_order_relaxed);
+    if(cached.token!=token || cached.ram!=source_memory_revision::ram_generation ||
+       cached.epoch!=scene_source::visual_epoch || cached.world!=world) {
+        cached={};cached.token=token;cached.ram=source_memory_revision::ram_generation;
+        cached.epoch=scene_source::visual_epoch;cached.world=world;
+        const auto projector=strip_math::matrix(stack+projector_at),model=strip_math::matrix(stack+model_at);
+        cached.binding=effect_camera::capture(ld32(stack+544),projector,model);
+        if(cached.binding) {
+            cached.projector=std::bit_cast<scene_source::Matrix>(strip_math::compose(
+                std::bit_cast<effect_math::Mat>(cached.binding->source.projection),
+                std::bit_cast<effect_math::Mat>(cached.binding->source.view)));
+            effect_math::Mat identity{};for(unsigned i=0;i<4;++i)identity[i][i]=fp::kOne;
+            cached.identity=model==identity;
+        }
+    }
+    return cached;
+}
 inline void capture_projection(Cpu &c,unsigned source) {
     strip_math::store(c.r[29].w[0]+projector_at,strip_math::matrix(source));
     const auto context=ld32(c.r[29].w[0]+544);
     strip_math::store(c.r[29].w[0]+model_at,strip_math::matrix(context+16));
+    // Verify the known camera once for this author invocation. A source token
+    // lives in the original frame's unused alignment padding; the optional
+    // binding is rebuilt after RAM replacement and never owns game state.
+    static std::uint64_t serial{};
+    if(serial==UINT64_MAX)throw std::runtime_error("Ribbon camera source token exhausted");
+    st64(c.r[29].w[0]+camera_token_at,++serial);(void)camera_binding(c.r[29].w[0]);
 }
 inline effect_math::Projected project(const Cpu &c,unsigned source) {
     return effect_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),strip_math::vector(source));
 }
 inline void project_to(const Cpu &c,unsigned destination,unsigned source) {
     strip_math::store(destination,project(c,source).integer);
+    const auto stack=ram_address::offset(c.r[29].w[0]),record=ram_address::offset(c.r[11].w[0]);
+    const auto side=record==stack+176 ? 0u : record==stack+336 ? 1u : 2u;
+    const auto offset=ram_address::offset(destination)-record;
+    if(side>=2 || offset<32 || offset>128 || (offset&31u))
+        throw std::runtime_error("Invalid ribbon cap source point");
+    strip_math::store(stack+caps_at+64*side+16*(offset/32-1),strip_math::vector(source));
 }
 inline void projected(Cpu &c,unsigned side,unsigned source) {
     const auto at=slot(c,2+side);
@@ -84,6 +121,35 @@ inline void projected(Cpu &c,unsigned side,unsigned source) {
     st32(at+4,value.integer[1]&65535u);
     st32(at+8,value.integer[2]&0xffffffu);
     strip_math::store(c.r[29].w[0]+positions_at+16*(2+side),point);
+}
+inline screen_source::EffectGeometry geometry(unsigned stack,unsigned object,unsigned positions,std::uint64_t part,
+                                               screen_source::EffectKey::Depth depth) {
+    screen_source::EffectGeometry value;
+    const auto projector=strip_math::matrix(stack+projector_at),model=strip_math::matrix(stack+model_at);
+    value.projector=std::bit_cast<scene_source::Matrix>(projector);
+    for(unsigned i=0;i<4;++i)value.positions[i]=effect_math::to_float(strip_math::vector(positions+16*i));
+    const auto &camera=camera_binding(stack);
+    if(camera.binding) {
+        value.source_camera=camera.binding->source;value.camera=camera.binding->visual;value.projector=camera.projector;
+        if(!camera.identity)for(unsigned i=0;i<4;++i)
+            value.positions[i]=effect_math::to_float(effect_math::transform(model,effect_math::from_float(value.positions[i])));
+    }
+    value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+    value.owner=owner(object);value.lifetime=screen_source::effect_lifetime::current(value.owner);
+    value.part=part;value.depth=depth;return value;
+}
+// The shared record writer keeps its real resource callbacks and 48-byte EE
+// frame. Its saved return authenticates this exact ribbon call; the source
+// operand must name that caller's cap record. All numerical data survives in
+// the same EE image, including a checkpoint inside a resource callback.
+inline void attach_cap(Cpu &c,unsigned source,screen_source::Draw &draw) {
+    const auto leaf=ram_address::offset(c.r[29].w[0]);
+    if(!leaf || leaf>kRamSize-frame_bytes-48)return;
+    const auto caller=ld32(leaf+32),side=caller==0x2f37e4u ? 0u : caller==0x2f3800u ? 1u : 2u;
+    if(side>=2 || source!=leaf+48+(side ? 336 : 176))return;
+    authenticate();const auto stack=leaf+48,object=address(ld32(leaf+24),2084);
+    screen_source::publish_effect_geometry(draw,geometry(stack,object,stack+caps_at+64*side,
+        (std::uint64_t(1)<<63)|side,screen_source::EffectKey::Depth::integer));
 }
 inline void complete_pair(Cpu &c) {
     authenticate();
@@ -95,24 +161,8 @@ inline void complete_pair(Cpu &c) {
         for(unsigned i=0;i<4;++i)draw.vertices[i]=read(c,i);
         const auto record=address(ld32(c.r[29].w[0]+552),20);
         screen_source::bind_texture(draw,unsigned(std::int32_t(std::int16_t(ld16(record)))));
-        screen_source::EffectGeometry geometry;
-        const auto projector=strip_math::matrix(c.r[29].w[0]+projector_at);
-        const auto model=strip_math::matrix(c.r[29].w[0]+model_at);
-        geometry.projector=std::bit_cast<scene_source::Matrix>(projector);
-        for(unsigned i=0;i<4;++i)
-            geometry.positions[i]=effect_math::to_float(strip_math::vector(c.r[29].w[0]+positions_at+16*i));
-        if(const auto camera=effect_camera::capture(ld32(c.r[29].w[0]+544),projector,model)) {
-            geometry.source_camera=camera->source;geometry.camera=camera->visual;
-            geometry.projector=std::bit_cast<scene_source::Matrix>(strip_math::compose(
-                std::bit_cast<effect_math::Mat>(camera->source.projection),std::bit_cast<effect_math::Mat>(camera->source.view)));
-            for(unsigned i=0;i<4;++i)
-                geometry.positions[i]=effect_math::to_float(effect_math::transform(model,effect_math::from_float(geometry.positions[i])));
-        }
-        geometry.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-        geometry.owner=owner(c.r[17].w[0]);geometry.lifetime=screen_source::effect_lifetime::current(geometry.owner);
-        geometry.part=(std::uint64_t(ld32(c.r[29].w[0]+548))<<32)|c.r[16].w[0];
-        geometry.depth=screen_source::EffectKey::Depth::integer24;
-        screen_source::publish_effect_geometry(draw,std::move(geometry));
+        screen_source::publish_effect_geometry(draw,geometry(c.r[29].w[0],c.r[17].w[0],c.r[29].w[0]+positions_at,
+            (std::uint64_t(ld32(c.r[29].w[0]+548))<<32)|c.r[16].w[0],screen_source::EffectKey::Depth::integer24));
         const auto submit=screen_source::submit.load(std::memory_order_acquire);
         if(!submit || !submit(c,draw))throw std::runtime_error("Ribbon draw was not accepted");
     }
