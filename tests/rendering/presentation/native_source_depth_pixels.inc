@@ -249,6 +249,72 @@ void latest_color(bool strict) {
     std::puts("PASS latest source color: independent Z demand, full replacement, COW, retirement and failed private RGBA initialization");
 }
 
+void lifetime() {
+    initialize(PSMCT24,w,h,PSMZ16S);
+    {
+        constexpr unsigned width=w+24;
+        auto bank=make_gen(width,h,width,h);
+        auto encoder=at1VkBeginEncoding(g_device);clear(encoder,*bank,poison);submit(encoder);fence();
+        auto scene=recipe(4,width,h);
+        const std::weak_ptr<const OwnedScene> history=scene;
+        bank->defer_visual(std::move(scene));
+        const auto depth=bank->depth_owner,color=bank->color_storage;
+        LV.retired.push_back(std::move(bank));
+        hw::scene_visual_reset();
+        need(history.expired(),"a source epoch reset must release its unread depth recipe");
+        encoder=at1VkBeginEncoding(g_device);
+        BattleGpuWork work;
+        {output::Measure measure;materialize_shared_depth(encoder,*depth);work=measure.work;}
+        const auto actual=read(encoder,color.get(),depth->texture,width,h,depth->integer);
+        need(!work.direct_draws && std::ranges::all_of(actual.color,[](auto value){return value==poison;}) &&
+             std::ranges::all_of(actual.exact,[](auto value){return value==0;}) &&
+             std::ranges::all_of(actual.depth,[](auto value){return value==0.f;}),
+             "reset must not reconstruct the preceding source epoch into retained physical planes");
+    }
+    {
+        constexpr unsigned width=w+32;
+        auto bank=make_gen(width,h,width,h);
+        auto encoder=at1VkBeginEncoding(g_device);clear(encoder,*bank,poison);submit(encoder);fence();
+        auto scene=recipe(4,width,h);
+        const std::weak_ptr<const OwnedScene> history=scene;
+        bank->defer_visual(std::move(scene));
+        LV.retired.push_back(std::move(bank));
+        hw::scene_submitted();
+        need(history.expired(),"unobserved recycled depth must not retain an author recipe outside its backing budget");
+        auto reused=make_gen(width,h,width,h);
+        encoder=at1VkBeginEncoding(g_device);
+        BattleGpuWork work;
+        {output::Measure measure;materialize_shared_depth(encoder,*reused->depth_owner);work=measure.work;}
+        const auto actual=read_exact_planes(encoder,*reused,width,h);
+        need(!work.direct_draws && std::ranges::all_of(actual.exact,[](auto value){return value==0;}) &&
+             std::ranges::all_of(actual.depth,[](auto value){return value==0.f;}),
+             "recycled backing must not inherit the retired generation's pending depth value");
+    }
+    {
+        constexpr unsigned width=w+40;
+        auto bank=make_gen(width,h,width,h);
+        auto encoder=at1VkBeginEncoding(g_device);clear(encoder,*bank,poison);submit(encoder);fence();
+        auto scene=recipe(5,width,h);
+        const std::weak_ptr<const OwnedScene> history=scene;
+        bank->defer_visual(std::move(scene));
+        const auto depth=bank->depth_owner,color=bank->color_storage;
+        LV.retired.push_back(std::move(bank));
+        hw::scene_submitted();
+        need(!history.expired(),"an independent depth lease must retain its producer after color retirement");
+        encoder=at1VkBeginEncoding(g_device);
+        materialize_shared_depth(encoder,*depth);
+        depth->ensure_integer(encoder,width,h,depth->texture);
+        const auto actual=read(encoder,color.get(),depth->texture,width,h,depth->integer);
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<width;++x) {
+            const auto at=y*width+x,z=raw(5,x,y,width,h);
+            need(actual.color[at]==poison && actual.exact[at]==z && actual.depth[at]==z*depth_unit,
+                 "a live depth lease lost its producer or repainted a retired source color");
+        }
+        need(history.expired(),"the consumed independent depth recipe must release its source operands");
+    }
+    std::puts("PASS source depth lifetime: reset, unobserved backing reuse and independent live readers own exactly their recipes");
+}
+
 void demand(bool strict) {
     initialize(PSMCT24,w,h,PSMZ16S);
     std::array<std::unique_ptr<Gen>,count> banks;
