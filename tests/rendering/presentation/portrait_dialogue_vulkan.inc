@@ -646,6 +646,7 @@ void scheduled_pointer_geometry_pixels(bool wide=false) {
 
     native_scene_extent(unsigned(width),unsigned(height),640,448,wide,aspect);
     auto s=state(0,PSMCT24,640,448);
+    s.ctx[0].frame=0x10a0000ull;
     s.ctx[0].xyoffset=1728*16ull|(1824*16ull<<32);
     initialize_fixture_target(s);
     const auto draw=[&](unsigned frame,bool pointer) {
