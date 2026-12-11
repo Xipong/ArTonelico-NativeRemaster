@@ -4,6 +4,7 @@
 #include "ps2/state.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <cstdio>
 #include <limits>
@@ -60,7 +61,14 @@ bool owned_texture_call(const Cpu &c) {
 }
 }
 std::size_t Session::pending_count() const {
-    return std::count_if(pending_.begin(),pending_.end(),[](auto &p){return p.frame!=0;});
+    return std::popcount(occupied_);
+}
+std::size_t Session::pending_index(std::uint32_t frame) const noexcept {
+    for(auto bits=occupied_;bits;bits&=bits-1) {
+        const auto i=std::countr_zero(bits);
+        if(pending_[i].frame==frame)return i;
+    }
+    return pending_.size();
 }
 bool Session::configure(const std::filesystem::path &path,std::string_view boot,std::string &error,
                         const PackageBinding &binding) {
@@ -100,7 +108,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
     if (ready()) error.clear();
     return ready();
 }
-void Session::reset() { pending_={}; active_=installed_; }
+void Session::reset() { pending_={}; occupied_=0; active_=installed_; }
 std::array<char,64> Session::state_binding(std::uint32_t mask) const {
     std::array<char,64> result{};
     if (mask==1) {
@@ -121,15 +129,16 @@ void Session::state(ps2::state::Stream &s, bool restore) {
     s.tag("at1res");
     std::uint32_t active=active_;
     s.pod(active);
-    auto blob=state_binding(active_);
+    auto blob=s.saving() ? state_binding(active_) : std::array<char,64>{};
     s.pod(blob);
     auto pending=pending_;
     for(auto &p:pending) {
         s.pod(p.frame); s.pod(p.name); s.pod(p.out);
         s.pod(p.caller); s.pod(p.ordinal); s.pod(p.name_size);
     }
-    if((active&~installed_) || blob!=state_binding(active))
+    if((active&~installed_) || (s.loading() && blob!=state_binding(active)))
         throw std::runtime_error("AT1RES state requires exact verified boot package");
+    std::uint64_t occupied=0;
     for(std::size_t i=0;i<pending.size();++i) {
         const auto &p=pending[i];
         if(!p.frame) {
@@ -146,10 +155,12 @@ void Session::state(ps2::state::Stream &s, bool restore) {
            !ram(p.name,p.name_size) || overlap(p.out,4,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
            overlap(p.name,p.name_size,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || overlap(p.name,p.name_size,p.out,4))
             throw std::runtime_error("AT1RES malformed pending state");
-        for(std::size_t j=0;j<i;++j) if(pending[j].frame==p.frame)
-            throw std::runtime_error("AT1RES duplicate pending state");
+        for(auto bits=occupied;bits;bits&=bits-1)
+            if(pending[std::countr_zero(bits)].frame==p.frame)
+                throw std::runtime_error("AT1RES duplicate pending state");
+        occupied|=std::uint64_t{1}<<i;
     }
-    if(s.loading() && restore) { pending_=pending; active_=active; }
+    if(s.loading() && restore) { pending_=pending; occupied_=occupied; active_=active; }
 }
 std::uint32_t Session::prepare(Cpu &c) {
     if(!ready()) return 0;
@@ -160,33 +171,34 @@ std::uint32_t Session::prepare(Cpu &c) {
        !ram(sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
        (sp&15) || (out&3) || !ram(out,4) ||
        overlap(out,4,sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes)) return 0;
-    auto empty=pending_.end();
-    for(auto it=pending_.begin();it!=pending_.end();++it) {
-        if(it->frame==sp-kResourceLoader.frame_bytes) throw std::runtime_error("AT1RES duplicate pending stack frame");
-        if(!it->frame) empty=it;
-    }
-    if(empty==pending_.end()) return 0;
+    const auto frame=sp-kResourceLoader.frame_bytes;
+    if(pending_index(frame)!=pending_.size()) throw std::runtime_error("AT1RES duplicate pending stack frame");
+    if(occupied_==UINT64_MAX) return 0;
     // Bounded guest string, then indexed lookup: no O(asset_count) RAM scans.
     if (!ram(n,1)) return 0;
     const auto available=std::min<std::uint32_t>(64,kRamSize-n);
     const auto name=ram_c_string(n,available);
-    if(name.empty())return 0;
+    if(!name.ends_with(".tm2"))return 0;
     const auto size=static_cast<std::uint32_t>(name.size()+1);
     if (overlap(n,size,sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
         overlap(n,size,out,4)) return 0;
-    for (std::uint32_t i=0; i<package_count; ++i) {
-        if (!(active_&(1u<<i)) || (i && !owned_texture_call(c))) continue;
+    const bool allow_loose=(active_&~1u) && owned_texture_call(c);
+    const auto eligible=allow_loose ? active_ : (active_&1u);
+    for (auto bits=eligible;bits;bits&=bits-1) {
+        const auto i=static_cast<std::uint32_t>(std::countr_zero(bits));
         if (const auto *a=packages_[i].find(name)) {
-            *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],i*kMaximumResourceCount+a->package_ordinal,size};
+            const auto slot=std::bit_width(~occupied_)-1;
+            pending_[slot]={frame,n,out,c.r[31].w[0],i*kMaximumResourceCount+a->package_ordinal,size};
+            occupied_|=std::uint64_t{1}<<slot;
             return static_cast<std::uint32_t>(a->tim2.size());
         }
     }
     return 0;
 }
 bool Session::finish(Cpu &c) {
-    auto it=std::find_if(pending_.begin(),pending_.end(),[&](auto &p){return p.frame==c.r[29].w[0];});
-    if(it==pending_.end()) return false;
-    const auto p=*it;
+    const auto index=pending_index(c.r[29].w[0]);
+    if(index==pending_.size()) return false;
+    const auto p=pending_[index];
     const auto data=packages_[p.ordinal/kMaximumResourceCount].payload(p.ordinal%kMaximumResourceCount);
     const auto dest=c.r[2].w[0];
     if(data.empty() || c.r[17].w[0]!=p.name || c.r[18].w[0]!=p.out ||
@@ -217,7 +229,8 @@ bool Session::finish(Cpu &c) {
     // Widen before charging: signed wrap could otherwise grant a positive slice.
     const auto budget=std::int64_t(c.budget)-std::int64_t((data.size()+15)/16);
     c.budget=std::int32_t(std::max(budget,std::int64_t(std::numeric_limits<std::int32_t>::min())));
-    *it={}; // Guest allocation survives package/session changes; original free owns it.
+    pending_[index]={}; // The guest owns the allocation until its original free.
+    occupied_&=~(std::uint64_t{1}<<index);
     return true;
 }
 Session &session() { static Session s; return s; }

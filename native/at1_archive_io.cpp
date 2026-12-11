@@ -10,6 +10,7 @@
 #include "ps2/at1_hitch_history.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -34,9 +35,10 @@ bool guest_span(std::uint32_t address, std::uint32_t bytes) {
     return address >= 0x100000 && address < kRamSize && bytes <= kRamSize - address;
 }
 
+constexpr std::uint32_t guest_name_bytes = 64;
 std::string_view guest_name(std::uint32_t address) {
     if (!guest_span(address, 1)) return {};
-    const auto available = std::min<std::uint32_t>(64, kRamSize - address);
+    const auto available = std::min<std::uint32_t>(guest_name_bytes, kRamSize - address);
     return ram_c_string(address,available);
 }
 
@@ -288,19 +290,39 @@ bool finish(bool block) {
 }
 }
 
-static const PackedMember *find_packed(std::span<const PackedMember> members, std::string_view name) {
-    const auto found = std::lower_bound(members.begin(), members.end(), name,
+static auto packed_bound(std::span<const PackedMember> members, std::string_view name) {
+    return std::lower_bound(members.begin(), members.end(), name,
         [](const PackedMember &member, std::string_view key) { return guest_name(member.name) < key; });
+}
+
+static const PackedMember *find_packed(std::span<const PackedMember> members, std::string_view name) {
+    const auto found = packed_bound(members, name);
     return found != members.end() && guest_name(found->name) == name ? &*found : nullptr;
 }
 
 ResourceSource resolve(std::span<const PackedMember> members, std::uint32_t logical_name) {
     const auto name = guest_name(logical_name);
-    const auto compressed = std::string(name) + ".lzr";
-    const auto *member = find_packed(members, compressed);
-    const bool decode = member != nullptr;
-    if (!member) member = find_packed(members, name);
-    if (member) return {ld32(0x409da8 + 12 * member->pack), member->row, decode};
+    constexpr std::string_view suffix = ".lzr";
+    std::array<char, guest_name_bytes - 1 + suffix.size()> key;
+    const auto tail = std::copy(name.begin(), name.end(), key.begin());
+    std::copy(suffix.begin(), suffix.end(), tail);
+    const std::string_view compressed(key.data(), name.size() + suffix.size());
+    const auto found = packed_bound(members, compressed);
+    const auto packed = [](const PackedMember &m, bool decode) {
+        return ResourceSource{ld32(0x409da8 + 12 * m.pack), m.row, decode};
+    };
+    if (found != members.end() && guest_name(found->name) == compressed) return packed(*found, true);
+    if (found != members.begin()) {
+        // The generated index contains one entry per distinct name. The raw name
+        // immediately precedes its compressed form unless another suffix intervenes.
+        const auto previous = found - 1;
+        const auto prior = guest_name(previous->name);
+        if (prior == name) return packed(*previous, false);
+        if (prior > name) {
+            if (const auto *raw = find_packed(members.first(previous - members.begin()), name))
+                return packed(*raw, false);
+        }
+    }
 
     if (const auto root = disc::archive_member(compressed)) {
         if (root->ordinal >= archive_count) throw std::runtime_error("invalid mounted archive ordinal");

@@ -5,6 +5,7 @@
 #include "ps2/state.hpp"
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -93,6 +94,8 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     Package package;check(package.load(read(file),error,test.binding),"session package load failed");
     Session session;check(session.configure(file,kElfSha256,error,test.binding),"session configure failed");
     const auto &asset=package.assets().back();
+    Cpu unknown{};
+    check(!session.finish(unknown),"zero SP matched an empty allocator slot");
     auto cpu=request(asset.logical_name());const auto before=cpu;
     constexpr unsigned unrelated_pixels=0x1d00000;
     bool observed_pixels=false;
@@ -157,6 +160,24 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     }
     cpu=request(asset.logical_name(),stack_at+64*kResourceLoader.stack_guard_bytes);
     check(session.prepare(cpu)==0 && session.pending_count()==64,"pending capacity overflow");
+    const auto resume=[&](unsigned i) {
+        auto call=request(asset.logical_name(),stack_at+i*kResourceLoader.stack_guard_bytes);
+        completion(call);
+        check(session.finish(call) && !session.finish(call),"out-of-order completion lost its frame");
+    };
+    for(unsigned i=1;i<64;i+=2)resume(i);
+    state::Writer sparse;session.state(sparse);
+    session.reset();
+    state::Reader preview(sparse.out.data(),sparse.out.size());session.state(preview,false);
+    check(!session.pending_count(),"preflight activated a sparse continuation");
+    state::Reader reload(sparse.out.data(),sparse.out.size());session.state(reload);
+    check(session.pending_count()==32,"restore lost pending allocator frames");
+    for(unsigned i=1;i<64;i+=2) {
+        cpu=request(asset.logical_name(),stack_at+i*kResourceLoader.stack_guard_bytes);
+        check(session.prepare(cpu)==asset.tim2.size(),"could not reuse sparse allocator slot");
+    }
+    for(unsigned i=64;i--;)resume(i);
+    check(!session.pending_count(),"restored allocator retained completed frames");
     session.reset();
     Session inactive;
     state::Writer disabled;inactive.state(disabled);
@@ -167,11 +188,35 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     check(!session.configure(file.string()+".missing",kElfSha256,error,test.binding),"missing optional package admitted");
 }
 }
+// Use the synthetic 12-entry fixture. Keep file admission out of the timer.
+void benchmark(const std::filesystem::path &root,const PackageCase &test) {
+    std::string error;
+    Session session;
+    check(session.configure(root/test.file,kElfSha256,error,test.binding),"benchmark package admission");
+    constexpr unsigned runs=250000;
+    for(bool hit:{false,true}) {
+        auto cpu=request(hit ? "res/TIM/test/asset-011.tm2" : "res/TIM/test/missing.tm2");
+        auto completed=cpu;
+        completion(completed);
+        std::uint64_t total=0;
+        const auto start=std::clock();
+        for(unsigned i=0;i<runs;++i) {
+            const auto bytes=session.prepare(cpu);
+            total+=bytes;
+            if(bytes)check(session.finish(completed),"benchmark orphaned allocation");
+        }
+        const auto elapsed=std::clock()-start;
+        check(total==(hit ? runs*68u : 0u) && !session.pending_count(),"benchmark result changed");
+        std::cout<<"hit="<<hit<<" ns/request="<<elapsed*1e9/CLOCKS_PER_SEC/runs<<" bytes="<<total<<'\n';
+    }
+}
 int main(int argc,char **argv) {
     try {
         check(argc==3,"usage: MODE CASE_ROOT");
         const std::string mode=argv[1];const std::filesystem::path root=argv[2];
-        if (mode=="packages") package_cases(root);
+        if (mode=="benchmark") {
+            for(const auto &test:cases)if(std::string_view(test.name)=="many")benchmark(root,test);
+        } else if (mode=="packages") package_cases(root);
         else if (mode=="sessions") {
             for (const auto &test:cases) if (test.accepted) session_cases(root,test);
             std::string error;

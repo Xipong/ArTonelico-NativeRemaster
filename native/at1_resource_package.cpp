@@ -7,6 +7,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace ps2::at1_native_resources {
 namespace {
@@ -55,16 +56,14 @@ void tim2_bounds(std::span<const std::uint8_t> b) {
 }
 std::string name(std::span<const std::uint8_t> b, std::size_t p) {
     if(p>b.size() || b.size()-p<64) throw std::runtime_error("AT1RES name bounds");
-    std::string s;
     for(unsigned i=0;i<64;++i) {
         auto c=b[p+i];
         if(!c) {
             if(std::any_of(b.begin()+p+i,b.begin()+p+64,[](auto v){return v!=0;}))
                 throw std::runtime_error("AT1RES name padding");
-            return s;
+            return {reinterpret_cast<const char *>(b.data()+p),i};
         }
         if(c<32 || c>126) throw std::runtime_error("AT1RES name encoding");
-        s+=char(c);
     }
     throw std::runtime_error("AT1RES unterminated name");
 }
@@ -109,6 +108,7 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
         catalog->member_table_offset=binding.member_table_offset;
         catalog->assets.reserve(count);
         std::unordered_set<std::string> seen;
+        seen.reserve(count);
         const auto safe=[](std::string_view value) {
             if (value.empty() || value.front()=='/' || value.find_first_of("\\:")!=value.npos) return false;
             for (std::size_t start=0; start<value.size();) {
@@ -135,7 +135,7 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
             const std::uint64_t source_offset=std::uint64_t(a.source_sector)*sector_bytes;
             if (a.package_ordinal!=i || !safe(a.original_name) || !safe(logical_name) ||
                 a.original_name!=logical_name+".lzr" || !logical_name.ends_with(".tm2") ||
-                !seen.insert(folded).second || source_offset<source_end ||
+                !seen.insert(std::move(folded)).second || source_offset<source_end ||
                 source_offset>binding.root_bytes || !a.compressed_bytes ||
                 a.compressed_bytes>binding.root_bytes-source_offset ||
                 decoded_size<16 || decoded_size>kMaximumAssetBytes || offset!=end ||
