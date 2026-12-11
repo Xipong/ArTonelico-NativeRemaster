@@ -198,6 +198,42 @@ static void hse_chart_events() {
     }
 
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    auto matched_old=part(11,10,0,3,128),matched_next=part(11,11,8,3,128);
+    auto changed_old=part(12,12,0,3,128),changed_next=part(12,13,8,4,128);
+    auto ambiguous_old=part(13,14,0,3,128),ambiguous_next=part(13,15,8,3,128);
+    for(auto &node:{matched_old,matched_next,changed_old,changed_next,ambiguous_old,ambiguous_next}) {
+        node->mesh=mesh;node->material=material;
+    }
+    matched_next->source.object.actor_previous_revision=10;
+    changed_next->source.object.actor_previous_revision=12; // renderer must still refuse changed UV
+    constexpr auto tick=visual_state::tick_ns;
+    constexpr std::int64_t start=1000,finish=start+2*tick,begin=finish-tick;
+    OwnedScene bridge_left;bridge_left.continuity=1;
+    for(const auto &node:{matched_old,changed_old,ambiguous_old})bridge_left.actions.emplace_back(OwnedScene::World(node));
+    bridge_left.publish_events(start);
+    OwnedScene bridge_right;bridge_right.continuity=1;
+    for(const auto &node:{matched_next,changed_next,ambiguous_next})bridge_right.actions.emplace_back(OwnedScene::World(node));
+    bridge_right.publish_events(finish);
+    const auto sample_bridge=[&](unsigned index,std::int64_t time,bool smooth,
+                                 visual_state::SceneHistory history=visual_state::SceneHistory::visual) {
+        visual_state::SceneSampleScope scope(nullptr,false,{}, {},time,history,smooth);
+        const auto &world=std::get<OwnedScene::World>(bridge_right.actions[index]);
+        const auto &selected=world.resource_at(time);
+        const auto sample=OwnedScene::sample_world(pose,world,selected,time);
+        return sample.pose.model[3][0];
+    };
+    need(sample_bridge(0,start+tick/2,true)==0.f,"HSE bridge consumed the authored exposure");
+    need(sample_bridge(0,begin+tick/4,true)==0.f,"HSE bridge removed the opening accent hold");
+    const auto midpoint=begin+5*tick/8;
+    need(std::abs(sample_bridge(0,midpoint,true)-4.f)<.001f,"HSE accent missed its nonlinear midpoint");
+    need(sample_bridge(0,finish,true)==8.f,"HSE accent changed exact end pose");
+    need(sample_bridge(0,midpoint,false)==0.f,"disabled HSE bridge changed source pose");
+    need(sample_bridge(0,midpoint,true,visual_state::SceneHistory::authored)==0.f,
+         "authored HSE sample used visual bridge");
+    need(sample_bridge(1,midpoint,true)==0.f,"changed atlas blended despite refusal");
+    need(sample_bridge(2,midpoint,true)==0.f,"unwitnessed part blended despite refusal");
+
+    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     auto guest=std::make_shared<WorldInstance>(*new_head);
     guest->source.object.actor_local_revision=0;
     auto label=std::make_shared<HeldCanvasInk>();

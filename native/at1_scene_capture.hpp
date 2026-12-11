@@ -115,6 +115,12 @@ struct ActorState {
     WarmPose warm;
     std::optional<SpriteTransform> common_transform;
     std::shared_ptr<const at1_hse_timeline::Group> common_group;
+    struct CelKey {
+        unsigned table{},animation{},frame{};
+        bool valid{};
+    };
+    CelKey common_cel;
+    scene_source::VisualTime common_time{};
     std::shared_ptr<scene_source::VisualWorldChannel> updates;
     std::uint64_t next_local_revision{};
     bool parts_dirty{};
@@ -124,6 +130,8 @@ struct ActorState {
         SpriteTransform transform{};
         std::shared_ptr<const at1_hse_timeline::Group> group;
         bool cut{};
+        CelKey cel{};
+        bool adjacent{};
     } edit;
     struct Observation {scene_source::VisualTime time;std::uint64_t revision{};};
     Observation previous{},current{};
@@ -162,11 +170,46 @@ struct ActorState {
         return true;
     }
     void begin_pose(unsigned stack,const SpriteTransform &transform,
-                    const std::shared_ptr<const at1_hse_timeline::Group> &group,scene_source::VisualTime time) {
+                    const std::shared_ptr<const at1_hse_timeline::Group> &group,scene_source::VisualTime time,
+                    unsigned sprite,bool smooth=visual_state::animation_transitions_enabled()) {
         if(edit.stack==stack)return;
         const bool cut=common_transform && *common_transform!=transform &&
             (!compatible_transform(*common_transform,transform) || common_group!=group);
         edit={stack,time,transform,group,cut};
+        if(!smooth)return;
+        // Witness adjacency from the normalized authored timeline, not
+        // similarity of texture pixels or the current actor RAM address.
+        const auto table=ld32(sprite+8),animation=unsigned(ld16(sprite+124)),frame=unsigned(ld16(sprite+126));
+        const auto &clip=at1_hse_timeline::resolve(table,static_cast<std::uint16_t>(animation));
+        if(frame>=unsigned(clip.size()) || !clip[frame].duration || clip.group(clip[frame])!=group)return;
+        edit.cel={table,animation,frame,true};
+        if(!common_cel.valid || common_cel.table!=table || common_cel.animation!=animation ||
+           common_cel.frame>=unsigned(clip.size()) || !common_transform ||
+           !visual_state::ordered(common_time,time) ||
+           time.time_ns-common_time.time_ns>scene_source::visual_history_ns)return;
+        const auto &prior=clip[common_cel.frame];
+        edit.adjacent=frame!=common_cel.frame && prior.duration && clip.group(prior)==common_group &&
+            (int(frame)==prior.next || int(frame)==prior.previous) &&
+            compatible_transform(*common_transform,transform);
+    }
+    static bool same_part_chart(const at1_actor_projection::SourcePart &a,
+                                const at1_actor_projection::SourcePart &b) noexcept {
+        return a.flags==b.flags && a.size_flags==b.size_flags && a.image==b.image &&
+            a.u==b.u && a.v==b.v && a.width==b.width && a.height==b.height;
+    }
+    bool compatible_cel_part(unsigned ordinal,const Parameters &old,const Parameters &next) const {
+        if(!edit.adjacent || !common_group || !edit.group ||
+           ordinal>=common_group->size() || ordinal>=edit.group->size() ||
+           old.sprites!=next.sprites || !same_part_chart(old.part,next.part))return false;
+        auto before=(*common_group)[ordinal],after=(*edit.group)[ordinal];
+        before.offset=after.offset=0;
+        if(before!=old.part || after!=next.part)return false;
+        // Same ordinal alone is not an identity when the artist repeats one
+        // atlas cell on several parts. Refuse ambiguous correspondence.
+        const auto unique=[&](const auto &group) {
+            return std::ranges::count_if(*group,[&](const auto &part){return same_part_chart(part,next.part);})==1;
+        };
+        return unique(common_group) && unique(edit.group);
     }
     void publish_state(scene_source::VisualTime time,bool parent_changed=false,bool commit_parts=true) {
         if(!parent_changed && (!commit_parts || !parts_dirty))return;
@@ -198,11 +241,12 @@ struct ActorState {
     void finish_pose() {
         if(!edit.stack)return;
         publish_state(edit.time);
-        common_transform=edit.transform;common_group=std::move(edit.group);edit={};
+        common_transform=edit.transform;common_group=std::move(edit.group);
+        common_cel=edit.cel;common_time=edit.time;edit={};
     }
     void reset() noexcept {
         address=0;registration={};birth_time={};warm={};placement={};placement_curve.reset();
-        parts.clear();common_transform.reset();common_group.reset();updates.reset();
+        parts.clear();common_transform.reset();common_group.reset();common_cel={};common_time={};updates.reset();
         next_local_revision=0;parts_dirty=false;edit={};previous={};current={};
     }
 };
@@ -318,6 +362,12 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
             updated.geometry!=draw.geometry || updated.uv_transform!=draw.uv_transform;
         if(new_chart) {
             if(actor.next_local_revision==UINT64_MAX)throw std::runtime_error("HSE local chart identity exhausted");
+            // Preserve a predecessor hint only for a complete compatible
+            // cel. Texture/palette/material leases are checked by the
+            // renderer before using it. The original chart remains exact.
+            updated.actor_previous_revision=draw.geometry && updated.geometry==draw.geometry &&
+                updated.uv_transform==draw.uv_transform &&
+                actor.compatible_cel_part(ordinal,node.parameters,source) ? draw.actor_local_revision : 0;
             updated.actor_local_revision=++actor.next_local_revision;
             node.visual.reset();
         }
@@ -452,7 +502,7 @@ inline bool publish_warm_pose(Cpu &c) {
     const auto pose=read_pose(sprite,*cel,*turn);
     if(!scene_source::valid(pose.placement))return false;
     actor->begin_pose(sp,pose.local,cel->group,{scene_source::visual_epoch,
-        scene_source::source_time_ns(ps2::now(),kEeClock)});
+        scene_source::source_time_ns(ps2::now(),kEeClock)},sprite);
     std::array<std::int16_t,32> image_slots;
     std::memcpy(image_slots.data(),ram_access_range(sprite+52,sizeof image_slots),sizeof image_slots);
     auto &saved=actor->warm;
@@ -543,7 +593,7 @@ inline bool prepare(Cpu &c,bool publish_registers=true) {
     if(!actor)return false;
     const auto pose=read_pose(sprite,*cel,*turn);
     actor->begin_pose(sp,pose.local,cel->group,{scene_source::visual_epoch,
-        scene_source::source_time_ns(ps2::now(),kEeClock)});
+        scene_source::source_time_ns(ps2::now(),kEeClock)},sprite);
     auto *node=prepare_part(*actor,ordinal,*part,pose.local,epoch);
     if(!node)return false;
     auto &draw=node->draw;
