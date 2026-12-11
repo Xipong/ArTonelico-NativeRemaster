@@ -931,7 +931,14 @@ inline bool world_visible(const std::shared_ptr<WorldLifetime> &life,std::int64_
 class SceneSampleScope {
     std::optional<SceneSampler> local_;
     SceneSampler *previous_=active_scene_sampler;
+    bool resumed_{};
 public:
+    // A scene execution can resume its pinned observations for several
+    // probes and the final record without leaving a thread-local scope live
+    // while the scheduler handles unrelated work.
+    explicit SceneSampleScope(SceneSampler &prepared):resumed_(true) {
+        active_scene_sampler=&prepared;
+    }
     explicit SceneSampleScope(SceneSampler *persistent=nullptr,bool inherit=true,
                               std::span<const CameraBinding> source={},
                               std::span<const CameraBinding> recording={},std::int64_t time=-1,
@@ -944,7 +951,7 @@ public:
         active_scene_sampler->cameras.bind_recording(recording,time);
     }
     ~SceneSampleScope() {
-        if(active_scene_sampler!=previous_)active_scene_sampler->cameras.reset();
+        if(!resumed_ && active_scene_sampler!=previous_)active_scene_sampler->cameras.reset();
         active_scene_sampler=previous_;
     }
     SceneSampleScope(const SceneSampleScope &)=delete;

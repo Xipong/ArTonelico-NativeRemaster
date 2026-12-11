@@ -103,11 +103,11 @@ private:
         Reuse sample;
     };
 
-    std::optional<Cached> reuse(Fence completed,std::int64_t time_ns) {
+    std::optional<Cached> reuse(Fence completed,const Scene::Sample &observation) {
         if (!scene_)return {};
         const auto cached=[&](Slot &slot) -> std::optional<Cached> {
             if (!slot.recording || slot.submitted.epoch!=completed.epoch || !matches(slot))return {};
-            if (auto sample=scene_->reuse_recording(*slot.recording,*slot.target,time_ns))
+            if (auto sample=observation.reuse_recording(*slot.recording,*slot.target))
                 return Cached{&slot,std::move(*sample)};
             return {};
         };
@@ -118,11 +118,11 @@ private:
         return {};
     }
 
-    void record(Slot &slot,Fence completed,std::int64_t time,At1VkEncoder encoder,bool incremental) const {
+    void record(Slot &slot,Fence completed,const Scene::Sample &observation,At1VkEncoder encoder,bool incremental) const {
         if (!scene_ || !matches(slot)) throw std::logic_error("Visual output slot does not own the published chart");
         const bool over_previous=incremental && slot.recording && slot.submitted.reached_by(completed);
-        const bool recorded=over_previous ? scene_->record_over(*slot.recording,time,encoder,*slot.target) :
-            scene_->record_at(time,encoder,*slot.target);
+        const bool recorded=over_previous ? observation.record_over(*slot.recording,encoder,*slot.target) :
+            observation.record_at(encoder,*slot.target);
         if (!recorded) throw std::runtime_error("Visual recorder returned without completing target generation "+
             std::to_string(slot.target->generation())+" for layout "+std::to_string(layout_.generation));
     }
@@ -156,6 +156,8 @@ public:
         std::optional<std::int64_t> checked_time{};
         std::optional<Reuse> source_sample{};
         std::optional<Cached> cached{};
+        Scene::Lease sampled_scene;
+        std::shared_ptr<Scene::Sample> observation;
     };
     std::optional<Reservation> reserve(Fence completed,auto &&make_group,bool allow_fixed_reuse=false) {
         if (!scene_ && !has_source())return {};
@@ -166,10 +168,12 @@ public:
                 // Reuse reads immutable pixels in FIFO queue order, so it
                 // needs neither a writable image nor a completed paint fence.
                 reservation.checked_time=fixed_time_;
+                reservation.sampled_scene=scene_;
+                reservation.observation=scene_->sample_at(*fixed_time_);
                 if (source_.recording)
-                    reservation.source_sample=scene_->reuse_recording(*scene_,*source_.recording,*fixed_time_);
+                    reservation.source_sample=reservation.observation->reuse_recording(*scene_,*source_.recording);
                 if (!reservation.source_sample)
-                    reservation.cached=reuse(completed,*fixed_time_);
+                    reservation.cached=reuse(completed,*reservation.observation);
             }
             if (!reservation.source_sample && !reservation.cached) {
                 reservation.target=prepare(completed,make_group);
@@ -192,6 +196,7 @@ public:
         std::optional<std::int64_t> time_ns;
         bool source_pixels{},source_submitted{},reused{};
         Submission recording;
+        Scene::Sample::Work sampling;
     };
     SampledImage sample(Reservation reservation,Fence completed,std::int64_t time,bool allow_reuse,
                         At1VkEncoder encoder,std::uint64_t paint_serial) {
@@ -201,11 +206,13 @@ public:
         if (reservation.completed.epoch==completed.epoch && reservation.completed.index>completed.index)
             completed=reservation.completed;
         const bool fixed_checked=allow_reuse && reservation.checked_time==std::optional{time} &&
-            reservation.completed.epoch==completed.epoch;
+            reservation.completed.epoch==completed.epoch && reservation.sampled_scene==scene_;
+        auto live_observation=!fixed_checked && scene_ && needs_sample() ? scene_->sample_at(time) : nullptr;
+        auto *observation=fixed_checked ? reservation.observation.get() : live_observation.get();
         std::optional<Reuse> source_sample;
         if (fixed_checked) source_sample=std::move(reservation.source_sample);
         else if (allow_reuse && scene_ && source_.recording)
-            source_sample=scene_->reuse_recording(*scene_,*source_.recording,time);
+            source_sample=observation->reuse_recording(*scene_,*source_.recording);
         if (has_source() && (!source_.recording || source_sample)) {
             if (!source_.group)throw std::logic_error("source sampled without a reserved descriptor");
             // A new recipe need not write the physical color plane. Use its
@@ -219,15 +226,16 @@ public:
             image.source_pixels=true;image.source_submitted=bool(submitted);image.reused=bool(source_sample);
             if (source_sample || fixed_time_)image.time_ns=time;
             image.recording.source_seal=source_.image.seal;
+            if(observation)image.sampling=observation->work();
             return image;
         }
         auto *slot=reservation.target;
         const auto previous=fixed_checked ? std::move(reservation.cached) :
-            allow_reuse ? reuse(completed,time) : std::nullopt;
+            allow_reuse ? reuse(completed,*observation) : std::nullopt;
         if (previous)slot=previous->slot;
         else {
             if (!slot)throw std::logic_error("visual presentation has no reserved output image");
-            record(*slot,completed,time,encoder,allow_reuse);
+            record(*slot,completed,*observation,encoder,allow_reuse);
             slot->base_paint_serial=slot->paint_serial;
             slot->paint_serial=paint_serial;
             slot->changed_pixels=scene_->changed_bounds(*slot->target);
@@ -237,7 +245,7 @@ public:
         return {slot->group,previous ? previous->sample : scene_->recorded_sample(*slot->target,time),
             slot->target->generation(),slot->paint_serial,slot->base_paint_serial,extent.width,extent.height,
             painted_by->black_content_bounds(*slot->target),slot->changed_pixels,time,
-            false,false,bool(previous),{slot,scene_,{},reset_epoch_,bool(previous)}};
+            false,false,bool(previous),{slot,scene_,{},reset_epoch_,bool(previous)},observation->work()};
     }
 
 private:
