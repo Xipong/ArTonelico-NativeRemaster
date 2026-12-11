@@ -33,8 +33,9 @@ def build_benchmark(root, fixture_root, objects, output, compiler, headers, libr
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
-    source = fixture_root / ('tests/rendering/materials/native_rigid_recording_bench.cpp' if workload == 'rigid'
-                             else 'tests/rendering/materials/native_pc_recording_bench.cpp')
+    source_name = {'field': 'native_pc_recording_bench.cpp', 'rigid': 'native_rigid_recording_bench.cpp',
+                   'prepared-vertices': 'native_prepared_vertex_residency.cpp'}[workload]
+    source = fixture_root / 'tests/rendering/materials' / source_name
     fixture = fixture_root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
     boundary = painter_boundary(fixture_root, directory)
     sources = [source, *painter_support_sources(root, fixture, boundary)]
@@ -71,8 +72,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compiler', default=os.environ.get('CXX', 'clang++'))
     parser.add_argument('--build-jobs', type=int, choices=range(1, 5), default=2)
-    parser.add_argument('--workload', choices=('field', 'rigid'), default='field',
-                        help='retained Field recording or textured rigid World triangles')
+    parser.add_argument('--workload', choices=('field', 'rigid', 'prepared-vertices'), default='field',
+                        help='retained Field, rigid World timing or prepared vertex ownership oracle')
     args = parser.parse_args()
     root = args.source_root.resolve(strict=True)
     fixture_root = args.fixture_root.resolve(strict=True)
