@@ -98,6 +98,13 @@ inline bool valid_continuation(const Projection &p,unsigned pc,const Reg128 *reg
             regs[6].w[0]==(p.author==0x15811c?1:p.count) &&
             done<regs[6].w[0] && (pc!=0x158758 || done) && p.mask==(1u<<(base+done))-1;
     }
+    if(projector_author(pc)==p.author) {
+        const auto base=p.author==0x15811c?regs[16].w[0]:0;
+        const auto done=p.author==0x15811c?1:p.count;
+        return direct && regs[31].w[0]==pc && regs[2].d[0]==0 && base<p.count &&
+            regs[12].w[0]==done && p.mask==(1u<<(base+done))-1;
+    }
+    if(pc==0x158000)return direct && p.author==0x157fc8 && !p.mask;
     if(pc==0x158170) {
         const auto done=regs[16].w[0];
         return direct && p.author==0x15811c && done && done<4 && p.mask==(1u<<done)-1;

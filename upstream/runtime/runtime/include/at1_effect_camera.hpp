@@ -38,12 +38,13 @@ struct Provenance {
     bool world{},attempted{};
 };
 inline std::array<Provenance,handler_context+1> provenance;
-inline std::uint64_t provenance_epoch{};
+inline std::uint64_t provenance_epoch{},provenance_world_epoch{};
 inline const void *provenance_ram{};
 inline void retire(Provenance &value) {value.context=0;value.binding.reset();value.attempted=false;}
 inline void reset() {
     for(auto &value:provenance)retire(value);
     provenance_epoch=scene_source::visual_epoch;provenance_ram=ram_identity();
+    provenance_world_epoch=scene_source::world_epoch.load(std::memory_order_relaxed);
 }
 inline unsigned thread() {
     if(kernel::in_handler())return handler_context;
@@ -52,7 +53,8 @@ inline unsigned thread() {
     return unsigned(id);
 }
 inline Provenance &current() {
-    if(provenance_epoch!=scene_source::visual_epoch || provenance_ram!=ram_identity())reset();
+    if(provenance_epoch!=scene_source::visual_epoch || provenance_ram!=ram_identity() ||
+       provenance_world_epoch!=scene_source::world_epoch.load(std::memory_order_relaxed))reset();
     return provenance[thread()];
 }
 inline void discard_thread(int id) {

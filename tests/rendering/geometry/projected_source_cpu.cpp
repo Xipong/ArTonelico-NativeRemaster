@@ -414,6 +414,8 @@ void camera_sampling() {
     state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);
     check(!effect_camera::current().context,"checkpoint restored transient camera authority");
     oracle::loaded_camera(c,0x1c2398);++scene_source::visual_epoch;
+    check(!effect_camera::current().context,"visual epoch retained transient camera authority");
+    oracle::loaded_camera(c,0x1c2398);scene_source::world_epoch.fetch_add(1,std::memory_order_relaxed);
     check(!effect_camera::current().context,"world epoch retained transient camera authority");
 }
 void camera_producer() {
@@ -451,7 +453,11 @@ void projection_state() {
         state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);in.require_end();
         check(projected_strip::projections.size()==1 && projected_strip::valid_continuation(
               projected_strip::projections.begin()->second,c.pc,c.r),"projection checkpoint lost native progress");
-        for(unsigned n=0;c.pc!=returned && n<20;++n) {c.budget=100000;invoke(c,c.pc&~kUnwind,true);}
+        for(unsigned n=0;c.pc!=returned && n<20;++n) {
+            c.budget=100000;invoke(c,c.pc&~kUnwind,true);
+            if(!projected_strip::projections.empty())check(projected_strip::valid_continuation(
+                projected_strip::projections.begin()->second,c.pc,c.r),"completed projector lost its source return continuation");
+        }
         check(draws.size()==1 && projected_strip::projections.empty(),"restored projection did not publish and retire");
     }
 }
