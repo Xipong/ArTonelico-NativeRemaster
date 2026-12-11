@@ -9,6 +9,23 @@
 submission, исходный тик и Present учитываются отдельно. Эти результаты
 не являются измерением ускорения всей игры на пользовательской видеокарте.
 
+### SHA проверенной сборки и публикация в GitHub
+
+Ниже используются исходные локальные commit SHA, к которым привязаны
+build receipts и измерения. GitHub connector при публикации сохраняет
+деревья файлов и границы небольших коммитов, но создаёт собственные
+author/date metadata. Поэтому опубликованные commit SHA отличаются.
+Для всех 39 исходных ревизий до `a203c618a` отдельно проверены точное
+равенство Git tree, порядок родителей и исходное сообщение с trailer
+`Source-commit`. [Таблица соответствий](engine-demand-audit-commits.json)
+содержит все использованные измеренные ревизии; последующие изменения
+документации не входят в этот снимок.
+
+Например, проверенный renderer `e518a032e` опубликован как
+`505b676464e24310fc38316979ecafa4226f3dd4`, а окончательная production-ревизия
+`6e9d7ca7e` как `4fa219de1acbff9e35c4e1d93123b1c75b554246`.
+Это одинаковые деревья исходников, а не новые варианты бинарников.
+
 ## Среда и происхождение сборок
 
 - Linux, Clang 19.1.7, Rust 1.93, Mesa 25.0.7, llvmpipe LLVM 19;
@@ -583,6 +600,87 @@ CXX=g++ python3 -m pytest -q -s tests/audio/test_native_mono_archive.py \
 Параметризованный cancellation case и контроль refill добавлены в
 `tests/run_no_game.py`, который уже запускает существующий CI job.
 Строгая политика source-only runner не допускает skip/xfail требуемых cases.
+
+## 10. Окончательный PLAYER с отменой MusicStream
+
+После audio-исправления на `6e9d7ca7eb2dc75a41abddb339a647535145327e`
+повторно выполнена canonical AOT generation и проверены все 674 source
+bindings. Единственный изменившийся относительно e518 source binding
+относится к `at1_mono_audio.cpp`; все 194 generated outputs побайтно
+совпадают с e518. Renderer, SDK и его shader inputs после GPU-набора
+из раздела 7 не менялись.
+
+Окончательный обычный PLAYER имеет SHA-256
+`5ceba2f33657a783c2b2dea32551eb14d0ba2295dbab3840682165c74613655e`.
+Проверены 335 переиспользованных compiler artifacts; audio TU и PCH
+скомпилированы заново. Полный build receipt выдан только после успешной
+проверки source/commands/dependency closures. Неудачная попытка сохранить
+receipt при нехватке места не использовалась для запуска или доказательства.
+
+Один обычный запуск `retail-audio-smoke` завершил 2220 EE-тиков и прошёл
+**неизменённый canonical gate: PASS**. Зафиксированы 1404 acquired и 1404
+успешных Present, failed Present 0; все 1813 submissions завершены и
+присутствуют в retirement journal. Все 148 guest checkpoint строки,
+30 изменений ввода и итоговая карта совпали с предыдущими запусками.
+Этот результат не объявляется исправлением прежнего WSI accounting:
+старые FAIL сохранены, а расписание независимого вывода различается.
+
+**Аудио по-прежнему не совпадает с baseline.** В этом запуске семь
+unavailable music observations находятся на одном начале member 61:
+source-audio blocks 21 817–21 823, heartbeat 671, offset 0. Это 224 mixer
+frames, около 4,667 мс стартовой неготовности. Ни одного unavailable на
+положительной позиции нет. Последующий сдвиг затрагивает 12 618 producer
+checksums, P-блоки 21 856–34 473 включительно. Сам набор 55 492 producer
+P-позиций относительно F и 41 644 source-selection tuples совпадает с
+baseline. Сумма onset gaps не является длительностью всей PCM-разницы.
+
+Отмена старого private decode имеет самостоятельное отрицательное и
+положительное доказательство из раздела 9. Она не устранила наблюдаемое
+различие startup readiness и не выдаётся за его лечение. Canonical PASS
+проверяет свой контракт одного запуска; он не доказывает cross-build PCM
+equivalence. Физические часы и стратегия допуска первого audio chunk
+в этом PR не менялись для совпадения журнала.
+
+### Финальный census на той же production-ревизии
+
+После окончания обычного запуска собран diagnostic PLAYER на том же
+`6e9d7ca7e`, с теми же probes и fresh canonical bindings. SHA-256:
+`ecd5b873debeb405625ff492b7e392c5b1966faae47692ccbe38d252c7f60a46`.
+Проверены 335 reused artifacts и два новых compile entries, audio TU и PCH.
+
+`retail-audio-demand` завершил 2220 EE-тиков и получил **PASS** в своём
+пассивном scope. Журнал содержит 6522 события без dropped, outside или
+contextless. Зафиксированы 1450 acquired = 1450 presented + 0 discarded,
+failed Present 0; guest checkpoints, pad changes и итоговая карта совпали.
+
+| Завершённая работа | Main c7 | Renderer e518 | Финальный 6e9 |
+|---|---:|---:|---:|
+| Прямые physical records | 2295 | 2295 | 2295 |
+| Retained physical records | 393 | 24 | 24 |
+| Пустые retained recipes | 369 | 0 | 0 |
+| Настоящие непустые retained recipes | 24 | 24 | 24 |
+| Forced predecessor | 1 | 0 | 0 |
+
+Независимая сверка сырых данных подтвердила точное совпадение normalized
+direct sequences во всех трёх запусках и всех 24 необходимых nonempty
+retained recipes. Сохранены 23 Draw replay с color+depth и один
+VisualResolve с color. Исчезнувшая работа не вернулась после audio fix.
+Visual records 479 и source-pixel reads 139 приведены только как census
+этого запуска; их разница с прежним output schedule не считается ускорением.
+
+Внешний финальный PNG имеет размер 640×360, 169 900 байт, SHA-256
+`270dfb507b86f3e033b946e7b9f5c9a121f1db28e5562fc48ceb460107542429`.
+Он показывает ту же панораму с титром, но **не совпадает побайтно** с
+прежними PNG c7/e518: отличаются 47 530 из 230 400 pixels, средняя
+абсолютная разница channel 0,24148/255, максимальная 9/255, bbox
+`(80, 0, 560, 360)`. Различие не скрывается под словом «одинаковые».
+
+Снимки не привязаны к одному и тому же displayed sample. Окно внешнего
+чтения main охватывало source 2163–2169, e518 2163–2170, final 2162–2167;
+все запросы начинались у frontier 2160. Это независимые часы вывода и
+неизвестный точный drawable. Поэтому по ним нельзя ни объявить all-frame
+pixel equivalence, ни установить причину различия. Точные сравнения при
+одинаковых входах и времени выполняются GPU-fixtures разделов 1–7.
 
 ## Ограничения
 
