@@ -3285,6 +3285,7 @@ void scene_fork_recycled_color_fixture() {
 #include "projected_dialogue_ink.inc"
 #include "native_display_resource_pixels.inc"
 #include "native_surface_feedback_pixels.inc"
+#include "native_surface_liveness_pixels.inc"
 #include "native_source_image_pixels.inc"
 #include "native_source_sprite_pixels.inc"
 #include "native_surface_capture_pixels.inc"
@@ -3457,6 +3458,7 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-surface-capture", hw::native_surface_capture_pixels},
     {"native-surface-capture-2x", hw::native_surface_capture_pixels},
     {"native-depth-owner", hw::native_depth_owner_fixture},
+    {"native-surface-liveness", hw::native_surface_liveness_pixels},
     {"authored-depth", hw::pc_geometry_test::authored_depth},
     {"world-floor-clip", hw::pc_geometry_test::floor_clips},
     {"recycled-motion-history", hw::seed_pool_fixture},

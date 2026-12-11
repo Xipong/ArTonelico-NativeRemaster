@@ -992,7 +992,18 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 }
                 g.defer_visual(g.motion->native);
                 break;
-            } else resolve(&g);
+            } else {
+                // A proven replacement consumes the old deferred pixels. Do
+                // not rasterize that recipe just before overwriting it. Its
+                // shared Z remains a live output unless this writer replaces
+                // it too, or the recipe was only a color continuation.
+                const bool replaces_color=op.clear || op.clear_color || op.full_color_overwrite;
+                const bool replaces_depth=op.clear || op.clear_depth || op.full_exact_depth_write;
+                const bool replaces_deferred=replaces_color && !op.src && !op.sampled_color &&
+                    !op.destination_snapshot && (replaces_depth ||
+                        (g.pending_visual && !g.pending_visual->uses_shared_source_depth()));
+                if (!replaces_deferred) resolve(&g);
+            }
             g.backdrop_pixels={};
             // A physical resource writer replaces the previous publication.
             // Only a newly owned composition may be selected after this write.
