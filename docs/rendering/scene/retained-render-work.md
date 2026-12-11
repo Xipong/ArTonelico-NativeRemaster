@@ -1,0 +1,226 @@
+# Повторное использование подготовленной работы рендера
+
+Изменение относительно `ac5eaaa8` переносит повторную подготовку к владельцам
+неизменяемых значений с точными входами и событиями отзыва. Сохранённые
+результаты продолжают принадлежать записанным и отправленным draw.
+
+## Устранённая работа и её владелец
+
+| Граница | Повторная работа | Канонический владелец |
+|---|---|---|
+| Материал Screen/World/HUD | Полная упаковка raster/mip operands при каждом draw | [`material_program::Compiler`](../../../upstream/runtime/runtime/src/render/gpu/source_material_program.hpp) |
+| Выбор image/palette/mips | Повторное разрешение всех источников после любой публикации в реестре | [`Registry::observe`, `SourceReceipt` и `TextureViews`](../../../upstream/runtime/runtime/src/render/gpu/native_image_views.hpp) |
+| Текстурные данные | Разворачивание RGBA и пространственный анализ до первого реального потребителя; повторный анализ индексов при перекраске | [`texture_program::Pixels`](../../../upstream/runtime/runtime/src/render/gpu/native_texture_program.hpp), [`AtlasOpacity`](../../../upstream/runtime/runtime/src/render/gpu/native_texture_opacity.hpp), `TextureDecoder` |
+| HD и локализованное artwork | Получение нового shared owner неизменённого каталога на каждом материале; lookup заведомо неподходящей формы | [`PublishedLease::Observer`](../../../upstream/runtime/runtime/include/at1_published_lease.hpp), `at1::hd::Consumer` |
+| Объявления Vulkan | Создание одинаковых живых shader/layout/descriptor объектов разными потребителями | [`LiveDeclarations`](../../../upstream/runtime/engine/vulkan/src/pipeline/declarations.rs), [`BindingPlan`](../../../upstream/runtime/engine/vulkan/src/pipeline/bindings.rs) |
+| Запись Vulkan | Повторные bind и dynamic-state команды после окончания логической rendering scope | [`CommandState`](../../../upstream/runtime/engine/vulkan/src/commands/state.rs) конкретного command buffer |
+| Чтение установленного RPK | Разбор имени и повторный обход каждого закреплённого родителя при открытии члена | [`installed_file::Source`](../../../native/at1_installed_file_source.hpp) и Windows opener закреплённого корня |
+
+## Точные зависимости и отзыв
+
+### Материал
+
+`Input::capture` сохраняет только читаемые raster/mip-компилятором значения:
+формат, размеры, фильтрацию, wrap, scissor, blend/test, маски цвета и глубины,
+TEXA, DIMX, fog и policy. Адреса размещения, identity поверхности и XY offset
+остаются у своих владельцев. Хеш выбирает набор; попадание требует полного
+равенства входов. Изменение только FIX/TEXA обновляет соответствующие operands.
+Draw получает значения программы, поэтому вытеснение её записи не меняет draw.
+
+### Исходные изображения
+
+`Registry::observe` выдаёт Image lease и слабый `SourceReceipt`. Единственный
+сильный владелец токена находится в текущей записи реестра. Замена samples,
+release, clear и restore отзывают токен; старый Image остаётся читаемым.
+Байт-в-байт одинаковая публикация сохраняет токен. Незавершённый или отменённый
+upload не отзывает ещё действующую публикацию.
+
+`TextureViews` проверяет только выбранную палитру и выбранные mip-уровни:
+максимум восемь зависимостей. Удерживаемая старая сцена и история одинаковых
+пикселей не могут сделать отозванный источник текущим. Повторный mount/restore
+создаёт новые идентичности. Слабый индекс views не удерживает Texture.
+
+### Пиксели, палитра и GPU
+
+Программа пикселей связана с ownership исходного `ImagePixels`, форматом,
+исходным stride и crop. Она сохраняет использованные индексы либо точные
+сведения о direct-color samples. Смена CLUT/TEXA применяет новый `Mapping`
+к этим сведениям. RGBA разворачивается при запросе `image()` сразу в конечный
+physical mip; подходящие CT32 rows заимствуются из неизменяемого владельца.
+
+Tile bounds и bilinear support строятся по запросу пространственного
+потребителя. Для indexed image support зависит от набора индексов с ненулевой
+альфой: перекраска RGB при том же наборе сохраняет плоскость покрытия.
+Неполная палитра, другой crop или другие pixels требуют нового доказательства.
+
+Cache hold и lease сцены учитываются раздельно. Вытеснение снимает cache hold;
+последний читатель определяет освобождение. Переиспользование GPU storage
+требует полного retirement, включая descriptor, pending и submitted owners.
+Device reset очищает привязки и программы соответствующего decoder.
+
+### Каталог HD и установленный файл
+
+`refresh_sources()` вызывается до `may_replace()`. Неизменённый каталог
+распознаётся по публикации без нового read pin и shared-owner acquisition.
+Смена каталога очищает source matches и выбранные overrides; смена pack
+перестраивает допуск по форме. Полная проверка content и неоднозначности
+остаётся после фильтра. Явный `bind_sources(nullptr)` освобождает и Observer.
+
+Observer имеет одного вызывающего владельца; move сбрасывает metadata источника.
+Значение может пережить publisher; перед наблюдением нового publisher в памяти
+прежнего требуется `reset()`. Рабочий `source_catalog` имеет статическое время жизни.
+
+RPK source сохраняет допуск, каталог и подготовленный opener. Каждый запрос
+владеет своим leaf handle. Проверки identity, изменения файла и текущего пути
+сохраняются, включая запись через Linux/WSL. На поддержанном Windows provider
+root-relative open устраняет обход `D` родителей на каждую live-проверку;
+неподдержанный provider возвращается к прежнему безопасному обходу.
+Полный контракт и счётчики: [нативное файловое чтение](../../runtime/native-file-io.md).
+
+### Объявления и команды Vulkan
+
+Device индексирует живые объявления слабыми ссылками. Одинаковые параллельные
+запросы разделяют один результат; независимое native creation выполняется
+вне mutex индекса. Отказ удаляет незавершённую запись и будит ожидающих.
+Успешный descriptor удерживает каждый ресурс, входящий в его ключ.
+Совпадение использует прежний неизменяемый descriptor без allocate/update;
+истёкшая запись проходит проверки и материализацию заново.
+
+`CommandState` живёт ровно до reset command buffer. Graphics и compute имеют
+раздельные bindings. Layout compatibility, dynamic offsets и disturbance
+нижних/верхних descriptor sets определяют необходимые повторные bind.
+Статический pipeline отзывает применённые dynamic material values.
+Завершение rendering scope само по себе не сбрасывает применённое состояние.
+
+## Ограничения удержания
+
+| Структура | Ограничение и освобождение |
+|---|---|
+| Material compiler | 128 наборов по 2 записи; последний материал имеет прямой быстрый путь |
+| Texture selections | 32 набора по 4 записи, всего 128; зависимости и Texture слабые |
+| Pixel history Registry | До 16 MiB и 1024 записей; точное сравнение после хеша |
+| Pixel programs | 32 MiB cache hold; charge заранее включает возможные tile sets; большие живые leases допустимы отдельно |
+| Decoded GPU textures | Cache hold 96 MiB, либо 256 MiB для discrete adapter; live leases могут пережить вытеснение |
+| HD selections и memo | 64 выбранных override; по 2048 записей в native memo и pixel-digest memo |
+| Vulkan declarations | Слабые записи; очистка мёртвых после 64 успешных созданий, живые владельцы определяют количество ресурсов |
+
+В слабых индексах Texture/palette и support удаляются истёкшие записи.
+Бюджет cache hold не ограничивает память всех одновременно живых сцен.
+
+## Сохраняемые действия
+
+Draw, dispatch, resource dependency, переходы image layout и barriers проходят
+прежние границы. Совпадение target не делает два прохода взаимозаменяемыми.
+Alpha, TEXA/AEM, palette coverage, scissor, mip, depth/blend и color masks
+сохраняют свой контракт. Source time, порядок событий, Present и доказательства
+повторного показа изображения не изменены этим механизмом сохранения работы.
+
+## Счётчики работы
+
+| Граница | Счётчики и смысл |
+|---|---|
+| Material compiler | `compiled`, `reused`, `operand_groups`: допуски и реально обновлённые группы operands |
+| TextureViews | `requests`, `reused`, `resolved`, `source_reads`, `palette_builds` |
+| TextureDecoder | `scanned_texels`, `expanded_texels`, `programs`, `program_hits`, `support_texels`, `support_planes`, `support_hits`, `retained_program_bytes` |
+| HD | `[native-hd] source_observations`, `source_acquisitions`, `source_shape_filtered`, `pixel_digest_scans` |
+| Vulkan recorder | `at1VkEncoderGetWorkCounts`: state requests/commands, material requests/commands, descriptor sets и native bind calls |
+| Vulkan descriptor | `at1VkDescriptorSetLayoutGetWorkCounts`: `requests`, `reused`, `materializations`, `failures`, `nativeUpdates` |
+| RPK open | `[rpk-open] relative_attempts`, `relative_opened`, `unsupported`, `rejected` показывают фактически выбранный маршрут |
+
+Encoder work читается единственным host owner до `Finish`, без ожидания GPU.
+Счётчики операций подготовки и записи не измеряют GPU-time, физический показ или FPS.
+
+## Измерение CPU-компилятора материала
+
+В [CSV](material-program-benchmark.csv) сохранены все 24 измерения: четыре
+сценария, DIMX выключен/включён, три раунда. Компилятор GCC 14.2.0
+(`Debian 14.2.0-19`), `-std=c++20 -O2 -Wall -Wextra -Werror -pthread`.
+Каждый раунд содержит 1 048 576 запросов; измеряется process CPU time через
+`std::clock()`, порядок baseline/candidate чередуется. Baseline использует
+[замороженные make_setup/make_mip из ac5eaaa8](../../../tests/rendering/materials/source_material_program_oracle.hpp).
+В таблице медианы трёх раундов, изменение вычислено из этих двух медиан.
+
+| Сценарий | DIMX | Baseline, ms | Retained, ms | Изменение CPU time |
+|---|---:|---:|---:|---:|
+| repeated | 0 | 35.664 | 14.698 | −58.8% |
+| source-rebinding | 0 | 33.550 | 15.241 | −54.6% |
+| material-cycle | 0 | 34.962 | 21.735 | −37.8% |
+| cold-stream | 0 | 33.358 | 35.021 | **+5.0%** |
+| repeated | 1 | 62.743 | 14.543 | −76.8% |
+| source-rebinding | 1 | 67.311 | 14.825 | −78.0% |
+| material-cycle | 1 | 64.397 | 21.001 | −67.4% |
+| cold-stream | 1 | 55.896 | 34.597 | −38.1% |
+
+`repeated` и `source-rebinding` компилируют один вариант, `material-cycle`
+содержит 32 варианта. `cold-stream` циклически обходит 4096 вариантов:
+все 1 048 576 запросов требуют компиляции, попаданий нет. Его регрессия без
+DIMX показывает цену удержания и поиска при отсутствии повторов. С DIMX
+дифференциальное обновление сохраняет уже упакованную матрицу.
+Три раунда показывают заметный разброс. Микрозамер не измеряет всю игру,
+переход в бой или FPS RX 6800 XT.
+
+## Воспроизводимые проверки
+
+Настройте SDK и инструменты по [SOURCE-BUILD](../../../SOURCE-BUILD.md).
+Из корня checkout исполняются проверки семантики и времени жизни:
+
+```sh
+AT1_UI_SANITIZE=1 AT1_HD_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+  python3 -m pytest -q \
+  tests/runtime/test_published_lease.py \
+  tests/rendering/materials/test_source_material_program.py \
+  tests/rendering/textures/test_native_image_resources.py \
+  tests/rendering/textures/test_native_image_views.py \
+  tests/rendering/textures/test_native_texture_program.py \
+  tests/rendering/textures/test_texture_overrides.py \
+  tests/test_native_hud_gpu.py tests/resources/test_archive_residency.py \
+  tests/resources/test_installed_rpk_mount.py
+```
+
+Режим `benchmark` печатает все JSON-строки раундов. Отдельные итоговые строки
+содержат минимумы; таблица выше использует медианы. Соберите без sanitizers:
+
+```sh
+g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
+  -Iupstream/runtime/runtime/include -Iupstream/runtime/runtime/src \
+  -Iupstream/runtime/runtime/src/render/gpu -Inative \
+  tests/rendering/materials/source_material_program_cpu.cpp \
+  -o "$AGENT_OUT_DIR/material-program"
+"$AGENT_OUT_DIR/material-program" benchmark
+```
+
+Vulkan fixtures требуют доступного ICD. Для программного воспроизведения
+задайте `VK_DRIVER_FILES` на установленный lavapipe ICD и сохраните его версию.
+
+```sh
+export AT1_LINUX_VULKAN_ROOT="$AGENT_OUT_DIR/retained-sdk"
+python3 tools/build_vulkan.py --sdk "$AT1_LINUX_VULKAN_ROOT" \
+  --target-dir "$AGENT_OUT_DIR/retained-vulkan" --jobs 4
+cargo test --manifest-path upstream/runtime/engine/vulkan/Cargo.toml \
+  --locked --offline --features shader-fixtures \
+  --target-dir "$AGENT_OUT_DIR/retained-vulkan" --lib -- \
+  --skip wsi::tests --skip commands::queue::tests \
+  --skip commands::packet::tests::detailed --include-ignored --nocapture
+AT1_UI_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 CXX=g++ python3 -m pytest -q \
+  tests/rendering/textures/test_native_texture_cache.py \
+  tests/rendering/presentation/test_present_capture.py
+```
+
+## Зафиксированная проверка и оставшиеся границы
+
+| Набор | Результат при подготовке изменения |
+|---|---|
+| Vulkan declarations/bindings/state | 17 тестов прошли; выборка включает baseline Vulkan 1.3, inline 1.4, переходы и worker replay |
+| Объединённые GPU texture/present fixtures | 15 тестов прошли на собранном backend, ASan/UBSan с `detect_leaks=0` |
+| Material + HUD, итоговый прогон | 4 теста прошли |
+| Начальный core-прогон | 7 прошли, 5 завершились ошибкой LeakSanitizer под ptrace; те же 5 binaries прошли с `detect_leaks=0` |
+| Пакет ресурсов | `native slice archive transform receipt mismatch: audio` воспроизведён и на неизменённом `ac5eaaa8`; это существующий отказ package gate |
+| Windows | Cross-compilation проверяется отдельно; реальное исполнение Windows fixtures и runtime CI ожидаются |
+
+Начальный строгий sanitizer gate остаётся с описанным ограничением:
+повтор с отключённым leak detector проверяет ASan/UBSan, но не утечки LSan.
+Прохождение CPU/pixel fixtures не заменяет PLAYER-прогон на целевом драйвере.
+Для оценки перехода в бой сохраните одинаковые ввод, разрешение, язык,
+art/audio и состояние pipeline cache, затем отдельно сравните допуск ресурсов,
+подготовку текстур, запись команд, GPU execution и первую показанную картинку.
+Захват и трассировку выполняйте отдельным прогоном.
