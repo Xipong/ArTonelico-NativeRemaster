@@ -151,6 +151,8 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
+    const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
+    if(texture && prepared.key.image==texture->texture)texture->use(encoder);
     const auto &uniform=preparation.uniform.slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;

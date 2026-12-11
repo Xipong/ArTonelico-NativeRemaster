@@ -321,7 +321,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool constant_image=uniform_texel && material.texture->alpha.known &&
         material.texture->alpha.minimum==material.texture->alpha.maximum && native &&
         uses_repeat_modulate_program(material,pc,unlit_model ? WorldPath::unlit_model : path);
-    const auto sampled_image=sampled_texture && !constant_image ? native_texture_decoder.image(sampled_texture) : LV.dummy_tex;
+    const auto sampled_image=sampled_texture && !constant_image ? native_texture_decoder.image(sampled_texture,encoder) : LV.dummy_tex;
     SceneBindingKey key{(uniform_texel ? node.material->uniform_texel_buffer : node.material->buffer).get(),
         node.mesh->storage.get(),uniform.buffer,sampled_image,
         native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr),
