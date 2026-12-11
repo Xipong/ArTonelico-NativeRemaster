@@ -19,6 +19,28 @@ struct SceneShadow {
 };
 
 using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
+
+// A replay page can become immutable after its prepared rows recur. Moving
+// its owner out of writable makes later upload reservations unable to replace
+// those bytes. Receipts name a reservation, not a recycled buffer address.
+struct WorldVertexPages {
+    struct Receipt {
+        std::uint64_t generation{},offset{},size{};
+    };
+    struct Publication {
+        std::uint64_t generation{},capacity{},bytes{};
+        bool reused{};
+    };
+    struct Resident {
+        SceneBuffer storage;
+        std::uint64_t generation{},capacity{},used{};
+    };
+    std::array<SceneBuffer,3> writable;
+    std::array<Publication,3> publications;
+    std::vector<Resident> resident;
+    std::uint64_t resident_bytes{},promotions{},reused_bytes{};
+};
+
 struct Gen {
     std::uint64_t color_resource{};
     std::shared_ptr<const SceneSurfaceValue> saved_color;
@@ -331,7 +353,8 @@ struct SceneWork {
     };
     std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
     WorldImageKey world_image_cursor{};
-    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,world_vertex_pages;
+    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages;
+    WorldVertexPages world_vertex_pages;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;
         RecordSceneWork record;
