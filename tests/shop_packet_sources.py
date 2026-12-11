@@ -59,9 +59,9 @@ def packet_units():
 def run_numbers(template, *, extra_runs=()):
     folder, elf, _, projected = packet_units()
     units = {name: projected[f'unit_{name}.cpp'].decode() for name in ('0005', '0006')}
-    units['0004'] = pinned_unit(folder, '0004', 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909')
-    units['00B4'] = pinned_unit(folder, '00B4', 'c330d5456447c87b476a921c1f414b0621e85962a388469b89bc257b5b1ae4ad')
-    units['00B5'] = pinned_unit(folder, '00B5', 'ecd4d07c5c8a01d3bd717ef708cbc3f2bd7f4d648d975c25a66d86ecf9fe6d03')
+    units['0004'] = pinned_unit(folder, '0004', '88c4a2c9c5039c7725bf50649ba7639db49c9f6626772140922e17bc11d84072')
+    units['00B4'] = pinned_unit(folder, '00B4', 'c37faa401c5d0f542c4197fb21b19a8483bc2ce76434e1bac1560cdbda463d29')
+    units['00B5'] = pinned_unit(folder, '00B5', '6bef3e2f4b676fa80efca96b5f74b3e28807bd76c304d621a7b8cb14d9e48073')
     functions = (
         ('rounding', '00B4', 0x3d25e8, 0x3d2680), ('decompose', '00B5', 0x3d4950, 0x3d49a8),
         ('fontindex', '0004', 0x112afc, 0x112b9c), ('setup', '0006', 0x1199e4, 0x119a54),
@@ -88,8 +88,8 @@ def run_numbers(template, *, extra_runs=()):
 
 def panel_producers():
     folder, elf, original, projected = packet_units()
-    s4 = pinned_unit(folder, '0004', 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909')
-    s7 = pinned_unit(folder, '0007', '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6')
+    s4 = pinned_unit(folder, '0004', '88c4a2c9c5039c7725bf50649ba7639db49c9f6626772140922e17bc11d84072')
+    s7 = pinned_unit(folder, '0007', '6a42f9f9c206a73db10d302a24e70ab19ee553dd023444a0017cd3f0ad514dcc')
     s5 = projected['unit_0005.cpp'].decode()
     s8 = projected['unit_0008.cpp'].decode()
     arrow = s4[s4.index('L_00113E98:'):].rsplit('\n}', 2)[0]

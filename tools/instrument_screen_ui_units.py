@@ -82,7 +82,7 @@ def capture_resources(name,text):
                 (0x120570,0x120620,20,0x12067c,32,15),
                 (0x12085c,0x1208ac,21,0x120908,31,15),
                 (0x120b1c,0x120b6c,20,0x120bc8,31,15)):
-            text=capture_path(text,first,last,f'    set32(c.r[{reg}], 0u + 320u);\n',
+            text=capture_path(text,first,last,f'    set32(c.r[{reg}], 320u);\n',
                 f'c.r[{index}].w[0]-2u<3u',target,cost)
     return text
 

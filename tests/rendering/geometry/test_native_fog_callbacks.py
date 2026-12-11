@@ -28,7 +28,7 @@ def test_native_fog_rgb_matches_retail_aot(tmp_path):
     original = (Path(generated) / 'unit_000D.cpp').read_text()
     body = block(original, 0x135644, 0x135bdc)
     assert hashlib.sha256(body.encode()).hexdigest() == \
-        'a3010024ff89756c9d801d0fd7da566500a85c95d85f3317f7fc30d9dd2304a6'
+        '58045defdbb2c07f2372dea03e431029c56a2cd19c1eabfdd6b541267ad7db5a'
     dispatch = ''.join(f'case 0x{pc:x}: goto L_{pc:08X};' for pc in CALLBACKS)
     (tmp_path / 'native_fog_original.inc').write_text(
         'static void original(ps2::Cpu &c) { using namespace ps2; switch(c.pc) {' +

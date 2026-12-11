@@ -9,7 +9,7 @@ def source_parts():
  prefix,endpoints,bodies=cats.source_parts()
  prefix+='\n#include "at1_items_confirmation.hpp"\nnamespace cf=ps2::at1_items_confirmation;cf::Bridge confirm(rp::retail_sha256);cf::Snapshot shown;\n'
  src=(Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_006F.cpp').read_text()
- assert hashlib.sha256(src.encode()).hexdigest()=='5e76b8bcfd347ef916f0d7d109cac5f134508285d05dc43959caa5068d33d58e'
+ assert hashlib.sha256(src.encode()).hexdigest()=='e5e0dabb2ae62c9243f92f32341e77663373d147fb0150df766ea18f24eb1969'
  # Geometry executes the actual widget, iterator and producer call frames.
  capture=''' {const auto record=c.r[21].w[0];for(unsigned i=0;i<8;++i)if(record==0x421260+48*(i<4?3+5*i:22+3*(i-4))) check(tabs.row(ram(),c.r[29].w[0],record),"actual category packet chain");}'''
  assert capture in bodies

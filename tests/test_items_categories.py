@@ -8,7 +8,7 @@ def source_parts():
  elf=Path(os.environ['AT1_ELF']);raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  bodies=old.original_list_bodies(Path(os.environ['AT1_ELF']), Path(os.environ['AT1_SYSTEM_MENU_GENERATED']))
  src={n:(raw/f'unit_{n}.cpp').read_text() for n in ('0006','0007','000F','0071')}
- assert hashlib.sha256(src['000F'].encode()).hexdigest()=='5f840dbd0db39c198329204287e5ef3f76c89d33241f94f7bc4f5a1700555c91'
+ assert hashlib.sha256(src['000F'].encode()).hexdigest()=='6edc870493707d333cb6143b134bea1d11e897c286b476794983327f43e1a60b'
  prefix=(ROOT/'tests/items_pointer_fixture.cpp').read_text().split('int main(')[0]
  prefix=prefix.replace('#include "at1_items_pointer.hpp"','#include "at1_items_pointer.hpp"\n#include "at1_items_categories.hpp"')
  prefix+='\nnamespace cats=ps2::at1_items_categories;cats::Bridge tabs(rp::retail_sha256);cats::Snapshot captured;\n'

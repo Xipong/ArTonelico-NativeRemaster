@@ -19,7 +19,7 @@ def test_hymmnos_packet_writer(tmp_path, raw_aot):
     if elf is None or not source.is_file() or not elf.is_file():
         pytest.skip('pinned JP retail AOT/ELF required')
     raw = source.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934'
+    assert hashlib.sha256(raw).hexdigest() == '940eb5b431238624181d2ab3bac34b643b38fd1a474b9cd58eb9a223fa06cb63'
     old = raw.decode()
     new = compilation('text', raw=raw_aot, elf=elf).files['unit_0006.cpp'].decode()
     invalid_elf = tmp_path/'invalid.elf'

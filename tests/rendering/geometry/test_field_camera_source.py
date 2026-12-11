@@ -11,10 +11,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 PINS = {
-    'unit_0028.cpp': 'abb3d488bd063d72309291d8f13f09873ae90608afe2aa00d7a0e539df4c12c4',
-    'unit_0026.cpp': '53106ecfb500faed7449154091949ea020188ee4150cb0fd4e0172d0f8a44651',
-    'unit_0090.cpp': 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f',
-    'unit_000B.cpp': 'b0e6a28749830c236883a1c58ee27d0d05a161338bd8b0cb74bc99532aba1aa6',
+    'unit_0028.cpp': '0e84783bcd2a8d255eb2c9222270406e547a2bfe0de5a6f331208bda2795adef',
+    'unit_0026.cpp': 'fcdbb323da891072978335a2d07d61eec5c947581fc41e73618e6b2c54276a05',
+    'unit_0090.cpp': 'ae198ac183e15997398b67c3f275fcdd839e0113dd6f8b20307d9c7aaf9909c9',
+    'unit_000B.cpp': 'b6c23368c56f38da1cb84d37ff4d67877edf98459dc3f5b5b7e473c1d6b4ca63',
 }
 
 
@@ -24,7 +24,7 @@ def battle_stage_binding(tmp_path, elf_path, generated):
     from aot_stage import source_block as block
     root = Path(generated)
     battle = (root / 'unit_0033.cpp').read_bytes()
-    assert hashlib.sha256(battle).hexdigest() == 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b'
+    assert hashlib.sha256(battle).hexdigest() == '7a0ff5939e6923045bbe64f95e980a34c955c22cbb183f610118477a3561f29c'
     battle = battle.decode()
     scene = (root / 'unit_0037.cpp').read_text()
     product = compilation('resource', raw=root, elf=Path(elf_path))

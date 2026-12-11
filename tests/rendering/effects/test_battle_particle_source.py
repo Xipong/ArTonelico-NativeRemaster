@@ -59,10 +59,10 @@ def source_fixture(tmp_path):
     generated=Path(generated)
     from instrument_authored_effect_units import graph_unit,body
     raw=(generated/'unit_0018.cpp').read_text(encoding='ascii')
-    assert sha256(raw.encode()).hexdigest()=='f2ccf6590ec6eee1fbdaeafbf409add7e93518990d2cc64007bc2558c4bc5def'
+    assert sha256(raw.encode()).hexdigest()=='92d63f8cad9ca1bab46ead31f7a4b43f486cade7339fbf78c8a4b9eb3f7eda18'
     native=graph_unit('unit_0018.cpp',raw)
     leaf=body(raw,0x1622bc,0x162878)
-    assert sha256(leaf.encode()).hexdigest()=='37f4c9f9d6aed9be71fbb271a0693ab5728c7706a3364f5682e15b49e92f0f22'
+    assert sha256(leaf.encode()).hexdigest()=='35c5990731b998cccb54f86363646c4211380bfe828b960d2ac643eb70d8e557'
     leaf=leaf.replace('\nL_001626E8:\n','\nL_001626E8:\n    observed_cos=c.f[0];\n')
     native_leaf=body(native,0x1622bc,0x162878)
     assert 'vu::' not in native_leaf and '0x003CAE98u' not in native_leaf

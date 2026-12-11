@@ -39,7 +39,7 @@ def test_retail_style_one_name_producer(tmp_path):
     assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
     sys.path.insert(0,str(ROOT/'tools'))
     source=compilation('text',elf=elf).original['unit_0010.cpp'].decode()
-    assert hashlib.sha256(source.encode()).hexdigest()=='1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7'
+    assert hashlib.sha256(source.encode()).hexdigest()=='634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61'
     body=source[source.index('L_00140064:'):source.index('L_0014021C:')]
     jumps=set(re.findall(r'goto (L_[0-9A-F]+);',body))
     labels=set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))

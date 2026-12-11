@@ -42,7 +42,7 @@ Defaults are QHD/100% at cap 60, three alternating CPU/GPU pairs, fresh processe
 
 ### Matching the continuous renderer on Linux
 
-Use retail AOT from matching inputs, CMake, Ninja, Rust, SDL2, Vulkan and a visible window with stereo audio. Build per revision. Seed a free-running baseline, then replay identical source/epoch/game-time samples and actual SPU callback, tempo and decoder-availability decisions. Both revisions still read and decode audio. The builder binds SDK, AOT, compiler and executable.
+Use retail AOT from matching inputs, CMake, Ninja, Rust, SDL2, Vulkan and a visible window with stereo audio. Build per revision. Seed a free-running baseline, then replay identical source/epoch/game-time samples and actual SPU callback, tempo and decoder-availability decisions. Both revisions still read and decode audio. The builder records the Vulkan archive, AOT, compiler and executable. By default it builds only the production static renderer and shares the Cargo cache at `REPO/build/vulkan-target` across revisions. Use `--vulkan-target-dir` to select an existing cache or `--sdk` to reuse a source-matched SDK. Use the same mode for both revisions.
 
 ```sh
 python tools/retail_workload/build.py --revision "$BASE_SHA" --generated "$BASE_GENERATED" --out run/base

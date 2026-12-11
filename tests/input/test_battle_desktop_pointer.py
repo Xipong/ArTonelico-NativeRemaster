@@ -973,7 +973,7 @@ def build_battle_desktop(tmp_path, sdl=None):
 '''+headers[hi:]
     # Keep the independent complete matrix-unit pin beside the actual source.
     matrix = transformed['unit_0090.cpp']
-    assert hashlib.sha256(matrix.encode()).hexdigest() == 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f'
+    assert hashlib.sha256(matrix.encode()).hexdigest() == 'ae198ac183e15997398b67c3f275fcdd839e0113dd6f8b20307d9c7aaf9909c9'
     for name, text, lo, hi in [
         ('init_native', u7, 0x11f3fc, 0x11f420), ('dimensions_native', u7, 0x11f420, 0x11f540),
         ('clear_native', u7, 0x11f3d0, 0x11f3fc), ('identity_native', matrix, 0x341f68, 0x341f90),

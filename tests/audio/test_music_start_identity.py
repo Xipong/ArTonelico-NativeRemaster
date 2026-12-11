@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib, os, struct, subprocess, tempfile, unittest
 ROOT = Path(__file__).resolve().parents[2]
 ELF_SHA = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"
-SOURCE_SHA = "3970b861f5bd72f8f4524ef9bf010100feac1f6029c8ba590596824130a5011b"
+SOURCE_SHA = "58f8e3fe64a17406e365dd910c4091dc4a447a5b67474a435bed1bca00e59818"
 
 def run_bridge(raw, elf):
     boot = Path(elf).read_bytes()

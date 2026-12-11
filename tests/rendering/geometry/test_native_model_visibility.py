@@ -29,16 +29,16 @@ def original_model_fixture(tmp_path_factory):
     data = elf.read_bytes()
     assert len(data) == ELF_SIZE and hashlib.sha256(data).hexdigest() == ELF_SHA256
     digests = {
-        '000B': 'b0e6a28749830c236883a1c58ee27d0d05a161338bd8b0cb74bc99532aba1aa6',
-        '0013': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
-        '0014': '0caf6b81a85f1db6e42d12d6c127fb5c06af2602ecb4899441ed2b2f459a8a61',
-        '0015': 'dae468eb77a96afc69a7fd1f94ef6b7c83f111a2dc71bf317f309e62f72ad304',
-        '0073': '04679c3553a307ad9f944d3476edbcb8d9eeca2ee2d32fc9ce280ad01e878cba',
-        '0088': 'e074ab38d97db079adac9d6b4922caa74cf963d8f2c3de54bd4db822422eb462',
-        '008D': '46abb7e92b6ceceedb507c0f23714fb57d11f68a04654c794a962810ada55872',
-        '008E': 'd73ae8fc68d1a8660c10466b5370276ccb41071b6b29c0894ada163ef6dd21f5',
-        '008F': '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53',
-        '0090': 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f',
+        '000B': 'b6c23368c56f38da1cb84d37ff4d67877edf98459dc3f5b5b7e473c1d6b4ca63',
+        '0013': 'ce623e1d01a25512be22aeb23c4b2774e3eb6bac43f83266ed9111de565487a1',
+        '0014': '230c92205fd601492237fc3f7bc33ed5dace0d9edc6be13f8240c5601606d2c2',
+        '0015': '4bf036b4854648f519af7c7f4dc17c58a3ec9d557f8b035e7d1190b3c45c43fc',
+        '0073': 'dde92e0b8589d2e3310715bb9aa8a27147c9584a34405314fbf3745bb82f61b8',
+        '0088': 'dc8e6623355f1dc9d2aef9d8c21dad2056f871d9091465c293416e249bda2c15',
+        '008D': '6c1863adeb356ee01f560f1993ef8bf1820401632d681312482bfcc8c8729ccf',
+        '008E': '81e984faa9eac86f048972f8658af417b5ea5cc0a2211b50c0afc5037f5681cf',
+        '008F': '66949b3070f70fe2a51d3e153eb876fed487a55cf537596688a10027421aab10',
+        '0090': 'ae198ac183e15997398b67c3f275fcdd839e0113dd6f8b20307d9c7aaf9909c9',
     }
     raw = {unit: (Path(generated) / f'unit_{unit}.cpp').read_text() for unit in digests}
     for unit, digest in digests.items(): assert hashlib.sha256(raw[unit].encode()).hexdigest() == digest

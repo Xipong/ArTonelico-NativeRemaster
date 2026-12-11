@@ -481,7 +481,7 @@ def model_appearance_unit(name,text):
                     ('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A70000u);\n'
                      '    set32(c.r[15], c.r[15].w[0] + 31392u);\n'
                      '    c.f[0] = ld32((c.r[15].w[0]));\n',''),
-                    ('    set32(c.r[15], 0u - 1u);\n'
+                    ('    set32(c.r[15], -1u);\n'
                      '    st32((c.r[16].w[0] + 572u), c.r[15].w[0]);\n',''),
                 )),
             (0x14f310,0x14f364,'ead797b29455d628cb30361037713685c4ad590f880bb5b9b4842820c29353d7',
@@ -659,7 +659,7 @@ def surface_source_unit(text):
                 f'    goto L_{clear:08X};\n'+removed(obsolete))
         changed=whole[:first]+native+whole[last:]
         drain=(f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{end:08X}u); '
-               f'c.r[4].d[0] = c.r[{writer}].d[0] + 0ull;  '
+               f'c.r[4].d[0] = c.r[{writer}].d[0];  '
                'if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u); '
                'else { c.pc = 0x0010694Cu; return; } '
                f'if (c.pc != 0x{end:08X}u) [[unlikely]] return; }}\n')

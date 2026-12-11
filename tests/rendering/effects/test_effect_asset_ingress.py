@@ -54,9 +54,9 @@ def test_retail_tim_loader_ingress(tmp_path):
     # branches. Substitute only a callee dispatcher at direct calls.
     slices = []
     for name, unit, lo, hi, pin in (
-        ('load_named','unit_0003.cpp',0x10caa8,0x10cb58,'2200005ab1da78f0128746ede2b68b2bb3cf18882183888ca5d67d56b9442cdd'),
+        ('load_named','unit_0003.cpp',0x10caa8,0x10cb58,'e5364e5f21d0f2f94c80a2399ea8395b4f025406709f7f0d16ee14abdc178740'),
         ('ensure_named','unit_0003.cpp',0x10cb58,0x10cb80,'12760de6c934e71e8dfb10d8a3a031dfb515b281a89316386e28b7ae9aa7d35b'),
-        ('load_pack','unit_0027.cpp',0x19ecfc,0x19ee9c,'01f3c7f46fe31ab2b18814ea1ec958f77e27cc5d87332679ebd64d2f1a47e86e'),
+        ('load_pack','unit_0027.cpp',0x19ecfc,0x19ee9c,'9798aa21e4941db11f879d00f89f3e01e19d148588a1051bab08e3671f0f5398'),
         ('unload_image','unit_0003.cpp',0x10d0b0,0x10d148,None),
         ('reset_images','unit_0003.cpp',0x10c5d8,0x10c638,None),
     ):

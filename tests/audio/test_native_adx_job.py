@@ -4,7 +4,7 @@ import hashlib
 
 from adx_differential import instrumented, receipt, run_cpu
 
-HASHES=['79fecc004e1c4b385d176e5b2f1ba26589247ef109995851a88c6fa78b41fe9d', 'b853a982ecabcb523ac0b6f258a682c79680a988b1e2ef2be89ec451abe9ff97', '91f0ec674c18c713ee239de931108250728eabe74cc8aa06f49c4e2cd73fcd4d']
+HASHES=['b854dc266e0bc49f45a8c5621040c538d236e7e88d6f8cffcdde74d6ba84a9fc', '385e7eaac4dd0c8d44bd614ef326fc2df2097c68600ca1dfd792fdc2dc4fe304', '0d36ce7dadf6f871a2d2fc04ae657c9c95780d34882a344354d75e57c61a557f']
 
 
 def test_actual_decode_job_with_native_blocks(tmp_path):
