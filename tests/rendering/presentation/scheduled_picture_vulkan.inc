@@ -109,11 +109,60 @@ void sparse_visual_presentation() {
     at1VkDescriptorSetRelease(group);
     at1VkTextureRelease(source);
 }
+static void source_raster_upload_retry() {
+    auto &source=hw::live::LV;
+    need(source.ops.empty() && source.vertices.empty() && source.setups.empty(),"empty source before raster upload");
+    source.vertices.resize(3);
+    source.setups.resize(kSetupWords);
+    const auto bytes=source.vertices.size()*sizeof(source.vertices.front())+source.setups.size()*sizeof(std::uint32_t);
+    hw::ensure_source_raster_upload();
+    need(source.vbuf && source.sbuf,"allocate source raster buffers");
+    for (auto buffer:{source.vbuf,source.sbuf}) {
+        source.source_raster_uploaded=false;
+        rejected_upload=buffer;
+        bool refused=false;
+        try { hw::ensure_source_raster_upload(); }
+        catch (const std::runtime_error &) { refused=true; }
+        rejected_upload=nullptr;
+        need(refused && !source.source_raster_uploaded && source.setups.size()==kSetupWords,
+             "failed raster upload cannot publish a partial pair");
+        AdmissionWork work;
+        AdmissionMeasure measure(work);
+        hw::ensure_source_raster_upload();
+        need(source.source_raster_uploaded && work.buffer_upload_bytes()==bytes,
+             "retry must upload both raster buffers");
+        hw::ensure_source_raster_upload();
+        need(work.buffer_upload_bytes()==bytes,"completed raster pair uploaded twice");
+    }
+    source.vertices.clear();
+    source.setups.clear();
+    source.raster_setup_bytes=0;
+    source.source_raster_uploaded=false;
+}
+
 void scheduled_picture_pixels() {
     using namespace ::at1::display_resources;
     WindowTarget target{WindowTarget::X11,nullptr,1,nullptr,80,60};
+    ::ps2::os::set_env("PS2_PRESENT_MODE","mailbox");
     need(prepare_surface(target) && attach_surface(target),"attach synthetic WSI to the Vulkan renderer");
+    need(::ps2::window_present_mode()==0,"FIFO-only startup must expose Auto");
+    need(!::ps2::configure_window_video(80,60,100,1,0) && ::ps2::window_present_mode()==1,
+         "accept explicit FIFO even if the physical mode stays unchanged");
+    need(::ps2::configure_window_video(80,60,100,2,0) && ::ps2::window_present_mode()==1,
+         "reject an unavailable boot preference on live Apply without overwriting FIFO");
     start_presentation(nullptr,nullptr);
+    source_raster_upload_retry();
+    const std::uint32_t white=0xffffffff;
+    for (auto buffer:{g_overlay.pixels,g_overlay.rect}) {
+        set_overlay(&white,1,1,0,0);
+        need(g_overlay.on && buffer,"initialize overlay resources");
+        rejected_upload=buffer;
+        bool refused=false;
+        try { set_overlay(&white,1,1,1,1); }
+        catch (const std::runtime_error &) { refused=true; }
+        rejected_upload=nullptr;
+        need(refused && !g_overlay.on,"failed overlay upload left stale content enabled");
+    }
     host_presentation::boundary.configure(0);
     Owner owner;
     const auto pages=owner.initialize(0xaca000,1,{640,448,ColorFormat::rgb8,DepthFormat::unsigned16},{640,448,true,false});
@@ -165,6 +214,16 @@ void scheduled_picture_pixels() {
     need(waiting==PictureAdmission::pending && present_scheduled_picture()==PictureAdmission::deferred,
          "report a cap-limited turn only after drawable acquisition");
     host_presentation::boundary.configure(0);
+    rejected_upload=g_blit_params;
+    bool refused=false;
+    try { present(); }
+    catch (const std::runtime_error &error) {
+        refused=std::string_view(error.what())=="native display buffer upload failed";
+    }
+    rejected_upload=nullptr;
+    surface_worker->wait();
+    need(refused && !post::g_blit_valid && !g_present_inflight.load() && surface_worker->can_update(),
+         "failed uniform upload published a receipt or cached unwritten data");
     present();check(80,60,0xff);
     sparse_visual_presentation();
 

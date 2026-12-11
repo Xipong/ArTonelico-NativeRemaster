@@ -54,24 +54,6 @@ static void verify_deadline_wait() {
         [&](std::uint32_t ms) { slept=true;assert(ms>0);now += ms * 10'000; },
         [&] { now += 100; });
     assert(slept && now >= period && now < period + 10'000);
-
-    // A native timer and a source/worker notification share the same wait.
-    // Cancellation before blocking, during the blocked phase and in the
-    // final active tail must return without waiting for the old deadline.
-    for (unsigned phase=0;phase<3;++phase) {
-        now=0;
-        bool woke=phase==0;
-        unsigned blocked=0, relaxed=0;
-        assert(host_simulation::try_wait_for_deadline(period,frequency,counter,
-            [&](std::int64_t duration) {
-                ++blocked;
-                if (phase==1) { woke=true; now+=100; }
-                else now+=duration;
-                return true;
-            },[&] { ++relaxed; woke=true; },[&] { return woke; }));
-        assert(now<period);
-        assert(blocked==(phase!=0) && relaxed==(phase==2));
-    }
 }
 
 static void verify_independent_visual_clock() {

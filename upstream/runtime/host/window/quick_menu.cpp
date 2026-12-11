@@ -28,9 +28,6 @@ quickmenu::Picture g_menu_picture;
 Uint32 g_menu_opened_ticks = 0;
 int g_stick_step = 0;  // primary controller's menu stick hysteresis
 
-// The filter of upscaled 2D art (PS2_SHARP_2D: 0 soft, 1 sharp, 2 sharpest), the same way: this run's and keys.ini's for the next start.
-int g_sharp_now = 1, g_sharp_next = 1;
-bool g_sharp_locked = false;
 // A short, nonmodal result for quick save/load, including in fullscreen.
 std::string g_note_text;  // not empty while the note is up
 Uint32 g_note_until = 0;
@@ -180,9 +177,6 @@ void menu_paint() {
         v.confirm_key=keyboard_policy::label(g_keys,keyboard_policy::Command::confirm);
         v.cancel_key=keyboard_policy::label(g_keys,keyboard_policy::Command::cancel);
         v.look = keymap::look_name(g_look);
-        v.sharp_now = g_sharp_now;
-        v.sharp_next = g_sharp_next;
-        v.sharp_locked = g_sharp_locked;
         if (g_menu.on_keys_page()) {
             for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
             v.key_note = g_key_note;
@@ -284,17 +278,6 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::save: request_quick(ps2::QuickKey::save); return;
     case Command::load: request_quick(ps2::QuickKey::load); return;
     case Command::look: cycle_look(step); break;
-    case Command::sharp_2d:
-        if (g_sharp_locked) {
-            set_notice("Text and menus are set by PS2_SHARP_2D; remove it to choose here");
-            break;
-        }
-        g_sharp_next = (g_sharp_next + step + 3) % 3;
-        g_keys.sharp_2d = g_sharp_next;
-        rewrite_keys_file([](const std::string &t) { return keymap::with_sharp_2d(t, g_sharp_next); }, "2D art filter");
-        set_notice(std::string("Text and menus: ") + keymap::sharp_2d_word(g_sharp_next) + (g_sharp_next == g_sharp_now ? "" : ", used when the game starts the next time"));
-        std::fprintf(stderr, "[menu] 2D art %s for the next start (this run: %s)\n", keymap::sharp_2d_word(g_sharp_next), keymap::sharp_2d_word(g_sharp_now));
-        break;
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
     case Command::key_save: {

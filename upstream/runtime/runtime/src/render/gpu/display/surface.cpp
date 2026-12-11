@@ -1,4 +1,5 @@
 #include "surface.hpp"
+#include "at1_player_settings.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -50,15 +51,15 @@ At1VkTextureFormat g_surface_format = At1VkTextureFormat_Undefined;
 
 At1VkPresentMode g_present_mode = At1VkPresentMode_Fifo;
 
-int g_boot_present_request = 0;
+// Only the render owner negotiates modes. SDL observes its accepted policy
+// after attach and after a replacement surface changes the offered modes.
+std::atomic<int> g_window_present_request{0};
 
 std::uint32_t g_frame_latency = 0;
 
 std::uint32_t g_surface_width = 0;
 
 std::uint32_t g_surface_height = 0;
-
-bool g_pc_scene = false;
 
 At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
     if (!texture) return nullptr;
@@ -78,9 +79,7 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-bool select_surface_programs();
-
-At1VkPresentMode choose_surface_mode(std::span<const At1VkPresentMode>, int request, bool allow_auto);
+At1VkPresentMode choose_surface_mode(std::span<const At1VkPresentMode>, int request);
 
 } // namespace ps2::renderer::gpu
 
@@ -164,8 +163,13 @@ void collect_surface_replacement() {
         exit_failed_presentation();
     }
     g_surface_modes.assign(caps.modes().begin(),caps.modes().end());
-    if (std::ranges::find(g_surface_modes,g_present_mode)==g_surface_modes.end())
-        g_present_mode=choose_surface_mode(g_surface_modes,0,true);
+    const auto request=g_window_present_request.load(std::memory_order_relaxed);
+    g_present_mode=choose_surface_mode(g_surface_modes,request);
+    if (request && g_present_mode==At1VkPresentMode_Undefined) {
+        std::fprintf(stderr,"[gpu] requested presentation mode unavailable on replacement surface; using Auto\n");
+        g_present_mode=choose_surface_mode(g_surface_modes,0);
+        g_window_present_request.store(0,std::memory_order_release);
+    }
     const auto formats=caps.formats();
     const auto previous_format = g_surface_format;
     if (std::ranges::find(formats, g_surface_format) == formats.end())
@@ -219,19 +223,17 @@ const char *present_mode_name(At1VkPresentMode mode) {
     }
 }
 
-// Matches the public player-settings ordinal. Auto never selects an unoffered
-// mode. An unavailable preference tolerated at boot remains reversible.
+// Matches the public player-settings ordinal. Only Auto negotiates a mode.
 
 inline constexpr std::array kWindowPresentModes{At1VkPresentMode_Undefined, At1VkPresentMode_Fifo,
     At1VkPresentMode_Mailbox, At1VkPresentMode_Immediate, At1VkPresentMode_FifoRelaxed};
 
-At1VkPresentMode choose_surface_mode(std::span<const At1VkPresentMode> modes, int request, bool allow_auto) {
+At1VkPresentMode choose_surface_mode(std::span<const At1VkPresentMode> modes, int request) {
     const auto offered = [&](At1VkPresentMode mode) {
         return std::ranges::find(modes, mode) != modes.end();
     };
     if (request<0 || request>=int(kWindowPresentModes.size())) return At1VkPresentMode_Undefined;
-    if (request && offered(kWindowPresentModes[request])) return kWindowPresentModes[request];
-    if (request && !allow_auto) return At1VkPresentMode_Undefined;
+    if (request) return offered(kWindowPresentModes[request]) ? kWindowPresentModes[request] : At1VkPresentMode_Undefined;
     // Default never opts into tearing. Immediate and relaxed FIFO remain
     // explicit requests, not a fallback or evidence of physical VRR.
     for (const auto mode:{At1VkPresentMode_Mailbox,At1VkPresentMode_Fifo})
@@ -317,23 +319,22 @@ bool attach_surface(const WindowTarget &target) {
     g_surface_modes.assign(caps.modes().begin(),caps.modes().end());
     g_surface_format=preferred_surface_format(caps.formats());
     g_present_capture.configure(caps.usages(),g_surface_format);
-    g_boot_present_request = 0;
-    if (std::string want = os::env("PS2_PRESENT_MODE"); !want.empty()) {
-        for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        const At1VkPresentMode asked = want == "fifo" ? At1VkPresentMode_Fifo : want == "relaxed" ? At1VkPresentMode_FifoRelaxed : want == "mailbox" ? At1VkPresentMode_Mailbox : want == "immediate" ? At1VkPresentMode_Immediate : At1VkPresentMode_Undefined;
-        g_boot_present_request=int(std::find(kWindowPresentModes.begin(),kWindowPresentModes.end(),asked)-kWindowPresentModes.begin());
-        if ((want != "auto" && !g_boot_present_request) ||
-            (g_boot_present_request && choose_surface_mode(g_surface_modes,g_boot_present_request,false)==At1VkPresentMode_Undefined))
-            std::fprintf(stderr, "[gpu] PS2_PRESENT_MODE=%s unavailable; using Auto policy\n", want.c_str());
+    auto want=os::env("PS2_PRESENT_MODE");
+    for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto &modes=at1_player_settings::presentation_modes;
+    int request=want.empty() ? 0 : int(std::ranges::find(modes,want)-modes.begin());
+    g_present_mode=choose_surface_mode(g_surface_modes,request);
+    if (request && g_present_mode==At1VkPresentMode_Undefined) {
+        std::fprintf(stderr, "[gpu] PS2_PRESENT_MODE=%s unavailable; using Auto policy\n", want.c_str());
+        request=0;
+        g_present_mode=choose_surface_mode(g_surface_modes,0);
     }
-    g_present_mode = choose_surface_mode(g_surface_modes,g_boot_present_request,true);
     if (g_present_mode == At1VkPresentMode_Undefined) {
         std::fprintf(stderr, "[gpu] surface attach refused: no supported presentation mode for the request\n");
         return false;
     }
-    const auto latency_request = os::env("PS2_FRAME_LATENCY");
-    g_frame_latency = latency_request.size() == 1 && latency_request[0] >= '0' && latency_request[0] <= '8'
-                      ? static_cast<std::uint32_t>(latency_request[0] - '0') : 0;
+    g_window_present_request.store(request,std::memory_order_release);
+    g_frame_latency=at1_player_settings::frame_latency(os::env("PS2_FRAME_LATENCY")).value_or(0);
     {
         std::string offers;
         for (const auto mode:caps.modes()) {
@@ -357,6 +358,8 @@ bool attach_surface(const WindowTarget &target) {
 
 namespace ps2 {
 
+int window_present_mode() { return renderer::gpu::detail::g_window_present_request.load(std::memory_order_acquire); }
+
 void resize_window(std::uint32_t width, std::uint32_t height) {
     using namespace renderer::gpu;
     using namespace renderer::gpu::detail;
@@ -375,7 +378,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency) {
     using namespace renderer::gpu;
     using namespace renderer::gpu::detail;
-    if (!has_surface() || !g_blit || !g_pc_scene || g_device_lost.load(std::memory_order_acquire))
+    if (!has_surface() || !g_blit || !initialized || g_device_lost.load(std::memory_order_acquire))
         return "Native renderer unavailable";
     if (!width || !height || width>g_video_limits.maxTextureDimension2D || height>g_video_limits.maxTextureDimension2D)
         return "Drawable exceeds GPU limits";
@@ -383,9 +386,10 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     if (!native_video::render_percent(std::to_string(render_percent).c_str(),checked) || frame_latency<0 || frame_latency>8)
         return "Invalid live presentation setting";
     if (!window_scene_extents_fit(width, height, checked)) return "Render scale exceeds GPU limits";
-    const auto mode=choose_surface_mode(g_surface_modes,present_mode,present_mode==g_boot_present_request);
+    const auto mode=choose_surface_mode(g_surface_modes,present_mode);
     if (mode==At1VkPresentMode_Undefined) return "Presentation mode not supported by this surface";
 
+    g_window_present_request.store(present_mode,std::memory_order_release);
     const auto latency=static_cast<std::uint32_t>(frame_latency);
     const bool reconfigure=width!=g_surface_width || height!=g_surface_height || mode!=g_present_mode || latency!=g_frame_latency;
     if (!reconfigure && checked==g_render_percent) return nullptr;

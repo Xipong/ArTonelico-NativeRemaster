@@ -18,6 +18,11 @@
 namespace host_window { SDL_Window *g_window = nullptr; }
 using namespace host_window;
 
+void host_window::sync_present_mode(int mode) {
+    if (g_settings.sync_present_mode(g_live_video,mode))
+        ps2::at1_system_menu::host_publish(system_settings_view());
+}
+
 bool open_window(bool fullscreen) {
     int cursor_scale=0, present_fps=60;
     if (!at1_host_input::Cursor::parse_scale(std::getenv("PS2_CURSOR_SCALE"),cursor_scale)) {
@@ -52,12 +57,7 @@ bool open_window(bool fullscreen) {
     g_settings.current.audio_buffer=1024;
     for(const int frames:at1_player_settings::audio_buffers)
         if(ps2::os::env("PS2_AUDIO_BUFFER")==std::to_string(frames))g_settings.current.audio_buffer=frames;
-    const auto mode=ps2::os::env("PS2_PRESENT_MODE");
-    const auto found_mode=std::find(at1_player_settings::presentation_modes.begin(),at1_player_settings::presentation_modes.end(),mode);
-    g_settings.current.present_mode=found_mode==at1_player_settings::presentation_modes.end()?0:int(found_mode-at1_player_settings::presentation_modes.begin());
-    int latency=0;
-    if(const char* value=std::getenv("PS2_FRAME_LATENCY"))if(!host_presentation::parse_limit(value,latency)||latency>8)latency=0;
-    g_settings.current.frame_latency=latency;
+    g_settings.current.frame_latency=at1_player_settings::frame_latency(ps2::os::env("PS2_FRAME_LATENCY")).value_or(0);
     try {
         const auto handoff=ps2::os::env("PS2_PLAYER_SETTINGS");
         if(!handoff.empty()) {
@@ -118,11 +118,6 @@ bool open_window(bool fullscreen) {
         std::fprintf(stderr,"[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");return false;
     }
     g_settings.draft=g_settings.current;g_live_video=g_settings.current;
-    // the 2D art filter the same way: PS2_SHARP_2D, else the 'sharp_2d' line of keys.ini, else sharp (gpu.cpp reads it at its start)
-    g_sharp_locked = !ps2::os::env("PS2_SHARP_2D").empty();
-    if (!g_sharp_locked && g_keys.sharp_2d >= 0) ps2::os::set_env("PS2_SHARP_2D", std::to_string(g_keys.sharp_2d));
-    g_sharp_now = ps2::os::env("PS2_SHARP_2D").empty() ? 1 : std::clamp(std::atoi(ps2::os::env("PS2_SHARP_2D").c_str()), 0, 2);
-    g_sharp_next = g_sharp_locked ? g_sharp_now : (g_keys.sharp_2d >= 0 ? g_keys.sharp_2d : g_sharp_now);
     Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
 #ifdef __APPLE__
     flags |= SDL_WINDOW_METAL;

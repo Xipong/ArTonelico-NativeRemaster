@@ -1201,8 +1201,8 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
 std::uint32_t render_wake_ticket() { return renderer::queue::render().wake_ticket(); }
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { renderer::queue::render().wait_for_work(timeout_ms, observed_wake); }
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
-                          std::uint32_t observed_wake, bool held_marker, bool passive) {
-    return renderer::queue::render().wait_for_deadline(deadline,observed_wake,held_marker,passive);
+                          std::uint32_t observed_wake, bool held_marker) {
+    return renderer::queue::render().wait_for_deadline(deadline,observed_wake,held_marker);
 }
 void wake_render_thread() { renderer::queue::render().wake(); }
 

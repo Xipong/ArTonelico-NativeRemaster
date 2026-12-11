@@ -179,16 +179,6 @@ std::string with_look(const std::string &file_text, int look) {
                      std::string("look = ") + look_word(look));
 }
 
-const char *sharp_2d_word(int sharp) {
-    static const char *const kWords[] = {"soft", "sharp", "sharpest"};
-    return kWords[sharp >= 0 && sharp <= 2 ? sharp : 1];
-}
-
-std::string with_sharp_2d(const std::string &file_text, int sharp) {
-    return with_line(file_text, [](const auto &name) { return squash(name) == "sharp2d"; },
-                     std::string("sharp_2d = ") + sharp_2d_word(sharp));
-}
-
 bool is_reserved(int input) {
     return input == SDL_SCANCODE_ESCAPE || input == SDL_SCANCODE_F1 || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
 }
@@ -270,15 +260,6 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
 
-        if (name == "sharp2d") {
-            const std::string v = squash(value);
-            int found = -1;
-            for (int i = 0; i < 3; ++i)
-                if (v == squash(sharp_2d_word(i)) || v == std::to_string(i)) found = i;
-            if (found < 0) bad("sharp_2d is soft, sharp or sharpest, ignored");
-            else config.sharp_2d = found;
-            continue;
-        }
         const int action = action_number(key);
         if (action < 0) {
             bad("unknown name '" + trim(key) + "', ignored");
@@ -332,9 +313,7 @@ std::string default_file_text() {
         t += std::string(kInfo[a].name) + std::string(12 - std::min<std::size_t>(11, std::strlen(kInfo[a].name)), ' ') + "= " + list(c, a) + "\n";
     }
     t += "\n# F2 cycles crisp, soft and sharp, with or without smooth edges.\n"
-         "look = " + std::string(look_word(kDefaultLook)) + "\n"
-         "\n# Text and menu filtering on restart. Choose soft, sharp or sharpest in F1.\n"
-         "# sharp_2d = sharp\n";
+         "look = " + std::string(look_word(kDefaultLook)) + "\n";
     return t;
 }
 

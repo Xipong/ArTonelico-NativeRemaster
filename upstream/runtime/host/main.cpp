@@ -558,7 +558,7 @@ static int run_threads_headless(const std::function<int()> &emulate) {
         if (ps2::render_waiting(state)) {
             const auto interval=state==ps2::Rendered::waiting_gpu ? ps2::gpu_fence_poll_interval : std::chrono::milliseconds(4);
             const auto deadline=std::chrono::steady_clock::now()+interval;
-            if (!ps2::wait_render_deadline(deadline,ticket,true,true))
+            if (!ps2::wait_render_deadline(deadline,ticket,true))
                 std::this_thread::sleep_until(deadline);
         } else if (state==ps2::Rendered::idle) {
             if (finished) break;

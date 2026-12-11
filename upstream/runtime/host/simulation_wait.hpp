@@ -18,11 +18,10 @@ namespace host_simulation {
 // deadline remains authoritative; timer delivery and scheduling can be late.
 constexpr double kFinalWait100ns = 2500.0;
 
-template <typename Counter, typename Block, typename Relax, typename Interrupted>
+template <typename Counter, typename Block, typename Relax>
 bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
-                           Counter counter, Block block, Relax relax, Interrupted interrupted) {
+                           Counter counter, Block block, Relax relax) {
     for (;;) {
-        if (interrupted()) return true;
         const auto now = counter();
         if (now >= target) return true;
         const double remaining = static_cast<double>(target - now) * 10'000'000.0 / frequency;
@@ -36,12 +35,6 @@ bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
             if (!block(duration)) return false;
         }
     }
-}
-
-template <typename Counter, typename Block, typename Relax>
-bool try_wait_for_deadline(std::uint64_t target, std::uint64_t frequency,
-                           Counter counter, Block block, Relax relax) {
-    return try_wait_for_deadline(target, frequency, counter, block, relax, [] { return false; });
 }
 
 // The original SDL-style wait, used on other platforms or if the native

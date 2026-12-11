@@ -6,13 +6,15 @@ namespace ps2::renderer::gpu::hw {
 void ensure_source_raster_upload() {
     using namespace live;
     if(LV.source_raster_uploaded)return;
-    LV.source_raster_uploaded=true;
     Context &c = *g_gpu.ctx;
     const auto grow = [&](At1VkBuffer &buf, std::uint64_t &cap, std::uint64_t need, At1VkBufferUsage usage) {
         if (need <= cap && buf) return false;
+        const auto capacity=std::max<std::uint64_t>(std::max<std::uint64_t>(cap * 2, 1u << 16), need);
+        const auto next=make_buffer(c,capacity,usage);
+        if (!next) throw std::runtime_error("Cannot allocate source raster buffer");
         if (buf) at1VkBufferRelease(buf);
-        cap = std::max<std::uint64_t>(std::max<std::uint64_t>(cap * 2, 1u << 16), need);
-        buf = make_buffer(c, cap, usage);
+        buf=next;
+        cap=capacity;
         return true;
     };
     const auto setup_words=LV.setups.size();
@@ -46,9 +48,19 @@ void ensure_source_raster_upload() {
     const std::uint64_t sb=LV.setups.size()*sizeof(std::uint32_t);
     const bool changed=grow(LV.sbuf,LV.scap,sb,At1VkBufferUsage_Storage | At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst);
     if (changed) ++LV.render_gen;
-    if (g_memlog) memlog::interval.upload_bytes += vb + sb, memlog::interval.sub_upload += vb + sb;
-    if (vb) at1VkUploadBuffer(c.device,LV.vbuf,0,LV.vertices.data(),vb);
-    if (sb) at1VkUploadBuffer(c.device,LV.sbuf,0,LV.setups.data(),sb);
+    const auto upload=[&](At1VkBuffer buffer,const void *data,std::uint64_t bytes) {
+        if (!bytes) return;
+        if (!at1VkUploadBuffer(c.device,buffer,0,data,bytes))
+            throw std::runtime_error("Cannot upload source raster buffer");
+        if (g_memlog) {
+            memlog::interval.upload_bytes+=bytes;
+            memlog::interval.sub_upload+=bytes;
+        }
+    };
+    upload(LV.vbuf,LV.vertices.data(),vb);
+    upload(LV.sbuf,LV.setups.data(),sb);
+    // Only a complete pair can be reused by later passes of this source.
+    LV.source_raster_uploaded=true;
 }
 namespace internal {
 

@@ -39,7 +39,9 @@ int main(){
     menu.choose();assert(menu.capturing());menu.close();menu.open();
     assert(!menu.capturing()&&menu.choose()==Command::resume);
     // Reopening returns to the one debug root, with no stale capture.
-    menu.open();menu.move(6);assert(menu.choose()==Command::change_keys);
+    menu.open();menu.move(3);assert(menu.side()==Command::look);
+    menu.move(1);assert(menu.side()==Command::none&&menu.choose()==Command::keys);
+    menu.move(1);assert(menu.choose()==Command::change_keys);
     assert(menu.back()&&!menu.on_keys_page());
     assert(menu.choose()==Command::change_keys);
 }

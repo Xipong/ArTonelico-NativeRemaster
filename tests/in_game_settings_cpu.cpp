@@ -58,13 +58,31 @@ int main(int argc,char **argv){
     for(const std::string &bad:std::vector<std::string>{"[launcher]\nfps_limit=60\nFPS_LIMIT=144\n","[other]\nfps_limit=60\n",std::string("[launcher]\nmusic_pack=\xc0\x80\n")}){
         bool rejected=false;try{(void)s::parse(bad);}catch(const std::exception&){rejected=true;}assert(rejected);
     }
+    {
+        host_settings::Session modes;
+        host_settings::Video live;
+        assert(modes.sync_present_mode(live,2) && modes.boot.present_mode==2 && modes.current.present_mode==2);
+        assert(!modes.sync_present_mode(live,2));
+        modes.draft.present_mode=1; // unrelated unsaved FIFO edit
+        assert(modes.sync_present_mode(live,0) && modes.draft.present_mode==1 && modes.current.present_mode==0);
+        modes.path=path;
+        const auto set_mode=[&](const auto &video,std::string &) { live=video;return true; };
+        assert(modes.apply(0,set_mode) && modes.preview && live.present_mode==1);
+        assert(modes.sync_present_mode(live,0) && modes.draft.present_mode==0);
+        assert(modes.cancel(set_mode) && live.present_mode==0 && modes.boot.present_mode==2);
+        modes.current.present_mode=1;
+        modes.draft.present_mode=2;
+        assert(modes.apply(1,set_mode) && modes.preview && live.present_mode==2);
+        assert(modes.sync_present_mode(live,0) && modes.current.present_mode==1);
+        assert(modes.cancel(set_mode) && live.present_mode==1 && modes.draft.present_mode==1);
+    }
     quickmenu::Menu menu;quickmenu::Values values;quickmenu::Picture picture;
 
     // Settings are exercised above and through the native System host bridge.
     // The remaining developer menu reuses the bounded native controls painter.
     values.key_rows={{"Confirm","Enter"},{"Cancel","Esc"},{"Move","WASD"}};
     menu.open();menu.set_key_rows(int(values.key_rows.size()));
-    menu.move(6);assert(menu.choose()==quickmenu::Command::change_keys&&menu.on_keys_page());
+    menu.move(5);assert(menu.choose()==quickmenu::Command::change_keys&&menu.on_keys_page());
     menu.draw(1280,800,values,picture);
     assert(picture.width>0&&picture.width<=1280&&picture.height<=800);
 #ifdef SETTINGS_NATIVE_FONT

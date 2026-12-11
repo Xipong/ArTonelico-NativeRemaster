@@ -535,18 +535,18 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     // Only visual recording consumes the overlay. Its previous reads were
     // submitted on this owner, and Vulkan orders staged writes to those
     // buffers before their next reader. Source submission has no overlay lease.
-    const auto hide = [] {
-        g_overlay.on=false;
-    };
-    if (!rgba || !width || !height || !has_surface()) { hide(); return; }
+    // A failed update must never expose stale pixels with a new rectangle.
+    g_overlay.on=false;
+    if (!rgba || !width || !height || !has_surface()) return;
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     const auto texels=std::uint64_t(width)*height;
-    if (texels>limit/4) { hide(); return; }
+    if (texels>limit/4) throw std::runtime_error("overlay exceeds native buffer limits");
     const std::uint64_t bytes=texels*4;
-    if (!prepare_overlay_resources(bytes)) { hide(); return; }
-    at1VkUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes);
+    if (!prepare_overlay_resources(bytes)) throw std::runtime_error("cannot allocate overlay resources");
     const std::uint32_t rect[4]={x,y,width,height};
-    at1VkUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect);
+    if (!at1VkUploadBuffer(g_device,g_overlay.pixels,0,rgba,bytes) ||
+        !at1VkUploadBuffer(g_device,g_overlay.rect,0,rect,sizeof rect))
+        throw std::runtime_error("native overlay upload failed");
     at1::VisualContent content;
     content.add(rect);content.bytes(std::as_bytes(std::span(rgba,std::size_t(texels))));
     g_overlay.content_key=content.key();

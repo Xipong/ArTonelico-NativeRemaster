@@ -1207,25 +1207,36 @@ bool checkpoint_has_exact_float(const SceneSurfaceValue &value) {
 
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
     using namespace live;
-    scene_reset(true);
-    for(auto &bank:std::views::values(native_targets))if(bank.gen)LV.retired.push_back(std::move(bank.gen));
-    SC.detach();native_targets.clear();withdrawn_targets.clear();
-    for(const auto &binding:source_surfaces)if(binding.color)native_targets.try_emplace(binding.color);
+    // Checkpoint order assigns each depth payload to the first color
+    // naming that resource. Validate the entire import before retiring readers.
+    decltype(saved_colors) colors;
+    decltype(saved_depths) depths;
     for(auto &value:values) {
         const auto binding=std::ranges::find(source_surfaces,value.color_resource,&SceneSurfaceBinding::color);
         if(binding==source_surfaces.end() || binding->depth!=value.depth_resource)
             throw std::runtime_error("native surface snapshot has no published owner");
-        // Older checkpoints repeated shared Z for each bank. Drop that legacy
-        // payload once the first owner has retained its validated planes.
+        const auto pixels=std::size_t(value.width)*value.height;
+        if(!pixels || value.color.size()!=pixels)
+            throw std::runtime_error("incomplete native color plane");
         auto saved=std::make_shared<SceneSurfaceValue>(std::move(value));
-        if(saved_depths.try_emplace(saved->depth_resource,saved).second) {
+        if(!colors.emplace(saved->color_resource,saved).second)
+            throw std::runtime_error("duplicate native color state");
+        const auto [owner,first]=depths.try_emplace(saved->depth_resource,saved);
+        if(first) {
+            if(saved->depth.size()!=pixels || (!saved->integer.empty() && saved->integer.size()!=pixels))
+                throw std::runtime_error("incomplete native depth planes");
             saved->exact_float=checkpoint_has_exact_float(*saved);
-        } else {
-            std::vector<std::uint32_t>{}.swap(saved->integer);
-            std::vector<std::uint32_t>{}.swap(saved->depth);
+        } else if(!saved->integer.empty() || !saved->depth.empty() ||
+                  saved->width!=owner->second->width || saved->height!=owner->second->height) {
+            throw std::runtime_error("invalid shared native depth reference");
         }
-        saved_colors.emplace(saved->color_resource,std::move(saved));
     }
+    scene_reset(true);
+    for(auto &bank:std::views::values(native_targets))if(bank.gen)LV.retired.push_back(std::move(bank.gen));
+    SC.detach();native_targets.clear();withdrawn_targets.clear();
+    for(const auto &binding:source_surfaces)if(binding.color)native_targets.try_emplace(binding.color);
+    saved_colors.swap(colors);
+    saved_depths.swap(depths);
 }
 
 SceneTexture scene_seal_texture(SceneTextureDestination destination, void *context) {

@@ -132,8 +132,9 @@ void frame(std::uint64_t intervals) {
 
 void write(At1VkDevice device, At1VkBuffer buffer, std::uint64_t offset, const void *data, std::size_t size) {
     Scope s(kWrite);
+    if (size && !at1VkUploadBuffer(device, buffer, offset, data, size))
+        throw std::runtime_error("native display buffer upload failed");
     if (g_on) g_bytes += size;
-    at1VkUploadBuffer(device, buffer, offset, data, size);
 }
 
 } // namespace ps2::renderer::gpu::detail::wt
@@ -323,8 +324,7 @@ Job &slot() {
     return g_state->handoffs[g_state->issued.load(std::memory_order_relaxed)%State::capacity];
 }
 
-void go() {
-    auto &job=slot();
+void go(Job &job) {
     if (!at1VkEncoderSealPendingUploads(job.enc)) {
         ::ps2::terminal_log::report("[gpu] Cannot seal Vulkan uploads: route=%s frame=%llu\n",
             job.trace_route,static_cast<unsigned long long>(job.trace_frame));
@@ -336,14 +336,13 @@ void go() {
     wake_owner(g_state->issued);
 }
 
-void submit_visual(At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual) {
-    auto &job=slot();
+void submit_visual(Job &job,At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual) {
     job.visual=visual;
     job.enc=encoder;
     job.trace_route="visual";
     job.trace_frame=frame;
     job.trace_commands=0;
-    go();
+    go(job);
 }
 
 } // namespace ps2::renderer::gpu::detail::post
@@ -541,7 +540,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         ++source_recording_stats.device_turns;
         ++g_submits;
         if(wt::g_on)++wt::g_submits;
-        post::go();
+        post::go(slot);
     }
     // Publish the mapping only after its promise has a submission owner.
     if(pixels)capture->cached.rgb=std::move(pixels);
