@@ -470,6 +470,7 @@ static void retained_sprite_damage_pixels() {
         // The native visual command buffer does not exist yet. The FIFO can
         // record a different physical image including its exact depth export.
         const auto fifo=at1VkBeginEncoding(g_device);
+        materialize_shared_depth(fifo,*bank->depth_owner);
         materialize_visual_surface(fifo,*bank,true);
         const auto buffer_b=read_planes(fifo,bank->color,bank->depth_owner->integer,bank->depth);
         need(at1VkEncoderSealPendingUploads(fifo),"seal the second image's source uploads");
@@ -663,6 +664,7 @@ static void retained_sprite_damage_pixels() {
         const auto enc=at1VkBeginEncoding(g_device);
         measure_world=true;
         const auto before=world_raster_draws;
+        materialize_shared_depth(enc,*bank->depth_owner);
         materialize_visual_surface(enc,*bank,true);
         measure_world=false;
         need(world_raster_draws==before,"a physical read reuses the submitted Canvas and Screen raster");
@@ -686,6 +688,7 @@ static void retained_sprite_damage_pixels() {
         bank->defer_visual(next_source);
         const auto changed=at1VkBeginEncoding(g_device);
         measure_world=true;
+        materialize_shared_depth(changed,*bank->depth_owner);
         materialize_visual_surface(changed,*bank,true);
         measure_world=false;
         const auto new_receipt=bank->source_paint.recording;
