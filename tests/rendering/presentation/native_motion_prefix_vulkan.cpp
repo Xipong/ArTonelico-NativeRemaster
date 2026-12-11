@@ -160,6 +160,54 @@ static void staged_source_during_visual_submit() {
     const auto pages=owner.initialize(0xade000,1,{w,h,ColorFormat::rgb8,DepthFormat::unsigned16},{w,h,true,false});
     publish_display(owner.turn(0,{true,0x80442810u,0},true));
     wait_idle();
+    // A native capture can report a failed source recording and continue the
+    // ordered stream. Its encoder must stay locally owned until queue handoff.
+    {
+        using namespace hw::live;
+        constexpr unsigned rw=32,rh=16;
+        auto bank=make_gen(rw,rh,rw,rh);
+        auto ink=std::make_shared<HeldCanvasInk>();
+        ink->preserve_alpha=true;
+        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        desc.size={1,1,1};desc.format=At1VkTextureFormat_RGBA8Unorm;
+        desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        ink->texture=at1VkDeviceCreateTexture(g_device,&desc);
+        need(ink->texture,"allocate failing source Canvas ink");
+        auto scene=std::make_shared<OwnedScene>();
+        scene->device=g_device;scene->width=scene->logical_w=rw;
+        scene->height=scene->logical_h=rh;scene->projection=1.f;
+        scene->clear={21,39,57,93};scene->continuity=scene->layout_generation=1;
+        scene->actions.emplace_back(OwnedScene::Canvas{ink,{0,0,rw,rh},
+            {at1::native_ui::VisualProducer::dialogue,0xade100,0}});
+        scene->prepare_source();
+        At1VkResourceCounts before{},after{};
+        at1VkGetResourceCounts(g_device,&before);
+        const auto submits=g_submits;
+        const auto unavailable=std::exchange(hw::g_gpu.canvas_replay,nullptr);
+        std::size_t failures=0;
+        // The SDK counts pooled native allocations, including idle recorders.
+        // More failures than that existing pool expose a missing C-handle release.
+        for(std::size_t attempt=0;attempt<=before.encoders;++attempt) {
+            bank->defer_visual(scene);
+            hw::queue_visual_read(*bank);
+            try { submit_until(PresentationClock::time_point::max()); }
+            catch(const std::runtime_error &error) {
+                failures+=std::string_view(error.what()).find("retained Canvas ink")!=std::string_view::npos;
+            }
+            // Discard the failed tape explicitly; this does not assert
+            // transactional rollback of the source cursor or sampled state.
+            hw::scene_submitted();
+            g_commands={};g_param_records.clear();g_arena.clear();
+            source_stage=SourceStage::unprepared;
+        }
+        hw::g_gpu.canvas_replay=unavailable;
+        at1VkGetResourceCounts(g_device,&after);
+        std::printf("SOURCE_ENCODER_FAILURE attempts=%zu before=%zu after=%zu submits=%llu\n",
+            before.encoders+1,before.encoders,after.encoders,static_cast<unsigned long long>(g_submits-submits));
+        need(failures==before.encoders+1 && before.encoders==after.encoders &&
+             g_submits==submits && post::try_idle(),
+             "failed source recording releases its encoder before any submit handoff");
+    }
     // A conservative physical frontier follows an independently owned
     // numeric source operation. The production bounded path must publish
     // the logical prefix without allocating an encoder or taking a credit.
