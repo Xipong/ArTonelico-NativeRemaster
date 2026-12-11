@@ -761,7 +761,8 @@ struct WorldDrawPreparation {
         native_inputs=1u,   // scissor, room visibility, target extent: prepared paint
         material_inputs=2u, // material, images, sampled surface, model: and opacity proof
         pose_inputs=4u,     // source pose, motion, geometry, chart: every pose-bound field
-        all_inputs=7u,
+        observation_inputs=8u, // camera observation without changing the local pose
+        all_inputs=15u,
     };
     WorldDrawParameters state;
     WorldParameters uniform;

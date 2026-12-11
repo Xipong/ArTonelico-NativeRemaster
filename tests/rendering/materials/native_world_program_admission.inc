@@ -145,9 +145,48 @@ void retained_and_cancelled() {
     }
 }
 
+void shared_parts_and_camera() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=5;leaf.w=8;leaf.z=180;leaf.color=0x80634b29u;
+        auto item=modeled(leaf,format,0x50524710);
+        // A live-camera author can keep every local part held. The same
+        // immutable model coefficients then select a new camera per source.
+        item.source.visual=std::make_shared<const scene_source::VisualWorldState>();
+        const auto author=item.source.program;
+        AdmissionWork work;AdmissionMeasure measure(work);
+        unsigned picture=0;
+        for(const auto offset:{0.f,5.f,-3.f,0.f}) {
+            ++picture;
+            std::vector<Layer> expected;
+            std::shared_ptr<const WorldProgram> shared;
+            for(unsigned part=0;part<4;++part) {
+                item.source.instance=0x50524710+part;
+                item.source.model[3][0]=12.f*part;
+                item.source.frame=picture;
+                auto &camera=item.source.source.camera;
+                camera.sample=picture;camera.view[3][0]=offset;camera.eye[0]=-offset;
+                const auto node=queue(item);
+                if(shared)need(node->program==shared,"parts share one immutable source program and eventual GPU slice");
+                else shared=node->program;
+                auto placed=leaf;placed.x+=12.f*part+offset;expected.push_back(placed);
+            }
+            need(item.source.program==author,"camera updates leave the authored coefficient owner unchanged");
+            const auto recording=encode();
+            oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),expected,format,
+                   "shared source program uses each part's local model and current camera");
+            need(work.buffer("world model parameters").flush_bytes==picture*sizeof(WorldModelUniform),
+                 "each source camera publishes one program for all model parts");
+        }
+        std::printf("World shared program: format=%u parts=4 cameras=%u program_bytes=%zu\n",
+                    format,picture,picture*sizeof(WorldModelUniform));
+    }
+}
+
 void pixels() {
     invisible_and_shared();
     retained_and_cancelled();
+    shared_parts_and_camera();
     std::puts("PASS World program admission: invisible sources, shared values, old/new selections and private cancellation preserve exact color/depth.");
 }
 } // namespace pc_program_admission_test

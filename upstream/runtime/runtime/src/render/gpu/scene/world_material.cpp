@@ -40,7 +40,7 @@ void WorldDrawPreparation::republish(unsigned changes) {
     if(observation) {observation->pose.invalidate();observation->program.reset();}
     if(changes&pose_inputs) {held_local.reset();panorama.reset();pending_source_pose=true;}
     if(changes&(pose_inputs|material_inputs))source_pc_proof.reset();
-    if(prepared_native)prepared_native->reset();
+    if(prepared_native && (changes&(native_inputs|material_inputs|pose_inputs)))prepared_native->reset();
     // Preserve the immutable slice until the new chart has been evaluated.
 }
 

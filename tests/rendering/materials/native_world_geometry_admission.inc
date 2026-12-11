@@ -134,6 +134,17 @@ void retained_and_cancelled() {
         need(!first->mesh->storage && !third->mesh->storage &&
              !first->skin_prefix->storage && !second->skin_prefix->storage,
              "retained CPU geometry and normal selections remain unallocated before a reader");
+        // Keep every delayed consumer alive while admission moves far beyond
+        // its small recycling cache. Old mesh, camera and normal choices
+        // below must remain usable after cancellation and author retirement.
+        std::vector<std::shared_ptr<const WorldInstance>> backlog;
+        backlog.reserve(530);
+        for(unsigned i=0;i<530;++i) {
+            replacement.source.frame=4+i;replacement.source.source.camera.sample=4+i;
+            replacement.source.source.camera.view[3][0]=float(i%7);
+            replacement.source.model[3][0]=float(i%5);
+            backlog.push_back(queue(replacement));
+        }
         scene_world_retire_range(unsigned(item.source.resource),1);
         item.source.geometry.reset();item.source.program.reset();
         replacement.source.geometry.reset();replacement.source.program.reset();
@@ -175,8 +186,8 @@ void retained_and_cancelled() {
         need(work.buffer("world geometry page").upload_bytes==2*first_bytes+prefix_bytes &&
              work.buffer("world geometry page").uploads==3,
              "retained old and replacement geometry upload each selected range only once");
-        std::printf("World retained geometry: format=%u private_cancel_bytes=%zu physical_repeat_bytes=0 alias_prefix_bytes=%zu replacement_bytes=%zu\n",
-                    format,first_bytes,prefix_bytes,first_bytes);
+        std::printf("World retained geometry: format=%u backlog=%zu private_cancel_bytes=%zu physical_repeat_bytes=0 alias_prefix_bytes=%zu replacement_bytes=%zu\n",
+                    format,backlog.size(),first_bytes,prefix_bytes,first_bytes);
     }
 }
 

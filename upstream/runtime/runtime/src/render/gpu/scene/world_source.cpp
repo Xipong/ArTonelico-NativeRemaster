@@ -391,6 +391,58 @@ NativeBufferSlice world_source_program(const live::WorldInstance &node,const liv
     return node.program->uniform.slice;
 }
 
+std::shared_ptr<const live::WorldProgram> source_world_program(const scene_source::WorldDraw &source,
+        const std::shared_ptr<const live::WorldProgram> &prior) {
+    using namespace live;
+    if(!source.program) {
+        if(!field_model_parameters)field_model_parameters=std::make_shared<const WorldProgram>(WorldModelUniform{});
+        return field_model_parameters;
+    }
+    // Consecutive parts of one authored model share its coefficients and
+    // camera. Expand that immutable value once, then let all parts retain the
+    // same late-uploaded slice. Weak owners cannot keep an old scene alive.
+    // UV values can change behind their source lease and still evaluate at
+    // every publication. A virtual joint is observed before cache lookup, so
+    // even a revised numeric normal cannot reuse a stale program.
+    struct Recent {
+        At1VkDevice device{};
+        std::weak_ptr<const scene_source::WorldModelState> author;
+        const scene_source::WorldModelState *identity{};
+        std::weak_ptr<const WorldProgram> value;
+        WorldCameraUniform camera;
+        scene_source::Matrix normal;
+        scene_source::Vector eye{};
+        bool camera_driven{};
+    };
+    static Recent recent;
+    const auto &author=source.program;
+    const auto &camera=source.source.camera;
+    const bool immutable=!author->uv;
+    const auto *normal=author->joint ? &author->normal_matrix() : nullptr;
+    const bool camera_driven=source.has_visual_camera();
+    const bool eye=camera_driven && (author->program==3 || author->program==4);
+    if(immutable && recent.device==LV.ctx.device && recent.identity==author.get() &&
+       !recent.author.owner_before(author) && !author.owner_before(recent.author) &&
+       recent.camera_driven==camera_driven &&
+       (!normal || !std::memcmp(&recent.normal,normal,sizeof(*normal))) &&
+       (!camera_driven || (!std::memcmp(&recent.camera.view,&camera.view,sizeof(camera.view)) &&
+                          !std::memcmp(&recent.camera.projection,&camera.projection,sizeof(camera.projection)))) &&
+       (!eye || !std::memcmp(&recent.eye,&camera.eye,sizeof(camera.eye)))) {
+        if(auto value=recent.value.lock())return value;
+    }
+    scene_source::WorldModelSample sample{source,camera};sample.normal=normal;
+    const auto state=world_model_uniform(sample);
+    auto value=prior && prior->state==state ? prior : std::make_shared<const WorldProgram>(state);
+    if(immutable) {
+        recent.device=LV.ctx.device;recent.author=author;recent.identity=author.get();recent.value=value;
+        recent.camera_driven=camera_driven;
+        if(normal)recent.normal=*normal;
+        if(camera_driven)recent.camera={camera.view,camera.projection};
+        if(eye)recent.eye=camera.eye;
+    }
+    return value;
+}
+
 std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw) {
     using namespace live;
     const auto &source=draw.replacement;
@@ -560,15 +612,18 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
     const auto &old=node.source;
     const auto &p=old.object,&q=draw.object;
     const auto &c=p.source.camera,&d=q.source.camera;
+    const bool camera=c.identity==d.identity && c.generation==d.generation && bool(c.sample)==bool(d.sample) &&
+        same(c.view,d.view) && same(c.projection,d.projection) && same(c.axes,d.axes) &&
+        same(c.eye,d.eye) && same(c.bias_zoom,d.bias_zoom);
     const bool pose=same(static_cast<const scene_source::WorldPose &>(p),static_cast<const scene_source::WorldPose &>(q)) &&
         p.program==q.program && p.actor_opacity==q.actor_opacity && p.actor_local_revision==q.actor_local_revision &&
         p.visual==q.visual && p.placement_visual==q.placement_visual && p.animation==q.animation &&
         p.animation_joint==q.animation_joint && p.visual_updates==q.visual_updates && p.placement_updates==q.placement_updates &&
         p.resource==q.resource && p.geometry==q.geometry && p.space==q.space && p.panorama_edge==q.panorama_edge &&
         p.source.version==q.source.version && p.source.kind==q.source.kind && same(p.source.local,q.source.local) &&
-        c.identity==d.identity && c.generation==d.generation && bool(c.sample)==bool(d.sample) &&
-        same(c.view,d.view) && same(c.projection,d.projection) && same(c.axes,d.axes) &&
-        same(c.eye,d.eye) && same(c.bias_zoom,d.bias_zoom) &&
+        // Only particles carry a camera inside the local draw uniform.
+        // Other draws bind the current camera separately at raster time.
+        (q.space!=scene_source::WorldSpace::particle || camera) &&
         old.xy_offset==draw.xy_offset && node.mesh==mesh && node.skin_prefix==skin_prefix &&
         (q.panorama_edge==scene_source::PanoramaEdge::none ||
             (old.setup[2]==draw.setup[2] && old.setup[10]==draw.setup[10]));
@@ -579,13 +634,13 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         s.color_format==surface.color_format;
     const bool materials=node.material.get()==material &&
         old.native_image==draw.native_image && old.replacement==draw.replacement && sampled &&
-        node.program_state()==program;
+        (&node.program_state()==&program || node.program_state()==program);
     // The paint owns its scissor and room culling route, not a destination.
     // Recording binds the current color/depth and checks its depth domain.
     const bool native=node.scissor==scissor && old.room_visibility==draw.room_visibility &&
         old.room_member==draw.room_member && old.width==draw.width && old.height==draw.height;
     return (pose ? 0u : unsigned(Change::pose_inputs)) | (materials ? 0u : unsigned(Change::material_inputs)) |
-        (native ? 0u : unsigned(Change::native_inputs));
+        (native ? 0u : unsigned(Change::native_inputs)) | (camera ? 0u : unsigned(Change::observation_inputs));
 }
 
 void scene_world_draw(SceneWorldDraw draw) {
@@ -816,13 +871,18 @@ void scene_world_draw(SceneWorldDraw draw) {
     const bool pooled=bool(instance);
     if(!instance) {
         instance=std::make_shared<WorldInstance>();
+        // This is only an allocation-reuse cache. Queued and retained scenes
+        // independently own every immutable publication. A slow consumer must
+        // not turn each new source draw into a scan of its whole backlog.
+        constexpr std::size_t reusable_publications=8;
+        if(parameters.instances.size()==reusable_publications)parameters.instances.erase(parameters.instances.begin());
         parameters.instances.push_back(instance);
     }
     decltype(instance->skin_prefix) skin_prefix=object.program && object.program->program==5 ?
         mesh->skin_at(*object.geometry) : nullptr;
     // The previous source is still the instance's draw here.
-    auto program_state=object.program ? world_model_uniform({object,object.source.camera}) :
-        instance->source.object.program ? WorldModelUniform{} : instance->program_state();
+    const auto program=source_world_program(object,parameters.program);
+    const auto &program_state=program->state;
     if(pooled) {
         const auto changes=world_publication_changes(*instance,draw,mesh,skin_prefix,parameters.material.get(),
             surface,program_state,scissor);
@@ -855,16 +915,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
-    if(object.program) {
-        // The source owns coefficients without requiring a GPU reader. Equal
-        // publications keep the same lease, including its eventual residency.
-        if(!parameters.program || parameters.program->state!=program_state)
-            parameters.program=std::make_shared<const WorldProgram>(program_state);
-        instance->program=parameters.program;
-    } else {
-        if(!field_model_parameters)field_model_parameters=std::make_shared<const WorldProgram>(WorldModelUniform{});
-        instance->program=field_model_parameters;
-    }
+    if(object.program)parameters.program=program;
+    instance->program=program;
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;
     instance->scissor=scissor;

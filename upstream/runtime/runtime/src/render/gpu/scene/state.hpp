@@ -354,11 +354,9 @@ struct SceneWork {
         std::uint32_t material_projection{};
         bool static_texture{};
         std::array<std::uint32_t,4> scissor_chart{},scissor{};
-        // Keep overlapping immutable publications until their tape/history
-        // leases expire. Admission reuses one expired pose and drops any
-        // others, so capture reaches steady reuse as old endpoints retire.
-        // At admission, size follows live publications plus at most one idle
-        // writer; pointer capacity keeps that high-water mark until retirement.
+        // A bounded recycling index keeps recent immutable publications.
+        // Their tapes/history independently retain all older live sources;
+        // a delayed consumer cannot grow the next admission's search work.
         std::vector<std::shared_ptr<WorldInstance>> instances;
     };
     std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
