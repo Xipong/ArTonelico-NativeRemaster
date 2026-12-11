@@ -453,7 +453,7 @@ inline EffectCameraSample sample_effect_for_output(const std::shared_ptr<const E
         return sample;
     };
     if(!authored && visual_state::active_scene_sampler)
-        return visual_state::active_scene_sampler->effect(geometry,time,build);
+        return visual_state::active_scene_sampler->effect(geometry,time,build,authored);
     return build();
 }
 
