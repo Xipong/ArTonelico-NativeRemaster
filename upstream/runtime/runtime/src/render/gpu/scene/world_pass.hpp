@@ -420,7 +420,6 @@ class SceneRenderPass {
     WorldAttachments pending_target_{};
     At1VkEncoder pending_encoder_{};
     unsigned pending_block_count_{},pending_bucket_start_{};
-    bool fixed_roster_{true};
     std::optional<ReplayParameterSlab> indirect_upload_;
     At1VkEncoder indirect_encoder_{};
     std::optional<WorldDrawBucketAudit> draw_audit_;
@@ -437,7 +436,6 @@ class SceneRenderPass {
         }
         pending_.clear();pending_encoder_=nullptr;
         pending_block_count_=0;
-        fixed_roster_=true;
     }
     bool seal_indirect_input() {
         const bool ok=!indirect_upload_ || indirect_upload_->finish();
@@ -529,7 +527,7 @@ class SceneRenderPass {
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
         NativeBufferSlice authored_commands;
-        bool needs_culling{};
+        bool needs_culling{},fixed{};
         ~PreparedIndirect() { at1VkDescriptorSetRelease(input); }
     };
 
@@ -608,7 +606,7 @@ class SceneRenderPass {
         if (!input) return false;
         if (reusable) at1VkDescriptorSetAddRef(input);
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
-        prepared.needs_culling=input_page.needs_culling;
+        prepared.needs_culling=input_page.needs_culling;prepared.fixed=identity;
         prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
     }
@@ -619,11 +617,12 @@ class SceneRenderPass {
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
         const auto blocks=pending_block_count_;
         [[maybe_unused]] const auto draw_flush=draw_trace::current ? ++draw_trace::current->indirect_flushes : 0;
-        // Visibility cannot change the instance roster when every candidate
-        // is unconditionally present. The same resident identity stream then
-        // serves direct instancing and prepacked multi-draw commands.
+        // Admit each input block independently. One dynamic visibility
+        // consumer must not send unrelated fixed rosters through compute.
+        const auto input_blocks=std::span(pending_blocks_).first(blocks);
+        const bool has_fixed=std::ranges::any_of(input_blocks,[](const PendingBlock &b){return !b.needs_culling;});
         At1VkBuffer identity{};
-        if (blocks && fixed_roster_) {
+        if (has_fixed) {
             if (!world_identity_roster) {
                 constexpr auto indices=[] {
                     std::array<std::uint32_t,world_indirect_limit> result{};
@@ -635,22 +634,26 @@ class SceneRenderPass {
             }
             identity=world_identity_roster.get();
         }
-        if (blocks && !identity) end_pass(world_split_block);
-        // Upload and prepare all immutable inputs before opening either GPU
-        // pass. Each dispatch owns a separate output window, so none can
-        // overwrite commands that an earlier raster bucket still needs.
+        const bool compute=blocks && (!identity || std::ranges::any_of(input_blocks,
+            [](const PendingBlock &b){return b.needs_culling;}));
+        if (compute) end_pass(world_split_block);
+        // The fixed block's authored commands use its immutable input page;
+        // compute blocks write only their separate output windows. Both
+        // routes remain consumers of the original ordered raster sequence.
         for (unsigned i=0;i<blocks;++i)
-            if (!prepare_indirect(encoder,i,prepared[i],identity!=nullptr)) return false;
-        if (blocks && !identity) {
+            if (!prepare_indirect(encoder,i,prepared[i],identity && !pending_blocks_[i].needs_culling)) return false;
+        if (compute) {
             // Every block owns a disjoint output window. The encoder records
             // their shared input/output dependency once before this batch.
             std::array<At1VkComputeDispatch,world_indirect_block_limit> dispatches{};
             // Roster, pose and camera are sealed host-upload pages retained by
             // the input set. Queue submission publishes their host writes.
             const At1VkComputeUse output{.buffer=g_gpu.world_indirect_commands,.writable=true};
+            unsigned count=0;
             for (unsigned i=0;i<blocks;++i) {
                 const auto &batch=prepared[i];
-                auto &dispatch=dispatches[i];
+                if(batch.fixed)continue;
+                auto &dispatch=dispatches[count++];
                 dispatch.pipeline=batch.needs_culling ? g_gpu.world_indirect_compute : g_gpu.world_indirect_compact;
                 dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
                 dispatch.sets[1]={batch.input,1,&batch.offset};
@@ -659,15 +662,18 @@ class SceneRenderPass {
                 indirect_candidates+=batch.candidates;
                 indirect_buckets+=batch.buckets;++indirect_dispatches;
             }
-            at1VkEncoderDispatch(encoder,dispatches.data(),blocks,&output,1);
+            at1VkEncoderDispatch(encoder,dispatches.data(),count,&output,1);
             if (draw_trace::current) [[unlikely]] {
                 std::array<draw_trace::Readback::BucketRange,world_indirect_block_limit> ranges;
-                for (unsigned i=0;i<blocks;++i)
-                    ranges[i]={prepared[i].buckets,prepared[i].candidates,
+                unsigned n=0;
+                for (unsigned i=0;i<blocks;++i) {
+                    if(prepared[i].fixed)continue;
+                    ranges[n++]={prepared[i].buckets,prepared[i].candidates,
                         i*world_indirect_bytes+16ull*world_indirect_limit,
-                        i*world_indirect_bytes+world_indirect_roster_offset};
+                        i*world_indirect_bytes+world_indirect_roster_offset,i};
+                }
                 draw_trace::pending().capture(LV.ctx.device,encoder,g_gpu.world_indirect_commands,
-                    std::span(ranges).first(blocks),draw_flush);
+                    std::span(ranges).first(n),draw_flush);
             }
         }
         if (!begin(encoder,pending_target_)) return false;
@@ -711,9 +717,9 @@ class SceneRenderPass {
             }
             const auto &batch=prepared[item.block];
             run.paint_bucket(commands_,batch.input,batch.offset,item.candidate,item.capacity,item.draw_capacity,
-                item.bucket,item.block*world_indirect_bytes,identity,batch.authored_commands,item.first_command);
-            const bool direct_instances=identity && !batch.authored_commands.buffer;
-            if (identity && !direct_instances && draw_trace::current) {
+                item.bucket,item.block*world_indirect_bytes,batch.fixed ? identity : nullptr,batch.authored_commands,item.first_command);
+            const bool direct_instances=batch.fixed && !batch.authored_commands.buffer;
+            if (batch.fixed && !direct_instances && draw_trace::current) {
                 draw_trace::current->indirect_draws+=item.draw_capacity;
                 draw_trace::current->indirect_visible+=item.capacity;
             }
@@ -732,14 +738,23 @@ class SceneRenderPass {
         const auto views=std::array{target.color,target.exact,target.depth};
         const auto block_for=[&] {
             if (!run.indirect) return pending_block_count_;
+            const auto compatible=[&](unsigned block) {
+                const auto &b=pending_blocks_[block];
+                return b.accepts(run) && b.needs_culling==run.cull;
+            };
             if (!pending_.empty() && pending_.back().paint.indirect) {
                 const auto block=pending_.back().block;
-                if (pending_blocks_[block].accepts(run)) return block;
+                if (compatible(block)) return block;
             }
-            // Blocks prepare commands, so they may collect matching pages
-            // across intervening draws. Raster buckets stay in source order.
+            // Blocks collect matching input pages and visibility classes
+            // across intervening draws. Only the preparation is reordered.
             for (auto block=pending_block_count_;block>0;--block)
-                if (pending_blocks_[block-1].accepts(run)) return block-1;
+                if (compatible(block-1)) return block-1;
+            // Under block pressure prefer the former mixed roster over an
+            // extra flush. It still generates exactly the authored order.
+            if(pending_block_count_==world_indirect_block_limit)
+                for(auto block=pending_block_count_;block>0;--block)
+                    if(pending_blocks_[block-1].accepts(run))return block-1;
             return pending_block_count_;
         };
         auto block=block_for();
@@ -774,10 +789,7 @@ class SceneRenderPass {
             else input_page.first=at;
             input_page.last=at;
             item.block=block;
-            if (run.cull) {
-                input_page.needs_culling=true;
-                fixed_roster_=false;
-            }
+            input_page.needs_culling |= run.cull;
             item.candidate=input_page.candidates++;
             if (at && pending_.back().paint.indirect &&
                 pending_.back().block==block && pending_.back().paint.same_bucket(run)) {
