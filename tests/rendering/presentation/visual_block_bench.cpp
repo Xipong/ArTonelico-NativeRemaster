@@ -137,6 +137,21 @@ void prepare_publication(auto &scene,At1VkEncoder encoder) {
     else need(scene.prepare_source(encoder),"prepare mixed scene resources");
 }
 
+template<class Paint,class Work>
+SceneDepth &recorded_depth(const scene_api::VisualTarget &target,Work &work) {
+    // Both builds run the same scene and sample order. Only the location of
+    // the exact depth owner differs: it follows the output in the new model.
+    if constexpr(requires(const Paint &paint) { paint.planes; }) {
+        const auto *paint=dynamic_cast<const Paint *>(target.recording.get());
+        need(paint && paint->planes && paint->planes->depth_owner,
+             "sampled image retains its exact depth owner");
+        return *paint->planes->depth_owner;
+    } else {
+        need(bool(work.replay_scratch.planes),"shared replay depth is available");
+        return *work.replay_scratch.planes->depth_owner;
+    }
+}
+
 State field_state() {
     auto draw=state(0,PSMCT24,logical_w,logical_h);
     draw.prim=0x43u;
@@ -552,7 +567,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
             }
         }(display);
         auto *slot=image.recording.slot;
-        auto &depth=*LV.replay_scratch.planes->depth_owner;
+        auto &depth=recorded_depth<OwnedScene::TargetPaint>(*slot->target,LV);
         const bool needed_depth_export=depth.integer_pending();
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
         std::optional<PixelBounds> bounds;

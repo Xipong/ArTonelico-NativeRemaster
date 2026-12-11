@@ -50,6 +50,69 @@ struct WorldVertexPages {
     std::uint64_t resident_bytes{},run_bytes{},promotions{},reused_bytes{};
 };
 
+// Optional lookup never owns a scene or its GPU storage. A source backlog
+// can retain many different Screen tapes; admission compares only candidates
+// with the same immutable operands instead of revisiting every live tape.
+class SceneGeometryHistory {
+    static constexpr unsigned capacity=1024,buckets=256,absent=capacity;
+    struct Entry {
+        std::weak_ptr<const OwnedScene::Geometry> geometry;
+        std::uint64_t key{};
+        unsigned previous=absent,next=absent;
+    };
+    std::array<Entry,capacity> entries_;
+    std::array<unsigned,buckets> heads_;
+    std::weak_ptr<const OwnedScene::Geometry> latest_;
+    unsigned cursor_{},written_{},size_{};
+
+    void erase(unsigned index) {
+        auto &entry=entries_[index];
+        if(!entry.key)return;
+        if(entry.previous==absent)heads_[entry.key&(buckets-1)]=entry.next;
+        else entries_[entry.previous].next=entry.next;
+        if(entry.next!=absent)entries_[entry.next].previous=entry.previous;
+        entry={};
+        --size_;
+    }
+public:
+    SceneGeometryHistory() {heads_.fill(absent);}
+    void clear() {
+        entries_={};heads_.fill(absent);latest_.reset();cursor_=written_=size_=0;
+    }
+    std::size_t size() const {return size_;}
+    auto latest() const {return latest_.lock();}
+    void touch(const std::shared_ptr<const OwnedScene::Geometry> &geometry) {latest_=geometry;}
+    auto recent() const {
+        return std::views::iota(0u,std::min(written_,4u)) |
+            std::views::transform([this](unsigned offset)->const auto & {
+                return entries_[(cursor_+capacity-1-offset)%capacity].geometry;
+            });
+    }
+    std::shared_ptr<const OwnedScene::Geometry> find(std::uint64_t key,const auto &matches) {
+        for(auto index=heads_[key&(buckets-1)];index!=absent;) {
+            const auto &entry=entries_[index];
+            const auto next=entry.next;
+            if(auto geometry=entry.geometry.lock()) {
+                // Hashes only select candidates. Exact operands remain the
+                // authority, including endpoints, setup words and topology.
+                if(entry.key==key && matches(*geometry))return geometry;
+            } else erase(index);
+            index=next;
+        }
+        return {};
+    }
+    void remember(std::uint64_t key,const std::shared_ptr<const OwnedScene::Geometry> &geometry) {
+        erase(cursor_);
+        auto &head=heads_[key&(buckets-1)];
+        entries_[cursor_]={geometry,key,absent,head};
+        if(head!=absent)entries_[head].previous=cursor_;
+        head=cursor_;
+        cursor_=(cursor_+1)%capacity;
+        written_=std::min(written_+1,capacity);
+        ++size_;
+    }
+};
+
 struct Gen {
     std::uint64_t color_resource{};
     std::shared_ptr<const SceneSurfaceValue> saved_color;
@@ -152,6 +215,16 @@ struct Gen {
         if (field_color_input) at1VkDescriptorSetRelease(field_color_input);
         field_input_view=output;field_color_input=next;
         return next;
+    }
+    bool supports_ordered_feedback(At1VkTexture output,At1VkTexture floating) const {
+        const auto &z=*depth_owner;
+        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
+        const auto raw_usage=z.integer ? at1VkTextureGetUsage(z.integer) :
+            At1VkTextureUsage_StorageBinding|(g_gpu.covered_field_pl ? At1VkTextureUsage_InputAttachment : 0u);
+        return at1VkTextureGetFormat(output)==At1VkTextureFormat_RGBA8Unorm &&
+            (at1VkTextureGetUsage(output)&usage) && (raw_usage&usage) &&
+            (g_gpu.map_ordered_local || (at1VkTextureGetFormat(floating)==At1VkTextureFormat_Depth32Float &&
+                (at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding)));
     }
     At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output,At1VkTexture floating) {
         const auto &z=*depth_owner;
@@ -327,24 +400,24 @@ struct SceneWork {
         auto operator<=>(const WorldResourceKey &) const = default;
     };
     WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
+    struct WorldInstancePool;
     struct WorldState {
         std::uint64_t resource{};
-        WorldModelUniform program_state;WorldParameters program_uniform;
+        std::shared_ptr<const WorldProgram> program;
         std::shared_ptr<WorldMaterial> material;
         std::array<std::uint32_t,kSetupWords> material_setup{};
         std::array<std::uint32_t,8> material_mips{};
         std::optional<std::array<std::int32_t,4>> material_atlas_cell;
         std::shared_ptr<const scene_source::WorldGeometry> material_geometry;
+        bool material_qmap{},material_authored_chart{};
         Look admission_look;
         std::uint32_t material_projection{};
         bool static_texture{};
         std::array<std::uint32_t,4> scissor_chart{},scissor{};
-        // Keep overlapping immutable publications until their tape/history
-        // leases expire. Admission reuses one expired pose and drops any
-        // others, so capture reaches steady reuse as old endpoints retire.
-        // At admission, size follows live publications plus at most one idle
-        // writer; pointer capacity keeps that high-water mark until retirement.
-        std::vector<std::shared_ptr<WorldInstance>> instances;
+        // Only the last reader can return a publication to this bounded
+        // idle stash. Queued scenes own their leases independently, so
+        // admission neither scans nor evicts the live source backlog.
+        std::shared_ptr<WorldInstancePool> instances;
     };
     std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
     // Index immutable replacements independently of mutable world instances.
@@ -370,7 +443,7 @@ struct SceneWork {
     // Composition admission and geometry storage outlive submit-local commands.
     // Epoch changes retire a replaced world or device, never an output frame.
     std::vector<std::shared_ptr<OwnedScene>> visual_compositions;
-    std::vector<std::weak_ptr<const OwnedScene::Geometry>> visual_geometry;
+    SceneGeometryHistory visual_geometry;
     struct VisualRosterEntry {
         OwnedScene::World world;
         std::size_t ordinal{};
@@ -391,9 +464,6 @@ struct SceneWork {
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
     std::weak_ptr<const OwnedScene> last_live_visual;
-    // Every recording that borrows the shared integer depth plane invalidates
-    // the preceding proof, including offscreen reads and abandoned encoders.
-    std::uint64_t replay_depth_revision{};
     struct ReplayFeedback {
         std::uint32_t width{},height{};
         SceneShadow color,depth,frozen,qmap_raster;
@@ -430,7 +500,6 @@ struct SceneWork {
     struct ReplayScratch {
         At1VkDevice device{};
         std::uint32_t width{},height{};
-        std::unique_ptr<Gen> planes;
         ::at1::vulkan::UploadReceipt initialization;
         std::unique_ptr<ReplayFeedback> feedback;
         struct PrefixCache {

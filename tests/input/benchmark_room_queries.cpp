@@ -79,9 +79,43 @@ void run(const char* name, Probe probe, bool move_query) {
     const auto ms = 1000.0 * (std::clock() - start) / CLOCKS_PER_SEC;
     std::printf("%s %.3f ms digest %016llx\n", name, ms, static_cast<unsigned long long>(digest));
 }
+
+void stable_coverage() {
+    ActiveRoomObjects::Slots slots{};
+    for (unsigned i = 0; i < slots.size(); ++i) {
+        slots[i] = 0x410000 + 0x400 * i;
+        geo::geometry.put(slots[i], extent(float(i % 16) * 2 + 0.25f,
+                                         float(i / 16) * 2 + 0.25f, 0.5f));
+    }
+    active_room_objects.replace(slots);
+    index.rebuild();
+    const auto probe = extent(3, 5, 6);
+    const auto start = std::clock();
+    std::uint64_t digest = 0;
+    for (unsigned update = 0; update < 250000; ++update) {
+        const auto slot = update % slots.size();
+        // The narrow-phase shape changes, while both bucket intervals stay
+        // identical. All three existing probes can retain their membership.
+        auto next = extent(float(slot % 16) * 2 + 0.25f + float(update & 1) * 0.125f,
+                           float(slot / 16) * 2 + 0.25f, 0.5f);
+        next.planes[static_cast<unsigned>(geo::Plane::Top)] = std::bit_cast<std::uint32_t>(float(update));
+        geo::geometry.put(slots[slot], next);
+        index.changed(slots[slot]);
+        for (const auto mask : {index.cell({4, 6}, 8), index.disk({300, 450}, 150),
+                                index.translated(probe, std::bit_cast<std::uint32_t>(2.f), 0)})
+            for (const auto word : mask.words) digest = digest * 31 + word;
+    }
+    const auto ms = 1000.0 * (std::clock() - start) / CLOCKS_PER_SEC;
+    source::retire_timeline();
+    std::printf("stable_coverage %.3f ms digest %016llx\n", ms, static_cast<unsigned long long>(digest));
+}
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--stable-coverage") {
+        stable_coverage();
+        return 0;
+    }
     const bool move_query = argc == 2 && std::string_view(argv[1]) == "--move-at-callback";
     if (argc != 1 && !move_query) return 1;
     run("translated", Probe::translated, move_query);

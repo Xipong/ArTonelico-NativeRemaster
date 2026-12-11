@@ -55,5 +55,8 @@ def test_pack_hook_observes_only_its_source_ram(tmp_path):
                     '-I'+str(runtime), '-I'+str(ROOT/'native'),
                     str(ROOT/'tests/save_background_ram_cpu.cpp'), '-o', str(binary)],
                    check=True, timeout=60)
-    subprocess.run([binary, tmp_path/'locale.at1savb'], check=True, timeout=15,
+    arguments=[binary, tmp_path/'locale.at1savb']
+    if stock:=os.environ.get('AT1_SAVE_BG_RGB'):
+        arguments.append(Path(stock))
+    subprocess.run(arguments, check=True, timeout=15,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

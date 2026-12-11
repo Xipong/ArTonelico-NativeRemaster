@@ -8,6 +8,7 @@ namespace {
 // Completed executions return capacity only. Two bounded workspaces cover an
 // output and a nested physical reader; larger transition tapes are released.
 thread_local std::array<std::unique_ptr<OwnedScene::Execution::Storage>,2> sample_storage;
+thread_local std::array<std::unique_ptr<visual_state::SceneSampler>,2> sample_samplers;
 
 // Select immutable authors before asking for numerical storage. A held
 // author needs no local pose, while a live evaluation is born in its final
@@ -66,6 +67,13 @@ OwnedScene::Execution::Storage &OwnedScene::Execution::workspace() const {
 }
 
 OwnedScene::Execution::~Execution() {
+    if(local_sampler) {
+        local_sampler->end_draw_observations();
+        local_sampler->cameras.reset();
+        for(auto &available:sample_samplers)if(!available) {
+            available=std::move(local_sampler);break;
+        }
+    }
     if(!storage)return;
     storage->clear(); // release every sampled palette and borrowed pointer
     constexpr std::size_t capacity_limit=8u<<20;
@@ -79,10 +87,13 @@ OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool 
     :Sample(time),scene(owner),physical(source),authored_samples(source || owner.authored_only()) {
     if(!physical) sampler=visual_state::active_scene_sampler;
     if(!sampler) {
-        local_sampler=std::make_unique<visual_state::SceneSampler>();
+        for(auto &available:sample_samplers)if(available) {
+            local_sampler=std::move(available);break;
+        }
+        if(!local_sampler)local_sampler=std::make_unique<visual_state::SceneSampler>();
         sampler=local_sampler.get();
-        // Every physical or standalone output starts a fresh observation,
-        // including a second demand at the same game time.
+        // Reuse storage/readers only. Every physical or standalone output
+        // starts a fresh observation, including at the same game time.
         sampler->begin({},time,authored_samples ? visual_state::SceneHistory::authored : visual_state::SceneHistory::visual);
     }
     sampler->cameras.bind_recording(scene.camera_sources,time);
@@ -143,7 +154,7 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
     ++sampled_work.model_requests;
     // Held poses and unprogrammed fields use the source's canonical
     // constants; pointer identity admits the cached material proof.
-    if(!value.sample().program || value.source_program)return value.node->program_state;
+    if(!value.sample().program || value.source_program)return value.node->program_state();
     auto &work=workspace();
     if(&value==&work.transient) {
         ++sampled_work.model_evaluations;
@@ -231,12 +242,20 @@ bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
     const auto &x=s.object, &y=t.object;
     // Source leases and any explicit decoded view describe the sampled
     // texture even before the material has allocated its GPU representation.
-    return !x.program && !y.program && !x.animation && !y.animation &&
+    // Animation and model owners select numerical operands; they are not
+    // raster resources. The output's Execution compares the exact sampled
+    // pose, camera, normal, skin and program below, including later authors
+    // at the same timestamp. A normal-prefix stream has its own immutable
+    // resource identity and must agree independently of those coefficients.
+    // The mesh owner already proves ordered vertex and guard equivalence
+    // across lazy source snapshots. A different snapshot address does not
+    // invalidate those pixels once mesh and selected prefix still agree.
+    return bool(x.program)==bool(y.program) && a.skin_prefix==b.skin_prefix &&
         !a.sampled_surface && !b.sampled_surface &&
         x.space!=scene_source::WorldSpace::particle && x.space==y.space &&
         x.panorama_edge==scene_source::PanoramaEdge::none && x.panorama_edge==y.panorama_edge &&
         a.mesh==b.mesh && a.material==b.material && a.texture==b.texture &&
-        s.native_image==t.native_image && x.geometry==y.geometry && x.atlas_cell==y.atlas_cell &&
+        s.native_image==t.native_image && x.atlas_cell==y.atlas_cell &&
         x.prim==y.prim && x.source.kind==y.source.kind && x.source.version==y.source.version &&
         x.source.local==y.source.local && x.anchor==y.anchor &&
         s.room_visibility==t.room_visibility && s.room_member==t.room_member &&
@@ -274,8 +293,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
 }
 
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const OwnedScene &previous,
-        const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time,bool physical,
-        const Execution *execution) const {
+        const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time,bool physical,const Execution *execution) const {
     const bool authored_samples=physical || authored_only();
     const auto *old=&previous;
     const auto *paint=old->paint_for(target);
@@ -307,13 +325,19 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
         if (raster_setups()!=old->raster_setups() || vertices.size()!=previous.size() ||
             (!vertices.empty() && std::memcmp(vertices.data(),previous.data(),vertices.size()*sizeof(Vtx))))return {};
     }
-    // Rejected structure and static Screen hits need no numerical owner.
+    // Structural rejection and raster-only reuse need no numerical sample.
     std::optional<Execution> standalone;
     if(!execution)execution=&standalone.emplace(*this,time,physical);
     ps2::visual_state::SceneSampleScope sample_scope(*execution->sampler);
     SampledCamera camera;
     std::size_t canvas_index=0,world_index=0,effect_index=0,raster_index=0;
-    for(std::size_t i=0;i<actions.size();++i) {
+    // A paint lease proves the same owner's immutable tape. Check only
+    // its dynamic operands on repeated visual samples; across publications
+    // retain the full structural/material comparison in authored order.
+    const bool dynamic_only=this==old && geometry_current && !source_raster;
+    const auto count=dynamic_only ? sample_actions.size() : actions.size();
+    for(std::size_t ordinal=0;ordinal<count;++ordinal) {
+        const auto i=dynamic_only ? sample_actions[ordinal] : ordinal;
         const auto &action=actions[i], &prior=old->actions[i];
         if(action.index()!=prior.index())return {};
         if(std::holds_alternative<World>(action)) {
@@ -326,7 +350,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             if(!paint->worlds.matches(painted,sample))return {};
             if(sample.program) {
                 const auto &before=painted.program==WorldSamples::source
-                    ? painted.node->program_state : paint->worlds.programs[painted.program];
+                    ? painted.node->program_state() : paint->worlds.programs[painted.program];
                 const auto &program=execution->model(observed);
                 if(program.reads_uv_buffer() || (&program!=&before && program!=before))return {};
             }
@@ -340,17 +364,18 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
             if(draw->run.effect) {
                 if(effect_index>=paint->effects.size())return {};
+                const auto raster=dynamic_only ? effect_ordinals[effect_index].raster : raster_index;
                 const auto &before=paint->effects[effect_index++];
                 if(before.camera) {
                     if(authored_samples || !draw->run.effect->camera_recipe())return {};
                     auto selected=screen_source::select_effect_camera(*draw->run.effect->geometry,time);
                     if(!selected)return {};
-                    const auto now=EffectUpload::Entry::select_camera(i,raster_index,*draw,std::move(*selected));
+                    const auto now=EffectUpload::Entry::select_camera(i,raster,*draw,std::move(*selected));
                     if(!now.matches(before))return {};
                     camera.observe(now.camera->camera,projection);
                 } else {
                     const auto &sample=execution->effect(draw->run.effect->geometry);
-                    if(!EffectUpload::Entry::select(i,raster_index,*draw,sample.geometry).matches(before))return {};
+                    if(!EffectUpload::Entry::select(i,raster,*draw,sample.geometry).matches(before))return {};
                     if(sample.camera)camera.observe(*sample.camera,projection);
                 }
             }
@@ -428,7 +453,11 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
     return value;
 }
 
-void reset_physical_prefix() noexcept {physical_prefix.reset();visual_model_prefix.reset();}
+void reset_physical_prefix() noexcept {
+    physical_prefix.reset();visual_model_prefix.reset();
+    // Recycled readers must not pin authors across a source epoch reset.
+    for(auto &sampler:sample_samplers)if(sampler)sampler->reset();
+}
 
 scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &prior,const TargetPaint &paint,
         std::span<const scene_snapshot_batch::Rect> selected_bounds,std::span<const EffectUpload::Entry> effects,

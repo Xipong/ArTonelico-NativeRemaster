@@ -819,6 +819,8 @@ public:
 };
 
 class SceneSampler {
+    inline static std::atomic<std::uint64_t> next_observation_{};
+    std::uint64_t observation_{};
     // A draw often has several parts from the same publication. References to
     // hash nodes survive rehash; discard the shortcut before any node can die.
     template<class Key,class Sample>
@@ -859,6 +861,15 @@ class SceneSampler {
         bool used{};
     };
     Samples<const void *,Observation> observations_;
+    // Numerical draw observations are shared by reuse probes and the actual
+    // recording of one output. They are never carried to another observation
+    // (an owner may publish new coefficients at the very same game time).
+    struct DrawObservation {
+        const WorldDraw *placement{};
+        std::int64_t time{};
+        WorldSample value;
+    };
+    std::unordered_map<const WorldDraw *,DrawObservation> draw_observations_;
     // Unlike immutable actor coefficients, an effect can see a newly
     // published curve or camera at the same timestamp in the next output.
     struct OutputEffect {
@@ -919,18 +930,43 @@ public:
     screen_source::EffectPointCache effect_points;
     std::uint64_t effect_prepared_points{},effect_coefficient_points{};
 
+    // One identity covers the reuse proof and recording of this output.
+    // A later output always observes again, even at the same game time.
+    std::uint64_t observation() const noexcept {return observation_;}
+
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
+        observation_=next_observation_.fetch_add(1,std::memory_order_relaxed)+1;
         history_=scene_history;
+        end_draw_observations();
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
         uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
     void reset() {
+        observation_=0;
         cameras.reset();effect_projectors.reset();
+        end_draw_observations();
         actors_.reset();animations_.reset();skins_.reset();
         uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
+    }
+
+    void end_draw_observations() noexcept {draw_observations_.clear();}
+
+    void sample_draw(WorldSample &out,const WorldDraw &author,const WorldDraw *placement,
+                     std::int64_t time,bool retain,const auto &evaluate) {
+        if(!draw_observations_.empty()) {
+            const auto at=draw_observations_.find(&author);
+            if(at!=draw_observations_.end() && at->second.placement==placement && at->second.time==time) {
+                out=at->second.value;
+                return;
+            }
+        }
+        evaluate();
+        // A draw reached only by the actual recorder will not be sampled
+        // again for that output. Do not retain or allocate a second pose.
+        if(retain)draw_observations_.insert_or_assign(&author,DrawObservation{placement,time,out});
     }
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
@@ -995,11 +1031,12 @@ public:
     template<class Build>
     const screen_source::EffectCameraSample &effect(
         const std::shared_ptr<const screen_source::EffectGeometry> &source,
-        std::int64_t time,Build build,bool authored) {
+        std::int64_t time,Build build,bool authored=false) {
         auto &entry=effects_.get(source);
         if(!entry.used || entry.time!=time || entry.authored!=authored) {
             entry.value=build();
-            entry.time=time;entry.authored=authored;
+            entry.time=time;
+            entry.authored=authored;
             entry.used=true;
         }
         return entry.value;
@@ -1036,8 +1073,9 @@ class SceneSampleScope {
     SceneSampler *previous_=active_scene_sampler;
     bool resumed_{};
 public:
-    // Resume one decision between its probes without leaving thread-local
-    // state installed while the scheduler handles unrelated work.
+    // A scene execution can resume its pinned observations for several
+    // probes and the final record without leaving a thread-local scope live
+    // while the scheduler handles unrelated work.
     explicit SceneSampleScope(SceneSampler &prepared):resumed_(true) {
         active_scene_sampler=&prepared;
     }
@@ -1053,7 +1091,10 @@ public:
         active_scene_sampler->cameras.bind_recording(recording,time);
     }
     ~SceneSampleScope() {
-        if(!resumed_ && active_scene_sampler!=previous_)active_scene_sampler->cameras.reset();
+        if(!resumed_ && active_scene_sampler!=previous_) {
+            active_scene_sampler->end_draw_observations();
+            active_scene_sampler->cameras.reset();
+        }
         active_scene_sampler=previous_;
     }
     SceneSampleScope(const SceneSampleScope &)=delete;
@@ -1165,6 +1206,41 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
         draw.skin=skin.at(motion.program->skin,time.time_ns,build);
     }
 }
+
+// Numerical consumers of an immutable author share one observation, including
+// an unsuccessful reuse proof followed by raster recording. Resource/geometry
+// selection stays with the scene. The key pointers are compared only inside
+// one pinned SceneSampler observation; no author is retained by this scratch.
+class WorldObservation {
+    std::uint64_t observation_{};
+    const WorldDraw *source_{};
+    const WorldMotion *placement_{};
+    const Camera *camera_{};
+    VisualTime time_;
+    WorldSample value_;
+public:
+    struct Reading {const WorldSample &value;bool refreshed;};
+    void invalidate() noexcept {observation_=0;}
+    const WorldSample *find(const WorldDraw &source,const Camera &camera,VisualTime time,
+                            const WorldMotion *placement=nullptr) const noexcept {
+        const auto observation=active_scene_sampler ? active_scene_sampler->observation() : 0;
+        return observation && observation_==observation && source_==&source && placement_==placement &&
+            camera_==&camera && time_==time ? &value_ : nullptr;
+    }
+    Reading read(const WorldDraw &source,const Camera &camera,VisualTime time,
+                 const WorldMotion *placement=nullptr) {
+        if(const auto *value=find(source,camera,time,placement))return {*value,false};
+        const auto observation=active_scene_sampler ? active_scene_sampler->observation() : 0;
+        // Do not publish a partially evaluated value after an exception.
+        observation_=0;
+        value_=WorldSample(source,camera);
+        evaluate_into(value_,source,time,placement);
+        source_=&source;placement_=placement;camera_=&camera;time_=time;
+        observation_=observation;
+        return {value_,true};
+    }
+};
+
 inline WorldSample evaluate(const WorldDraw &source,VisualTime time) {
     WorldSample draw(source,source.source.camera);
     if(active_scene_sampler) {

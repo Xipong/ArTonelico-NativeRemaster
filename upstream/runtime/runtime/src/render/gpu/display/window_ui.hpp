@@ -24,7 +24,7 @@ struct WindowPlan {
     WindowReceipts receipts{};
     std::uint64_t content{};
     WindowLayerPaint layer_paint(unsigned,const WindowRect &) const;
-    void record(At1VkRenderPass,WindowRect,std::optional<WindowRect> clip={}) const;
+    void record(At1VkEncoder,At1VkRenderPass,WindowRect,std::optional<WindowRect> clip={}) const;
 };
 WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport,native_video::SceneExtent);
 namespace visual {

@@ -34,9 +34,9 @@ class VolumeIndex {
         std::array<BucketRange, RoomSlotMask::end> slot_ranges{};
         RoomSlotMask unbounded;
 
-        void replace(unsigned slot, BucketRange next) {
+        bool replace(unsigned slot, BucketRange next) {
             const auto prior = slot_ranges[slot];
-            if (prior == next) return;
+            if (prior == next) return false;
             if (!prior.unbounded) {
                 for (int bucket = prior.first; bucket <= prior.last; ++bucket)
                     buckets[bucket_origin + bucket].set(slot, false);
@@ -47,6 +47,7 @@ class VolumeIndex {
             }
             unbounded.set(slot, next.unbounded);
             slot_ranges[slot] = next;
+            return true;
         }
 
         [[nodiscard]] RoomSlotMask candidates(BucketRange range) const {
@@ -143,12 +144,16 @@ public:
     void changed(std::uint32_t object) {
         const auto [first, last] = active_room_objects.memberships(object);
         if (first == last) return;
-        invalidate_queries();
         const auto [x, z] = index_extent(at1_room_geometry::geometry.at(object));
+        bool changed = false;
         for (auto it = first; it != last; ++it) {
-            x_.replace(it->second, x);
-            z_.replace(it->second, z);
+            changed |= x_.replace(it->second, x);
+            changed |= z_.replace(it->second, z);
         }
+        // A query owns bucket membership, not the exact collider extent.
+        // Narrow-phase callers still read the current geometry. Vertical
+        // motion and motion inside the same buckets cannot change this mask.
+        if (changed) invalidate_queries();
     }
 
     void rebuild() {

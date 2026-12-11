@@ -17,6 +17,7 @@ mod packet;
 use packet::Command;
 mod queue;
 mod recording;
+mod state;
 mod render;
 mod transfer;
 mod upload_stream;
@@ -30,11 +31,12 @@ pub(crate) mod test_api {
         compute::at1VkEncoderDispatch,
         queue::{at1VkDevicePoll, at1VkSubmit},
         recording::{at1VkBeginDeferredEncoding, at1VkBeginEncoding, at1VkCommandBufferRelease,
-            at1VkEncoderFinish, at1VkEncoderRelease, at1VkEncoderSealPendingUploads},
+            at1VkEncoderFinish, at1VkEncoderRelease, at1VkEncoderSealPendingUploads,
+            at1VkEncoderGetWorkCounts},
         render::{at1VkEncoderBeginRenderPass, at1VkRenderPassDraw, at1VkRenderPassEnd,
-            at1VkRenderPassSetPipeline},
+            at1VkRenderPassSetPipeline, at1VkRenderPassSetDescriptorSet, at1VkRenderPassSetVertexBuffer},
         transfer::{at1VkEncoderClearBuffer, at1VkEncoderCopyBufferToBuffer,
-            at1VkEncoderCopyTextureToBuffer, at1VkUploadTexture},
+            at1VkEncoderCopyTextureToBuffer, at1VkUploadTexture, at1VkUploadBuffer},
     };
 
     pub(super) unsafe fn device(desc: *const crate::ffi::At1VkDeviceDescriptor)
@@ -261,24 +263,37 @@ impl Drop for EncoderState {
 // Each cut names a prefix of the device's authored uploads. The device keeps
 // the latest cut even if the encoder that requested it is cancelled.
 #[derive(Default, Clone)]
-struct UploadCut(Option<Arc<Mutex<Option<UploadPrefix>>>>);
+struct UploadCut(Option<Arc<UploadNode>>);
+struct UploadNode {
+    prefix: Mutex<Option<UploadPrefix>>,
+    pending: AtomicBool,
+}
+impl UploadNode {
+    fn take(&self) -> Option<UploadPrefix> {
+        if !self.pending.load(Ordering::Acquire) { return None; }
+        let prefix = self.prefix.lock().take();
+        self.pending.store(false, Ordering::Release);
+        prefix
+    }
+}
 struct UploadPrefix {
     earlier: UploadCut,
     commands: EncoderState,
 }
 impl UploadCut {
     fn pending(&self) -> bool {
-        self.0.as_ref().is_some_and(|node| node.lock().is_some())
+        self.0.as_ref().is_some_and(|node| node.pending.load(Ordering::Acquire))
     }
 
     fn validate(&self, resources: &mut impl FnMut(&PooledEncoder) -> Result<(), &'static str>,
         seen: &mut Option<FastMap<usize, ()>>) -> Result<(), &'static str> {
         let mut cut = self.clone();
         while let Some(node) = cut.0 {
+            if !node.pending.load(Ordering::Acquire) { break; }
             if let Some(seen) = seen {
                 if seen.insert(Arc::as_ptr(&node) as usize, ()).is_some() { break; }
             }
-            let guard = node.lock();
+            let guard = node.prefix.lock();
             let Some(prefix) = guard.as_ref() else { break; };
             resources(prefix.commands.native.as_ref().unwrap())?;
             cut = prefix.earlier.clone();
@@ -286,24 +301,25 @@ impl UploadCut {
         Ok(())
     }
 
-    // Graphics ownership serializes consumption. Take each packet once,
-    // release its predecessor, and place the native lists in author order.
-    unsafe fn finish_into(&self, device: &Device, lists: &mut SubmittedLists) -> Result<(), vk::Result> {
-        let start = lists.len();
+    // Graphics ownership serializes consumption. Take each packet once and
+    // feed independent initializers to the same native list in author order.
+    unsafe fn finish_into(&self, device: &Device, lists: &mut SubmittedLists,
+        uploads: &mut SubmissionUploads) -> Result<(), vk::Result> {
+        let mut pending = smallvec::SmallVec::<[EncoderState; 1]>::new();
         let mut cut = self.clone();
         while let Some(node) = cut.0 {
-            let Some(mut prefix) = node.lock().take() else { break; };
-            lists.push(prefix.commands.finish(device)?);
+            let Some(prefix) = node.take() else { break; };
+            pending.push(prefix.commands);
             cut = prefix.earlier;
         }
-        lists[start..].reverse();
+        for commands in pending.into_iter().rev() { uploads.append(device, lists, commands)?; }
         Ok(())
     }
 
     fn discard_lost(self) {
         let mut cut = self;
         while let Some(node) = cut.0 {
-            let Some(prefix) = node.lock().take() else { break; };
+            let Some(prefix) = node.take() else { break; };
             cut = prefix.earlier;
         }
     }
@@ -334,6 +350,44 @@ struct DoneCallback {
 }
 // A native turn normally owns its recorder and at most one upload recorder.
 type SubmittedLists = smallvec::SmallVec<[Recorded; 2]>;
+
+// Receipts remain independent cancellation/lifetime owners. Only their native
+// recording is combined: one upload list before the next consuming command
+// list, with every packet's stable resource boundaries preserved.
+#[derive(Default)]
+struct SubmissionUploads {
+    recording: Option<EncoderState>,
+}
+impl SubmissionUploads {
+    unsafe fn append(&mut self, device: &Device, lists: &mut SubmittedLists,
+        mut commands: EncoderState) -> Result<(), vk::Result> {
+        if commands.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
+        if !commands.native.as_ref().unwrap().packet.deferred {
+            self.finish(device, lists)?;
+            lists.push(commands.finish(device)?);
+            return Ok(());
+        }
+        commands.emit_access_barriers(AccessDomain::Both);
+        let native = commands.native.as_mut().unwrap();
+        if !native.packet.is_empty() {
+            if self.recording.is_none() { self.recording = Some(new_state(device)?); }
+            let output = self.recording.as_mut().unwrap().native.as_mut().unwrap();
+            native.packet.replay(&commands.raw, output.command, &mut output.detail);
+            // This record now retains resources only. Its pooled native
+            // command buffer, if any, was never begun by this capture.
+            native.packet.deferred = true;
+        }
+        lists.push(Recorded {
+            native: commands.native.take(), recycle: commands.recycle.clone(), raw: commands.raw.clone(),
+        });
+        Ok(())
+    }
+
+    unsafe fn finish(&mut self, device: &Device, lists: &mut SubmittedLists) -> Result<(), vk::Result> {
+        if let Some(mut commands) = self.recording.take() { lists.push(commands.finish(device)?); }
+        Ok(())
+    }
+}
 
 struct Submission {
     index: u64,
@@ -367,13 +421,15 @@ impl UploadBatch {
         // consumer. Once a submit has taken that prefix, however, new turns
         // need neither its lease nor its empty validation/finish traversals.
         // Never block a recording thread on the submit owner's preflight.
-        if self.cut.0.as_ref().is_some_and(|node|
-            node.try_lock().is_some_and(|prefix| prefix.is_none())) {
+        if !self.cut.pending() {
             self.cut = UploadCut::default();
         }
         if let Some(commands) = self.take_pending() {
             let earlier = std::mem::take(&mut self.cut);
-            self.cut = UploadCut(Some(Arc::new(Mutex::new(Some(UploadPrefix { earlier, commands })))));
+            self.cut = UploadCut(Some(Arc::new(UploadNode {
+                prefix: Mutex::new(Some(UploadPrefix { earlier, commands })),
+                pending: AtomicBool::new(true),
+            })));
         }
         self.cut.clone()
     }

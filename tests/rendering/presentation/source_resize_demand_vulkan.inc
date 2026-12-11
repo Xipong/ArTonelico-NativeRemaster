@@ -68,7 +68,8 @@ void demand() {
         // displayed after the physical source and destination changed charts.
         const auto target=output::target(w,h,layout);
         need(publication->scene->record_at(1,encoder,*target),"display old lazy publication after resize");
-        auto *planes=LV.replay_scratch.planes.get();
+        const auto *paint=dynamic_cast<const OwnedScene::TargetPaint *>(target->recording.get());
+        auto *planes=paint ? paint->planes.get() : nullptr;
         need(planes && planes->depth_owner,"old visual output owns its depth");
         planes->depth_owner->ensure_integer(encoder,w,h,target->depth());
         const vulkan_test::Readback shown_pixels(g_device,3*pixels*4);

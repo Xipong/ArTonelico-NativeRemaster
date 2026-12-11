@@ -2,16 +2,24 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 #include "at1_system_menu.hpp"
+#include "ui/text/labels.hpp"
 
 #include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <set>
 
+// External edits are not part of this installed-bundled-font fixture.
+namespace ps2::at1_ui_text::detail { void load_label_edits() {} }
+
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     const std::string_view mode = argv[2];
     namespace page = ps2::at1_system_menu;
+    namespace label = ps2::at1_ui_text;
+    namespace ui = at1::native_ui;
+    label::prepare_label_font();
+    assert(label::label_font_ready() == (mode == "accept"));
     try {
         page::prepare_pc_font(argv[1]);
     } catch (const std::exception &error) {
@@ -33,4 +41,16 @@ int main(int argc, char **argv) {
         assert(drawn.alpha4 == glyph->alpha4 && drawn.advance == glyph->advance);
     }
     assert(letters.size() == 66);
+    // This text comes from the original System screen, not PC settings.
+    ui::LabelLayout value;
+    assert(at1::text_renderer::layout_label(U"一文字ずつ",ui::LabelRole::setting_value,
+        320*16,80*16,{0,0,640,448},label::detail::bundled_label_glyph,value));
+    for (const char32_t c : std::u32string_view(U"AЁ一皿　")) {
+        ui::LabelGlyph glyph;
+        assert(label::detail::bundled_label_glyph(c,glyph));
+        assert(glyph.advance>0 && glyph.advance<=ui::label_font_units);
+        assert((glyph.ink.x1>glyph.ink.x0) == (c!=U'　'));
+    }
+    ui::LabelGlyph unset;
+    assert(!label::detail::bundled_label_glyph(U'\n',unset));
 }

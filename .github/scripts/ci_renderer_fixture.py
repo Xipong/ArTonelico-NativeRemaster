@@ -34,10 +34,15 @@ def _build_tests(sdk, target_dir):
         '--lib', '--no-run', '--message-format=json', '--target-dir', str(target_dir),
     ], text=True, capture_output=True)
     print(result.stderr, end='', file=sys.stderr)
+    artifacts = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    for item in artifacts:
+        if item.get('reason') == 'compiler-message':
+            rendered = item.get('message', {}).get('rendered')
+            if rendered:
+                print(rendered, end='', file=sys.stderr)
     result.check_returncode()
     if source_binding(staged) != sources or source_binding(ROOT) != sources:
         raise ValueError('Vulkan test sources changed during compilation')
-    artifacts = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
     binaries = [Path(item['executable']) for item in artifacts
                 if item.get('reason') == 'compiler-artifact'
                 and item.get('profile', {}).get('test') and item.get('executable')

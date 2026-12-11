@@ -221,6 +221,7 @@ pub(crate) struct Device {
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub dynamic_color: Option<ash::ext::extended_dynamic_state3::Device>,
     pub pipeline_cache: Mutex<Option<pipeline_cache::PipelineCache>>,
+    pub declarations: pipeline::Declarations,
     pub counters: ResourceCounters,
     pub debug: Option<ash::ext::debug_utils::Device>,
     error_callback: At1VkUncapturedErrorCallbackInfo,
@@ -1092,6 +1093,7 @@ unsafe fn open_device(
         vk_features,
         dynamic_color,
         pipeline_cache: Mutex::new(None),
+        declarations: Default::default(),
         counters: Default::default(),
         debug,
         adapter,
@@ -1304,6 +1306,8 @@ pub extern "C" fn at1VkSetLogLevel(level: u32) {
 mod tests {
     use super::*;
     use crate::commands::test_api::*;
+    mod retained_state;
+    mod descriptor_admission;
 
     #[test]
     fn require_vulkan_13_and_accept_newer_core_versions() {
@@ -1348,7 +1352,8 @@ mod tests {
         userdata: *mut std::ffi::c_void,
     ) {
         let message = str_view(message);
-        let expected = kind == At1VkErrorType_Validation && message.contains("independentBlend");
+        let expected = kind == At1VkErrorType_Validation && (message.contains("independentBlend") ||
+            message == "Bind group does not match pipeline layout/device");
         (&*userdata.cast::<AtomicUsize>())
             .fetch_add(if expected { 1 } else { 1000 }, Ordering::Relaxed);
         if !expected {
@@ -1497,12 +1502,17 @@ mod tests {
         // Include repeated prepared stages and a different profile. Results
         // must survive releasing every public shader module.
         for value in [7u32, 31u32, 7u32] {
+            // Independent owners declare the same interface. Their groups
+            // must work with every compatible pipeline without recreating
+            // layouts, pools or prepared shader state per owner.
+            let (owner_layout, owner_group) = storage_pipeline_layout(device);
+            let owner_shader = at1VkLoadShaderProgram(device, At1VkShaderProgram_FixtureBaseline);
             let pipeline = at1VkDeviceCreateComputePipeline(
                 device,
                 &At1VkComputePipelineDescriptor {
-                    layout: compute_layout,
+                    layout: owner_layout,
                     compute: At1VkComputeState {
-                        module: shader,
+                        module: owner_shader,
                         entryPoint: message_view(if value == 7 { "cs7" } else { "cs31" }),
                         ..Default::default()
                     },
@@ -1510,6 +1520,9 @@ mod tests {
                 },
             );
             assert!(!pipeline.is_null());
+            at1VkPipelineLayoutRelease(owner_layout);
+            at1VkDescriptorSetLayoutRelease(owner_group);
+            at1VkShaderModuleRelease(owner_shader);
             compute.push((pipeline, value));
         }
         let color = At1VkColorTargetState {
@@ -1766,6 +1779,11 @@ mod tests {
         let handle = arc_handle(device.clone());
         baseline_shader_outputs(handle);
         shared_storage_and_local_layout_readback(handle);
+        retained_state::outputs(handle);
+        descriptor_admission::outputs(handle);
+        let (pipeline, equivalent_group) = canonical_binding_interfaces(handle, &capability_errors);
+        assert_eq!(compute_readback(handle, pipeline, equivalent_group, 4), 7u32.to_ne_bytes());
+        at1VkDescriptorSetLayoutRelease(equivalent_group);
         at1VkDeviceRelease(handle);
         let retired = Arc::downgrade(&device);
         drop(device);
@@ -1773,8 +1791,8 @@ mod tests {
         drop(instance);
         assert_eq!(
             capability_errors.load(Ordering::Acquire),
-            1,
-            "one named unsupported MRT error"
+            2,
+            "one unsupported MRT error and one incompatible binding error"
         );
         assert_eq!(
             errors.load(Ordering::Acquire),

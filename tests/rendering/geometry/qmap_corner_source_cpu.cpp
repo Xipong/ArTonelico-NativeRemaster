@@ -403,7 +403,8 @@ static void check_room_visibility(const scene_source::RoomVisibility &bounds,
         camera.view[3][1]=float(pan%480)-.125f;
         const auto aperture=RoomAperture::make(camera,billboard,{640,448,scale},origin);
         check(bool(aperture),"authored affine billboard admitted");
-        const auto mask=bounds.visible_mask(*aperture);
+        const auto sampled=bounds.sample(*aperture);
+        const auto &mask=*sampled;
         check(mask.size()==count,"one visibility decision per authored room placement");
         for(unsigned index=0;index<count;++index) {
             const auto &member=roster[index];

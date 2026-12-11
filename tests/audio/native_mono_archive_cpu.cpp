@@ -40,6 +40,9 @@ std::vector<std::uint8_t> fixture_music;
 std::vector<std::uint8_t> fixture_replacement_music;
 bool gate_music_refill{};
 std::binary_semaphore second_page(0), release_page(0), loop_read(0);
+bool gate_replaced_music{};
+std::atomic<unsigned> replaced_music_reads{};
+std::binary_semaphore replaced_read(0), release_replaced_read(0);
 struct CancelledMusicGate {
     bool enabled{};
     std::atomic<unsigned> headers{}, payloads{}, replacement_reads{};
@@ -420,6 +423,11 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
                     cancelled_music.replacement_started.release();
                 }
             }
+            if (gate_replaced_music && index == 120 && ++replaced_music_reads == 1) {
+                replaced_read.release();
+                check(release_replaced_read.try_acquire_for(std::chrono::seconds(5)),
+                      "fixture failed to release the replaced music cue");
+            }
             if (gate_music_refill && music_reads.load() == 1) {
                 second_page.release();
                 check(release_page.try_acquire_for(std::chrono::seconds(5)), "fixture failed to release music read");
@@ -442,6 +450,27 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--replace-music-read") {
+            audio_root = argv[2];
+            std::ifstream track(audio_root / "music.adx", std::ios::binary);
+            fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+            const MusicReference reference(45);
+            gate_replaced_music = true;
+            mono::initialize();
+            start(0, 120);
+            check(replaced_read.try_acquire_for(std::chrono::seconds(3)), "first cue did not enter its reader");
+            control(0, 0, 120);
+            start(0, 45);
+            release_replaced_read.release();
+            // Both stereo cues use the same physical worker. Once the new
+            // cue is audible, the old invocation has returned. It may finish
+            // its admitted I/O, but has no consumer for a second page/decode.
+            compare_music(next_music(), reference, 0);
+            check(replaced_music_reads == 1, "replaced cue continued reading abandoned PCM chunks");
+            compare_music(next_music(), reference, music_tick);
+            mono::reset();
+            return 0;
+        }
         if (argc == 4 && std::string_view(argv[1]) == "--cancelled-music") {
             audio_root = argv[2];
             const std::string_view transition = argv[3];

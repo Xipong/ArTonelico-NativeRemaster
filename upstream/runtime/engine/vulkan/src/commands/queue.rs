@@ -120,10 +120,11 @@ unsafe fn submit_with(
     let mut live = staged.as_mut().map(|batch| (std::mem::take(&mut batch.cut), batch.take_pending()));
     drop(staged);
     let mut lists = SubmittedLists::with_capacity(handles.len());
-    let mut finish_live = |lists: &mut SubmittedLists| -> Result<(), vk::Result> {
+    let mut uploads = SubmissionUploads::default();
+    let mut finish_live = |lists: &mut SubmittedLists, uploads: &mut SubmissionUploads| -> Result<(), vk::Result> {
         if let Some((cut, pending)) = live.take() {
-            cut.finish_into(device, lists)?;
-            if let Some(mut commands) = pending { lists.push(commands.finish(device)?); }
+            cut.finish_into(device, lists, uploads)?;
+            if let Some(commands) = pending { uploads.append(device, lists, commands)?; }
         }
         Ok(())
     };
@@ -131,20 +132,22 @@ unsafe fn submit_with(
         for &handle in handles {
             let command = ref_handle::<CommandBuffer, _>(handle);
             match &command.uploads {
-                UploadSource::Device => finish_live(&mut lists)?,
-                UploadSource::Sealed { source, .. } => source.finish_into(device, &mut lists)?,
+                UploadSource::Device => finish_live(&mut lists, &mut uploads)?,
+                UploadSource::Sealed { source, .. } => source.finish_into(device, &mut lists, &mut uploads)?,
             }
             let record = (&*command.recorded.get()).as_ref().unwrap();
             for cut in &record.native.as_ref().unwrap().upload_receipts {
-                cut.finish_into(device, &mut lists)?;
+                cut.finish_into(device, &mut lists, &mut uploads)?;
             }
             if let UploadSource::Sealed { recording: Some(cut), .. } = &command.uploads {
-                cut.finish_into(device, &mut lists)?;
+                cut.finish_into(device, &mut lists, &mut uploads)?;
             }
+            uploads.finish(device, &mut lists)?;
             lists.push((&mut *command.recorded.get()).take().unwrap());
         }
         // An empty submission flushes pending device uploads on its own.
-        finish_live(&mut lists)
+        finish_live(&mut lists, &mut uploads)?;
+        uploads.finish(device, &mut lists)
     })();
     if let Err(error) = result {
         return fail_submission(device, claims,

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from tempfile import mkdtemp
@@ -26,16 +27,39 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def stage_fixture(root, fixture_root, directory):
+    if root == fixture_root:
+        return fixture_root
+    # Fixtures include production headers relative to tests/ as well as via
+    # -I. Keep their unmodified source together, but resolve every such path
+    # against the selected production tree instead of the fixture checkout.
+    staged = directory / 'fixture'
+    staged.mkdir()
+    shutil.copytree(fixture_root / 'tests', staged / 'tests',
+                    ignore=shutil.ignore_patterns('__pycache__', '.pytest_cache', '*.pyc'))
+    for name in ('native', 'upstream', 'tools', 'third_party', 'config'):
+        (staged / name).symlink_to(root / name, target_is_directory=True)
+    return staged
+
+
 def build_benchmark(root, fixture_root, objects, output, compiler, headers, library, jobs, workload='field'):
     objects.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix='recording-bench-', dir=objects))
+    fixture_root = stage_fixture(root, fixture_root, directory)
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
-    source = fixture_root / ('tests/rendering/materials/native_rigid_recording_bench.cpp' if workload == 'rigid'
-                             else 'tests/rendering/materials/native_pc_recording_bench.cpp')
     fixture = fixture_root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
+    if workload == 'dense':
+        source = fixture
+    else:
+        source_name = {'field': 'native_pc_recording_bench.cpp', 'rigid': 'native_rigid_recording_bench.cpp',
+                       'prepared-vertices': 'native_prepared_vertex_residency.cpp',
+                       'publication-backlog': 'native_publication_backlog_bench.cpp'}[workload]
+        # Keep this workload identical when an older selected fixture predates
+        # it. Its source depends only on the established receiver API.
+        source = (ROOT if workload == 'publication-backlog' else fixture_root) / 'tests/rendering/materials' / source_name
     boundary = painter_boundary(fixture_root, directory)
     sources = [source, *painter_support_sources(root, fixture, boundary)]
     flags = ['-std=c++20', '-O2', '-UNDEBUG', '-ffp-contract=off',
@@ -43,6 +67,8 @@ def build_benchmark(root, fixture_root, objects, output, compiler, headers, libr
              '-DAT1_BENCH_FIXTURE="' + str(fixture) + '"',
              *['-I' + str(p) for p in (directory, gpu, runtime / 'src', runtime / 'include',
                                      root / 'native', fixture_root / 'tests', engine / 'include', headers)]]
+    if workload == 'dense':
+        flags.append('-DAT1_NATIVE_PC_ONLY')
     compiled = compile_objects(sources, compiler, flags, directory, jobs=jobs,
                                compile_timeout=300, dependencies=True)
     # The fixture owns its call observers. Derive link wrapping from its actual
@@ -71,8 +97,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compiler', default=os.environ.get('CXX', 'clang++'))
     parser.add_argument('--build-jobs', type=int, choices=range(1, 5), default=2)
-    parser.add_argument('--workload', choices=('field', 'rigid'), default='field',
-                        help='retained Field recording or textured rigid World triangles')
+    parser.add_argument('--workload', choices=('field', 'rigid', 'dense', 'prepared-vertices', 'publication-backlog'), default='field',
+                        help='retained Field, rigid or dense World timing, or prepared vertex ownership oracle')
     args = parser.parse_args()
     root = args.source_root.resolve(strict=True)
     fixture_root = args.fixture_root.resolve(strict=True)

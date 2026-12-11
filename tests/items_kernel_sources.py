@@ -19,22 +19,28 @@ ITEMS_KERNEL_INCLUDES = tuple(
 ITEMS_KERNEL_SOURCES = tuple(_NATIVE / f'{name}.cpp' for name in PC_DESKTOP_LINK_MODULES)
 
 
-def build_kernel_fixture(source, binary, owners, flags, *, sanitize=False, compiler=None, jobs=2):
+def build_kernel_fixture(source, binary, owners, flags, *, sanitize=False, compiler=None, jobs=2, link=()):
     sanitizer = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if sanitize else []
     common = ['-std=c++20', '-ffunction-sections', '-fdata-sections', '-pthread',
               *ITEMS_KERNEL_INCLUDES, f'-DAT1_KERNEL_CPP="{_ROOT}/upstream/runtime/runtime/src/kernel.cpp"']
     return build_fixture(binary, [source, *owners], compiler or shlex.split(os.environ.get('CXX', 'g++ -mavx2')),
-                         [*common, *flags, *sanitizer], ['-Wl,--gc-sections', '-pthread', *sanitizer], jobs=jobs)
+                         [*common, *flags, *sanitizer], ['-Wl,--gc-sections', '-pthread', *sanitizer, *link], jobs=jobs)
 
 
 def run_items_kernel(source, elf, *, optimization='-O0', case_args=((),),
-                     owners=ITEMS_KERNEL_SOURCES, sanitize=True, flags=()):
+                     owners=ITEMS_KERNEL_SOURCES, sanitize=True, flags=(), sdl=False):
+    libs = ()
+    if sdl:
+        from sdl_host_build import sdl_flags
+        cflags, libs = sdl_flags()
+        flags = (*flags, *cflags)
+        owners = (*owners, _ROOT / 'upstream/runtime/host/keymap.cpp')
     with TemporaryDirectory() as temporary:
         directory = Path(temporary)
         cpp, exe = directory / 'items.cpp', directory / 'items'
         cpp.write_text(source)
         build_kernel_fixture(cpp, exe, owners, [optimization, '-g', '-Wno-attributes', *flags],
-                             sanitize=sanitize, jobs=1)
+                             sanitize=sanitize, jobs=1, link=libs)
         for args in case_args:
             subprocess.run([exe, elf, *args], check=True, timeout=60)
 

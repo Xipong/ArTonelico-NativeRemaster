@@ -64,7 +64,33 @@ struct Images {
         if (active) std::fprintf(stderr, "[game-clock-replay] matched_present_count=%zu\n", i);
     }
 };
-inline std::atomic<unsigned long long> wsi_acquired{}, wsi_presented{};
+inline std::atomic<unsigned long long> wsi_acquired{}, wsi_presented{}, wsi_returned{};
+// SurfaceWorker owns one acquisition until Present or an explicit return.
+// Keep its identity through take_image()/discard(), so an unrecorded return
+// cannot be confused with a missing displayed image or counted twice.
+struct WsiAcquisition {
+    unsigned long long id{};
+    const void *texture{};
+    void acquired(const void *image) {
+        if (id || texture) fail("WSI acquisition replaced before retirement");
+        if (image) { texture = image; id = ++wsi_acquired; }
+    }
+    void require(const void *image) const {
+        if (!id || !image || image != texture) fail("WSI retirement has no matching acquisition");
+    }
+    void presented(const void *image, bool success) {
+        require(image);
+        if (success) ++wsi_presented;
+        id = 0; texture = nullptr;
+    }
+    void returned(const void *image, const char *phase, const char *reason) {
+        require(image);
+        const auto ordinal = ++wsi_returned;
+        std::fprintf(stderr, "[workload-wsi-return] return=%llu acquisition=%llu phase=%s reason=%s\n",
+                     ordinal, id, phase, reason);
+        id = 0; texture = nullptr;
+    }
+};
 inline Images &images() { static Images clock; return clock; }
 
 // Replay the order and timestamps of SPU pushes, EE frame observations, and

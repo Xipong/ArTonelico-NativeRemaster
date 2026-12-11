@@ -51,6 +51,9 @@ class TextureOverrides(unittest.TestCase):
     def test_native_image_ownership_preserves_layer_selection_and_old_revisions(self):
         self.run_case('native-owned')
 
+    def test_source_publications_retain_catalog_and_reject_shapes_before_lookup(self):
+        self.run_case('source-publications')
+
     def test_native_working_set_survives_new_sources_and_aliases(self):
         self.run_case('native-working-set')
 

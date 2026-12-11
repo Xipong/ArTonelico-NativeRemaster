@@ -676,7 +676,17 @@ std::optional<SourcePixels> source_pixels(const at1::resources::SourceAsset &ass
 }
 
 }
+void Consumer::refresh_sources() {
+    ++stats_.source_observations;
+    const bool changed=at1::resources::source_catalog.refresh(source_observer_);
+    if(changed && source_observer_.value())++stats_.source_acquisitions;
+    if(changed || source_catalog_!=source_observer_.value())bind_sources(source_observer_.value());
+}
+
 void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
+    // Explicit binding is also the release boundary for an observed package.
+    // A caller dropping source evidence must not leave the observer pinning it.
+    if(catalog!=source_observer_.value())source_observer_.reset();
     if (source_catalog_==catalog) return;
     selected_overrides_={};
     source_shapes_.clear();
@@ -1253,11 +1263,12 @@ bool Consumer::can_fit(std::size_t bytes,std::uint64_t used_through) const {
 void Consumer::report() const {
     if (!enabled_) return;
     const auto &s=stats_;
-    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu streamed=%llu queue_full=%llu pixel_digest_scans=%llu source_shape_filtered=%llu\n",
+    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu streamed=%llu queue_full=%llu pixel_digest_scans=%llu source_shape_filtered=%llu source_observations=%llu source_acquisitions=%llu\n",
         (unsigned long long)s.lookup,(unsigned long long)s.hit,(unsigned long long)s.load,(unsigned long long)s.draw,(unsigned long long)s.reject,s.cachebytes,
         (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.evict,
         (unsigned long long)s.cache_pressure,(unsigned long long)s.over_budget,(unsigned long long)s.dds_read_bytes,
         (unsigned long long)s.streamed,(unsigned long long)s.queue_full,(unsigned long long)s.pixel_digest_scans,
-        (unsigned long long)s.source_shape_filtered);
+        (unsigned long long)s.source_shape_filtered,
+        (unsigned long long)s.source_observations,(unsigned long long)s.source_acquisitions);
 }
 } // namespace at1::hd

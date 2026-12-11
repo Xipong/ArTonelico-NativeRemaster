@@ -1,6 +1,8 @@
 #pragma once
 
 #include "keymap.hpp"
+#include "at1_pointer_trace.hpp"
+#include <cstdio>
 #include "sdl_input_events.hpp"
 #include "desktop_pointer.hpp"
 #include "native_input_coordinates.hpp"
@@ -110,6 +112,11 @@ public:
             if (slots_[input].held()) return; // duplicate DOWN is not another click
             if (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT) {
                 const auto result = pointer_bridge().click_window(frame,x,y,source_viewport(widescreen),viewport_revision_,e.button.button==SDL_BUTTON_RIGHT);
+                if (::at1::pointer_trace::enabled())
+                    std::fprintf(stderr,"[at1-pointer-click] frame=%llu x=%d y=%d button=%u focus=%u wide=%u revision=%llu displayed=%llu owned=%u generation=%llu pad=%u\n",
+                        static_cast<unsigned long long>(frame),x,y,unsigned(e.button.button),unsigned(focused_),unsigned(widescreen),
+                        static_cast<unsigned long long>(viewport_revision_),static_cast<unsigned long long>(pointer_bridge().displayed_source()),
+                        unsigned(result.owned),static_cast<unsigned long long>(result.generation),unsigned(result.buttons));
                 if (result.owned) {
                     press(input, false); // consume the matching UP too; no Square/Triangle leak
                     if (result.buttons & (1u << 13)) tap(kPointerConfirm, result.generation);

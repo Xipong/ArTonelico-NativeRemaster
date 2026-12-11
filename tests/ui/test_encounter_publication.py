@@ -36,4 +36,4 @@ def test_encounter_publication_admission(request):
     binary=request.getfixturevalue('encounter_binary')
     result=subprocess.run([str(binary),elf],check=True,capture_output=True,text=True,timeout=90,
         env=os.environ|{'ASAN_OPTIONS':'detect_leaks=0'})
-    assert '30 real encounter admission cases;' in result.stdout
+    assert '33 real encounter admission cases;' in result.stdout

@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "../native_image_views.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -10,57 +11,13 @@ bool is_band_image(const scene_source::ImageSource &key) {
     return key==scene_source::ImageSource{::at1::backdrop::descriptor,0,0};
 }
 
-std::map<owned_image::Texture::Key, std::weak_ptr<const owned_image::Texture>> g_image_bindings;
-
-using PaletteViewKey=std::array<std::uint64_t,7>;
-
-struct PaletteView {
-    std::weak_ptr<const owned_image::Image> source;
-    std::shared_ptr<const owned_image::Palette> palette;
-};
-
-std::map<PaletteViewKey, PaletteView> g_palette_views;
-
+owned_image::TextureViews g_texture_views(g_native_images);
 unsigned int g_image_publications{};
 
-// Immutable native image/palette resource views. The source owner supplies
-// every identity; physical graphics addresses never participate in lookup.
-
-struct TextureSelection {
-    scene_source::ImageSource image;
-    scene_source::PaletteSource palette;
-    std::array<scene_source::ImageSource,6> mips{};
-    std::uint32_t width,height,format,palette_format,levels,texa;
-    bool aem;
-    bool operator==(const TextureSelection &) const =default;
-};
-
-struct TextureSelections {
-    struct Entry {
-        std::uint64_t revision{};
-        TextureSelection selection{};
-        std::weak_ptr<const owned_image::Texture> lease;
-    };
-    std::array<Entry,128> entries{};
-
-    Entry &at(const TextureSelection &selection) noexcept {
-        const auto id=selection.image.object^(selection.palette.image.object<<1);
-        const auto hash=(id^(id>>16)^(id>>32))*0x9e3779b97f4a7c15ull;
-        const auto variant=selection.image.bank+17u*selection.palette.first+5u*selection.palette.image.bank;
-        return entries[((hash>>32)^variant)&(entries.size()-1)];
-    }
-
-};
-
-TextureSelections g_texture_selections;
-
-void prune_expired_image_views() {
-    std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
-    std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
-}
+void prune_expired_image_views() { g_texture_views.prune(); }
 
 void reset_native_images() {
-    g_image_bindings.clear();g_native_images.clear();g_palette_views.clear();
+    g_texture_views.clear();g_native_images.clear();
     g_image_publications=0;g_band_image={};
     at1_tim2_transfer::reset_publications();
 }
@@ -75,29 +32,18 @@ void materialize_band_image() {
     publish_image({{descriptor,0,0},band.width,band_height,PSMCT24,pixels});
 }
 
-PaletteViewKey palette_view_key(const owned_image::Image &image,const scene_source::PaletteSource &source) {
-    return {image.id,image.revision,source.first,source.count,source.row,source.column,std::uint32_t(source.order)};
-}
-
-owned_image::PalettePatch palette_patch(const scene_source::PaletteSource &source) {
-    if(source.first>=512u)return {};
+owned_image::PaletteSelection palette_selection(const scene_source::PaletteSource &source) {
     using Order=scene_source::PaletteSource::Order;
     const auto order=source.order==Order::linear ? owned_image::PaletteOrder::linear :
         source.order==Order::index4 ? owned_image::PaletteOrder::csm1_4 :
         source.order==Order::index8 ? owned_image::PaletteOrder::csm1_8 : static_cast<owned_image::PaletteOrder>(~0u);
-    // Each native view owns just the selected colors. The original slot's
-    // starting entry and wrap do not enter the texture's index space.
-    return {0,source.count,source.column,source.row,order};
+    const auto &image=source.image;
+    return {{image.object,image.part,image.bank},source.first,source.count,source.column,source.row,order};
 }
 
 std::shared_ptr<const owned_image::Palette> native_palette_view(
         const std::shared_ptr<const owned_image::Image> &image,const scene_source::PaletteSource &source) {
-    const auto identity=palette_view_key(*image,source);
-    if(const auto found=g_palette_views.find(identity);found!=g_palette_views.end())
-        return found->second.palette;
-    auto palette=g_native_images.load_palette({},*image,palette_patch(source));
-    if(palette)g_palette_views.emplace(identity,PaletteView{image,palette});
-    return palette;
+    return g_texture_views.palette(image,palette_selection(source));
 }
 
 owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::uint32_t *mip,scene_source::ImageSource source,
@@ -111,54 +57,20 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     const auto psm=s[14];
     const bool four=psm==PSMT4 || psm==PSMT4HL || psm==PSMT4HH;
     const bool indexed=four || psm==PSMT8 || psm==PSMT8H;
-    const auto colors=four ? 16u : 256u;
-    TextureSelection selection{source,indexed ? palette_source : scene_source::PaletteSource{}, {},
-        width,height,
-        psm,indexed ? s[16] : 0u,mip ? 1+mip_top_of(mip) : 1,s[20],bool(s[0]&32768u)};
+    owned_image::TextureSelection selection{{source.object,source.part,source.bank},
+        indexed ? palette_selection(palette_source) : owned_image::PaletteSelection{}, {},
+        width,height,psm,indexed ? s[16] : 0u,mip ? 1+mip_top_of(mip) : 1,s[20],bool(s[0]&32768u)};
     const auto extra_levels=selection.levels-1;
     if(extra_levels>selection.mips.size() || extra_levels>mip_sources.size())return refuse();
-    std::copy_n(mip_sources.begin(),extra_levels,selection.mips.begin());
-    if(g_band_image.band.tiles && (is_band_image(selection.image) || is_band_image(selection.palette.image) ||
-       std::ranges::any_of(selection.mips,is_band_image)))
+    for(unsigned i=0;i<extra_levels;++i) {
+        const auto &image=mip_sources[i];
+        selection.mips[i]={image.object,image.part,image.bank};
+    }
+    if(g_band_image.band.tiles && (is_band_image(source) || is_band_image(palette_source.image) ||
+       std::ranges::any_of(mip_sources.first(extra_levels),is_band_image)))
         materialize_band_image();
-    auto &entry=g_texture_selections.at(selection);
-    const auto revision=g_native_images.image_generation();
-    if (entry.revision==revision && entry.selection==selection)
-        if (auto lease=entry.lease.lock())return lease;
-
-    owned_image::Texture texture;
-    texture.width=selection.width;texture.height=selection.height;
-    texture.levels=selection.levels;texture.texa=selection.texa;texture.aem=selection.aem;
-    if(indexed) {
-        texture.palette_format=selection.palette_format;
-        if(!palette_source || palette_source.count<colors)return refuse();
-        const auto &key=palette_source.image;
-        const auto image=g_native_images.find({key.object,key.part,key.bank});
-        if(!image || image->format!=texture.palette_format)return refuse();
-        texture.palette=native_palette_view(image,palette_source);
-        if(!texture.palette)return refuse();
-    }
-    for(unsigned i=0;i<texture.levels;++i) {
-        const auto w=std::max(1u,(texture.width+(1u<<i)-1)>>i),h=std::max(1u,(texture.height+(1u<<i)-1)>>i);
-        const auto identity=!i ? source : selection.mips[i-1];
-        if(!identity)return refuse();
-        auto image=g_native_images.find({identity.object,identity.part,identity.bank});
-        if(!image || image->format!=psm || image->width<w || image->height<h)return refuse();
-        texture.images[i]=std::move(image);
-    }
-    const auto key=texture.key();
-    if(auto it=g_image_bindings.find(key);it!=g_image_bindings.end())if(auto value=it->second.lock()) {
-        entry={revision,selection,value};
-        return value;
-    }
-    // The admitted lease certifies coverage of the exact cropped palette.
-    if(indexed) {
-        for(unsigned i=0;i<colors;++i)
-            if(!texture.palette->valid[i])return refuse();
-    }
-    auto value=std::make_shared<const owned_image::Texture>(std::move(texture));
-    g_image_bindings[key]=value;
-    entry={revision,selection,value};
+    auto value=g_texture_views.resolve(selection);
+    if(!value)return refuse();
     return value;
 }
 
@@ -245,7 +157,7 @@ void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *rece
         if(state.loading() && receipts && ready)restored.remember(value);
     });
     if(state.loading()) {
-        g_band_image={};g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();
+        g_band_image={};g_native_images.restore(images);g_texture_views.clear();
         if(receipts)*receipts=std::move(restored);
     }
 }

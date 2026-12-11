@@ -1,0 +1,166 @@
+// Source admission, prefix observation and sampled raster share one immutable
+// resource. Run this same workload against main with strict=false to measure
+// eliminated work; the independent pixel oracle is mandatory in both modes.
+namespace pc_material_test {
+enum class DemandSource { rgba,indexed,replacement };
+
+void world_resource_demand(bool strict) {
+    using Work=world_resource_probe::Work;
+    constexpr auto first_image=at1_tim2_transfer::kNativeSourceBit|0x44454d4100ull;
+    unsigned serial=0;
+    const auto report=[](const char *family,const char *phase,Work work) {
+        std::printf("WORLD_RESOURCE family=%s phase=%s images=%llu uploads=%llu bytes=%llu\n",
+            family,phase,static_cast<unsigned long long>(work.images),
+            static_cast<unsigned long long>(work.uploads),static_cast<unsigned long long>(work.bytes));
+    };
+    const auto require_idle=[&](Work work,const char *message) {
+        if(strict)need(work==Work{},message);
+    };
+    const auto build=[&](DemandSource kind,Layer layer,unsigned id) {
+        auto item=recipe(layer,PSMCT24,id,PSMZ16);
+        if(kind==DemandSource::indexed) {
+            constexpr std::array<std::uint8_t,4> indices{0,1,2,3};
+            gpu::publish_image({{layer.image,0,0},2,2,PSMT8,indices});
+            std::array<unsigned,256> palette{};
+            std::ranges::copy(layer.texels,palette.begin());
+            gpu::publish_image({{layer.image+1,0,0},256,1,PSMCT32,
+                {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+            item.state.ctx[0].tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+            item.source.palette_source={{layer.image+1,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+        }
+        return item;
+    };
+    const auto admit=[&](Recipe &item,DemandSource kind) {
+        auto node=queue(item);
+        if(kind==DemandSource::replacement) {
+            auto image=std::make_shared<at1::hd::Image>();
+            image->width=image->height=2;image->format=4;
+            image->blocks=std::vector<std::uint32_t>(item.layer.texels.begin(),item.layer.texels.end());
+            auto draw=node->source;
+            draw.object.instance+=0x100000;
+            draw.replacement=gpu::hd_replacement(image,0,0,2,2);
+            scene_world_draw(std::move(draw));
+            need(!LV.ops.empty() && LV.ops.back().world,"publish replacement through the World source owner");
+            node=LV.ops.back().world;
+        }
+        return node;
+    };
+    const auto observe=[&]<class Scene=OwnedScene>(const std::shared_ptr<const WorldInstance> &node,Gen &target) {
+        const auto operand=[&] {
+            const auto outside=[](const auto &,const auto &) {return false;};
+            if constexpr(requires{typename Scene::Execution;}) {
+                Scene scene;scene.actions.emplace_back(typename Scene::World{node});
+                typename Scene::Execution execution(scene,0);
+                visual_state::SceneSampleScope scope(*execution.sampler);
+                return physical_world_operand(execution,0,target,outside);
+            } else {
+                typename Scene::WorldPose pose;
+                return physical_world_operand(pose,typename Scene::World{node},target,0,outside);
+            }
+        }();
+        need(bool(operand) && operand->texture,"prefix observation retains the sampled resource identity");
+    };
+    const auto record=[&](At1VkEncoder encoder,const WorldInstance &node,Gen &target) {
+        SceneRenderPass pass;
+        SceneBindings bindings;
+        VisualWorldUploads uploads(g_device,encoder,0);
+        const auto &author=node.source.object;
+        need(record_world_instance(encoder,pass,bindings,node,SampledWorld{author,author,author.source.camera},
+            target,target.color,target.depth,false,world_model_uniform({author,author.source.camera}),uploads),
+            "record the demanded World texture");
+        need(pass.finish(),"finish demanded World texture draw");
+    };
+    const auto painted=[&](const WorldInstance &node,Gen &target,const Layer &expected,const char *label) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,target);
+        record(encoder,node,target);
+        const auto pixels=read_exact_planes(encoder,target);
+        const std::array layers{expected};
+        oracle(pixels,layers,PSMCT24,label,0);
+        need(pixels.exact.size()==width*height,"read the integer depth plane");
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+            need(pixels.exact[y*width+x]==unsigned(reference_pixel(layers,PSMCT24,x+.5f,y+.5f).z),
+                 "demanded texture preserves exact R32 depth");
+        return pixels;
+    };
+    for(auto kind:{DemandSource::rgba,DemandSource::indexed,DemandSource::replacement}) {
+        const auto *family=kind==DemandSource::rgba ? "rgba" : kind==DemandSource::indexed ? "indexed" : "replacement";
+        initialize(PSMCT24,width,height,PSMZ16);
+        auto target=make_gen(width,height,width,height);
+        {
+            world_resource_probe::Scope probe;
+            // These sources are superseded before a visible consumer. The
+            // production prefix probe still needs their exact opacity proof.
+            for(unsigned i=0;i<8;++i) {
+                Layer rejected;rejected.image=first_image+(++serial)*4;
+                rejected.texels={0x80302210u+i,0x80604032u+i,0x80204630u+i,0x80403260u+i};
+                rejected.alpha_test=true;rejected.reference=200;
+                auto item=build(kind,rejected,serial);
+                const auto node=admit(item,kind);
+                if(i==0)report(family,"admission",probe.work);
+                observe(node,*target);
+                if(i==0)report(family,"prefix",probe.work);
+                require_idle(probe.work,"publication and prefix selection must not upload sampled images");
+                painted(*node,*target,rejected,"a rejected resource leaves all attachment planes unchanged");
+                require_idle(probe.work,"a zero-pass World material must not upload an unused texture");
+            }
+            report(family,"abandoned-eight",probe.work);
+        }
+        initialize(PSMCT24,width,height,PSMZ16);
+        target=make_gen(width,height,width,height);
+        Layer first;first.image=first_image+(++serial)*4;
+        first.texels={0x80223416u+serial,0x80446628u+serial,0x80624830u+serial,0x80706042u+serial};
+        auto item=build(kind,first,serial);
+        world_resource_probe::Scope probe;
+        const auto older=admit(item,kind);
+        observe(older,*target);
+        report(family,"visible-prefix",probe.work);
+        require_idle(probe.work,"a visible prefix probe is observation, not an upload consumer");
+        const auto first_pixels=painted(*older,*target,first,"first demanded native or replacement texture");
+        report(family,"first-raster",probe.work);
+        need(probe.work.uploads==1 && probe.work.bytes==16,"the first used texture uploads exactly one immutable value");
+        const auto uploaded=probe.work;
+        need(painted(*older,*target,first,"repeated sample reuses the physical image")==first_pixels,
+             "identical sampled inputs preserve every attachment bit");
+        need(probe.work==uploaded,"repeated interpolation sample must not allocate or upload a texture");
+        // The same descriptor can be rebound while the previous scene still
+        // owns its image and palette. HD replacement owners have the same rule.
+        auto second=first;second.texels={0x80764220u+serial,0x80205272u+serial,0x80604228u+serial,0x80306452u+serial};
+        auto changed=build(kind,second,serial+1000);
+        const auto newer=admit(changed,kind);
+        observe(newer,*target);
+        if(strict)need(probe.work==uploaded,"republication cannot upload a new revision before its reader");
+        const auto second_pixels=painted(*newer,*target,second,"changed pixels use the new immutable revision");
+        need(second_pixels!=first_pixels,"republication must actually change sampled color");
+        need(probe.work.uploads==2 && probe.work.bytes==32,"a changed revision uploads exactly once");
+        const auto changed_work=probe.work;
+        need(painted(*older,*target,first,"retained older scene survives descriptor and palette changes")==first_pixels,
+             "retained scene changed when its source descriptor was rebound");
+        need(probe.work==changed_work,"an older scene retains its original resident image");
+        report(family,"revision-and-retained",probe.work);
+    }
+    initialize(PSMCT24,width,height,PSMZ16);
+    auto target=make_gen(width,height,width,height);
+    Layer retry;retry.image=first_image+(++serial)*4;
+    retry.texels={0x80304622u,0x80604428u,0x80564230u,0x80706432u};
+    auto item=build(DemandSource::rgba,retry,serial);
+    const auto node=admit(item,DemandSource::rgba);
+    {
+        world_resource_probe::Scope probe;
+        const auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,*target);
+        world_resource_probe::refuse_upload=true;
+        bool refused=false;
+        try {record(encoder,*node,*target);}catch(const std::runtime_error &) {refused=true;}
+        at1VkEncoderRelease(encoder);
+        need(refused && !world_resource_probe::refuse_upload && probe.work.uploads==0,
+             "first use must observe the injected upload failure");
+        if(strict)need(node->material->texture && !node->material->texture->texture && node->material->texture->upload,
+                       "failed materialization retains its immutable recipe for retry");
+        painted(*node,*target,retry,"retry the same immutable texture after upload refusal");
+        need(probe.work.uploads==1 && probe.work.bytes==16,"retry publishes exactly one complete sampled image");
+        report("rgba","upload-refusal-retry",probe.work);
+    }
+    std::puts("PASS World resource demand: source/probe/zero-pass work, first sample, replay and retained revisions preserve RGBA8/R32/D32.");
+}
+} // namespace pc_material_test

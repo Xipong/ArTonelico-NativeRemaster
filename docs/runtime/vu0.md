@@ -1,9 +1,15 @@
-# VU0 microprogram compilation
+# VU0 execution and microprogram compilation
 
-VU0 remains the gameplay vector unit. Its AOT compiler and exact interpreter
-use 4 KiB instruction and data memories, truncating arithmetic, architectural
-MAC/status flags and VI0. Graphics are owned by the native HiP scene and shaders;
+VU0 macro instructions in EE AOT already become native C++/SIMD helpers from
+`ps2/vu.hpp`. They can still carry gameplay and source-time effect calculations;
+replacing a whole algorithm is separate from changing its arithmetic backend.
+
+VU0 micro mode has an AOT compiler and an exact interpreter. Both use 4 KiB
+instruction and data memories, truncating arithmetic, architectural MAC/status
+flags and VI0. HiP rendering belongs to native scene owners and shaders;
 there is no VU1 interpreter, registry, code/data memory or XGKICK transport.
+The [native migration assessment](native-vu-assessment.md) records the current
+boundaries, remaining effect-owner candidates and executed validation.
 
 VIF0 MPG invalidates only the changed 512-byte instruction pages. Cached entries
 whose reachable instructions are untouched retain their bindings. Unbounded

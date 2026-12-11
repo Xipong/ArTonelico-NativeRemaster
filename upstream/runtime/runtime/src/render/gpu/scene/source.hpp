@@ -128,7 +128,11 @@ void make_source_snapshot(Gen &g);
 
 SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned height);
 
-Gen *native_replay_scratch(At1VkEncoder encoder,std::uint32_t width,std::uint32_t height);
+// Transient feedback may be shared in queue order. Exact depth belongs to
+// the same output lease as its color/D32 and survives neighboring recordings.
+void prepare_replay_resources(std::uint32_t width,std::uint32_t height);
+Gen *visual_target_planes(const ::at1::vulkan_scene::VisualTarget &) noexcept;
+Gen &ensure_visual_target_planes(const ::at1::vulkan_scene::VisualTarget &);
 Gen &private_source_planes(At1VkEncoder,const Gen &);
 Gen &private_source_color(At1VkEncoder,const OwnedScene &);
 
@@ -420,6 +424,13 @@ std::optional<live::WorldUniform> project_panorama(const live::WorldDrawParamete
 
 live::WorldUniform pack_world_particle_parameters(const live::WorldDrawParameters &state);
 
+void admit_world_geometry(const live::WorldInstance &node,At1VkEncoder encoder);
+live::WorldUniform bind_world_geometry(live::WorldUniform state,const live::WorldInstance &node);
+inline live::WorldUniform bind_world_geometry(const live::WorldDrawParameters &state,const live::WorldInstance &node) {
+    return bind_world_geometry((unsigned(state.xy_kind[2])&4u) ? pack_world_particle_parameters(state) :
+        static_cast<const live::WorldUniform &>(state),node);
+}
+
 inline live::WorldParameters upload_world_parameters(const live::WorldDrawParameters &state) {
     if ((unsigned(state.xy_kind[2])&4u)==0u)return upload_world_parameters(static_cast<const live::WorldUniform &>(state));
     return upload_world_parameters(pack_world_particle_parameters(state));
@@ -435,11 +446,11 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldModelSample
 
 live::WorldParameters upload_world_model(const live::WorldModelUniform &state);
 
-std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw);
+// Return a resident immutable source slice only for its exact final value.
+// A sampled or UV-bound value remains owned by the consuming encoder.
+NativeBufferSlice world_source_program(const live::WorldInstance &node,const live::WorldModelUniform &state);
 
-std::shared_ptr<const live::WorldMesh> retain_world_mesh(
-        const std::shared_ptr<const scene_source::WorldGeometry> &source,WorldMeshPack &&packed,
-        const live::SceneBuffer &storage,std::uint32_t first_word);
+std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw);
 
 std::shared_ptr<const live::WorldMesh> resident_mesh(
         const std::shared_ptr<const scene_source::WorldGeometry> &geometry);

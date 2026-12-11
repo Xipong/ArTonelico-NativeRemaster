@@ -102,11 +102,15 @@ bool workload_queue_timing() {
     }''')
         edit(finish + '\n' + release, finish + r'''
     if (workload_queue_timing()) {
-        std::fprintf(stderr,"[workload-queue-retired] visual=%llu final=%llu acquired=%llu presented=%llu\n",
+        std::fprintf(stderr,"[workload-queue-retired] visual=%llu final=%llu acquired=%llu presented=%llu returned=%llu\n",
             static_cast<unsigned long long>(workload_visual_completed),
             static_cast<unsigned long long>(at1VkDeviceGetCompletedSubmissionIndex(g_device)),
-            ::at1::workload_clock::wsi_acquired.load(), ::at1::workload_clock::wsi_presented.load());
+            ::at1::workload_clock::wsi_acquired.load(), ::at1::workload_clock::wsi_presented.load(),
+            ::at1::workload_clock::wsi_returned.load());
     }
+    std::fprintf(stderr,"[workload-wsi-retired] acquired=%llu presented=%llu returned=%llu\n",
+        ::at1::workload_clock::wsi_acquired.load(), ::at1::workload_clock::wsi_presented.load(),
+        ::at1::workload_clock::wsi_returned.load());
 ''' + release)
 
         edit('present_capture::Capture g_present_capture;', '''present_capture::Capture g_replay_output_capture;
@@ -152,9 +156,27 @@ bool workload_queue_timing() {
         const auto pending=g_pending_present_source.exchange(0);''')
     elif which == 'worker':
         acquire = '                at1VkSurfaceGetCurrentTexture(surface_, true, &acquisition_.image);'
-        edit(acquire, acquire + '\n                if (acquisition_.image.texture) ++::at1::workload_clock::wsi_acquired;')
+        edit(acquire, acquire + '\n                workload_acquisition_.acquired(acquisition_.image.texture);')
         present = '                completion_.status = at1VkSurfacePresent(surface_);'
-        edit(present, present + '\n                if (completion_.status == At1VkStatus_Success) ++::at1::workload_clock::wsi_presented;')
+        edit(present, present + '\n                workload_acquisition_.presented(submitted_, completion_.status == At1VkStatus_Success);')
+        edit('    bool receipt_retired_{};', '''    bool receipt_retired_{};
+    bool workload_shutdown_{};
+    ::at1::workload_clock::WsiAcquisition workload_acquisition_;''')
+        edit('    ~SurfaceWorker() {\n        wait();', '''    ~SurfaceWorker() {
+        wait();
+        workload_shutdown_ = true;''')
+        edit('    void begin_submission(At1VkSurface surface, At1VkTexture image) {', '''    void begin_submission(At1VkSurface surface, At1VkTexture image) {
+        workload_acquisition_.require(image);''')
+        edit('    void discard(At1VkTexture drawable) {', '''    void discard(At1VkTexture drawable) {
+        workload_acquisition_.require(drawable);''')
+        edit('                if (stale.image.texture) at1VkTextureRelease(stale.image.texture);', '''                if (stale.image.texture) {
+                    workload_acquisition_.require(stale.image.texture);
+                    at1VkTextureRelease(stale.image.texture);
+                    workload_acquisition_.returned(stale.image.texture,
+                        phase == Phase::configuring ? "configuring" : phase == Phase::replacing ? "replacing" : "discarding",
+                        workload_shutdown_ ? "shutdown" : phase == Phase::configuring ? "configure" :
+                        phase == Phase::replacing ? "replace" : "cancelled");
+                }''')
     elif which in ('window', 'window-pacing', 'window-audio', 'window-presentation'):
         if which in ('window', 'window-pacing'):
             measured_deadline = 'void wait_until(std::uint64_t target, std::uint64_t frequency) {'
