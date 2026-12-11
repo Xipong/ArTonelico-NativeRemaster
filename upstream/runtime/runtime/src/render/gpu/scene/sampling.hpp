@@ -311,12 +311,15 @@ struct PhysicalPrefixCache {
         // Three copies can cost more than a short batch. Bound speculative
         // storage and only capture a substantial World layer after it recurs.
         constexpr unsigned minimum_worlds=8;
-        if (scene.actions.size()<minimum_worlds || std::uint64_t(scene.width)*scene.height*12>(128ull<<20))
+        if (scene.actions.size()<minimum_worlds ||
+            (scene.geometry_current && !scene.source_raster && scene.world_actions<minimum_worlds) ||
+            std::uint64_t(scene.width)*scene.height*12>(128ull<<20))
             return {};
         const auto actions=std::span(scene.actions);
         std::size_t first_world=0;
         // Time-dependent effect draws terminate the static prefix.
-        while(first_world<actions.size() && std::holds_alternative<OwnedScene::Draw>(actions[first_world]) &&
+        while(first_world<actions.size() && first_world<=16 &&
+              std::holds_alternative<OwnedScene::Draw>(actions[first_world]) &&
               !std::get<OwnedScene::Draw>(actions[first_world]).run.effect)++first_world;
         if(first_world==actions.size() || first_world>16)return {};
         const auto *opening=std::get_if<OwnedScene::World>(&actions[first_world]);
@@ -325,14 +328,15 @@ struct PhysicalPrefixCache {
         const bool room=kind==scene_source::qmap_rectangle || kind==scene_source::qmap_quad;
         if (visual && !room && !(*opening)->source.object.program)return {};
 
-        // Stop at any external/dynamic dependency. A prefix may include
-        // separated World runs, but bound the retained Screen operands.
-        std::size_t last_world=first_world,world_count=0,screen_count=first_world;
-        for(std::size_t i=first_world;i<actions.size();++i) {
-            if(std::holds_alternative<OwnedScene::World>(actions[i])) {
-                ++world_count;last_world=i+1;
-            } else if(std::holds_alternative<OwnedScene::Draw>(actions[i])) {
-                if(std::get<OwnedScene::Draw>(actions[i]).run.effect || ++screen_count>64)break;
+        // Admit only the minimum structural opening. A cache hit or a
+        // moving opening must not first scan the rest of the action tape.
+        std::size_t opening_end=first_world,world_count=0,screen_count=first_world;
+        for(;opening_end<actions.size();) {
+            const auto &action=actions[opening_end++];
+            if(std::holds_alternative<OwnedScene::World>(action)) {
+                if(++world_count==minimum_worlds)break;
+            } else if(const auto *draw=std::get_if<OwnedScene::Draw>(&action)) {
+                if(draw->run.effect || ++screen_count>64)break;
             } else break;
         }
         if(world_count<minimum_worlds)return {};
@@ -380,18 +384,19 @@ struct PhysicalPrefixCache {
             if(key)return;
             key=std::make_shared<PhysicalPrefixKey>();
             key->base=base;key->leading_screen=first_world;
-            key->actions.reserve(comparable ? first_world+minimum_worlds : last_world);
+            key->actions.reserve(opening_end);
             for(std::size_t i=0;i<first_world;++i)
                 key->actions.emplace_back(retain_screen(std::get<OwnedScene::Draw>(actions[i])));
         };
-        std::size_t restored=first_world,seen_worlds=0;
+        std::size_t restored=first_world,seen_worlds=0,known_world_end=opening_end;
+        screen_count=first_world;
         const auto leave_cached=[&] {
             prepare_key();
             key->actions.insert(key->actions.end(),cached->key->actions.begin()+first_world,
                                 cached->key->actions.begin()+restored);
             cached.reset();
         };
-        for(std::size_t i=first_world;i<last_world;++i) {
+        for(std::size_t i=first_world;i<actions.size();++i) {
             std::optional<Operand> operand;
             const auto &prior=cached ? cached->key : previous;
             const bool world=std::holds_alternative<OwnedScene::World>(actions[i]);
@@ -409,14 +414,24 @@ struct PhysicalPrefixCache {
                     }
                     operand=Operand{sampled->retain(value)};
                 }
-            } else {
-                const auto &draw=std::get<OwnedScene::Draw>(actions[i]);
-                if(screen_eligible(draw)) {
-                    const auto *value=cached ? std::get_if<Screen>(&cached->key->actions[i]) : nullptr;
-                    if(value && value->matches(scene,draw)) {restored=i+1;continue;}
-                    operand=Operand{retain_screen(draw)};
+            } else if(const auto *draw=std::get_if<OwnedScene::Draw>(&actions[i])) {
+                if(++screen_count>64 || !screen_eligible(*draw))break;
+                if(i>=known_world_end) {
+                    // A capture ends on World. Look through just this Screen
+                    // run before retaining any bytes, not the entire suffix.
+                    auto next=i+1,remaining=64-screen_count;
+                    while(next<actions.size()) {
+                        const auto *following=std::get_if<OwnedScene::Draw>(&actions[next]);
+                        if(!following || following->run.effect || !remaining)break;
+                        --remaining;++next;
+                    }
+                    if(next==actions.size() || !std::holds_alternative<OwnedScene::World>(actions[next]))break;
+                    known_world_end=next+1;
                 }
-            }
+                const auto *value=cached ? std::get_if<Screen>(&cached->key->actions[i]) : nullptr;
+                if(value && value->matches(scene,*draw)) {restored=i+1;continue;}
+                operand=Operand{retain_screen(*draw)};
+            } else break;
             if(!operand)break;
             if(cached)leave_cached();
             else prepare_key();
@@ -428,7 +443,6 @@ struct PhysicalPrefixCache {
                    !std::ranges::equal(key->actions,std::span(previous->actions).first(key->end()))) {
                     key->finish();previous=std::move(key);previous_probe=true;return {};
                 }
-                key->actions.reserve(last_world);
             }
         }
         if(cached)leave_cached();
