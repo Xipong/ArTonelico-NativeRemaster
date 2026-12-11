@@ -4297,7 +4297,27 @@ void point_mask_pixels() {
     std::puts("PASS World point masks preserve RGB, alpha and depth.");
 }
 
+void mixed_screen_passes() {
+    Run run{};
+    run.look.two_pass=true;
+    constexpr unsigned cells=1100;
+    run.append_shapes(cells*6,6);
+    run.append_shapes(3,3);
+    run.append_shapes(12,6);
+    unsigned calls=0,next=7;
+    const RasterPipelines prepared{};
+    record_split_shapes(run,run.look,next,[&](auto,const Look &,bool depth,unsigned first,unsigned count) {
+        const auto expected=calls/2==cells ? 3u : 6u;
+        need(first==next && count==expected && depth==bool(calls%2),
+             "long line, triangle and quad preserve both passes at each source offset");
+        if(depth)next+=expected;
+        ++calls;
+    },WorldPath::none,&prepared);
+    need(calls==2*(cells+3) && next==7+cells*6+15,"mixed Screen passes cover the complete run");
+}
+
 void pixels() {
+    mixed_screen_passes();
     for(unsigned format:{PSMCT24,PSMCT32}) {
         // Each blend recipe occupies independent pixels in one target.
         // Share GPU initialization while retaining the same opacity cases.

@@ -204,118 +204,87 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     using Matrix=scene_source::Matrix;
     using MatrixBits=std::array<std::uint32_t,16>;
     std::vector<EffectCameraUniform> camera_projectors;
-    std::vector<EffectUpload::Entry> camera_entries;
     std::uint64_t effect_camera_groups=0;
-    // A compatible run is admitted as a group, or not at all. Share the
-    // camera matrix and one conservative homogeneous bound for the complete
-    // run instead of projecting its individual vertices on the CPU.
-    if(sample_effects && g_gpu.effect_projection_module && !authored_samples && !source_raster &&
-       std::ranges::any_of(effect_ordinals,[&](const auto &item) {
-           const auto &draw=std::get<Draw>(actions[item.action]);
-           return direct_gpu(draw) && !draw.run.look.sloped_depth &&
-               draw.run.effect->camera_recipe() && bool(draw.run.effect->geometry->camera);
-       })) {
-        for(std::size_t first=0;first<effect_ordinals.size();) {
-            auto end=first+1;
-            while(end<effect_ordinals.size() && direct_neighbors(effect_ordinals[end-1].action,effect_ordinals[end].action))++end;
-            const auto start=camera_entries.size();
-            const auto &first_draw=std::get<Draw>(actions[effect_ordinals[first].action]);
-            bool admitted=direct_gpu(first_draw) && !first_draw.run.look.sloped_depth;
-            screen_source::EffectLocalBounds local_bounds;
-            Matrix projector{};
-            bool fixed4=false,moving=false;
-            float phase{};
-            for(auto j=first;admitted && j<end;++j) {
-                const auto [i,raster]=effect_ordinals[j];
-                const auto &draw=std::get<Draw>(actions[i]);
-                const auto &effect=*draw.run.effect;
-                if(!direct_gpu(draw) || !effect.camera_recipe()) {admitted=false;break;}
-                auto input=screen_source::select_effect_camera(*effect.geometry,game_time_ns);
-                if(!input) {admitted=false;break;}
-                const auto &key=input->key(*effect.geometry);
-                if(key.count!=effect.geometry->count) {admitted=false;break;}
-                if(j==first) {projector=input->projector;local_bounds=input->bounds(*effect.geometry);}
-                else {
-                    if(std::bit_cast<MatrixBits>(projector)!=std::bit_cast<MatrixBits>(input->projector)) {
-                        admitted=false;break;
-                    }
-                    local_bounds.include(input->bounds(*effect.geometry));
-                }
-                // A stationary entry uploads identical keys, so its result
-                // is independent of the shared phase. Only moving pairs
-                // constrain the group parameter, in either source order.
-                if(input->paired) {
-                    if(moving && std::bit_cast<std::uint32_t>(phase)!=std::bit_cast<std::uint32_t>(input->phase)) {
-                        admitted=false;break;
-                    }
-                    phase=input->phase;moving=true;
-                }
-                fixed4|=key.depth==screen_source::EffectKey::Depth::fixed4_24;
-                camera_entries.push_back(EffectUpload::Entry::select_camera(i,raster,draw,std::move(*input)));
+    const auto record_camera=[&](const EffectUpload::Entry &input) {
+        camera.observe(input.camera->camera,projection);
+        // The deterministic shader inputs are the receipt. No host
+        // projection or readback is necessary for image-reuse proof.
+        content.add(std::uint64_t(0x45464643414d4552ull));content.add(input.action);
+        content.add(input.camera->projector);content.add(input.camera->phase);
+        for(const auto *key:{&input.camera->first(*input.source->geometry),&input.camera->last(*input.source->geometry)}) {
+            content.add(key->positions);content.add(unsigned(key->depth));content.add(key->count);
+            for(unsigned v=0;v<key->count;++v) {
+                const auto &p=key->endpoint[v];
+                content.add(p.rgba);content.add(p.u);content.add(p.v);
+                content.add(p.s);content.add(p.t);content.add(p.q);content.add(p.fog);
             }
-            const auto bounds=admitted ? local_bounds.project(projector,fixed4,moving) : std::nullopt;
-            if(bounds) {
-                auto look=first_draw.run.look;look.camera_effect=true;
-                admitted=pipeline_for(look,false)!=nullptr;
-            } else admitted=false;
-            if(admitted) {
-                const auto bits=std::bit_cast<MatrixBits>(projector);
-                auto it=std::ranges::find_if(camera_projectors,[&](const auto &m){
-                    return std::bit_cast<MatrixBits>(m.projector)==bits &&
-                        std::bit_cast<std::uint32_t>(m.sample[0])==std::bit_cast<std::uint32_t>(phase);
-                });
-                const auto index=std::uint32_t(it-camera_projectors.begin());
-                if(it==camera_projectors.end())camera_projectors.push_back({projector,{phase,0,0,0}});
-                for(auto &entry:std::span(camera_entries).subspan(start)) {
-                    entry.projector_index=index;
-                    entry.bounds=entry.source->camera_bounds(*bounds,entry.scissor);
-                }
-                ++effect_camera_groups;
-            } else camera_entries.resize(start);
-            first=end;
         }
-    }
-    // Use the existing encoder-owned mapped replay slabs for the one
-    // tightly packed camera table. No per-output device allocation or
-    // separate queue upload is needed in the normal working set.
-    At1VkBuffer camera_buffer{};
-    Buffer large_camera_buffer;
-    if(!camera_projectors.empty()) {
-        const auto bytes=std::as_bytes(std::span(camera_projectors));
-        ReplayParameterSlab cameras(device,encoder,At1VkBufferUsage_Storage,LV.effect_camera_pages,"effect camera table");
-        if(cameras.fits_page(bytes.size())) {
-            const auto slice=cameras.append(bytes.size(),bytes.size(),[&](auto out) {
-                std::memcpy(out,bytes.data(),bytes.size());
+    };
+    // Admit the whole neighboring group or discard its tentative entries.
+    // Publish receipts only once every member can use the same projector.
+    const auto append_camera_group=[&](std::size_t first,std::size_t end) {
+        const auto &first_draw=std::get<Draw>(actions[effect_ordinals[first].action]);
+        if(!g_gpu.effect_projection_module || first_draw.run.look.sloped_depth ||
+           !first_draw.run.effect->geometry->camera)return false;
+        const auto start=pending_effects.size();
+        bool admitted=true;
+        screen_source::EffectLocalBounds local_bounds;
+        Matrix projector{};
+        bool fixed4=false,moving=false;
+        float phase{};
+        for(auto j=first;admitted && j<end;++j) {
+            const auto [i,raster]=effect_ordinals[j];
+            const auto &draw=std::get<Draw>(actions[i]);
+            const auto &effect=*draw.run.effect;
+            if(!direct_gpu(draw) || !effect.camera_recipe()) {admitted=false;break;}
+            auto input=screen_source::select_effect_camera(*effect.geometry,game_time_ns);
+            if(!input) {admitted=false;break;}
+            const auto &key=input->key(*effect.geometry);
+            if(key.count!=effect.geometry->count) {admitted=false;break;}
+            if(j==first) {projector=input->projector;local_bounds=input->bounds(*effect.geometry);}
+            else {
+                if(std::bit_cast<MatrixBits>(projector)!=std::bit_cast<MatrixBits>(input->projector)) {
+                    admitted=false;break;
+                }
+                local_bounds.include(input->bounds(*effect.geometry));
+            }
+            // A stationary entry uploads identical keys, so its result
+            // is independent of the shared phase. Only moving pairs
+            // constrain the group parameter, in either source order.
+            if(input->paired) {
+                if(moving && std::bit_cast<std::uint32_t>(phase)!=std::bit_cast<std::uint32_t>(input->phase)) {
+                    admitted=false;break;
+                }
+                phase=input->phase;moving=true;
+            }
+            fixed4|=key.depth==screen_source::EffectKey::Depth::fixed4_24;
+            pending_effects.push_back(EffectUpload::Entry::select_camera(i,raster,draw,std::move(*input)));
+        }
+        const auto bounds=admitted ? local_bounds.project(projector,fixed4,moving) : std::nullopt;
+        if(bounds) {
+            auto look=first_draw.run.look;look.camera_effect=true;
+            admitted=pipeline_for(look,false)!=nullptr;
+        } else admitted=false;
+        if(admitted) {
+            const auto bits=std::bit_cast<MatrixBits>(projector);
+            auto it=std::ranges::find_if(camera_projectors,[&](const auto &m){
+                return std::bit_cast<MatrixBits>(m.projector)==bits &&
+                    std::bit_cast<std::uint32_t>(m.sample[0])==std::bit_cast<std::uint32_t>(phase);
             });
-            camera_buffer=slice.buffer;
-            if(slice.offset || !cameras.finish())throw std::runtime_error("Cannot seal effect camera table");
-        } else {
-            large_camera_buffer=upload_scene_range(device,bytes,At1VkBufferUsage_Storage);
-            camera_buffer=large_camera_buffer.get();
-            if(!camera_buffer)throw std::runtime_error("Cannot upload oversized effect camera table");
-        }
-    }
-    std::unordered_map<const screen_source::EffectGeometry *,screen_source::EffectCameraSample> effect_samples;
-    std::size_t camera_ordinal=0;
-    if(sample_effects)for(const auto [i,raster]:effect_ordinals) {
-        if(camera_ordinal<camera_entries.size() && camera_entries[camera_ordinal].action==i) {
-            auto input=std::move(camera_entries[camera_ordinal++]);
-            camera.observe(input.camera->camera,projection);
-            // The deterministic shader inputs are the receipt. No host
-            // projection or readback is necessary for image-reuse proof.
-            content.add(std::uint64_t(0x45464643414d4552ull));content.add(i);
-            content.add(input.camera->projector);content.add(input.camera->phase);
-            for(const auto *key:{&input.camera->first(*input.source->geometry),&input.camera->last(*input.source->geometry)}) {
-                content.add(key->positions);content.add(unsigned(key->depth));content.add(key->count);
-                for(unsigned v=0;v<key->count;++v) {
-                    const auto &p=key->endpoint[v];
-                    content.add(p.rgba);content.add(p.u);content.add(p.v);
-                    content.add(p.s);content.add(p.t);content.add(p.q);content.add(p.fog);
-                }
+            const auto index=std::uint32_t(it-camera_projectors.begin());
+            if(it==camera_projectors.end())camera_projectors.push_back({projector,{phase,0,0,0}});
+            for(auto &entry:std::span(pending_effects).subspan(start)) {
+                entry.projector_index=index;
+                entry.bounds=entry.source->camera_bounds(*bounds,entry.scissor);
+                record_camera(entry);
             }
-            pending_effects.push_back(std::move(input));
-            continue;
-        }
+            ++effect_camera_groups;
+        } else pending_effects.resize(start);
+        return admitted;
+    };
+    std::unordered_map<const screen_source::EffectGeometry *,screen_source::EffectCameraSample> effect_samples;
+    const auto append_effect=[&](std::size_t ordinal) {
+        const auto [i,raster]=effect_ordinals[ordinal];
         const auto *draw=&std::get<Draw>(actions[i]);
         const auto &effect=*draw->run.effect;
         const screen_source::EffectCameraSample *observed;
@@ -337,7 +306,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         auto input=EffectUpload::Entry::select(i,raster,*draw,sample);
         if(source_raster) {
             if(capture_paint) {input.bounds=input.scissor;source_receipts.push_back(input);}
-            if(input.endpoint)continue;
+            if(input.endpoint)return;
         }
         const auto &look=draw->run.look;
         if(direct_gpu(*draw)) {
@@ -359,23 +328,46 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
         }
         pending_effects.push_back(std::move(input));
-    }
-    // A compact parameter must not replace one possible merged draw with
-    // many different firstInstance draws. Disable the specialization for
-    // contiguous same-material groups whose shifts cannot be shared.
-    for(std::size_t first=0;first<pending_effects.size();) {
-        auto end=first+1;
-        bool uniform=true;
-        while(end<pending_effects.size() && direct_neighbors(pending_effects[end-1].action,pending_effects[end].action)) {
-            uniform &= pending_effects[end].gpu_mode()==pending_effects[first].gpu_mode() &&
-                pending_effects[end].parameter()==pending_effects[first].parameter();
-            ++end;
+    };
+    // Keep source order while selecting each draw exactly once. A direct
+    // group with different shifts must still be mergeable into one draw.
+    if(sample_effects)for(std::size_t first=0;first<effect_actions;) {
+        if(!g_native_color_state || authored_samples || source_raster) {
+            append_effect(first++);
+            continue;
         }
-        if(!uniform)for(auto &input:std::span(pending_effects).subspan(first,end-first)) {
-            if(input.camera)throw std::logic_error("Mixed resident camera group");
-            input.clear_gpu();
+        auto end=first+1;
+        while(end<effect_actions && direct_neighbors(effect_ordinals[end-1].action,effect_ordinals[end].action))++end;
+        if(!append_camera_group(first,end)) {
+            const auto start=pending_effects.size();
+            for(auto j=first;j<end;++j)append_effect(j);
+            const auto group=std::span(pending_effects).subspan(start);
+            const auto &leader=group.front();
+            if(!std::ranges::all_of(group.subspan(1),[&](const auto &input) {
+                return input.gpu_mode()==leader.gpu_mode() && input.parameter()==leader.parameter();
+            }))for(auto &input:group)input.clear_gpu();
         }
         first=end;
+    }
+    // Use the existing encoder-owned mapped replay slabs for the one
+    // tightly packed camera table. No per-output device allocation or
+    // separate queue upload is needed in the normal working set.
+    At1VkBuffer camera_buffer{};
+    Buffer large_camera_buffer;
+    if(!camera_projectors.empty()) {
+        const auto bytes=std::as_bytes(std::span(camera_projectors));
+        ReplayParameterSlab cameras(device,encoder,At1VkBufferUsage_Storage,LV.effect_camera_pages,"effect camera table");
+        if(cameras.fits_page(bytes.size())) {
+            const auto slice=cameras.append(bytes.size(),bytes.size(),[&](auto out) {
+                std::memcpy(out,bytes.data(),bytes.size());
+            });
+            camera_buffer=slice.buffer;
+            if(slice.offset || !cameras.finish())throw std::runtime_error("Cannot seal effect camera table");
+        } else {
+            large_camera_buffer=upload_scene_range(device,bytes,At1VkBufferUsage_Storage);
+            camera_buffer=large_camera_buffer.get();
+            if(!camera_buffer)throw std::runtime_error("Cannot upload oversized effect camera table");
+        }
     }
     const bool retain_upload=!source_raster && sample_effects;
     const auto previous_effects=retain_upload ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
@@ -386,14 +378,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // a long changing line cannot invalidate the neighboring strip page.
         const auto line=[](const EffectUpload::Entry &input){return input.source->kind==ScenePrimitive::Kind::line;};
         auto end=first+1;
-        const bool morph_page=pending_effects[first].gpu_mode()==2;
-        const bool perspective_page=pending_effects[first].gpu_mode()==3;
-        const bool camera_page=pending_effects[first].gpu_mode()==4;
+        // Plain and translated vertices have the same buffer layout.
+        const auto layout=[](const EffectUpload::Entry &input){return std::max(1u,input.gpu_mode());};
+        const auto mode=layout(pending_effects[first]);
         if(!line(pending_effects[first]))
-            while(end<pending_effects.size() && end-first<EffectUpload::page_shapes && !line(pending_effects[end]) &&
-                  (pending_effects[end].gpu_mode()==2)==morph_page &&
-                  (pending_effects[end].gpu_mode()==3)==perspective_page &&
-                  (pending_effects[end].gpu_mode()==4)==camera_page)++end;
+            while(end<pending_effects.size() && end-first<EffectUpload::page_shapes &&
+                  !line(pending_effects[end]) && layout(pending_effects[end])==mode)++end;
+        const bool morph_page=mode==2,perspective_page=mode==3,camera_page=mode==4;
         const auto inputs=std::span(pending_effects).subspan(first,end-first);
         const auto page_index=selected_effects->pages.size();
         std::shared_ptr<const EffectUpload::Page> page;
@@ -422,29 +413,24 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             else effect_vertices.reserve(inputs.size()*6);
             for(auto &input:compiled->inputs) {
                 const auto &effect=*input.source;
-                if(input.camera) {
-                    // Keep the selected camera/key receipt even when this
-                    // output has no raster consumer. Later visibility must
-                    // publish the full immutable vertex page before reuse.
-                    if(retain_upload && !input.bounds.area()) {input.vertices=0;continue;}
-                    const auto vertices=effect.camera_vertices(*input.camera,input.setup);
-                    input.first=static_cast<unsigned>(camera_vertices.size());
+                const auto append=[&](auto &page_vertices,const auto &vertices) {
+                    input.first=static_cast<unsigned>(page_vertices.size());
                     input.vertices=vertices.size();
-                    camera_vertices.insert(camera_vertices.end(),vertices.begin(),vertices.end());
+                    page_vertices.insert(page_vertices.end(),vertices.begin(),vertices.end());
+                };
+                if(camera_page) {
+                    // An invisible key still owns a receipt. Re-entry requires
+                    // a complete page before the first raster consumer.
+                    if(!retain_upload || input.bounds.area())
+                        append(camera_vertices,effect.camera_vertices(*input.camera,input.setup));
                     continue;
                 }
-                if(input.gpu_mode()==3) {
-                    const auto vertices=effect.perspective_vertices(*input.morph,input.setup);
-                    input.first=static_cast<unsigned>(perspective_vertices.size());
-                    input.vertices=vertices.size();
-                    perspective_vertices.insert(perspective_vertices.end(),vertices.begin(),vertices.end());
+                if(perspective_page) {
+                    append(perspective_vertices,effect.perspective_vertices(*input.morph,input.setup));
                     continue;
                 }
-                if(input.morph) {
-                    const auto vertices=effect.morph_vertices(*input.morph->segment,input.setup);
-                    input.first=static_cast<unsigned>(morph_vertices.size());
-                    input.vertices=vertices.size();
-                    morph_vertices.insert(morph_vertices.end(),vertices.begin(),vertices.end());
+                if(morph_page) {
+                    append(morph_vertices,effect.morph_vertices(*input.morph->segment,input.setup));
                     continue;
                 }
                 input.first=static_cast<unsigned>(effect_vertices.size());
@@ -500,7 +486,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             changed.run.vertices=input.vertices;
             const bool cells=input.source->kind==ScenePrimitive::Kind::line || input.source->kind==ScenePrimitive::Kind::point;
             changed.run.shapes=cells ? input.vertices/6 : unsigned(input.vertices!=0);
-            if(changed.run.look.two_pass)changed.run.counts.assign(changed.run.shapes,cells ? 6 : input.vertices);
+            changed.run.counts.clear(); // Every sampled effect has a fixed shape stride.
             effect_culled+=!input.vertices;
         }
         selected_effects->pages.push_back(std::move(page));
@@ -573,6 +559,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         paint->room={};paint->bounds.reset();paint->model_capture.reset();
         paint->submitted=false;paint->reusable=false;paint->screen_depth_current=false;paint->seed.reset();
         paint->canvases.clear();paint->worlds.clear();
+        if(can_reuse)paint->worlds.entries.reserve(world_actions);
     }
     const auto effect_at=[&](std::size_t i)->const EffectDrawSample * {
         const auto at=std::lower_bound(effect_draws.begin(),effect_draws.end(),i,

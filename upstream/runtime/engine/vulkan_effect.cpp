@@ -92,7 +92,7 @@ bool EffectRenderer::Recording::same_scene_sample(std::int64_t time,const Record
     if(selected!=old.resources_at(old_time))return false;
     if(!selected)return true;
     if(!selected->scene_local_)return false;
-    if(this==&old && time==old_time)return true;
+    if(!events_ || (this==&old && time==old_time))return true;
     // The immutable plan includes the selected cel, materials and order.
     // Its channels are captured by each publication and may differ even
     // when both samples select the same resource activation.
@@ -326,14 +326,31 @@ bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_sou
     if(!out)return false;
     if(lease)out->authored_=std::move(lease);
     else if(timed)out->authored_=std::make_shared<const Group>(source);
+    auto recording=std::unique_ptr<Recording>(new Recording);
+    recording->source_=out;
+    recording->supports_paired_depth_=out->supports_paired_depth_;
+    recording->main_scene_load_only_=out->main_scene_load_only_;
+    // A one-shot draw owns only its immutable plan. It must not reset the
+    // scene epoch, replace a live owner's channels or age out other effects.
+    if(!timed) {
+        recording->writes_scene_depth_=out->writes_scene_depth_;
+        if(take)return take(context,std::shared_ptr<const Recording>(std::move(recording)));
+        result=std::move(recording);
+        return true;
+    }
+    recording->source_owner_=source.owner;
+    recording->source_lifetime_=source.generation;
     auto &s=*storage_;
     const bool reset=s.visual_epoch!=source.visual_epoch;
-    bool reprojected=false;
+    const auto prior=reset ? s.resource_events.end() : s.resource_events.find(source.owner);
+    const auto oldest=source.time_ns-ps2::scene_source::visual_history_ns;
+    const bool rewind=prior!=s.resource_events.end() && prior->second->back().time_ns>source.time_ns;
+    const bool rebuild=rewind || (prior!=s.resource_events.end() && !same_chart(prior->second->back().value->scene_,scene));
     // Copy only channels modified by this draft. The immutable committed
     // histories are shared between the owner and all retained recordings.
     std::map<SpriteKey,ChannelHistory> changed;
     const auto find_live_channel=[&](const SpriteKey &key)->ChannelHistory {
-        if(!reset && (!reprojected || key.owner!=source.owner)) {
+        if(!reset && (!rebuild || key.owner!=source.owner)) {
             if(auto it=s.visual_states.find(key);it!=s.visual_states.end())return it->second;
         }
         return {};
@@ -364,61 +381,38 @@ bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_sou
         }
     };
     const Resources *previous{};
-    const auto prior=reset ? s.resource_events.end() : s.resource_events.find(source.owner);
-    EventHistory projected;
-    if(prior!=s.resource_events.end() && prior->second->back().time_ns<=source.time_ns) {
+    auto events=std::make_shared<EventHistory>();
+    if(prior!=s.resource_events.end() && !rewind) {
         const auto &history=*prior->second;
-        if(timed && !same_chart(history.back().value->scene_,scene)) {
-            // Stage all selectable events before changing the publication. Each
-            // prior Recording retains its original complete attachment and channel set.
-            const auto oldest=source.time_ns-ps2::scene_source::visual_history_ns;
-            auto begin=std::upper_bound(history.begin(),history.end(),oldest,
-                [](auto stamp,const auto &event){return stamp<event.time_ns;});
-            if(begin!=history.begin())--begin;
-            std::vector<std::vector<SpriteKey>> owners;
-            for(auto it=begin;it!=history.end() && it->time_ns<source.time_ns;++it) {
+        auto keep=std::upper_bound(history.begin(),history.end(),oldest,
+            [](auto stamp,const auto &event){return stamp<event.time_ns;});
+        if(keep!=history.begin())--keep;
+        const auto end=history.back().time_ns==source.time_ns ? history.end()-1 : history.end();
+        events->reserve(std::size_t(end-keep)+1);
+        if(rebuild) {
+            // Chart-dependent coefficients and resource events must be
+            // reconstructed together. Prior recordings keep their old leases.
+            std::vector<SpriteKey> owners;
+            for(auto it=keep;it!=end;++it) {
                 const auto &old=*it->value;
-                auto plan=prepare_resources(*old.authored_,scene,old.opacity_,{},owners.emplace_back(),&old,true);
+                owners.clear();
+                auto plan=prepare_resources(*old.authored_,scene,old.opacity_,{},owners,&old,true);
                 if(!plan)return false;
                 plan->authored_=old.authored_;
-                projected.push_back({it->time_ns,std::move(plan)});
+                publish_channels(*plan->authored_,*plan,previous,owners);
+                previous=plan.get();
+                events->push_back({it->time_ns,std::move(plan)});
             }
-            // Sprite keys contain chart-specific coefficients as well. Rebuild
-            // their exact births, local transforms and retirements from the same events.
-            reprojected=true;
-            for(std::size_t i=0;i<projected.size();++i) {
-                const auto &plan=*projected[i].value;
-                publish_channels(*plan.authored_,plan,i ? projected[i-1].value.get() : nullptr,owners[i]);
-            }
+        } else {
+            events->insert(events->end(),keep,end);
+            previous=history.back().value.get();
         }
-        const auto &selected=reprojected ? projected : history;
-        if(!selected.empty())previous=selected.back().value.get();
     }
     publish_channels(source,*out,previous,identities);
-    auto recording=std::unique_ptr<Recording>(new Recording);
-    recording->source_=out;
-    recording->source_owner_=source.generation ? source.owner : 0;
-    recording->source_lifetime_=source.generation;
+    events->push_back({source.time_ns,out});
+    recording->events_=events;
     decltype(s.resource_events) staged_events;
-    if(timed) {
-        auto events=std::make_shared<EventHistory>();
-        if(reprojected) *events=std::move(projected);
-        else if(prior!=s.resource_events.end() && prior->second->back().time_ns<=source.time_ns) {
-            const auto &history=*prior->second;
-            auto keep=std::upper_bound(history.begin(),history.end(),source.time_ns-ps2::scene_source::visual_history_ns,
-                [](auto value,const auto &event){return value<event.time_ns;});
-            if(keep!=history.begin())--keep;
-            const auto end=history.back().time_ns==source.time_ns ? history.end()-1 : history.end();
-            events->reserve(std::size_t(end-keep)+1);
-            events->insert(events->end(),keep,end);
-        }
-        events->push_back({source.time_ns,out});
-        if(prior==s.resource_events.end())staged_events.emplace(source.owner,events);
-        recording->events_=std::move(events);
-    }
-    const auto admitted_events=recording->events_;
-    recording->supports_paired_depth_=out->supports_paired_depth_;
-    recording->main_scene_load_only_=out->main_scene_load_only_;
+    if(prior==s.resource_events.end())staged_events.emplace(source.owner,events);
     const auto retain_channels=[&](const Resources &resource,std::int64_t time_ns) {
         recording->writes_scene_depth_|=resource.writes_scene_depth_;
         recording->supports_paired_depth_&=resource.supports_paired_depth_;
@@ -440,15 +434,14 @@ bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_sou
             channels.push_back(channel->second.get());
         }
     };
-    if(!admitted_events)retain_channels(*out,source.time_ns);
-    else for(const auto &event:*admitted_events)retain_channels(*event.value,event.time_ns);
+    for(const auto &event:*events)retain_channels(*event.value,event.time_ns);
     // The control block and all draft nodes exist before the tape is asked
     // to commit. After it accepts, moves/merges below allocate nothing.
     if(take && !take(context,std::shared_ptr<const Recording>(std::move(recording))))return false;
     if(reset) {
         s.visual_states.clear();s.resource_events.clear();s.visual_epoch=source.visual_epoch;
         s.oldest_publication_ns=INT64_MAX;
-    } else if(reprojected) {
+    } else if(rebuild) {
         auto first=s.visual_states.lower_bound(SpriteKey{source.owner});
         auto last=first;
         while(last!=s.visual_states.end() && last->first.owner==source.owner)++last;
@@ -461,30 +454,25 @@ bool EffectRenderer::prepare_impl(const Group &source,EffectTarget scene,hse_sou
         } else ++it;
     }
     s.visual_states.merge(changed);
-    if(timed) {
-        if(!reset && prior!=s.resource_events.end())prior->second=admitted_events;
-        else s.resource_events.merge(staged_events);
-    }
+    if(!reset && prior!=s.resource_events.end())prior->second=std::move(events);
+    else s.resource_events.merge(staged_events);
     // Mutable publication caches are bounded by the same formal time window;
     // already queued recordings own their resources and numeric keys.
-    if(source.time_ns>=0) {
-        const auto oldest=source.time_ns-ps2::scene_source::visual_history_ns;
-        // Updates can move the oldest owner's timestamp forward. Keep a
-        // conservative lower bound until any owner could actually expire.
-        s.oldest_publication_ns=std::min(s.oldest_publication_ns,source.time_ns);
-        if(s.oldest_publication_ns<oldest) {
-            s.oldest_publication_ns=INT64_MAX;
-            const auto expired=[&](std::int64_t stamp) {
-                if(stamp<0)return false;
-                if(stamp<oldest)return true;
-                s.oldest_publication_ns=std::min(s.oldest_publication_ns,stamp);
-                return false;
-            };
-            std::erase_if(s.visual_states,[&](const auto &entry) {return expired(entry.second->current_ns);});
-            std::erase_if(s.resource_events,[&](const auto &entry) {
-                return expired(entry.second->back().time_ns);
-            });
-        }
+    // Updates can move the oldest owner's timestamp forward. Keep a
+    // conservative lower bound until any owner could actually expire.
+    s.oldest_publication_ns=std::min(s.oldest_publication_ns,source.time_ns);
+    if(s.oldest_publication_ns<oldest) {
+        s.oldest_publication_ns=INT64_MAX;
+        const auto expired=[&](std::int64_t stamp) {
+            if(stamp<0)return false;
+            if(stamp<oldest)return true;
+            s.oldest_publication_ns=std::min(s.oldest_publication_ns,stamp);
+            return false;
+        };
+        std::erase_if(s.visual_states,[&](const auto &entry) {return expired(entry.second->current_ns);});
+        std::erase_if(s.resource_events,[&](const auto &entry) {
+            return expired(entry.second->back().time_ns);
+        });
     }
     result=std::move(recording);
     return true;
@@ -563,21 +551,31 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
     // Discrete resource/roster events choose their authored plan. Continuous
     // sprite channels independently choose the numeric segment for this time.
     auto &prepared=recording.sampled_sprites_;
-    if (recording.sampled_time_ns_!=game_time_ns || recording.sampled_resources_!=selected) {
+    if (recording.sampled_resources_!=selected || (recording.events_ && recording.sampled_time_ns_!=game_time_ns)) {
         recording.sampled_time_ns_=-1;
         prepared.clear();
         const auto channels=recording.visual_channels_.find(selected);
-        if(channels==recording.visual_channels_.end() || channels->second.size()!=resource.sprites_.size())
+        if(recording.events_ && (channels==recording.visual_channels_.end() ||
+                                 channels->second.size()!=resource.sprites_.size()))
             return reject("Sampled effect resource has an incomplete sprite-channel roster");
         auto upload=owner->geometry.sprite_batch(owner->painter.materials());
         VisualContent content;content.add(resource.resource_content_key_);
         for (std::size_t i=0;i<resource.sprites_.size();++i) {
             const auto &sprite=resource.sprites_[i];
+            if(!recording.events_) {
+                content.add(sprite.state);
+                continue;
+            }
             const auto state=channels->second[i]->evaluate(game_time_ns);
             content.add(state);
             if (state==sprite.state) continue;
             auto sampled=sprite;
-            sampled.state=state;sampled.authored_clip=false;sampled.state.clip={};
+            sampled.state=state;
+            // Tint, band phase and local animation do not change the
+            // camera. Recompose only when a sampled matrix really moved.
+            sampled.authored_clip=sprite.authored_clip && state.model==sprite.state.model &&
+                state.view==sprite.state.view && state.projection==sprite.state.projection;
+            if(!sampled.authored_clip)sampled.state.clip={};
             if(prepared.empty())prepared.resize(resource.sprites_.size());
             prepared[i]=upload.prepare(sampled,true);
             if(!prepared[i])return reject("Cannot upload sampled sprite parameters");

@@ -1019,15 +1019,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         Run &run = LV.runs.back();
         if (!extend) pending_depth|=LV.vertices.size()>vertex_begin && run.look.zwrite;
         const auto count = triangle ? 3u : 6u;
-        const bool split = run.look.two_pass;
-        // Split discrete cells into ordered six-vertex shapes. The uint8
-        // count format and per-shape two-pass blending must not wrap or batch
-        // a whole long line into one replay unit.
-        for (auto at=vertex_begin; at<LV.vertices.size(); at+=count) {
-            if (split) run.counts.push_back(static_cast<std::uint8_t>(count));
-            run.vertices += count;
-            ++run.shapes;
-        }
+        run.append_shapes(static_cast<unsigned>(LV.vertices.size()-vertex_begin),count);
         if (i==b.actor_tip_ordinal && scene_dialogue.ticket.actor_tip && SC.on &&
             b.actor_tip_source==scene_dialogue.ticket.source && b.actor_tip_serial==scene_dialogue.ticket.serial &&
             b.actor_tip_slot==scene_dialogue.ticket.slot && LV.vertices.size()==vertex_begin+6 && primitive_kind==1 &&

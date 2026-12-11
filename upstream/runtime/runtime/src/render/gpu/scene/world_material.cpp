@@ -407,24 +407,26 @@ std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldI
 const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParameters> &evaluated,
         const WorldInstance &node,const SampledWorld &sample,const Gen &target,bool physical) {
     auto &preparation=node.preparation(physical);
-    // A source can be overwritten or retired without ever being sampled.
-    // Bind its reference pose to the first actual viewport. Later viewports
-    // and interpolated poses take the normal evaluation and comparison below.
+    const auto &source=node.source.object;
+    // Camera motion alone leaves the local pose untouched. Particles bake
+    // the camera into their pose, and a panorama depends on the aperture.
     if(preparation.pending_source_pose) {
-        const auto state=world_uniform(node.source,SampledWorld{node.source.object,node.source.object,node.source.object.source.camera},
+        const auto state=world_uniform(node.source,SampledWorld{source,source,source.source.camera},
             target,*node.mesh,node.skin_prefix.get());
-        // Only the last owner can recycle this instance. Its uniform slice
-        // can survive the next publication if the complete pose still agrees.
         if(preparation.uniform && preparation.state!=state)preparation.uniform={};
         preparation.state=state;
         preparation.pending_source_pose=false;
-        if(&sample.pose==&node.source.object)return preparation.state;
+        if(&sample.pose==&source && &sample.camera==&source.source.camera && &sample.author==&source)
+            return preparation.state;
     }
     const std::array rect{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
-    if(&sample.pose!=&node.source.object || !preparation.held_local.value_or(false) || preparation.state.rect!=rect ||
-       preparation.state.parameters[1]!=float(target.w) || sample.author.panorama_edge!=scene_source::PanoramaEdge::none)
-        evaluated=world_uniform(node.source,sample,target,*node.mesh,node.skin_prefix.get());
-    return evaluated && !(*evaluated==preparation.state) ? *evaluated : preparation.state;
+    if(&sample.author==&source && source.space!=scene_source::WorldSpace::particle &&
+       source.panorama_edge==scene_source::PanoramaEdge::none && preparation.state.rect==rect &&
+       preparation.state.parameters[1]==float(target.w) && (&sample.pose==&source ||
+           !std::memcmp(&sample.pose,static_cast<const scene_source::WorldPose *>(&source),sizeof(sample.pose))))
+        return preparation.state;
+    evaluated=world_uniform(node.source,sample,target,*node.mesh,node.skin_prefix.get());
+    return *evaluated==preparation.state ? preparation.state : *evaluated;
 }
 
 void resolve_world_texture(const WorldInstance &node) {

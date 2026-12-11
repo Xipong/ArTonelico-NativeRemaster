@@ -58,6 +58,36 @@ std::optional<float> depth(std::int32_t z, const EffectTarget &target) noexcept 
     return float(double(z)/(1.0+target.depth_max));
 }
 
+bool finite_vector(const std::array<float,4> &values) noexcept {
+    return std::ranges::all_of(values,[](float x){return std::isfinite(x);});
+}
+
+// Both projected images and surface instances carry the same authored
+// transform. Retain the exact source clip matrix until the pose changes.
+bool projected_state(SpriteState &state,const ImageQuad::Source &instance,const Material &material,
+                     const ClipTransform &clip,TextureExtent tex,const EffectTarget &dest) {
+    if(!finite_vector(instance.x) || !finite_vector(instance.y))return false;
+    for(const auto *matrix:{&instance.model,&instance.view,&instance.projection})
+        if(!std::ranges::all_of(*matrix,finite_vector))return false;
+    if(instance.authored_clip) {
+        if(!std::ranges::all_of(*instance.authored_clip,finite_vector))return false;
+        state.clip=*instance.authored_clip;
+    }
+    state.x=instance.x;
+    state.y=instance.y;
+    state.tint=material.tint;
+    const auto &uv=instance.uv16;
+    const float width=16.f*tex.width,height=16.f*tex.height;
+    state.uv={uv[0]/width,uv[1]/height,(std::int64_t(uv[2])-uv[0])/width,(std::int64_t(uv[3])-uv[1])/height};
+    state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
+    state.params={dest.x_scale,float(1.0/(1.0+dest.depth_max)),0,
+        float(2+unsigned(instance.rectangle)+2*unsigned(instance.billboard))};
+    state.model=instance.model;
+    state.view=instance.view;
+    state.projection=instance.projection;
+    return true;
+}
+
 bool append_quad(EffectPlan &plan, const std::array<SpriteVertex,4> &quad,
                  const ClipTransform &dest, TextureExtent tex, const EffectTarget &target,
                  const std::array<float,4> &tint, bool surface) {
@@ -449,14 +479,18 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     const auto sprite_author=[&](std::uint32_t layer) {
         return layer ? 0x80000000u | layer : static_cast<std::uint32_t>(author_index);
     };
+    const auto draw_batch=[&](unsigned index,Rect rect) -> EffectPlan::Batch & {
+        if(previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
+            return push(index,rect,At1VkLoadOp_Load,{});
+        auto &batch=plan.batches.back();
+        if(batch.draws.empty())batch.target.scissor=rect;
+        return batch;
+    };
     const auto emit=[&](unsigned index,Rect rect,At1VkDescriptorSet material,Paint paint,unsigned first,MaterialPolicy policy,
                         At1VkDescriptorSet backdrop=nullptr) {
         const unsigned count=plan.vertices.size()-first;
         if (!count) return;
-        if (previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
-            push(index,rect,At1VkLoadOp_Load,{});
-        auto &b=plan.batches.back();
-        if (b.draws.empty()) b.target.scissor=rect;
+        auto &b=draw_batch(index,rect);
         if (!complete_direct && !b.draws.empty() && b.draws.back().sprite_index==UINT32_MAX && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
             b.draws.back().backdrop==backdrop &&
             b.draws.back().first+b.draws.back().count==first) b.draws.back().count+=count;
@@ -518,9 +552,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 state.params[2]=*z;
                 const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
                 plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),part.offset});
-                if(previous!=index || (plan.batches.back().target.scissor!=Rect{} && !plan.batches.back().draws.empty()))
-                    push(index,{},At1VkLoadOp_Load,{});
-                auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor={};
+                auto &batch=draw_batch(index,Rect{});
                 Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
                 batch.draws.push_back(std::move(item));
             }
@@ -539,23 +571,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 const auto clipped=scissor(draw->scissor,clip,dest);
                 if(!clipped)continue;
                 const auto &instance=*draw->source;
-                const auto finite=[](const auto &value) { return std::ranges::all_of(value,[](float x){return std::isfinite(x);}); };
-                if(!finite(instance.x) || !finite(instance.y))return {};
-                for(const auto *matrix:{&instance.model,&instance.view,&instance.projection})
-                    if(!std::ranges::all_of(*matrix,finite))return {};
                 SpriteState state;
-                state.x=instance.x;state.y=instance.y;state.tint=draw->material.tint;
-                state.uv={instance.uv16[0]/float(tex->width*16),instance.uv16[1]/float(tex->height*16),
-                    (instance.uv16[2]-instance.uv16[0])/float(tex->width*16),
-                    (instance.uv16[3]-instance.uv16[1])/float(tex->height*16)};
-                state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
-                state.params={dest.x_scale,float(1.0/(1.0+dest.depth_max)),0,
-                    float(2+unsigned(instance.rectangle)+2*unsigned(instance.billboard))};
-                state.model=instance.model;state.view=instance.view;state.projection=instance.projection;
-                if(instance.authored_clip) {
-                    if(!std::ranges::all_of(*instance.authored_clip,finite))return {};
-                    state.clip=*instance.authored_clip;
-                }
+                if(!projected_state(state,instance,draw->material,clip,*tex,dest))return {};
                 const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
                 // Projected HSE parts already carry an authenticated record
                 // identity. Filtering or reordering preceding parts cannot
@@ -566,9 +583,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 const auto part=identified || !instance.motion_layer ? draw->motion_part : instance.local_part;
                 plan.sprites.push_back({state,source.owner,source.lifetime,author,part,
                     instance.authored_clip.has_value(),draw->motion_lifetime});
-                if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
-                    push(index,*clipped,At1VkLoadOp_Load,{});
-                auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
+                auto &batch=draw_batch(index,*clipped);
                 Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
                 batch.draws.push_back(std::move(item));
                 if(complete_direct)author_indices[emitted++]=author_index;
@@ -636,10 +651,9 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if(draw.resident) {
             if(!draw.sprites.empty() || !draw.quads.empty())return {};
             const auto &resident=*draw.resident;const auto &instance=resident.transform;
-            const auto finite=[](const auto &value) { return std::ranges::all_of(value,[](float x){return std::isfinite(x);}); };
-            if(!finite(instance.x) || !finite(instance.y) || !finite(resident.wave) || !finite(resident.box))return {};
-            for(const auto *matrix:{&instance.model,&instance.view,&instance.projection})
-                if(!std::ranges::all_of(*matrix,finite))return {};
+            SpriteState state;
+            if(!projected_state(state,instance,draw.material,clip,size,dest) ||
+               !finite_vector(resident.wave) || !finite_vector(resident.box))return {};
             const bool wave=resident.wave[3]>0;
             if(wave && (resident.wave[3]>8192 || std::floor(resident.wave[3])!=resident.wave[3] ||
                 resident.box[2]<=0 || resident.box[3]<=0 || resident.wave[1]<=0 || draw.material.uses_surface_coverage()))return {};
@@ -651,22 +665,15 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 if (snapshot->local_color && !local_candidate) return {};
                 capture((*clipped)[2] ? *clipped : Rect{0,0,dest.width,dest.height},local_candidate);
             }
-            SpriteState state;state.x=instance.x;state.y=instance.y;state.tint=draw.material.tint;
-            state.uv={instance.uv16[0]/float(size.width*16),instance.uv16[1]/float(size.height*16),
-                (instance.uv16[2]-instance.uv16[0])/float(size.width*16),
-                (instance.uv16[3]-instance.uv16[1])/float(size.height*16)};
-            state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
-            state.params={dest.x_scale,float(1.0/(1.0+dest.depth_max)),0,
-                float(wave ? 6+unsigned(resident.horizontal)+2*unsigned(instance.billboard) :
-                    2+unsigned(instance.rectangle)+2*unsigned(instance.billboard))};
-            state.axis[0]=static_cast<std::int32_t>(MaterialPipeline::packed_policy(shading->policy));
-            state.model=instance.model;state.view=instance.view;state.projection=instance.projection;
+            if(wave) {
+                state.params[3]=float(6+unsigned(resident.horizontal)+2*unsigned(instance.billboard));
+                state.axis[0]=static_cast<std::int32_t>(MaterialPipeline::packed_policy(shading->policy));
+            }
             state.wave=resident.wave;state.box=resident.box;
             const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
-            plan.sprites.push_back({state,source.owner,source.lifetime,sprite_author(instance.motion_layer),0});
-            if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
-                push(index,*clipped,At1VkLoadOp_Load,{});
-            auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
+            plan.sprites.push_back({state,source.owner,source.lifetime,sprite_author(instance.motion_layer),0,
+                instance.authored_clip.has_value()});
+            auto &batch=draw_batch(index,*clipped);
             Draw item{targets[draw.source].sampled,0,6,shading->paint,shading->policy,backdrop};
             item.sprite_index=slot;item.instances=wave ? static_cast<unsigned>(resident.wave[3]) : 0;
             batch.draws.push_back(std::move(item));

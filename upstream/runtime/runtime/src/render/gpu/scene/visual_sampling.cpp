@@ -204,8 +204,7 @@ bool OwnedScene::Execution::record_over(const ::at1::vulkan_scene::VisualScene &
 
 void OwnedScene::WorldSamples::append(const WorldInstance &node,const SampledWorld &sample,
         const WorldModelUniform &program,bool source_program) {
-    const CameraInputs camera(sample.camera);
-    if(cameras.empty() || !equal_raster_bytes(cameras.back(),camera))cameras.push_back(camera);
+    if(cameras.empty() || !cameras.back().matches(sample.camera))cameras.emplace_back(sample.camera);
     Entry entry{&node,sample.author.resource,sample.author.lifetime,sample.author.instance,cameras.size()-1};
     entry.programmed=bool(sample.program);
     const auto &authored=static_cast<const scene_source::WorldPose &>(node.source.object);
@@ -220,7 +219,7 @@ void OwnedScene::WorldSamples::append(const WorldInstance &node,const SampledWor
 }
 
 bool OwnedScene::WorldSamples::matches(const Entry &entry,const SampledWorld &sample) const {
-    if(!equal_raster_bytes(cameras[entry.camera],CameraInputs(sample.camera)))return false;
+    if(!cameras[entry.camera].matches(sample.camera))return false;
     const auto &author=sample.author;
     if(entry.resource!=author.resource || entry.lifetime!=author.lifetime || entry.instance!=author.instance ||
        entry.programmed!=bool(sample.program))return false;

@@ -627,6 +627,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::uint64_t identity,generation,available;
         explicit CameraInputs(const scene_source::Camera &c):view(c.view),projection(c.projection),
             eye(c.eye),bias_zoom(c.bias_zoom),axes(c.axes),identity(c.identity),generation(c.generation),available(bool(c.sample)) {}
+        // Compare the actual sampled camera, including signed zeros. Its
+        // publication sequence matters only when it changes availability.
+        bool matches(const scene_source::Camera &c) const noexcept {
+            return identity==c.identity && generation==c.generation && available==bool(c.sample) &&
+                !std::memcmp(&view,&c.view,sizeof(view)) && !std::memcmp(&projection,&c.projection,sizeof(projection)) &&
+                !std::memcmp(&axes,&c.axes,sizeof(axes)) && !std::memcmp(&eye,&c.eye,sizeof(eye)) &&
+                !std::memcmp(&bias_zoom,&c.bias_zoom,sizeof(bias_zoom));
+        }
     };
     static_assert(sizeof(CameraInputs)==128+32+48+24);
     // Retain the numerical inputs observed at this output. An unchanged

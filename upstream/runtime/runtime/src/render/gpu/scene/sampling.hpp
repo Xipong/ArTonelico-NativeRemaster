@@ -13,22 +13,27 @@ bool equal_raster_bytes(const T &a,const T &b) noexcept {
 }
 struct SampledCamera {
     std::optional<::at1::vulkan_scene::VisualCamera> camera;
-    scene_source::Matrix view{},projection_matrix{};
+    std::optional<OwnedScene::CameraInputs> validated;
     bool consistent=true;
     void observe(const scene_source::Camera &c,float projection) {
-        if(!consistent)return;
+        // Most World parts share one finite view. Transient sample slots
+        // can change at the same address, so compare values, never pointers.
+        if(!consistent || (validated && validated->matches(c)))return;
         if(!scene_source::valid(c)) { consistent=false; return; }
         if(camera) {
             if(camera->identity!=c.identity || camera->generation!=c.generation) {
                 consistent=false;return;
             }
-            if(view==c.view && projection_matrix==c.projection)return;
+            if(validated->view==c.view && validated->projection==c.projection) {
+                validated.emplace(c);
+                return;
+            }
         }
         const auto matrix=scene_camera::multiply(c.projection,c.view);
         const auto words=std::bit_cast<std::array<float,16>>(matrix);
         if(!camera)camera=::at1::vulkan_scene::VisualCamera{c.identity,c.generation,c.sample,words,projection};
         else consistent=camera->world_to_screen==words;
-        view=c.view;projection_matrix=c.projection;
+        validated.emplace(c);
     }
     std::optional<::at1::vulkan_scene::VisualCamera> result() const {
         return consistent ? camera : std::nullopt;
@@ -167,7 +172,8 @@ struct PhysicalWorldObservation {
         if(!node)return prior==PhysicalWorldOperand{};
         return prior.mesh==node->mesh && prior.skin_prefix==node->skin_prefix &&
             prior.material==node->material && prior.texture.get()==texture &&
-            prior.parameters==parameters && prior.camera.view==camera->view && prior.camera.projection==camera->projection &&
+            prior.parameters==parameters && equal_raster_bytes(prior.camera.view,camera->view) &&
+            equal_raster_bytes(prior.camera.projection,camera->projection) &&
             prior.recipe==recipe && prior.scissor==node->scissor &&
             bool(prior.program)==bool(program) && (!program || *prior.program==*program);
     }
@@ -438,6 +444,11 @@ struct PhysicalPrefixCache {
                             key->finish();previous=std::move(key);previous_probe=true;return {};
                         }
                     }
+                    // The initial prefix has no prior slots. Adjacent parts
+                    // with identical coefficients can share one immutable
+                    // numerical block without pinning a program's GPU slice.
+                    if(!value && key && !key->actions.empty())
+                        value=std::get_if<PhysicalWorldOperand>(&key->actions.back());
                     operand=Operand{sampled->retain(value)};
                 }
             } else if(const auto *draw=std::get_if<OwnedScene::Draw>(&actions[i])) {
