@@ -1,7 +1,32 @@
 #include "native_texture_opacity.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <string_view>
+
+// Fail each allocation at the public coverage boundary in turn. The test
+// observes retry behavior without depending on vector sizes or allocation order.
+namespace allocation_probe {
+bool active{},failed{};
+std::size_t calls{},fail_at{};
+void observe() {
+    if(active && ++calls==fail_at) {failed=true;throw std::bad_alloc{};}
+}
+struct Scope {
+    explicit Scope(std::size_t failure) {calls=0;fail_at=failure;failed=false;active=true;}
+    ~Scope() {active=false;}
+};
+}
+void *operator new(std::size_t size) {
+    allocation_probe::observe();
+    if(auto *p=std::malloc(size ? size : 1))return p;
+    throw std::bad_alloc{};
+}
+void *operator new[](std::size_t size) {return ::operator new(size);}
+[[gnu::noinline]] void operator delete(void *p) noexcept {std::free(p);}
+void operator delete[](void *p) noexcept {::operator delete(p);}
+void operator delete(void *p,std::size_t) noexcept {::operator delete(p);}
+void operator delete[](void *p,std::size_t) noexcept {::operator delete(p);}
 
 namespace hw=ps2::renderer::gpu::hw;
 namespace image=hw::native_image;
@@ -175,12 +200,52 @@ static void lifetime() {
     }
 }
 
+static void allocation_retry() {
+    image::Registry registry;
+    constexpr unsigned width=15,height=12;
+    const auto source=registry.upload({1},{17,13,0x13},packed(0x13,17,13));
+    const auto colors=palette(registry,0,0);
+    const auto mapping=program::mapping(colors.get(),0,0,0,false);
+    const auto decoded=image::decode(*source,colors.get(),0,false,width,height);
+    hw::AtlasOpacity oracle;
+    const auto alpha=oracle.analyze(*decoded,width,height);
+    auto support=std::make_shared<hw::TextureSupportCache>();
+    unsigned failures=0;
+    bool completed=false;
+    for(std::size_t failure=1;failure<32;++failure) {
+        program::Cache cache;
+        const auto pixels=cache.acquire(*source,width,height);
+        hw::AtlasOpacity candidate;
+        candidate.bind(pixels,mapping,alpha,support);
+        bool threw=false;
+        {
+            allocation_probe::Scope probe(failure);
+            try {candidate.range(0,0,width-1,height-1);}
+            catch(const std::bad_alloc &) {threw=true;}
+        }
+        require(threw==allocation_probe::failed,"coverage failed outside the injected allocation");
+        // Retry the same consumer, including every partially admitted owner.
+        // Both whole-image and smaller regions must retain exact tile bounds.
+        require(candidate.range(0,0,width-1,height-1)==oracle.range(0,0,width-1,height-1),
+            "allocation retry changed whole-image coverage");
+        for(unsigned top=0;top<height;top+=3)for(unsigned left=0;left<width;left+=3)
+            for(unsigned bottom=top;bottom<height;bottom+=5)for(unsigned right=left;right<width;right+=5)
+                require(candidate.range(left,top,right,bottom)==oracle.range(left,top,right,bottom),
+                    "allocation retry changed partial atlas coverage");
+        if(!threw) {completed=true;break;}
+        ++failures;
+    }
+    require(completed && failures,"coverage allocation failure sweep did not complete");
+    std::printf("allocation-retry: failures=%u\n",failures);
+}
+
 int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
     if(test=="formats")formats();
     else if(test=="atlas")atlas();
     else if(test=="lifetime")lifetime();
+    else if(test=="allocation-retry")allocation_retry();
     else return 2;
     std::printf("PASS %s\n",argv[1]);
 }

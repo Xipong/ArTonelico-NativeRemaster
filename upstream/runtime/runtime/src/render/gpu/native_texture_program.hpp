@@ -136,8 +136,12 @@ public:
     const IndexSet &tile_indices(unsigned column,unsigned row) const {
         const auto slot=std::size_t(row)*columns_+column;
         if(tiles_.empty()) {
-            tiles_.resize(tile_count());
-            tile_ready_.resize(tile_count());
+            // Both arrays form one admission. A failed readiness allocation
+            // must leave the program empty so the same consumer can retry.
+            std::vector<IndexSet> tiles(tile_count());
+            std::vector<std::uint8_t> ready(tiles.size());
+            tiles_.swap(tiles);
+            tile_ready_.swap(ready);
         }
         if(!tile_ready_[slot]) {
             const auto end_x=std::min(width_,(column+1)*tile);
