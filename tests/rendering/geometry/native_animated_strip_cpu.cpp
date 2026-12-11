@@ -34,12 +34,15 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
     if(unit==0xb) {
         unsigned pc{};switch(entry){case 41:pc=0x12cb38;break;case 135:pc=0x12dfec;break;
             case 140:pc=0x12e070;break;case 205:pc=0x12ec9c;break;}
-        check(pc!=0,"unexpected source math helper");helpers(c,pc,depth);return;
+        check(pc!=0,"unexpected source math helper");
+        check(!native_mode || (pc!=0x12cb38 && pc!=0x12dfec),"native strip re-entered VU matrix helper");
+        helpers(c,pc,depth);return;
     }
     if(unit==0x90) {
         unsigned pc{};switch(entry){case 166:pc=0x341f90;break;case 167:pc=0x342008;break;
             case 170:pc=0x3420b0;break;case 173:pc=0x342158;break;}
-        check(pc!=0,"unexpected rotation helper");rotations(c,pc,depth);return;
+        check(pc!=0,"unexpected rotation helper");
+        check(!native_mode,"native strip re-entered VU rotation helper");rotations(c,pc,depth);return;
     }
     if(unit==1 && entry==259) {
         check(!native_mode,"native strip retained a drain");parse_direct();++flushes;
@@ -161,6 +164,23 @@ void compare(unsigned count,unsigned variation,unsigned kind,unsigned resource=0
     for(unsigned i=16;i<24;++i)check(old.r[i].d[0]==next.r[i].d[0],"animated callee register changed");
     check(!flushes && ld32(env)==output && !ld32(env+48),"native animated strip advanced retired cursor");
 }
+void rotations_case() {
+    constexpr unsigned source_matrix=0x16d0000,destination=source_matrix+64;
+    for(unsigned axis=0;axis<3;++axis)for(int sample=-128;sample<=128;++sample) {
+        auto c=seed(2,0,0,false);
+        for(unsigned i=0;i<16;++i)putf(source_matrix+4*i,float(int(i)-7)*.1275f);
+        set32(c.r[4],destination);set32(c.r[5],source_matrix);
+        c.f[12]=std::bit_cast<unsigned>(float(sample)*.02453125f);
+        rotations(c,axis==0?0x3420b0u:axis==1?0x342158u:0x342008u,0);
+        const auto expected=strip_math::matrix(destination);
+        set32(c.r[4],destination);set32(c.r[5],source_matrix);
+        c.f[12]=std::bit_cast<unsigned>(float(sample)*.02453125f);
+        const auto vector_state=c.vu0;
+        animated_strip_source::rotate(c,axis);
+        check(strip_math::matrix(destination)==expected,"native authored rotation changed");
+        check(!std::memcmp(&vector_state,&c.vu0,sizeof vector_state),"native rotation touched VU0");
+    }
+}
 void geometry_case() {
     for(unsigned count:{1u,2u,5u,84u,85u,90u})for(unsigned variation:{0u,1u,2u,4u,8u,16u,32u,64u,128u})compare(count,variation,0);
 }
@@ -267,7 +287,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string action=argv[2];
-        if(action=="geometry")geometry_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
+        if(action=="rotations")rotations_case();else if(action=="geometry")geometry_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
         else if(action=="suspend")suspend_case();else if(action=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s (count=%u variation=%u kind=%u native=%u)\n",error.what(),active_count,active_variation,active_kind,unsigned(native_mode));return 1;}

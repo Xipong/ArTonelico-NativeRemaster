@@ -15,6 +15,7 @@ def ribbon(tmp_path_factory):
     source=(Path(raw)/'unit_007C.cpp').read_text()
     planned=planned_sources(raw,elf,('texture_readiness',))
     native=stage.instrument_unit('unit_007C.cpp',planned['unit_007C.cpp'],Path(elf).read_bytes())
+    assert 'vu::' not in stage.block(native) and 'c.vu0' not in stage.block(native)
     lines=[]
     for kind,text in (('raw',source),('native',native)):
         body=stage.block(text)

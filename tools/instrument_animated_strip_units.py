@@ -22,6 +22,17 @@ def native_geometry(text):
           '    set32(c.r[15], c.r[22].w[0] + 32u);\n'
           '    set32(c.r[14], c.r[29].w[0] + 160u);\n'
           '    set32(c.r[8],ps2::animated_strip_source::projected(c,c.r[14].w[0]));\n'+text[stop:])
+    # All source helpers that would re-enter VU0 are replaced at this
+    # author's call sites. Angle normalization and list ordering remain EE.
+    for unit,entry,call in ((0xb,41,'bind_camera(c)'),(0xb,135,'rotate_xyz(c)'),
+                            (0x90,167,'rotate(c,2)'),(0x90,170,'rotate(c,0)'),(0x90,173,'rotate(c,1)')):
+        pattern=(rf'    \{{ c.r\[31\].sd\[0\] = static_cast<std::int32_t>\((0x[0-9A-F]+u)\); (.*?) '
+                 rf'if \(depth < kMaxDepth\) unit_{unit:04X}\(c, {entry}u, depth \+ 1u\); else \{{.*?\}} '
+                 rf'if \(c.pc != \1\) \[\[unlikely\]\] return; \}}')
+        def replace(m):
+            return f'    {{ c.r[31].sd[0]=static_cast<std::int32_t>({m[1]}); {m[2]} ps2::animated_strip_source::{call}; }}'
+        text,count=re.subn(pattern,replace,text)
+        if count!=1:raise ValueError(f'animated native math helper changed: {unit:x}/{entry}={count}')
     # Translation adds only the final column. The six identity column copies
     # surrounding it were self-copies and no longer create reads/writes.
     pattern=(r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n'

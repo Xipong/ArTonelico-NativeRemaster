@@ -44,6 +44,55 @@ inline void texture_coordinates(Cpu &c) {
 inline void texture_s(Cpu &c) {
     st32(retained(c)?address(c.r[22].w[0],4):slot(c,2)+24,c.f[0]);
 }
+// The source rotation helper approximates sine with its authored polynomial
+// and obtains the other component by sqrt(1-s*s). Keep that evaluation and
+// EE angle arithmetic; host sin/cos would change clipped/sorted endpoints.
+inline effect_math::Mat rotation(Cpu &c,unsigned axis) {
+    c.f[0]=0;fpu_compare(c,fp::key(c.f[12])<fp::key(c.f[0]));
+    const bool negative=c.fcr31&kFpuCondition;
+    c.f[0]=0x3fc90fdbu;
+    c.f[12]=negative ? fp::ee::add(c.fcr31,c.f[0],c.f[12]) : fp::ee::sub(c.fcr31,c.f[0],c.f[12]);
+    const auto angle=c.f[12],square=fp::mul(angle,angle);
+    auto terms=effect_math::scale(strip_math::vector(0x8c8940u),angle);
+    terms=effect_math::scale(terms,square);
+    for(unsigned i=0;i<3;++i)terms[i]=fp::mul(terms[i],square);
+    auto cosine=fp::add(fp::add(0,angle),terms[3]);
+    for(unsigned i=0;i<2;++i)terms[i]=fp::mul(terms[i],square);
+    cosine=fp::add(cosine,terms[2]);
+    terms[0]=fp::mul(terms[0],square);
+    cosine=fp::add(fp::add(cosine,terms[1]),terms[0]);
+    cosine=fp::add(0,cosine);
+    auto sine=fp::add(0,fp::sqrt(fp::sub(fp::kOne,fp::mul(cosine,cosine))));
+    sine=negative ? fp::sub(0,sine) : fp::add(0,sine);
+    effect_math::Mat result{};
+    for(unsigned i=0;i<4;++i)result[i][i]=fp::kOne;
+    const auto a=(axis+1)%3,b=(axis+2)%3;
+    result[a][a]=cosine;result[a][b]=sine;
+    result[b][a]=fp::sub(0,sine);result[b][b]=cosine;
+    return result;
+}
+inline void rotate(Cpu &c,unsigned axis) {
+    const auto destination=c.r[4].w[0],source=c.r[5].w[0];
+    strip_math::store(destination,strip_math::compose(rotation(c,axis),strip_math::matrix(source)));
+    set32(c.r[4],destination+64);set32(c.r[5],source+64);set32(c.r[7],0);
+}
+inline void rotate_xyz(Cpu &c) {
+    const auto destination=c.r[4].w[0],source=c.r[5].w[0],angles=c.r[6].w[0];
+    // Match the source's Z, X, Y order, including tests of zero angles.
+    bool first=true;
+    for(unsigned axis:{2u,0u,1u}) {
+        c.f[12]=ld32(angles+4*axis);c.f[0]=0;
+        fpu_compare(c,fp::key(c.f[12])==fp::key(c.f[0]));
+        if(c.fcr31&kFpuCondition)continue;
+        set32(c.r[4],destination);set32(c.r[5],first?source:destination);
+        rotate(c,axis);first=false;
+    }
+}
+inline void bind_camera(Cpu &c) {
+    const auto parent=strip_math::matrix(c.r[4].w[0]);
+    const auto view=strip_math::compose(strip_math::matrix(0xc268b0u),parent);
+    strip_math::store(0xc26930u,strip_math::compose(strip_math::matrix(0xc26870u),view));
+}
 inline void capture_projection(Cpu &c,unsigned left,unsigned right) {
     strip_math::store(frame(c,projector_at,64),strip_math::compose(strip_math::matrix(left),strip_math::matrix(right)));
 }

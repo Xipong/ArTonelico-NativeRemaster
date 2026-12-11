@@ -22,6 +22,7 @@ def strips(tmp_path_factory):
     first=sources[0xb].index('L_0012CB38:\n');last=sources[0xb].index('c.pc = t; return; }',first)+len('c.pc = t; return; }')
     functions['helpers']=sources[0xb][first:last]+'\n'+stage.block(sources[0xb],0x12dfec,0x12e1f8)+stage.block(sources[0xb],0x12ec9c,0x12ed1c)
     functions['rotations']=stage.block(sources[0x90],0x341f90,0x342200)
+    assert 'vu::' not in functions['native'] and 'c.vu0' not in functions['native']
     lines=[]
     for kind,body in functions.items():
         lines += dispatch_body(kind, body, 'animated source')
@@ -33,6 +34,6 @@ def strips(tmp_path_factory):
     return build_probe(binary, elf, Path(__file__).with_name('native_animated_strip_cpu.cpp'), timeout=180)
 
 
-@pytest.mark.parametrize('case',['geometry','retained','resources','suspend','guards'])
+@pytest.mark.parametrize('case',['geometry','retained','resources','suspend','guards','rotations'])
 def test_native_animated_strip(strips,case):
     check_case(strips, case, timeout=60)
