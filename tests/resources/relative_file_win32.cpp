@@ -82,19 +82,45 @@ NTSTATUS NTAPI denied(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK
 void provider_contract(HANDLE root) {
     backend_calls = 0;
     RelativeFileOpen unavailable(unsupported);
-    check(!unavailable.open(root, L"safe.bin") && !unavailable.open(root, L"safe.bin"),
+    check(!unavailable.open(root, L"safe.bin", true) && !unavailable.open(root, L"safe.bin", true),
           "unsupported provider returned a file");
     const auto unsupported_stats = unavailable.stats();
     check(backend_calls == 1 && unsupported_stats.attempts == 1 && unsupported_stats.unsupported == 1,
           "unsupported provider was reprobed per resource");
     RelativeFileOpen rejected(denied);
-    refuses([&] { rejected.open(root, L"safe.bin"); });
-    refuses([&] { rejected.open(root, L"safe.bin"); });
+    refuses([&] { rejected.open(root, L"safe.bin", true); });
+    refuses([&] { rejected.open(root, L"safe.bin", true); });
     check(rejected.stats().unsupported == 0 && rejected.stats().rejected == 2,
           "real access error silently selected fallback");
     RelativeFileOpen missing(nullptr);
-    check(!missing.open(root, L"safe.bin") && missing.stats().unsupported == 1,
+    check(!missing.open(root, L"safe.bin", true) && missing.stats().unsupported == 1,
           "missing native API did not preserve the checked fallback");
+}
+
+void volume_policy(HANDLE root) {
+    check(RelativeFileOpen::local_volume(false, DRIVE_FIXED, L"NTFS"),
+          "fixed local NTFS did not admit its relative route");
+    struct Case { bool unc; UINT type; std::wstring_view filesystem; };
+    const Case refused[]{
+        {true, DRIVE_FIXED, L"NTFS"}, {true, DRIVE_REMOTE, L"NTFS"},
+        {false, DRIVE_REMOTE, L"NTFS"}, {false, DRIVE_UNKNOWN, L"NTFS"},
+        {false, DRIVE_NO_ROOT_DIR, L"NTFS"}, {false, DRIVE_REMOVABLE, L"NTFS"},
+        {false, DRIVE_FIXED, L"ReFS"}, {false, DRIVE_FIXED, L"FAT32"},
+        {false, DRIVE_FIXED, L""}
+    };
+    backend_calls = 0;
+    RelativeFileOpen route(denied);
+    for (const auto &volume : refused) {
+        const bool allowed = RelativeFileOpen::local_volume(volume.unc, volume.type, volume.filesystem);
+        check(!allowed && !route.open(root, L"safe.bin", allowed),
+              "untrusted namespace reached native opening instead of the absolute fallback");
+    }
+    check(backend_calls == 0 && route.stats().attempts == 0 && route.stats().unsupported == 0,
+          "excluded provider was probed or treated as a supported local volume");
+    check(!RelativeFileOpen::admit_root(root, LR"(\\wsl.localhost\Ubuntu\game)") &&
+          !RelativeFileOpen::admit_root(root, LR"(\\server\share\game)") &&
+          !RelativeFileOpen::admit_root(INVALID_HANDLE_VALUE, LR"(C:\game)"),
+          "UNC or missing root bypassed positive volume admission");
 }
 
 void real_files(const fs::path &root) {
@@ -109,8 +135,10 @@ void real_files(const fs::path &root) {
     const Handle directory(CreateFileW(root.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    const bool local = RelativeFileOpen::admit_root(directory.value, root.native());
+    check(local, "Windows native-route fixture requires positively identified fixed local NTFS");
     RelativeFileOpen opener;
-    const auto opened = opener.open(directory.value, L"ordinary\\payload.bin");
+    const auto opened = opener.open(directory.value, L"ordinary\\payload.bin", local);
     check(opened.has_value(), "local Windows filesystem lacks the tested native contract");
     {
         const Handle file(*opened);
@@ -128,24 +156,25 @@ void real_files(const fs::path &root) {
     }
     for (const auto *name : {L"..\\ordinary\\payload.bin", L"ordinary\\..\\ordinary\\payload.bin",
                              L"\\ordinary\\payload.bin", L"C:\\ordinary\\payload.bin", L"ordinary\\\\payload.bin"})
-        refuses([&] { opener.open(directory.value, name); });
-    refuses([&] { opener.open(directory.value, L"missing.bin"); });
-    refuses([&] { opener.open(directory.value, L"ordinary"); });
+        refuses([&] { opener.open(directory.value, name, local); });
+    refuses([&] { opener.open(directory.value, L"missing.bin", local); });
+    refuses([&] { opener.open(directory.value, L"ordinary", local); });
     junction(root / "jump", root / "elsewhere");
-    refuses([&] { opener.open(directory.value, L"jump\\payload.bin"); });
+    refuses([&] { opener.open(directory.value, L"jump\\payload.bin", local); });
     // Replacing an *intermediate* ordinary directory between two requests is
     // also rejected, even though its target leads to an existing regular leaf.
     fs::rename(root / "ordinary", root / "saved");
     junction(root / "ordinary", root / "saved");
-    refuses([&] { opener.open(directory.value, L"ordinary\\payload.bin"); });
+    refuses([&] { opener.open(directory.value, L"ordinary\\payload.bin", local); });
     fs::remove(root / "ordinary");
     fs::rename(root / "saved", root / "ordinary");
-    const auto restored = opener.open(directory.value, L"ordinary\\payload.bin");
+    const auto restored = opener.open(directory.value, L"ordinary\\payload.bin", local);
     check(restored.has_value(), "restoring a regular path left a stale rejection");
     CloseHandle(*restored);
     check(opener.stats().opened == 2 && opener.stats().unsupported == 0 && opener.stats().rejected == 4,
           "relative-open witnesses do not describe the executed route");
     provider_contract(directory.value);
+    volume_policy(directory.value);
     fs::remove(root / "jump");
 }
 }

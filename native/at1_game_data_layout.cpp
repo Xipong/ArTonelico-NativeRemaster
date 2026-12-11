@@ -168,6 +168,7 @@ public:
             path_ /= part;
             held_.push_back(checked_handle(path_, true));
         }
+        if (!held_.empty()) relative_allowed_ = RelativeFileOpen::admit_root(held_.back().get(), name);
     }
 
     bool is_unc() const { return path_.native().starts_with(L"\\\\?\\UNC\\"); }
@@ -176,11 +177,12 @@ public:
     // The catalog compiles the UTF-16 relative spelling once. The native
     // opener performs one confined lookup from the admitted root, removing
     // repeated parent-path construction and per-parent attribute RPCs. The
-    // existing traversal remains the fallback for unsupported providers.
+    // existing absolute traversal remains mandatory for UNC, remote/mapped
+    // drives and unrecognized volumes, and for unsupported local providers.
     Handle catalog_file(const fs::path &name, Admission &admission,
                         BY_HANDLE_FILE_INFORMATION &observed) const {
         if (!held_.empty()) {
-            if (const auto raw = relative_.open(held_.back().get(), name.native())) {
+            if (const auto raw = relative_.open(held_.back().get(), name.native(), relative_allowed_)) {
                 Handle file(*raw);
                 if (GetFileType(file.get()) != FILE_TYPE_DISK)
                     fail("missing, unsafe or unreadable regular file");
@@ -234,6 +236,7 @@ public:
 private:
     fs::path path_;
     std::vector<Handle> held_;
+    bool relative_allowed_{};
     RelativeFileOpen relative_;
 };
 

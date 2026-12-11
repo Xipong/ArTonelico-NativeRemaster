@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <limits>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -17,7 +18,7 @@
 
 namespace ps2::at1::data {
 
-// The Windows counterpart of openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS).
+// The fixed local NTFS counterpart of openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS).
 // The root is an already admitted, pinned directory, and the caller only
 // supplies a relative name from its authenticated catalog. Unlike a Win32
 // absolute open this asks the I/O manager to reject reparsing in *every*
@@ -36,10 +37,32 @@ public:
         std::uint64_t attempts{}, opened{}, unsupported{}, rejected{};
     };
 
-    // nullopt means only that the native contract is unavailable. The caller
-    // must use its existing confined traversal. Missing/changed/unsafe paths
-    // are errors, never a request to retry a more permissive open.
-    std::optional<HANDLE> open(HANDLE root, std::wstring_view relative) const {
+    static bool local_volume(bool unc, UINT drive_type, std::wstring_view filesystem) noexcept {
+        return !unc && drive_type == DRIVE_FIXED && filesystem == L"NTFS";
+    }
+
+    // Admission runs once for the pinned mount, never on a member lookup.
+    // Remote providers can accept relative opens while permitting a rename
+    // outside Windows sharing rules. Keep their original absolute namespace.
+    static bool admit_root(HANDLE root, std::wstring_view absolute) noexcept {
+        if (!root || root == INVALID_HANDLE_VALUE || absolute.size() < 3 ||
+            absolute[1] != L':' || absolute[2] != L'\\' ||
+            !((absolute[0] >= L'A' && absolute[0] <= L'Z') ||
+              (absolute[0] >= L'a' && absolute[0] <= L'z'))) return false;
+        const wchar_t drive[]{absolute[0], L':', L'\\', L'\0'};
+        const auto type = GetDriveTypeW(drive);
+        if (type != DRIVE_FIXED) return false;
+        wchar_t filesystem[MAX_PATH + 1]{};
+        if (!GetVolumeInformationByHandleW(root, nullptr, 0, nullptr, nullptr, nullptr,
+                                         filesystem, static_cast<DWORD>(std::size(filesystem)))) return false;
+        return local_volume(false, type, filesystem);
+    }
+
+    // nullopt means the mount policy excludes relative lookup, or the native
+    // contract is unavailable. Use the existing absolute confined traversal.
+    // Missing, changed or unsafe paths are errors, never a fallback request.
+    std::optional<HANDLE> open(HANDLE root, std::wstring_view relative, bool local_fixed_ntfs) const {
+        if (!local_fixed_ntfs) return {};
         if (!supported_.load(std::memory_order_relaxed)) return {};
         const auto call = backend_;
         if (!call) {
