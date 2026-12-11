@@ -65,7 +65,7 @@ int main() try {
     const auto node=queue(item);
     constexpr auto row_bytes=6u*sizeof(PairedWorldVertex);
     const auto program=[&](unsigned phase,bool reference=false) {
-        auto value=node->program_state;
+        auto value=node->program_state();
         value.info[0]=reference ? 8u : 6u;
         value.camera[3][0]=float(phase)*.03125f;
         value.camera[3][1]=float(phase%5)*.046875f;
