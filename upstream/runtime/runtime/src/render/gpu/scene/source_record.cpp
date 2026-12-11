@@ -988,7 +988,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     } else if (source_needs_decode(setup,false)) texture=native_texture_decoder.prepare(image_source(setup));
                     const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
                     const bool destination=run.look.native_compose && !setup[51];
-                    scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices);
+                    scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices,
+                        op.full_exact_depth_write && op.run_count==1);
                 }
                 g.defer_visual(g.motion->native);
                 break;
@@ -1141,6 +1142,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const auto source=draw->sampled_color && !guest_band ? draw->sampled_color.raster->color :
                     draw->src ? (draw->src_frozen ? draw->src->source_snapshot : draw->src->color) : nullptr;
                 OwnedScene::Draw command{run,si,std::move(texture),false,run.look.native_compose && !setup[51],false,source};
+                command.full_depth_overwrite=draw->full_exact_depth_write && draw->run_count==1 && !run.effect;
                 if (draw->reads_fork_alpha) {
                     command.run.look=fork_alpha_look();command.material=fork_alpha_group.get();
                     command.destination=false;
@@ -1258,7 +1260,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                                 throw std::runtime_error("Native raster resource has no complete scene binding");
                             }
                             const bool destination=run.look.native_compose && !setup[51];
-                            t.hold_draw({run,0,item.texture,draw.src!=nullptr,destination},setup,vertices);
+                            t.hold_draw({run,0,item.texture,draw.src!=nullptr,destination},setup,vertices,
+                                draw.full_exact_depth_write && draw.run_count==1);
                         }
                     }
                 }

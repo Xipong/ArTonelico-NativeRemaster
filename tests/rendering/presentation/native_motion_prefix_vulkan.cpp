@@ -3295,6 +3295,9 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_source_seed_pixels.inc"
 #include "native_output_depth_pixels.inc"
 #include "native_raw_depth_pixels.inc"
+#ifndef AT1_NATIVE_PC_ONLY
+#include "native_depth_replacement_pixels.inc"
+#endif
 #include "../textures/world_resource_demand_vulkan.inc"
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
@@ -3459,6 +3462,8 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-surface-capture-2x", hw::native_surface_capture_pixels},
     {"native-depth-owner", hw::native_depth_owner_fixture},
     {"native-surface-liveness", hw::native_surface_liveness_pixels},
+    {"native-depth-replacement", [] { hw::native_depth_replacement_pixels(true); }},
+    {"native-depth-replacement-work", [] { hw::native_depth_replacement_pixels(false); }},
     {"authored-depth", hw::pc_geometry_test::authored_depth},
     {"world-floor-clip", hw::pc_geometry_test::floor_clips},
     {"recycled-motion-history", hw::seed_pool_fixture},

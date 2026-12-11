@@ -999,10 +999,21 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // The current output's certificates come from its seed/clear or its
     // completed prior paint, never from another slot's D32 or raw Z.
     const bool seed_z16=replay_depth.exact_float_view && replay_depth.z16_range;
-    const auto after_draw_depth=[&](const Look &look,const Draw &draw,const Run &run) {
+    const auto complete_depth_write=[&](const Draw &draw,const Run &run,Box bounds) {
+        return draw.full_depth_overwrite && !run.effect && !damage.area() &&
+            !run.look.ztest && !run.look.two_pass && !run.look.live_exact_depth &&
+            bounds==Box{0,0,width,height};
+    };
+    const auto after_draw_depth=[&](const Look &look,const Draw &draw,const Run &run,Box bounds) {
         const auto *setup=setup_for(draw).data();
-        if (look.zwrite || look.two_pass)
-            replay_depth.native_write(look.sloped_depth || screen_writes_zero_depth(run,setup),screen_depth_upper_bound(setup));
+        if (look.zwrite || look.two_pass) {
+            const bool complete=complete_depth_write(draw,run,bounds);
+            // Z32 uses the raw/sloped program even for a flat rectangle.
+            // This complete-rectangle proof also owns its constant origin.
+            const auto upper_bound=complete ? std::min(setup[48],setup[23]) : screen_depth_upper_bound(setup);
+            replay_depth.native_write(look.sloped_depth || screen_writes_zero_depth(run,setup),
+                upper_bound,complete);
+        }
     };
     const bool field_storage=waves.empty() || (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_StorageBinding);
     std::size_t n=use_prefix ? geometry->prefix_draws : first, copied_until=first, batch_index=0;
@@ -1361,7 +1372,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // Outside the patch the three planes retain the previous result.
             // Include these writers in the range/equivalence proof used by
             // subsequent Z tests, just as in a full recording.
-            if (damage.area()) after_draw_depth(look,draw,run);
+            if (damage.area()) after_draw_depth(look,draw,run,draw_bounds);
             ++n;
             continue;
         }
@@ -1372,7 +1383,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // no depth attachment and never create raw storage for that purpose.
         if(!ordered && !replay_depth.integer) {
             finish_pass();
-            replay_depth.materialize_integer(encoder,width,height,actual.depth);
+            if(complete_depth_write(draw,run,draw_bounds)) {
+                if(!replay_depth.allocate_integer(width,height,0,encoder))
+                    throw std::runtime_error("Cannot allocate replaced integer depth");
+            } else replay_depth.materialize_integer(encoder,width,height,actual.depth);
         }
         if(batch && g_gpu.field_ordered && (!replay_depth.exact_float_view || !replay_depth.z16_range)) {
             // A depth import can retain a fractional D32 value independent of
@@ -1462,7 +1476,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // intentionally off the integer grid. Export before that writer,
         // not afterward when conversion would lose its authoritative bits.
         if (replay_depth.integer_pending() &&
-            (run.look.zwrite || run.look.two_pass)) {
+            (run.look.zwrite || run.look.two_pass) && !complete_depth_write(draw,run,draw_bounds)) {
             finish_pass();
             replay_depth.ensure_integer(encoder,width,height,actual.depth);
         }
@@ -1494,7 +1508,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if ((local || ordered) && !color_group) throw std::runtime_error("Cannot create ordered Screen color descriptor");
         const auto at=run.first_vertex;
         ++n;
-        after_draw_depth(look,draw,run);
+        after_draw_depth(look,draw,run,draw_bounds);
         auto count=run.vertices;
         Look shader=look;
         if (!look.two_pass) {
@@ -1506,7 +1520,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     next->run.look.live_exact_depth!=look.live_exact_depth ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 if (stats && stats->snapshot) stats->snapshot(i+1,0,look.live_exact_depth ? 3u : 0u);
-                after_draw_depth(look,*next,next->run);
+                after_draw_depth(look,*next,next->run,sampled[n]);
                 raw_depth_write(next->run,sampled[n]);
                 count+=next->run.vertices;
             }
@@ -1535,7 +1549,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                        (replay_depth.integer_pending() && next_run.look.zwrite) ||
                        bind_for(*next,false,false,nullptr,projectors)!=bind)break;
                     if(stats && stats->snapshot)stats->snapshot(i+1,0,0);
-                    after_draw_depth(look,*next,next_run);
+                    after_draw_depth(look,*next,next_run,sampled[n]);
                     raw_depth_write(next_run,sampled[n]);
                     count+=next_run.vertices;
                     ++i;++n;++joined;++next_effect_draw;
