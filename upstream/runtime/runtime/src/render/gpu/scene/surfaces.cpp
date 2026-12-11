@@ -150,8 +150,53 @@ SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &
     return Barrier::other;
 }
 
+bool SceneDepth::allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source) {
+    if(integer)return true;
+    if(!width || !height)return false;
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    desc.size={width,height,1};desc.format=At1VkTextureFormat_R32Uint;
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
+        At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst;
+    if(g_gpu.covered_field_pl)desc.usage|=At1VkTextureUsage_InputAttachment;
+    const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
+        "graphics",trace_source,width,height,std::chrono::microseconds(250));
+    integer=at1VkDeviceCreateTexture(g_gpu.ctx->device,&desc);
+    return integer!=nullptr;
+}
+
+void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating) {
+    if(integer)return;
+    if(!floating)floating=texture;
+    if(!encoder || !floating)throw std::logic_error("Integer depth materialization has no recorder or D32 owner");
+    if(!deferred_integer_clear && !raster_supplies_integer())
+        throw std::logic_error("Independent integer depth has no retained raw representation");
+    if(!allocate_integer(width,height))throw std::runtime_error("Cannot allocate demanded integer depth");
+    try { if(deferred_integer_clear) {
+        auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        raw.view=integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
+        raw.clearValue.r=double(*deferred_integer_clear);
+        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        desc.colorAttachmentCount=1;desc.colorAttachments=&raw;
+        const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
+        if(!pass)throw std::runtime_error("Cannot initialize demanded integer depth");
+        at1VkRenderPassEnd(pass);
+        deferred_integer_clear.reset();
+    } else {
+        // A D32-only import has no separately retained raw baseline. Every
+        // texel is derived at its first real consumer, including untouched Z.
+        native_depth_sync.sync_authored_depth(encoder,floating,integer,{0,0,width,height},true,export_binding);
+        authority=DepthAuthority::paired_from_raster;
+        reset_dirty_integer();
+    } } catch(...) {
+        export_binding.reset();
+        at1VkTextureRelease(std::exchange(integer,nullptr));
+        throw;
+    }
+}
+
 void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
                                scene_snapshot_batch::Rect requested) {
+    materialize_integer(encoder,width,height,floating);
     if (!integer_pending()) return;
     const auto frame=tail_trace::source_frame;
     const bool trace=tail_trace::includes(frame);
@@ -256,17 +301,7 @@ void make_depth(Gen &g,bool working_float,std::uint64_t trace_source) {
     }
     g.depth = owner->texture;
     g.depth_owner = std::move(owner);
-    td.format = At1VkTextureFormat_R32Uint;
-    td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TextureBinding |
-        At1VkTextureUsage_StorageBinding | At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
-    if (g_gpu.covered_field_pl) td.usage|=At1VkTextureUsage_InputAttachment;
-    auto &exact = *g.depth_owner;
-    {
-        const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
-                                           "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
-        exact.integer = at1VkDeviceCreateTexture(g_gpu.ctx->device,&td);
-    }
-
+    g.depth_owner->allocate_integer(g.w,g.h,trace_source);
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w , std::uint32_t logical_h ,
@@ -505,9 +540,9 @@ Gen &ensure_visual_target_planes(const ::at1::vulkan_scene::VisualTarget &output
     if (!width || !height || !output.depth()) throw std::logic_error("Cannot allocate empty output depth");
     auto planes=std::make_shared<Gen>();
     planes->w=width; planes->h=height;
-    make_depth(*planes,false); // the float plane belongs to the exclusive output
-    if (!planes->depth_owner->integer)
-        throw std::runtime_error("Cannot allocate output integer depth");
+    // The exclusive output already owns D32. Its raw representation starts
+    // as authority metadata and obtains storage only at an actual consumer.
+    planes->depth_owner=std::make_shared<SceneDepth>();
     paint->planes=std::move(planes);
     return *paint->planes;
 }

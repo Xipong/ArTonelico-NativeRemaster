@@ -95,7 +95,7 @@ Pixels paint(OwnedScene &scene,const Target &target,const OwnedScene *prior=null
         if(work)*work=measured.work;
     }
     auto *surface=planes<OwnedScene::TargetPaint>(target,LV);
-    need(surface && surface->depth_owner && surface->depth_owner->integer,"recorded output owns observable exact Z");
+    need(surface && surface->depth_owner,"recorded output owns an exact Z representation");
     auto &depth=*surface->depth_owner;
     const auto [generation,w,h]=target.layout();
     depth.ensure_integer(encoder,w,h,target.depth());
@@ -242,9 +242,10 @@ void output_depth_ownership_pixels() {
         bool failed=false;
         try { current->record_at(1,encoder,*failed_target); } catch(const std::runtime_error &) {failed=true;}
         at1VkEncoderRelease(encoder);
+        const auto *failed_planes=test::planes<OwnedScene::TargetPaint>(*failed_target,LV);
         need(failed && !reject_fixture_integer_allocation && rejected_fixture_integer_allocations==attempts+1 &&
              fixture_integer_allocations==allocations && !current->reusable_recording(*failed_target) &&
-             !test::planes<OwnedScene::TargetPaint>(*failed_target,LV),
+             (!failed_planes || !failed_planes->depth_owner->integer),
              "failed exact-depth allocation publishes neither storage nor paint evidence");
         need(test::paint(*current,*failed_target)==complete,"allocation failure can retry with a complete accurate paint");
     }

@@ -887,6 +887,7 @@ void native_depth_owner_fixture() {
         private_bank->color,private_bank->depth,0xffffffu);
     need(target->pending_visual->record_at(0,encoder,*visual),"sample independent output after the peer depth writer");
     observe(13,visual->color());
+    visual_target_planes(*visual)->depth_owner->ensure_integer(encoder,width,height,visual->depth());
     observe(14,visual_target_planes(*visual)->depth_owner->integer);
     observe(15,visual->depth(),true);
     const auto producing=submit(encoder);

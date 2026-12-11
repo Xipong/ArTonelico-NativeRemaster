@@ -51,7 +51,7 @@ At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &
 inline bool can_share_paired_roster(const SceneDepth &depth) {
     return g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.covered_field_module &&
         g_gpu.paired_roster_layout && g_gpu.map_ordered_local &&
-        depth.integer && depth.exact_float_view && depth.z16_range && !depth.integer_pending();
+        depth.exact_float_view && depth.z16_range && !depth.integer_pending();
 }
 
 // Coverage mode draws the plan's first pass. Signed source-over replaces the
@@ -78,12 +78,16 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
     if (!g_gpu.covered_field_module || (!billboard && !triangles) || instances!=1 ||
         node.material->replacement || node.sampled_surface ||
         !depth.z16_range ||
-        !(at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) ||
+        !(depth.integer ? (at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) : bool(g_gpu.covered_field_pl)) ||
         node.material->setup[23]!=0xffffu || material.pass_count!=2 || paint.indirect ||
         material.depth==pc_material::DepthCompare::always || a.gate!=Gate::passed || b.gate!=Gate::failed ||
         a.color_mask!=7 || b.color_mask!=a.color_mask || !a.depth_write || b.depth_write ||
         a.alpha_only || b.alpha_only || a.dual_source || b.dual_source) return {};
     if (!depth.exact_float_view && !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))return {};
+    if(!depth.integer) {
+        if(!pass.close(world_split_depth))return false;
+        depth.materialize_integer(encoder,target.w,target.h,floating);
+    }
     // A fractional import may still own independent raw samples. Its local
     // raster reads must not repurpose that canonical raw attachment.
     auto *scratch=!depth.exact_float_view && !depth.raster_supplies_integer() ?

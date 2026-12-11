@@ -68,6 +68,10 @@ struct SceneDepth {
     // plane is an export for materials that actually consume integer depth,
     // not a second output of every native draw.
     DepthAuthority authority = DepthAuthority::paired;
+    // An output can retain a uniform raw baseline without a physical R32
+    // image. Native D32 writers describe their changes through the ordinary
+    // dirty regions; the first raw attachment/read initializes that baseline.
+    std::optional<std::uint32_t> deferred_integer_clear;
     bool sampled_integer_ = false;
     // Empty while pending means the source may have changed anywhere.
     scene_snapshot_batch::Rect dirty_integer_{};
@@ -109,6 +113,7 @@ struct SceneDepth {
         exact_float_view=source.exact_float_view;
         z16_range=source.z16_range;
         z24_range=source.z24_range;
+        deferred_integer_clear.reset();
     }
     std::uint32_t raw_upper_bound() const noexcept {
         return z16_range ? 0xffffu : z24_range ? 0xffffffu : ~0u;
@@ -169,6 +174,10 @@ struct SceneDepth {
         z16_range &= mask<=0xffffu;
         z24_range &= mask<=0xffffffu;
     }
+    bool allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source=0);
+    // Create storage for an attachment without unnecessarily publishing
+    // pending D32 changes that this attachment does not read or overwrite.
+    void materialize_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr);
     // The caller must close attachment passes first. Replay supplies its
     // private D32 output; its exact-depth owner has no second float texture.
     void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
@@ -200,6 +209,7 @@ struct SceneDepth {
         exact_float_view=z16_range=z24_range=true;
         reset_dirty_integer();
         authority=DepthAuthority::paired;
+        deferred_integer_clear=integer ? std::nullopt : std::optional<std::uint32_t>{0};
     }
     At1VkTexture texture{};
     At1VkTexture integer{}, snapshot{};

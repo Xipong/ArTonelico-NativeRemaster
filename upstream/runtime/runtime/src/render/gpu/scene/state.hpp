@@ -149,6 +149,16 @@ struct Gen {
         field_input_view=output;field_color_input=next;
         return next;
     }
+    bool supports_ordered_feedback(At1VkTexture output,At1VkTexture floating) const {
+        const auto &z=*depth_owner;
+        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
+        const auto raw_usage=z.integer ? at1VkTextureGetUsage(z.integer) :
+            At1VkTextureUsage_StorageBinding|(g_gpu.covered_field_pl ? At1VkTextureUsage_InputAttachment : 0u);
+        return at1VkTextureGetFormat(output)==At1VkTextureFormat_RGBA8Unorm &&
+            (at1VkTextureGetUsage(output)&usage) && (raw_usage&usage) &&
+            (g_gpu.map_ordered_local || (at1VkTextureGetFormat(floating)==At1VkTextureFormat_Depth32Float &&
+                (at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding)));
+    }
     At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output,At1VkTexture floating) {
         const auto &z=*depth_owner;
         // A visual picture may own a different D32 view from the source bank.

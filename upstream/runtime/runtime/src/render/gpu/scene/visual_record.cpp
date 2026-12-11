@@ -55,6 +55,14 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     } else if(!area.area())area={0,0,output.layout().width,output.layout().height};
     const At1VkExtent3D extent{area.w,area.h,1};
     const At1VkOrigin3D destination{area.x,area.y,0};
+    if(seed.exact && !scratch.integer) {
+        // A clipped import preserves the initialized surroundings. A whole
+        // independent raw seed overwrites the new allocation completely.
+        if(patch.area() || previous_suffix)
+            scratch.materialize_integer(encoder,output.layout().width,output.layout().height,output.depth());
+        else if(!scratch.allocate_integer(output.layout().width,output.layout().height))
+            throw std::runtime_error("Cannot allocate independent output depth");
+    }
     if (area.area()) {
         // Screen patch seeds store their rectangle at the origin. A World
         // background instead owns full-size planes in target coordinates.
@@ -75,10 +83,12 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     scratch.exact_float_view=seed.exact_float_view;
     scratch.z16_range=seed.z16_range;
     scratch.z24_range=seed.z24_range;
+    scratch.deferred_integer_clear=!scratch.integer && seed.known_depth ?
+        std::optional<std::uint32_t>{seed.known_depth->raw} : std::nullopt;
     // A full-size D32-only seed defines raw depth by conversion. With
     // the same output R32 owner, pixels outside both the old pending range
     // and the restored suffix still contain exactly that conversion.
-    const bool partial_export=previous_suffix && retained_depth && !patch.area() &&
+    const bool partial_export=previous_suffix && retained_depth && scratch.integer && !patch.area() &&
         !seed.exact && !seed.known_depth && seed.authority==DepthAuthority::raster &&
         (!scratch.integer_pending() || scratch.dirty_integer_.area());
     const auto export_area=partial_export && scratch.integer_pending() ?
@@ -98,8 +108,9 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     depth.view=output.views().depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
     depth.depthClearValue=float(known.raw)/16777216.f;
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-    desc.colorAttachmentCount=1;desc.colorAttachments=&exact;
+    desc.colorAttachmentCount=scratch.integer ? 1 : 0;desc.colorAttachments=&exact;
     if(known.float_known) desc.depthStencilAttachment=&depth;
+    if(!scratch.integer && !known.float_known)return true;
     if(previous_suffix && retain_exact) {
         desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
         desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
@@ -368,7 +379,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         colors[1].loadOp=z.depthLoadOp=clear_pass && (source_raster ? source_raster->clear_depth : !preserve_source_depth)
             ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        desc.colorAttachmentCount=live_scope ? 1 : 2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
+        colors[1].view=target.depth_owner->integer;
+        desc.colorAttachmentCount=live_scope || !colors[1].view ? 1 : 2;
+        desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
         desc.snapshotFeedback=snapshot_feedback;
         desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
         desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
@@ -907,6 +920,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             continue;
         }
         const auto *batch=field_batch(wave_index,batch_index,i);
+        // Ordinary Screen pipelines preserve a second attachment even when
+        // their color-only shader does not read it. Storage-only sprites own
+        // no depth attachment and never create raw storage for that purpose.
+        if(!ordered && !replay_depth.integer) {
+            finish_pass();
+            replay_depth.materialize_integer(encoder,width,height,actual.depth);
+        }
         if(batch && g_gpu.field_ordered && (!replay_depth.exact_float_view || !replay_depth.z16_range)) {
             // A depth import can retain a fractional D32 value independent of
             // raw R32. Keep its original per-primitive snapshot route instead
@@ -997,7 +1017,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (!snapshots && stats && stats->snapshot)
             stats->snapshot(i,0,look.live_exact_depth ? 3u : look.hardware_z ? 1u : 0u);
         if (raster && (local_scope!=local || ordered_scope!=ordered || live_scope!=look.live_exact_depth)) finish_pass();
-        if (look.live_exact_depth && replay_depth.integer_pending()) {
+        if (look.live_exact_depth && (!replay_depth.integer || replay_depth.integer_pending())) {
             finish_pass();
             replay_depth.ensure_integer(encoder,width,height,actual.depth,
                 replay_depth.authority==DepthAuthority::raster ? draw_bounds : Box{});
@@ -1173,10 +1193,20 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
     if (!sample) return false;
 
     if (uses_depth) {
-        const auto &depth=*paint->planes->depth_owner;
+        auto &depth=*paint->planes->depth_owner;
+        // A canonical result is complete in D32 even if nobody requested
+        // its raw representation. Independent raw history still transfers
+        // its own bytes, including values not representable by that D32.
+        const bool derive=!depth.integer && depth.raster_supplies_integer();
+        if(!derive && !depth.integer)depth.ensure_integer(encoder,width,height,submitted->depth());
         copy_seed_attachments(encoder,{width,height,1},{{{submitted->color(),output.color()},
-            {depth.integer,surface.depth_owner->integer},{submitted->depth(),output.depth()}}});
+            {derive ? nullptr : depth.integer,derive ? nullptr : surface.depth_owner->integer},
+            {submitted->depth(),output.depth()}}});
         surface.depth_owner->adopt_copied_depth(depth);
+        if(derive) {
+            surface.depth_owner->authority=DepthAuthority::raster;
+            surface.depth_owner->reset_dirty_integer();
+        }
     } else copy_seed_plane(encoder,submitted->color(),output.color(),{width,height,1});
     // The slot can now be overwritten. Keep just the evidence that describes
     // the copied pixels, independent of its bindings and damage history.

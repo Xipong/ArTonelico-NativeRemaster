@@ -231,10 +231,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto feedback_pipeline=field_feedback_material ? g_gpu.field_feedback_ordered :
         !map_feedback_material ? nullptr : unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
     const bool interlock_color_only=field_color_feedback && !g_gpu.field_ordered_read_only;
-    const auto ordered_targets=((feedback_pipeline && ordered_depth) || interlock_color_only) ? target.bind_ordered_feedback(color,depth_view) : nullptr;
+    const bool ordered_feedback=((feedback_pipeline && ordered_depth) || interlock_color_only) &&
+        target.supports_ordered_feedback(color,depth_view);
     const auto field_input=field_color_feedback && !interlock_color_only ? target.bind_field_color(color) : nullptr;
-    const bool snapshot_color=destination && !ordered_targets && !field_input;
-    const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
+    const bool snapshot_color=destination && !ordered_feedback && !field_input;
+    const bool snapshot_depth=exact && !ordered_feedback && !look.live_exact_depth;
     const auto &sc=node.scissor;
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
     const bool clipped=state.floor_info[0]!=0;
@@ -308,6 +309,16 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // admission, material classification and cached-prefix probes keep only
     // its recipe; rejected draws above never allocate or enqueue an upload.
     const auto sampled_image=sampled_texture ? native_texture_decoder.image(sampled_texture) : LV.dummy_tex;
+    // The chosen fallback/ordered ABI either preserves R32 as an attachment
+    // or reads it explicitly. Native D32 materials and the color-only field
+    // route do not create this representation. Test route eligibility before
+    // availability so a cold output keeps every optimized raw path.
+    if(!native && !field_input && !depth.integer) {
+        if(!world_pass.close(world_split_depth))throw std::runtime_error("Cannot close World pass before raw allocation");
+        depth.materialize_integer(encoder,target.w,target.h,depth_view);
+    }
+    const auto ordered_targets=ordered_feedback ? target.bind_ordered_feedback(color,depth_view) : nullptr;
+    if(ordered_feedback && !ordered_targets)throw std::runtime_error("Cannot bind demanded ordered depth");
     SceneBindingKey key{(uniform_texel ? node.material->uniform_texel_buffer : node.material->buffer).get(),
         node.mesh->storage.get(),uniform.buffer,sampled_image,
         native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr),
@@ -355,9 +366,16 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
                 : pc.premultiply==pc_material::Premultiply::none) &&
-            repeat_modulate_material(*node.material,pc) &&
-            (attachments.local_inputs=target.bind_ordered_feedback(color,depth_view));
-        if (paired_depth) attachments.exact=z.integer;
+            repeat_modulate_material(*node.material,pc) && target.supports_ordered_feedback(color,depth_view);
+        if (paired_depth) {
+            if(!depth.integer) {
+                if(!world_pass.close(world_split_depth))throw std::runtime_error("Cannot close World pass before paired depth");
+                depth.ensure_integer(encoder,target.w,target.h,depth_view);
+            }
+            attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
+            if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
+            attachments.exact=z.integer;
+        }
         if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
