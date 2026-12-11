@@ -457,7 +457,7 @@ void poll_port(int port) {
 std::uint64_t input_qa_event{};
 #endif
 void drain_native_actions() {
-    g_input_dispatcher.dispatch({
+    static const at1_host_input::InputDispatcher::Sinks sinks{
         native_menu_action,
         [](const desktop_input::PointerDispatch &command) {
             const bool accepted=!ps2::native_input_replaying() &&
@@ -482,7 +482,8 @@ void drain_native_actions() {
                 ps2::at1_input_prompts::accepted_input(ps2::at1_input_prompts::Device::keyboard_mouse);
             }
         }
-    });
+    };
+    g_input_dispatcher.dispatch(sinks);
 }
 
 // one event, took long (docs/hitches.md).

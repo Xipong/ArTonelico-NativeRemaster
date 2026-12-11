@@ -15,17 +15,21 @@ inline void connect_desktop(desktop_input::State &desktop, const keymap::Config 
     desktop_input::pointer_bridge().set_event_sink([&dispatcher](const desktop_input::PointerDispatch &command) {
         dispatcher.pointer(command, SDL_GetTicks());
     });
-    desktop.set_event_sink([&keys, &dispatcher](int input, bool down) {
+    using Change=desktop_input::State::Change;
+    desktop.set_event_sink([&keys, &dispatcher](int input, Change change,unsigned count) {
         const auto environment = desktop_input::pointer_bridge().environment();
         auto &keyboard = desktop_input::keyboard_navigation();
         const auto ticks = SDL_GetTicks();
-        dispatcher.set_menu_navigation(keys, keyboard.active(ps2::frames_run(), environment), ticks);
+        if(!dispatcher.set_menu_navigation(keys, keyboard.active(ps2::frames_run(), environment), ticks))return false;
         if (input == SDL_SCANCODE_ESCAPE) {
-            if (down && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
-                dispatcher.cancel_game_menu(ticks);
-            return;
+            if (change==Change::press && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
+                return dispatcher.cancel_game_menu(ticks);
+            return true;
         }
-        dispatcher.desktop(keys, input, down, ticks);
+        if(change!=Change::tap)return dispatcher.desktop(keys,input,change==Change::press,ticks);
+        for(unsigned n=0;n<count;++n)
+            if(!dispatcher.desktop(keys,input,true,ticks) || !dispatcher.desktop(keys,input,false,ticks))return false;
+        return true;
     }, [&dispatcher] { dispatcher.revoke(Source::pointer, 0); });
 }
 // Change only the requested bindings. Preserve all unrelated lines, including

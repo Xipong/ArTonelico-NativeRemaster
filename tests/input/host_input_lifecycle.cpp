@@ -190,6 +190,37 @@ int main() {
     assert(input_frame.count==6 && input_frame.buttons(0)==(1u<<13));
     for(int n=1;n<3;++n){assert(!game.latch().buttons(0));assert(game.latch().buttons(0)==(1u<<13));}
     assert(!game.latch().buttons(0));
+    // One wheel event bound to many actions can exhaust the dispatcher.
+    // The entire physical event is retired, including the remaining detents.
+    const auto normal_keys=stream_keys;
+    for(int a=0;a<keymap::kChangeableCount;++a)stream_keys.inputs[a]={keymap::kWheelUp};
+    stream_keys.inputs[keymap::LeftUp]={SDL_SCANCODE_W};
+    SDL_Event held{};
+    held.type=SDL_KEYDOWN;held.key.windowID=SDL_GetWindowID(window);held.key.keysym.scancode=SDL_SCANCODE_W;
+    streamed.handle(held,true,false,20);
+    assert(streamed.sample(20).test(SDL_SCANCODE_W));
+    edge.wheel.y=-16;
+    streamed.handle(edge,true,false,20);
+    bool reset_seen=false;
+    actions.drain([&](const RoutedAction &action){
+        assert(action.event.edge==Edge::reset);
+        reset_seen=true;
+        game.revoke(action.event.source,action.event.port);
+    });
+    assert(reset_seen && !game.latch().buttons(0));
+    const auto neutralized=streamed.sample(20);
+    assert(!neutralized.test(keymap::kWheelUp) && !neutralized.test(SDL_SCANCODE_W));
+    streamed.handle(held,true,false,20);
+    assert(!streamed.sample(20).test(SDL_SCANCODE_W));
+    held.type=SDL_KEYUP;streamed.handle(held,true,false,20);
+    // The next physical event must be accepted without any leftover actions.
+    stream_keys=normal_keys;
+    edge.wheel.y=-1;
+    streamed.handle(edge,true,false,20);
+    actions.drain([&](const RoutedAction &action){game.submit(action.event);});
+    input_frame=game.latch();
+    assert(input_frame.count==2 && input_frame.buttons(0)==(1u<<13));
+    assert(!game.latch().buttons(0));
     // Grant the lease immediately before the first event, without an earlier
     // read_keyboard/poll_port call. A whole W tap must still become menu Up.
     stream_keys.inputs[keymap::LeftUp]={SDL_SCANCODE_W};

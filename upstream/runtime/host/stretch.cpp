@@ -11,6 +11,7 @@ namespace {
 constexpr int kHop = Stretcher::kHop;
 constexpr int kDecimate = 4;
 constexpr int kCoarseLen = kHop / kDecimate;
+constexpr int kCandidateBatch = 16;
 // A candidate far from the nominal position loses a little: when two stretches look alike, the one nearer the nominal position
 // wins, which keeps the average tempo true and stops a loud sound from being repeated for nothing.
 constexpr float kNearBias = 0.02f;
@@ -24,7 +25,9 @@ std::int16_t to_s16(float v) {
 
 Stretcher::Stretcher() : ring_(static_cast<std::size_t>(kCapacity) * 2, 0) {
     coarse_ref_.resize(kCoarseLen);
-    coarse_cand_.resize(static_cast<std::size_t>((2 * kSeek + kHop) / kDecimate + 4));
+    // Allow a partial final batch to read past the projected window in
+    // scratch only. Extra lanes never participate in candidate selection.
+    coarse_cand_.resize(2 * kSeek / kDecimate + kCoarseLen + kCandidateBatch - 1);
     // raised cosine: 0 to 1 over a step; the sound of the step before fades out with 1 - fade (adjusted below)
     fade_in_.resize(kHop);
     for (int n = 0; n < kHop; ++n) {
@@ -158,10 +161,20 @@ bool Stretcher::step(double tempo) {
         float best_score = -2.0f;
         std::int64_t best_coarse = 0;
         const std::int64_t positions = (hi - lo) / kDecimate + 1;
+        // Adjacent candidates are independent. Accumulate across them so
+        // SIMD lanes keep the original sample order within each dot product.
+        // Score in position order to preserve the sliding energy and ties.
+        std::array<float, kCandidateBatch> dots;
         for (std::int64_t p = 0; p < positions; ++p) {
-            float dot = 0;
-            for (int i = 0; i < kCoarseLen; ++i) dot += coarse_ref_[static_cast<std::size_t>(i)] * coarse_cand_[static_cast<std::size_t>(p + i)];
-            const float ncc = static_cast<float>(dot / std::sqrt(ref_c * cand_c + 1e-9));
+            if (p % kCandidateBatch == 0) {
+                dots.fill(0);
+                for (int i = 0; i < kCoarseLen; ++i) {
+                    const float ref = coarse_ref_[i];
+                    const float *candidate = coarse_cand_.data() + p + i;
+                    for (int j = 0; j < kCandidateBatch; ++j) dots[j] += ref * candidate[j];
+                }
+            }
+            const float ncc = static_cast<float>(dots[p % kCandidateBatch] / std::sqrt(ref_c * cand_c + 1e-9));
             const float score = ncc - kNearBias * static_cast<float>(std::abs(lo + p * kDecimate - nom)) / kSeek;
             if (score > best_score) {
                 best_score = score;
@@ -367,7 +380,8 @@ void SoundPipe::fade(std::int16_t *lr, std::size_t frames, bool in) {
 
 void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t)) {
     const bool muted=muted_requested();
-    const int volume_target=volume_requested()*focus_ramp_frames;
+    const int volume = volume_requested();
+    const int volume_target = volume * focus_ramp_frames;
     const bool adaptive=adaptive_requested();
     const bool mode_changed=adaptive!=adaptive_active_;
     adaptive_active_=adaptive;
@@ -449,15 +463,26 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     // Gate only the final device samples. Source position, timing, queue drain
     // and diagnostics continue normally while the window is in the background.
     // Integer gain is exact at unity/zero and identical for both channels.
-    if(muted||output_gain_!=focus_ramp_frames||volume_target!=100*focus_ramp_frames||volume_gain_!=volume_target)for(std::size_t i=0;i<frames;++i) {
-        if(muted&&output_gain_>0)--output_gain_;
-        else if(!muted&&output_gain_<focus_ramp_frames)++output_gain_;
-        if(volume_gain_<volume_target)volume_gain_=std::min(volume_gain_+100,volume_target);
-        else if(volume_gain_>volume_target)volume_gain_=std::max(volume_gain_-100,volume_target);
-        for(unsigned ch=0;ch<2;++ch) {
-            constexpr std::int64_t divisor=std::int64_t(focus_ramp_frames)*focus_ramp_frames*100;
-            const std::int64_t v=std::int64_t(out[i*2+ch])*output_gain_*volume_gain_;
-            out[i*2+ch]=static_cast<std::int16_t>((v+(v>=0?divisor/2:-divisor/2))/divisor);
+    const int focus_target = muted ? 0 : focus_ramp_frames;
+    std::size_t ramp = 0;
+    while (ramp < frames && (output_gain_ != focus_target || volume_gain_ != volume_target)) {
+        output_gain_ += std::clamp(focus_target - output_gain_, -1, 1);
+        volume_gain_ += std::clamp(volume_target - volume_gain_, -100, 100);
+        for (unsigned ch = 0; ch < 2; ++ch) {
+            constexpr std::int64_t divisor = std::int64_t(focus_ramp_frames) * focus_ramp_frames * 100;
+            const std::int64_t v = std::int64_t(out[ramp * 2 + ch]) * output_gain_ * volume_gain_;
+            out[ramp * 2 + ch] = static_cast<std::int16_t>((v + (v >= 0 ? divisor / 2 : -divisor / 2)) / divisor);
+        }
+        ++ramp;
+    }
+    // Once both ramps settle the two frame factors cancel exactly. Keep
+    // rounding half away from zero, including negative full-scale samples.
+    if (ramp < frames && (muted || volume == 0)) {
+        std::fill_n(out + ramp * 2, (frames - ramp) * 2, 0);
+    } else if (volume != 100) {
+        for (std::size_t i = ramp * 2; i < frames * 2; ++i) {
+            const int v = out[i] * volume;
+            out[i] = static_cast<std::int16_t>((v + (v >= 0 ? 50 : -50)) / 100);
         }
     }
     if (playing_) heard_tap.add(out, frames);

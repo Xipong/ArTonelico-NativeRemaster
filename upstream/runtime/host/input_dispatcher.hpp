@@ -73,29 +73,29 @@ public:
 
     static_assert(unsigned(Action::skip_movie)==keymap::ActionCount);
     explicit InputDispatcher(int movie_skip_key=0):movie_skip_key_(movie_skip_key){}
-    void desktop(const keymap::Config &config,int input,bool down,std::uint32_t time=0) {
-        if(input<=0 || input>=desktop_input::kInputCount) return;
+    bool desktop(const keymap::Config &config,int input,bool down,std::uint32_t time=0) {
+        if(input<=0 || input>=desktop_input::kInputCount) return false;
         if(input==desktop_input::kPointerConfirm || input==desktop_input::kPointerCancel) {
             const auto action=input==desktop_input::kPointerConfirm?Action::confirm:Action::cancel;
             auto actions=held_[unsigned(Source::pointer)][0];
             if(down)actions|=at1::input::bit(action);else actions&=~at1::input::bit(action);
-            replace(Source::pointer,0,actions,time);return;
+            return replace(Source::pointer,0,actions,time);
         }
         desktop_.set(input,down);
-        resolve_desktop(config,time,true);
+        return resolve_desktop(config,time,true);
     }
-    void set_menu_navigation(const keymap::Config &config,bool active,std::uint32_t time=0) {
-        if(menu_navigation_==active)return;
+    bool set_menu_navigation(const keymap::Config &config,bool active,std::uint32_t time=0) {
+        if(menu_navigation_==active)return true;
         menu_navigation_=active;
-        resolve_desktop(config,time,false);
+        return resolve_desktop(config,time,false);
     }
-    void cancel_game_menu(std::uint32_t time=0) {
-        if(!menu_navigation_)return;
+    bool cancel_game_menu(std::uint32_t time=0) {
+        if(!menu_navigation_)return true;
         const auto actions=held_[unsigned(Source::navigation)][0];
         // One Escape tap belongs to the active menu lease. Holding it across
         // a transition must not synthesize a press in the next scene.
-        if(replace(Source::navigation,0,actions|at1::input::bit(Action::cancel),time))
-            replace(Source::navigation,0,actions,time);
+        return replace(Source::navigation,0,actions|at1::input::bit(Action::cancel),time) &&
+               replace(Source::navigation,0,actions,time);
     }
     void controller(unsigned port,std::uint16_t buttons,std::uint32_t time=0) {
         replace(Source::controller,port,at1::input::native_actions(buttons),time);
@@ -112,12 +112,12 @@ public:
         active_[unsigned(Source::pointer)][0]=true;
         enqueue({{action,Edge::press,Source::pointer,0,0,time},Target::pointer,false,dispatch});
     }
-    void revoke(Source source,unsigned port,std::uint32_t time=0) {
-        if(port>=2 || unsigned(source)>=unsigned(Source::count)) return;
-        if(source==Source::desktop) { desktop_.reset(); revoke(Source::navigation,port,time); }
+    bool revoke(Source source,unsigned port,std::uint32_t time=0) {
+        if(port>=2 || unsigned(source)>=unsigned(Source::count)) return false;
+        if(source==Source::desktop) { desktop_.reset(); if(!revoke(Source::navigation,port,time))return false; }
         // A previous reset can still be waiting for delivery to the game.
         // Leave it in place when this owner has received no new input.
-        if (!active_[unsigned(source)][port]) return;
+        if (!active_[unsigned(source)][port]) return true;
         active_[unsigned(source)][port]=false;
         held_[unsigned(source)][port]=0;
         std::size_t keep=0;
@@ -129,7 +129,7 @@ public:
             ++keep;
         }
         size_=keep;
-        enqueue({{Action{},Edge::reset,source,std::uint8_t(port),0,time},Target::game});
+        return enqueue({{Action{},Edge::reset,source,std::uint8_t(port),0,time},Target::game});
     }
     template<class Consumer> void drain(Consumer consume) {
         // Consumers may revoke a game owner when a menu event opens a page.
@@ -144,7 +144,7 @@ public:
         return port<2 && unsigned(source)<unsigned(Source::count)?held_[unsigned(source)][port]:0;
     }
 private:
-    void resolve_desktop(const keymap::Config &config,std::uint32_t time,bool activity) {
+    bool resolve_desktop(const keymap::Config &config,std::uint32_t time,bool activity) {
         const auto resolved=desktop_input::resolve_actions(config,desktop_);
         auto actions=std::uint32_t(resolved.down.to_ulong());
         // Space keeps its configured confirm binding. The movie intent is
@@ -170,11 +170,11 @@ private:
             // held across a lease transition never gains a synthetic edge.
             // Overflow resets both owners and the physical snapshot; the
             // desktop actions computed before it must not survive that reset.
-            if(!replace(Source::navigation,0,navigation,time,activity)) return;
+            if(!replace(Source::navigation,0,navigation,time,activity)) return false;
             actions&=~std::uint32_t(15);
         }
-        if(!replace(Source::desktop,0,actions,time,activity)) return;
-        if(!menu_navigation_)revoke(Source::navigation,0,time);
+        if(!replace(Source::desktop,0,actions,time,activity)) return false;
+        return menu_navigation_ || revoke(Source::navigation,0,time);
     }
     bool replace(Source source,unsigned port,std::uint32_t actions,std::uint32_t time,bool activity=true) {
         if(port>=2) return false;
