@@ -3,7 +3,54 @@
 use crate::ffi::*;
 use crate::*;
 use ash::vk::{self, TaggedStructure};
-use std::{collections::BTreeMap, ptr, sync::OnceLock};
+use std::{collections::BTreeMap, ptr, sync::{OnceLock, Weak}};
+
+// Binding compatibility belongs to the immutable interface, not to the caller
+// that happened to request it. One live interface shares its native layout,
+// descriptor pools and pipeline-library identity across all scene owners.
+// Weak values leave retirement with the last actual pipeline/descriptor user.
+type InterfaceSlot<T> = Arc<Mutex<Weak<T>>>;
+struct InterfaceCache<K, T> {
+    entries: Mutex<BTreeMap<K, InterfaceSlot<T>>>,
+}
+impl<K, T> Default for InterfaceCache<K, T> {
+    fn default() -> Self { Self { entries: Mutex::default() } }
+}
+impl<K: Ord, T> InterfaceCache<K, T> {
+    fn acquire(&self, key: K, create: impl FnOnce() -> Result<Arc<T>, String>) -> Result<Arc<T>, String> {
+        let slot = {
+            let mut entries = self.entries.lock();
+            if let Some(slot) = entries.get(&key) {
+                slot.clone()
+            } else {
+                // Only a slot with no caller and no live value may disappear.
+                // A concurrent creator owns a slot even before publishing its
+                // value, so pruning cannot introduce a second creator.
+                if entries.len() >= 64 && entries.len() % 64 == 0 {
+                    entries.retain(|_, slot| Arc::strong_count(slot) != 1 || slot.lock().strong_count() != 0);
+                }
+                let slot = Arc::new(Mutex::new(Weak::new()));
+                entries.insert(key, slot.clone());
+                slot
+            }
+        };
+        // Driver calls serialize only identical requests. No device-wide map
+        // lock is held during validation, allocation or another interface's work.
+        let mut current = slot.lock();
+        if let Some(value) = current.upgrade() { return Ok(value); }
+        let value = create()?;
+        *current = Arc::downgrade(&value);
+        Ok(value)
+    }
+}
+
+type DescriptorInterface = Vec<(u32, At1VkShaderStage, At1VkDescriptorType)>;
+type PipelineInterface = (Vec<vk::DescriptorSetLayout>, u32, u32);
+#[derive(Default)]
+pub(crate) struct BindingInterfaces {
+    descriptors: InterfaceCache<DescriptorInterface, DescriptorSetLayout>,
+    pipelines: InterfaceCache<PipelineInterface, PipelineLayout>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShaderStage { Vertex, Fragment, Compute }
@@ -467,39 +514,51 @@ unsafe fn make_bgl(
         if entry.visibility == 0 || entry.visibility & !stages != 0 {
             return Err("invalid descriptor stage visibility".into());
         }
+        if !matches!(entry.type_, At1VkDescriptor_Sampler | At1VkDescriptor_SampledImage |
+            At1VkDescriptor_StorageImage | At1VkDescriptor_UniformBuffer | At1VkDescriptor_StorageBuffer |
+            At1VkDescriptor_DynamicUniformBuffer | At1VkDescriptor_DynamicStorageBuffer |
+            At1VkDescriptor_InputAttachment)
+        {
+            return Err("unsupported native descriptor type".into());
+        }
     }
     entries.sort_unstable_by_key(|e| e.binding);
     if entries.windows(2).any(|p| p[0].binding == p[1].binding) {
         return Err("duplicate descriptor binding".into());
     }
-    let bindings = entries
-        .iter()
-        .map(|e| {
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(e.binding)
-                .descriptor_type(vk::DescriptorType::from_raw(e.type_ as i32))
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::from_raw(e.visibility))
-        })
-        .collect::<Vec<_>>();
-    let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-    let mut support = vk::DescriptorSetLayoutSupport::default();
-    device.raw.get_descriptor_set_layout_support(&info, &mut support);
-    if support.supported == vk::FALSE {
-        return Err("Vulkan device cannot support this descriptor set layout".into());
-    }
-    let raw = device.raw.create_descriptor_set_layout(&info, None)
-        .map_err(|e| format!("Vulkan descriptor layout: {e}"))?;
-    device
-        .counters
-        .descriptor_set_layouts
-        .fetch_add(1, Ordering::Relaxed);
-    Ok(Arc::new(DescriptorSetLayout {
-        device,
-        raw,
-        entries,
-        pools: Mutex::new(DescriptorPools::default()),
-    }))
+    // The public ABI fixes descriptorCount=1, no binding flags and no immutable
+    // samplers. Every supported semantic field participates in this key.
+    let key = entries.iter().map(|e| (e.binding, e.visibility, e.type_)).collect();
+    device.binding_interfaces.descriptors.acquire(key, || {
+        let bindings = entries
+            .iter()
+            .map(|e| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(e.binding)
+                    .descriptor_type(vk::DescriptorType::from_raw(e.type_ as i32))
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::from_raw(e.visibility))
+            })
+            .collect::<Vec<_>>();
+        let info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
+        let mut support = vk::DescriptorSetLayoutSupport::default();
+        device.raw.get_descriptor_set_layout_support(&info, &mut support);
+        if support.supported == vk::FALSE {
+            return Err("Vulkan device cannot support this descriptor set layout".into());
+        }
+        let raw = device.raw.create_descriptor_set_layout(&info, None)
+            .map_err(|e| format!("Vulkan descriptor layout: {e}"))?;
+        device
+            .counters
+            .descriptor_set_layouts
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(Arc::new(DescriptorSetLayout {
+            device: device.clone(),
+            raw,
+            entries,
+            pools: Mutex::new(DescriptorPools::default()),
+        }))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSetLayout(
@@ -516,6 +575,9 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSetLayout(
             let desc = descriptor
                 .as_ref()
                 .ok_or("null bind group layout descriptor")?;
+            if desc.entryCount != 0 && desc.entries.is_null() {
+                return Err("null descriptor layout entries".into());
+            }
             make_bgl(
                 device.clone(),
                 slice(desc.entries, desc.entryCount).to_vec(),
@@ -544,31 +606,36 @@ unsafe fn make_layout(
         .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
         .size(push_constant_bytes)];
     let raw_groups: Vec<_> = sets.iter().map(|g| g.raw).collect();
-    let raw = device
-        .raw
-        .create_pipeline_layout(
-            &vk::PipelineLayoutCreateInfo::default()
-                .flags(flags)
-                .set_layouts(&raw_groups)
-                .push_constant_ranges(if push_constant_bytes == 0 {
-                    &[]
-                } else {
-                    &ranges
-                }),
-            None,
-        )
-        .map_err(|e| format!("Vulkan pipeline layout: {e}"))?;
-    device
-        .counters
-        .pipeline_layouts
-        .fetch_add(1, Ordering::Relaxed);
-    Ok(Arc::new(PipelineLayout {
-        device,
-        raw,
-        sets,
-        push_constant_bytes,
-        library_layout: OnceLock::new(),
-    }))
+    // Set order and empty slots are observable shader locations. Library
+    // layouts also retain INDEPENDENT_SETS_EXT as part of their identity.
+    let key = (raw_groups.clone(), push_constant_bytes, flags.as_raw());
+    device.binding_interfaces.pipelines.acquire(key, || {
+        let raw = device
+            .raw
+            .create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default()
+                    .flags(flags)
+                    .set_layouts(&raw_groups)
+                    .push_constant_ranges(if push_constant_bytes == 0 {
+                        &[]
+                    } else {
+                        &ranges
+                    }),
+                None,
+            )
+            .map_err(|e| format!("Vulkan pipeline layout: {e}"))?;
+        device
+            .counters
+            .pipeline_layouts
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(Arc::new(PipelineLayout {
+            device: device.clone(),
+            raw,
+            sets,
+            push_constant_bytes,
+            library_layout: OnceLock::new(),
+        }))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkDeviceCreatePipelineLayout(
@@ -585,6 +652,9 @@ pub unsafe extern "C" fn at1VkDeviceCreatePipelineLayout(
             let desc = descriptor
                 .as_ref()
                 .ok_or("null pipeline layout descriptor")?;
+            if desc.descriptorSetLayoutCount != 0 && desc.descriptorSetLayouts.is_null() {
+                return Err("null descriptor layout sequence".into());
+            }
             let sets = slice(desc.descriptorSetLayouts, desc.descriptorSetLayoutCount)
                 .iter()
                 .map(|&h| {
