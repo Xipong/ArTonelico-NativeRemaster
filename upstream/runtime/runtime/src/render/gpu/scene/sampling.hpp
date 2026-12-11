@@ -152,9 +152,35 @@ struct PhysicalWorldOperand {
     bool operator==(const PhysicalWorldOperand &) const = default;
 };
 
-std::optional<PhysicalWorldOperand> physical_world_operand(
-        const OwnedScene::Execution &execution,std::size_t action,const Gen &target,const auto &room_outside,
-        const PhysicalWorldOperand *prior=nullptr) {
+// A probe borrows the execution's pinned observation. Acquire resource and
+// model leases only when retaining a new prefix, not on every cache hit.
+struct PhysicalWorldObservation {
+    const WorldInstance *node{};
+    const DecodedTexture *texture{};
+    WorldDrawParameters parameters;
+    const scene_source::Camera *camera{};
+    pc_material::Material recipe;
+    const WorldModelUniform *program{};
+    bool matches(const PhysicalWorldOperand &prior) const {
+        if(!node)return prior==PhysicalWorldOperand{};
+        return prior.mesh==node->mesh && prior.material==node->material && prior.texture.get()==texture &&
+            prior.parameters==parameters && prior.camera.view==camera->view && prior.camera.projection==camera->projection &&
+            prior.recipe==recipe && prior.scissor==node->scissor &&
+            bool(prior.program)==bool(program) && (!program || *prior.program==*program);
+    }
+    PhysicalWorldOperand retain(const PhysicalWorldOperand *prior=nullptr) const {
+        if(!node)return {};
+        std::shared_ptr<const WorldModelUniform> held_program;
+        if(program)held_program=prior && prior->program && *prior->program==*program ? prior->program :
+            std::make_shared<const WorldModelUniform>(*program);
+        const auto &selected=node->material->replacement ? node->material->replacement->texture : node->sampled_texture();
+        return {node->mesh,node->material,selected,parameters,{camera->view,camera->projection},recipe,
+            node->scissor,std::move(held_program)};
+    }
+};
+
+std::optional<PhysicalWorldObservation> physical_world_observation(
+        const OwnedScene::Execution &execution,std::size_t action,const Gen &target,const auto &room_outside) {
     const auto &world=std::get<OwnedScene::World>(execution.scene.actions[action]);
     if (execution.time_ns<0 || !world.object) return {};
     const auto &observed=execution.world(action,false);
@@ -168,7 +194,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     const auto &sample=execution.world(action).sample();
     // A culled member contributes no samples to any attachment. The recording
     // shares this exact sampled aperture with the remaining World actions.
-    if(room_outside(node.source,sample))return PhysicalWorldOperand{};
+    if(room_outside(node.source,sample))return PhysicalWorldObservation{};
     const auto &authored=sample.author;
     if (sample.program) {
         // The selector observes the prefix before the commands are recorded.
@@ -185,19 +211,19 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     if ((material.replacement || node.source.native_image) && !texture) return {};
     std::optional<WorldDrawParameters> evaluated;
     const auto &parameters=sampled_world_uniform(evaluated,node,sample,target,execution.physical);
-    const auto &camera=sample.camera;
     // A pose can change the compiled coverage/depth recipe even when it
     // keeps the same material. Snapshot the chosen recipe by value.
-    std::shared_ptr<const WorldModelUniform> program;
     static const WorldModelUniform field{};
-    if (sample.program) {
-        const auto &current=execution.model(observed);
-        program=prior && prior->program && *prior->program==current ? prior->program :
-            std::make_shared<const WorldModelUniform>(current);
-    }
+    const auto *program=sample.program ? &execution.model(observed) : nullptr;
     const auto &plan=world_pc_material(node,sample,parameters,program ? *program : field,execution.physical);
-    return PhysicalWorldOperand{node.mesh,node.material,texture,parameters,
-        {camera.view,camera.projection},plan.material,node.scissor,std::move(program)};
+    return PhysicalWorldObservation{&node,texture.get(),parameters,&sample.camera,plan.material,program};
+}
+
+std::optional<PhysicalWorldOperand> physical_world_operand(
+        const OwnedScene::Execution &execution,std::size_t action,const Gen &target,const auto &room_outside,
+        const PhysicalWorldOperand *prior=nullptr) {
+    if(auto observed=physical_world_observation(execution,action,target,room_outside))return observed->retain(prior);
+    return {};
 }
 
 // The display content key describes numeric inputs only. Feed one packed
@@ -224,12 +250,25 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
 struct PhysicalPrefixKey {
     struct Screen {
         OwnedScene::Draw draw;
-        OwnedScene::RasterSetup setup;
-        std::vector<Vtx> vertices;
+        std::shared_ptr<const OwnedScene::Geometry> geometry;
+        const OwnedScene::RasterSetup &setup() const {return geometry->source_setups[draw.setup_index];}
+        std::span<const Vtx> vertices() const {
+            return std::span(geometry->source_vertices).subspan(draw.run.first_vertex,draw.run.vertices);
+        }
         bool operator==(const Screen &other) const {
-            return same_raster_draw(draw,other.draw) && setup==other.setup &&
-                vertices.size()==other.vertices.size() &&
-                (vertices.empty() || !std::memcmp(vertices.data(),other.vertices.data(),vertices.size()*sizeof(Vtx)));
+            if(!same_raster_draw(draw,other.draw))return false;
+            if(geometry==other.geometry)return true;
+            const auto left=vertices(),right=other.vertices();
+            return setup()==other.setup() && left.size()==right.size() &&
+                (left.empty() || !std::memcmp(left.data(),right.data(),left.size_bytes()));
+        }
+        bool matches(const OwnedScene &scene,const OwnedScene::Draw &current) const {
+            if(!same_raster_draw(draw,current))return false;
+            if(geometry==scene.geometry)return true;
+            const auto left=vertices();
+            const auto right=std::span(scene.raster_vertices()).subspan(current.run.first_vertex,current.run.vertices);
+            return std::ranges::equal(setup(),scene.setup_for(current)) && left.size()==right.size() &&
+                (left.empty() || !std::memcmp(left.data(),right.data(),left.size_bytes()));
         }
     };
     PhysicalPaintBase base;
@@ -303,30 +342,22 @@ struct PhysicalPrefixCache {
             } else break;
         }
         if(world_count<minimum_worlds)return {};
-        auto key=std::make_shared<PhysicalPrefixKey>();
-        key->base=physical_paint_base(scene);key->leading_screen=first_world;
-        const auto raster=std::span(scene.raster_vertices());
+        const auto base=physical_paint_base(scene);
         using Operand=PhysicalPrefixKey::Operand;
         using Screen=PhysicalPrefixKey::Screen;
-        const auto screen=[&](const OwnedScene::Draw &draw)->std::optional<Operand> {
+        const auto screen_eligible=[&](const OwnedScene::Draw &draw) {
             const auto &setup=scene.setup_for(draw);
             // Live source-bank reads are not immutable texture leases.
-            if(draw.run.effect || draw.self_source || draw.source || draw.run.look.reads_fork_alpha ||
-                ((setup[0]&2u) && !draw.texture))return {};
-            const auto vertices=raster.subspan(draw.run.first_vertex,draw.run.vertices);
-            OwnedScene::RasterSetup words;
-            std::ranges::copy(setup,words.begin());
-            return Operand{Screen{draw,words,{vertices.begin(),vertices.end()}}};
+            return !draw.run.effect && !draw.self_source && !draw.source && !draw.run.look.reads_fork_alpha &&
+                (!(setup[0]&2u) || bool(draw.texture));
         };
-        for(std::size_t i=0;i<first_world;++i) {
-            auto operand=screen(std::get<OwnedScene::Draw>(actions[i]));
-            if(!operand)return {};
-            key->actions.push_back(std::move(*operand));
-        }
+        for(std::size_t i=0;i<first_world;++i)
+            if(!screen_eligible(std::get<OwnedScene::Draw>(actions[i])))return {};
         const auto same_start=[&](const Key &old) {
-            return old && key->base==old->base && old->leading_screen==first_world &&
-                std::ranges::equal(std::span(key->actions).first(first_world),
-                                   std::span(old->actions).first(first_world));
+            if(!old || base!=old->base || old->leading_screen!=first_world)return false;
+            for(std::size_t i=0;i<first_world;++i)
+                if(!std::get<Screen>(old->actions[i]).matches(scene,std::get<OwnedScene::Draw>(actions[i])))return false;
+            return true;
         };
         // Both recorders run the same tape into RGBA8, R32Uint and D32. Only
         // a submitted capture can be consumed by the other recorder.
@@ -340,11 +371,20 @@ struct PhysicalPrefixCache {
         if(!cached)cached=ready(other);
         const bool comparable=same_start(previous);
 
-        // Prefix selection and recording consume the enclosing scene's one
-        // numerical observation. They need no separate copy of every pose.
-        if(!cached)key->actions.reserve(comparable ? first_world+minimum_worlds : last_world);
+        // A successful restore reads existing operands without allocating a
+        // replacement key or copying Screen geometry.
+        std::shared_ptr<PhysicalPrefixKey> key;
+        const auto prepare_key=[&] {
+            if(key)return;
+            key=std::make_shared<PhysicalPrefixKey>();
+            key->base=base;key->leading_screen=first_world;
+            key->actions.reserve(comparable ? first_world+minimum_worlds : last_world);
+            for(std::size_t i=0;i<first_world;++i)
+                key->actions.emplace_back(Screen{std::get<OwnedScene::Draw>(actions[i]),scene.geometry});
+        };
         std::size_t restored=first_world,seen_worlds=0;
         const auto leave_cached=[&] {
+            prepare_key();
             key->actions.insert(key->actions.end(),cached->key->actions.begin()+first_world,
                                 cached->key->actions.begin()+restored);
             cached.reset();
@@ -356,19 +396,28 @@ struct PhysicalPrefixCache {
             if(world) {
                 ++seen_worlds;
                 const auto *value=prior && i<prior->end() ? std::get_if<PhysicalWorldOperand>(&prior->actions[i]) : nullptr;
-                if(auto sampled=physical_world_operand(execution,i,target,room_outside,value))
-                    operand=Operand{std::move(*sampled)};
-            } else operand=screen(std::get<OwnedScene::Draw>(actions[i]));
-            if(!operand)break;
-            if(cached && cached->key->actions[i]==*operand) {
-                restored=i+1;
-                if(restored==cached->key->end()) {
-                    ++restores;
-                    return {cached->key,cached->planes,false};
+                if(auto sampled=physical_world_observation(execution,i,target,room_outside)) {
+                    if(cached && value && sampled->matches(*value)) {
+                        restored=i+1;
+                        if(restored==cached->key->end()) {
+                            ++restores;
+                            return {cached->key,cached->planes,false};
+                        }
+                        continue;
+                    }
+                    operand=Operand{sampled->retain(value)};
                 }
-                continue;
+            } else {
+                const auto &draw=std::get<OwnedScene::Draw>(actions[i]);
+                if(screen_eligible(draw)) {
+                    const auto *value=cached ? std::get_if<Screen>(&cached->key->actions[i]) : nullptr;
+                    if(value && value->matches(scene,draw)) {restored=i+1;continue;}
+                    operand=Operand{Screen{draw,scene.geometry}};
+                }
             }
+            if(!operand)break;
             if(cached)leave_cached();
+            else prepare_key();
             key->actions.push_back(std::move(*operand));
             // The first eight World draws are still a bounded opening probe.
             // If that opening moves, don't inspect the remaining suffix.
@@ -381,6 +430,7 @@ struct PhysicalPrefixCache {
             }
         }
         if(cached)leave_cached();
+        if(!key)return {};
         key->finish();
         const auto worlds=key->end()-key->screen_count;
         if(worlds<minimum_worlds)return {};
