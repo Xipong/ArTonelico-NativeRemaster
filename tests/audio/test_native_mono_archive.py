@@ -63,6 +63,31 @@ def test_released_music_chunk_refills_without_another_mixer_poll(tmp_path, nativ
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
+@pytest.mark.parametrize('transition', ['stop', 'replace', 'reset', 'shared-prefix'])
+def test_cancelled_music_skips_orphan_decode(tmp_path, native_mono_fixture, transition):
+    # Hold the first header-only read after the worker takes its request. The
+    # first encoded sample lies outside that 64 KiB page, so decoding obsolete
+    # PCM has an observable additional read even when no mixer consumes it.
+    frames = 8192
+    data = make_adx(frames, 2)
+    old = struct.unpack_from('>H', data, 2)[0] + 4
+    first = 65536
+    track = bytearray(first) + data[old:]
+    track[:56] = data[:56]
+    struct.pack_into('>H', track, 2, first - 4)
+    struct.pack_into('>IIIII', track, 36, 1, 0, first, frames, len(track))
+    track[first - 6:first] = b'(c)CRI'
+    (tmp_path / 'music.adx').write_bytes(track)
+    replacement = bytearray(make_adx(16384, 2))
+    header = struct.unpack_from('>H', replacement, 2)[0] + 4
+    for block in range(header, len(replacement), 18):
+        for sample in range(block + 2, block + 18):
+            replacement[sample] ^= 0x77
+    (tmp_path / 'replacement.adx').write_bytes(replacement)
+    subprocess.run([native_mono_fixture, '--cancelled-music', tmp_path, transition], check=True, timeout=30,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
 def test_partial_prefix_and_replaced_voice(tmp_path, native_mono_fixture):
     make_sse(tmp_path / 'SSE', 131072)
     subprocess.run([native_mono_fixture, '--partial-prefix', tmp_path], check=True, timeout=30,
