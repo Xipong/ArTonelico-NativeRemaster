@@ -8,6 +8,7 @@ namespace {
 // Completed executions return capacity only. Two bounded workspaces cover an
 // output and a nested physical reader; larger transition tapes are released.
 thread_local std::array<std::unique_ptr<OwnedScene::Execution::Storage>,2> sample_storage;
+thread_local std::array<std::unique_ptr<visual_state::SceneSampler>,2> sample_samplers;
 
 // Select immutable authors before asking for numerical storage. A held
 // author needs no local pose, while a live evaluation is born in its final
@@ -66,6 +67,13 @@ OwnedScene::Execution::Storage &OwnedScene::Execution::workspace() const {
 }
 
 OwnedScene::Execution::~Execution() {
+    if(local_sampler) {
+        local_sampler->end_draw_observations();
+        local_sampler->cameras.reset();
+        for(auto &available:sample_samplers)if(!available) {
+            available=std::move(local_sampler);break;
+        }
+    }
     if(!storage)return;
     storage->clear(); // release every sampled palette and borrowed pointer
     constexpr std::size_t capacity_limit=8u<<20;
@@ -79,8 +87,13 @@ OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool 
     :Sample(time),scene(owner),physical(source),authored_samples(source || owner.authored_only()) {
     if(!physical) sampler=visual_state::active_scene_sampler;
     if(!sampler) {
-        local_sampler=std::make_unique<visual_state::SceneSampler>();
+        for(auto &available:sample_samplers)if(available) {
+            local_sampler=std::move(available);break;
+        }
+        if(!local_sampler)local_sampler=std::make_unique<visual_state::SceneSampler>();
         sampler=local_sampler.get();
+        // Reuse storage/readers only. Every physical or standalone output
+        // starts a fresh observation, including at the same game time.
         sampler->begin({},time,authored_samples ? visual_state::SceneHistory::authored : visual_state::SceneHistory::visual);
     }
     sampler->cameras.bind_recording(scene.camera_sources,time);
@@ -88,9 +101,8 @@ OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool 
 
 OwnedScene::Execution::WorldValue::WorldValue(WorldValue &&other) noexcept
     :node(other.node),value(std::move(other.value)),model(other.model),source_program(other.source_program) {
-    // Active execution storage reserves its final extent before sampling.
-    // Still keep the owner movable: its view must never retain addresses in
-    // an old payload if the storage policy changes or a value is transferred.
+    // Paged execution storage keeps live addresses stable. Still keep the
+    // owner movable: its view must follow an explicitly transferred payload.
     if(other.sampled) {
         const auto &before=*other.sampled;
         const auto *evaluated=std::get_if<scene_source::WorldSample>(&value);
@@ -112,16 +124,13 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
     if(sample_pose)++sampled_work.world_requests;
     auto &work=workspace();
     const auto &world=std::get<World>(scene.actions[action]);
-    auto index=work.world_indices.empty() ? absent : work.world_indices.at(action);
+    const auto index=action<work.world_indices.size() && work.world_indices[action].observation==work.observation
+        ? work.world_indices[action].value : absent;
     WorldValue *selected=index==absent ? nullptr : &work.worlds[index];
     if(!selected) {
         if(retain) {
-            if(work.world_indices.empty()) {
-                work.world_indices.assign(scene.actions.size(),absent);
-                // Stable addresses until this one decision is complete.
-                work.worlds.reserve(scene.actions.size());
-            }
-            work.world_indices[action]=work.worlds.size();
+            if(work.world_indices.size()<scene.actions.size())work.world_indices.resize(scene.actions.size());
+            work.world_indices[action]={work.observation,work.worlds.size()};
             selected=&work.worlds.emplace_back();
             ++sampled_work.retained_worlds;
         } else {
@@ -154,7 +163,6 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
     }
     if(value.model==absent) {
         ++sampled_work.model_evaluations;
-        if(work.models.empty())work.models.reserve(scene.actions.size());
         value.model=work.models.size();
         work.models.push_back(world_model_uniform(value.sample().model(),time_ns,&work.model_camera));
     }

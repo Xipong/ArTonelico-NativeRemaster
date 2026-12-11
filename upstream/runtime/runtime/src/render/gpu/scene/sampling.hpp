@@ -63,19 +63,48 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
     const bool physical,authored_samples;
     std::unique_ptr<visual_state::SceneSampler> local_sampler;
     visual_state::SceneSampler *sampler{};
+    template<class Value>
+    class SampleValues {
+        // A failed reuse probe usually observes only the opening World
+        // actions. Grow stable storage for those observations, not for the
+        // whole scene, and keep pages for the next execution.
+        static constexpr std::size_t page_size=16;
+        std::vector<std::unique_ptr<std::array<Value,page_size>>> pages_;
+        std::size_t size_{};
+    public:
+        bool empty() const noexcept {return !size_;}
+        std::size_t size() const noexcept {return size_;}
+        std::size_t capacity() const noexcept {return pages_.size()*page_size;}
+        Value &operator[](std::size_t index) const noexcept {
+            return (*pages_[index/page_size])[index%page_size];
+        }
+        Value &emplace_back() {
+            if(size_==capacity())pages_.push_back(std::make_unique<std::array<Value,page_size>>());
+            return (*this)[size_++];
+        }
+        void push_back(Value value) {emplace_back()=std::move(value);}
+        void clear() noexcept {
+            if constexpr(std::is_same_v<Value,WorldValue>)
+                for(std::size_t i=0;i<size_;++i)(*this)[i].clear();
+            size_=0;
+        }
+    };
     struct Storage {
-        std::vector<std::size_t> world_indices;
-        std::vector<WorldValue> worlds;
-        std::vector<WorldModelUniform> models;
+        struct Index {std::size_t observation{},value{};};
+        std::vector<Index> world_indices;
+        std::size_t observation{1};
+        SampleValues<WorldValue> worlds;
+        SampleValues<WorldModelUniform> models;
         SampledModelCamera model_camera;
         WorldValue transient;
         WorldModelUniform transient_model;
         void clear() noexcept {
-            world_indices.clear();worlds.clear();models.clear();
+            if(!++observation) {world_indices.clear();observation=1;}
+            worlds.clear();models.clear();
             model_camera={};transient.clear();
         }
         std::size_t capacity_bytes() const noexcept {
-            return world_indices.capacity()*sizeof(std::size_t)+worlds.capacity()*sizeof(WorldValue)+
+            return world_indices.capacity()*sizeof(Index)+worlds.capacity()*sizeof(WorldValue)+
                 models.capacity()*sizeof(WorldModelUniform);
         }
     };
