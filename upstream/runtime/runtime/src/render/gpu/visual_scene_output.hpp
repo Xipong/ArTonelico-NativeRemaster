@@ -196,7 +196,6 @@ public:
         std::optional<std::int64_t> time_ns;
         bool source_pixels{},source_submitted{},reused{};
         Submission recording;
-        Scene::Sample::Work sampling{};
     };
     SampledImage sample(Reservation reservation,Fence completed,std::int64_t time,bool allow_reuse,
                         At1VkEncoder encoder,std::uint64_t paint_serial) {
@@ -226,7 +225,6 @@ public:
             image.source_pixels=true;image.source_submitted=bool(submitted);image.reused=bool(source_sample);
             if (source_sample || fixed_time_)image.time_ns=time;
             image.recording.source_seal=source_.image.seal;
-            if(observation)image.sampling=observation->work();
             return image;
         }
         auto *slot=reservation.target;
@@ -245,7 +243,7 @@ public:
         return {slot->group,previous ? previous->sample : scene_->recorded_sample(*slot->target,time),
             slot->target->generation(),slot->paint_serial,slot->base_paint_serial,extent.width,extent.height,
             painted_by->black_content_bounds(*slot->target),slot->changed_pixels,time,
-            false,false,bool(previous),{slot,scene_,{},reset_epoch_,bool(previous)},observation->work()};
+            false,false,bool(previous),{slot,scene_,{},reset_epoch_,bool(previous)}};
     }
 
 private:
