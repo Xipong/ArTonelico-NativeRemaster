@@ -3297,6 +3297,7 @@ void scene_fork_recycled_color_fixture() {
 #include "native_raw_depth_pixels.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "native_depth_replacement_pixels.inc"
+#include "native_canvas_overwrite_pixels.inc"
 #endif
 #include "../textures/world_resource_demand_vulkan.inc"
 #include "../materials/battle_effects_bench.inc"
@@ -3457,6 +3458,7 @@ constexpr PixelFixture pixel_fixtures[]{
         pc::opaque_screen_depth();
         pc::screen_level_zero_pixels();
         pc::retained_canvas_backdrop_pixels();
+        hw::native_canvas_overwrite_pixels(true);
     }},
     {"native-surface-capture", hw::native_surface_capture_pixels},
     {"native-surface-capture-2x", hw::native_surface_capture_pixels},
@@ -3464,6 +3466,8 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-surface-liveness", hw::native_surface_liveness_pixels},
     {"native-depth-replacement", [] { hw::native_depth_replacement_pixels(true); }},
     {"native-depth-replacement-work", [] { hw::native_depth_replacement_pixels(false); }},
+    {"native-canvas-physical-overwrite", [] { hw::native_canvas_overwrite_pixels(true); }},
+    {"native-canvas-physical-overwrite-work", [] { hw::native_canvas_overwrite_pixels(false); }},
     {"authored-depth", hw::pc_geometry_test::authored_depth},
     {"world-floor-clip", hw::pc_geometry_test::floor_clips},
     {"recycled-motion-history", hw::seed_pool_fixture},

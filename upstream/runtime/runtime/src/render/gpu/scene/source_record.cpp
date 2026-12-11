@@ -280,6 +280,11 @@ void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
                     break;
                 }
             }
+            // A seed that did not become a logical clear still executes
+            // the proven full RGB write physically: retained draws
+            // exclude motion_seed. Consume its ink at this ordered frontier,
+            // before a later Canvas can establish a new obligation.
+            if(op.motion_seed && op.full_rgb_overwrite)ink=false;
             if (alpha) {
                 const auto runs=std::span(LV.runs).subspan(op.run_first,op.run_count);
                 if(std::ranges::any_of(runs,[](const Run &r) { return (r.look.mask&8u); }))
