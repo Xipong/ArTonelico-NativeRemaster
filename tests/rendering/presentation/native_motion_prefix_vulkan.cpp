@@ -36,8 +36,15 @@ auto field_color_interlock_pipeline(auto &gpu) {
     if constexpr (requires { gpu.field_color_interlock; })return &gpu.field_color_interlock;
     else return static_cast<At1VkRenderPipeline *>(nullptr);
 }
+auto sprite_interlock_pipeline(auto &gpu) {
+    if constexpr (requires { gpu.sprite_ordered_pipeline; })return &gpu.sprite_ordered_pipeline;
+    else return static_cast<At1VkRenderPipeline *>(nullptr);
+}
 bool drew_field_full_feedback{};
 std::uint64_t interlock_storage_draws{};
+std::uint64_t sprite_interlock_draws{};
+At1VkTexture observed_sprite_storage_target{};
+unsigned sprite_storage_passes{},sprite_storage_attachment_passes{};
 bool pc_track_materials{};
 bool check_unlit_triangles{},reference_unlit_triangles{};
 std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
@@ -401,10 +408,13 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
     const auto color_interlock=field_color_interlock_pipeline(gpu);
     const bool field_color=color_interlock && *color_interlock && state->pipeline==*color_interlock;
+    const auto sprite_interlock=sprite_interlock_pipeline(gpu);
+    const bool sprite=sprite_interlock && *sprite_interlock && state->pipeline==*sprite_interlock;
+    sprite_interlock_draws+=sprite;
     bool field_feedback=false;
     for (const auto pipeline:field_feedback_pipelines(gpu))
         field_feedback|=pipeline && *pipeline && state->pipeline==*pipeline;
-    interlock_storage_draws+=state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
+    interlock_storage_draws+=sprite || state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
         (field_feedback || state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.map_ordered_stock ||
          state->pipeline==gpu.unlit_ordered_pipeline || state->pipeline==gpu.unlit_ordered_stock));
     if (!measure_world)return;
@@ -467,6 +477,10 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
+    if(desc && observed_sprite_storage_target && desc->orderedColor==observed_sprite_storage_target) {
+        ++sprite_storage_passes;
+        sprite_storage_attachment_passes+=bool(desc->colorAttachmentCount || desc->depthStencilAttachment || desc->orderedDepth);
+    }
 #ifndef AT1_NATIVE_PC_ONLY
     if (retained_drawable && desc && desc->colorAttachmentCount && desc->colorAttachments[0].view==retained_drawable)
         retained_pass_pixels.push_back(desc->renderArea[2] ? desc->renderArea[2]*desc->renderArea[3] :
@@ -2936,6 +2950,7 @@ void scene_fork_recycled_color_fixture() {
 #include "native_surface_capture_pixels.inc"
 #endif // AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_materials_pixels.inc"
+#include "../materials/native_ct24_sprite_pixels.inc"
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
@@ -2972,6 +2987,7 @@ constexpr PixelFixture pixel_fixtures[]{
     }},
     {"native-map-interlock", [] { pc::map_ordered_feedback(false); }},
     {"native-map-feedback-bench", [] { pc::map_ordered_feedback(true); }},
+    {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
     {"native-qmap-raster-depth", pc::qmap_raster_depth},
     {"native-pc-point-masks", pc::point_mask_pixels},
