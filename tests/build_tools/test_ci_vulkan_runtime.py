@@ -149,18 +149,41 @@ class ShaderProvisioningTests(unittest.TestCase):
                 self.assertIn('Dir::Etc::sourceparts=-', archive_calls[0])
                 self.assertEqual(calls[-2:], [['glslangValidator', '--version'], ['spirv-val', '--version']])
 
-    def test_cached_runtime_package_download_retains_apt_arguments_on_recovery(self):
+    def test_runtime_download_recovers_older_archive_packages_without_host_install(self):
         import runpy
         from unittest.mock import Mock, patch
 
         cli = runpy.run_path(str(CLI))
-        arguments = ['-o', 'Dir::Cache::archives=/tmp/fixture', '--download-only',
-                     '--reinstall', '-y', 'install', 'libvulkan1']
-        with (patch('subprocess.run', side_effect=subprocess.CalledProcessError(100, 'apt-get')),
-              patch.dict(cli['apt_install'].__globals__, {'install_from_ubuntu_archive': Mock()})):
-            fallback = cli['apt_install'].__globals__['install_from_ubuntu_archive']
-            cli['apt_install'](arguments)
-            fallback.assert_called_once_with(arguments)
+        with tempfile.TemporaryDirectory() as temporary:
+            root, archives = Path(temporary) / 'root', Path(temporary) / 'archives'
+
+            def download(arguments):
+                # The fallback may resolve older archive candidates than the
+                # runner's installed libraries, but may only download them.
+                self.assertIn('--allow-downgrades', arguments)
+                self.assertIn('--download-only', arguments)
+                self.assertIn('--reinstall', arguments)
+                self.assertIn(f'Dir::Cache::archives={archives}', arguments)
+                self.assertEqual(arguments[arguments.index('install') + 1:], list(cli['PACKAGES']))
+                for package in cli['PACKAGES']:
+                    (archives / f'{package}.deb').touch()
+
+            def run(command, **kwargs):
+                if command[:2] == ['sudo', 'apt-get']:
+                    raise subprocess.CalledProcessError(100, command)
+                self.assertEqual(command[:2], ['dpkg-deb', '--extract'])
+                self.assertEqual(command[-1], str(root))
+                return subprocess.CompletedProcess(command, 0)
+
+            fallback = Mock(side_effect=download)
+            with (patch('subprocess.run', side_effect=run),
+                  patch('subprocess.check_output', side_effect=lambda command, **kwargs:
+                        Path(command[-1]).stem + '\t1.0'),
+                  patch.dict(cli['apt_install'].__globals__, {'install_from_ubuntu_archive': fallback})):
+                cli['prepare'](root, archives)
+            fallback.assert_called_once()
+            self.assertEqual(json.loads((root / cli['RECEIPT']).read_text()),
+                             dict.fromkeys(cli['PACKAGES'], '1.0'))
 
 
 class QmapWorkflowTests(unittest.TestCase):
