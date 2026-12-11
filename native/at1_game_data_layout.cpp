@@ -4,6 +4,7 @@
 #include "at1_installed_rpk.hpp"
 #include "at1_archive_residency.hpp"
 #include "at1_ordered_admission.hpp"
+#include "at1_relative_file_win32.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -170,6 +171,25 @@ public:
     }
 
     bool is_unc() const { return path_.native().starts_with(L"\\\\?\\UNC\\"); }
+    RelativeFileOpen::Stats relative_stats() const { return relative_.stats(); }
+
+    // The catalog compiles the UTF-16 relative spelling once. The native
+    // opener performs one confined lookup from the admitted root, removing
+    // repeated parent-path construction and per-parent attribute RPCs. The
+    // existing traversal remains the fallback for unsupported providers.
+    Handle catalog_file(const fs::path &name, Admission &admission,
+                        BY_HANDLE_FILE_INFORMATION &observed) const {
+        if (!held_.empty()) {
+            if (const auto raw = relative_.open(held_.back().get(), name.native())) {
+                Handle file(*raw);
+                if (GetFileType(file.get()) != FILE_TYPE_DISK)
+                    fail("missing, unsafe or unreadable regular file");
+                observed = checked_file_info(file, false);
+                return file;
+            }
+        }
+        return file(name, nullptr, &admission, &observed);
+    }
 
     Handle file(const fs::path &name, bool *either_kind = nullptr, Admission *admission = nullptr,
                 BY_HANDLE_FILE_INFORMATION *observed = nullptr) const {
@@ -214,6 +234,7 @@ public:
 private:
     fs::path path_;
     std::vector<Handle> held_;
+    RelativeFileOpen relative_;
 };
 
 std::uint64_t file_size(const Handle &file) {
@@ -509,6 +530,9 @@ struct Layout::State {
     }
 
     std::unique_ptr<installed_rpk::Bank<Handle>> named_bank;
+#ifdef _WIN32
+    std::shared_ptr<const SafeRoot> resource_root;
+#endif
     mutable archive_residency::Cache archive{installed_rpk::member_count};
     std::unique_ptr<installed_stream::Bank<Handle>> stream_bank;
 
@@ -627,10 +651,23 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                     if (!is_rpk(i)) fail("invalid source identity for installed resources");
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
 #ifdef _WIN32
+                    candidate->resource_root = pinned;
                     // The retail catalog encounters Event and fpack after its first 32
                     // parents. Keep one pin for each distinct authenticated parent.
                     auto directories = std::make_shared<SafeRoot::Admission>(
                         SafeRoot::Admission::Source::retail_catalog);
+                    auto prepare = [pinned, directories](const char *name) {
+                        // Admission retains every parent pin for the legacy
+                        // fallback and its existing Windows lifetime contract.
+                        // It is the only traversal that needs to build this path.
+                        const auto path = fs::path(name).make_preferred();
+                        return [pinned, directories, path](installed_rpk::FileInfo &identity) {
+                            BY_HANDLE_FILE_INFORMATION observed{};
+                            auto file = pinned->catalog_file(path, *directories, observed);
+                            identity = rpk_identity(observed);
+                            return file;
+                        };
+                    };
                     auto open = [pinned, directories](const char *name, installed_rpk::FileInfo &identity) {
                         BY_HANDLE_FILE_INFORMATION observed{};
                         auto file = pinned->file(fs::path(name), nullptr, directories.get(), &observed);
@@ -651,7 +688,11 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
                     const auto started = std::chrono::steady_clock::now();
                     candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(
-                        root.file("boot.elf"), open, rpk_file_info, read_file, lanes);
+                        root.file("boot.elf"), open, rpk_file_info, read_file, lanes
+#ifdef _WIN32
+                        , prepare
+#endif
+                        );
                     std::fprintf(stderr, "[game-data] RPK admission members=%zu lanes=%zu ms=%.3f\n",
                         installed_rpk::member_count, lanes,
                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
@@ -812,6 +853,14 @@ void Layout::report_archive_stats() const {
         u(s.requests),u(s.hits),u(s.joined),u(s.loads),u(s.evictions),u(s.validation_failures),
         u(s.load_failures),u(s.read_bytes),s.resident_bytes,s.budget,
         ms(s.validate_ns),ms(s.read_ns),ms(s.revalidate_ns),ms(s.join_ns));
+#ifdef _WIN32
+    if (mount->resource_root) {
+        const auto opens = mount->resource_root->relative_stats();
+        std::fprintf(stderr,
+            "[rpk-open] relative_attempts=%llu relative_opened=%llu unsupported=%llu rejected=%llu\n",
+            u(opens.attempts), u(opens.opened), u(opens.unsupported), u(opens.rejected));
+    }
+#endif
 #endif
 }
 

@@ -214,6 +214,7 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
 GAME_DATA_NATIVE_SOURCES = {
     'native/at1_installed_rpk.hpp': 'native/at1_installed_rpk.hpp',
     'native/at1_installed_file_source.hpp': 'native/at1_installed_file_source.hpp',
+    'native/at1_relative_file_win32.hpp': 'native/at1_relative_file_win32.hpp',
     'native/at1_installed_stream.hpp': 'native/at1_installed_stream.hpp',
     'native/at1_game_data_layout.hpp': 'native/at1_game_data_layout.hpp',
     'native/at1_game_data_layout.cpp': 'native/at1_game_data_layout.cpp',
