@@ -51,6 +51,43 @@ struct Vtx {
 };
 static_assert(sizeof(Vtx) == 48);
 
+// Two exact quantized XY and color keys, followed by the immutable raster
+// attributes. Integer shader interpolation needs neither FP64 nor a new
+// descriptor set. A page is uploaded once per admitted source interval.
+struct EffectMorphVertex {
+    std::array<std::uint32_t,4> endpoints;
+    float z;
+    std::array<std::uint32_t,4> chart;
+    float s,t,q,fog;
+    std::uint32_t si;
+};
+static_assert(sizeof(EffectMorphVertex)==56);
+
+struct EffectPerspectiveVertex {
+    std::array<std::uint32_t,4> numerator;
+    float z;
+    std::array<std::uint32_t,4> chart;
+    float s,t,q,fog;
+    std::uint32_t si;
+    std::array<std::uint32_t,2> colors;
+    std::uint32_t weights;
+};
+static_assert(sizeof(EffectPerspectiveVertex)==68);
+
+struct EffectCameraVertex {
+    scene_source::Vector from,to;
+    std::array<std::uint32_t,4> chart;
+    std::array<std::uint32_t,2> colors;
+    std::array<float,3> st0,st1;
+    std::uint32_t fog_keys,si,mode;
+};
+static_assert(sizeof(EffectCameraVertex)==92);
+struct EffectCameraUniform {
+    scene_source::Matrix projector;
+    std::array<float,4> sample;
+};
+static_assert(sizeof(EffectCameraUniform)==80);
+
 // How one setup (one state of the chip's registers) is drawn by the card.
 enum Factor { kZero, kOne, kInvSrcA = 3 };
 extern bool g_native_color_state;
@@ -80,8 +117,12 @@ struct Look {
     bool ct24_sprite = false; // textured Screen color with no depth or coverage side effects
     bool ct24_depth_sprite = false; // writes sampled RGB and both flat depth representations
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
+    bool translated_effect = false; // selected direct draw, firstInstance carries a certified XY shift
+    bool morphed_effect = false; // selected direct draw, firstInstance carries a certified Q16 phase
+    bool perspective_effect = false; // rational homogeneous interpolation of the same Q16 phase
+    bool camera_effect = false; // resident local geometry and one sampled camera table index
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && ztest == o.ztest && mask == o.mask && scene_rgba8 == o.scene_rgba8 && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_sampling == o.surface_sampling;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && ztest == o.ztest && mask == o.mask && scene_rgba8 == o.scene_rgba8 && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_sampling == o.surface_sampling && translated_effect == o.translated_effect && morphed_effect == o.morphed_effect && perspective_effect == o.perspective_effect && camera_effect == o.camera_effect;
     }
 };
 
@@ -248,7 +289,7 @@ struct Gpu {
     At1VkPipelineLayout world_uv_pl{};
     At1VkComputePipeline world_uv_pipeline{};
     At1VkShaderModule render_module = nullptr;
-    At1VkShaderModule raster_utility_module{};
+    At1VkShaderModule raster_utility_module{},effect_projection_module{};
     At1VkDescriptorSetLayout scene_canvas_layout = nullptr;
     At1VkComputePipeline scene_canvas = nullptr;
     At1VkDescriptorSetLayout canvas_capture_layout{},canvas_replay_layout{};
@@ -278,7 +319,7 @@ At1VkBlendFactor factor_of(std::uint32_t f);
 
 inline std::uint64_t pipe_key(const Look &l, bool depth_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42) | (std::uint64_t(l.translated_effect)<<44) | (std::uint64_t(l.morphed_effect)<<45) | (std::uint64_t(l.perspective_effect)<<46) | (std::uint64_t(l.camera_effect)<<47);
 }
 
 inline bool writes_depth(const Look &l, bool depth_only) {
@@ -362,6 +403,41 @@ inline constexpr At1VkVertexAttribute world_index{At1VkTextureFormat_R32Uint,0,0
 inline constexpr At1VkVertexAttribute world_candidate{At1VkTextureFormat_R32Uint,0,1};
 inline constexpr At1VkVertexBufferLayout screen_stream{
     At1VkVertexStepMode_Vertex,sizeof(Vtx),std::size(screen_attributes),screen_attributes};
+inline constexpr At1VkVertexAttribute effect_morph_attributes[]{
+    {At1VkTextureFormat_RGBA32Uint, offsetof(EffectMorphVertex,endpoints),0},
+    {At1VkTextureFormat_R32Float, offsetof(EffectMorphVertex,z),1},
+    {At1VkTextureFormat_RGBA32Uint, offsetof(EffectMorphVertex,chart),2},
+    {At1VkTextureFormat_RGB32Float, offsetof(EffectMorphVertex,s),3},
+    {At1VkTextureFormat_R32Float, offsetof(EffectMorphVertex,fog),4},
+    {At1VkTextureFormat_R32Uint, offsetof(EffectMorphVertex,si),5},
+};
+inline constexpr At1VkVertexBufferLayout effect_morph_stream{
+    At1VkVertexStepMode_Vertex,sizeof(EffectMorphVertex),std::size(effect_morph_attributes),effect_morph_attributes};
+inline constexpr At1VkVertexAttribute effect_perspective_attributes[]{
+    {At1VkTextureFormat_RGBA32Uint, offsetof(EffectPerspectiveVertex,numerator),0},
+    {At1VkTextureFormat_R32Float, offsetof(EffectPerspectiveVertex,z),1},
+    {At1VkTextureFormat_RGBA32Uint, offsetof(EffectPerspectiveVertex,chart),2},
+    {At1VkTextureFormat_RGB32Float, offsetof(EffectPerspectiveVertex,s),3},
+    {At1VkTextureFormat_R32Float, offsetof(EffectPerspectiveVertex,fog),4},
+    {At1VkTextureFormat_R32Uint, offsetof(EffectPerspectiveVertex,si),5},
+    {At1VkTextureFormat_RG32Uint, offsetof(EffectPerspectiveVertex,colors),6},
+    {At1VkTextureFormat_R32Uint, offsetof(EffectPerspectiveVertex,weights),7},
+};
+inline constexpr At1VkVertexBufferLayout effect_perspective_stream{
+    At1VkVertexStepMode_Vertex,sizeof(EffectPerspectiveVertex),std::size(effect_perspective_attributes),effect_perspective_attributes};
+inline constexpr At1VkVertexAttribute effect_camera_attributes[]{
+    {At1VkTextureFormat_RGBA32Float,offsetof(EffectCameraVertex,from),0},
+    {At1VkTextureFormat_RGBA32Uint,offsetof(EffectCameraVertex,chart),1},
+    {At1VkTextureFormat_RG32Uint,offsetof(EffectCameraVertex,colors),2},
+    {At1VkTextureFormat_RGB32Float,offsetof(EffectCameraVertex,st0),3},
+    {At1VkTextureFormat_R32Uint,offsetof(EffectCameraVertex,fog_keys),4},
+    {At1VkTextureFormat_R32Uint,offsetof(EffectCameraVertex,si),5},
+    {At1VkTextureFormat_R32Uint,offsetof(EffectCameraVertex,mode),6},
+    {At1VkTextureFormat_RGBA32Float,offsetof(EffectCameraVertex,to),7},
+    {At1VkTextureFormat_RGB32Float,offsetof(EffectCameraVertex,st1),8},
+};
+inline constexpr At1VkVertexBufferLayout effect_camera_stream{
+    At1VkVertexStepMode_Vertex,sizeof(EffectCameraVertex),std::size(effect_camera_attributes),effect_camera_attributes};
 inline constexpr At1VkVertexBufferLayout world_stream{
     At1VkVertexStepMode_Vertex,sizeof(std::uint32_t),1,&world_index};
 
