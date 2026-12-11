@@ -419,7 +419,7 @@ void resolve_world_texture(const WorldInstance &node) {
     if (!material.routes.resolved) material.routes=world_material_routes(material);
     if(node.texture || !material.native_image || material.replacement)return;
     if (!material.texture) {
-        material.texture=native_texture_decoder.acquire(*material.native_image);
+        material.texture=native_texture_decoder.acquire(*material.native_image,nullptr,true);
         if (material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture) {
             auto words=material.setup;
             const auto alpha=material.texture->alpha;

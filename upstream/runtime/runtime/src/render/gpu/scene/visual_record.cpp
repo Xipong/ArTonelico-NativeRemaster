@@ -404,9 +404,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     auto &bindings=source_paint ? source_paint->bindings : paint ? paint->bindings : transient;
     if (!source_raster) bindings.use(geometry);
     const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth,At1VkTexture under=nullptr) -> At1VkDescriptorSet {
-        if (draw.material) return draw.material;
+        if (draw.material) {
+            if(draw.texture)draw.texture->use(encoder);
+            return draw.material;
+        }
         SceneBindingKey key{sb,LV.dummy_buf,view,
-            draw.texture ? native_texture_decoder.image(draw.texture) : LV.dummy_tex,
+            draw.texture ? native_texture_decoder.image(draw.texture,encoder) : LV.dummy_tex,
             native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
             draw.source ? draw.source : draw.self_source ? frozen_source : LV.dummy_tex,
             under ? under : destination ? color_snapshot : LV.dummy_tex,
@@ -882,7 +885,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto *over=std::get_if<Draw>(&actions[i+1]);
             const auto &a=sampled[n],&b=sampled[n+1];
             if (over && over->blends_previous_sprite && a.x==b.x && a.y==b.y && a.w==b.w && a.h==b.h) {
-                under=native_texture_decoder.image(std::get<Draw>(action).texture);
+                under=native_texture_decoder.image(std::get<Draw>(action).texture,encoder);
                 ++i;++n;
             }
         }

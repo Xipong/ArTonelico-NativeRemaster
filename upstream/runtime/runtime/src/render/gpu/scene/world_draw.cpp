@@ -303,10 +303,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool uniform_texel=node.material->uniform_texel_buffer && !node.sampled_surface &&
         node.sampled_texture()==node.material->texture;
     const auto setup_words=uniform_texel ? node.material->uniform_texel_words : node.material->setup_words;
+    const auto &image=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
+    if(image)image->use(encoder);
     SceneBindingKey key{(uniform_texel ? node.material->uniform_texel_buffer : node.material->buffer).get(),
         node.mesh->storage.get(),uniform.buffer,
-        node.material->replacement ? node.material->replacement->texture->texture :
-            node.sampled_texture() ? node.sampled_texture()->texture : LV.dummy_tex,
+        image ? image->texture : LV.dummy_tex,
         native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr),
         node.sampled_surface ? node.sampled_surface.color : LV.dummy_tex,
         LV.dummy_tex,look.live_exact_depth ? depth.integer : LV.dummy_depth,true,program_uniform.buffer,
