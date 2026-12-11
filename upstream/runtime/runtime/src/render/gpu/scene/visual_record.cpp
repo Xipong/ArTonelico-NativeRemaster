@@ -546,6 +546,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (patch.area()) {
             // The clipped Field seed supplies every plane inside its rectangle.
             // Only the remainder of the disturbed background needs the authored clear.
+            // Demand its exact attachment before clearing the complement, so
+            // that clear and the copy together initialize the entire raw image.
+            if(initial->exact && !replay_depth.integer && !replay_depth.allocate_integer(width,height))
+                throw std::runtime_error("Cannot allocate clipped output depth");
             const Box dirty=previous_suffix.value_or(Box{0,0,width,height});
             std::array<At1VkRect2D,4> rectangles;
             std::size_t count=0;
