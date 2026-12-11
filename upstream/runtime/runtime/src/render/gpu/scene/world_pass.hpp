@@ -108,10 +108,19 @@ private:
     // certify all its triangles on the CPU merely to discover that the rows
     // never recur. This bounded probation table owns no geometry or pages;
     // cold keys keep the ordinary GPU vertex route and cannot evict useful
-    // prepared rows. A hash collision can only admit extra preparation.
-    struct Observation { std::uint64_t hash{},recording{}; };
-    static constexpr unsigned observation_ways=4,observation_sets=256;
-    std::array<Observation,observation_ways*observation_sets> observations_{};
+    // prepared rows. All slots share one FIFO: a crowded hash bucket must
+    // not reject a recurring mesh forever while other buckets are empty.
+    // The intrusive index owns no allocations or geometry. A full hash
+    // collision can only admit extra preparation, never reuse another key.
+    struct Observation {
+        std::uint64_t hash{},recording{};
+        Index previous=none,next=none;
+    };
+    std::array<Observation,capacity> observations_{};
+    std::array<Index,capacity> observation_buckets_=[] {
+        std::array<Index,capacity> heads;heads.fill(none);return heads;
+    }();
+    Index next_observation_{};
     std::unique_ptr<Entry[]> entries_;
     std::array<Index,bucket_count> buckets_;
     Index free_{},newest_=none,oldest_=none;
@@ -120,18 +129,27 @@ private:
     static Index bucket(std::uint64_t hash) { return (hash^(hash>>32))%bucket_count; }
     bool recurring(std::uint64_t hash,std::uint64_t recording) {
         assert(recording);
-        auto *set=observations_.data()+((hash^(hash>>32))%observation_sets)*observation_ways;
-        auto *oldest=set;
-        for(unsigned i=0;i<observation_ways;++i) {
-            auto &seen=set[i];
-            if(seen.recording && seen.hash==hash) {
+        const auto head=(hash^(hash>>32))%observation_buckets_.size();
+        for(auto index=observation_buckets_[head];index!=none;index=observations_[index].next) {
+            auto &seen=observations_[index];
+            if(seen.hash==hash) {
                 const bool repeated=seen.recording!=recording;
                 seen.recording=recording;
                 return repeated;
             }
-            if(seen.recording<oldest->recording)oldest=&seen;
         }
-        *oldest={hash,recording};
+        const auto index=next_observation_;
+        next_observation_=(index+1)%observations_.size();
+        auto &slot=observations_[index];
+        if(slot.recording) {
+            const auto prior=(slot.hash^(slot.hash>>32))%observation_buckets_.size();
+            if(slot.previous!=none)observations_[slot.previous].next=slot.next;
+            else observation_buckets_[prior]=slot.next;
+            if(slot.next!=none)observations_[slot.next].previous=slot.previous;
+        }
+        slot={hash,recording,none,observation_buckets_[head]};
+        if(slot.next!=none)observations_[slot.next].previous=index;
+        observation_buckets_[head]=index;
         return false;
     }
     void unlink_recent(Index index) {

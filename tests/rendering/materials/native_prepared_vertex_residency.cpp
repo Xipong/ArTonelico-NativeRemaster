@@ -401,10 +401,25 @@ int main() try {
     std::array<Pixels,cohort_phases> expected_cohort;
     std::array<unsigned,cohort_phases> cohort_calls{};
     for(unsigned phase=0;phase<cohort_phases;++phase)expected_cohort[phase]=cycle(phase,true).pixels;
-    for(unsigned phase=0;phase<cohort_phases;++phase)
-        for(const auto &member:cohort) {
-            observe(*member,phase*16);
-            observe(*member,phase*16);
+    // Observe complete source frames before the camera returns. Adjacent
+    // per-mesh duplicates hide probation collisions between other meshes and
+    // phases, even when the complete recurring working set fits the cache.
+    for(unsigned observation=0;observation<2;++observation)
+        for(unsigned phase=0;phase<cohort_phases;++phase) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            {
+                VisualWorldUploads uploads(g_device,encoder,0);
+                const auto view=program(phase*16);
+                for(const auto &member:cohort) {
+                    const auto rows=uploads.prepare_vertices(*member,view.camera,view,
+                        member->material->setup_words,member->material->setup.data(),false);
+                    need(bool(rows)==bool(observation),
+                         "every mesh in a recurring source frame is admitted on its second camera observation");
+                }
+                need(uploads.finish() && uploads.vertices.copy_bytes()==0,
+                     "probation retains CPU recipes without publishing speculative GPU rows");
+            }
+            at1VkEncoderRelease(encoder);
         }
     need(expected_cohort[0].color!=expected_cohort[1].color && expected_cohort[1].color!=expected_cohort[2].color,
          "the recurring camera charts actually change visible pixels");
