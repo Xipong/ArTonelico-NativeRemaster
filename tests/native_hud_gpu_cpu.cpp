@@ -141,6 +141,31 @@ void original_material() {
     s.ctx[0].tex0&=~(1ull<<34);check(draw(s,tinted,p),"RGB decal refused");
     check(last().pixels[0]==0x80603020u,"decal without TCC changed vertex alpha");
 }
+void retained_material_compilation() {
+    begin("native HUD consumes retained raster operands across source publication changes");
+    reset();upload_original();
+    const auto p=pair();auto s=state();const auto v=vertices(p);
+    check(draw(s,v,p),"first HUD material admission failed");
+    const auto retained=boundary::accepted;
+    const auto before=g_material_programs.work();
+    for(unsigned i=0;i<8;++i) {
+        ++ps2::renderer::g_setup_generation;
+        s.ctx[1].test=i;s.ctx[1].tex0=std::uint64_t(i)<<20;
+        check(draw(s,v,p),"unrelated material context refused a valid HUD image");
+        check(last().pixels==retained.images.back().pixels,"unrelated context changed the consumed HUD pixels");
+    }
+    upload_original(Pixels(32,0x80112233));
+    ++ps2::renderer::g_setup_generation;
+    check(draw(s,v,p) && last().pixels[0]==0xff112233,
+          "retained compilation hid the newly published image revision");
+    const auto after=g_material_programs.work();
+    check(after.compiled==before.compiled && after.reused>=before.reused+9,
+          "new image or unrelated context rebuilt unchanged raster operands");
+    const auto original=source_pixels();
+    for(unsigned i=0;i<original.size();++i)
+        check(retained.images.back().pixels[i]==at1::hud_canvas::conventional_alpha(original[i]),
+              "later source publication rewrote a previously encoded HUD packet");
+}
 void native_image_material() {
     begin("source-owned HUD images sharing the same TEX0");reset();
     const auto source=ps2::at1_tim2_transfer::kNativeSourceBit|17u;
@@ -743,7 +768,7 @@ int main(int argc,char **argv) {
             return 0;
         }
         if(argc!=1)throw std::runtime_error("unknown native HUD fixture mode");
-        fixture::party_status_shared_owner();fixture::original_material();fixture::native_image_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
+        fixture::party_status_shared_owner();fixture::original_material();fixture::retained_material_compilation();fixture::native_image_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::caption_override_priority();fixture::source_artwork_formats();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<"\n";

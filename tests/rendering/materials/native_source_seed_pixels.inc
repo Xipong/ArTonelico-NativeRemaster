@@ -114,8 +114,8 @@ void source_seed_receipt() {
         need(physical.color[margin]==(boundary==Boundary::revision ? revised : original),
              "physical seed reuse preserves the untouched background generation");
         if(boundary==Boundary::independent) {
-            need(std::ranges::all_of(physical.exact,[](unsigned value){return value==independent_raw;}) &&
-                 std::ranges::all_of(physical.depth,[](float value){return value==independent_float;}),
+            need(std::ranges::all_of(physical.exact,[=](unsigned value){return value==independent_raw;}) &&
+                 std::ranges::all_of(physical.depth,[=](float value){return value==independent_float;}),
                  "in-place seed consumption preserves independent raw bits and fractional D32");
         } else {
             const auto background_z=boundary==Boundary::revision ? revised_z : seed_z;
@@ -133,7 +133,7 @@ void source_seed_receipt() {
                 need(scene->record_at(scene->source_time_ns,encoder,*target),"replay seeded World on an independent visual output");
             });
             need(replay.image_copies>=seed_planes,"independent visual output must restore the immutable seed");
-            auto &depth=*LV.replay_scratch.planes->depth_owner;
+            auto &depth=*visual_target_planes(*target)->depth_owner;
             depth.ensure_integer(encoder,width,height,output->depth);
             const auto visual_pixels=read(encoder,output->color,output->depth,width,height,depth.integer);
             scene->recording_submitted(*target);

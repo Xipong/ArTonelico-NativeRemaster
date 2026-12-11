@@ -60,6 +60,25 @@ struct VisualReuse {
 class VisualScene {
 public:
     using Lease = std::shared_ptr<const VisualScene>;
+    // One output decision owns one numerical observation. Exact-image probes
+    // and a subsequent recording consume it together; an independent output,
+    // even at the same timestamp, must observe newly published coefficients.
+    class Sample {
+    public:
+        struct Work {
+            std::uint64_t world_requests{},world_evaluations{},model_requests{},model_evaluations{},retained_worlds{};
+            std::uint64_t effect_requests{},effect_evaluations{};
+        };
+        explicit Sample(std::int64_t time):time_ns(time) {}
+        const std::int64_t time_ns;
+        virtual std::optional<VisualReuse> reuse_recording(const VisualScene &,const VisualTarget &) const=0;
+        virtual bool record_at(At1VkEncoder,const VisualTarget &) const=0;
+        virtual bool record_over(const VisualScene &,At1VkEncoder,const VisualTarget &) const=0;
+        virtual Work work() const noexcept {return {};}
+        virtual ~Sample()=default;
+    };
+    // The caller retains this scene for the entire sample decision.
+    virtual std::unique_ptr<Sample> sample_at(std::int64_t game_time_ns) const;
     virtual bool record_at(std::int64_t game_time_ns, At1VkEncoder, const VisualTarget &) const = 0;
     // Half-open raster rectangle (x, y, width, height). RGB outside it is
     // exactly zero for this recording. An empty rectangle certifies all black.
@@ -84,6 +103,26 @@ public:
     virtual std::optional<std::array<std::uint32_t,4>> changed_bounds(const VisualTarget &) const noexcept { return {}; }
     virtual ~VisualScene() = default;
 };
+
+inline std::unique_ptr<VisualScene::Sample> VisualScene::sample_at(std::int64_t time) const {
+    // Producers without dynamic scene operands keep the same public record
+    // contract. The retained World implementation supplies a lazy evaluator.
+    class Direct final : public Sample {
+        const VisualScene &scene_;
+    public:
+        Direct(const VisualScene &scene,std::int64_t time):Sample(time),scene_(scene) {}
+        std::optional<VisualReuse> reuse_recording(const VisualScene &previous,const VisualTarget &target) const override {
+            return scene_.reuse_recording(previous,target,time_ns);
+        }
+        bool record_at(At1VkEncoder encoder,const VisualTarget &target) const override {
+            return scene_.record_at(time_ns,encoder,target);
+        }
+        bool record_over(const VisualScene &previous,At1VkEncoder encoder,const VisualTarget &target) const override {
+            return scene_.record_over(previous,time_ns,encoder,target);
+        }
+    };
+    return std::make_unique<Direct>(*this,time);
+}
 
 struct VisualFence {
     std::uint64_t epoch{}, index{};

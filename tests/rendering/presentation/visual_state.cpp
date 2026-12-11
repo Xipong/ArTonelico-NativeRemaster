@@ -276,7 +276,113 @@ static void sampled_pose_ownership() {
     assert(sampled.camera==view);
 }
 
+static void shared_draw_observation() {
+    visual_state::SceneSampler sampler;
+    auto author=object(0),parent=object(10);
+    WorldSample pose;
+    unsigned evaluations=0;
+    const auto observe=[&](const WorldDraw *placement,std::int64_t time,bool retain) {
+        visual_state::active_scene_sampler->sample_draw(pose,author,placement,time,retain,[&] {
+            ++evaluations;
+            pose=WorldSample(author,placement ? placement->source.camera : author.source.camera);
+            visual_state::evaluate_into(pose,author,{0,time},placement);
+        });
+    };
+    {
+        visual_state::SceneSampleScope output(&sampler);
+        observe(nullptr,10,true);
+        const auto first=pose;
+        { // Reuse and recording enter nested scopes for the same output.
+            visual_state::SceneSampleScope recording;
+            observe(nullptr,10,false);
+            assert(evaluations==1 && pose.model==first.model && pose.camera.sample==first.camera.sample);
+            observe(&parent,10,true);
+            assert(evaluations==2 && pose.camera.sample==parent.source.camera.sample);
+            observe(&parent,20,false);
+            assert(evaluations==3);
+        }
+        { // A physical source is independent of the current visual sample.
+            visual_state::SceneSampleScope physical(nullptr,false);
+            observe(&parent,10,false);
+            assert(evaluations==4);
+        }
+        observe(&parent,10,false);
+        assert(evaluations==4);
+    }
+    {
+        // A new publication at the same timestamp must reacquire its owners.
+        author.model[3][0]=123.f;
+        visual_state::SceneSampleScope next(&sampler);
+        observe(&parent,10,false);
+        assert(evaluations==5 && pose.model[3][0]==123.f);
+        observe(&parent,10,false);
+        assert(evaluations==6); // recorder-only draws never allocate a cache entry
+    }
+}
+
+static void shared_world_observation() {
+    struct CountedModel final : visual_state::ObjectSegment {
+        float offset;
+        mutable unsigned reads{};
+        explicit CountedModel(float x):ObjectSegment({1,0},{1,100},false,model),offset(x) {}
+        void sample(WorldPose &pose,std::int64_t time) const noexcept override {
+            ++reads;
+            pose.model=identity;pose.model[3][0]=offset+float(time)*.25f;
+        }
+    };
+    const auto first=std::make_shared<CountedModel>(2),next=std::make_shared<CountedModel>(10);
+    const auto state=[](const auto &segment) {
+        return std::make_shared<const VisualWorldState>(VisualWorldState{
+            {1,100},std::make_shared<const visual_state::ObjectCurve>(segment,nullptr),{},{}});
+    };
+    auto channel=std::make_shared<VisualWorldChannel>();
+    auto source=object(0);
+    source.visual=state(first);source.visual_updates=channel;
+    channel->publish(source.visual);
+    visual_state::WorldObservation visual,physical;
+    visual_state::SceneSampler sampler;
+    const VisualTime time{1,40};
+    const auto read=[&](auto &observation) {return observation.read(source,source.source.camera,time);};
+    {
+        visual_state::SceneSampleScope output(&sampler);
+        const auto candidate=read(visual);
+        assert(candidate.refreshed);close(candidate.value.model[3][0],12);
+        channel->publish(state(next));
+        {
+            // Reuse, prefix selection and recording inherit this observation.
+            visual_state::SceneSampleScope recording;
+            const auto encoded=read(visual);
+            assert(!encoded.refreshed && &encoded.value==&candidate.value);
+            close(encoded.value.model[3][0],12);
+            assert(first->reads==1 && next->reads==0);
+        }
+        {
+            visual_state::SceneSampleScope source_read(nullptr,false,{}, {},40,visual_state::SceneHistory::authored);
+            close(read(physical).value.model[3][0],12);
+        }
+        assert(!read(visual).refreshed);
+        close(read(visual).value.model[3][0],12);
+    }
+    {
+        // Same requested time in a new output observes the new publication.
+        visual_state::SceneSampleScope output(&sampler);
+        const auto changed=read(visual);
+        assert(changed.refreshed);close(changed.value.model[3][0],20);
+        assert(next->reads==1);
+        close(visual.read(source,source.source.camera,{1,80}).value.model[3][0],30);
+        assert(next->reads==2);
+        visual.invalidate();
+        assert(visual.read(source,source.source.camera,{1,80}).refreshed);
+        assert(next->reads==3);
+    }
+    // Standalone calls have no output observation to certify a cached value.
+    assert(read(visual).refreshed && read(visual).refreshed);
+    close(read(visual).value.model[3][0],20);
+}
+
 int main() {
+    shared_draw_observation();
+    shared_world_observation();
     sampled_pose_ownership();
     authored_camera_reads();
     independent_scene_readers();
@@ -520,6 +626,8 @@ int main() {
         };
         visual_state::SceneSampler sampler;
         publish(2);
+        draw.visual=local->lease();
+        draw.placement_visual=parent->lease();
         {
             visual_state::SceneSampleScope output(&sampler);
             expect(2);
@@ -533,6 +641,36 @@ int main() {
         {
             visual_state::SceneSampleScope output(&sampler);
             expect(10);
+        }
+        // A lazy execution leaves no ambient sampling scope between a
+        // preflight and its eventual recording. Resume the exact pinned
+        // observations after unrelated work and a same-timestamp edit.
+        sampler.begin({},time.time_ns,visual_state::SceneHistory::visual);
+        {
+            visual_state::SceneSampleScope preflight(sampler);
+            expect(10);
+        }
+        publish(18);
+        {
+            visual_state::SceneSampleScope unrelated;
+            expect(18);
+        }
+        try {
+            visual_state::SceneSampleScope resumed(sampler);
+            expect(10);
+            {
+                visual_state::SceneSampleScope authored(nullptr,false,{}, {},time.time_ns,
+                    visual_state::SceneHistory::authored);
+                expect(2);
+            }
+            expect(10);
+            throw 7; // abandoning a recording restores the surrounding scope
+        } catch(int value) {assert(value==7);}
+        assert(!visual_state::active_scene_sampler);
+        sampler.begin({},time.time_ns,visual_state::SceneHistory::visual);
+        {
+            visual_state::SceneSampleScope next(sampler);
+            expect(18);
         }
     }
 
@@ -719,12 +857,12 @@ int main() {
         const Basis basis{identity[0],identity[1],identity[2]};
         auto aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
         assert(aperture);
-        assert((room.visible_mask(*aperture)==std::vector<std::uint8_t>{1,0}));
+        assert((*room.sample(*aperture)==std::vector<std::uint8_t>{1,0}));
         view.view[3][0]=-680;
         aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
         assert(aperture);
-        assert((room.visible_mask(*aperture)==std::vector<std::uint8_t>{0,1}));
-        assert(RoomVisibility({}).visible_mask(*aperture).empty());
+        assert((*room.sample(*aperture)==std::vector<std::uint8_t>{0,1}));
+        assert(RoomVisibility({}).sample(*aperture)->empty());
         // A padded last subtree is wholly inside, while an uncertifiable
         // sibling must not hide a small child that can still be rejected.
         view.view=identity;
@@ -735,7 +873,7 @@ int main() {
         unknown.anchor[3]=0;
         upper.anchor={320,-10,0,1};
         edge.anchor={640.25f,224,0,1};
-        assert((RoomVisibility({huge,right,unknown,upper,edge,left,left}).visible_mask(*aperture)==
+        assert((*RoomVisibility({huge,right,unknown,upper,edge,left,left}).sample(*aperture)==
                 std::vector<std::uint8_t>{1,0,1,0,1,1,1}));
     }
 

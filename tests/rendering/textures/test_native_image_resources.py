@@ -12,6 +12,6 @@ native_images = NativeProgram(
 
 
 @pytest.mark.parametrize("case", ["lifetime", "padding", "direct-colors", "palette-inheritance", "indexed-colors", "invalidity",
-                                  "ordered-upload"])
+                                  "ordered-upload", "publication-receipts"])
 def test_native_image_result(native_images, case):
     run_native(native_images, case, expect=(f'PASS {case}',))

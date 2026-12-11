@@ -45,11 +45,11 @@ impl ComputeBindings {
             }
         }
         if changed {
-            encoder.emit(Command::Pipeline(vk::PipelineBindPoint::COMPUTE, pipeline.raw,
-                pipeline.profile_label.clone()));
-            encoder.keep(Keep::Compute(pipeline.clone()));
+            if encoder.emit(Command::Compute(pipeline.clone())) {
+                encoder.keep(Keep::Compute(pipeline.clone()));
+            }
         }
-        bind_sets(encoder, vk::PipelineBindPoint::COMPUTE, pipeline.layout.raw, &mut self.sets, dirty);
+        bind_sets(encoder, vk::PipelineBindPoint::COMPUTE, &pipeline.layout, &mut self.sets, dirty);
         encoder.emit(Command::Dispatch(dispatch.workgroups));
     }
 }

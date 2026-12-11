@@ -118,6 +118,7 @@ struct Readback {
     struct BucketRange {
         unsigned count, candidates;
         std::uint64_t count_offset, roster_offset;
+        unsigned block{};
     };
     std::shared_ptr<Frame> frame;
     std::vector<BucketRange> ranges;
@@ -187,7 +188,7 @@ class Pending {
                         std::fprintf(stderr,
                             "[draw-indirect-bucket] route=%s source=%llu next=%llu serial=%llu flush=%u block=%u "
                             "bucket=%u visible=%u draws=%u first_candidate=%u visible_candidates=%s\n",
-                            id.route,number(id.source),number(id.next),number(id.serial),item->flush,block,bucket,
+                            id.route,number(id.source),number(id.next),number(id.serial),item->flush,range.block,bucket,
                             visible,draws,first,visible ? candidates.data() : "-");
                     }
                 }

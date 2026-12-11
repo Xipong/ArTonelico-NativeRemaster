@@ -115,6 +115,9 @@ struct Stats {
     // Completed serializations of an owned pixel region for an external filename.
     std::uint64_t streamed = 0, queue_full = 0, pixel_digest_scans = 0;
     std::uint64_t source_shape_filtered = 0; // no compatible filename or AssetId of this shape
+    // Publication observations do not acquire another shared owner while the
+    // same catalog remains current. Null publications acquire no catalog.
+    std::uint64_t source_observations = 0, source_acquisitions = 0;
     std::size_t cachebytes = 0; // resident payload bytes, not the sum over logical keys
 };
 std::string normalize_name(const std::string &name); // empty for unsupported/malformed base names
@@ -147,11 +150,15 @@ public:
     bool enabled() const { return enabled_; }
     bool source_keys() const { return overrides_.source_keys(); }
     // A compatible filename must match the source format and dimensions.
-    // AssetId filenames instead require a match against authored content.
+    // AssetId filenames instead require a match against authored content in
+    // the bound catalog. Refresh that publication before asking this question.
     bool may_replace(std::uint64_t tex0) const {
-        return enabled_ && (source_keys() || overrides_.may_have_compatible_key(tex0));
+        return enabled_ && (may_have_source_override(tex0) || overrides_.may_have_compatible_key(tex0));
     }
     void bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>);
+    // Poll the publication identity, retaining the already admitted catalog
+    // without another shared-owner acquisition while the mount is unchanged.
+    void refresh_sources();
     SourceMatch source_match_native(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::uint64_t generation() const { return generation_; }
     void reset(); // Drop selections tied to a previous source registry.
@@ -299,6 +306,7 @@ private:
     std::uint64_t payload_revision_ = 0;
     std::unique_ptr<Worker> worker_;
     std::shared_ptr<const at1::resources::SourceCatalog> source_catalog_;
+    ps2::PublishedLease<at1::resources::SourceCatalog>::Observer source_observer_;
     struct Tim2Candidate {
         const at1::resources::SourceAsset *asset;
         std::span<const std::uint8_t> image, clut;

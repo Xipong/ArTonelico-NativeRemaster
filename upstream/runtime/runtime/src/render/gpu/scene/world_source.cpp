@@ -2,6 +2,66 @@
 #include "source.hpp"
 
 namespace ps2::renderer::gpu::hw {
+namespace live {
+
+struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstancePool> {
+    static constexpr std::size_t capacity=8;
+    std::mutex mutex;
+    std::array<std::unique_ptr<WorldInstance>,capacity> idle;
+    std::size_t count{};
+    std::uint64_t resource{},generation{};
+
+    void recycle(std::unique_ptr<WorldInstance> instance,std::uint64_t lease_generation) noexcept {
+        {
+            const std::lock_guard lock(mutex);
+            if(lease_generation==generation && count<idle.size())idle[count++]=std::move(instance);
+        }
+        // Resource owners can release other scene leases. Destruction must
+        // happen outside the stash lock, including full/retired returns.
+    }
+
+    std::pair<std::shared_ptr<WorldInstance>,bool> acquire(std::uint64_t selected_resource) {
+        std::unique_ptr<WorldInstance> instance;
+        std::uint64_t lease_generation;
+        {
+            const std::lock_guard lock(mutex);
+            // Only the current resource can return a live publication. A
+            // replacement starts a new return lifetime before any old range
+            // can retire, without invalidating unrelated instance pools.
+            if(resource!=selected_resource) {resource=selected_resource;++generation;}
+            lease_generation=generation;
+            if(count)instance=std::move(idle[--count]);
+        }
+        const bool reused=bool(instance);
+        if(!instance)instance=std::make_unique<WorldInstance>();
+        auto release=[pool=weak_from_this(),lease_generation](WorldInstance *value) noexcept {
+            if(const auto owner=pool.lock())owner->recycle(std::unique_ptr<WorldInstance>(value),lease_generation);
+            else delete value;
+        };
+        return {std::shared_ptr<WorldInstance>(instance.release(),std::move(release)),reused};
+    }
+
+    void retire_range(std::uint32_t begin,std::uint64_t end) {
+        std::array<std::unique_ptr<WorldInstance>,capacity> retired;
+        std::size_t retired_count{};
+        {
+            const std::lock_guard lock(mutex);
+            // Replaced resources already have obsolete return lifetimes.
+            // Retirement of another instance must not turn this instance's
+            // entire live backlog into cold allocations.
+            const auto selected=std::uint32_t(resource);
+            if(selected>=begin && std::uint64_t(selected)<end)++generation;
+            for(std::size_t i=0;i<count;) {
+                const auto address=std::uint32_t(idle[i]->source.object.resource);
+                if(address<begin || std::uint64_t(address)>=end) {++i;continue;}
+                retired[retired_count++]=std::move(idle[i]);
+                if(i!=--count)idle[i]=std::move(idle[count]);
+            }
+        }
+    }
+};
+
+} // namespace live
 namespace internal {
 
 std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::WorldMaterialWords &words) {
@@ -53,7 +113,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     const auto &object=draw.object;
     const auto &pose=sample.pose;
     const auto &camera=sample.camera;
-    const bool uses_prefix=prefix && prefix->storage;
+    const bool uses_prefix=prefix && prefix->present();
     live::WorldDrawParameters state;
     state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
     state.model=pose.model;
@@ -82,8 +142,8 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={pose.fog/255.f,float(target.w),extend ? float(sample.author.panorama_edge) : 0.f};
     state.source_count=mesh.source_count;
-    if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
-    state.floor_info[3]=mesh.local_words;
+    // GPU addresses are bound only when this state is uploaded. CPU proofs
+    // and pose caches must not depend on whether another frame admitted it.
     // These are properties of the immutable local pose, not of its camera.
     // Camera motion therefore never invalidates this certification or slice.
     if(!object.program && object.space!=scene_source::WorldSpace::particle && !extend && !pose.floor_plane_count) {
@@ -382,6 +442,67 @@ live::WorldParameters upload_world_model(const live::WorldModelUniform &state) {
     return {slice,live::SceneBuffer(slice.buffer,[](At1VkBuffer buffer){at1VkBufferRelease(buffer);})};
 }
 
+NativeBufferSlice world_source_program(const live::WorldInstance &node,const live::WorldModelUniform &state) {
+    // UV numbers may contain an encoder's dynamic offset even when their
+    // current bytes equal the source. Never publish that binding as resident.
+    if (!node.program || (node.source.object.program && node.source.object.program->uv) ||
+        (&state!=&node.program->state && state!=node.program->state)) return {};
+    if (!node.program->uniform) node.program->uniform=upload_world_model(node.program->state);
+    return node.program->uniform.slice;
+}
+
+std::shared_ptr<const live::WorldProgram> source_world_program(const scene_source::WorldDraw &source,
+        const std::shared_ptr<const live::WorldProgram> &prior) {
+    using namespace live;
+    if(!source.program) {
+        if(!field_model_parameters)field_model_parameters=std::make_shared<const WorldProgram>(WorldModelUniform{});
+        return field_model_parameters;
+    }
+    // Consecutive parts of one authored model share its coefficients and
+    // camera. Expand that immutable value once, then let all parts retain the
+    // same late-uploaded slice. Weak owners cannot keep an old scene alive.
+    // UV values can change behind their source lease and still evaluate at
+    // every publication. A virtual joint is observed before cache lookup, so
+    // even a revised numeric normal cannot reuse a stale program.
+    struct Recent {
+        At1VkDevice device{};
+        std::weak_ptr<const scene_source::WorldModelState> author;
+        const scene_source::WorldModelState *identity{};
+        std::weak_ptr<const WorldProgram> value;
+        WorldCameraUniform camera;
+        scene_source::Matrix normal;
+        scene_source::Vector eye{};
+        bool camera_driven{};
+    };
+    static Recent recent;
+    const auto &author=source.program;
+    const auto &camera=source.source.camera;
+    const bool immutable=!author->uv;
+    const auto *normal=author->joint ? &author->normal_matrix() : nullptr;
+    const bool camera_driven=source.has_visual_camera();
+    const bool eye=camera_driven && (author->program==3 || author->program==4);
+    if(immutable && recent.device==LV.ctx.device && recent.identity==author.get() &&
+       !recent.author.owner_before(author) && !author.owner_before(recent.author) &&
+       recent.camera_driven==camera_driven &&
+       (!normal || !std::memcmp(&recent.normal,normal,sizeof(*normal))) &&
+       (!camera_driven || (!std::memcmp(&recent.camera.view,&camera.view,sizeof(camera.view)) &&
+                          !std::memcmp(&recent.camera.projection,&camera.projection,sizeof(camera.projection)))) &&
+       (!eye || !std::memcmp(&recent.eye,&camera.eye,sizeof(camera.eye)))) {
+        if(auto value=recent.value.lock())return value;
+    }
+    scene_source::WorldModelSample sample{source,camera};sample.normal=normal;
+    const auto state=world_model_uniform(sample);
+    auto value=prior && prior->state==state ? prior : std::make_shared<const WorldProgram>(state);
+    if(immutable) {
+        recent.device=LV.ctx.device;recent.author=author;recent.identity=author.get();recent.value=value;
+        recent.camera_driven=camera_driven;
+        if(normal)recent.normal=*normal;
+        if(camera_driven)recent.camera={camera.view,camera.projection};
+        if(eye)recent.eye=camera.eye;
+    }
+    return value;
+}
+
 std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw) {
     using namespace live;
     const auto &source=draw.replacement;
@@ -405,34 +526,8 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
     auto image=std::make_shared<WorldImage>();
     image->source=source;
     image->exact_alpha=key.exact_alpha;
-    image->texture=native_texture_decoder.acquire_replacement(source.image,key.exact_alpha,nullptr,true);
     LV.world_images.emplace(key,image);
     return image;
-}
-
-std::shared_ptr<const live::WorldMesh> retain_world_mesh(
-        const std::shared_ptr<const scene_source::WorldGeometry> &source,WorldMeshPack &&packed,
-        const live::SceneBuffer &storage,std::uint32_t first_word) {
-    using namespace live;
-    auto mesh=std::make_shared<WorldMesh>();
-    static_cast<WorldMeshTraits &>(*mesh)=packed.traits;
-    mesh->source=source;
-    mesh->line_clip=WorldLineClip(*source);
-    mesh->storage=storage;
-    mesh->local_words=first_word;
-    mesh->count=packed.vertex_count();
-    mesh->rigid_ordinals=std::move(packed).take_rigid_ordinals();
-    const auto pattern=world_index_pattern(source->topology);
-    auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
-    if (mesh->count>stream.capacity) {
-        const auto capacity=std::bit_ceil(mesh->count);
-        std::vector<std::uint32_t> indices(capacity);
-        for (unsigned i=0;i<capacity;++i) indices[i]=world_source_index(pattern,i);
-        stream.buffer=resident_buffer(std::span<const std::uint32_t>(indices),At1VkBufferUsage_Vertex,"world topology indices");
-        stream.capacity=capacity;
-    }
-    mesh->indices=stream.buffer;
-    return mesh;
 }
 
 std::shared_ptr<const live::WorldMesh> resident_mesh(
@@ -441,13 +536,57 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(
     if(!geometry || !scene_source::valid_lease(*geometry))
         throw std::runtime_error("Invalid resident World geometry lease");
     const tail_trace::Scope prepare("world-mesh-prepare",tail_trace::source_frame+1,geometry->count);
-    WorldMeshPack packed(*geometry);
-    world_geometry_pages.make_room(LV.ctx.device,packed.size());
-    const auto reservation=world_geometry_pages.reserve(packed.size());
-    packed.pack(reservation.words);
-    return retain_world_mesh(geometry,std::move(packed),reservation.storage,reservation.first_word);
+    auto mesh=std::make_shared<WorldMesh>();
+    mesh->source=geometry;
+    mesh->line_clip=WorldLineClip(*geometry);
+    mesh->packing=std::make_unique<WorldMeshPack>(*geometry);
+    static_cast<WorldMeshTraits &>(*mesh)=mesh->packing->traits;
+    mesh->count=mesh->packing->vertex_count();
+    return mesh;
+}
+
+void admit_world_geometry(const live::WorldInstance &node,At1VkEncoder encoder) {
+    node.mesh->admit(live::LV.ctx.device,encoder);
+    if(node.skin_prefix)node.skin_prefix->admit(live::LV.ctx.device,encoder);
+}
+
+live::WorldUniform bind_world_geometry(live::WorldUniform state,const live::WorldInstance &node) {
+    state.floor_info[3]=node.mesh->local_words;
+    // The same word carries Qmap constant RGBA or clipped-floor vertices on
+    // those routes. Only the skinned model interprets it as a prefix offset.
+    if((unsigned(state.xy_kind[2])&2u) && !state.floor_info[0]) {
+        assert(node.skin_prefix && node.skin_prefix->storage);
+        state.floor_info[2]=node.skin_prefix->first_vec4;
+    }
+    return state;
 }
 } // namespace internal
+
+void live::WorldMesh::admit(At1VkDevice device,At1VkEncoder encoder,bool raster) const {
+    if(!storage) {
+        world_geometry_pages.make_room(device,packing->size());
+        auto reservation=world_geometry_pages.reserve(packing->size());
+        packing->pack(reservation.words);
+        local_words=reservation.first_word;
+        initialization=std::move(reservation.initialization);
+        storage=std::move(reservation.storage);
+    }
+    WorldGeometryReads::use(initialization,encoder);
+    if(raster && !indices) {
+        const auto pattern=world_index_pattern(source->topology);
+        auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
+        if(count>stream.capacity) {
+            const auto capacity=std::bit_ceil(count);
+            std::vector<std::uint32_t> values(capacity);
+            for(unsigned i=0;i<capacity;++i)values[i]=world_source_index(pattern,i);
+            auto buffer=internal::resident_buffer(std::span<const std::uint32_t>(values),
+                At1VkBufferUsage_Vertex,"world topology indices");
+            stream.buffer=std::move(buffer);
+            stream.capacity=capacity;
+        }
+        indices=stream.buffer;
+    }
+}
 
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue> value) {
     if(!value)throw std::runtime_error("Missing native UV value");
@@ -484,14 +623,10 @@ void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_sour
         return (address>=begin && std::uint64_t(address)<end) ||
             (instance>=begin && std::uint64_t(instance)<end);
     });
-    // The current instance may already name a replacement resource while a
-    // captured older publication still owns the retired one. Release only
-    // this cache's lease; its retained readers keep the old pose intact.
+    // Drop retired idle resources and reject later returns from the old
+    // lifetime. Captured readers keep their independent immutable leases.
     for(auto &[key,state]:live::LV.world_states)
-        std::erase_if(state.instances,[=](const auto &instance) {
-            const auto address=std::uint32_t(instance->source.object.resource);
-            return address>=begin && std::uint64_t(address)<end;
-        });
+        if(state.instances)state.instances->retire_range(begin,end);
 }
 
 void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
@@ -533,15 +668,20 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
     const auto &old=node.source;
     const auto &p=old.object,&q=draw.object;
     const auto &c=p.source.camera,&d=q.source.camera;
+    const bool camera=c.identity==d.identity && c.generation==d.generation && bool(c.sample)==bool(d.sample) &&
+        same(c.view,d.view) && same(c.projection,d.projection) && same(c.axes,d.axes) &&
+        same(c.eye,d.eye) && same(c.bias_zoom,d.bias_zoom);
     const bool pose=same(static_cast<const scene_source::WorldPose &>(p),static_cast<const scene_source::WorldPose &>(q)) &&
         p.program==q.program && p.actor_opacity==q.actor_opacity && p.actor_local_revision==q.actor_local_revision &&
         p.visual==q.visual && p.placement_visual==q.placement_visual && p.animation==q.animation &&
         p.animation_joint==q.animation_joint && p.visual_updates==q.visual_updates && p.placement_updates==q.placement_updates &&
-        p.resource==q.resource && p.geometry==q.geometry && p.space==q.space && p.panorama_edge==q.panorama_edge &&
+        // The canonical mesh below already certifies all ordered vertex and
+        // guard inputs; a lazy snapshot's address is not another pose input.
+        p.resource==q.resource && p.space==q.space && p.panorama_edge==q.panorama_edge &&
         p.source.version==q.source.version && p.source.kind==q.source.kind && same(p.source.local,q.source.local) &&
-        c.identity==d.identity && c.generation==d.generation && bool(c.sample)==bool(d.sample) &&
-        same(c.view,d.view) && same(c.projection,d.projection) && same(c.axes,d.axes) &&
-        same(c.eye,d.eye) && same(c.bias_zoom,d.bias_zoom) &&
+        // Only particles carry a camera inside the local draw uniform.
+        // Other draws bind the current camera separately at raster time.
+        (q.space!=scene_source::WorldSpace::particle || camera) &&
         old.xy_offset==draw.xy_offset && node.mesh==mesh && node.skin_prefix==skin_prefix &&
         (q.panorama_edge==scene_source::PanoramaEdge::none ||
             (old.setup[2]==draw.setup[2] && old.setup[10]==draw.setup[10]));
@@ -552,13 +692,13 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         s.color_format==surface.color_format;
     const bool materials=node.material.get()==material &&
         old.native_image==draw.native_image && old.replacement==draw.replacement && sampled &&
-        node.program_state==program;
+        (&node.program_state()==&program || node.program_state()==program);
     // The paint owns its scissor and room culling route, not a destination.
     // Recording binds the current color/depth and checks its depth domain.
     const bool native=node.scissor==scissor && old.room_visibility==draw.room_visibility &&
         old.room_member==draw.room_member && old.width==draw.width && old.height==draw.height;
     return (pose ? 0u : unsigned(Change::pose_inputs)) | (materials ? 0u : unsigned(Change::material_inputs)) |
-        (native ? 0u : unsigned(Change::native_inputs));
+        (native ? 0u : unsigned(Change::native_inputs)) | (camera ? 0u : unsigned(Change::observation_inputs));
 }
 
 void scene_world_draw(SceneWorldDraw draw) {
@@ -633,9 +773,19 @@ void scene_world_draw(SceneWorldDraw draw) {
             (!surface || (words[44]==surface.logical_w && words[45]==surface.logical_h &&
                           words[46]==surface_projection && words[47]==surface.color_format));
     }();
+    const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
+        object.source.version==scene_source::qmap_version &&
+        (object.source.kind==scene_source::qmap_rectangle || object.source.kind==scene_source::qmap_quad);
+    // Mesh equivalence does not certify the author's projection route.
+    // Model and floor programs disable authored atlas and opacity charts.
+    const bool authored_chart=!object.program && !object.floor_plane_count;
+    // Material geometry reads topology, UV and position rows, never the
+    // independently selected skin prefix. Preserve the canonical mesh proof
+    // instead of rebuilding these operands for equivalent lazy snapshots.
     const bool same_material=known_setup && same_image && same_surface_chart && parameters.material->native_image==draw.native_image &&
         parameters.material_projection==projection && parameters.material_mips==draw.mipmaps &&
-        parameters.material_geometry==object.geometry && parameters.material_atlas_cell==object.atlas_cell &&
+        parameters.material_geometry==mesh->source && parameters.material_atlas_cell==object.atlas_cell &&
+        parameters.material_qmap==qmap && parameters.material_authored_chart==authored_chart &&
         parameters.static_texture==draw.static_texture;
     if (!same_material) {
         auto look=admission;
@@ -723,12 +873,8 @@ void scene_world_draw(SceneWorldDraw draw) {
                 stock_triangle_address(words);
         }
         std::optional<std::array<unsigned,4>> atlas_taps;
-        const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
-            object.source.version==scene_source::qmap_version &&
-            (object.source.kind==scene_source::qmap_rectangle || object.source.kind==scene_source::qmap_quad);
         if (draw.native_image && draw.native_image->palette && !draw.replacement &&
-            (qmap || object.atlas_cell) && object.geometry->count<=4 && !object.program &&
-            !object.floor_plane_count) {
+            (qmap || object.atlas_cell) && object.geometry->count<=4 && authored_chart) {
             const auto &first=object.geometry->vertex(0).uv;
             std::array<float,4> uv{first[0],first[1],first[0],first[1]};
             for (unsigned i=0;i<object.geometry->count;++i) {
@@ -748,13 +894,13 @@ void scene_world_draw(SceneWorldDraw draw) {
             (mesh_shape.topology==scene_source::WorldTopology::strip && mesh_shape.count==4);
         if(qmap && billboard_chart && draw.native_image &&
            draw.native_image->levels==1 && draw.native_image->palette && !draw.replacement &&
-           !object.program && !object.floor_plane_count &&
+           authored_chart &&
            qmap_alpha_support::zero_opacity_is_inert(raster)) {
             qmap_chart=qmap_alpha_support::authored_chart(words.data(),qmap_alpha_support::source_uv(*object.geometry));
         }
         // The UV chart belongs to the decoded image revision. The mapped XY
-        // footprint also depends on this particular source geometry lease.
-        const auto qmap_geometry=qmap_chart ? object.geometry : nullptr;
+        // footprint uses the canonical ordered geometry selected above.
+        const auto qmap_geometry=qmap_chart ? mesh->source : nullptr;
         if (!parameters.material || parameters.material->setup!=words || !same_image ||
             parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps ||
             parameters.material->qmap_geometry!=qmap_geometry) {
@@ -767,36 +913,25 @@ void scene_world_draw(SceneWorldDraw draw) {
             if (!material->authored.pose_dependent())
                 material->visual_plans.variants[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
-            std::tie(material->buffer,material->setup_words)=resident_world_material(words);
             material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
             parameters.material=std::move(material);
         }
         parameters.admission_look=admission;
         parameters.material_setup=material_setup;
         parameters.material_mips=draw.mipmaps;
-        parameters.material_geometry=object.geometry;
+        parameters.material_geometry=mesh->source;
+        parameters.material_qmap=qmap;parameters.material_authored_chart=authored_chart;
         parameters.material_atlas_cell=object.atlas_cell;
         parameters.material_projection=projection;
         parameters.static_texture=draw.static_texture;
     }
-    std::shared_ptr<WorldInstance> instance;
-    for(const auto &candidate:parameters.instances) if(candidate.use_count()==1) {
-        instance=candidate;
-        break;
-    }
-    // Copy the selected lease before compacting: it then has two owners and
-    // survives while every other expired publication releases its resources.
-    std::erase_if(parameters.instances,[](const auto &candidate) { return candidate.use_count()==1; });
-    const bool pooled=bool(instance);
-    if(!instance) {
-        instance=std::make_shared<WorldInstance>();
-        parameters.instances.push_back(instance);
-    }
+    if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
+    auto [instance,pooled]=parameters.instances->acquire(object.resource);
     decltype(instance->skin_prefix) skin_prefix=object.program && object.program->program==5 ?
-        mesh->skin_at(LV.ctx.device,*object.geometry) : nullptr;
+        mesh->skin_at(*object.geometry) : nullptr;
     // The previous source is still the instance's draw here.
-    auto program_state=object.program ? world_model_uniform({object,object.source.camera}) :
-        instance->source.object.program ? WorldModelUniform{} : instance->program_state;
+    const auto program=source_world_program(object,parameters.program);
+    const auto &program_state=program->state;
     if(pooled) {
         const auto changes=world_publication_changes(*instance,draw,mesh,skin_prefix,parameters.material.get(),
             surface,program_state,scissor);
@@ -805,6 +940,9 @@ void scene_world_draw(SceneWorldDraw draw) {
         const auto &chart_gen=*SC.target().gen;
         const std::array rect{float(chart_gen.logical_w),float(chart_gen.logical_h),float(chart_gen.h),chart_gen.x_scale};
         const auto republish=[&](WorldDrawPreparation &preparation) {
+            // CPU pose equality no longer includes allocation addresses.
+            // A replacement geometry/prefix needs its own late-bound slice.
+            if(instance->mesh!=mesh || instance->skin_prefix!=skin_prefix)preparation.uniform={};
             const bool bound=preparation.pending_source_pose ||
                 (preparation.state.rect==rect && preparation.state.parameters[1]==float(chart_gen.w));
             preparation.republish(changes|(bound ? 0u : unsigned(WorldDrawPreparation::pose_inputs)));
@@ -826,20 +964,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
-    instance->program_state=program_state;
-    if(object.program) {
-        // A queued native UV dependency resolves before this node is encoded.
-        // Its final numeric lease participates in the original uniform key;
-        // do not upload an intermediate unbound model state first.
-        if(!object.program->uv && (!parameters.program_uniform || parameters.program_state!=instance->program_state)) {
-            parameters.program_state=instance->program_state;
-            parameters.program_uniform=upload_world_model(parameters.program_state);
-        }
-        instance->program_uniform=object.program->uv ? WorldParameters{} : parameters.program_uniform;
-    } else {
-        if(!field_model_parameters)field_model_parameters=upload_world_model({});
-        instance->program_uniform=field_model_parameters;
-    }
+    if(object.program)parameters.program=program;
+    instance->program=program;
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;
     instance->scissor=scissor;

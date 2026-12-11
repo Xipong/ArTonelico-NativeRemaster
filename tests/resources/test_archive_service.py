@@ -8,12 +8,22 @@ import subprocess
 import sys
 
 import pytest
+from native_fixture_build import NativeProgram, SANITIZERS
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot_slices import block
 from native_compilation_fixture import compilation
 from game_source_bindings import ElfImage
+
+
+test_archive_warm_worker_and_demand_publication = NativeProgram(
+    ('tests/resources/archive_warm_service_cpu.cpp', 'native/at1_archive_io.cpp'),
+    includes=('native', 'upstream/runtime/runtime/include', 'upstream/runtime/runtime/src',
+              'upstream/runtime/engine/include'),
+    flags=('-O1', '-mavx2', '-pthread', *SANITIZERS),
+    compiler='clang++',
+).test()
 
 
 def test_archive_service_at_actual_aot_entry(tmp_path):

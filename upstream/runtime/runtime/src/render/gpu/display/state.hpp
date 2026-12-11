@@ -235,9 +235,14 @@ struct WindowLayer {
         At1VkDescriptorSet group=nullptr;
         At1VkBuffer surface=nullptr,draws=nullptr,atlas=nullptr;
         std::size_t draw_capacity{},atlas_capacity{};
+        // Admission reserves storage; only a drawn layer initializes it. The
+        // receipt survives a cancelled recorder until a real reader submits.
+        mutable ::at1::vulkan::UploadReceipt initialization;
+        mutable bool initialized{};
         ~Payload();
     };
     std::shared_ptr<const Payload> gpu;
+    void use(At1VkEncoder) const;
 
     // Visual recording and submission own these readers on the same thread.
     // Only their successful image submission can retire a recorded slot.
@@ -262,6 +267,7 @@ struct WindowLayer {
 
 extern at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 extern WindowLayer::Pool g_window_payload_pool;
+extern std::unique_ptr<::at1::vulkan::UploadStream> window_uploads;
 extern At1VkRenderPipeline g_window_pipeline;
 extern At1VkDescriptorSetLayout g_window_layout;
 extern std::uint32_t g_scale;

@@ -60,10 +60,17 @@ inline bool reduce(Cpu &c) {
     }
     // Preflight is read-only. No work commits across a retail preemption point.
     if (unsigned(c.budget) < cost) return false;
-    std::memcpy(width_fields,widths.data(),count*sizeof(std::uint16_t));
-    std::memcpy(height_fields,heights.data(),count*sizeof(std::uint16_t));
+    // These are authored EE writes, including when a borrowed object overlaps
+    // a retained source. Publish only changed fields after the full admission;
+    // a refused or byte-identical reduction must not invalidate other owners.
+    const auto line_bytes=count*sizeof(std::uint16_t);
+    if(std::memcmp(width_fields,widths.data(),line_bytes))
+        copy_to_ram(address+90,widths.data(),line_bytes);
+    if(std::memcmp(height_fields,heights.data(),line_bytes))
+        copy_to_ram(address+130,heights.data(),line_bytes);
     summary_fields[0]=std::uint16_t(maximum);summary_fields[1]=std::uint16_t(total);
-    std::memcpy(summary,summary_fields,sizeof summary_fields);
+    if(std::memcmp(summary,summary_fields,sizeof summary_fields))
+        copy_to_ram(address+170,summary_fields,sizeof summary_fields);
     if (supplied_height) {
         // Only the final missing-height operation survives in HI/LO. Preserve
         // their other lanes and retire through the exact original MMI owners.

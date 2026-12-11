@@ -1,4 +1,4 @@
-"""Production PC producer + modal coordinator + present ACK + host transaction."""
+"""Native PC page and code-driven SDL mouse route to the host transaction."""
 import os
 import sys
 from pathlib import Path
@@ -26,9 +26,8 @@ class NativePcMouse(unittest.TestCase):
                        "-I" + str(ROOT / "upstream/runtime/host"),
                        str(ROOT / "tests/input/native_pc_mouse_cpu.cpp")]
             command += [str(ROOT / "native" / (name + ".cpp")) for name in PC_MOUSE_LINK_MODULES]
-            if os.environ.get("AT1_PC_WHEEL_SDL") == "1":
-                flags, libs = sdl_flags()
-                command += ["-DAT1_PC_WHEEL_SDL", *flags, ROOT / "upstream/runtime/host/keymap.cpp", *libs]
+            flags, libs = sdl_flags()
+            command += [*flags, ROOT / "upstream/runtime/host/keymap.cpp", *libs]
             if os.environ.get("AT1_PC_MOUSE_SANITIZE") == "1":
                 command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]
             subprocess.run([*command, "-o", binary], check=True, timeout=180)

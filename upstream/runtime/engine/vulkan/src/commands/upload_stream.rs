@@ -164,6 +164,10 @@ pub unsafe extern "C" fn at1VkEncoderUseUploadReceipt(
 }
 
 #[cfg(test)]
+#[path = "upload_receipt_tests.rs"]
+mod receipt_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;

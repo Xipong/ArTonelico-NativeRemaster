@@ -42,6 +42,13 @@ def test_boot_catalog_selects_installed_resource(tmp_path):
     check_boot_catalog(tmp_path, 'g++')
 
 
+def check_windows_relative_open(tmp_path, compiler):
+    exe = tmp_path / 'relative-open.exe'
+    subprocess.run([compiler, '-static', '-std=c++20', '-O2', '-I', PROJECT/'native',
+                    PROJECT/'tests/resources/relative_file_win32.cpp', '-o', exe], check=True)
+    subprocess.run([exe, tmp_path / 'relative-files'], check=True, timeout=30)
+
+
 def test_inflight_read_and_reopen_own_separate_layouts(tmp_path):
     if sys.platform != 'linux':
         import pytest
@@ -68,3 +75,4 @@ if __name__ == '__main__':
     compiler = pinned_compiler(Path(sys.argv[1]))
     with TemporaryDirectory() as directory:
         check_boot_catalog(Path(directory), compiler)
+        check_windows_relative_open(Path(directory), compiler)

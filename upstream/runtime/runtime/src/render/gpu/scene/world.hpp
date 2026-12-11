@@ -1,6 +1,7 @@
 #pragma once
 
 #include "raster.hpp"
+#include <at1/vulkan_upload_stream.hpp>
 
 namespace ps2::renderer::gpu::hw {
 
@@ -68,6 +69,10 @@ struct SceneDepth {
     // plane is an export for materials that actually consume integer depth,
     // not a second output of every native draw.
     DepthAuthority authority = DepthAuthority::paired;
+    // An output can retain a uniform raw baseline without a physical R32
+    // image. Native D32 writers describe their changes through the ordinary
+    // dirty regions; the first raw attachment/read initializes that baseline.
+    std::optional<std::uint32_t> deferred_integer_clear;
     bool sampled_integer_ = false;
     // Empty while pending means the source may have changed anywhere.
     scene_snapshot_batch::Rect dirty_integer_{};
@@ -109,6 +114,7 @@ struct SceneDepth {
         exact_float_view=source.exact_float_view;
         z16_range=source.z16_range;
         z24_range=source.z24_range;
+        deferred_integer_clear.reset();
     }
     std::uint32_t raw_upper_bound() const noexcept {
         return z16_range ? 0xffffu : z24_range ? 0xffffffu : ~0u;
@@ -169,8 +175,15 @@ struct SceneDepth {
         z16_range &= mask<=0xffffu;
         z24_range &= mask<=0xffffffu;
     }
+    bool allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source=0,At1VkEncoder encoder=nullptr);
+    // Create storage for an attachment without unnecessarily publishing
+    // pending D32 changes that this attachment does not read or overwrite.
+    // A complete raw read can initialize directly from an authoritative D32
+    // plane instead of clearing a baseline that it immediately overwrites.
+    void materialize_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
+                             bool full_raster_read=false);
     // The caller must close attachment passes first. Replay supplies its
-    // private D32 output; the reusable scratch owner has no float texture.
+    // private D32 output; its exact-depth owner has no second float texture.
     void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
                         scene_snapshot_batch::Rect requested={});
     // Field writes quantized 16-bit depth to both planes. A deferred 24-bit
@@ -186,9 +199,21 @@ struct SceneDepth {
         // Z32 can saturate but still orders above a certified Z16 destination.
         return exact_float_view && supports_native_compare(mask);
     }
-    void native_write(bool paired,std::uint32_t upper_bound) noexcept {
+    void native_write(bool paired,std::uint32_t upper_bound,bool complete=false) noexcept {
         checkpoint_z={};
-        backdrop_depth_clear=false;
+        backdrop_depth_clear=complete && paired && !upper_bound;
+        if (complete) {
+            // The raw writer replaced every old integer and D32 sample.
+            // Neither deferred exports nor the old input's range constrain
+            // this new paired result.
+            authority=DepthAuthority::paired;
+            reset_dirty_integer();
+            deferred_integer_clear.reset();
+            exact_float_view=paired;
+            z16_range=upper_bound<=0xffffu;
+            z24_range=upper_bound<=0xffffffu;
+            return;
+        }
         if (authority==DepthAuthority::paired_from_raster && (!paired || upper_bound>0xffffffu))
             authority=DepthAuthority::paired;
         exact_float_view &= paired;
@@ -200,9 +225,41 @@ struct SceneDepth {
         exact_float_view=z16_range=z24_range=true;
         reset_dirty_integer();
         authority=DepthAuthority::paired;
+        deferred_integer_clear=integer ? std::nullopt : std::optional<std::uint32_t>{0};
     }
     At1VkTexture texture{};
     At1VkTexture integer{}, snapshot{};
+    // A deferred allocation can survive the private recording that first
+    // requested it. Its initial layout belongs to this image, even when that
+    // encoder or upload stream is abandoned before submission.
+    ::at1::vulkan::UploadReceipt integer_initialization;
+    // Until that initialization is submitted, the first clear/export belongs
+    // to its recorder too. Keep the virtual representation so a different
+    // recorder can retry the contents in this same allocation after an abort.
+    struct IntegerMaterialization {
+        std::uint64_t recording;
+        DepthAuthority authority;
+        std::optional<std::uint32_t> deferred_clear;
+        bool sampled;
+        bool exact_float_view,z16_range,z24_range,backdrop_depth_clear;
+        scene_snapshot_batch::Rect dirty;
+        std::vector<scene_snapshot_batch::Rect> independent_writes,export_regions;
+        IntegerMaterialization(const SceneDepth &depth,std::uint64_t id)
+            :recording(id),authority(depth.authority),deferred_clear(depth.deferred_integer_clear),
+             sampled(depth.sampled_integer_),exact_float_view(depth.exact_float_view),
+             z16_range(depth.z16_range),z24_range(depth.z24_range),backdrop_depth_clear(depth.backdrop_depth_clear),
+             dirty(depth.dirty_integer_),
+             independent_writes(depth.independent_writes),export_regions(depth.raster_export_regions) {}
+        static void restore(SceneDepth &depth,IntegerMaterialization saved) noexcept {
+            depth.authority=saved.authority;depth.deferred_integer_clear=saved.deferred_clear;
+            depth.sampled_integer_=saved.sampled;depth.dirty_integer_=saved.dirty;
+            depth.exact_float_view=saved.exact_float_view;depth.z16_range=saved.z16_range;
+            depth.z24_range=saved.z24_range;depth.backdrop_depth_clear=saved.backdrop_depth_clear;
+            depth.independent_writes=std::move(saved.independent_writes);
+            depth.raster_export_regions=std::move(saved.export_regions);
+        }
+    };
+    std::unique_ptr<IntegerMaterialization> integer_materialization;
     At1VkTexture snapshot_destination() {
         if (!snapshot) snapshot=feedback_image(g_gpu.ctx->device,at1VkTextureGetWidth(integer),
             at1VkTextureGetHeight(integer),At1VkTextureFormat_R32Uint);
@@ -233,6 +290,15 @@ struct WorldFloorClip;
 
 using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
 
+// Reservations in the same unpublished page suffix share one initialization.
+// The ticket becomes immutable when that suffix is uploaded at record finish.
+struct WorldGeometryUpload {
+    at1::vulkan::UploadReceipt receipt;
+    std::uint64_t admitted_recording{};
+    bool ready{};
+};
+using WorldGeometryTicket=std::shared_ptr<WorldGeometryUpload>;
+
 // Published ranges are immutable. A page may acquire a new suffix while old
 // recordings retain its prefix; rollover releases only the writer's owner.
 // Local words and vertex indices share the same page so a material binding
@@ -241,21 +307,30 @@ class WorldGeometryPages {
     At1VkDevice device_{};
     SceneBuffer page_;
     std::unique_ptr<std::uint32_t[]> words_;
+    std::unique_ptr<at1::vulkan::UploadStream> uploads_;
+    WorldGeometryTicket pending_;
     std::size_t used_{},published_{},capacity_{},cpu_capacity_{};
 public:
     struct Reservation {
         SceneBuffer storage;
+        WorldGeometryTicket initialization;
         std::uint32_t first_word{};
         std::span<std::uint32_t> words;
     };
     void reset() {
         page_.reset();words_.reset();used_=published_=capacity_=cpu_capacity_=0;
+        pending_.reset();uploads_.reset();
         device_=nullptr;
     }
     void flush() {
         if(published_==used_)return;
-        at1VkUploadBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
-            words_.get()+published_,(used_-published_)*sizeof(std::uint32_t));
+        auto capture=uploads_->capture();
+        if(!at1VkUploadBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
+            words_.get()+published_,(used_-published_)*sizeof(std::uint32_t)))
+            throw std::runtime_error("Cannot initialize resident world geometry page");
+        pending_->receipt=capture.seal();
+        pending_->ready=true;
+        pending_.reset();
         published_=used_;
     }
     static std::uint64_t word_limit(At1VkDevice device) {
@@ -267,6 +342,7 @@ public:
     void make_room(At1VkDevice device,std::size_t count) {
         constexpr auto preferred=1u<<18;
         if(device_!=device) {reset();device_=device;}
+        if(!uploads_)uploads_=std::make_unique<at1::vulkan::UploadStream>(device);
         if(!page_ || count>capacity_-used_) {
             flush();
             const auto maximum=word_limit(device);
@@ -289,12 +365,63 @@ public:
     // reservation, rollover or upload can observe it.
     Reservation reserve(std::size_t count) {
         assert(count<=capacity_-used_);
+        if(!pending_)pending_=std::make_shared<WorldGeometryUpload>();
         const auto first=used_;
         used_+=count;
-        return {page_,static_cast<std::uint32_t>(first),{words_.get()+first,count}};
+        return {page_,pending_,static_cast<std::uint32_t>(first),{words_.get()+first,count}};
     }
 };
 extern WorldGeometryPages world_geometry_pages;
+
+// Preserve batched page uploads while recording only the dependencies this
+// encoder actually reads. A canceled recording leaves the immutable ticket
+// with its meshes, ready for a later source or visual consumer.
+class WorldGeometryReads {
+    At1VkEncoder encoder_;
+    WorldGeometryReads *parent_,*owner_;
+    std::uint64_t recording_;
+    std::vector<WorldGeometryTicket> pending_;
+    inline static thread_local WorldGeometryReads *current_{};
+    static void admit(const WorldGeometryTicket &ticket,At1VkEncoder encoder,std::uint64_t recording) {
+        // All meshes in an immutable page suffix share this dependency.
+        // Publishing it once to the encoder is sufficient for every later
+        // draw and UV reader; none needs another native receipt traversal.
+        if(recording && ticket->admitted_recording==recording)return;
+        ticket->receipt.use(encoder);
+        ticket->admitted_recording=recording;
+    }
+public:
+    explicit WorldGeometryReads(At1VkEncoder encoder) : encoder_(encoder),parent_(current_),
+        owner_(parent_ && parent_->encoder_==encoder ? parent_->owner_ : this),
+        recording_(owner_==this ? at1VkEncoderGetRecordingId(encoder) : owner_->recording_) { current_=this; }
+    WorldGeometryReads(const WorldGeometryReads &)=delete;
+    WorldGeometryReads &operator=(const WorldGeometryReads &)=delete;
+    ~WorldGeometryReads() { current_=parent_; }
+    static void use(const WorldGeometryTicket &ticket,At1VkEncoder encoder) {
+        if(!ticket)return;
+        auto *owner=current_ && current_->encoder_==encoder ? current_->owner_ : nullptr;
+        const auto recording=owner ? owner->recording_ : at1VkEncoderGetRecordingId(encoder);
+        if(ticket->ready) { admit(ticket,encoder,recording);return; }
+        if(owner) {
+            auto &pending=owner->pending_;
+            if(pending.empty() || pending.back()!=ticket)
+                if(std::ranges::find(pending,ticket)==pending.end())pending.push_back(ticket);
+        } else {
+            world_geometry_pages.flush();
+            admit(ticket,encoder,recording);
+        }
+    }
+    void finish() {
+        if(owner_!=this || pending_.empty())return;
+        world_geometry_pages.flush();
+        for(const auto &ticket:pending_) {
+            if(!ticket->ready)throw std::logic_error("Unpublished World geometry reader");
+            admit(ticket,encoder_,recording_);
+        }
+        pending_.clear();
+    }
+};
+
 struct WorldIndexStream {
     SceneBuffer buffer;
     unsigned capacity{};
@@ -326,49 +453,67 @@ struct WorldLineClip {
     }
 };
 struct WorldSkinPrefix {
-    std::weak_ptr<const scene_source::WorldNormalPrefixPlan> plan;
+    std::shared_ptr<const scene_source::WorldNormalPrefixPlan> plan;
     std::size_t group{};
-    unsigned count{};
-    SceneBuffer storage;
-    std::uint32_t first_vec4{};
+    unsigned count{},source_count{};
+    mutable std::optional<WorldSkinPrefixPack> packing;
+    mutable SceneBuffer storage;
+    mutable WorldGeometryTicket initialization;
+    mutable std::uint32_t first_vec4{};
+    const WorldSkinPrefixPack &pack() const {
+        if(!packing)packing.emplace(plan->resolve(group).first(count),source_count);
+        return *packing;
+    }
+    bool present() const { return pack().size()!=0; }
+    void admit(At1VkDevice device,At1VkEncoder encoder) const {
+        if(!present())return;
+        if(!storage) {
+            world_geometry_pages.make_room(device,pack().size());
+            auto reservation=world_geometry_pages.reserve(pack().size());
+            pack().pack(reservation.words);
+            first_vec4=reservation.first_word/4u;
+            initialization=std::move(reservation.initialization);
+            storage=std::move(reservation.storage);
+        }
+        WorldGeometryReads::use(initialization,encoder);
+    }
 };
 struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
     WorldLineClip line_clip;
-    std::vector<std::uint32_t> rigid_ordinals;
-    SceneBuffer storage,indices;
-    std::uint32_t count{},local_words{};
+    std::unique_ptr<WorldMeshPack> packing;
+    mutable SceneBuffer storage,indices;
+    mutable WorldGeometryTicket initialization;
+    std::uint32_t count{};
+    mutable std::uint32_t local_words{};
     mutable std::unique_ptr<WorldFloorClip> floor_clip;
     mutable std::shared_ptr<SceneBindings> uv_bindings;
     mutable std::shared_ptr<const WorldSkinPrefix> skin;
 
     unsigned rigid_ordinal(unsigned index) const noexcept {
         assert(index<rigid_triangles);
-        return remapped_triangles ? rigid_ordinals[index] : index;
+        return remapped_triangles ? packing->rigid_ordinal(index) : index;
     }
 
-    std::shared_ptr<const WorldSkinPrefix> skin_at(At1VkDevice device,
-            const scene_source::WorldGeometry &geometry) const {
+    void admit(At1VkDevice device,At1VkEncoder encoder,bool raster=true) const;
+
+    std::shared_ptr<const WorldSkinPrefix> skin_at(const scene_source::WorldGeometry &geometry) const {
         if(!geometry.normal_plan)return {};
-        if(skin && skin->plan.lock()==geometry.normal_plan && skin->group==geometry.normal_group &&
+        if(skin && skin->plan==geometry.normal_plan && skin->group==geometry.normal_group &&
             skin->count==geometry.count)return skin;
         auto prefix=std::make_shared<WorldSkinPrefix>();
         prefix->plan=geometry.normal_plan;prefix->group=geometry.normal_group;prefix->count=geometry.count;
-        WorldSkinPrefixPack packed(geometry,source_count);
-        if(packed.size()) {
-            world_geometry_pages.make_room(device,packed.size());
-            auto reservation=world_geometry_pages.reserve(packed.size());
-            packed.pack(reservation.words);
-            prefix->storage=std::move(reservation.storage);
-            prefix->first_vec4=reservation.first_word/4u;
-        }
+        prefix->source_count=source_count;
         return skin=std::move(prefix);
     }
 };
 struct WorldImage {
     SceneReplacement source;
     bool exact_alpha{};
-    std::shared_ptr<DecodedTexture> texture;
+    // Admission owns the selected immutable pixels, not a sampled allocation.
+    // The graphics owner resolves this shared image only when a consumer
+    // needs its opacity or texels; unpublished/replaced scenes do no decoding.
+    mutable std::shared_ptr<DecodedTexture> texture;
 };
 struct WorldMaterialPlan {
     pc_material::Material material;
@@ -392,6 +537,8 @@ struct WorldMaterial {
     std::optional<qmap_alpha_support::Chart> qmap_chart;
     std::shared_ptr<const scene_source::WorldGeometry> qmap_geometry;
     std::unique_ptr<const qmap_alpha_support::LocalCoverage> qmap_support;
+    // GPU setup ranges are admitted with the first raster consumer. Source
+    // publication and exact material proofs keep only the CPU words above.
     SceneBuffer buffer;
     std::uint32_t setup_words{};
     // Source-pixel constants are only bound for this exact decoded lease.
@@ -594,13 +741,21 @@ extern NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopyS
 inline void flush_world_parameters() {
     world_materials.flush();
     world_parameters.flush();world_models.flush();world_cameras.flush();world_floor_polygons.flush();
-    world_uv_operations.flush();world_uv_constants.flush();world_geometry_pages.flush();
+    world_uv_operations.flush();world_uv_constants.flush();
 }
 extern std::array<NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc, At1VkMemory_Device>, 2> world_uv_values;
 struct WorldParameters {
     NativeBufferSlice slice;
     SceneBuffer owner;
     explicit operator bool() const {return bool(owner);}
+};
+// Source publications share immutable numerical coefficients. The graphics
+// owner adds a GPU slice only when a raster consumer selects these exact
+// bytes; sampled palettes and encoder-local UV values never enter this lease.
+struct WorldProgram {
+    const WorldModelUniform state;
+    mutable WorldParameters uniform;
+    explicit WorldProgram(WorldModelUniform value) : state(std::move(value)) {}
 };
 struct WorldFloorClip {
     scene_source::Matrix model;
@@ -632,11 +787,15 @@ struct WorldUvResident final : scene_source::WorldUvLease {
 };
 extern std::map<std::array<std::uint32_t, 2>, std::weak_ptr<const WorldUvNumber>> world_uv_literals;
 extern std::array<std::uint32_t, 2> world_uv_literal_cursor;
-extern WorldParameters field_model_parameters;
+extern std::shared_ptr<const WorldProgram> field_model_parameters;
 struct WorldPreparedNative;
 struct WorldPanoramaSample {
     scene_source::Matrix view,projection;
     std::optional<WorldUniform> panel;
+};
+struct WorldNumericalObservation {
+    visual_state::WorldObservation pose;
+    std::optional<WorldModelUniform> program;
 };
 struct WorldDrawPreparation {
     // Publication inputs of a pooled instance. Each group resets its readers;
@@ -645,7 +804,8 @@ struct WorldDrawPreparation {
         native_inputs=1u,   // scissor, room visibility, target extent: prepared paint
         material_inputs=2u, // material, images, sampled surface, model: and opacity proof
         pose_inputs=4u,     // source pose, motion, geometry, chart: every pose-bound field
-        all_inputs=7u,
+        observation_inputs=8u, // camera observation without changing the local pose
+        all_inputs=15u,
     };
     WorldDrawParameters state;
     WorldParameters uniform;
@@ -656,6 +816,7 @@ struct WorldDrawPreparation {
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
+    std::unique_ptr<WorldNumericalObservation> observation;
     bool pending_source_pose{true};
     void republish(unsigned changes=all_inputs);
 };
@@ -679,6 +840,7 @@ struct SampledWorld {
     const scene_source::WorldModelState *program;
     const scene_source::Matrix *normal{};
     const scene_source::SkinPalette *skin{};
+    std::optional<WorldModelUniform> *constants{};
     bool camera_driven{};
     SampledWorld(const scene_source::WorldDraw &source,const scene_source::WorldPose &value,
                  const scene_source::Camera &view,const scene_source::WorldSample *evaluated=nullptr,
@@ -711,8 +873,11 @@ struct WorldInstance {
         return texture ? texture : material->texture;
     }
     std::array<std::uint32_t,4> scissor{};
-    WorldModelUniform program_state;
-    WorldParameters program_uniform;
+    std::shared_ptr<const WorldProgram> program;
+    const WorldModelUniform &program_state() const {
+        static const WorldModelUniform empty;
+        return program ? program->state : empty;
+    }
     mutable WorldDrawPreparations preparations;
     WorldDrawPreparation &preparation(bool physical) const {
         if (!physical)return preparations.visual;

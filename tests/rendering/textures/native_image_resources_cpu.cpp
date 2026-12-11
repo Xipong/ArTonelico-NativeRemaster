@@ -366,6 +366,58 @@ static void resumable_upload() {
     check(alias->pixels==next->pixels,"independent source could not reuse the completed pixel revision");
 }
 
+static void publication_receipts() {
+    Registry owner;
+    const SourceKey source{42,3,5};
+    auto bytes=words(std::array{0x80010203u,0x80405060u});
+    const auto old=owner.upload(source,{2,1,0},bytes);
+    const auto observed=owner.observe(source);
+    check(observed.image==old && observed.receipt.current(),"published source was not observed");
+    check(!owner.observe({999}).receipt.current(),"missing source certified a publication");
+    owner.upload({43},{2,1,0},bytes);
+    check(observed.receipt.current(),"unrelated source revoked a live binding");
+    owner.upload(source,{2,1,0},bytes);
+    check(observed.receipt.current(),"identical source bytes revoked their publication");
+    bytes[0]=9;
+    const auto changed=owner.upload(source,{2,1,0},bytes);
+    check(!observed.receipt.current() && observed.image==old && old->sample(0)==0x80010203u,
+          "replacement retained the old receipt or mutated the retained image");
+    const auto current=owner.observe(source);
+    check(current.image==changed && current.receipt.current(),"new publication did not receive its own receipt");
+    owner.release_object(43);
+    check(current.receipt.current(),"foreign object retirement revoked the selected source");
+    owner.release_if([](const auto &key){return key.object==42;});
+    check(!current.receipt.current() && changed->sample(0)==0x80010209u,
+          "logical retirement either retained readiness or destroyed old pixels");
+    owner.upload(source,{2,1,0},bytes);
+    const auto reloaded=owner.observe(source);
+    check(reloaded.receipt.current() && !current.receipt.current(),"reloaded pixels resurrected an old receipt");
+    const auto saved=owner.snapshot();
+    owner.restore(saved);
+    check(!reloaded.receipt.current() && owner.observe(source).receipt.current(),"restore reused source readiness");
+    const auto restored=owner.observe(source);
+    check(!owner.upload(source,{2,1,0x7f},bytes) && !restored.receipt.current(),
+          "rejected source publication retained an admitted binding");
+
+    constexpr Upload layout{1025,513,0x14};
+    std::vector<std::uint8_t> large((layout.width*layout.height+1)/2,0x21);
+    owner.upload(source,layout,large);
+    const auto pending=owner.observe(source);
+    large.back()=4;
+    {
+        auto cancelled=owner.begin_upload(source,layout,large,[] {});
+        check(!cancelled.advance() && pending.receipt.current(),"staging revoked the still-current source");
+    }
+    check(pending.receipt.current(),"cancelled publication revoked its original");
+    auto upload=owner.begin_upload(source,layout,large,[] {});
+    while(!upload.advance())check(pending.receipt.current(),"incomplete publication revoked the original");
+    check(!pending.receipt.current() && pending.image->sample(0)==1,
+          "completed publication did not revoke only its old readiness");
+    const auto final=owner.observe(source);
+    owner.clear();
+    check(!final.receipt.current() && final.image->sample(0)==1,"reset broke retained pixels or left readiness");
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const std::string_view test = argv[1];
@@ -376,6 +428,7 @@ int main(int argc, char **argv) {
     else if (test == "indexed-colors") indexed_colors();
     else if (test == "invalidity") invalidity();
     else if (test == "ordered-upload") {ordered_upload();resumable_upload();}
+    else if (test == "publication-receipts") publication_receipts();
     else return 2;
     std::cout << "PASS " << test << '\n';
 }

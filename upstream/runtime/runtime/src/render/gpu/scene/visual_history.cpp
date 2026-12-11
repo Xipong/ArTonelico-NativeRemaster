@@ -177,7 +177,9 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     const auto revision=roster_revision=++LV.visual_roster_revision;
     const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
         const auto &x=a.source.object;const auto &y=b.source.object;
-        return a.mesh==b.mesh && a.material==b.material &&
+        // Ordered vertex equivalence shares the base mesh independently of
+        // the immutable normal-history stream selected by this publication.
+        return a.mesh==b.mesh && a.skin_prefix==b.skin_prefix && a.material==b.material &&
             x.actor_local_revision==y.actor_local_revision &&
             a.sampled_surface.resource==b.sampled_surface.resource &&
             a.sampled_surface.generation==b.sampled_surface.generation && x.prim==y.prim && x.space==y.space &&
@@ -455,15 +457,18 @@ void OwnedScene::prepare_source() const {
         immutable_vertices=static_vertices;
     }
     ::at1::VisualContent content;
+    std::uint64_t geometry_key{},raster_key{};
     std::size_t leading_actions=source_raster ? actions.size() : 0,leading_topology_words=0;
     const auto publish=[&](std::shared_ptr<const Geometry> prepared) {
         if (prepared->raster_content) content.add(prepared->raster_content);
         static_content_key=content.key();
+        if(!source_raster)LV.visual_geometry.touch(prepared);
         geometry=std::move(prepared);
         geometry_current=true;
     };
     // An ordered source group is consumed once. It uses the same dependency
     // plan, without constructing retained identity or history-cache operands.
+    sample_actions.clear();
     if (!source_raster) {
         topology.clear();
         topology.insert(topology.end(),{width,height,logical_w,logical_h,scale,std::bit_cast<std::uint32_t>(projection)});
@@ -478,6 +483,10 @@ void OwnedScene::prepare_source() const {
         world_actions=0;
         for(std::size_t i=0;i<actions.size();++i) {
             const auto &action=actions[i];
+            const auto *sample_draw=std::get_if<Draw>(&action);
+            if((sample_draw && sample_draw->run.effect) ||
+               (!sample_draw && !std::holds_alternative<Copy>(action)))
+                sample_actions.push_back(i);
             if(std::holds_alternative<World>(action)) {
                 ++world_actions;
                 if(i>suffix_index)continue;
@@ -524,16 +533,25 @@ void OwnedScene::prepare_source() const {
                 (immutable_vertices.empty() || !std::memcmp(cached.source_vertices.data(),immutable_vertices.data(),immutable_vertices.size()*sizeof(Vtx)));
         };
         if(geometry && matches(*geometry)) {publish(geometry);return;}
-        for(auto at=LV.visual_geometry.begin();at!=LV.visual_geometry.end();) {
-            const auto cached=at->lock();
-            if(!cached) {at=LV.visual_geometry.erase(at);continue;}
-            ++at;
-            if(cached!=geometry && matches(*cached)) {publish(cached);return;}
+        // The usual consecutive publication needs no hash or history walk.
+        if(auto cached=LV.visual_geometry.latest();cached && cached!=geometry && matches(*cached))
+            {publish(std::move(cached));return;}
+        if(!immutable_vertices.empty() || !input_setups.empty()) {
+            ::at1::VisualContent raster;
+            raster.bytes(std::as_bytes(immutable_vertices));
+            raster.bytes(std::as_bytes(std::span(input_setups)));
+            raster_key=raster.key();
         }
+        ::at1::VisualContent lookup;
+        lookup.add(raster_key);lookup.add(immutable_vertices.size());lookup.add(input_setups.size());
+        lookup.bytes(std::as_bytes(std::span(topology)));
+        geometry_key=lookup.key();
+        if(auto cached=LV.visual_geometry.find(geometry_key,matches)) {publish(std::move(cached));return;}
     }
     auto candidate=source_raster ? source_raster->plan : std::make_shared<Geometry>();
     if (source_raster) {
         candidate->bounds.clear();candidate->local_sprite_spans.clear();candidate->ordered_sprite_spans.clear();
+        candidate->raw_screen_end={};
         candidate->screen_writes={};candidate->bounded_writers=true;
         candidate->metadata.reset();candidate->metadata_words.reset();
     }
@@ -543,14 +561,7 @@ void OwnedScene::prepare_source() const {
         candidate->source_setups.assign(input_setups.begin(),input_setups.end());
     }
     candidate->raster_only=!effect_actions && leading_actions==actions.size();
-    if (!source_raster && (!input_vertices.empty() || !input_setups.empty())) {
-        // These immutable bytes have already been compared on a cache hit.
-        // Only new raster geometry needs a fresh content fingerprint.
-        ::at1::VisualContent raster;
-        raster.bytes(std::as_bytes(immutable_vertices));
-        raster.bytes(std::as_bytes(std::span(input_setups)));
-        candidate->raster_content=raster.key();
-    }
+    if (!source_raster)candidate->raster_content=raster_key;
     const auto draw_capacity=std::min(actions.size(),input_vertices.size());
     std::array<std::uint8_t,32> source_admission;
     std::vector<std::uint8_t> held_admission;
@@ -647,7 +658,7 @@ void OwnedScene::prepare_source() const {
                     candidate->view=prior.view;
             };
             if (geometry) adopt_screen(*geometry);
-            for (const auto &weak:LV.visual_geometry | std::views::reverse | std::views::take(4)) {
+            for (const auto &weak:LV.visual_geometry.recent()) {
                 if (candidate->vertices && candidate->setups && candidate->view) break;
                 if (auto prior=weak.lock(); prior && prior!=geometry) adopt_screen(*prior);
             }
@@ -684,6 +695,7 @@ void OwnedScene::prepare_source() const {
         const auto plan_sprites=[&](auto &spans,bool storage) {
             for (std::size_t i=0,n=0;i<actions.size();) {
                 const auto first=i;
+                std::size_t last_draw=0;
                 scene_snapshot_batch::Rect area{};
                 bool reads=false;
                 for (;i<actions.size();++i,++n) {
@@ -704,10 +716,21 @@ void OwnedScene::prepare_source() const {
                     if (const auto box=candidate->bounds[n];box.area()) {
                         area=scene_snapshot_batch::unite(area,box);
                         reads|=draw->destination;
+                        last_draw=i+1;
                     }
                 }
                 if (reads)spans.push_back({first,i,area});
-                if (i<actions.size()) { n+=std::holds_alternative<Draw>(actions[i]);++i; }
+                // Only a complete storage span omits the raw attachment.
+                // Bounds already include covered-draw culling. Retain the
+                // last real consumer so folded clear draws need no R32.
+                if((!storage || !reads) && last_draw)candidate->raw_screen_end[storage]=last_draw;
+                if (i<actions.size()) {
+                    if(std::holds_alternative<Draw>(actions[i])) {
+                        if(candidate->bounds[n].area())candidate->raw_screen_end[storage]=i+1;
+                        ++n;
+                    }
+                    ++i;
+                }
             }
         };
         plan_sprites(candidate->local_sprite_spans,false);
@@ -752,9 +775,12 @@ void OwnedScene::prepare_source() const {
                     candidate->prefix_words=leading_topology_words;
                     candidate->prefix_vertices=vertices;
                     candidate->prefix_setups=setups;
-                    // Four geometries cover the cache's maximum number of
-                    // resident prefixes without scanning older publications.
-                    for (const auto &weak:LV.visual_geometry | std::views::reverse | std::views::take(4)) {
+                    // A returning scene can still own its original prefix
+                    // after unrelated geometry has filled the recent index.
+                    // Check that exact parent before the bounded cold lookup.
+                    if (geometry && candidate->same_field_prefix(*geometry))
+                        candidate->prefix_identity=geometry->prefix_identity;
+                    else for (const auto &weak:LV.visual_geometry.recent()) {
                         auto prior=weak.lock();
                         if (prior && candidate->same_field_prefix(*prior)) {
                             candidate->prefix_identity=prior->prefix_identity;
@@ -793,7 +819,7 @@ void OwnedScene::prepare_source() const {
             };
             if (!source_raster) {
                 if (geometry) adopt_metadata(*geometry);
-                for (const auto &weak:LV.visual_geometry | std::views::reverse | std::views::take(4)) {
+                for (const auto &weak:LV.visual_geometry.recent()) {
                     if (candidate->metadata) break;
                     if (auto prior=weak.lock(); prior && prior!=geometry) adopt_metadata(*prior);
                 }
@@ -823,7 +849,7 @@ void OwnedScene::prepare_source() const {
             }
             return true;
         });
-    if (!source_raster) LV.visual_geometry.push_back(candidate);
+    if (!source_raster) LV.visual_geometry.remember(geometry_key,candidate);
     publish(std::move(candidate));
 }
 
@@ -839,6 +865,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     actions=source.actions;
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
     world_actions=source.world_actions;effect_actions=source.effect_actions;
+    sample_actions=source.sample_actions;
     effect_ordinals=source.effect_ordinals;effect_upload.reset();
     held_vertices.clear(); held_setups.clear(); topology.clear();
     roster_revision=0;

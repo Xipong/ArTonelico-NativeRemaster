@@ -32,6 +32,12 @@ python3 -B tests/run_no_game.py --group vulkan --vulkan-sdk build/vulkan-sdk
 точные случаи. Skip, xfail, отсутствие выбранного теста или зависимости
 завершают обязательный прогон ошибкой. CI убирает retail-входы до проверки.
 
+Обязательный `runtime` запускает настоящий worker подготовки архивов и
+выдачу через `at1_archive_io`: проверяет замену и отмену очереди, смену
+установки, независимость обычного чтения и отсутствие фоновых записей в
+RAM игры. Граница установленного диска задаётся fixture; worker и кэш
+используются из production-кода.
+
 ## Выбор сценария
 
 | Задача | Запуск и входы |
@@ -48,6 +54,8 @@ python3 -B tests/run_no_game.py --group vulkan --vulkan-sdk build/vulkan-sdk
 | Запуск EXE | `test_embedded_player_startup.py --layout` или `--player`. [Windows PLAYER](native-player-baseline.md) для игры, времени кадра и аппаратного показа |
 
 ## Сквозные retail-сценарии
+
+[Сквозные проверки мыши через код](mouse-player-e2e.md): SDL, штатная маршрутизация, оригинальные потребители, реальные Vulkan-пиксели и явные границы fixtures. Source-only settings не требуют retail-данных.
 
 Задайте `AT1_RETAIL_PLAYER` и `AT1_INSTALLED_GAME_DATA`. Ролику и
 восстановлению передайте `AT1_RETAIL_MOVIE_STATE` (EE9600) и

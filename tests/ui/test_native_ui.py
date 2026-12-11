@@ -75,14 +75,16 @@ def test_delivered_pc_settings_font(tmp_path):
     fonts.install(ROOT, destination, fonts.admit(ROOT))
     rows = json.loads((ROOT / 'assets/fonts/profiles.json').read_bytes())
     pins = '/'.join(row['sha256'] for row in rows['profiles'])
-    binary = tmp_path / 'settings-font'
+    binary = destination / 'settings-font'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                     '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections',
                     '-Wl,--gc-sections', f'-DAT1_PC_FONT_SHA256="{pins}"',
                     '-I' + str(ROOT/'native'), '-I' + str(RUNTIME/'host'),
                     '-I' + str(RUNTIME/'runtime/include'), '-I' + str(RUNTIME/'runtime/src'),
                     str(ROOT/'tests/ui/pc_settings_font_cpu.cpp'),
-                    str(ROOT/'native/at1_system_menu.cpp'), '-o', str(binary)], check=True)
+                    str(ROOT/'native/at1_system_menu.cpp'),
+                    str(ROOT/'native/ui/text/font.cpp'), str(ROOT/'native/ui/text/state.cpp'),
+                    '-o', str(binary)], check=True)
     subprocess.run([binary, destination, 'accept'], check=True)
     default = next(row for row in rows['profiles'] if row['id'] == rows['default_profile'])
     face = destination / default['file']

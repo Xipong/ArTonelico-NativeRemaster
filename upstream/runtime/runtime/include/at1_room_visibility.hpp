@@ -3,6 +3,7 @@
 #include "at1_scene_source.hpp"
 #include <algorithm>
 #include <bit>
+#include <mutex>
 #include <span>
 
 namespace ps2::scene_source {
@@ -49,6 +50,8 @@ struct RoomBounds {
 
 class RoomAperture {
 public:
+    bool operator==(const RoomAperture &) const = default;
+
     static std::optional<RoomAperture> make(const Camera &camera,const Basis &billboard,
             RoomViewport viewport,std::array<unsigned,2> origin) noexcept {
         constexpr Basis identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0}}};
@@ -111,6 +114,7 @@ private:
     struct Plane {
         std::array<double,3> view{};
         double camera_offset{},projection{},projection_offset{},low{},high{};
+        bool operator==(const Plane &) const = default;
     };
     std::array<Plane,2> planes_;
 };
@@ -128,19 +132,48 @@ struct RoomPlacement {
 
 class RoomVisibility {
 public:
+    using Mask=std::vector<std::uint8_t>;
+    struct SampleWork {
+        std::uint64_t requests{},reused{},materialized{};
+    };
+
     explicit RoomVisibility(std::vector<RoomPlacement> placements)
         :placements_(std::move(placements)),capacity_(std::bit_ceil(placements_.size())) {}
 
     std::size_t size() const noexcept { return placements_.size(); }
     const RoomPlacement &placement(std::size_t member) const { return placements_[member]; }
 
-    std::vector<std::uint8_t> visible_mask(const RoomAperture &aperture) const {
-        std::vector<std::uint8_t> visible(placements_.size());
-        if(!visible.empty()) {
-            std::call_once(built_,[this] { build_index(); });
-            visit(1,capacity_,visible,aperture);
+    // The visibility proof depends on the aperture's numeric planes, not on
+    // camera publication IDs or the output cadence. Keep the two most recent
+    // exact apertures so authored and interpolated queries can alternate.
+    // Old recordings retain immutable masks independently of cache eviction.
+    std::shared_ptr<const Mask> sample(const RoomAperture &aperture) const {
+        std::lock_guard lock(samples_mutex_);
+        ++sample_work_.requests;
+        for(unsigned i=0;i<samples_.size();++i) {
+            const auto slot=latest_sample_^i;
+            if(samples_[slot].visible && samples_[slot].aperture==aperture) {
+                ++sample_work_.reused;
+                latest_sample_=slot;
+                return samples_[slot].visible;
+            }
         }
+        auto visible=std::make_shared<Mask>(placements_.size());
+        if(!visible->empty()) {
+            std::call_once(built_,[this] { build_index(); });
+            visit(1,capacity_,*visible,aperture);
+        }
+        ++sample_work_.materialized;
+        // Publish only the completed proof. Allocation/index failures leave
+        // both prior samples readable and the next request able to retry.
+        latest_sample_^=1;
+        samples_[latest_sample_]={aperture,visible};
         return visible;
+    }
+
+    SampleWork sample_work() const {
+        std::lock_guard lock(samples_mutex_);
+        return sample_work_;
     }
 
 private:
@@ -183,6 +216,14 @@ private:
     const std::size_t capacity_;
     mutable std::once_flag built_;
     mutable std::vector<RoomBounds> nodes_;
+    struct Sample {
+        std::optional<RoomAperture> aperture;
+        std::shared_ptr<const Mask> visible;
+    };
+    mutable std::mutex samples_mutex_;
+    mutable std::array<Sample,2> samples_;
+    mutable unsigned latest_sample_{};
+    mutable SampleWork sample_work_;
 };
 
 } // namespace ps2::scene_source

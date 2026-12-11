@@ -2,7 +2,14 @@
 #include "ps2/native_pointer.hpp"
 #include "at1_hud_source.hpp"
 #include <stdexcept>
-namespace fixture { std::uint64_t source_frame = 0; }
+#include <functional>
+namespace fixture {
+std::uint64_t source_frame = 0;
+std::uint64_t input_source = 1;
+// Optional observer at the real render-to-EE boundary. All other renderer
+// fixtures still fail on unexpected live source ACKs.
+std::function<void(std::uint64_t,bool,bool,desktop_input::GeometryReceipt)> pointer_presented;
+}
 namespace ps2 {
 std::uint64_t now(){throw std::runtime_error("unexpected scheduler");}
 std::uint64_t frame_count(){return fixture::source_frame;}
@@ -13,7 +20,7 @@ namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpecte
 #ifndef AT1_NATIVE_VULKAN_WITH_RENDERER
 namespace ps2::renderer {
 std::uint64_t render_source_frame() noexcept {return fixture::source_frame;}
-std::uint64_t input_source_frame() noexcept {return 1;}
+std::uint64_t input_source_frame() noexcept {return fixture::input_source;}
 }
 #endif
 namespace ps2 {Options g_options;}
@@ -36,8 +43,9 @@ namespace ps2::kernel {void pace_picture(){throw std::runtime_error("unexpected 
 #endif
 namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}
 namespace ps2 {
-void native_pointer_presented(std::uint64_t token, bool, bool, desktop_input::GeometryReceipt) {
-    if (token) throw std::runtime_error("unexpected live present token");
+void native_pointer_presented(std::uint64_t token, bool shown, bool viewport, desktop_input::GeometryReceipt geometry) {
+    if (fixture::pointer_presented) fixture::pointer_presented(token,shown,viewport,std::move(geometry));
+    else if (token) throw std::runtime_error("unexpected live present token");
 }
 }
 namespace ps2::crash {void enter_thread(Thread){}}

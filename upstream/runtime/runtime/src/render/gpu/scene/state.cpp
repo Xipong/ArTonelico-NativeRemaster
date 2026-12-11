@@ -69,7 +69,7 @@ std::map<std::array<std::uint32_t,2>,std::weak_ptr<const WorldUvNumber>> world_u
 
 std::array<std::uint32_t,2> world_uv_literal_cursor{};
 
-WorldParameters field_model_parameters;
+std::shared_ptr<const WorldProgram> field_model_parameters;
 
 SceneWork LV;
 

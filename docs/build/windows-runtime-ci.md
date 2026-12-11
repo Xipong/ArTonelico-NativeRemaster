@@ -57,6 +57,12 @@ feedback, shader warmup и неизменяемые leases. Актуальные
 описаны в [portable validation](../testing/portable-validation.md), а их
 точный состав задан [workflow](../../.github/workflows/rendering-components.yml).
 
+Обычный `native-aot` проверяет [архивный сервис](../../tests/resources/test_archive_service.py)
+через реальные retail AOT-входы и [допуск encounter UI](../../tests/ui/test_encounter_publication.py)
+с исходным ELF. Поэтому ошибки ожидания, восстановления, публикации ресурсов и
+подготовки боя проверяются на каждом PR с кодом, включая путь с отключённым HUD.
+Проверка фоновой подготовки архивов также входит в обязательный набор без игры.
+
 Обычный `native-gpu` и shard `qmap-hd` запускают все 15 случаев
 [Qmap-драйвера](../../tests/run_qmap_apron_vulkan.py): в том числе обычные
 actor cel и dialogue пути, полный mixed-source motion, частицы, UV, depth и

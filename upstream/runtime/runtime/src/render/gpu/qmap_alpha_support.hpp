@@ -106,7 +106,15 @@ inline std::optional<Chart> authored_chart(const std::uint32_t *setup,const UvQu
 // revision. A chart whose image lease expires cannot reuse another palette's
 // support. Only zero vs. nonzero is required for conservative geometry.
 class Image {
+    static constexpr unsigned chart_limit=256;
 public:
+    static std::size_t retention_limit(unsigned width,unsigned height) noexcept {
+        if(!width || !height || std::uint64_t(width)*height>(1u<<20))return 0;
+        // Include the complete future chart working set and tree links, not
+        // just today's bit plane. Required live consumers own excess work.
+        return sizeof(Image)+((std::size_t(width)*height+63)/64)*sizeof(std::uint64_t)+
+            chart_limit*(sizeof(Chart)+sizeof(std::optional<AtlasFootprint>)+4*sizeof(void *));
+    }
     bool allocate(unsigned width,unsigned height) {
         charts_.clear();
         nonzero_.clear();
@@ -124,7 +132,7 @@ public:
         if(nonzero_.empty())return {};
         if(const auto prior=charts_.find(chart);prior!=charts_.end())return prior->second;
         auto value=scan(chart);
-        if(charts_.size()<256)charts_.emplace(chart,value);
+        if(charts_.size()<chart_limit)charts_.emplace(chart,value);
         return value;
     }
 

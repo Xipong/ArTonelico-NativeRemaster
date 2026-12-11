@@ -30,14 +30,17 @@ int main(int argc,char **argv) try {
     const unsigned warmup=argc>2 ? std::stoul(argv[2]) : 12;
     const unsigned meshes=argc>3 ? std::stoul(argv[3]) : 128;
     const std::string_view mode=argc>4 ? argv[4] : "perspective";
+    const std::string_view motion=argc>5 ? argv[5] : "cycle";
+    const std::string_view order=argc>6 ? argv[6] : "forward";
     const bool visible=mode=="map-visible" || mode=="shadow-visible";
     const bool shadow=mode=="shadow" || mode=="shadow-occluded" || mode=="shadow-visible";
     const bool map=mode=="map" || mode=="map-occluded" || shadow || visible;
     const bool occluded=mode=="occluded" || mode=="map-occluded" || mode=="shadow-occluded";
     const bool affine=occluded || visible;
     need(samples && samples<=1000 && warmup<=100 && meshes && meshes<=512 &&
-         (occluded || map || mode=="perspective"),
-         "rigid-bench [samples [warmup [meshes [perspective|occluded|map|map-occluded|shadow|shadow-occluded|map-visible|shadow-visible]]]]");
+         (occluded || map || mode=="perspective") &&
+         (motion=="cycle" || motion=="hold" || motion=="stream") && (order=="forward" || order=="alternate"),
+         "rigid-bench [samples [warmup [meshes [perspective|occluded|map|map-occluded|shadow|shadow-occluded|map-visible|shadow-visible [cycle|hold|stream [forward|alternate]]]]]]");
     need(init(nullptr) && g_pc_scene,"headless rigid benchmark initialization");
     need(g_gpu.paired_vertex_layout && g_gpu.map_ordered_local,"paired local-read capability");
     constexpr unsigned physical_w=1280,physical_h=960,quads=32;
@@ -95,54 +98,61 @@ int main(int argc,char **argv) try {
         geometry->revision=1;geometry->count=table->size();geometry->topology=scene_source::WorldTopology::triangles;
         item.source.geometry=std::move(geometry);recipes.push_back(std::move(item));
     }
-    const auto cpu_time=[] {
+    const auto cpu_time=[](clockid_t clock=CLOCK_THREAD_CPUTIME_ID) {
         timespec stamp{};
-        need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"rigid recording CPU clock");
+        need(clock_gettime(clock,&stamp)==0,"rigid recording CPU clock");
         return std::uint64_t(stamp.tv_sec)*1'000'000'000u+std::uint64_t(stamp.tv_nsec);
     };
     unsigned source_frame=1;
     std::vector<unsigned> draw_sizes;draw_sizes.reserve(16);
-    const auto record=[&](unsigned phase,unsigned program,bool timed) {
+    const auto record=[&](unsigned phase,unsigned program,bool timed,unsigned backdrop=background,bool reversed=false) {
         auto model=std::make_shared<scene_source::WorldModelState>();
         model->program=program;model->camera=model->normal=identity;model->clip={0,0,0,1000000};
         if(!affine) {model->camera[0][3]=.00017f;model->camera[1][3]=-.00006f;}
         model->camera[3][0]=float(phase)*.0625f;model->camera[3][1]=float(phase)*.09375f;
         const auto prepared_before=prepared_vertex_draws;
+        const auto drawn_before=paired_repeat_draws;
         const auto passes_before=world_passes,color_copies_before=world_color_copies,depth_copies_before=world_depth_copies;
         sealed_bytes=sealed_pages=0;measure_world=true;
-        draw_sizes.clear();captured_prepared_sizes=&draw_sizes;
+        draw_sizes.clear();captured_world_sizes=&draw_sizes;
+        const auto process_cpu=cpu_time(CLOCK_PROCESS_CPUTIME_ID);
         const auto cpu=cpu_time();const auto begin=std::chrono::steady_clock::now();
-        for(auto &item:recipes) {item.source.frame=source_frame;item.source.program=model;queue(item);}
+        for(std::size_t i=0;i<recipes.size();++i) {
+            auto &item=recipes[reversed ? recipes.size()-1-i : i];
+            item.source.frame=source_frame;item.source.program=model;queue(item);
+        }
         ++source_frame;
-        const auto encoder=encode();
+        const auto encoder=encode(true,backdrop);
         const auto recorded=std::chrono::steady_clock::now();const auto cpu_recorded=cpu_time();
         submit(encoder);
         const auto submitted=std::chrono::steady_clock::now();const auto cpu_submitted=cpu_time();
-        fence();measure_world=false;captured_prepared_sizes=nullptr;
+        fence();measure_world=false;captured_world_sizes=nullptr;
         const auto complete=std::chrono::steady_clock::now();
+        const auto process_completed=cpu_time(CLOCK_PROCESS_CPUTIME_ID);
         if(program==6) {
             for(unsigned material=0;material<expected_materials.size();++material)
-                need((prepared_vertex_draws[material]>prepared_before[material])==bool(expected_materials[material]),
-                     "rigid workload executes each selected opaque/coverage/signed prepared material");
+                need((paired_repeat_draws[material]>drawn_before[material])==bool(expected_materials[material]),
+                     "rigid workload executes each selected opaque/coverage/signed material");
             need(std::accumulate(draw_sizes.begin(),draw_sizes.end(),0u)==meshes*quads*6,
-                 "rigid workload executed every prepared triangle");
+                 "rigid workload executed every source triangle");
         }
         if(timed)std::printf("RIGID_RECORD phase=%u submission=%llu record_us=%.3f record_cpu_us=%.3f "
-            "finish_submit_us=%.3f finish_submit_cpu_us=%.3f complete_us=%.3f sealed_bytes=%llu pages=%u draws=%u coverage=%u signed=%u passes=%u color_copies=%u depth_copies=%u\n",
+            "finish_submit_us=%.3f finish_submit_cpu_us=%.3f complete_us=%.3f sealed_bytes=%llu pages=%u draws=%u coverage=%u signed=%u passes=%u color_copies=%u depth_copies=%u process_cpu_us=%.3f vertices=%u\n",
             phase,(unsigned long long)last_submission,
             std::chrono::duration<double,std::micro>(recorded-begin).count(),double(cpu_recorded-cpu)/1000.,
             std::chrono::duration<double,std::micro>(submitted-recorded).count(),double(cpu_submitted-cpu_recorded)/1000.,
             std::chrono::duration<double,std::micro>(complete-begin).count(),(unsigned long long)sealed_bytes,sealed_pages,
             prepared_vertex_draws[0]-prepared_before[0],prepared_vertex_draws[1]-prepared_before[1],
             prepared_vertex_draws[2]-prepared_before[2],world_passes-passes_before,
-            world_color_copies-color_copies_before,world_depth_copies-depth_copies_before);
+            world_color_copies-color_copies_before,world_depth_copies-depth_copies_before,
+            double(process_completed-process_cpu)/1000.,std::accumulate(draw_sizes.begin(),draw_sizes.end(),0u));
     };
     // Both routes execute identical color, perspective UV and depth inputs.
     // General Model projection supplies the independent device reference.
     for(unsigned phase=0;phase<3;++phase) {
-        record(phase,8,false);
+        record(phase,8,false,background,order=="alternate" && phase%2);
         const auto reference=read_exact_planes(at1VkBeginEncoding(g_device),*SC.target().gen,physical_w,physical_h);
-        record(phase,6,false);
+        record(phase,6,false,background,order=="alternate" && phase%2);
         const auto actual=read_exact_planes(at1VkBeginEncoding(g_device),*SC.target().gen,physical_w,physical_h);
         need(actual.color==reference.color && actual.exact==reference.exact &&
              std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(reference.depth))),
@@ -157,11 +167,17 @@ int main(int argc,char **argv) try {
         std::printf("RIGID_PLANES phase=%u rgba=%016llx r32=%016llx d32=%016llx\n",
                     phase,hash(actual.color),hash(actual.exact),hash(actual.depth));
     }
-    for(unsigned i=0;i<warmup+samples;++i)record(i%3,6,i>=warmup);
+    // A changing visible backdrop requires rasterization even when geometry
+    // holds. Otherwise whole-image reuse would remove the draws under test.
+    // Publication, backdrop and draws match across controls; only the chart
+    // holds, revisits a three-chart set, or moves freshly every recording.
+    for(unsigned i=0;i<warmup+samples;++i)
+        record(motion=="hold" ? 0u : motion=="stream" ? i+3u : i%3,6,i>=warmup,
+               background^(((i+1u)&255u)<<8),order=="alternate" && i%2);
     std::fflush(stdout);
     at1VkFinishQueueTiming(g_device);
-    std::printf("RIGID_ACCEPT samples=%u warmup=%u meshes=%u triangles=%u dimensions=%ux%u mode=%s vertex_bytes=%zu\n",
-        samples,warmup,meshes,meshes*quads*2,physical_w,physical_h,mode.data(),sizeof(PairedWorldVertex));
+    std::printf("RIGID_ACCEPT samples=%u warmup=%u meshes=%u triangles=%u dimensions=%ux%u mode=%s motion=%s order=%s vertex_bytes=%zu\n",
+        samples,warmup,meshes,meshes*quads*2,physical_w,physical_h,mode.data(),motion.data(),order.data(),sizeof(PairedWorldVertex));
     return 0;
 } catch(const std::exception &error) {
     std::fprintf(stderr,"RIGID_FAILURE %s\n",error.what());return 1;

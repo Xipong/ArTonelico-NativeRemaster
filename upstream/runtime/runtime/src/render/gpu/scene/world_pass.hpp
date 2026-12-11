@@ -104,12 +104,54 @@ public:
     };
 private:
     static constexpr std::size_t retained_limit=32ull<<20;
+    // A changed camera normally produces a one-use key. Do not expand and
+    // certify all its triangles on the CPU merely to discover that the rows
+    // never recur. This bounded probation table owns no geometry or pages;
+    // cold keys keep the ordinary GPU vertex route and cannot evict useful
+    // prepared rows. All slots share one FIFO: a crowded hash bucket must
+    // not reject a recurring mesh forever while other buckets are empty.
+    // The intrusive index owns no allocations or geometry. A full hash
+    // collision can only admit extra preparation, never reuse another key.
+    struct Observation {
+        std::uint64_t hash{},recording{};
+        Index previous=none,next=none;
+    };
+    std::array<Observation,capacity> observations_{};
+    std::array<Index,capacity> observation_buckets_=[] {
+        std::array<Index,capacity> heads;heads.fill(none);return heads;
+    }();
+    Index next_observation_{};
     std::unique_ptr<Entry[]> entries_;
     std::array<Index,bucket_count> buckets_;
     Index free_{},newest_=none,oldest_=none;
     std::size_t retained_{};
     std::uint64_t serial_{},row_identity_{};
     static Index bucket(std::uint64_t hash) { return (hash^(hash>>32))%bucket_count; }
+    bool recurring(std::uint64_t hash,std::uint64_t recording) {
+        assert(recording);
+        const auto head=(hash^(hash>>32))%observation_buckets_.size();
+        for(auto index=observation_buckets_[head];index!=none;index=observations_[index].next) {
+            auto &seen=observations_[index];
+            if(seen.hash==hash) {
+                const bool repeated=seen.recording!=recording;
+                seen.recording=recording;
+                return repeated;
+            }
+        }
+        const auto index=next_observation_;
+        next_observation_=(index+1)%observations_.size();
+        auto &slot=observations_[index];
+        if(slot.recording) {
+            const auto prior=(slot.hash^(slot.hash>>32))%observation_buckets_.size();
+            if(slot.previous!=none)observations_[slot.previous].next=slot.next;
+            else observation_buckets_[prior]=slot.next;
+            if(slot.next!=none)observations_[slot.next].previous=slot.previous;
+        }
+        slot={hash,recording,none,observation_buckets_[head]};
+        if(slot.next!=none)observations_[slot.next].previous=index;
+        observation_buckets_[head]=index;
+        return false;
+    }
     void unlink_recent(Index index) {
         auto &entry=entries_[index];
         if(entry.previous!=none)entries_[entry.previous].next=entry.next;
@@ -202,32 +244,35 @@ public:
         const auto &pages=LV.world_vertex_pages;
         return {retained_,pages.resident_bytes,pages.run_bytes,pages.resident.size(),pages.promotions,pages.reused_bytes};
     }
-    // A miss returns an entry whose old rows may only be rewritten when no
-    // queued run still owns them. The row identity is never reused.
-    std::pair<Entry &,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key) {
-        if (!entries_) {
-            entries_=std::make_unique<Entry[]>(capacity);
-            buckets_.fill(none);
-            for(Index i=0;i<capacity;++i)entries_[i].hash_next=i+1;
-        }
+    // Only repeated observations admit a miss. Its old rows may be rewritten
+    // only when no queued run still owns them. A cold result is not a cached
+    // rejection: the same exact key can enter on a later recording.
+    std::pair<Entry *,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key,
+                                   std::uint64_t recording) {
         std::uint64_t hash=(14695981039346656037ull^reinterpret_cast<std::uintptr_t>(mesh.get()))*1099511628211ull;
         std::array<std::uint32_t,sizeof(Key)/4> words;
         std::memcpy(words.data(),&key,sizeof(key));
         for (const auto word:words) hash=(hash^word)*1099511628211ull;
         const auto head=bucket(hash);
-        Index index=buckets_[head];
+        Index index=entries_ ? buckets_[head] : none;
         for(;index!=none;index=entries_[index].hash_next) {
             auto &entry=entries_[index];
             if(entry.hash==hash && entry.key==key && !entry.mesh.owner_before(mesh) && !mesh.owner_before(entry.mesh)) {
                 touch(index);
                 if(entry.used) {
                     entry.used=++serial_;
-                    return {entry,true};
+                    return {&entry,true};
                 }
                 break; // a previous failed build must retry, not cache failure
             }
         }
         if(index==none) {
+            if(!recurring(hash,recording))return {nullptr,false};
+            if (!entries_) {
+                entries_=std::make_unique<Entry[]>(capacity);
+                buckets_.fill(none);
+                for(Index i=0;i<capacity;++i)entries_[i].hash_next=i+1;
+            }
             if(free_!=none) {index=free_;free_=entries_[index].hash_next;}
             else {index=oldest_;unlink(index);}
             auto &entry=entries_[index];
@@ -243,20 +288,24 @@ public:
         entry.used=0;entry.valid=false;
         if(!entry.rows || entry.rows.use_count()!=1)entry.rows=std::make_shared<PreparedWorldRows>();
         if(!(entry.rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
-        return {entry,false};
+        return {&entry,false};
     }
     // The exact ordered IDs include duplicate meshes. Material bindings and
     // rotating uniform offsets bound a run but do not identify its row bytes.
     template<class Input>
-    NativeBufferSlice upload(std::size_t count,const Input &input) {
+    NativeBufferSlice upload(std::size_t count,const Input &input,std::uint64_t hash=0,std::uint64_t bytes=0) {
         assert(count);
         auto &recording=*input(0).recording;
-        std::uint64_t hash=14695981039346656037ull,bytes=0;
-        for(std::size_t i=0;i<count;++i) {
-            const auto &value=input(i);
-            assert(value && value.recording==&recording);
-            hash=(hash^value.rows->identity)*1099511628211ull;
-            bytes+=value.rows->bytes();
+        // The source recorder already accumulated these facts while forming
+        // the run. Standalone callers can supply only their ordered inputs.
+        if(!bytes) {
+            hash=14695981039346656037ull;
+            for(std::size_t i=0;i<count;++i) {
+                const auto &value=input(i);
+                assert(value && value.recording==&recording);
+                hash=(hash^value.rows->identity)*1099511628211ull;
+                bytes+=value.rows->bytes();
+            }
         }
         assert(recording.fits_page(bytes));
         auto &pages=LV.world_vertex_pages;
@@ -436,13 +485,14 @@ struct VisualWorldUploads {
             unsigned((setup[0]&(64u|1u))==(64u|1u) && (setup[7]&7u)>1u)*16u |
             unsigned(program==7 || program==10)*256u |
             unsigned((setup[0]&2u)!=0)*512u;
-        auto [entry,hit]=prepared.lookup(node.mesh,key);
+        auto [entry,hit]=prepared.lookup(node.mesh,key,vertices.recording());
+        if(!entry)return {};
         if(!hit) {
-            entry.valid=build_vertices(node,key,entry.rows->vertices);
-            if(!entry.valid)entry.rows->vertices.clear();
+            entry->valid=build_vertices(node,key,entry->rows->vertices);
+            if(!entry->valid)entry->rows->vertices.clear();
         }
-        const auto rows=entry.valid ? entry.rows : nullptr;
-        if(!hit)prepared.retain(entry);
+        const auto rows=entry->valid ? entry->rows : nullptr;
+        if(!hit)prepared.retain(*entry);
         return rows ? PreparedWorldInput{rows,&vertices,vertices.plan(rows->bytes())} : PreparedWorldInput{};
     }
 
@@ -578,6 +628,7 @@ class SceneRenderPass {
     struct PendingPaint {
         WorldPaint paint;
         unsigned block{},candidate{},bucket{},capacity{},draw_capacity{},next{},first_command{};
+        std::uint64_t row_hash{},row_bytes{};
     };
     struct PendingBlock {
         At1VkBuffer pose{},camera{};
@@ -592,7 +643,6 @@ class SceneRenderPass {
     WorldAttachments pending_target_{};
     At1VkEncoder pending_encoder_{};
     unsigned pending_block_count_{},pending_bucket_start_{};
-    bool fixed_roster_{true};
     std::optional<ReplayParameterSlab> indirect_upload_;
     At1VkEncoder indirect_encoder_{};
     std::optional<WorldDrawBucketAudit> draw_audit_;
@@ -600,7 +650,7 @@ class SceneRenderPass {
     void discard_pending() {
         for (const auto &item:pending_) {
             const auto &run=item.paint;
-            if (run.indirect && !item.capacity) continue;
+            if ((run.indirect || run.literal) && !item.capacity) continue;
             at1VkDescriptorSetRelease(run.material);
             if(run.vertices)at1VkBufferRelease(run.vertices);
             if (run.camera) at1VkDescriptorSetRelease(run.camera);
@@ -609,7 +659,6 @@ class SceneRenderPass {
         }
         pending_.clear();pending_encoder_=nullptr;
         pending_block_count_=0;
-        fixed_roster_=true;
     }
     bool seal_indirect_input() {
         const bool ok=!indirect_upload_ || indirect_upload_->finish();
@@ -701,7 +750,7 @@ class SceneRenderPass {
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
         NativeBufferSlice authored_commands;
-        bool needs_culling{};
+        bool needs_culling{},fixed{};
         ~PreparedIndirect() { at1VkDescriptorSetRelease(input); }
     };
 
@@ -780,7 +829,7 @@ class SceneRenderPass {
         if (!input) return false;
         if (reusable) at1VkDescriptorSetAddRef(input);
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
-        prepared.needs_culling=input_page.needs_culling;
+        prepared.needs_culling=input_page.needs_culling;prepared.fixed=identity;
         prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
     }
@@ -791,11 +840,12 @@ class SceneRenderPass {
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
         const auto blocks=pending_block_count_;
         [[maybe_unused]] const auto draw_flush=draw_trace::current ? ++draw_trace::current->indirect_flushes : 0;
-        // Visibility cannot change the instance roster when every candidate
-        // is unconditionally present. The same resident identity stream then
-        // serves direct instancing and prepacked multi-draw commands.
+        // Admit each input block independently. One dynamic visibility
+        // consumer must not send unrelated fixed rosters through compute.
+        const auto input_blocks=std::span(pending_blocks_).first(blocks);
+        const bool has_fixed=std::ranges::any_of(input_blocks,[](const PendingBlock &b){return !b.needs_culling;});
         At1VkBuffer identity{};
-        if (blocks && fixed_roster_) {
+        if (has_fixed) {
             if (!world_identity_roster) {
                 constexpr auto indices=[] {
                     std::array<std::uint32_t,world_indirect_limit> result{};
@@ -807,22 +857,26 @@ class SceneRenderPass {
             }
             identity=world_identity_roster.get();
         }
-        if (blocks && !identity) end_pass(world_split_block);
-        // Upload and prepare all immutable inputs before opening either GPU
-        // pass. Each dispatch owns a separate output window, so none can
-        // overwrite commands that an earlier raster bucket still needs.
+        const bool compute=blocks && (!identity || std::ranges::any_of(input_blocks,
+            [](const PendingBlock &b){return b.needs_culling;}));
+        if (compute) end_pass(world_split_block);
+        // The fixed block's authored commands use its immutable input page;
+        // compute blocks write only their separate output windows. Both
+        // routes remain consumers of the original ordered raster sequence.
         for (unsigned i=0;i<blocks;++i)
-            if (!prepare_indirect(encoder,i,prepared[i],identity!=nullptr)) return false;
-        if (blocks && !identity) {
+            if (!prepare_indirect(encoder,i,prepared[i],identity && !pending_blocks_[i].needs_culling)) return false;
+        if (compute) {
             // Every block owns a disjoint output window. The encoder records
             // their shared input/output dependency once before this batch.
             std::array<At1VkComputeDispatch,world_indirect_block_limit> dispatches{};
             // Roster, pose and camera are sealed host-upload pages retained by
             // the input set. Queue submission publishes their host writes.
             const At1VkComputeUse output{.buffer=g_gpu.world_indirect_commands,.writable=true};
+            unsigned count=0;
             for (unsigned i=0;i<blocks;++i) {
                 const auto &batch=prepared[i];
-                auto &dispatch=dispatches[i];
+                if(batch.fixed)continue;
+                auto &dispatch=dispatches[count++];
                 dispatch.pipeline=batch.needs_culling ? g_gpu.world_indirect_compute : g_gpu.world_indirect_compact;
                 dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
                 dispatch.sets[1]={batch.input,1,&batch.offset};
@@ -831,15 +885,18 @@ class SceneRenderPass {
                 indirect_candidates+=batch.candidates;
                 indirect_buckets+=batch.buckets;++indirect_dispatches;
             }
-            at1VkEncoderDispatch(encoder,dispatches.data(),blocks,&output,1);
+            at1VkEncoderDispatch(encoder,dispatches.data(),count,&output,1);
             if (draw_trace::current) [[unlikely]] {
                 std::array<draw_trace::Readback::BucketRange,world_indirect_block_limit> ranges;
-                for (unsigned i=0;i<blocks;++i)
-                    ranges[i]={prepared[i].buckets,prepared[i].candidates,
+                unsigned n=0;
+                for (unsigned i=0;i<blocks;++i) {
+                    if(prepared[i].fixed)continue;
+                    ranges[n++]={prepared[i].buckets,prepared[i].candidates,
                         i*world_indirect_bytes+16ull*world_indirect_limit,
-                        i*world_indirect_bytes+world_indirect_roster_offset};
+                        i*world_indirect_bytes+world_indirect_roster_offset,i};
+                }
                 draw_trace::pending().capture(LV.ctx.device,encoder,g_gpu.world_indirect_commands,
-                    std::span(ranges).first(blocks),draw_flush);
+                    std::span(ranges).first(n),draw_flush);
             }
         }
         if (!begin(encoder,pending_target_)) return false;
@@ -852,19 +909,9 @@ class SceneRenderPass {
             const auto &item=pending_[at];
             const auto &run=item.paint;
             if (run.literal) {
-                auto next=at+1;
-                while (next<pending_.size()) {
-                    const auto &other=pending_[next].paint;
-                    if (!other.literal || other.literal.recording!=run.literal.recording ||
-                        other.literal.window!=run.literal.window ||
-                        other.pipelines[0]!=run.pipelines[0] || other.scissor!=run.scissor ||
-                        other.material!=run.material || other.material_offsets!=run.material_offsets)
-                        break;
-                    ++next;
-                }
-                const auto slice=prepared_world_vertices().upload(next-at,[&](std::size_t i)->const PreparedWorldInput & {
+                const auto slice=prepared_world_vertices().upload(item.capacity,[&](std::size_t i)->const PreparedWorldInput & {
                     return pending_[at+i].paint.literal;
-                });
+                },item.row_hash,item.row_bytes);
                 commands_.pipeline(run.pipelines[0]);
                 commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
                 commands_.binding(1,run.camera,&run.camera_offset);
@@ -876,7 +923,7 @@ class SceneRenderPass {
                     auto bound=run;bound.vertices=slice.buffer;
                     draw_audit_->direct(bound,first_ordinal+static_cast<unsigned>(at),1,draw_flush);
                 }
-                at=next;
+                at+=item.capacity;
                 continue;
             }
             if (!run.indirect) {
@@ -888,9 +935,9 @@ class SceneRenderPass {
             }
             const auto &batch=prepared[item.block];
             run.paint_bucket(commands_,batch.input,batch.offset,item.candidate,item.capacity,item.draw_capacity,
-                item.bucket,item.block*world_indirect_bytes,identity,batch.authored_commands,item.first_command);
-            const bool direct_instances=identity && !batch.authored_commands.buffer;
-            if (identity && !direct_instances && draw_trace::current) {
+                item.bucket,item.block*world_indirect_bytes,batch.fixed ? identity : nullptr,batch.authored_commands,item.first_command);
+            const bool direct_instances=batch.fixed && !batch.authored_commands.buffer;
+            if (batch.fixed && !direct_instances && draw_trace::current) {
                 draw_trace::current->indirect_draws+=item.draw_capacity;
                 draw_trace::current->indirect_visible+=item.capacity;
             }
@@ -909,14 +956,23 @@ class SceneRenderPass {
         const auto views=std::array{target.color,target.exact,target.depth};
         const auto block_for=[&] {
             if (!run.indirect) return pending_block_count_;
+            const auto compatible=[&](unsigned block) {
+                const auto &b=pending_blocks_[block];
+                return b.accepts(run) && b.needs_culling==run.cull;
+            };
             if (!pending_.empty() && pending_.back().paint.indirect) {
                 const auto block=pending_.back().block;
-                if (pending_blocks_[block].accepts(run)) return block;
+                if (compatible(block)) return block;
             }
-            // Blocks prepare commands, so they may collect matching pages
-            // across intervening draws. Raster buckets stay in source order.
+            // Blocks collect matching input pages and visibility classes
+            // across intervening draws. Only the preparation is reordered.
             for (auto block=pending_block_count_;block>0;--block)
-                if (pending_blocks_[block-1].accepts(run)) return block-1;
+                if (compatible(block-1)) return block-1;
+            // Under block pressure prefer the former mixed roster over an
+            // extra flush. It still generates exactly the authored order.
+            if(pending_block_count_==world_indirect_block_limit)
+                for(auto block=pending_block_count_;block>0;--block)
+                    if(pending_blocks_[block-1].accepts(run))return block-1;
             return pending_block_count_;
         };
         auto block=block_for();
@@ -940,7 +996,29 @@ class SceneRenderPass {
         if (pending_.empty()) {pending_target_=target;pending_encoder_=encoder;}
         if (!pending_.capacity()) pending_.reserve(world_indirect_limit);
         PendingPaint item{run};
-        if (run.indirect) {
+        if (run.literal) {
+            // Form the exact ordered run as its draws arrive. Its leader
+            // retains the bindings once; each draw independently retains
+            // its immutable CPU rows until upload. Flush need not rediscover
+            // boundaries, hash the roster or recount its bytes.
+            assert(!run.indirect);
+            const auto &previous=pending_.empty() ? run : pending_.back().paint;
+            const bool joins=!pending_.empty() && previous.literal &&
+                previous.literal.recording==run.literal.recording && previous.literal.window==run.literal.window &&
+                previous.pipelines[0]==run.pipelines[0] && previous.scissor==run.scissor &&
+                previous.material==run.material && previous.material_offsets==run.material_offsets;
+            if(joins) {
+                auto &leader=pending_[pending_bucket_start_];
+                ++leader.capacity;
+                leader.row_hash=(leader.row_hash^run.literal.rows->identity)*1099511628211ull;
+                leader.row_bytes+=run.literal.rows->bytes();
+            } else {
+                pending_bucket_start_=static_cast<unsigned>(pending_.size());
+                item.capacity=1;
+                item.row_hash=(14695981039346656037ull^run.literal.rows->identity)*1099511628211ull;
+                item.row_bytes=run.literal.rows->bytes();
+            }
+        } else if (run.indirect) {
             if (block==pending_block_count_) {
                 pending_blocks_[block]={run.pose_page,run.camera_page};
                 ++pending_block_count_;
@@ -951,10 +1029,7 @@ class SceneRenderPass {
             else input_page.first=at;
             input_page.last=at;
             item.block=block;
-            if (run.cull) {
-                input_page.needs_culling=true;
-                fixed_roster_=false;
-            }
+            input_page.needs_culling |= run.cull;
             item.candidate=input_page.candidates++;
             if (at && pending_.back().paint.indirect &&
                 pending_.back().block==block && pending_.back().paint.same_bucket(run)) {
@@ -974,10 +1049,11 @@ class SceneRenderPass {
                 item.capacity=item.draw_capacity=1;
             }
         }
-        pending_.push_back(item);
-        // For an indirect follower only its scalar culling data and offsets
-        // enter the roster. The bucket leader owns every bound resource.
-        if (run.indirect && !item.capacity) return true;
+        const bool follower=(run.indirect || run.literal) && !item.capacity;
+        pending_.push_back(std::move(item));
+        // Only the bucket leader binds these resources. A prepared follower
+        // still owns its row lease; an indirect follower supplies scalars.
+        if (follower) return true;
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
         at1VkDescriptorSetAddRef(run.material);

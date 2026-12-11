@@ -43,10 +43,11 @@ env:
     native-pc-sections native-draw-frame native-draw-physical native-draw-sample
   MOTION_SURFACE_CASES: >-
     scheduled-picture world-uv-endpoints native-source-sprites native-viewport-gradient native-screen-damage
+    native-output-depth-ownership scene-sample-execution scene-observation-math native-raw-depth-demand
     native-surface-capture native-surface-capture-2x
   MOTION_MATERIAL_CASES: >-
     native-pc-materials native-pc-field-local-feedback native-map-interlock
-    native-ct24-sprite-interlock native-source-seed-receipt
+    native-ct24-sprite-interlock native-source-seed-receipt native-world-resource-demand
     native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain
   MOTION_PROGRAM_CASES: >-
     native-program-closure native-program-immutable-color native-program-init-failure
@@ -189,9 +190,9 @@ jobs:
       - name: Install source-only dependencies
         run: |
           python -m pip install 'pytest==8.4.2' 'Pillow==13.0.0' 'numpy==2.2.6'
-          if ! command -v ffmpeg >/dev/null; then
+          if ! command -v ffmpeg >/dev/null || ! pkg-config --exists sdl2; then
             sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ffmpeg
+            sudo apt-get install -y --no-install-recommends ffmpeg libsdl2-dev
           fi
       - name: Run real native and CLI consumers without game assets
         run: |
@@ -249,8 +250,8 @@ jobs:
       - *python
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2'
-      - name: Install SDL2 for host timing and settings
-        if: matrix.name == 'runtime-a'
+      - name: Install SDL2 for host timing, settings and mouse routes
+        if: matrix.name == 'runtime-a' || matrix.name == 'owners-2'
         run: |
           if ! pkg-config --exists sdl2; then
             sudo apt-get update -qq
@@ -533,11 +534,26 @@ jobs:
             qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images \
             native-display-surfaces native-surface-feedback world-source-images $MOTION_SURFACE_CASES \
             $MOTION_MATERIAL_CASES native-pc-transitions native-pc-translation $MOTION_INDIRECT_CASES \
+            native-world-program-admission native-world-coverage-admission native-world-geometry-admission \
             $MOTION_PROGRAM_CASES world-floor-clip split-z16s-seed native-depth-owner \
             partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch \
-            resident-materials projected-dialogue-ink
+            resident-materials projected-dialogue-ink retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
+      - name: Verify retained prepared World runs and failure recovery
+        if: matrix.group == 'motion-prefix'
+        env: &prepared-world-env
+          CXX: clang++-22
+          LP_NUM_THREADS: 2
+          AT1_TEST_SOFTWARE_ADAPTER: 1
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_VALIDATION_VALIDATE_SYNC: 1
+        run: &prepared-world-run |
+          python -B tests/rendering/presentation/build_native_recording_bench.py \
+            --objects "$RUNNER_TEMP/at1-prepared-vertices/objects" \
+            --output "$RUNNER_TEMP/at1-prepared-vertices" \
+            --build-jobs 2 --workload prepared-vertices
+          "$RUNNER_TEMP/at1-prepared-vertices/recording-bench"
       - name: Verify Qmap, HD aliasing and native blit
         if: matrix.group == 'qmap-hd'
         env:
@@ -680,6 +696,7 @@ jobs:
             --suite tests/test_rest_talk_history.py \
             --suite tests/test_shurelia_school.py \
             --suite tests/resources/test_resource_archive_hook_count.py \
+            --suite tests/resources/test_archive_service.py \
             --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/test_new_game_native_capture.py \
             --suite tests/rendering/presentation/test_native_capture_source.py \
@@ -690,6 +707,7 @@ jobs:
             --suite tests/runtime/test_ipu_output.py \
             --suite tests/runtime/test_recompiler_indexed_jump_table.py \
             --suite tests/ui/test_native_system_menu.py \
+            --suite tests/ui/test_encounter_publication.py \
             --output "$RUNNER_TEMP/at1-native-aot-smoke"
       - name: Preserve smoke results
         if: always() && needs.validation-scope.outputs.full == 'false'
@@ -736,12 +754,18 @@ jobs:
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py \
             $MOTION_INDIRECT_CASES $MOTION_SURFACE_CASES native-pc-translation $MOTION_MATERIAL_CASES \
             native-depth-owner partial-replay-snapshots native-pc-transitions scene-fork-liveness \
-            visual-scene-reuse world-persistent-source world-native-images $MOTION_PROGRAM_CASES || status=1
+            native-world-program-admission native-world-coverage-admission native-world-geometry-admission \
+            visual-scene-reuse world-persistent-source world-native-images $MOTION_PROGRAM_CASES \
+            retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide || status=1
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field || status=1
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py || status=1
           exit "$status"
+      - name: Verify retained prepared World runs and failure recovery
+        if: needs.validation-scope.outputs.full == 'false'
+        env: *prepared-world-env
+        run: *prepared-world-run
       - name: Preserve smoke results
         if: always() && needs.validation-scope.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

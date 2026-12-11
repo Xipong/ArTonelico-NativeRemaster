@@ -11,9 +11,18 @@ static void physical_world_operands() {
     node->texture=std::make_shared<DecodedTexture>();
     Gen target;
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
-    OwnedScene::WorldPose pose;
-    const auto operand=[&](const OwnedScene::World &world,std::int64_t time) {
-        return physical_world_operand(pose,world,target,time,[](const auto &,const auto &){return false;});
+    const auto operand=[&]<class Scene=OwnedScene>(const typename Scene::World &world,std::int64_t time,
+                                                   const PhysicalWorldOperand *prior=nullptr) {
+        const auto visible=[](const auto &,const auto &){return false;};
+        if constexpr(requires{typename Scene::Execution;}) {
+            Scene scene;scene.actions.emplace_back(world);
+            typename Scene::Execution execution(scene,time);
+            visual_state::SceneSampleScope scope(*execution.sampler);
+            return physical_world_operand(execution,0,target,visible,prior);
+        } else {
+            typename Scene::WorldPose pose;
+            return physical_world_operand(pose,world,target,time,visible,prior);
+        }
     };
     const OwnedScene::World first(node);
     const auto original=operand(first,1);
@@ -23,6 +32,10 @@ static void physical_world_operands() {
     const auto publish=[&](const WorldInstance &prior,auto edit) {
         auto next=std::make_shared<WorldInstance>(prior);
         edit(*next);
+        // Match the source receiver's immutable program preparation. These
+        // synthetic nodes bypass that receiver to exercise resource events.
+        const auto &source=next->source.object;
+        next->program=source.program ? std::make_shared<WorldProgram>(world_model_uniform({source,source.source.camera})) : nullptr;
         return OwnedScene::World{std::move(next)};
     };
     const auto identical=publish(*node,[](auto &){});
@@ -41,23 +54,53 @@ static void physical_world_operands() {
     });
     const auto first_program=operand(rigid,4);
     need(first_program && first_program->program,"a rigid model binds its actual shader constants");
-    const auto same=physical_world_operand(pose,rigid,target,4,[](const auto &...){return false;},&*first_program);
+    const auto same=operand(rigid,4,&*first_program);
     need(same==first_program,"equal sampled model constants reuse their physical operand");
     const auto recolored=publish(*rigid.object,[](auto &value){
         auto model=std::make_shared<scene_source::WorldModelState>(*value.source.object.program);
         model->color[1]=0.5f;value.source.object.program=std::move(model);
     });
-    const auto changed=physical_world_operand(pose,recolored,target,4,[](const auto &...){return false;},&*first_program);
+    const auto changed=operand(recolored,4,&*first_program);
     need(changed && changed!=first_program,"a recolored model invalidates the previous prefix");
     const auto live_uv=publish(*recolored.object,[](auto &value){
         auto model=std::make_shared<scene_source::WorldModelState>(*value.source.object.program);
         model->uv=std::make_shared<scene_source::WorldUvValue>();value.source.object.program=std::move(model);
     });
     need(!operand(live_uv,4),"a live UV source must be sampled by the ordinary renderer");
-    const auto live_pose=publish(*recolored.object,[](auto &value){
-        value.source.object.visual_updates=std::make_shared<scene_source::VisualWorldChannel>();
+    auto live_author=recolored.object->source.object;
+    visual_state::ObjectOwner live_owner;
+    const auto updates=std::make_shared<scene_source::VisualWorldChannel>();
+    const auto publish_pose=[&] {
+        const scene_source::VisualTime time{1,4};
+        auto value=std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{time,live_owner.publish(live_author,time,true),{},{}});
+        updates->publish(value);
+        return value;
+    };
+    const auto captured=publish_pose();
+    const auto live_pose=publish(*recolored.object,[&](auto &value){
+        value.source.object.visual=captured;
+        value.source.object.visual_updates=updates;
     });
-    need(!operand(live_pose,4),"a live same-timestamp pose cannot certify a frozen raster prefix");
+    const auto live_first=operand(live_pose,4,&*changed);
+    need(live_first && live_first==changed,
+         "unchanged live pose certifies the same exact physical inputs");
+    {
+        OwnedScene scene;scene.actions.emplace_back(live_pose);
+        OwnedScene::Execution execution(scene,4);
+        visual_state::SceneSampleScope scope(*execution.sampler);
+        const auto visible=[](const auto &,const auto &){return false;};
+        const auto before=physical_world_operand(execution,0,target,visible,&*live_first);
+        need(before==live_first,"prefix selection pins the live World observation");
+        live_author.model[3][0]=9;
+        live_author.tint=0x80008000u;
+        publish_pose();
+        need(physical_world_operand(execution,0,target,visible,&*before)==before,
+             "a same-time publication cannot replace the inputs of an existing execution");
+    }
+    const auto live_changed=operand(live_pose,4,&*live_first);
+    need(live_changed && live_changed!=live_first,
+         "the next same-time execution rejects the prior prefix after a real pose and tint change");
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(1,0,8);
     need(!operand(current,8),"World retirement forbids a stale prefix operand");
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(1,0);
@@ -298,7 +341,8 @@ static void retained_sprite_damage_pixels() {
             need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,true)),
                  "retained sprite stack selects the ordered attachment pipeline");
         }
-        const auto buffer=read_planes(enc,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
+        visual_target_planes(*target)->depth_owner->ensure_integer(enc,width,height,target->depth());
+        const auto buffer=read_planes(enc,target->color(),visual_target_planes(*target)->depth_owner->integer,target->depth());
         const auto commands=at1VkEncoderFinish(enc);
         const auto producing=commands ? at1VkSubmit(g_device,1,&commands) : 0;
         need(producing,"submit sprite stack and readback");
@@ -457,7 +501,8 @@ static void retained_sprite_damage_pixels() {
         ::at1::vulkan::UploadStream stream(g_device);
         auto recording=stream.record(scene_a);
         need(first->record_at(1,scene_a,*target),"plan the first image with its own recording uploads");
-        const auto buffer_a=read_planes(scene_a,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
+        visual_target_planes(*target)->depth_owner->ensure_integer(scene_a,width,height,target->depth());
+        const auto buffer_a=read_planes(scene_a,target->color(),visual_target_planes(*target)->depth_owner->integer,target->depth());
         recording.seal();
 
         // The native visual command buffer does not exist yet. The FIFO can
@@ -764,11 +809,12 @@ static void canvas_then_rgb24_clear() {
     LV.runs.emplace_back().first_vertex=vertex;
     std::array<ScenePartyParam,2> params{};
     params[1][11]=1;
-    for(const bool uniform:{false,true})for(const unsigned canvas:{0u,1u}) {
+    for(const bool uniform:{false,true})for(const unsigned canvas:{0u,1u})
+    for(const bool split:{false,true}) {
         Gen original,fork;
         auto saved=std::make_shared<SceneSurfaceValue>();
         saved->color={0x57010203u,uniform ? 0x57234567u : 0x81234567u};
-        std::array<LOp,5> ops{};
+        std::array<LOp,8> ops{};
         ops[0].kind=LOp::SurfaceRestore;ops[0].g=&original;ops[0].surface=saved;
         ops[0].surface_layout.color=true;
         // An independent depth restore must not discard the color alpha proof.
@@ -779,12 +825,30 @@ static void canvas_then_rgb24_clear() {
         auto &clear=ops[4];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
         clear.motion_seed=true;clear.full_rgb_overwrite=true;clear.motion_epoch=LV.motion_epoch;
         clear.run_first=run;clear.run_count=1;
-        resolve_uniform_clears(ops,~0u,params);
-        if(uniform && canvas) {
-            need(clear.motion_clear==std::array<std::uint8_t,4>{13,27,41,87},
-                "masked canvas keeps the restored alpha for the next RGB24 clear");
+        auto &next=ops[5];next=clear;
+        ops[6].kind=LOp::SceneCanvas;ops[6].g=&fork;ops[6].param=canvas*sizeof(ScenePartyParam);
+        auto &after_new_canvas=ops[7];after_new_canvas=clear;
+        if(split) {
+            // Each batch models a separate planning frontier.
+            resolve_uniform_clears(std::span(ops).first(5),~0u,params);
+            resolve_uniform_clears(std::span(ops).subspan(5,1),~0u,params);
+            resolve_uniform_clears(std::span(ops).subspan(6),~0u,params);
         } else {
-            need(!clear.motion_clear,"mixed or writable alpha requires the original physical prefix");
+            resolve_uniform_clears(ops,~0u,params);
+        }
+        if(uniform && canvas) {
+            const std::array<std::uint8_t,4> expected{13,27,41,87};
+            need(clear.motion_clear==expected && clear.overwrite_canvas_bank,
+                "masked canvas keeps the restored alpha and physically clears the first RGB24 bank");
+            need(next.motion_clear==expected && !next.overwrite_canvas_bank,
+                "a second RGB24 clear must not request the already erased canvas bank");
+            need(after_new_canvas.motion_clear==expected && after_new_canvas.overwrite_canvas_bank,
+                "new canvas ink must request a physical bank clear again");
+            need(original.masked_canvas_ink && !fork.masked_canvas_ink,
+                "clearing the fork consumes its canvas ink without modifying the original");
+        } else {
+            need(!clear.motion_clear && !next.motion_clear && !after_new_canvas.motion_clear,
+                "mixed or writable alpha requires the original physical prefix");
         }
     }
     LV.runs.pop_back();LV.vertices.pop_back();LV.setups.resize(setup_words);

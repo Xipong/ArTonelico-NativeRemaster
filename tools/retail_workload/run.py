@@ -162,24 +162,48 @@ def queue_cost(times, visuals, from_source=None):
     return result
 
 
+def wsi_accounting(text, outputs):
+    marks = re.findall(r'^\[workload-wsi-retired\] acquired=(\d+) presented=(\d+) returned=(\d+)$', text, re.M)
+    if len(marks) != 1:
+        raise ValueError('Missing or duplicated final WSI retirement')
+    acquired, presented, returned = map(int, marks[0])
+    lines = [line for line in text.splitlines() if line.startswith('[workload-wsi-return]')]
+    pattern = r'\[workload-wsi-return\] return=(\d+) acquisition=(\d+) phase=(\w+) reason=(\w+)'
+    events = [re.fullmatch(pattern, line) for line in lines]
+    if len(events) != returned or not all(events):
+        raise ValueError('Incomplete returned-acquisition journal')
+    identities = [int(event[2]) for event in events]
+    allowed = {('discarding', 'shutdown'), ('discarding', 'cancelled'),
+               ('configuring', 'configure'), ('replacing', 'replace')}
+    if ([int(event[1]) for event in events] != list(range(1, returned + 1))
+            or len(set(identities)) != returned
+            or any(not 1 <= identity <= acquired for identity in identities)
+            or any((event[3], event[4]) not in allowed for event in events)):
+        raise ValueError('Invalid returned-acquisition identity or reason')
+    if acquired != presented + returned or presented != len(outputs):
+        raise ValueError('Vulkan acquisitions are not fully presented or explicitly returned')
+    return {'wsi_acquired':acquired, 'wsi_presented':presented, 'wsi_returned':returned,
+            'wsi_returns':[dict(acquisition=int(event[2]), phase=event[3], reason=event[4]) for event in events]}
+
+
 def retired_queue_cost(text, outputs, from_source=None):
     times = check_journal(text, '[at1-gpu-queue]', r'\[at1-gpu-queue\] begin samples=(\d+) period_ns=[\d.eE+-]+',
                           r'\[at1-gpu-queue\] end samples=(\d+)', r'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)',
                           'Vulkan retirements')
-    marks = re.findall(r'^\[workload-queue-retired\] visual=(\d+) final=(\d+) acquired=(\d+) presented=(\d+)$', text, re.M)
+    marks = re.findall(r'^\[workload-queue-retired\] visual=(\d+) final=(\d+) acquired=(\d+) presented=(\d+) returned=(\d+)$', text, re.M)
     if len(marks) != 1:
         raise ValueError('Missing or duplicated final Vulkan retirement')
-    visual, final, acquired, presented = map(int, marks[0])
+    visual, final, acquired, presented, returned = map(int, marks[0])
     if final != len(times) or visual > final or any(int(row[1]) != i for i, row in enumerate(times, 1)):
         raise ValueError('Vulkan timestamps do not cover every retired submission')
-    if acquired != presented or presented != len(outputs):
-        raise ValueError('Vulkan acquired drawables differ from successful presentations')
+    wsi = wsi_accounting(text, outputs)
+    if (acquired, presented, returned) != tuple(wsi[name] for name in ('wsi_acquired', 'wsi_presented', 'wsi_returned')):
+        raise ValueError('Vulkan queue and WSI retirement receipts differ')
     if outputs[-1]['submit'] > visual:
         raise ValueError('Displayed output exceeds the visual retirement')
     # The final journal covers all queue work, including any shutdown drain.
     costs = queue_cost(times, outputs, from_source)
-    return {**costs, 'gpu_submissions':final, 'gpu_shutdown_submissions':final - visual,
-            'wsi_acquired':acquired, 'wsi_presented':presented}
+    return {**costs, **wsi, 'gpu_submissions':final, 'gpu_shutdown_submissions':final - visual}
 
 
 def inspect(folder, frames, advanced, gpu, from_source=None, render_percent=100):
@@ -229,6 +253,8 @@ def inspect(folder, frames, advanced, gpu, from_source=None, render_percent=100)
         result['spu_pcm_sha256'] = producer[0]
     if gpu:
         result.update(retired_queue_cost(text, rows, from_source))
+    else:
+        result.update(wsi_accounting(text, rows))
     return result, rows
 
 

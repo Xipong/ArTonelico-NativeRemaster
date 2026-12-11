@@ -199,6 +199,73 @@ void precedence(const Path &root) {
     const auto pack=root/"pack";save(pack/"replacements"/(f.ka+".dds"),dds(0x41));
     c.configure(pack.string());verify(c,f.a,0x41,OverrideLayer::user_hd);
 }
+void source_publications(const Path &root) {
+    Fixture fixture(root);
+    const auto source_key="asset-"+std::string(64,'a');
+    const auto asset_only=root/"source-only";
+    save(asset_only/(source_key+".dds"),dds(0x71));
+    auto catalog=std::make_shared<at1::resources::SourceCatalog>();
+    Bytes tim2(64);
+    put(tim2,0,0x324d4954);put(tim2,4,0x00010004);
+    put(tim2,16,112);put(tim2,24,64);put(tim2,28,48);
+    put(tim2,32,0x03000100);put(tim2,36,0x00040004);
+    put(tim2,40,std::uint32_t(fixture.a.request.tex0));
+    put(tim2,44,std::uint32_t(fixture.a.request.tex0>>32));
+    tim2.insert(tim2.end(),fixture.a.bytes.begin(),fixture.a.bytes.end());
+    auto &asset=catalog->assets.emplace_back();
+    asset.asset_id="at1:"+std::string(64,'a');asset.tim2=std::move(tim2);
+    Consumer consumer;consumer.configure(asset_only.string());
+    const auto texture=std::make_shared<const owned::Texture>(fixture.a.texture);
+    // The production World admission order: observe the package, reject an
+    // impossible shape, then resolve only a material with a possible override.
+    const auto select=[&](const Request &request) {
+        consumer.refresh_sources();
+        return consumer.may_replace(request.tex0) ? consumer.lookup_native(request,texture) : nullptr;
+    };
+    at1::resources::source_catalog.publish(catalog);
+    const auto first=select(fixture.a.request);
+    check(first && first->key==source_key,"published catalog did not select its source artwork");
+    auto narrow=fixture.a.request;
+    narrow.tex0=(narrow.tex0&~(15ull<<26))|(1ull<<26);
+    const auto lookups=consumer.stats().lookup;
+    for(unsigned i=0;i<8192;++i) {
+        check(!select(narrow),"unrelated shape entered a source replacement");
+    }
+    check(consumer.stats().source_observations==8193 && consumer.stats().source_acquisitions==1,
+          "unchanged package was reacquired for every material");
+    check(consumer.stats().lookup==lookups,"impossible source shapes entered the HD resolver");
+    {
+        cache_probe::Scope no_allocation(1);
+        check(select(fixture.a.request)==first,"stable source publication rebuilt its selection");
+    }
+    // Republishing an identical immutable catalog is a new channel publication
+    // but does not invalidate source matches or the selected DDS payload.
+    at1::resources::source_catalog.publish(catalog);
+    check(select(fixture.a.request)==first && consumer.stats().source_acquisitions==2,
+          "same catalog publication lost the selected payload");
+    auto ambiguous=std::make_shared<at1::resources::SourceCatalog>(*catalog);
+    ambiguous->assets.push_back(ambiguous->assets.front());
+    ambiguous->assets.back().asset_id="at1:"+std::string(64,'b');
+    at1::resources::source_catalog.publish(ambiguous);
+    check(!select(fixture.a.request),"package change kept a formerly unique source match");
+    at1::resources::source_catalog.publish(catalog);
+    check(select(fixture.a.request)==first,"returning package failed to restore its source match");
+    consumer.configure(fixture.hd.string());
+    check(select(fixture.a.request)->key==fixture.ka,
+          "changing pack lost a compatible filename after publication observation");
+    consumer.configure(asset_only.string());
+    const auto restored=select(fixture.a.request);
+    check(restored && restored->key==source_key,
+          "source-only pack could not restore its shape admission");
+    std::weak_ptr<const at1::resources::SourceCatalog> old=catalog;
+    catalog.reset();
+    at1::resources::source_catalog.publish(nullptr);
+    check(!old.expired(),"observed source disappeared before explicit consumer retirement");
+    consumer.bind_sources(nullptr);
+    check(old.expired(),"explicit unbind left an observer owning a retired package");
+    check(!select(fixture.a.request),"unmounted package kept its source override");
+    std::printf("SOURCE_PUBLICATIONS observations=8193 acquisitions=1 rejected_before_lookup=8192 CPU_ONLY\n");
+}
 void native_owned(const Path &root) {
     namespace owned=ps2::renderer::gpu::hw::native_image;
     Fixture f(root); Consumer c; owned::Registry registry;
@@ -1251,6 +1318,7 @@ int main(int argc,char **argv) {
         check(argc==3,"test case and isolated fixture root required");
         const std::string mode=argv[1];const Path root=argv[2];
         if (mode=="precedence") precedence(root);
+        else if (mode=="source-publications") source_publications(root);
         else if (mode=="native-owned") native_owned(root);
         else if (mode=="native-working-set") native_working_set(root);
         else if (mode=="native-snapshots") native_snapshots(root);

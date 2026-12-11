@@ -59,6 +59,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         // The source tape pins that bank through this synchronous recording.
         At1VkTexture source{};
         At1VkDescriptorSet material{};
+        // Admission proved one constant rectangle replacing both depth planes
+        // over this scene's complete chart. Keep it with the immutable draw.
+        bool full_depth_overwrite{};
     };
     struct Copy {
         scene_snapshot_batch::Rect source;
@@ -186,6 +189,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::size_t black_clear_prefix{};
         struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
         std::vector<SpriteSpan> local_sprite_spans,ordered_sprite_spans;
+        // One past the last surviving Screen attachment consumer, for the
+        // ordinary and storage-sprite routes. A fresh clear can prepare a
+        // known later reader without rescanning the tape at visual time.
+        std::array<std::size_t,2> raw_screen_end{};
         bool bounded_writers{true},pixel_local_screen{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
@@ -249,6 +256,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable std::shared_ptr<const Geometry> geometry;
     mutable bool geometry_current{};
     mutable std::size_t world_actions{}; // actual roster, not the frozen Screen plan
+    // Time-dependent consumers of this exact action tape. The shared Screen
+    // geometry can collapse a terminal World range, so it cannot own these
+    // ordinals. Immutable raster/copy operands need no same-owner resampling.
+    mutable std::vector<std::size_t> sample_actions;
     mutable std::size_t effect_actions{};
     struct EffectOrdinal {std::size_t action,raster;};
     mutable std::vector<EffectOrdinal> effect_ordinals;
@@ -552,7 +563,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             return !std::memcmp(&a,&b,sizeof(Vtx));
         });
     }
-    void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices) {
+    void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices,
+                   bool full_depth_overwrite=false) {
+        draw.full_depth_overwrite=(draw.full_depth_overwrite || full_depth_overwrite) && !draw.run.effect;
         unsigned source_mode=0;
         auto &look=draw.run.look;
         if (!draw.run.effect && look.ct24_sprite && (setup[0]&2u) && !setup[51] && draw.texture && !draw.self_source &&
@@ -641,7 +654,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RoomPaint {
         std::weak_ptr<const Seed> background;
         scene_snapshot_batch::Rect suffix;
-        std::uint64_t depth_revision{};
     };
     struct RecordingBindings {
         using Group=std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>;
@@ -654,6 +666,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         void use(const std::shared_ptr<const Geometry> &next);
     };
     struct TargetPaint final : ::at1::vulkan_scene::VisualTarget::Recording {
+        // All three planes describe this exclusive output. A neighboring
+        // display slot must not overwrite its raw Z or invalidate its repair
+        // evidence. Allocate only when this target is actually recorded.
+        std::shared_ptr<Gen> planes;
         RecordingBindings bindings;
         std::weak_ptr<const void> lifetime;
         std::int64_t time{};
@@ -665,9 +681,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<std::atomic_bool> model_capture;
         std::optional<std::array<std::uint32_t,4>> bounds;
         scene_snapshot_batch::Rect damage;
-        std::uint64_t depth_revision{},screen_depth_revision{};
         RoomPaint room;
-        bool reusable{},submitted{};
+        bool reusable{},submitted{},screen_depth_current{};
     };
     // A copied or recycled composition owns new source geometry. Even an
     // identical scene address cannot claim a previous composition's paint.
@@ -699,7 +714,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_source::WorldSample sampled;
         scene_source::Camera camera;
     };
-    static SampledWorld sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,bool physical=false);
+    struct Execution;
+    std::unique_ptr<::at1::vulkan_scene::VisualScene::Sample> sample_at(std::int64_t) const override;
+    static SampledWorld sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,
+                                    bool physical=false);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         const auto *paint=paint_for(target);
         return paint && paint->submitted && paint->reusable;
@@ -712,7 +730,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(const ::at1::vulkan_scene::VisualScene &,
         const ::at1::vulkan_scene::VisualTarget &,std::int64_t) const override;
     std::optional<::at1::vulkan_scene::VisualReuse> match_paint(const OwnedScene &,
-        const ::at1::vulkan_scene::VisualTarget &,std::int64_t,bool physical) const;
+        const ::at1::vulkan_scene::VisualTarget &,std::int64_t,bool physical,const Execution *execution=nullptr) const;
     bool restore_source(At1VkEncoder,Gen &,const ::at1::vulkan_scene::VisualTarget &) const;
     bool record_at(std::int64_t time,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output) const override {
@@ -732,7 +750,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr,
-        RasterStats *stats=nullptr,bool source_seed_current=false) const;
+        RasterStats *stats=nullptr,bool source_seed_current=false,const Execution *execution=nullptr) const;
 
 };
 
