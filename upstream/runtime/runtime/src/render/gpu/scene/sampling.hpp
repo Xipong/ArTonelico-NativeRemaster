@@ -213,9 +213,10 @@ std::optional<PhysicalWorldObservation> physical_world_observation(
     const auto &parameters=sampled_world_uniform(evaluated,node,sample,target,execution.physical);
     // A pose can change the compiled coverage/depth recipe even when it
     // keeps the same material. Snapshot the chosen recipe by value.
-    static const WorldModelUniform field{};
     const auto *program=sample.program ? &execution.model(observed) : nullptr;
-    const auto &plan=world_pc_material(node,sample,parameters,program ? *program : field,execution.physical);
+    // The borrowed observation keeps the canonical source program for
+    // material proofs, without retaining empty constants in the prefix key.
+    const auto &plan=world_pc_material(node,sample,parameters,program ? *program : node.program_state(),execution.physical);
     return PhysicalWorldObservation{&node,texture.get(),parameters,&sample.camera,plan.material,program};
 }
 
