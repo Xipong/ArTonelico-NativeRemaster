@@ -786,6 +786,37 @@ private:
 // Parts of one actor and separate resource bindings can reference the same
 // live owner. Pin its publication at first use for the entire output, across
 // reuse probes, visibility, geometry recording and the camera receipt.
+// Camera projection and model products are pure functions of their matrix
+// bits. Many native effects (and the vertices of a strip) share these values.
+// A small bounded cache avoids multiplying the same matrices per primitive.
+class EffectProjectors {
+    using Bits=std::array<std::uint32_t,16>;
+    static Bits bits(const Matrix &m) noexcept {return std::bit_cast<Bits>(m);}
+    struct Model {Bits key;Matrix product;};
+    std::optional<Bits> view_,projection_;
+    Matrix camera_{};
+    std::array<Model,4> models_{};
+    unsigned count_{},next_{};
+public:
+    void reset() noexcept {view_.reset();projection_.reset();count_=next_=0;}
+    void select(const Camera &camera) {
+        const auto v=bits(camera.view),p=bits(camera.projection);
+        if(view_==v && projection_==p)return;
+        view_=v;projection_=p;
+        camera_=scene_camera::multiply(camera.projection,camera.view);
+        count_=next_=0;
+    }
+    const Matrix &project(const Matrix &model) {
+        const auto key=bits(model);
+        for(unsigned i=0;i<count_;++i)if(models_[i].key==key)return models_[i].product;
+        const auto at=next_;
+        models_[at]={key,scene_camera::multiply(camera_,model)};
+        if(count_<models_.size())++count_;
+        next_=(next_+1)%models_.size();
+        return models_[at].product;
+    }
+};
+
 class SceneSampler {
     // A draw often has several parts from the same publication. References to
     // hash nodes survive rehash; discard the shortcut before any node can die.
@@ -873,6 +904,7 @@ private:
     SceneHistory history_{SceneHistory::visual};
 public:
     CameraSampler cameras;
+    EffectProjectors effect_projectors;
 
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
         history_=scene_history;
@@ -881,7 +913,7 @@ public:
         uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();
     }
     void reset() {
-        cameras.reset();
+        cameras.reset();effect_projectors.reset();
         actors_.reset();animations_.reset();skins_.reset();
         uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();
     }

@@ -159,7 +159,31 @@ static void output_sample_tracks_publication() {
     }
 }
 
+static void shared_projection_matches_original_arithmetic() {
+    visual_state::EffectProjectors shared;
+    scene_source::Camera camera;
+    camera.view=identity;camera.projection=identity;
+    camera.view[3][0]=7.5f;camera.projection[0][0]=1.25f;
+    std::array<Matrix,6> models;
+    for(unsigned i=0;i<models.size();++i) {
+        models[i]=identity;models[i][3][1]=float(i)*.25f;
+    }
+    // Repeat across cache hits, eviction, and a distinct camera. The two
+    // multiplications retain the source order; never substitute an identity
+    // shortcut or reassociate matrix products.
+    for(unsigned camera_index=0;camera_index<3;++camera_index) {
+        camera.view[3][0]+=float(camera_index);
+        shared.select(camera);
+        const auto combined=scene_camera::multiply(camera.projection,camera.view);
+        for(unsigned i:{0u,0u,1u,2u,3u,1u,4u,5u,0u,5u}) {
+            const auto actual=std::bit_cast<std::array<std::uint32_t,16>>(shared.project(models[i]));
+            const auto expected=std::bit_cast<std::array<std::uint32_t,16>>(scene_camera::multiply(combined,models[i]));
+            assert(actual==expected);
+        }
+    }
+}
+
 int main() {
-    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();
+    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();shared_projection_matches_original_arithmetic();
     std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";
 }

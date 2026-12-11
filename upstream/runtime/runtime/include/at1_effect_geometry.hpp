@@ -162,19 +162,25 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         return EffectSample{endpoint.endpoint,endpoint.count};
     };
     auto projector=endpoint.projector;
-    std::optional<scene_source::Matrix> camera_matrix;
+    std::optional<visual_state::EffectProjectors> local_projectors;
+    visual_state::EffectProjectors *projectors=nullptr;
     if(endpoint.camera) {
         auto camera=endpoint.source_camera;
         if(!visual_state::evaluate_camera(camera,*endpoint.camera,time) ||
            camera.identity!=endpoint.source_camera.identity || camera.generation!=endpoint.source_camera.generation)
             camera=endpoint.source_camera;
         if(observed_camera)*observed_camera=camera;
-        if(camera.view!=endpoint.source_camera.view || camera.projection!=endpoint.source_camera.projection)
-            camera_matrix=scene_camera::multiply(camera.projection,camera.view);
+        if(camera.view!=endpoint.source_camera.view || camera.projection!=endpoint.source_camera.projection) {
+            projectors=visual_state::active_scene_sampler ? &visual_state::active_scene_sampler->effect_projectors :
+                &local_projectors.emplace();
+            projectors->select(camera);
+        }
     }
-    if(camera_matrix)projector=scene_camera::multiply(*camera_matrix,endpoint.model);
+    // Per-point transforms have their own model matrices: do not compute the
+    // unused common model product before replacing it in the loop.
+    if(projectors && !endpoint.transforms)projector=projectors->project(endpoint.model);
     const bool interior=phase>0 && phase<1;
-    const bool reproject=bool(camera_matrix) || (interior && a->positions!=b->positions);
+    const bool reproject=projectors || (interior && a->positions!=b->positions);
     if(!reproject) {
         if(!interior)return result;
         // Even a stationary effect can scroll its texture or fade. Continue
@@ -186,7 +192,7 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         auto &out=result.vertices[i];
         scene_source::Vector clip{};
         if(reproject) {
-            if(endpoint.transforms)projector=camera_matrix ? scene_camera::multiply(*camera_matrix,endpoint.transforms->models[i]) :
+            if(endpoint.transforms)projector=projectors ? projectors->project(endpoint.transforms->models[i]) :
                 endpoint.transforms->projectors[i];
             const auto point=interior ? visual_state::mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
             for(unsigned row=0;row<4;++row) {
