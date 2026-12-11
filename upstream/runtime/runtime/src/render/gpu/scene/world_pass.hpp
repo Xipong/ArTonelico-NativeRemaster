@@ -80,9 +80,9 @@ public:
 
 // Paired World rows depend only on the immutable resident mesh and the
 // chart, program and setup terms in Key. While the camera holds, equal draws
-// repeat across recordings, so later recordings copy the retained rows.
-// Entries hold only CPU rows and a weak mesh identity: an expired mesh keeps
-// its control block, so a new mesh at the same address cannot match.
+// repeat across recordings. A repeated upload page becomes the retained
+// representation itself; its CPU rows are then released. The weak mesh and
+// reservation identity exclude recycled mesh and upload-buffer addresses.
 class PreparedVertexCache {
 public:
     struct Key {
@@ -97,6 +97,7 @@ public:
         std::weak_ptr<const WorldMesh> mesh;
         Key key{};
         std::vector<PairedWorldVertex> rows;
+        WorldVertexPages::Receipt upload;
         std::size_t retained{};
         std::uint64_t used{};
         bool valid{};
@@ -107,7 +108,42 @@ private:
     std::unique_ptr<Entry[]> entries_;
     std::size_t retained_{};
     std::uint64_t serial_{};
+    void release_rows(Entry &entry) {
+        retained_-=entry.retained;entry.retained=0;
+        std::vector<PairedWorldVertex>().swap(entry.rows);
+    }
+    void evict_resident() {
+        auto &pages=LV.world_vertex_pages;
+        const auto oldest=std::ranges::min_element(pages.resident,{},&WorldVertexPages::Resident::used);
+        pages.resident_bytes-=oldest->capacity;
+        pages.resident.erase(oldest);
+    }
+    bool promote(std::size_t slot) {
+        auto &pages=LV.world_vertex_pages;
+        auto &publication=pages.publications[slot];
+        if(!pages.writable[slot] || !publication.bytes)return false;
+        std::size_t rows=0;
+        for(unsigned i=0;i<ways*sets;++i)
+            if(entries_[i].upload.generation==publication.generation)rows+=entries_[i].retained;
+        const auto required=retained_-rows+publication.capacity;
+        if(required>retained_limit)return false;
+        while(required+pages.resident_bytes>retained_limit)evict_resident();
+        // Copy the owner before removing the writable slot. An allocation
+        // failure leaves its sealed publication available for another try.
+        pages.resident.push_back({pages.writable[slot],publication.generation,publication.capacity,++serial_});
+        pages.resident_bytes+=publication.capacity;++pages.promotions;
+        pages.writable[slot].reset();
+        for(unsigned i=0;i<ways*sets;++i)
+            if(entries_[i].upload.generation==publication.generation)release_rows(entries_[i]);
+        publication={};
+        return true;
+    }
 public:
+    struct Usage {std::uint64_t cpu_bytes,resident_bytes,resident_pages,promotions,reused_bytes;};
+    Usage usage() const {
+        const auto &pages=LV.world_vertex_pages;
+        return {retained_,pages.resident_bytes,pages.resident.size(),pages.promotions,pages.reused_bytes};
+    }
     // A miss returns an unused entry for the caller to fill and retain.
     std::pair<Entry &,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key) {
         if (!entries_) entries_=std::make_unique<Entry[]>(ways*sets);
@@ -125,13 +161,43 @@ public:
             }
             if (!entry.used || (victim->used && entry.used<victim->used)) victim=&entry;
         }
-        victim->used=0;victim->mesh=mesh;victim->key=key;victim->valid=false;
+        victim->used=0;victim->mesh=mesh;victim->key=key;victim->valid=false;victim->upload={};
         return {*victim,false};
     }
-    // Bound idle CPU memory. An entry beyond the budget is dropped after use.
+    NativeBufferSlice reuse(Entry &entry,ReplayParameterSlab &recording) {
+        if(!entry.upload.generation)return {};
+        auto &pages=LV.world_vertex_pages;
+        const auto reused=[&](At1VkBuffer buffer) {
+            pages.reused_bytes+=entry.upload.size;
+            return NativeBufferSlice{buffer,entry.upload.offset,entry.upload.size};
+        };
+        // Within the same recording, finish still owns the eventual flush.
+        if(const auto slice=recording.reuse(entry.upload);slice.buffer)return reused(slice.buffer);
+        for(auto &page:pages.resident)if(page.generation==entry.upload.generation) {
+            page.used=++serial_;
+            return reused(page.storage.get());
+        }
+        for(std::size_t i=0;i<pages.writable.size();++i) {
+            const auto &publication=pages.publications[i];
+            if(publication.generation!=entry.upload.generation || entry.upload.offset>publication.bytes ||
+               entry.upload.size>publication.bytes-entry.upload.offset)continue;
+            if(promote(i))return reused(pages.resident.back().storage.get());
+        }
+        return {};
+    }
+    void promote_ready() {
+        if(!entries_)return;
+        auto &pages=LV.world_vertex_pages;
+        for(std::size_t i=0;i<pages.writable.size();++i)
+            if(pages.publications[i].reused)promote(i);
+    }
+    // CPU capacities and immutable GPU page allocations share one budget.
+    // Commands retain evicted pages independently until their final read.
     void retain(Entry &entry) {
         const auto bytes=entry.rows.capacity()*sizeof(PairedWorldVertex);
         retained_=retained_-entry.retained+bytes;entry.retained=bytes;
+        auto &pages=LV.world_vertex_pages;
+        while(!pages.resident.empty() && retained_+pages.resident_bytes>retained_limit)evict_resident();
         if (retained_>retained_limit) {
             retained_-=entry.retained;
             entry=Entry{};
@@ -264,7 +330,10 @@ struct VisualWorldUploads {
             unsigned(program==7 || program==10)*256u |
             unsigned((setup[0]&2u)!=0)*512u;
         auto [entry,hit]=prepared.lookup(node.mesh,key);
-        if (!hit) {
+        if(hit && entry.valid)
+            if(const auto slice=prepared.reuse(entry,vertices);slice.buffer)return slice;
+        const bool rebuild=!hit || (entry.valid && entry.rows.empty());
+        if (rebuild) {
             entry.valid=build_vertices(node,key,entry.rows);
             if (!entry.valid) entry.rows.clear();
         }
@@ -273,8 +342,10 @@ struct VisualWorldUploads {
         if (valid) {
             const auto bytes=entry.rows.size()*sizeof(PairedWorldVertex);
             slice=vertices.append(bytes,bytes,[&](std::byte *out) {std::memcpy(out,entry.rows.data(),bytes);});
+            entry.upload=vertices.receipt(slice);
+            if(hit)vertices.mark_reused();
         }
-        if (!hit) prepared.retain(entry);
+        if (rebuild) prepared.retain(entry);
         return slice;
     }
 
@@ -379,7 +450,11 @@ struct VisualWorldUploads {
         }
         return true;
     }
-    bool finish() { return poses.finish() && vertices.finish(); }
+    bool finish() {
+        if(!poses.finish() || !vertices.finish())return false;
+        prepared.promote_ready();
+        return true;
+    }
 };
 
 // Source and sampled World share one live attachment pass. Only effects
