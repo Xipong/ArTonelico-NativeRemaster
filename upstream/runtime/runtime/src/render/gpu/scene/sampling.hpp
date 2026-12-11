@@ -250,25 +250,18 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
 struct PhysicalPrefixKey {
     struct Screen {
         OwnedScene::Draw draw;
-        std::shared_ptr<const OwnedScene::Geometry> geometry;
-        const OwnedScene::RasterSetup &setup() const {return geometry->source_setups[draw.setup_index];}
-        std::span<const Vtx> vertices() const {
-            return std::span(geometry->source_vertices).subspan(draw.run.first_vertex,draw.run.vertices);
-        }
+        OwnedScene::RasterSetup setup;
+        std::vector<Vtx> vertices;
         bool operator==(const Screen &other) const {
-            if(!same_raster_draw(draw,other.draw))return false;
-            if(geometry==other.geometry)return true;
-            const auto left=vertices(),right=other.vertices();
-            return setup()==other.setup() && left.size()==right.size() &&
-                (left.empty() || !std::memcmp(left.data(),right.data(),left.size_bytes()));
+            return same_raster_draw(draw,other.draw) && setup==other.setup &&
+                vertices.size()==other.vertices.size() &&
+                (vertices.empty() || !std::memcmp(vertices.data(),other.vertices.data(),vertices.size()*sizeof(Vtx)));
         }
         bool matches(const OwnedScene &scene,const OwnedScene::Draw &current) const {
             if(!same_raster_draw(draw,current))return false;
-            if(geometry==scene.geometry)return true;
-            const auto left=vertices();
             const auto right=std::span(scene.raster_vertices()).subspan(current.run.first_vertex,current.run.vertices);
-            return std::ranges::equal(setup(),scene.setup_for(current)) && left.size()==right.size() &&
-                (left.empty() || !std::memcmp(left.data(),right.data(),left.size_bytes()));
+            return std::ranges::equal(setup,scene.setup_for(current)) && vertices.size()==right.size() &&
+                (vertices.empty() || !std::memcmp(vertices.data(),right.data(),right.size_bytes()));
         }
     };
     PhysicalPaintBase base;
@@ -351,6 +344,14 @@ struct PhysicalPrefixCache {
             return !draw.run.effect && !draw.self_source && !draw.source && !draw.run.look.reads_fork_alpha &&
                 (!(setup[0]&2u) || bool(draw.texture));
         };
+        const auto retain_screen=[&](const OwnedScene::Draw &draw) {
+            // A new key owns only its CPU prefix bytes. Retaining the entire
+            // Geometry would also pin an unrelated suffix and its GPU pages.
+            OwnedScene::RasterSetup setup;
+            std::ranges::copy(scene.setup_for(draw),setup.begin());
+            const auto vertices=std::span(scene.raster_vertices()).subspan(draw.run.first_vertex,draw.run.vertices);
+            return Screen{draw,setup,{vertices.begin(),vertices.end()}};
+        };
         for(std::size_t i=0;i<first_world;++i)
             if(!screen_eligible(std::get<OwnedScene::Draw>(actions[i])))return {};
         const auto same_start=[&](const Key &old) {
@@ -380,7 +381,7 @@ struct PhysicalPrefixCache {
             key->base=base;key->leading_screen=first_world;
             key->actions.reserve(comparable ? first_world+minimum_worlds : last_world);
             for(std::size_t i=0;i<first_world;++i)
-                key->actions.emplace_back(Screen{std::get<OwnedScene::Draw>(actions[i]),scene.geometry});
+                key->actions.emplace_back(retain_screen(std::get<OwnedScene::Draw>(actions[i])));
         };
         std::size_t restored=first_world,seen_worlds=0;
         const auto leave_cached=[&] {
@@ -412,7 +413,7 @@ struct PhysicalPrefixCache {
                 if(screen_eligible(draw)) {
                     const auto *value=cached ? std::get_if<Screen>(&cached->key->actions[i]) : nullptr;
                     if(value && value->matches(scene,draw)) {restored=i+1;continue;}
-                    operand=Operand{Screen{draw,scene.geometry}};
+                    operand=Operand{retain_screen(draw)};
                 }
             }
             if(!operand)break;
