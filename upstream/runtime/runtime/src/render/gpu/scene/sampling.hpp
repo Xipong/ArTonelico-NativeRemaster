@@ -195,12 +195,17 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
 struct PhysicalPrefixKey {
     struct Screen {
         OwnedScene::Draw draw;
-        OwnedScene::RasterSetup setup;
-        std::vector<Vtx> vertices;
+        // The published raster geometry already owns these exact immutable
+        // operands. A prefix is another reader, not another vertex/setup owner.
+        std::shared_ptr<const OwnedScene::Geometry> geometry;
         bool operator==(const Screen &other) const {
-            return same_raster_draw(draw,other.draw) && setup==other.setup &&
-                vertices.size()==other.vertices.size() &&
-                (vertices.empty() || !std::memcmp(vertices.data(),other.vertices.data(),vertices.size()*sizeof(Vtx)));
+            if(!same_raster_draw(draw,other.draw))return false;
+            if(geometry==other.geometry)return true;
+            if(geometry->source_setups[draw.setup_index]!=other.geometry->source_setups[other.draw.setup_index])
+                return false;
+            const auto left=std::span(geometry->source_vertices).subspan(draw.run.first_vertex,draw.run.vertices);
+            const auto right=std::span(other.geometry->source_vertices).subspan(other.draw.run.first_vertex,other.draw.run.vertices);
+            return left.empty() || !std::memcmp(left.data(),right.data(),left.size_bytes());
         }
     };
     PhysicalPaintBase base;
@@ -276,7 +281,6 @@ struct PhysicalPrefixCache {
         if(world_count<minimum_worlds)return {};
         auto key=std::make_shared<PhysicalPrefixKey>();
         key->base=physical_paint_base(scene);key->leading_screen=first_world;
-        const auto raster=std::span(scene.raster_vertices());
         using Operand=PhysicalPrefixKey::Operand;
         using Screen=PhysicalPrefixKey::Screen;
         const auto screen=[&](const OwnedScene::Draw &draw)->std::optional<Operand> {
@@ -284,10 +288,7 @@ struct PhysicalPrefixCache {
             // Live source-bank reads are not immutable texture leases.
             if(draw.run.effect || draw.self_source || draw.source || draw.run.look.reads_fork_alpha ||
                 ((setup[0]&2u) && !draw.texture))return {};
-            const auto vertices=raster.subspan(draw.run.first_vertex,draw.run.vertices);
-            OwnedScene::RasterSetup words;
-            std::ranges::copy(setup,words.begin());
-            return Operand{Screen{draw,words,{vertices.begin(),vertices.end()}}};
+            return Operand{Screen{draw,scene.geometry}};
         };
         for(std::size_t i=0;i<first_world;++i) {
             auto operand=screen(std::get<OwnedScene::Draw>(actions[i]));
