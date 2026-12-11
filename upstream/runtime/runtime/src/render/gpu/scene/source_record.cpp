@@ -1055,7 +1055,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 for (;LV.cursor<snapshot_group_end;LV.cursor+=2)
                     ordered[op_count++]=&LV.ops[LV.cursor+1];
                 run_count=op_count; // one run per admitted pair
-            } else if (!op.motion_seed && !op.motion_reset_color && !op.motion_reset_z && shares_source(op) &&
+            } else if (!depth_only_clear && !op.motion_seed && !op.motion_reset_color && !op.motion_reset_z && shares_source(op) &&
                        op.surface_layout.valid()) {
                 // Compute target pages lazily; untextured/replacement runs do
                 // not need a page walk at all.

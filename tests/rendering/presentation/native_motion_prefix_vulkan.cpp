@@ -1433,7 +1433,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 display->color,display->depth,0xffffffu);
             auto encoder=at1VkBeginEncoding(g_device);
             need(scene->record_at(100,encoder,*prior),"paint the earlier animation sample");
-            expect_pixels(read(encoder,*display,LV.replay_scratch.planes->depth_owner.get()),
+            expect_pixels(read(encoder,*display,visual_target_planes(*prior)->depth_owner.get()),
                 expected_pose(source.tint,0),"earlier visual sample matches its authored triangle");
             scene->recording_submitted(*prior);
             auto bank=make_gen(width,height,width,height);
@@ -1460,7 +1460,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto work=selected->work();
             need(clip->evaluations==1 && work.world_requests==3 && work.world_evaluations==1 &&
                  work.retained_worlds==1,"two failed probes and replay evaluate one World once");
-            expect_pixels(read(encoder,*moved,LV.replay_scratch.planes->depth_owner.get()),
+            expect_pixels(read(encoder,*moved,visual_target_planes(*current)->depth_owner.get()),
                 expected_pose(source.tint,shift),"one observation supplies exact visual attachment pixels");
             scene->recording_submitted(*current);
             selected.reset();

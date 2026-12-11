@@ -54,6 +54,12 @@ def transform(tree):
         painter = 'void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested) {'
         if painter not in source:
             painter = 'void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested=false) {'
+        if painter not in source:
+            painter = ('void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested,\n'
+                       '        const OwnedScene::Execution *prepared,bool allow_restore) {')
+            edit(path, '    if (restore_recorded_source_depth(encoder,*scene,depth,execution)) {',
+                 '    if (restore_recorded_source_depth(encoder,*scene,depth,execution)) {\n'
+                 '        '+PREFIX+'depth_restore(depth,*scene);')
         paint_flags = '(depth_requested && !surface.color_resource ? 4u : 0u)'
         completed_flags = '(published_depth ? 16u : 0u) | '+paint_flags
     else:
@@ -78,6 +84,8 @@ def transform(tree):
                    '    }\n'
                    '    return true;\n'
                    '} catch (const std::exception &error) {')
+    if record_tail not in source:
+        record_tail = record_tail.replace('    return true;', '    geometry_reads.finish();\n    return true;')
     private_record = ',bool(physical && !physical->color_resource && '+PREFIX+'demand=='+PREFIX+'Demand::depth)' if variant == 'pending-recipe' else ''
     edit(path, record_tail,
          record_tail.replace('    return true;',

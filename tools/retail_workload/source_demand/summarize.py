@@ -90,6 +90,10 @@ def summarize(path):
                     old["method"] and row["recipe"] == old["row"]["recipe"]):
                 old["later_source_color_read"] = True
                 request_reads[old["role"]] += 1
+        elif kind == "depth_restore":
+            # Exact output-local Z was transferred without a color paint.
+            # Keep this out of raster counts and color lifetime episodes.
+            pass
         elif kind == "paint":
             if old and not old["boundary"]:
                 old["boundary"] = "another-physical-paint"
@@ -181,6 +185,7 @@ def summarize(path):
         "preceding_bank_later_consumers": table(predecessor_fates, ("method", "fate")),
         "resize_non_color_requests_later_consumers": table(heuristic_fates, ("detail", "method", "fate")),
         "display_source_pixel_reads": display_reads,
+        "depth_only_output_restores": events["depth_restore"],
         "events": dict(events),
         "interpretation": [
             "Counts are successful OwnedScene::record calls and source materialization episodes, not submitted GPU draws, pixels, milliseconds or entire frames.",

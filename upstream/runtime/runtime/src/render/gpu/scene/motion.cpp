@@ -134,13 +134,14 @@ void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
     unsigned count=0;
     for (unsigned plane=0;plane<planes.size();++plane) {
         const auto [src,dst]=planes[plane];
-        if (!src && !dst && plane) continue;
+        if (!src && !dst) continue;
         if (!src || !dst)throw std::logic_error("Incomplete scene attachment copy");
         from[count].texture=src;to[count].texture=dst;
         from[count].origin=source;to[count].origin=destination;
         from[count].aspect=to[count].aspect=plane==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_All;
         ++count;
     }
+    if (!count)throw std::logic_error("Empty scene attachment copy");
     LV.encoded_work=true;
     if (count==3)at1VkEncoderCopyTextureTriple(encoder,from,to,&extent);
     else if (count==2)at1VkEncoderCopyTexturePair(encoder,from,to,&extent);

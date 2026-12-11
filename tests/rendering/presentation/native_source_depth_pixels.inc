@@ -286,12 +286,15 @@ void latest_color(bool strict) {
     LV.retired.push_back(std::move(bank));
     submit(encoder);fence();
     encoder=at1VkBeginEncoding(g_device);
+    At1VkResourceCounts before_late{},after_late{};
+    at1VkGetResourceCounts(g_device,&before_late);
     BattleGpuWork late;
     {
         output::Measure measure;
         materialize_shared_depth(encoder,*next->depth_owner);
         late=measure.work;
     }
+    at1VkGetResourceCounts(g_device,&after_late);
     const vulkan_test::Readback held(g_device,pixels*4);
     copy_to_buffer(encoder,old_color,held.get(),{w,h,1},{0,w*4,h});
     const auto changed=read_exact_planes(encoder,*next,w,h);
@@ -300,7 +303,9 @@ void latest_color(bool strict) {
     need(std::ranges::equal(old_pixels,expected.color) && changed.exact==expected.exact && changed.depth==expected.depth &&
          std::ranges::all_of(changed.color,[](auto color){return color==fresh;}),
          "late shared Z must survive COW and Gen retirement without repainting either source color");
-    if(strict)need(late.direct_draws==1,"the real late Z consumer must execute its retained producer once");
+    if(strict)need(!late.direct_draws && before_late.textures==after_late.textures &&
+        late.attachment_copy_bytes==std::uint64_t(pixels)*8,
+        "late Z should copy only the output-owned R32 and D32, without a private RGBA allocation or raster");
     report("late-depth-after-color-copy-and-retirement",late);
 
     // A full Z clear can accompany a partial color draw. The preserved color
@@ -361,6 +366,10 @@ void latest_color(bool strict) {
     hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
     need(hw::scene_encode(encoder,~0u),"replace only color before the independent Z request");
     submit(encoder);fence();
+    // The newer renderer can restore Z directly from a completed output.
+    // Remove that optional receipt here to exercise the real replay failure
+    // and retry, rather than expecting a valid cached output to rasterize.
+    failed->paint_owner.submitted_output.reset();
     const auto unavailable=std::exchange(g_gpu.canvas_replay,nullptr);
     encoder=at1VkBeginEncoding(g_device);
     bool refused=false;

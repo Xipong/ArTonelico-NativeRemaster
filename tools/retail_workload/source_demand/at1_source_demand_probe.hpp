@@ -15,7 +15,7 @@
 
 namespace at1::vulkan_scene { class VisualScene; }
 namespace ps2::source_demand_probe {
-enum class Kind : unsigned { color, depth, paint, restore, record, display, replaced, retired, reader, complete };
+enum class Kind : unsigned { color, depth, paint, restore, record, display, replaced, retired, reader, complete, depth_restore };
 enum class Demand : unsigned { none, color, depth };
 struct Context { std::uint64_t source{},epoch{},output{}; };
 inline thread_local Context context;
@@ -48,7 +48,7 @@ struct Journal {
     void finish(std::FILE *out) noexcept {
         if(finished)return;
         finished=true;
-        constexpr std::array names{"color","depth","paint","restore","record","display","replaced","retired","reader","complete"};
+        constexpr std::array names{"color","depth","paint","restore","record","display","replaced","retired","reader","complete","depth_restore"};
         const auto n=[](auto value){return static_cast<unsigned long long>(value);};
         for(std::size_t i=0;i<size;++i) {
             const auto &e=events[i];
@@ -185,6 +185,16 @@ struct DepthRequest {
     }
     ~DepthRequest(){demand=previous;requested_bank=previous_bank;}
 };
+
+template<class Depth,class Scene>
+inline void depth_restore(const Depth &depth,const Scene &scene) noexcept {
+    if(!journal)return;
+    Event event;
+    event.kind=unsigned(Kind::depth_restore);event.recipe=scene_identity(&scene);
+    event.depth=reinterpret_cast<std::uintptr_t>(&depth);event.picture=scene.picture;
+    event.time=std::bit_cast<std::uint64_t>(scene.source_time_ns);
+    journal->add(event);
+}
 
 template<class Scene>
 inline void record(const Scene &scene,bool physical,bool direct,std::uint64_t bank,std::int64_t time,
