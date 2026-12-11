@@ -13,6 +13,7 @@ namespace ps2::kernel {
 
 void state(ps2::state::Stream &s);
 void validate_projected_strips();
+void validate_dynamic_blends();
 std::function<void()> alarm_action(int id);
 
 void reset();

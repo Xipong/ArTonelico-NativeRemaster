@@ -1,5 +1,6 @@
 #include "at1_screen_source.hpp"
 #include "at1_effect_depth.hpp"
+#include "at1_effect_geometry.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_caption_image.hpp"
 #include "at1_tim2_transfer.hpp"
@@ -28,6 +29,7 @@ struct Rendered {
     bool canvas{};
     scene_source::ImageSource image;
     std::uint32_t setup_generation{};
+    bool temporal{};
 };
 std::vector<Rendered> rendered;
 extern scene_source::PaletteSource selected;
@@ -46,13 +48,14 @@ bool allow_canvas=true;
 bool fail_draw=false;
 void (*observe_render_turn)(){};
 std::vector<std::uint64_t> *effect_raster_order{};
-void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption,bool) {
+void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t,const ps2::screen_source::CaptionPaint *caption,bool,
+          const std::shared_ptr<const ps2::screen_source::EffectGeometry> &effect,std::array<std::uint8_t,3>) {
     if(fail_draw)throw std::runtime_error("test refusal");
     if(caption)selected_captions.push_back(*caption);
     if(observe_render_turn)observe_render_turn();
     if(effect_raster_order)effect_raster_order->push_back(material.fogcol);
     if(at1::hud_source::window_pair())hud_draws.push_back(*at1::hud_source::window_pair());
-    rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation});
+    rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation,bool(effect)});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
@@ -91,6 +94,32 @@ void check_screen_source() {
     assert(first.vertices[1].x==1760*16 && first.vertices[1].r==0x55 && first.vertices[1].a==128);
     assert(gpu::selected==draw.texture.palette);
     assert(source_texture(1).image==draw.texture.image);
+
+    // Retained metadata alone must not disable endpoint GPU optimizations.
+    // A first key's channel and a camera-only key can change at display time.
+    for(unsigned mode=0;mode<3;++mode) {
+        auto effect_draw=draw;
+        effect_draw.frame=1;
+        screen_source::EffectGeometry geometry;
+        geometry.time={1,0};
+        if(mode==1)geometry.owner=geometry.lifetime=1;
+        if(mode==2)geometry.camera=std::make_shared<scene_source::VisualWorldState>();
+        screen_source::publish_effect_geometry(effect_draw,std::move(geometry));
+        const auto retained=effect_draw.effect_geometry;
+        assert(retained && (!mode || retained->updates || retained->camera));
+        assert(submit(effect_draw));
+        const auto &observed=gpu::rendered.back();
+        assert(effect_draw.effect_geometry==retained && observed.temporal==(mode!=0));
+        assert(observed.material.prim==first.material.prim && observed.image==first.image);
+        const auto &material=observed.material.ctx[1],&original=first.material.ctx[1];
+        assert(material.alpha==original.alpha && material.test==original.test && material.tex0==original.tex0 &&
+               material.native_color==original.native_color && material.native_depth==original.native_depth);
+        assert(std::ranges::equal(observed.vertices,first.vertices,[](const auto &a,const auto &b) {
+            return std::tie(a.x,a.y,a.z,a.r,a.g,a.b,a.a,a.q,a.s,a.t,a.u,a.v,a.f)==
+                   std::tie(b.x,b.y,b.z,b.r,b.g,b.b,b.a,b.q,b.s,b.t,b.u,b.v,b.f);
+        }));
+        gpu::rendered.pop_back();
+    }
 
     // The corner samples an isolated 32x16 atlas rectangle at the drawable
     // centers, including the final texel rather than the next atlas row.

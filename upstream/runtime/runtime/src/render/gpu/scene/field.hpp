@@ -142,6 +142,7 @@ struct OrderedFieldDraw {
     const std::uint32_t *scissor{};
     std::uint32_t vertices{}, first{};
     At1VkDescriptorSet material{};
+    At1VkBuffer vertex_buffer{};
 };
 
 // Gathering reads material textures and writes disjoint fragment records.
@@ -209,6 +210,7 @@ void record_field_ordered(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
     at1VkRenderPassSetDescriptorSet(pass,2,inputs,0,nullptr);
     for (unsigned i=0;i<count;++i) {
         const auto item=at(i);
+        commands.vertices(0,item.vertex_buffer ? item.vertex_buffer : vertices);
         commands.binding(0,item.material);
         commands.scissor(item.scissor);
         commands.draw(item.vertices,item.first);

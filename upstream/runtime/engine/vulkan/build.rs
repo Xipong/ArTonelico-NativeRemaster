@@ -327,6 +327,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("raster_map_local.frag", STOCK),
         shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", RASTER_PAIRED_INPUT),
     ]),
+    ("EffectProjection", &[
+        shader("vs_effect_camera", "effect_camera.vert", &[(0, 1, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")]),
+    ]),
     ("RasterUtility", &[
         shader("fs_field_capture", "field_capture.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
@@ -389,6 +392,18 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("screen.vert", &["AT1_INTERLOCK_DEPTH"]),
         shader("vs_depth", "screen_depth.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_DEPTH"]),
+        shader("vs_translated", "screen_translated.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_TRANSLATED"]),
+        shader("vs_depth_translated", "screen_depth_translated.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_TRANSLATED"]),
+        shader("vs_morphed", "screen_morphed.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_MORPHED"]),
+        shader("vs_depth_morphed", "screen_depth_morphed.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_MORPHED"]),
+        shader("vs_perspective", "screen_perspective.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_PERSPECTIVE"]),
+        shader("vs_depth_perspective", "screen_depth_perspective.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_PERSPECTIVE"]),
         shader("vs_field", "screen_field.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_FIELD"]),
         shader("vs_ct24_sprite", "ct24_sprite.vert", SCREEN_TRANSFORM),

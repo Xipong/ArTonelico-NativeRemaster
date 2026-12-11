@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world_material.hpp"
+#include <limits>
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -15,7 +16,7 @@ bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> verti
 // depth publication completes before the next consumer.
 std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> actions,
         std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted,
-        bool transient,bool ordered);
+        bool transient,bool ordered,std::size_t split=std::numeric_limits<std::size_t>::max());
 }
 
 // Initializing a retained destination is always work in the caller's

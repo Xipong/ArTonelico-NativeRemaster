@@ -362,7 +362,7 @@ struct SceneWork {
     };
     std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
     WorldImageKey world_image_cursor{};
-    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages;
+    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,effect_camera_pages;
     WorldVertexPages world_vertex_pages;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;

@@ -85,6 +85,13 @@ def original_model_fixture(tmp_path_factory):
         'original_blend_scaled': span('008F', 0x33c398, 0x33c478),
         'original_blend_basis': span('008F', 0x33c5c0, 0x33c648),
         'original_blend_vu_input': span('008F', 0x33c4a8, 0x33c4f0),
+        'original_dynamic_init': span('008F', 0x33c478, 0x33c4a8),
+        'original_dynamic_identity': span('008F', 0x33cf98, 0x33cff0),
+        'original_dynamic_single': span('008F', 0x33c648, 0x33c708),
+        'original_dynamic_weighted': span('008F', 0x33c708, 0x33c8a0),
+        'original_dynamic_normalized': span('008F', 0x33c8a0, 0x33c960),
+        'original_dynamic_normal': span('008F', 0x33c960, 0x33c9d0),
+        'original_dynamic_blend': span('008F', 0x33c9d0, 0x33cbc0),
         'original_joint_row': span('008E', 0x33b9d8, 0x33b9e8),
         'original_pivot_row': span('008E', 0x33b9e8, 0x33b9f8),
         'original_animation_track': span('008E', 0x33bbb0, 0x33bbc0),
@@ -176,9 +183,7 @@ def original_model_fixture(tmp_path_factory):
     parts['native_attachment'] = generated_attachment[start:end]
     generated_clip = graph_unit('unit_008F.cpp', raw['008F'])
     for name,start,end in (('native_blend', 0x33cbc0, 0x33cc88),
-                           ('native_blend_joint', 0x33c580, 0x33c5c0),
-                           ('native_blend_rigid', 0x33c300, 0x33c398),
-                           ('native_blend_scaled', 0x33c398, 0x33c478)):
+                           ('native_dynamic_blend', 0x33c9d0, 0x33cbc0)):
         parts[name] = generated_clip[generated_clip.index(f'L_{start:08X}:\n'):generated_clip.index(f'L_{end:08X}:\n')]
     cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
@@ -205,6 +210,10 @@ def original_model_fixture(tmp_path_factory):
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         signature = 'Cpu &c'
+        if name in ('original_dynamic_blend','native_dynamic_blend'):
+            signature += ',unsigned entry=0x33c9d0'
+            body = ('switch(entry) {case 0x33c9d0: goto L_0033C9D0; case 0x33cac0: goto L_0033CAC0; '
+                    'default: throw std::runtime_error("unknown dynamic Blend entry"); }\n')+body
         if name == 'original_animation':
             signature += ',unsigned entry=0x3394d8'
             entries = (0x3394d8, 0x339810, 0x339880, 0x3398d8, 0x339a50, 0x339bc8, 0x339be8, 0x339db0)

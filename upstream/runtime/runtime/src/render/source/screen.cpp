@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_effect_depth.hpp"
+#include "at1_effect_geometry.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -246,7 +247,12 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
             vertices[i].v-=8;
         }
     }
-    const auto emit=[&](const Vertex *v,unsigned count) {
+    // Unknown-camera projectors still retain their source geometry, but an
+    // immutable endpoint needs no sampled vertices or temporal GPU admission.
+    const auto effect=!draw.paint && draw.effect_geometry &&
+        (draw.effect_geometry->camera || draw.effect_geometry->curve || draw.effect_geometry->updates)
+        ? draw.effect_geometry : nullptr;
+    const auto emit=[&](const Vertex *v,unsigned count,std::array<std::uint8_t,3> effect_vertices=std::array<std::uint8_t,3>{0,1,2}) {
         const auto [first_u,past_u]=draw.sample_u;
         if(draw.raster_band.pending) {
             auto texture=draw.texture;
@@ -260,7 +266,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
         } else if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
         else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
                        std::uint32_t(first_u)|(std::uint32_t(past_u)<<16),draw.caption ? &*draw.caption : nullptr,
-                       draw.viewport_space);
+                       draw.viewport_space,effect,effect_vertices);
         ++g_primitives;
     };
     if(draw.paint) {
@@ -295,21 +301,21 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
     using T=scene_source::WorldTopology;
     switch(draw.topology) {
     case T::points:
-        for(unsigned i=0;i<draw.count;++i)emit(vertices.data()+i,1);
+        for(unsigned i=0;i<draw.count;++i)emit(vertices.data()+i,1,{std::uint8_t(i),0,0});
         break;
     case T::lines:
-        for(unsigned i=0;i<draw.count;i+=2)emit(vertices.data()+i,2);
+        for(unsigned i=0;i<draw.count;i+=2)emit(vertices.data()+i,2,{std::uint8_t(i),std::uint8_t(i+1),0});
         break;
     case T::line_strip:
-        for(unsigned i=1;i<draw.count;++i)emit(vertices.data()+i-1,2);
+        for(unsigned i=1;i<draw.count;++i)emit(vertices.data()+i-1,2,{std::uint8_t(i-1),std::uint8_t(i),0});
         break;
     case T::strip:
-        for(unsigned i=2;i<draw.count;++i)emit(vertices.data()+i-2,3);
+        for(unsigned i=2;i<draw.count;++i)emit(vertices.data()+i-2,3,{std::uint8_t(i-2),std::uint8_t(i-1),std::uint8_t(i)});
         break;
     case T::fan:
         for(unsigned i=2;i<draw.count;++i) {
             const std::array<Vertex,3> triangle{vertices[0],vertices[i-1],vertices[i]};
-            emit(triangle.data(),3);
+            emit(triangle.data(),3,{0,std::uint8_t(i-1),std::uint8_t(i)});
         }
         break;
     case T::triangles: case T::rectangle:emit(vertices.data(),draw.count);break;

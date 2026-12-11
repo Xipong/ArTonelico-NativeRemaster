@@ -18,6 +18,7 @@ struct RasterCommand {
     At1VkDescriptorSet color_input{};
     std::span<const scene_snapshot_batch::Rect> regions{};
     bool clipped{};
+    std::uint32_t first_instance{};
 };
 
 struct RasterRecorded {
@@ -49,6 +50,7 @@ public:
         if (pass_) at1VkRenderPassEnd(std::exchange(pass_,nullptr));
         commands_.reset();
     }
+    void vertices(At1VkBuffer value) {commands_.vertices(0,value);}
     RasterRecorded record(const RasterCommand &command) {
         RasterRecorded result;
         commands_.binding(0,command.material);
@@ -60,10 +62,10 @@ public:
             commands_.pipeline(pipeline);
             if (command.clipped) for (const auto part:command.regions) {
                 commands_.scissor(part.x,part.y,part.w,part.h);
-                commands_.draw(count,first);
+                commands_.draw(count,first,command.first_instance);
                 ++result.draws;
             } else {
-                commands_.draw(count,first);
+                commands_.draw(count,first,command.first_instance);
                 ++result.draws;
             }
             if (writes_depth(look,depth_only)) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_scene_source.hpp"
+#include "at1_effect_sample.hpp"
 #include "at1_hud_source.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_native_capture.hpp"
@@ -15,15 +16,7 @@
 namespace at1::resources { struct SourceAsset; }
 namespace ps2 { struct Cpu; namespace at1_authored_effect_ingress { struct Receipt; } }
 namespace ps2::screen_source {
-// Completed source values, captured before the author would have written a
-// transport envelope. Positions and fixed UVs retain the source's 12.4 units;
-// texture resources have native identities independent of their source words.
-struct Vertex {
-    std::uint32_t x{},y{},z{},rgba{};
-    std::uint32_t u{},v{};
-    float s{},t{},q=1.f;
-    std::uint8_t fog{};
-};
+struct EffectGeometry;
 // An owned replacement for the sampled image of a rectangle or projected strip.
 // Persistent source material registers remain those of the original draw.
 struct ImagePaint {
@@ -64,6 +57,7 @@ struct SamplingOverrides {
     std::optional<std::array<std::uint16_t,4>> linear_cell; // inclusive atlas bounds for a native screen quad
 };
 struct Draw : Primitive, SamplingOverrides {
+    std::shared_ptr<const EffectGeometry> effect_geometry;
     std::shared_ptr<const at1_authored_effect_ingress::Receipt> effect_alternative;
     std::shared_ptr<const void> surface_lease;
     std::optional<::at1::hud_source::Pair> hud;
