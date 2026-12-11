@@ -34,7 +34,7 @@ ROUTES = {
     "title-wide": TITLE,
     "dialogue": (
         ("outside", "click", False), ("right_button", "right", False),
-        ("reveal", "click", True), ("advance", "click", True),
+        ("advance", "click", True), ("next_balloon_stays", "wait", False),
     ),
     "choice": (
         ("outside", "click", False), ("hover_row", "move", True),
@@ -51,6 +51,7 @@ ROUTES = {
     "items": (
         ("outside", "click", False), ("hover_row", "move", True),
         ("open_item", "click", True), ("use_item", "click", True),
+        ("select_target", "click", True),
     ),
     "shop": (
         ("hover_row", "move", True), ("scroll", "wheel_down", True),
@@ -205,14 +206,14 @@ def matches(image, reference):
                for box, pixels, rms in reference)
 
 
-def wait_for(window, reference, timeout, label):
+def wait_for(window, reference, timeout, label, stable=.2):
     deadline = time.monotonic() + timeout
     since = None
     while time.monotonic() < deadline:
         shot = window.screenshot()
         if matches(shot, reference):
             since = since if since is not None else time.monotonic()
-            if time.monotonic() - since >= .2:
+            if time.monotonic() - since >= stable:
                 return shot
         else:
             since = None
@@ -226,13 +227,16 @@ def exercise(window, folder, name, kind, changes, step):
     after = patches(folder, step["after"], window.size) if changes else before
     timeout = step.get("timeout", 30)
     assert 1 <= timeout <= 120
-    initial = wait_for(window, before, timeout, name + "-before")
+    # A moving field actor is a transient witness, not a settled menu.
+    stable = 0 if name in ("walk", "stop") else .2
+    initial = wait_for(window, before, timeout, name + "-before", stable)
     initial.save(window.work / f"{name}-before.png")
     if changes:
         assert not matches(initial, after), f"{name}: result already present before input"
     window.act(kind, step)
     if changes:
-        result = wait_for(window, after, timeout, name + "-after")
+        result = wait_for(window, after, timeout, name + "-after",
+                          0 if name == "walk" else .2)
     else:
         deadline = time.monotonic() + 1
         while time.monotonic() < deadline:
@@ -248,6 +252,8 @@ def exercise(window, folder, name, kind, changes, step):
 def test_player_mouse_e2e(route, tmp_path):
     fixture_root = os.getenv("AT1_MOUSE_E2E_FIXTURES")
     if not fixture_root:
+        if os.getenv("AT1_MOUSE_E2E_REQUIRED") == "1":
+            pytest.fail("AT1_MOUSE_E2E_FIXTURES is required for mouse acceptance")
         pytest.skip("set AT1_MOUSE_E2E_FIXTURES to the independent retail mouse route fixtures")
     assert sys.platform.startswith("linux"), "this driver requires Linux/X11"
     for executable in ("Xvfb", "xdotool"):
@@ -265,8 +271,11 @@ def test_player_mouse_e2e(route, tmp_path):
     if route.startswith("title-"):
         assert wide == (route == "title-wide")
         assert "state" not in data, "title tests must cold boot"
+        assert size[0] * 3 > size[1] * 4, "title tests require a wide client"
         if not wide:
-            assert size[0] * 3 > size[1] * 4, "classic title requires side bars"
+            x, y = data["steps"]["outside"]["point"]
+            margin = (size[0] - size[1] * 4 / 3) / 2
+            assert x < margin or x >= size[0] - margin, "classic miss must hit a side bar"
     assert not (wide and "state" in data), "wide route must cold boot (retail state restriction)"
     steps = data["steps"]
     assert set(steps) == {name for name, _, _ in ROUTES[route]}, "incomplete route fixture"
