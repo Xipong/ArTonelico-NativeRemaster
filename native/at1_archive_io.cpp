@@ -148,14 +148,15 @@ public:
         if (thread_.joinable()) thread_.join();
     }
     void submit(std::vector<std::function<void()>> plan) {
+        const bool available = !plan.empty();
         {
             const std::lock_guard lock(mutex_);
-            if (!plan.empty() && !thread_.joinable()) thread_ = std::thread([this] { run(); });
+            if (available && !thread_.joinable()) thread_ = std::thread([this] { run(); });
             // A new resolved request supersedes queued predictions. The
             // in-flight read owns its old mount and cannot publish to guest RAM.
             next_.swap(plan);
         }
-        ready_.notify_one();
+        if (available) ready_.notify_one();
     }
     // A semantic scene hint never displaces a plan from an actual demand.
     void offer(std::function<void()> job) {
@@ -191,6 +192,8 @@ private:
 };
 WarmWorker warm_worker;
 at1::archive_lookahead::History warm_history;
+std::uint64_t warm_mount{};
+at1::archive_lookahead::Root warm_current;
 
 std::uint32_t sectors(std::uint32_t bytes) {
     return bytes / disc::kSector + (bytes % disc::kSector != 0);
@@ -311,7 +314,12 @@ void warm_source(std::uint32_t root_name) noexcept {
         const auto member = disc::archive_member(guest_name(root_name));
         using at1::archive_lookahead::Root;
         const auto current=member && member->ordinal<archive_count ? Root{member->ordinal,member->bytes} : Root{};
-        const auto successors=warm_history.observe(disc::mount_revision(),current);
+        const auto mount=disc::mount_revision();
+        // Packed children share their root's queued or executing preparation.
+        // Replacing that plan for every child only repeats cache lookups,
+        // allocations and worker wakeups; demand validates any eventual reuse.
+        if (mount==warm_mount && current==warm_current) return;
+        const auto successors=warm_history.observe(mount,current);
         // Current demand takes priority, then at most two repeatedly
         // witnessed successors. No prediction creates another resource cache.
         std::vector<std::function<void()>> plan;
@@ -326,6 +334,8 @@ void warm_source(std::uint32_t root_name) noexcept {
         append(current);
         for(auto root:successors)append(root);
         warm_worker.submit(std::move(plan));
+        warm_mount=mount;
+        warm_current=current;
     } catch (...) {} // the authoritative loader retains its original error path
 }
 
@@ -405,6 +415,8 @@ void reset() {
     worker.cancel_queued();
     warm_worker.cancel_queued();
     warm_history.interrupt();
+    warm_mount=0;
+    warm_current={};
 }
 
 void source_state(state::Stream &stream) {
