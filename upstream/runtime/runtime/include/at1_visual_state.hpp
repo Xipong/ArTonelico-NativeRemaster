@@ -97,10 +97,14 @@ struct TransformKey {
     }
 };
 inline Matrix transform(const TransformKey &a,const TransformKey &b,float t) noexcept {
-    if(t==0 || a.exact==b.exact)return a.exact;
+    if(t==0)return a.exact;
     if(t==1)return b.exact;
     if(!a.continuous || !b.continuous ||
        std::signbit(a.scale[0])!=std::signbit(b.scale[0]))return a.exact;
+    // Translation does not change the linear transform. Rebuilding an
+    // unchanged basis from normalized quaternions can move its last bits.
+    if(a.exact[0]==b.exact[0] && a.exact[1]==b.exact[1] && a.exact[2]==b.exact[2])
+        return {a.exact[0],a.exact[1],a.exact[2],mix(a.exact[3],b.exact[3],t)};
     auto axes=scene_camera::detail::basis(rotation(a.orientation,b.orientation,t));
     const auto scale=mix(a.scale,b.scale,t);
     for(unsigned column=0;column<3;++column)
@@ -362,7 +366,7 @@ struct ObjectSegment {
             :from(a,TransformKey::Preparation::deferred),to(b,TransformKey::Preparation::deferred) {}
         Motion(const Basis &a,const Basis &b):Motion(basis_matrix(a),basis_matrix(b)) {}
         Matrix at(float t) const noexcept {
-            if(t==0 || from.exact==to.exact)return from.exact;
+            if(t==0)return from.exact;
             if(t==1)return to.exact;
             std::call_once(prepared,[this] {from.prepare();to.prepare();});
             return transform(from,to,t);
@@ -861,6 +865,14 @@ class SceneSampler {
         bool used{};
     };
     Samples<const void *,Observation> observations_;
+    // Keep an immutable world publication across outputs. The channel key
+    // owns its slot lifetime; refresh still checks for a same-time replacement
+    // on every new observation, without pinning a stable slot for every draw.
+    struct WorldPublication {
+        scene_source::VisualWorldChannel::Observer reader;
+        bool used{};
+    };
+    Samples<std::shared_ptr<const scene_source::VisualWorldChannel>,WorldPublication> world_publications_;
     // Unlike immutable actor coefficients, an effect can see a newly
     // published curve or camera at the same timestamp in the next output.
     struct OutputEffect {
@@ -930,14 +942,14 @@ public:
         history_=scene_history;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
-        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
+        uvs_.begin();memberships_.begin();world_publications_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
     void reset() {
         observation_=0;
         cameras.reset();effect_projectors.reset();
         actors_.reset();animations_.reset();skins_.reset();
-        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
+        uvs_.reset();memberships_.reset();world_publications_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
 
@@ -1012,6 +1024,18 @@ public:
             entry.used=true;
         }
         return entry.value;
+    }
+
+    const std::shared_ptr<const scene_source::VisualWorldState> &observe(
+            const std::shared_ptr<const scene_source::VisualWorldChannel> &channel) {
+        static const std::shared_ptr<const scene_source::VisualWorldState> empty;
+        if(history_==SceneHistory::authored)return empty;
+        auto &entry=world_publications_.get(channel);
+        if(!entry.used) {
+            channel->refresh(entry.reader);
+            entry.used=true;
+        }
+        return entry.reader.value();
     }
 
     template<class Channel>
@@ -1094,17 +1118,27 @@ inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &st
 }
 inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime time,
                           const WorldMotion *placement=nullptr) {
-    const auto current=motion.visual_updates ? observe_channel(motion.visual_updates) : nullptr;
+    // A sampler already owns the immutable states through this output.
+    // Only a standalone invocation needs a separate lease for each input.
+    using State=scene_source::VisualWorldState;
+    const auto observe=[](const auto &channel,std::shared_ptr<const State> &lease) -> const State * {
+        if(!channel)return nullptr;
+        if(active_scene_sampler)return active_scene_sampler->observe(channel).get();
+        lease=channel->lease();
+        return lease.get();
+    };
+    std::shared_ptr<const State> local_lease,parent_lease;
+    const auto *current=observe(motion.visual_updates,local_lease);
     const auto *primary=motion.visual.get();
     const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
     const auto *part_curve=current && motion.actor_local_revision ?
         current->part_at(motion.actor_local_revision,{epoch,time.time_ns}) : nullptr;
-    if(current && !motion.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current.get();
+    if(current && !motion.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current;
     const auto &parent_motion=placement ? *placement : motion;
-    const auto parent=parent_motion.placement_updates ? observe_channel(parent_motion.placement_updates) : nullptr;
+    const auto *parent=observe(parent_motion.placement_updates,parent_lease);
     const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
         parent_motion.placement_visual ? parent_motion.placement_visual->time.epoch : 0;
-    const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent.get() : nullptr;
+    const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent : nullptr;
     bool has_camera=false;
     // Each pointer stays pinned by the draw or by this operation's live lease.
     const auto apply=[&](const scene_source::VisualWorldState *state) {

@@ -627,6 +627,21 @@ int main() {
             visual_state::SceneSampleScope next(sampler);
             expect(18);
         }
+        // Withdraw both channels, then recycle their publication slots at
+        // the same requested time. An empty observation is pinned as well.
+        local->publish(nullptr);parent->publish(nullptr);
+        {
+            visual_state::SceneSampleScope output(&sampler);
+            expect(2);
+            publish(26);publish(34);publish(42);
+            expect(2);
+        }
+        {
+            visual_state::SceneSampleScope output(&sampler);
+            expect(42);
+        }
+        sampler.reset();
+        close(visual_state::evaluate(draw,time).model[3][0],42);
     }
 
     // A composed actor observes one complete local publication. An EE turn
@@ -747,6 +762,21 @@ int main() {
         m[0][1]=float(std::sin(angle));m[1][0]=-m[0][1];
         return m;
     };
+    // A pure displacement may not perturb the authored axes through
+    // quaternion reconstruction, even by one bit on a scaled model.
+    for (unsigned degrees=1;degrees<=180;++degrees) {
+        auto from=turn(degrees);
+        for (auto &lane:from[1])lane*=2.f;
+        from[0][2]=-0.f;
+        auto to=from;
+        to[3]={10,-4,2,1};
+        const visual_state::ModelSegment segment({1,0},from,{1,100},to,false);
+        WorldPose pose;
+        segment.sample(pose,50);
+        auto expected=from;
+        expected[3]={5,-2,1,1};
+        assert(!std::memcmp(&pose.model,&expected,sizeof expected));
+    }
     visual_state::TransformKey left(turn(170)),right(turn(-170));
     const auto rotated=visual_state::transform(left,right,.5);
     close(rotated[0][0],-1);close(rotated[0][1],0);

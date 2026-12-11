@@ -211,15 +211,6 @@ static void initial_interval_retains_closing_pair() {
     publish_effect_geometry(cut,key(0xabd,lifetime,2*tick,60));
     assert(same_effect_upload(sample_effect(*first.effect_geometry,0,false,nullptr,&interval),exact_first));
     assert(interval.segment==pair && interval.phase==0.f);
-
-    // Imported/constructed histories can still contain the former seed leaf.
-    // Its exact endpoint and camera remain authoritative while the resident
-    // certificate names the first real closing pair.
-    auto legacy=*first.effect_geometry;legacy.updates.reset();
-    const EffectCurve seed(legacy,legacy,nullptr);
-    legacy.curve=std::make_shared<const EffectCurve>(legacy,*last.effect_geometry,&seed);
-    assert(same_effect_upload(sample_effect(legacy,0,false,nullptr,&interval),exact_first));
-    assert(interval.segment->begin.time_ns==0 && interval.segment->end.time_ns==tick && interval.phase==0.f);
 }
 
 static void first_camera_pair_tracks_publication() {

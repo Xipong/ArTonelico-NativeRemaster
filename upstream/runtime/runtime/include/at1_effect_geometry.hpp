@@ -351,20 +351,7 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         selected_segment=leaf;
         const auto &segment=*leaf;
         a=&segment.from;b=&segment.to;phase=visual_state::phase(segment.begin,segment.end,time);
-        if(interval) {
-            *interval={leaf,phase};
-            // The first publication is an exact point. Once its closing
-            // key exists, let the raster certificate retain that pair at
-            // the common endpoint instead of uploading a single-use point.
-            // Keep the sampled endpoint and camera provenance above: the
-            // raster owner still proves every value against that sample.
-            if(segment.begin==segment.end && segment.end.time_ns==time &&
-               at!=leaves.end() && std::next(at)!=leaves.end()) {
-                const auto &next=*std::next(at);
-                if(next->begin==segment.end && visual_state::ordered(next->begin,next->end))
-                    *interval={next,0.f};
-            }
-        }
+        if(interval)*interval={leaf,phase};
     }
     const auto &endpoint=phase==0 ? *a : *b;
     EffectSample result{endpoint.endpoint,endpoint.count};
