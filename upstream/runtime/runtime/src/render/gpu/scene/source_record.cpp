@@ -818,14 +818,12 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 replace_owner();
                 break;
             }
-            // A raw RGB image can discard fragments outside its chart and both
-            // import programs mask alpha. The attachment clear supplies those
-            // lanes directly when the shared depth already contains its clear.
-            if (depth_ready) g.discard_deferred();
-            else resolve(&g);
+            // Both import programs preserve alpha and pixels outside their
+            // chart. A known full color clear supplies those lanes directly;
+            // the independent shared-depth recipe remains available to Z readers.
+            if (!clear) resolve(&g);
             prior={};
-            if(words && clear)prior={words,g.x_scale,op.rgb24_surround,*clear};
-            const auto color_clear=depth_ready ? clear : std::nullopt;
+            const auto color_clear=clear;
             LV.encoded_work=true;
             const SurfaceResampler::Chart target{std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale};
             if(const auto &raster=op.rgb24_raster) {
@@ -845,6 +843,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
                     {width,height,source->rgb_words,source->texture,source->rgb_binding},op.rgb24_surround,color_clear);
             }
+            if(words && clear)prior={words,g.x_scale,op.rgb24_surround,*clear};
             replace_owner();
             break;
         }
