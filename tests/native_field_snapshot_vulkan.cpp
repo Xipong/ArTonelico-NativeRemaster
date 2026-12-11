@@ -468,7 +468,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             need(prior ? mixed->record_over(*prior,time,sample,*target) :
                          mixed->record_at(time,sample,*target),"record native field sample");
             const vulkan_test::Readback buffer(g_device,sizeof actual);
-            auto &depth=*live::LV.replay_scratch.planes->depth_owner;
+            auto &depth=*live::visual_target_planes(*target)->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
             copy_planes(sample,buffer.get(),std::array{target->color(),depth.integer,target->depth()},w,h,2);
             live::flush_world_parameters();

@@ -211,7 +211,7 @@ def main():
     flags = ['-O2' if args.optimize else '-O0', '-UNDEBUG']
     if args.pc_material_only:
         flags.append('-DAT1_NATIVE_PC_ONLY')
-    wraps = ('at1VkDeviceRelease', 'at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
+    wraps = ('at1VkDeviceRelease', 'at1VkDeviceCreateTexture', 'at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
              'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple',
              'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
              'at1VkEncoderDispatch', 'at1VkRenderPassDraw', 'at1VkRenderPassDrawWithState',

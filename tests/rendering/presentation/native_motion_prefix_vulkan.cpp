@@ -9,6 +9,7 @@
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
+#include "at1_hip_game_pose.hpp"
 #include "at1_sha256.hpp"
 #include "../../../upstream/runtime/host/desktop_pointer.hpp"
 namespace fixture {
@@ -27,6 +28,7 @@ extern std::function<void(std::uint64_t,bool,bool,desktop_input::GeometryReceipt
 #include "render/gpu/rigid-projection.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 #include "../materials/world_pso_warmup_vulkan.inc"
+#include "../textures/world_resource_probe.hpp"
 
 namespace {
 bool measure_world{};
@@ -134,6 +136,22 @@ struct AdmissionMeasure {
         admission_work=previous;
     }
 };
+bool reject_fixture_integer_allocation{};
+unsigned rejected_fixture_integer_allocations{};
+std::uint64_t fixture_integer_allocations{},fixture_integer_bytes{};
+struct FixtureRawDepthWork { std::uint64_t attachment_passes{},clear_pixels{}; };
+FixtureRawDepthWork *fixture_raw_depth_work{};
+void observe_raw_depth_pass(At1VkRenderPass pass,const At1VkRenderPassDescriptor *desc) {
+    if(!fixture_raw_depth_work || !pass || !desc)return;
+    for(const auto &attachment:std::span(desc->colorAttachments,desc->colorAttachmentCount)) {
+        if(!attachment.view || at1VkTextureGetFormat(attachment.view)!=At1VkTextureFormat_R32Uint)continue;
+        ++fixture_raw_depth_work->attachment_passes;
+        if(attachment.loadOp==At1VkLoadOp_Clear)
+            fixture_raw_depth_work->clear_pixels+=desc->renderArea[2] ?
+                std::uint64_t(desc->renderArea[2])*desc->renderArea[3] :
+                std::uint64_t(at1VkTextureGetWidth(attachment.view))*at1VkTextureGetHeight(attachment.view);
+    }
+}
 
 }
 
@@ -196,11 +214,21 @@ extern "C" At1VkDescriptorSet __wrap_at1VkDeviceCreateDescriptorSet(At1VkDevice 
 
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
+    const bool integer=desc && desc->format==At1VkTextureFormat_R32Uint;
+    if(integer && std::exchange(reject_fixture_integer_allocation,false)) {
+        ++rejected_fixture_integer_allocations;
+        return nullptr;
+    }
     auto readable=*desc;
     if(readable_feedback_attachment && (desc->usage&At1VkTextureUsage_InputAttachment))
         readable.usage|=At1VkTextureUsage_CopySrc;
-    auto texture=__real_at1VkDeviceCreateTexture(device,&readable);
-    if (measure_sampled_images && texture &&
+    const auto texture=__real_at1VkDeviceCreateTexture(device,&readable);
+    world_resource_probe::created(texture,desc);
+    if(texture && integer) {
+        ++fixture_integer_allocations;
+        fixture_integer_bytes+=std::uint64_t(desc->size.width)*desc->size.height*4;
+    }
+    if(measure_sampled_images && texture &&
         desc->usage==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst))
         ++sampled_image_allocations;
     return texture;
@@ -221,6 +249,8 @@ extern "C" At1VkBool __wrap_at1VkUploadRgba8MipChain(At1VkDevice device,At1VkTex
         for (std::uint32_t i=0;i<count;++i) sampled_image_upload_bytes+=mips[i].wordCount*sizeof(std::uint32_t);
     return result;
 }
+
+
 
 extern "C" void __real_at1VkDeviceRelease(At1VkDevice);
 extern "C" void __wrap_at1VkDeviceRelease(At1VkDevice device) {
@@ -588,6 +618,7 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
     const auto pass=__real_at1VkEncoderBeginColorInputsPass(encoder,desc,inputs);
+    observe_raw_depth_pass(pass,desc);
     covered_field_pass=nullptr;
     if (battle_gpu_work && pass) ++battle_gpu_work->passes;
     if (capture_indirect_calls) captured_pass_encoder=encoder;
@@ -600,6 +631,7 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder 
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
     observe_sprite_pass(desc);
     const auto pass=__real_at1VkEncoderBeginColorInputPass(encoder,desc);
+    observe_raw_depth_pass(pass,desc);
     covered_field_pass=nullptr;
     if (battle_gpu_work && pass) ++battle_gpu_work->passes;
     if (capture_indirect_calls) captured_pass_encoder=encoder;
@@ -639,6 +671,7 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
     }
     if(capture_indirect_calls)captured_pass_encoder=encoder;
     const auto pass=source_field_begin_pass(encoder,desc);
+    observe_raw_depth_pass(pass,desc);
     if (battle_gpu_work && pass) ++battle_gpu_work->passes;
     return pass;
 }
@@ -1014,7 +1047,8 @@ void native_depth_owner_fixture() {
         private_bank->color,private_bank->depth,0xffffffu);
     need(target->pending_visual->record_at(0,encoder,*visual),"sample independent output after the peer depth writer");
     observe(13,visual->color());
-    observe(14,LV.replay_scratch.planes->depth_owner->integer);
+    visual_target_planes(*visual)->depth_owner->ensure_integer(encoder,width,height,visual->depth());
+    observe(14,visual_target_planes(*visual)->depth_owner->integer);
     observe(15,visual->depth(),true);
     const auto producing=submit(encoder);
     scene_submitted();
@@ -1373,7 +1407,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto encoder=at1VkBeginEncoding(g_device);
             need(prior ? scene.record_over(*prior,time,encoder,*room_window) : scene.record_at(time,encoder,*room_window),
                  "paint Qmap background");
-            const auto pixels=read(encoder,*visual_target,LV.replay_scratch.planes->depth_owner.get());
+            const auto pixels=read(encoder,*visual_target,visual_target_planes(*room_window)->depth_owner.get());
             scene.recording_submitted(*room_window);
             return pixels;
         };
@@ -1498,7 +1532,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         // actor over that input without a Field or World prefix in either tape.
         {
             const auto freeze=at1VkBeginEncoding(g_device);
-            auto &z=*LV.replay_scratch.planes->depth_owner;
+            auto &z=*visual_target_planes(*room_window)->depth_owner;
             auto background=std::make_shared<OwnedScene::Seed>();
             need(background->prepare(g_device,{width,height,1},{{},false}),"allocate frozen input planes");
             z.ensure_integer(freeze,width,height,room_window->depth());
@@ -1539,27 +1573,36 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 for(unsigned p=0;p<3;++p)need(exact_left[i+p*plane]==exact_right[i+p*plane],
                     "published damage must enclose every changed color and depth sample");
 
-            // Another visual output can overwrite shared R32 while the
-            // first target still owns its color and D32. Give it different Z.
+            // Each visual output owns all three planes. Give the second
+            // output different Z and inspect both owners before any repair.
             const auto other=make_gen(width,height,width,height);
             const auto other_window=visual::VisualTarget::retain({1,width,height},other->id,
                 other->color,other->depth,0xffffffu);
             auto foreign=make_scene();
             foreign->actions.clear();
-            const auto replace_shared_depth=[&] {
+            const auto paint_other=[&] {
                 const auto recorder=at1VkBeginEncoding(g_device);
-                need(foreign->record_at(100,recorder,*other_window),"replace shared raw depth on a second output");
-                return read(recorder,*other,&z);
+                need(foreign->record_at(100,recorder,*other_window),"paint independent raw depth on a second output");
+                auto *planes=visual_target_planes(*other_window);
+                need(planes && planes->depth_owner,"second output owns its raw-depth plane");
+                return read(recorder,*other,planes->depth_owner.get());
             };
-            const auto foreign_pixels=replace_shared_depth();
+            const auto unchanged_first=[&](const Pixels &expected,const char *label) {
+                const auto recorder=at1VkBeginEncoding(g_device);
+                auto *planes=visual_target_planes(*room_window);
+                need(planes && planes->depth_owner,"first output retains its raw-depth plane");
+                expect_pixels(read(recorder,*visual_target,planes->depth_owner.get()),expected,label);
+            };
+            const auto foreign_pixels=paint_other();
             need(!std::equal(foreign_pixels.begin()+plane,foreign_pixels.begin()+2*plane,
-                             exact_left.begin()+plane),"second output replaced the seed's depth");
+                             exact_left.begin()+plane),"second output has distinct depth from the seed");
+            unchanged_first(exact_right,"independent output preserves all planes before repairing the first actor");
             need(room_paint(*left,right.get())==exact_left,
                  "a second output cannot corrupt pixels beyond the current actor's repair rectangle");
 
             // A D32-only seed derives its complete raw plane on first use.
-            // A different slot invalidates that plane even when this output
-            // still owns the same color and D32 outside its moving actor.
+            // That raw plane remains with this output when a second slot
+            // paints different depth outside the moving actor's footprint.
             auto derived=std::make_shared<OwnedScene::Seed>();
             at1VkTextureAddRef(background->color);
             at1VkTextureAddRef(background->depth);
@@ -1574,11 +1617,20 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             foreign_depth->color=background->color;
             foreign_depth->known_depth=SeedDepthValue{1234,true};
             foreign->seed=foreign_depth;
-            const auto foreign_raw=replace_shared_depth();
-            need(foreign_raw[plane]==1234 && derived_pixels[plane]!=1234,
-                 "second output replaces depth outside the actor footprint");
+            const auto foreign_raw=paint_other();
+            Pixels expected_foreign{};
+            for(unsigned i=0;i<plane;++i) {
+                expected_foreign[i]=room_planes[i];
+                expected_foreign[i+plane]=1234;
+                expected_foreign[i+2*plane]=std::bit_cast<unsigned>(1234.f/16777216.f);
+            }
+            expect_pixels(foreign_raw,expected_foreign,"second output owns the uniform seed on every plane");
+            need(derived_pixels[plane]!=1234,"second output uses distinct depth outside the actor footprint");
+            unchanged_first(derived_pixels,"independent output preserves every derived R32 sample before replay");
             need(room_paint(*derived_scene,derived_scene.get())==derived_pixels,
-                 "reconstruct derived R32 outside the actor after another output replaces it");
+                 "reuse derived R32 outside the actor after another output paints different depth");
+            std::cout<<"[visual-output-planes] pixels="<<plane<<" foreign_raw="<<foreign_raw[plane]
+                     <<" foreign_float="<<foreign_raw[2*plane]<<" first_unchanged=1\n";
 
             // A source clear certifies uniform depth without allocating Z
             // snapshots. Change that input and compare its bounded clear
@@ -2203,9 +2255,8 @@ void partial_replay_snapshot_pixels() {
     constexpr unsigned rgba=0x76543210u,raw_z=0xfedcba98u;
     hw::scene_extent(width,height,width,height);
     auto source=make_gen(width,height,width,height);
-    const auto initialize=at1VkBeginEncoding(g_device);
-    const auto scratch=native_replay_scratch(initialize,width,height);
-    need(source && scratch,"allocate the replay fixture");
+    prepare_replay_resources(width,height);
+    need(bool(source),"allocate the replay fixture");
 
     const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureReplayRead);
     auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -2223,6 +2274,7 @@ void partial_replay_snapshot_pixels() {
     const auto result=gpu::make_buffer(sizeof(Readback),At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
+    const auto initialize=at1VkBeginEncoding(g_device);
     auto &feedback=replay_feedback(false,width,height);
     const std::array snapshots{feedback.image(initialize,feedback.color,At1VkTextureFormat_RGBA8Unorm),
                                feedback.image(initialize,feedback.depth,At1VkTextureFormat_R32Uint)};
@@ -2484,10 +2536,9 @@ void split_z16s_seed_fixture() {
     const auto output_depth=texture(At1VkTextureFormat_Depth32Float,
         At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
     const auto output=Target::retain({layout,w,h},991,output_color.get(),output_depth.get(),0xffffff,source->x_scale);
-    const auto initialize=at1VkBeginEncoding(g_device);
-    const auto scratch=native_replay_scratch(initialize,w,h);
+    const auto scratch=&ensure_visual_target_planes(*output);
     need(bool(output) && scratch,"exclusive replay target");
-    submit_replay(initialize,"initialize split-depth replay fixture allocations");
+
     const auto submit=[&](At1VkEncoder enc,bool handoff=true) {
         const auto producing=submit_replay(enc);
         if(handoff) scene_submitted();
@@ -3229,6 +3280,9 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_pc_materials_pixels.inc"
 #include "../materials/native_ct24_sprite_pixels.inc"
 #include "../materials/native_source_seed_pixels.inc"
+#include "native_output_depth_pixels.inc"
+#include "native_raw_depth_pixels.inc"
+#include "../textures/world_resource_demand_vulkan.inc"
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
@@ -3242,6 +3296,8 @@ void scene_fork_recycled_color_fixture() {
 #include "visual_roster_bench.inc"
 #endif
 #include "../materials/native_pc_translation_pixels.inc"
+#include "scene_sample_execution.inc"
+#include "scene_observation_math.inc"
 #endif
 
 } // namespace
@@ -3270,6 +3326,11 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-map-feedback-bench", [] { pc::map_ordered_feedback(true); }},
     {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
     {"native-source-seed-receipt", pc::source_seed_receipt},
+    {"native-output-depth-ownership", pc::output_depth_ownership_pixels},
+    {"native-raw-depth-demand", [] { pc::raw_depth_demand_pixels(true); }},
+    {"native-raw-depth-work", [] { pc::raw_depth_demand_pixels(false); }},
+    {"native-world-resource-demand", [] { pc::world_resource_demand(true); }},
+    {"native-world-resource-work", [] { pc::world_resource_demand(false); }},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
     {"native-qmap-raster-depth", pc::qmap_raster_depth},
     {"native-pc-point-masks", pc::point_mask_pixels},
@@ -3356,6 +3417,8 @@ constexpr PixelFixture pixel_fixtures[]{
         retained_screen_overwrite_pixels();
     }},
     {"visual-scene-reuse", [] { hw::persistent_world_source_fixture(false, 0x30u, true); }},
+    {"scene-sample-execution", hw::scene_sample_test::execution_pixels},
+    {"scene-observation-math", hw::scene_observation_test::run},
     {"world-persistent-source", [] { hw::persistent_world_source_fixture(); }},
     {"world-native-images", [] {
         for (unsigned format : {0x30u, 0x32u, 0x3au}) hw::persistent_world_source_fixture(true, format);

@@ -78,12 +78,12 @@ public:
     }
 };
 
-// Paired World rows depend only on the immutable resident mesh and the
-// chart, program and setup terms in Key. While the camera holds, equal draws
-// repeat across recordings, so later recordings copy the retained rows.
-// Entries hold only CPU rows and a weak mesh identity: an expired mesh keeps
-// its control block, so a new mesh at the same address cannot match.
+// CPU rows are immutable recipes, independently retained by pending draws.
+// GPU residency belongs to an ordered compatible run, not an individual mesh:
+// a changed roster therefore still paints one contiguous range per bucket.
 class PreparedVertexCache {
+    using Index=std::uint16_t;
+    static constexpr Index capacity=1024,bucket_count=256,none=capacity;
 public:
     struct Key {
         scene_source::Matrix chart;
@@ -96,52 +96,225 @@ public:
     struct Entry {
         std::weak_ptr<const WorldMesh> mesh;
         Key key{};
-        std::vector<PairedWorldVertex> rows;
+        std::shared_ptr<PreparedWorldRows> rows;
         std::size_t retained{};
-        std::uint64_t used{};
+        std::uint64_t used{},hash{};
+        Index hash_previous=none,hash_next=none,previous=none,next=none;
         bool valid{};
     };
 private:
-    static constexpr unsigned ways=4,sets=256;
     static constexpr std::size_t retained_limit=32ull<<20;
     std::unique_ptr<Entry[]> entries_;
+    std::array<Index,bucket_count> buckets_;
+    Index free_{},newest_=none,oldest_=none;
     std::size_t retained_{};
-    std::uint64_t serial_{};
+    std::uint64_t serial_{},row_identity_{};
+    static Index bucket(std::uint64_t hash) { return (hash^(hash>>32))%bucket_count; }
+    void unlink_recent(Index index) {
+        auto &entry=entries_[index];
+        if(entry.previous!=none)entries_[entry.previous].next=entry.next;
+        else newest_=entry.next;
+        if(entry.next!=none)entries_[entry.next].previous=entry.previous;
+        else oldest_=entry.previous;
+        entry.previous=entry.next=none;
+    }
+    void link_recent(Index index) {
+        auto &entry=entries_[index];
+        entry.previous=none;entry.next=newest_;
+        if(newest_!=none)entries_[newest_].previous=index;
+        else oldest_=index;
+        newest_=index;
+    }
+    void unlink(Index index) {
+        auto &entry=entries_[index];
+        if(entry.hash_previous!=none)entries_[entry.hash_previous].hash_next=entry.hash_next;
+        else buckets_[bucket(entry.hash)]=entry.hash_next;
+        if(entry.hash_next!=none)entries_[entry.hash_next].hash_previous=entry.hash_previous;
+        entry.hash_previous=entry.hash_next=none;
+        unlink_recent(index);
+    }
+    void discard(Index index) {
+        unlink(index);
+        auto &entry=entries_[index];
+        retained_-=entry.retained;entry=Entry{};
+        entry.hash_next=free_;free_=index;
+    }
+    void touch(Index index) {
+        if(newest_!=index) {unlink_recent(index);link_recent(index);}
+    }
+    void evict_resident() {
+        auto &pages=LV.world_vertex_pages;
+        const auto oldest=std::ranges::min_element(pages.resident,{},&WorldVertexPages::Resident::used);
+        pages.resident_bytes-=oldest->capacity;
+        pages.resident.erase(oldest);
+    }
+    void trim() {
+        auto &pages=LV.world_vertex_pages;
+        while(!pages.resident.empty() && retained_+pages.run_bytes+pages.resident_bytes>retained_limit)
+            evict_resident();
+        while(retained_+pages.run_bytes>retained_limit) {
+            assert(oldest_!=none);
+            discard(oldest_);
+        }
+    }
+
+    bool promote(std::size_t slot) {
+        auto &pages=LV.world_vertex_pages;
+        auto &publication=pages.publications[slot];
+        if(!pages.writable[slot] || !publication.bytes)return false;
+        const auto required=retained_+pages.run_bytes+publication.capacity;
+        if(required>retained_limit)return false;
+        while(required+pages.resident_bytes>retained_limit)evict_resident();
+        // Copy the owner before removing the writable slot. An allocation
+        // failure leaves its sealed publication available for another try.
+        pages.resident.push_back({pages.writable[slot],publication.generation,publication.capacity,++serial_});
+        pages.resident_bytes+=publication.capacity;++pages.promotions;
+        pages.writable[slot].reset();publication={};
+        return true;
+    }
+    NativeBufferSlice reuse(const WorldVertexPages::Receipt &receipt,ReplayParameterSlab &recording,
+                            bool recurring) {
+        if(!receipt.generation)return {};
+        auto &pages=LV.world_vertex_pages;
+        const auto reused=[&](At1VkBuffer buffer) {
+            pages.reused_bytes+=receipt.size;
+            return NativeBufferSlice{buffer,receipt.offset,receipt.size};
+        };
+        // A recording can use its own unsealed rows without pinning a page.
+        // Repeated keys at a new camera time are not cross-frame recurrence.
+        if(const auto slice=recording.reuse(receipt);slice.buffer)return reused(slice.buffer);
+        for(auto &page:pages.resident)if(page.generation==receipt.generation) {
+            page.used=++serial_;
+            return reused(page.storage.get());
+        }
+        for(std::size_t i=0;i<pages.writable.size();++i) {
+            const auto &publication=pages.publications[i];
+            if(publication.generation!=receipt.generation || receipt.offset>publication.bytes ||
+               receipt.size>publication.bytes-receipt.offset)continue;
+            if(!recurring)return reused(pages.writable[i].get());
+            if(promote(i))return reused(pages.resident.back().storage.get());
+        }
+        return {};
+    }
 public:
-    // A miss returns an unused entry for the caller to fill and retain.
+    struct Usage {std::uint64_t cpu_bytes,resident_bytes,run_bytes,resident_pages,promotions,reused_bytes;};
+    Usage usage() const {
+        const auto &pages=LV.world_vertex_pages;
+        return {retained_,pages.resident_bytes,pages.run_bytes,pages.resident.size(),pages.promotions,pages.reused_bytes};
+    }
+    // A miss returns an entry whose old rows may only be rewritten when no
+    // queued run still owns them. The row identity is never reused.
     std::pair<Entry &,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key) {
-        if (!entries_) entries_=std::make_unique<Entry[]>(ways*sets);
+        if (!entries_) {
+            entries_=std::make_unique<Entry[]>(capacity);
+            buckets_.fill(none);
+            for(Index i=0;i<capacity;++i)entries_[i].hash_next=i+1;
+        }
         std::uint64_t hash=(14695981039346656037ull^reinterpret_cast<std::uintptr_t>(mesh.get()))*1099511628211ull;
         std::array<std::uint32_t,sizeof(Key)/4> words;
         std::memcpy(words.data(),&key,sizeof(key));
         for (const auto word:words) hash=(hash^word)*1099511628211ull;
-        auto *set=entries_.get()+((hash^(hash>>32))%sets)*ways;
-        auto *victim=set;
-        for (unsigned i=0;i<ways;++i) {
-            auto &entry=set[i];
-            if (entry.used && entry.key==key && !entry.mesh.owner_before(mesh) && !mesh.owner_before(entry.mesh)) {
-                entry.used=++serial_;
-                return {entry,true};
+        const auto head=bucket(hash);
+        Index index=buckets_[head];
+        for(;index!=none;index=entries_[index].hash_next) {
+            auto &entry=entries_[index];
+            if(entry.hash==hash && entry.key==key && !entry.mesh.owner_before(mesh) && !mesh.owner_before(entry.mesh)) {
+                touch(index);
+                if(entry.used) {
+                    entry.used=++serial_;
+                    return {entry,true};
+                }
+                break; // a previous failed build must retry, not cache failure
             }
-            if (!entry.used || (victim->used && entry.used<victim->used)) victim=&entry;
         }
-        victim->used=0;victim->mesh=mesh;victim->key=key;victim->valid=false;
-        return {*victim,false};
+        if(index==none) {
+            if(free_!=none) {index=free_;free_=entries_[index].hash_next;}
+            else {index=oldest_;unlink(index);}
+            auto &entry=entries_[index];
+            entry.mesh=mesh;entry.key=key;entry.hash=hash;
+            entry.hash_previous=none;entry.hash_next=buckets_[head];
+            if(entry.hash_next!=none)entries_[entry.hash_next].hash_previous=index;
+            buckets_[head]=index;link_recent(index);
+        }
+        auto &entry=entries_[index];
+        // Keep the slot indexed while filling it, but publish readiness only
+        // in retain(). Allocation/build exceptions therefore leave a retryable
+        // key and never put one slot in both the free and active lists.
+        entry.used=0;entry.valid=false;
+        if(!entry.rows || entry.rows.use_count()!=1)entry.rows=std::make_shared<PreparedWorldRows>();
+        if(!(entry.rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
+        return {entry,false};
     }
-    // Bound idle CPU memory. An entry beyond the budget is dropped after use.
-    void retain(Entry &entry) {
-        const auto bytes=entry.rows.capacity()*sizeof(PairedWorldVertex);
-        retained_=retained_-entry.retained+bytes;entry.retained=bytes;
-        if (retained_>retained_limit) {
-            retained_-=entry.retained;
-            entry=Entry{};
-            return;
+    // The exact ordered IDs include duplicate meshes. Material bindings and
+    // rotating uniform offsets bound a run but do not identify its row bytes.
+    template<class Input>
+    NativeBufferSlice upload(std::size_t count,const Input &input) {
+        assert(count);
+        auto &recording=*input(0).recording;
+        std::uint64_t hash=14695981039346656037ull,bytes=0;
+        for(std::size_t i=0;i<count;++i) {
+            const auto &value=input(i);
+            assert(value && value.recording==&recording);
+            hash=(hash^value.rows->identity)*1099511628211ull;
+            bytes+=value.rows->bytes();
         }
+        assert(recording.fits_page(bytes));
+        auto &pages=LV.world_vertex_pages;
+        auto *set=pages.runs.data()+((hash^(hash>>32))%WorldVertexPages::run_sets)*WorldVertexPages::run_ways;
+        auto *entry=set;
+        bool hit=false;
+        for(unsigned i=0;i<WorldVertexPages::run_ways;++i) {
+            auto &candidate=set[i];
+            if(candidate.used && candidate.rows.size()==count) {
+                bool equal=true;
+                for(std::size_t j=0;j<count && equal;++j)equal=candidate.rows[j]==input(j).rows->identity;
+                if(equal) {entry=&candidate;hit=true;break;}
+            }
+            if(!candidate.used || (entry->used && candidate.used<entry->used))entry=&candidate;
+        }
+        const bool recurring=hit && entry->recording!=recording.recording();
+        if(hit) {
+            if(const auto slice=reuse(entry->upload,recording,recurring);slice.buffer) {
+                entry->used=++serial_;entry->recording=recording.recording();
+                return slice;
+            }
+        } else {
+            const auto old=entry->rows.capacity()*sizeof(std::uint64_t);
+            entry->rows.resize(count);
+            pages.run_bytes=pages.run_bytes-old+entry->rows.capacity()*sizeof(std::uint64_t);
+            for(std::size_t i=0;i<count;++i)entry->rows[i]=input(i).rows->identity;
+            entry->upload={};entry->used=0;
+            trim();
+        }
+        const auto slice=recording.append(bytes,bytes,[&](std::byte *out) {
+            for(std::size_t i=0;i<count;++i) {
+                const auto &rows=*input(i).rows;
+                std::memcpy(out,rows.vertices.data(),rows.bytes());out+=rows.bytes();
+            }
+        });
+        entry->upload=recording.receipt(slice);entry->used=++serial_;entry->recording=recording.recording();
+        if(recurring)recording.mark_reused();
+        return slice;
+    }
+    void promote_ready() {
+        auto &pages=LV.world_vertex_pages;
+        for(std::size_t i=0;i<pages.writable.size();++i)
+            if(pages.publications[i].reused)promote(i);
+    }
+    // Cached CPU capacities, ordered-ID capacities and actual immutable GPU
+    // page allocations share one budget. Pending/GPU readers own live inputs
+    // independently through cancellation or their last submission fence.
+    void retain(Entry &entry) {
+        const auto bytes=entry.rows->vertices.capacity()*sizeof(PairedWorldVertex);
+        retained_=retained_-entry.retained+bytes;entry.retained=bytes;
         entry.used=++serial_;
+        trim();
     }
 };
 inline PreparedVertexCache &prepared_world_vertices() {
-    thread_local PreparedVertexCache cache;
+    // Like LV, this cache follows the quiescent renderer owner when it moves
+    // between the graphics and SDL threads. IDs and the budget share its scope.
+    static PreparedVertexCache cache;
     return cache;
 }
 
@@ -233,12 +406,12 @@ struct VisualWorldUploads {
     VisualWorldUploads(At1VkDevice device,At1VkEncoder encoder,
                        std::int64_t game_time_ns)
         : poses(device,encoder,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage,LV.world_sample_pose_pages,"replay world uniform"),
-          vertices(device,encoder,At1VkBufferUsage_Vertex,LV.world_vertex_pages,"prepared World vertices"),
+          vertices(device,encoder,At1VkBufferUsage_Vertex,LV.world_vertex_pages.writable,"prepared World vertices",&LV.world_vertex_pages),
           time_ns(game_time_ns) {}
     VisualWorldUploads(const VisualWorldUploads &)=delete;
     ~VisualWorldUploads() { if (last_vertex_group) at1VkDescriptorSetRelease(last_vertex_group); }
 
-    NativeBufferSlice prepare_vertices(const WorldInstance &node,const scene_source::Matrix &chart,
+    PreparedWorldInput prepare_vertices(const WorldInstance &node,const scene_source::Matrix &chart,
             const WorldModelUniform &model,std::uint32_t setup_words,const std::uint32_t *setup,bool uniform_texel) {
         const auto &geometry=*node.mesh->source;
         const auto emitted=std::uint64_t(node.mesh->rigid_triangles)*3u;
@@ -264,18 +437,13 @@ struct VisualWorldUploads {
             unsigned(program==7 || program==10)*256u |
             unsigned((setup[0]&2u)!=0)*512u;
         auto [entry,hit]=prepared.lookup(node.mesh,key);
-        if (!hit) {
-            entry.valid=build_vertices(node,key,entry.rows);
-            if (!entry.valid) entry.rows.clear();
+        if(!hit) {
+            entry.valid=build_vertices(node,key,entry.rows->vertices);
+            if(!entry.valid)entry.rows->vertices.clear();
         }
-        const bool valid=entry.valid;
-        NativeBufferSlice slice{};
-        if (valid) {
-            const auto bytes=entry.rows.size()*sizeof(PairedWorldVertex);
-            slice=vertices.append(bytes,bytes,[&](std::byte *out) {std::memcpy(out,entry.rows.data(),bytes);});
-        }
-        if (!hit) prepared.retain(entry);
-        return slice;
+        const auto rows=entry.valid ? entry.rows : nullptr;
+        if(!hit)prepared.retain(entry);
+        return rows ? PreparedWorldInput{rows,&vertices,vertices.plan(rows->bytes())} : PreparedWorldInput{};
     }
 
     // Every input besides the resident mesh is read from key.
@@ -379,7 +547,11 @@ struct VisualWorldUploads {
         }
         return true;
     }
-    bool finish() { return poses.finish() && vertices.finish(); }
+    bool finish() {
+        if(!poses.finish() || !vertices.finish())return false;
+        prepared.promote_ready();
+        return true;
+    }
 };
 
 // Source and sampled World share one live attachment pass. Only effects
@@ -429,7 +601,7 @@ class SceneRenderPass {
             const auto &run=item.paint;
             if (run.indirect && !item.capacity) continue;
             at1VkDescriptorSetRelease(run.material);
-            at1VkBufferRelease(run.vertices);
+            if(run.vertices)at1VkBufferRelease(run.vertices);
             if (run.camera) at1VkDescriptorSetRelease(run.camera);
             if (run.pose_page) at1VkBufferRelease(run.pose_page);
             if (run.camera_page) at1VkBufferRelease(run.camera_page);
@@ -685,26 +857,31 @@ class SceneRenderPass {
         for (std::size_t at=0;at<pending_.size();) {
             const auto &item=pending_[at];
             const auto &run=item.paint;
-            if (run.literal.buffer) {
+            if (run.literal) {
                 auto next=at+1;
-                auto bytes=run.literal.size;
                 while (next<pending_.size()) {
                     const auto &other=pending_[next].paint;
-                    if (other.literal.buffer!=run.literal.buffer || other.literal.offset!=run.literal.offset+bytes ||
+                    if (!other.literal || other.literal.recording!=run.literal.recording ||
+                        other.literal.window!=run.literal.window ||
                         other.pipelines[0]!=run.pipelines[0] || other.scissor!=run.scissor ||
                         other.material!=run.material || other.material_offsets!=run.material_offsets)
                         break;
-                    bytes+=other.literal.size;
                     ++next;
                 }
+                const auto slice=prepared_world_vertices().upload(next-at,[&](std::size_t i)->const PreparedWorldInput & {
+                    return pending_[at+i].paint.literal;
+                });
                 commands_.pipeline(run.pipelines[0]);
                 commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
                 commands_.binding(1,run.camera,&run.camera_offset);
-                commands_.vertices(0,run.literal.buffer,run.literal.offset,bytes);
+                commands_.vertices(0,slice.buffer,slice.offset,slice.size);
                 commands_.scissor(run.scissor.data());
-                commands_.draw(static_cast<unsigned>(bytes/sizeof(PairedWorldVertex)),0);
+                commands_.draw(static_cast<unsigned>(slice.size/sizeof(PairedWorldVertex)),0);
                 ++native_draws;
-                if (draw_audit_) draw_audit_->direct(run,first_ordinal+static_cast<unsigned>(at),1,draw_flush);
+                if (draw_audit_) {
+                    auto bound=run;bound.vertices=slice.buffer;
+                    draw_audit_->direct(bound,first_ordinal+static_cast<unsigned>(at),1,draw_flush);
+                }
                 at=next;
                 continue;
             }
@@ -816,7 +993,7 @@ class SceneRenderPass {
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
         at1VkDescriptorSetAddRef(run.material);
-        at1VkBufferAddRef(run.vertices);
+        if(run.vertices)at1VkBufferAddRef(run.vertices);
         if (run.camera) at1VkDescriptorSetAddRef(run.camera);
         if (run.pose_page) at1VkBufferAddRef(run.pose_page);
         if (run.camera_page) at1VkBufferAddRef(run.camera_page);
@@ -925,10 +1102,10 @@ public:
     bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
                             At1VkDescriptorSet targets,
                             const WorldPaint &run,bool roster=false,bool writes_depth=true) {
-        if (roster && run.literal.buffer) {
+        if (roster && run.literal) {
             auto prepared=run;
-            prepared.indirect=false;prepared.native=true;prepared.vertices=run.literal.buffer;
-            prepared.count=static_cast<unsigned>(run.literal.size/sizeof(PairedWorldVertex));
+            prepared.indirect=false;prepared.native=true;prepared.vertices=nullptr;
+            prepared.count=static_cast<unsigned>(run.literal.rows->vertices.size());
             return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},prepared);
         }
         if (roster && run.indirect) {

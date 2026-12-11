@@ -43,10 +43,11 @@ env:
     native-pc-sections native-draw-frame native-draw-physical native-draw-sample
   MOTION_SURFACE_CASES: >-
     scheduled-picture world-uv-endpoints native-source-sprites native-viewport-gradient native-screen-damage
+    native-output-depth-ownership scene-sample-execution scene-observation-math native-raw-depth-demand
     native-surface-capture native-surface-capture-2x
   MOTION_MATERIAL_CASES: >-
     native-pc-materials native-pc-field-local-feedback native-map-interlock
-    native-ct24-sprite-interlock native-source-seed-receipt
+    native-ct24-sprite-interlock native-source-seed-receipt native-world-resource-demand
     native-unlit-triangles native-hip-snapshot-bounds native-pc-depth-domain
   MOTION_PROGRAM_CASES: >-
     native-program-closure native-program-immutable-color native-program-init-failure
@@ -539,6 +540,20 @@ jobs:
             resident-materials projected-dialogue-ink retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
+      - name: Verify retained prepared World runs and failure recovery
+        if: matrix.group == 'motion-prefix'
+        env: &prepared-world-env
+          CXX: clang++-22
+          LP_NUM_THREADS: 2
+          AT1_TEST_SOFTWARE_ADAPTER: 1
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_VALIDATION_VALIDATE_SYNC: 1
+        run: &prepared-world-run |
+          python -B tests/rendering/presentation/build_native_recording_bench.py \
+            --objects "$RUNNER_TEMP/at1-prepared-vertices/objects" \
+            --output "$RUNNER_TEMP/at1-prepared-vertices" \
+            --build-jobs 2 --workload prepared-vertices
+          "$RUNNER_TEMP/at1-prepared-vertices/recording-bench"
       - name: Verify Qmap, HD aliasing and native blit
         if: matrix.group == 'qmap-hd'
         env:
@@ -747,6 +762,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_vulkan.py || status=1
           exit "$status"
+      - name: Verify retained prepared World runs and failure recovery
+        if: needs.validation-scope.outputs.full == 'false'
+        env: *prepared-world-env
+        run: *prepared-world-run
       - name: Preserve smoke results
         if: always() && needs.validation-scope.outputs.full == 'false'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

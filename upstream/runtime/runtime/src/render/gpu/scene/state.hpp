@@ -21,6 +21,35 @@ struct SceneShadow {
 };
 
 using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
+
+// A replay page can become immutable after its prepared rows recur. Moving
+// its owner out of writable makes later upload reservations unable to replace
+// those bytes. Receipts name a reservation, not a recycled buffer address.
+struct WorldVertexPages {
+    struct Receipt {
+        std::uint64_t generation{},offset{},size{};
+    };
+    struct Publication {
+        std::uint64_t generation{},capacity{},bytes{};
+        bool reused{};
+    };
+    struct Resident {
+        SceneBuffer storage;
+        std::uint64_t generation{},capacity{},used{};
+    };
+    struct Run {
+        std::vector<std::uint64_t> rows;
+        Receipt upload;
+        std::uint64_t used{},recording{};
+    };
+    static constexpr unsigned run_ways=4,run_sets=64;
+    std::array<SceneBuffer,3> writable;
+    std::array<Publication,3> publications;
+    std::vector<Resident> resident;
+    std::array<Run,run_ways*run_sets> runs;
+    std::uint64_t resident_bytes{},run_bytes{},promotions{},reused_bytes{};
+};
+
 struct Gen {
     std::uint64_t color_resource{};
     std::shared_ptr<const SceneSurfaceValue> saved_color;
@@ -128,6 +157,16 @@ struct Gen {
         if (field_color_input) at1VkDescriptorSetRelease(field_color_input);
         field_input_view=output;field_color_input=next;
         return next;
+    }
+    bool supports_ordered_feedback(At1VkTexture output,At1VkTexture floating) const {
+        const auto &z=*depth_owner;
+        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
+        const auto raw_usage=z.integer ? at1VkTextureGetUsage(z.integer) :
+            At1VkTextureUsage_StorageBinding|(g_gpu.covered_field_pl ? At1VkTextureUsage_InputAttachment : 0u);
+        return at1VkTextureGetFormat(output)==At1VkTextureFormat_RGBA8Unorm &&
+            (at1VkTextureGetUsage(output)&usage) && (raw_usage&usage) &&
+            (g_gpu.map_ordered_local || (at1VkTextureGetFormat(floating)==At1VkTextureFormat_Depth32Float &&
+                (at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding)));
     }
     At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output,At1VkTexture floating) {
         const auto &z=*depth_owner;
@@ -333,7 +372,8 @@ struct SceneWork {
     };
     std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
     WorldImageKey world_image_cursor{};
-    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,world_vertex_pages;
+    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages;
+    WorldVertexPages world_vertex_pages;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;
         RecordSceneWork record;
@@ -366,9 +406,6 @@ struct SceneWork {
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
     std::weak_ptr<const OwnedScene> last_live_visual;
-    // Every recording that borrows the shared integer depth plane invalidates
-    // the preceding proof, including offscreen reads and abandoned encoders.
-    std::uint64_t replay_depth_revision{};
     struct ReplayFeedback {
         std::uint32_t width{},height{};
         SceneShadow color,depth,frozen,qmap_raster;
@@ -405,7 +442,6 @@ struct SceneWork {
     struct ReplayScratch {
         At1VkDevice device{};
         std::uint32_t width{},height{};
-        std::unique_ptr<Gen> planes;
         ::at1::vulkan::UploadReceipt initialization;
         std::unique_ptr<ReplayFeedback> feedback;
         struct PrefixCache {

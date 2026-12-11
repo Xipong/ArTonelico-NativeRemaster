@@ -285,13 +285,25 @@ pub unsafe extern "C" fn at1VkBeginEncoding(
 pub unsafe extern "C" fn at1VkBeginDeferredEncoding(device: At1VkDevice) -> At1VkEncoder {
     begin_encoding(device, true)
 }
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderGetRecordingId(handle: At1VkEncoder) -> u64 {
+    if handle.is_null() { return 0; }
+    ref_handle::<Encoder, _>(handle).recording_id
+}
 unsafe fn begin_encoding(device: At1VkDevice, deferred: bool) -> At1VkEncoder {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
+    static NEXT_RECORDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let Ok(recording_id) = NEXT_RECORDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+        |value| value.checked_add(1)) else {
+        fail(&device, "Native recording identity exhausted");
+        return ptr::null_mut();
+    };
     match new_recording(&device, deferred) {
         Ok(state) => Box::into_raw(Box::new(Encoder {
+            recording_id,
             state: UnsafeCell::new(state),
             uploads: UnsafeCell::new(UploadSource::Device),
             pass: UnsafeCell::new(None),

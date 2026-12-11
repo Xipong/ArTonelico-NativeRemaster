@@ -243,6 +243,7 @@ struct EncoderState {
 /// A recorder has one CPU owner, transferred only at the engine handoff.
 /// Like VkCommandPool, its mutation is externally synchronized.
 pub(crate) struct Encoder {
+    recording_id: u64,
     state: UnsafeCell<EncoderState>,
     uploads: UnsafeCell<UploadSource>,
     pass: UnsafeCell<Option<render::RenderState>>,

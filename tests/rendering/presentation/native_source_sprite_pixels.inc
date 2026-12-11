@@ -11,9 +11,18 @@ static void physical_world_operands() {
     node->texture=std::make_shared<DecodedTexture>();
     Gen target;
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
-    OwnedScene::WorldPose pose;
-    const auto operand=[&](const OwnedScene::World &world,std::int64_t time) {
-        return physical_world_operand(pose,world,target,time,[](const auto &,const auto &){return false;});
+    const auto operand=[&]<class Scene=OwnedScene>(const typename Scene::World &world,std::int64_t time,
+                                                   const PhysicalWorldOperand *prior=nullptr) {
+        const auto visible=[](const auto &,const auto &){return false;};
+        if constexpr(requires{typename Scene::Execution;}) {
+            Scene scene;scene.actions.emplace_back(world);
+            typename Scene::Execution execution(scene,time);
+            visual_state::SceneSampleScope scope(*execution.sampler);
+            return physical_world_operand(execution,0,target,visible,prior);
+        } else {
+            typename Scene::WorldPose pose;
+            return physical_world_operand(pose,world,target,time,visible,prior);
+        }
     };
     const OwnedScene::World first(node);
     const auto original=operand(first,1);
@@ -23,6 +32,10 @@ static void physical_world_operands() {
     const auto publish=[&](const WorldInstance &prior,auto edit) {
         auto next=std::make_shared<WorldInstance>(prior);
         edit(*next);
+        // Match the source receiver's immutable program preparation. These
+        // synthetic nodes bypass that receiver to exercise resource events.
+        const auto &source=next->source.object;
+        next->program_state=source.program ? world_model_uniform({source,source.source.camera}) : WorldModelUniform{};
         return OwnedScene::World{std::move(next)};
     };
     const auto identical=publish(*node,[](auto &){});
@@ -41,13 +54,13 @@ static void physical_world_operands() {
     });
     const auto first_program=operand(rigid,4);
     need(first_program && first_program->program,"a rigid model binds its actual shader constants");
-    const auto same=physical_world_operand(pose,rigid,target,4,[](const auto &...){return false;},&*first_program);
+    const auto same=operand(rigid,4,&*first_program);
     need(same==first_program,"equal sampled model constants reuse their physical operand");
     const auto recolored=publish(*rigid.object,[](auto &value){
         auto model=std::make_shared<scene_source::WorldModelState>(*value.source.object.program);
         model->color[1]=0.5f;value.source.object.program=std::move(model);
     });
-    const auto changed=physical_world_operand(pose,recolored,target,4,[](const auto &...){return false;},&*first_program);
+    const auto changed=operand(recolored,4,&*first_program);
     need(changed && changed!=first_program,"a recolored model invalidates the previous prefix");
     const auto live_uv=publish(*recolored.object,[](auto &value){
         auto model=std::make_shared<scene_source::WorldModelState>(*value.source.object.program);
@@ -298,7 +311,8 @@ static void retained_sprite_damage_pixels() {
             need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,true)),
                  "retained sprite stack selects the ordered attachment pipeline");
         }
-        const auto buffer=read_planes(enc,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
+        visual_target_planes(*target)->depth_owner->ensure_integer(enc,width,height,target->depth());
+        const auto buffer=read_planes(enc,target->color(),visual_target_planes(*target)->depth_owner->integer,target->depth());
         const auto commands=at1VkEncoderFinish(enc);
         const auto producing=commands ? at1VkSubmit(g_device,1,&commands) : 0;
         need(producing,"submit sprite stack and readback");
@@ -457,7 +471,8 @@ static void retained_sprite_damage_pixels() {
         ::at1::vulkan::UploadStream stream(g_device);
         auto recording=stream.record(scene_a);
         need(first->record_at(1,scene_a,*target),"plan the first image with its own recording uploads");
-        const auto buffer_a=read_planes(scene_a,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
+        visual_target_planes(*target)->depth_owner->ensure_integer(scene_a,width,height,target->depth());
+        const auto buffer_a=read_planes(scene_a,target->color(),visual_target_planes(*target)->depth_owner->integer,target->depth());
         recording.seal();
 
         // The native visual command buffer does not exist yet. The FIFO can

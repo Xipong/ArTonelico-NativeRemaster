@@ -86,6 +86,7 @@ std::uint64_t shown{};
 
 std::uint64_t reused_scene{};
 std::uint64_t superseded_selections{}, superseded_source_colors{};
+::at1::vulkan_scene::VisualScene::Sample::Work sampled_work;
 
 Fence completed() {
     return {g_live_submissions.epoch,at1VkDeviceGetCompletedSubmissionIndex(g_device)};
@@ -379,6 +380,12 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
     ++visual::rendered;
     visual::reused_scene+=image.reused;
+    auto &work=visual::sampled_work;
+    work.world_requests+=image.sampling.world_requests;
+    work.world_evaluations+=image.sampling.world_evaluations;
+    work.model_requests+=image.sampling.model_requests;
+    work.model_evaluations+=image.sampling.model_evaluations;
+    work.retained_worlds+=image.sampling.retained_worlds;
     ++g_submits;
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,0,sample.time_ns,
         camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
@@ -397,6 +404,11 @@ void finish_visual_output() {
     std::fprintf(stderr,"[visual-superseded] selections=%llu source_colors=%llu\n",
         static_cast<unsigned long long>(visual::superseded_selections),
         static_cast<unsigned long long>(visual::superseded_source_colors));
+    const auto &work=visual::sampled_work;
+    std::fprintf(stderr,"[visual-sampling] world_requests=%llu world_evaluations=%llu model_requests=%llu model_evaluations=%llu retained_worlds=%llu\n",
+        static_cast<unsigned long long>(work.world_requests),static_cast<unsigned long long>(work.world_evaluations),
+        static_cast<unsigned long long>(work.model_requests),static_cast<unsigned long long>(work.model_evaluations),
+        static_cast<unsigned long long>(work.retained_worlds));
 }
 
 } // namespace ps2::renderer::gpu

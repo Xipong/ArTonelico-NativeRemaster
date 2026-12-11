@@ -1092,6 +1092,9 @@ At1VkEncoder at1VkBeginEncoding(At1VkDevice device);
 /* Validate operands and retain their allocations now. The sole owner may hand
  * this encoder to another thread, where Finish records its native commands. */
 At1VkEncoder at1VkBeginDeferredEncoding(At1VkDevice device);
+/* A nonzero process-unique recording identity, independent of recycled handle
+ * addresses and native command pools. Reading it does not retain the encoder. */
+uint64_t at1VkEncoderGetRecordingId(At1VkEncoder commandEncoder);
 At1VkComputePipeline at1VkDeviceCreateComputePipeline(At1VkDevice device, At1VkComputePipelineDescriptor const * descriptor);
 At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPipelineLayoutDescriptor const * descriptor);
 At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
