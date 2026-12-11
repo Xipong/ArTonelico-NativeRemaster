@@ -335,6 +335,73 @@ void gpu_perspective_reuses_homogeneous_keys() {
     }
 }
 
+void gpu_camera_uploads_only_visible_pages() {
+    constexpr std::int64_t duration=4000000;
+    const auto a=camera(0,1,0),b=camera(duration,2,64);
+    auto state=std::make_shared<scene_source::VisualWorldState>();
+    state->time=b.time;state->camera=std::make_shared<const visual_state::CameraCurve>(a,b,false);
+    std::vector<Draw> draws;
+    for(unsigned i=0;i<2;++i) {
+        auto draw=source(1,96.f+float(i),0,8,0,0x806040c0u+i*0x00102000u);
+        auto key=*draw.effect_geometry;
+        key.camera=state;key.source_camera=a;key.owner=key.lifetime=0;
+        publish_effect_geometry(draw,std::move(key));draws.push_back(std::move(draw));
+    }
+    const auto scene=admit_many(draws,true,false,false,6);
+    const bool resident=g_gpu.effect_projection_module!=nullptr;
+    const auto reference=[&](unsigned shift) {
+        auto expected=draws;
+        for(auto &draw:expected)for(auto &vertex:draw.vertices)vertex.x-=16*shift;
+        return render(admit_many(expected,false,false,false,6),0).pixels;
+    };
+    OwnedScene::RasterStats hidden_stats{};
+    const auto hidden=render(scene,duration/4,&hidden_stats);
+    const auto empty_page=scene->effect_upload->pages.front();
+    need(hidden.pixels==reference(16),"offscreen effect camera agrees with independent source geometry");
+    need(!hidden_stats.effect_upload_bytes && !hidden_stats.effect_upload_pages &&
+         !empty_page->buffer && hidden_stats.effect_culled==draws.size(),
+         "a first offscreen effect page retains receipts without vertex upload");
+    need(std::ranges::all_of(empty_page->inputs,[](const auto &entry){return !entry.vertices;}),
+         "the deferred camera page explicitly has no resident vertex ranges");
+    if(resident)need(hidden_stats.effect_camera_shapes==draws.size(),"offscreen camera keeps its admitted numerical receipt");
+
+    OwnedScene::RasterStats visible_stats{};
+    const auto visible=render(scene,3*duration/4,&visible_stats);
+    const auto full_page=scene->effect_upload->pages.front();
+    const auto visible_reference=reference(48);
+    need(visible.pixels!=hidden.pixels && visible.pixels==visible_reference,
+         "a later visible camera cannot reuse an empty vertex page");
+    need(full_page!=empty_page && full_page->buffer && visible_stats.effect_upload_pages==1 &&
+         visible_stats.effect_upload_bytes==draws.size()*3*(resident ? sizeof(EffectCameraVertex) : sizeof(Vtx)) &&
+         visible_stats.draws==1 && visible_stats.joined==draws.size()-1,
+         "first visibility publishes one complete ordered effect page");
+
+    OwnedScene::RasterStats hidden_again_stats{};
+    need(render(scene,duration/4,&hidden_again_stats).pixels==hidden.pixels &&
+         !hidden_again_stats.effect_upload_bytes && !hidden_again_stats.draws,
+         "returning offscreen performs no effect vertex upload or raster draw");
+    if(resident)need(scene->effect_upload->pages.front()==full_page,
+         "an already resident camera page remains reusable outside the viewport");
+    OwnedScene::RasterStats returned_stats{};
+    need(render(scene,3*duration/4,&returned_stats).pixels==visible_reference,
+         "the retained source can return to visibility after an offscreen output");
+    if(resident)need(!returned_stats.effect_upload_bytes && scene->effect_upload->pages.front()==full_page,
+         "visible camera reentry consumes the same resident vertex ranges");
+    const auto read_retained=[](const Rendered &image) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        const vulkan_test::Readback output(g_device,w*h*8);
+        vulkan_test::copy_to_buffer(encoder,image.bank->color,output.get(),{w,h,1},{0,w*4,h});
+        vulkan_test::copy_to_buffer(encoder,image.bank->depth,output.get(),{w,h,1},{w*h*4,w*4,h},At1VkTextureAspect_DepthOnly);
+        const auto submission=vulkan_test::submit_commands(g_device,encoder);
+        at1VkEncoderRelease(encoder);hw::scene_submitted();
+        std::vector<std::uint32_t> pixels(w*h*2);
+        need(output.read(pixels.size()*4,pixels.data(),submission),"read an older offscreen/visible effect target");
+        return pixels;
+    };
+    need(read_retained(hidden)==hidden.pixels && read_retained(visible)==visible.pixels && !empty_page->buffer,
+         "later visibility never mutates old targets or their empty page receipt");
+}
+
 void gpu_camera_retains_local_vertices() {
     // Camera motion and perspective W vary independently from the authored
     // local points. The draw group should use one shared projector, not
@@ -731,7 +798,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_retains_local_vertices();gpu_camera_retains_moving_keys();gpu_camera_retains_mixed_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_uploads_only_visible_pages();gpu_camera_retains_local_vertices();gpu_camera_retains_moving_keys();gpu_camera_retains_mixed_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     shared_effect_observation();retained_screen_geometry();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }

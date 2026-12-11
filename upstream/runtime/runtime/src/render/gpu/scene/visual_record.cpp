@@ -396,7 +396,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         std::shared_ptr<const EffectUpload::Page> page;
         if(previous_effects && page_index<previous_effects->pages.size()) {
             const auto &prior=previous_effects->pages[page_index];
-            if(std::ranges::equal(prior->inputs,inputs,[](const auto &a,const auto &b){return a.same_upload(b);})) {
+            if(std::ranges::equal(prior->inputs,inputs,[](const auto &a,const auto &b) {
+                // Compact GPU parameters can move an unchanged key into the
+                // viewport. An empty page has no bytes for that consumer;
+                // a complete resident page remains usable while offscreen.
+                return a.same_upload(b) && (a.vertices || !b.gpu_mode() || !b.bounds.area());
+            })) {
                 page=prior;
                 ++effect_reused_pages;
             }
@@ -415,6 +420,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             for(auto &input:compiled->inputs) {
                 const auto &effect=*input.source;
                 if(input.camera) {
+                    // Keep the selected camera/key receipt even when this
+                    // output has no raster consumer. Later visibility must
+                    // publish the full immutable vertex page before reuse.
+                    if(retain_upload && !input.bounds.area()) {input.vertices=0;continue;}
                     const auto vertices=effect.camera_vertices(*input.camera,input.setup);
                     input.first=static_cast<unsigned>(camera_vertices.size());
                     input.vertices=vertices.size();
