@@ -5,6 +5,9 @@ use crate::*;
 use ash::vk::{self, TaggedStructure};
 use std::{collections::BTreeMap, ptr, sync::OnceLock};
 
+mod declarations;
+pub(crate) use declarations::Declarations;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShaderStage { Vertex, Fragment, Compute }
 
@@ -181,6 +184,7 @@ enum BindingResource {
     Sampler(Arc<Sampler>),
 }
 pub(crate) struct ComputePipeline {
+    _binary: Arc<ShaderBinary>,
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub profile_label: Option<Arc<str>>,
@@ -189,6 +193,7 @@ pub(crate) struct ComputePipeline {
     pub buffer_only: bool,
 }
 pub(crate) struct RenderProgram {
+    _binaries: Vec<Arc<ShaderBinary>>,
     _libraries: Option<[Arc<StageLibrary>; 2]>,
     pub profile_label: Option<Arc<str>>,
     pub color_inputs: &'static [(BindingSlot, vk::Format)],
@@ -396,9 +401,12 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     if program == At1VkShaderProgram_RasterMapOrdered && !device.adapter.ordered_fragment_interlock {
         return created::<ShaderModule, _>(&device, Err("ordered fragment interlock unavailable".into()));
     }
-    let binaries = (0..prepared.len()).map(|_| OnceLock::new()).collect();
-    device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
-    arc_handle(Arc::new(ShaderModule { device, color_inputs, entries: prepared, binaries }))
+    let result = device.declarations.shaders.get_or_create(program, || {
+        let binaries = (0..prepared.len()).map(|_| OnceLock::new()).collect();
+        device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
+        Ok(Arc::new(ShaderModule { device: device.clone(), color_inputs, entries: prepared, binaries }))
+    });
+    created(&device, result)
 }
 impl DescriptorSetLayout {
     unsafe fn allocate(&self) -> Result<vk::DescriptorSet, String> {
@@ -472,6 +480,8 @@ unsafe fn make_bgl(
     if entries.windows(2).any(|p| p[0].binding == p[1].binding) {
         return Err("duplicate descriptor binding".into());
     }
+    let key = entries.iter().map(|e| (e.binding, e.visibility, e.type_)).collect();
+    device.declarations.sets.get_or_create(key, || {
     let bindings = entries
         .iter()
         .map(|e| {
@@ -495,11 +505,12 @@ unsafe fn make_bgl(
         .descriptor_set_layouts
         .fetch_add(1, Ordering::Relaxed);
     Ok(Arc::new(DescriptorSetLayout {
-        device,
+        device: device.clone(),
         raw,
         entries,
         pools: Mutex::new(DescriptorPools::default()),
     }))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSetLayout(
@@ -540,10 +551,12 @@ unsafe fn make_layout(
     {
         return Err("invalid native push constant range".into());
     }
+    let raw_groups: Vec<_> = sets.iter().map(|g| g.raw).collect();
+    let key = (raw_groups.clone(), push_constant_bytes, flags.as_raw());
+    device.declarations.layouts.get_or_create(key, || {
     let ranges = [vk::PushConstantRange::default()
         .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
         .size(push_constant_bytes)];
-    let raw_groups: Vec<_> = sets.iter().map(|g| g.raw).collect();
     let raw = device
         .raw
         .create_pipeline_layout(
@@ -563,12 +576,13 @@ unsafe fn make_layout(
         .pipeline_layouts
         .fetch_add(1, Ordering::Relaxed);
     Ok(Arc::new(PipelineLayout {
-        device,
+        device: device.clone(),
         raw,
         sets,
         push_constant_bytes,
         library_layout: OnceLock::new(),
     }))
+    })
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkDeviceCreatePipelineLayout(
@@ -817,7 +831,11 @@ unsafe fn pipeline_layout(
 }
 
 fn emit_stage(shader: &ShaderModule, index: usize) -> Result<Arc<ShaderBinary>, String> {
-    shader.binaries[index].get_or_init(|| native_binary(shader, &shader.entries[index])).clone()
+    shader.binaries[index].get_or_init(|| {
+        let entry = &shader.entries[index];
+        shader.device.declarations.binaries.get_or_create(
+            (entry.words.as_ptr() as usize, entry.words.len()), || native_binary(shader, entry))
+    }).clone()
 }
 
 fn native_binary(
@@ -943,6 +961,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
                 .compute_pipelines
                 .fetch_add(1, Ordering::Relaxed);
             Ok(Arc::new(ComputePipeline {
+                _binary: native,
                 device: device.clone(),
                 raw,
                 profile_label: device.pass_timing.is_some().then(|| {
@@ -1346,6 +1365,7 @@ unsafe fn create_render_pipeline(
             Ok(Arc::new(RenderPipeline {
                 raster: raster_state,
                 program: Arc::new(RenderProgram {
+                    _binaries: std::iter::once(native_vertex.clone()).chain(native_fragment.clone()).collect(),
                     _libraries: libraries,
                     profile_label: device.pass_timing.is_some().then(|| {
                         let label = label_view(desc.label).filter(|s| !s.is_empty());

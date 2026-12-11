@@ -230,6 +230,7 @@ pub(crate) struct Device {
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub dynamic_color: Option<ash::ext::extended_dynamic_state3::Device>,
     pub pipeline_cache: Mutex<Option<pipeline_cache::PipelineCache>>,
+    pub declarations: pipeline::Declarations,
     pub counters: ResourceCounters,
     pub debug: Option<ash::ext::debug_utils::Device>,
     error_callback: At1VkUncapturedErrorCallbackInfo,
@@ -1101,6 +1102,7 @@ unsafe fn open_device(
         vk_features,
         dynamic_color,
         pipeline_cache: Mutex::new(None),
+        declarations: Default::default(),
         counters: Default::default(),
         debug,
         adapter,
@@ -1509,12 +1511,17 @@ mod tests {
         // Include repeated prepared stages and a different profile. Results
         // must survive releasing every public shader module.
         for value in [7u32, 31u32, 7u32] {
+            // Independent owners declare the same interface. Their groups
+            // must work with every compatible pipeline without recreating
+            // layouts, pools or prepared shader state per owner.
+            let (owner_layout, owner_group) = storage_pipeline_layout(device);
+            let owner_shader = at1VkLoadShaderProgram(device, At1VkShaderProgram_FixtureBaseline);
             let pipeline = at1VkDeviceCreateComputePipeline(
                 device,
                 &At1VkComputePipelineDescriptor {
-                    layout: compute_layout,
+                    layout: owner_layout,
                     compute: At1VkComputeState {
-                        module: shader,
+                        module: owner_shader,
                         entryPoint: message_view(if value == 7 { "cs7" } else { "cs31" }),
                         ..Default::default()
                     },
@@ -1522,6 +1529,9 @@ mod tests {
                 },
             );
             assert!(!pipeline.is_null());
+            at1VkPipelineLayoutRelease(owner_layout);
+            at1VkDescriptorSetLayoutRelease(owner_group);
+            at1VkShaderModuleRelease(owner_shader);
             compute.push((pipeline, value));
         }
         let color = At1VkColorTargetState {
