@@ -242,7 +242,12 @@ bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
     const auto &x=s.object, &y=t.object;
     // Source leases and any explicit decoded view describe the sampled
     // texture even before the material has allocated its GPU representation.
-    return !x.program && !y.program && !x.animation && !y.animation &&
+    // Animation and model owners select numerical operands; they are not
+    // raster resources. The output's Execution compares the exact sampled
+    // pose, camera, normal, skin and program below, including later authors
+    // at the same timestamp. A normal-prefix stream has its own immutable
+    // resource identity and must agree independently of those coefficients.
+    return bool(x.program)==bool(y.program) && a.skin_prefix==b.skin_prefix &&
         !a.sampled_surface && !b.sampled_surface &&
         x.space!=scene_source::WorldSpace::particle && x.space==y.space &&
         x.panorama_edge==scene_source::PanoramaEdge::none && x.panorama_edge==y.panorama_edge &&
