@@ -220,7 +220,7 @@ void raw_depth_demand_pixels(bool strict) {
         destination->defer_visual(native);
         encoder=at1VkBeginEncoding(g_device);
         test::Work work;
-        {test::Measure measure(work);materialize_visual_surface(encoder,*destination,true);}
+        {test::Measure measure(work);materialize_color_and_depth(encoder,*destination);}
         if(strict)need(work.commands.image_copies==2 && !work.commands.direct_draws &&
             !work.commands.dispatches && z.integer_pending() && !test::depth(*native_target).integer,
             "D32-only submitted source imports two planes and invalidates old destination raw authority");
@@ -487,7 +487,7 @@ void raw_depth_demand_pixels(bool strict) {
         submit(encoder);fence();
         bank->defer_visual(source);
         const auto abandoned=at1VkBeginEncoding(g_device);
-        materialize_visual_surface(abandoned,*bank,true);
+        materialize_color_and_depth(abandoned,*bank);
         at1VkEncoderRelease(abandoned);
         need(source->reusable_recording(*target),"an abandoned scalar reader preserves the submitted source proof");
         if(strict)need(test::virtual_scalar(test::depth(*target),raw_value),
@@ -498,7 +498,7 @@ void raw_depth_demand_pixels(bool strict) {
             "canceled physical import leaves the destination's old GPU bytes unchanged");
         bank->defer_visual(source);encoder=at1VkBeginEncoding(g_device);
         test::Work work;
-        {test::Measure measure(work);materialize_visual_surface(encoder,*bank,true);}
+        {test::Measure measure(work);materialize_color_and_depth(encoder,*bank);}
         const auto pixels=read_exact_planes(encoder,*bank);
         need(pixels.color==source_pixels.color && pixels.depth==source_pixels.depth &&
             std::ranges::all_of(pixels.exact,[](unsigned value){return value==raw_value;}),
