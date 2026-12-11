@@ -779,11 +779,12 @@ static void canvas_then_rgb24_clear() {
     LV.runs.emplace_back().first_vertex=vertex;
     std::array<ScenePartyParam,2> params{};
     params[1][11]=1;
-    for(const bool uniform:{false,true})for(const unsigned canvas:{0u,1u}) {
+    for(const bool uniform:{false,true})for(const unsigned canvas:{0u,1u})
+    for(const bool split:{false,true}) {
         Gen original,fork;
         auto saved=std::make_shared<SceneSurfaceValue>();
         saved->color={0x57010203u,uniform ? 0x57234567u : 0x81234567u};
-        std::array<LOp,5> ops{};
+        std::array<LOp,8> ops{};
         ops[0].kind=LOp::SurfaceRestore;ops[0].g=&original;ops[0].surface=saved;
         ops[0].surface_layout.color=true;
         // An independent depth restore must not discard the color alpha proof.
@@ -794,12 +795,30 @@ static void canvas_then_rgb24_clear() {
         auto &clear=ops[4];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
         clear.motion_seed=true;clear.full_rgb_overwrite=true;clear.motion_epoch=LV.motion_epoch;
         clear.run_first=run;clear.run_count=1;
-        resolve_uniform_clears(ops,~0u,params);
-        if(uniform && canvas) {
-            need(clear.motion_clear==std::array<std::uint8_t,4>{13,27,41,87},
-                "masked canvas keeps the restored alpha for the next RGB24 clear");
+        auto &next=ops[5];next=clear;
+        ops[6].kind=LOp::SceneCanvas;ops[6].g=&fork;ops[6].param=canvas*sizeof(ScenePartyParam);
+        auto &after_new_canvas=ops[7];after_new_canvas=clear;
+        if(split) {
+            // Each batch models a separate planning frontier.
+            resolve_uniform_clears(std::span(ops).first(5),~0u,params);
+            resolve_uniform_clears(std::span(ops).subspan(5,1),~0u,params);
+            resolve_uniform_clears(std::span(ops).subspan(6),~0u,params);
         } else {
-            need(!clear.motion_clear,"mixed or writable alpha requires the original physical prefix");
+            resolve_uniform_clears(ops,~0u,params);
+        }
+        if(uniform && canvas) {
+            const std::array<std::uint8_t,4> expected{13,27,41,87};
+            need(clear.motion_clear==expected && clear.overwrite_canvas_bank,
+                "masked canvas keeps the restored alpha and physically clears the first RGB24 bank");
+            need(next.motion_clear==expected && !next.overwrite_canvas_bank,
+                "a second RGB24 clear must not request the already erased canvas bank");
+            need(after_new_canvas.motion_clear==expected && after_new_canvas.overwrite_canvas_bank,
+                "new canvas ink must request a physical bank clear again");
+            need(original.masked_canvas_ink && !fork.masked_canvas_ink,
+                "clearing the fork consumes its canvas ink without modifying the original");
+        } else {
+            need(!clear.motion_clear && !next.motion_clear && !after_new_canvas.motion_clear,
+                "mixed or writable alpha requires the original physical prefix");
         }
     }
     LV.runs.pop_back();LV.vertices.pop_back();LV.setups.resize(setup_words);
