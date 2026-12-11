@@ -140,6 +140,31 @@ static void coalesced_discontinuities() {
     }
 }
 
+// Two edits at the same instant can choose different geometry. The already
+// sealed UV intervals stay readable after both source meshes are retired.
+static void retained_uv_decisions() {
+    visual_state::ObjectOwner owner;
+    auto draw=object(0);
+    draw.geometry=std::make_shared<WorldGeometry>();
+    std::weak_ptr<const WorldGeometry> first=draw.geometry;
+    draw.uv_transform[2]=10;
+    owner.publish(draw,{1,0});
+    owner.observe({1,10});
+    draw.uv_transform[2]=20;
+    const auto scroll=owner.publish(draw,{1,10});
+    draw.geometry=std::make_shared<WorldGeometry>();
+    std::weak_ptr<const WorldGeometry> second=draw.geometry;
+    draw.uv_transform[2]=30;
+    const auto switch_mesh=owner.publish(draw,{1,10});
+    owner.reset();
+    assert(first.expired() && !second.expired());
+    draw.geometry.reset();
+    assert(second.expired());
+    scroll->sample(draw,5);close(draw.uv_transform[2],15);
+    switch_mesh->sample(draw,9);close(draw.uv_transform[2],10);
+    switch_mesh->sample(draw,10);close(draw.uv_transform[2],30);
+}
+
 // A paused source reader may hold the sampled camera while a visual output
 // samples the very same publications at a different time.
 static void independent_scene_readers() {
@@ -343,6 +368,7 @@ int main() {
     independent_scene_readers();
     membership_during_retirement();
     coalesced_discontinuities();
+    retained_uv_decisions();
     assert(source_time_ns(294912000,294912000)==1'000'000'000);
     assert(source_time_ns(294912000/60,294912000)==16'666'666);
     assert(source_time_ns(UINT64_MAX,294912000)==-1);

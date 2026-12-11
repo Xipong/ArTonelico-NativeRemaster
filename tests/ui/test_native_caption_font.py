@@ -22,6 +22,14 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tools'))
 import build_native_labels as labels
 import build_native_labels as hook
+from native_fixture_build import NativeProgram, WARNINGS, SANITIZERS
+
+
+test_circular_caption_coverage = NativeProgram(
+    ('tests/ui/native_caption_mask_cpu.cpp',),
+    includes=('native',),
+    flags=('-O1', *WARNINGS, *SANITIZERS),
+).test()
 
 
 def caption_consumer(elf,out):

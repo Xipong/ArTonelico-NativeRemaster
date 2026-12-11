@@ -119,6 +119,145 @@ inline const char *message(Error error) noexcept {
     }
     return "invalid measured text error";
 }
+
+namespace detail {
+// A readable line can end only at a word break, compound split, CR or EOF.
+// Count columns by token range: every non-CR token is one measured glyph.
+inline bool word_break(std::span<const Token> tokens, std::size_t i) {
+    const auto &left=tokens[i-1], &right=tokens[i];
+    if (right.newline || right.space) return false;
+    if (left.space && left.break_after) return true;
+    return left.hyphen && i>=2 && !tokens[i-2].space && !tokens[i-2].newline &&
+           !tokens[i-2].decimal && !right.decimal;
+}
+
+struct ReadableLine {
+    std::uint64_t pen{}, used{};
+    unsigned words{};
+    bool blank=true, sentence=false;
+
+    void extend(std::span<const Token> run) {
+        for (const auto &t : run) {
+            // Trailing blanks keep their bytes but do not widen the line.
+            if (!t.space || t.ink) {
+                if (blank) ++words;
+                used=std::max(used,pen+std::max(t.ink,t.advance));
+                if (t.sentence_end) sentence=true;
+                else if (!t.glue_left) sentence=false;
+            }
+            pen+=t.advance;
+            blank=t.space;
+        }
+    }
+};
+
+struct ReadableBreaks {
+    std::array<unsigned,20> after{};
+    unsigned count{}, groups{};
+};
+
+// Only legal line starts need a row table. Each entry describes one suffix
+// using exactly the requested number of rows. A terminal CR owns an empty row.
+inline Error choose_breaks(std::span<const Token> tokens, const std::vector<bool> &breakable,
+                           unsigned width, unsigned limit, ReadableBreaks &out) {
+    struct Boundary {
+        unsigned token;
+        unsigned min_rows=~0u;
+    };
+    std::vector<Boundary> cuts;
+    cuts.reserve(tokens.size()+1);
+    cuts.push_back({0});
+    unsigned glyphs=0;
+    for (unsigned i=0;i<tokens.size();++i) {
+        const auto &t=tokens[i];
+        if (!t.newline) {
+            if (!t.metric || t.operations!=1 || t.columns!=1) return Error::input;
+            if (++glyphs>255) return Error::glyphs;
+        }
+        if (t.newline || i+1==tokens.size() || (breakable[i+1] && word_break(tokens,i+1)))
+            cuts.push_back({i+1});
+    }
+
+    // Breaking a group is always worse than an uneven margin. On a tie
+    // prefer the longer first line, including when comparing row counts.
+    struct Choice {
+        std::uint64_t cost=UINT64_MAX;
+        unsigned groups=~0u, next{};
+        bool better(const Choice &other) const {
+            if (groups!=other.groups) return groups<other.groups;
+            if (cost!=other.cost) return cost<other.cost;
+            return next>other.next;
+        }
+    };
+    const auto last=unsigned(cuts.size()-1);
+    const bool bounded=limit<20;
+    const auto unit=std::uint64_t(width)*width;
+    std::vector<Choice> best(cuts.size()*(limit+1));
+    auto choice=[&](unsigned i, unsigned rows) -> Choice & {
+        return best[i*(limit+1)+rows];
+    };
+    cuts[last].min_rows=tokens.empty() || tokens.back().newline ? 1u : 0u;
+    choice(last,cuts[last].min_rows)={0,0,last};
+
+    for (unsigned i=last;i-->0;) {
+        const auto start=cuts[i].token;
+        ReadableLine line;
+        for (unsigned j=i+1;j<=last;++j) {
+            const auto after=cuts[j].token;
+            const auto &edge=tokens[after-1];
+            const auto end=after-unsigned(edge.newline);
+            const auto begin=cuts[j-1].token;
+            line.extend(tokens.subspan(begin,end-begin));
+            if (line.used>width || end-start>254) break;
+            const bool final=!edge.newline && j==last;
+            const bool automatic=!edge.newline && !final;
+            if (automatic && !line.words) continue;
+            const auto tail=cuts[j].min_rows;
+            if (tail!=~0u) {
+                // Keep reachability past the card limit to distinguish
+                // excess lines from a word that never fits at any height.
+                cuts[i].min_rows=std::min(cuts[i].min_rows,tail+1);
+                const auto slack=width-line.used;
+                auto cost=slack*slack;
+                if (automatic && !line.sentence) cost+=unit/4;
+                if (automatic && edge.hyphen) cost+=unit/4;
+                if (line.words==1 && 2*line.used<width && (i || !final))
+                    cost+=unit/2;
+                if (bounded) cost+=unit/16;
+                const unsigned broken=automatic && edge.join_space;
+
+                // Ordinary prose minimizes rows first. A bounded card may
+                // prefer an extra row for a more coherent phrase layout.
+                const auto stop=bounded ? limit : std::min(limit,tail+1);
+                for (auto k=tail;k<stop;++k) {
+                    const auto &rest=choice(j,k);
+                    if (rest.groups==~0u) continue;
+                    const Choice candidate{cost+rest.cost,broken+rest.groups,j};
+                    auto &current=choice(i,k+1);
+                    if (candidate.better(current)) current=candidate;
+                }
+            }
+            if (edge.newline) break;
+        }
+    }
+
+    auto rows=cuts[0].min_rows;
+    if (rows==~0u) return Error::width;
+    if (rows>limit) return Error::lines;
+    if (bounded) {
+        for (auto k=rows+1;k<=limit;++k)
+            if (choice(0,k).better(choice(0,rows))) rows=k;
+    }
+
+    out.groups=choice(0,rows).groups;
+    for (unsigned i=0;i<last;--rows) {
+        i=choice(i,rows).next;
+        out.after[out.count++]=cuts[i].token;
+    }
+    return Error::none;
+}
+} // namespace detail
+
 // A failed plan leaves out unchanged. Every source byte (including controls and
 // the final NUL) is retained, with only whole CR tokens inserted at legal token boundaries.
 // Metrics index the resulting immutable byte stream, not the input token list.
@@ -182,134 +321,54 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         }
         return e;
     };
-    auto append = [&](std::size_t first, std::size_t last, bool trim,bool trim_tail=false) {
+    auto append = [&](std::size_t first, std::size_t last, bool trim, bool trim_tail=false) {
+        if (first==last) return Error::none;
         auto trim_at=last;
-        if(trim_tail)while(trim_at>first && tokens[trim_at-1].space && !tokens[trim_at-1].ink)--trim_at;
-        for (std::size_t i = first; i < last; ++i) {
-            const auto &t = tokens[i];
-            if (total+t.operations > 255) return Error::glyphs;
-            if (t.size > 4095-next.bytes.size()) return Error::bytes;
+        if (trim_tail) {
+            while (trim_at>first && tokens[trim_at-1].space && !tokens[trim_at-1].ink) --trim_at;
+        }
+        const auto begin=tokens[first].offset;
+        const auto inserted=std::uint32_t(next.bytes.size())-begin;
+        for (std::size_t i=first;i<last;++i) {
+            const auto &t=tokens[i];
+            if (total+t.operations>255) return Error::glyphs;
+            if (inserted+t.offset+t.size>4095) return Error::bytes;
             const auto advance=i>=trim_at || (trim && i+1==last) ? 0u : t.advance;
             if (t.metric) {
-                next.offsets.push_back(std::uint32_t(next.bytes.size()));
+                next.offsets.push_back(t.offset+inserted);
                 next.advances.push_back(advance);
             }
-            total += t.operations; columns += t.columns; x += advance;
-            next.bytes.insert(next.bytes.end(), source.begin()+t.offset, source.begin()+t.offset+t.size);
+            total+=t.operations;
+            columns+=t.columns;
+            x+=advance;
         }
+        // The validated tokens cover a contiguous source range. Copy it once.
+        const auto end=tokens[last-1].offset+tokens[last-1].size;
+        next.bytes.insert(next.bytes.end(),source.begin()+begin,source.begin()+end);
         return Error::none;
     };
-    if(readable_wrap(wrap)) {
-        // Static full-reveal prose only. Keep every glyph operation,
-        // including inkless spaces and authored CR, in the emitted stream.
-        unsigned operations=0;
-        for(const auto &t:tokens)if(!t.newline) {
-            if(!t.metric || t.operations!=1 || t.columns!=1)return Error::input;
-            if(++operations>255)return Error::glyphs;
-        }
-        const auto n=tokens.size();
-        std::vector<bool> allowed(n+1,false);
-        allowed[0]=allowed[n]=true;
-        for(std::size_t i=1;i<n;++i) {
-            const auto &a=tokens[i-1],&b=tokens[i];
-            if(a.newline){allowed[i]=true;continue;}
-            if(!breakable[i] || b.newline)continue;
-            const bool compound=a.hyphen && i>=2 && !tokens[i-2].space &&
-                !tokens[i-2].newline && !tokens[i-2].decimal && !b.decimal && !b.space;
-            allowed[i]=(a.space && a.break_after && !b.space) || compound;
-        }
-        // All paragraphs share the real row budget. A boundary can be an
-        // authored CR or a measured line break; an authored CR is never
-        // silently removed. For a bounded card, choose the best complete
-        // phrase layout among ALL feasible row counts (not minimum rows).
-        // In flexible mode breaking an author's group is a separate
-        // lexicographic cost, never a cheap way to balance the margins.
-        struct Node {
-            std::uint64_t cost=UINT64_MAX;
-            unsigned groups=~0u;
-            std::size_t end{},next{};
-            bool authored{};
-        };
-        const auto stride=std::size_t(line_limit)+1;
-        std::vector<Node> best((n+1)*stride);
-        std::vector<unsigned> min_rows(n+1,~0u);
-        const auto node=[&](std::size_t i,unsigned rows)->Node&{return best[i*stride+rows];};
-        node(n,1)={0,0,n,n,false}; // empty paragraph after a terminal CR
-        min_rows[n]=1;
-        const auto unit=std::uint64_t(width)*width;
-        const auto improve=[](const Node &a,const Node &b) {
-            return a.groups<b.groups || (a.groups==b.groups &&
-                (a.cost<b.cost || (a.cost==b.cost && a.end>b.end)));
-        };
-        for(auto i=n;i-->0;) {
-            if(!allowed[i])continue;
-            std::uint64_t pen=0,right=0,used=0,columns=0;
-            unsigned words=0;
-            bool previous_blank=true,sentence=false;
-            const auto edge=[&](std::size_t end,std::size_t following,bool authored) {
-                const bool final=!authored && following==n;
-                if(!words && !authored && !final)return;
-                const unsigned broken=(!authored && !final && end>i && tokens[end-1].join_space)?1u:0u;
-                const auto slack=std::uint64_t(width)-used;
-                auto cost=slack*slack;
-                if(!authored && !final && !sentence)cost+=unit/4;
-                if(!authored && !final && end>i && tokens[end-1].hyphen)cost+=unit/4;
-                if(words==1 && used*2<width && (i || !final))cost+=unit/2;
-                // Prefer natural short paragraphs over extra empty-looking
-                // rows, without giving row count priority over coherence.
-                if(line_limit<20)cost+=unit/16;
-                if(final) {
-                    min_rows[i]=std::min(min_rows[i],1u);
-                    const Node candidate{cost,broken,end,following,false};
-                    if(improve(candidate,node(i,1)))node(i,1)=candidate;
-                    return;
-                }
-                if(min_rows[following]!=~0u)min_rows[i]=std::min(min_rows[i],min_rows[following]+1);
-                for(unsigned rows=2;rows<=line_limit;++rows) {
-                    const auto &tail=node(following,rows-1);
-                    if(tail.groups==~0u)continue;
-                    const Node candidate{cost+tail.cost,broken+tail.groups,end,following,authored};
-                    if(improve(candidate,node(i,rows)))node(i,rows)=candidate;
-                }
-            };
-            for(auto j=i;j<n;++j) {
-                const auto &t=tokens[j];
-                if(t.newline){edge(j,j+1,true);break;}
-                columns+=t.columns;
-                if(!t.space || t.ink) {
-                    if(previous_blank)++words;
-                    right=std::max(right,pen+t.ink);
-                    used=std::max(right,pen+t.advance);
-                    if(t.sentence_end)sentence=true;
-                    else if(!t.glue_left)sentence=false;
-                }
-                pen+=t.advance;previous_blank=t.space;
-                if(used>width || columns>254)break;
-                const auto end=j+1;
-                if(allowed[end] && (end==n || !tokens[end].newline))edge(end,end,false);
-            }
-        }
-        unsigned rows=0;
-        for(unsigned k=1;k<=line_limit;++k) {
-            const auto &candidate=node(0,k);
-            if(candidate.groups==~0u)continue;
-            if(!rows || (line_limit<20 && improve(candidate,node(0,rows))))rows=k;
-            if(line_limit==20 && rows)break; // ordinary unbounded callers keep minimum-row contract
-        }
-        if(!rows)return min_rows[0]==~0u?Error::width:Error::lines;
-        next.semantic_breaks=node(0,rows).groups;
-        for(std::size_t i=0;i<n;) {
-            const auto &step=node(i,rows);
-            const auto error=append(i,step.end,false,true);
-            if(error!=Error::none)return error;
-            i=step.next;
-            if(i<n || step.authored) {
+    if (readable_wrap(wrap)) {
+        detail::ReadableBreaks breaks;
+        const auto result=detail::choose_breaks(tokens,breakable,width,line_limit,breaks);
+        if (result!=Error::none) return result;
+        next.semantic_breaks=breaks.groups;
+        next.offsets.reserve(tokens.size());
+        next.advances.reserve(tokens.size());
+        next.bytes.reserve(source.size()+2*breaks.count);
+        std::size_t first=0;
+        for (unsigned row=0;row<breaks.count;++row) {
+            const auto after=breaks.after[row];
+            const bool authored=tokens[after-1].newline;
+            const auto error=append(first,after-unsigned(authored),false,true);
+            if (error!=Error::none) return error;
+            if (authored || after<tokens.size()) {
                 const auto e=newline();
-                if(e!=Error::none)return e;
+                if (e!=Error::none) return e;
             }
-            --rows;
+            first=after;
         }
-        next.bytes.push_back(0);out=std::move(next);
+        next.bytes.push_back(0);
+        out=std::move(next);
         return Error::none;
     }
     auto flush = [&](std::size_t first, std::size_t last) {
