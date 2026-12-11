@@ -44,6 +44,7 @@ env:
   MOTION_SURFACE_CASES: >-
     scheduled-picture world-uv-endpoints native-source-sprites native-viewport-gradient native-screen-damage
     native-surface-capture native-surface-capture-2x
+    native-source-depth-demand native-latest-color-demand native-source-depth-lifetime source-resize-demand
   MOTION_MATERIAL_CASES: >-
     native-pc-materials native-pc-field-local-feedback native-map-interlock
     native-ct24-sprite-interlock native-source-seed-receipt
