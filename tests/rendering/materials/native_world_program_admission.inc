@@ -183,10 +183,84 @@ void shared_parts_and_camera() {
     }
 }
 
+void publication_return_lifetime() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=7;leaf.w=24;leaf.z=180;
+        auto item=modeled(leaf,format,0x50524720);
+        // A single instance may switch resources before the former resource
+        // retires. Last-reader returns must not put that retired author back
+        // into the still-live replacement state's allocation cache.
+        item.source.instance=0x50524722;
+        std::weak_ptr<const scene_source::WorldModelState> retired_author=item.source.program;
+        auto older=queue(item);
+        item.source.resource=0x50524721;item.source.program=model(5.f);
+        ++item.source.frame;++item.source.source.camera.sample;
+        std::weak_ptr<const scene_source::WorldModelState> live_author=item.source.program;
+        auto newer=queue(item);
+        submit(encode(true,background,false));scene_visual_reset();
+        need(older.use_count()==1 && newer.use_count()==1,
+             "retained readers independently own the submitted source publications");
+        scene_world_retire_range(0x50524720,1);
+        std::thread([last=std::move(older)]() mutable {last.reset();}).join();
+        need(retired_author.expired(),"last reader cannot recycle an already retired resource");
+        item.source.program.reset();
+        scene_world_retire_range(0x50524721,1);
+        need(!live_author.expired(),"cache retirement preserves a live reader's source program");
+        std::thread([last=std::move(newer)]() mutable {last.reset();}).join();
+        need(live_author.expired(),"last reader releases its author after the allocation owner has retired");
+
+        initialize(format);
+        item=modeled(leaf,format,0x50524723);
+        std::vector<std::shared_ptr<const WorldInstance>> readers;
+        std::vector<std::weak_ptr<const WorldInstance>> observations;
+        std::vector<std::weak_ptr<const scene_source::WorldModelState>> authors;
+        for(unsigned i=0;i<24;++i) {
+            item.source.program=model(float(i%5));
+            ++item.source.frame;++item.source.source.camera.sample;
+            authors.emplace_back(item.source.program);
+            readers.push_back(queue(item));observations.emplace_back(readers.back());
+        }
+        submit(encode(true,background,false));scene_visual_reset();
+        item.source.program.reset();
+        need(std::ranges::all_of(readers,[](const auto &node){return node.use_count()==1;}),
+             "the delayed consumer holds the last reader of every submitted publication");
+        scene_world_retire_range(0x5052ffff,1);
+        std::thread([last=std::move(readers)]() mutable {last.clear();}).join();
+        const auto idle_authors=std::ranges::count_if(authors,[](const auto &author){return !author.expired();});
+        need(idle_authors>0 && idle_authors<=8,
+             "unrelated retirement preserves bounded warm storage from the last delayed readers");
+        need(std::ranges::all_of(observations,[](const auto &node){return node.expired();}),
+             "weak observers cannot reopen a retired publication when its storage is reused");
+
+        item.source.program=model(9.f);
+        ++item.source.frame;++item.source.source.camera.sample;
+        live_author=item.source.program;
+        auto last=queue(item);
+        auto moved=leaf;moved.x+=9.f;
+        const auto recording=encode();
+        oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),std::span(&moved,1),format,
+               "warm publication storage selects the new immutable source coefficients");
+        scene_visual_reset();item.source.program.reset();
+        need(last.use_count()==1,"final delayed reader remains independent of warm storage");
+        std::binary_semaphore release(0);
+        std::thread consumer([&release,reader=std::move(last)]() mutable {release.acquire();reader.reset();});
+        release.release();
+        scene_world_retire_range(0x50524723,1);
+        consumer.join();
+        need(live_author.expired() &&
+             std::ranges::all_of(authors,[](const auto &author){return author.expired();}),
+             "cache teardown racing the last reader releases every idle and retained author");
+        std::printf("World publication lifetime: format=%u delayed_readers=24 idle_authors=%td last_reader_thread=pass retirement=pass\n",
+                    format,idle_authors);
+    }
+}
+
 void pixels() {
     invisible_and_shared();
     retained_and_cancelled();
     shared_parts_and_camera();
-    std::puts("PASS World program admission: invisible sources, shared values, old/new selections and private cancellation preserve exact color/depth.");
+    publication_return_lifetime();
+    std::puts("PASS World program admission: invisible sources, shared values, retained publication lifetimes and private cancellation preserve exact color/depth.");
 }
 } // namespace pc_program_admission_test

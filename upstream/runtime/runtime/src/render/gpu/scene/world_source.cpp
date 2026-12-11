@@ -2,6 +2,66 @@
 #include "source.hpp"
 
 namespace ps2::renderer::gpu::hw {
+namespace live {
+
+struct SceneWork::WorldInstancePool : std::enable_shared_from_this<WorldInstancePool> {
+    static constexpr std::size_t capacity=8;
+    std::mutex mutex;
+    std::array<std::unique_ptr<WorldInstance>,capacity> idle;
+    std::size_t count{};
+    std::uint64_t resource{},generation{};
+
+    void recycle(std::unique_ptr<WorldInstance> instance,std::uint64_t lease_generation) noexcept {
+        {
+            const std::lock_guard lock(mutex);
+            if(lease_generation==generation && count<idle.size())idle[count++]=std::move(instance);
+        }
+        // Resource owners can release other scene leases. Destruction must
+        // happen outside the stash lock, including full/retired returns.
+    }
+
+    std::pair<std::shared_ptr<WorldInstance>,bool> acquire(std::uint64_t selected_resource) {
+        std::unique_ptr<WorldInstance> instance;
+        std::uint64_t lease_generation;
+        {
+            const std::lock_guard lock(mutex);
+            // Only the current resource can return a live publication. A
+            // replacement starts a new return lifetime before any old range
+            // can retire, without invalidating unrelated instance pools.
+            if(resource!=selected_resource) {resource=selected_resource;++generation;}
+            lease_generation=generation;
+            if(count)instance=std::move(idle[--count]);
+        }
+        const bool reused=bool(instance);
+        if(!instance)instance=std::make_unique<WorldInstance>();
+        auto release=[pool=weak_from_this(),lease_generation](WorldInstance *value) noexcept {
+            if(const auto owner=pool.lock())owner->recycle(std::unique_ptr<WorldInstance>(value),lease_generation);
+            else delete value;
+        };
+        return {std::shared_ptr<WorldInstance>(instance.release(),std::move(release)),reused};
+    }
+
+    void retire_range(std::uint32_t begin,std::uint64_t end) {
+        std::array<std::unique_ptr<WorldInstance>,capacity> retired;
+        std::size_t retired_count{};
+        {
+            const std::lock_guard lock(mutex);
+            // Replaced resources already have obsolete return lifetimes.
+            // Retirement of another instance must not turn this instance's
+            // entire live backlog into cold allocations.
+            const auto selected=std::uint32_t(resource);
+            if(selected>=begin && std::uint64_t(selected)<end)++generation;
+            for(std::size_t i=0;i<count;) {
+                const auto address=std::uint32_t(idle[i]->source.object.resource);
+                if(address<begin || std::uint64_t(address)>=end) {++i;continue;}
+                retired[retired_count++]=std::move(idle[i]);
+                if(i!=--count)idle[i]=std::move(idle[count]);
+            }
+        }
+    }
+};
+
+} // namespace live
 namespace internal {
 
 std::pair<live::SceneBuffer,std::uint32_t> resident_world_material(const live::WorldMaterialWords &words) {
@@ -563,14 +623,10 @@ void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_sour
         return (address>=begin && std::uint64_t(address)<end) ||
             (instance>=begin && std::uint64_t(instance)<end);
     });
-    // The current instance may already name a replacement resource while a
-    // captured older publication still owns the retired one. Release only
-    // this cache's lease; its retained readers keep the old pose intact.
+    // Drop retired idle resources and reject later returns from the old
+    // lifetime. Captured readers keep their independent immutable leases.
     for(auto &[key,state]:live::LV.world_states)
-        std::erase_if(state.instances,[=](const auto &instance) {
-            const auto address=std::uint32_t(instance->source.object.resource);
-            return address>=begin && std::uint64_t(address)<end;
-        });
+        if(state.instances)state.instances->retire_range(begin,end);
 }
 
 void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
@@ -860,24 +916,8 @@ void scene_world_draw(SceneWorldDraw draw) {
         parameters.material_projection=projection;
         parameters.static_texture=draw.static_texture;
     }
-    std::shared_ptr<WorldInstance> instance;
-    for(const auto &candidate:parameters.instances) if(candidate.use_count()==1) {
-        instance=candidate;
-        break;
-    }
-    // Copy the selected lease before compacting: it then has two owners and
-    // survives while every other expired publication releases its resources.
-    std::erase_if(parameters.instances,[](const auto &candidate) { return candidate.use_count()==1; });
-    const bool pooled=bool(instance);
-    if(!instance) {
-        instance=std::make_shared<WorldInstance>();
-        // This is only an allocation-reuse cache. Queued and retained scenes
-        // independently own every immutable publication. A slow consumer must
-        // not turn each new source draw into a scan of its whole backlog.
-        constexpr std::size_t reusable_publications=8;
-        if(parameters.instances.size()==reusable_publications)parameters.instances.erase(parameters.instances.begin());
-        parameters.instances.push_back(instance);
-    }
+    if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
+    auto [instance,pooled]=parameters.instances->acquire(object.resource);
     decltype(instance->skin_prefix) skin_prefix=object.program && object.program->program==5 ?
         mesh->skin_at(*object.geometry) : nullptr;
     // The previous source is still the instance's draw here.

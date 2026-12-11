@@ -342,6 +342,7 @@ struct SceneWork {
         auto operator<=>(const WorldResourceKey &) const = default;
     };
     WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
+    struct WorldInstancePool;
     struct WorldState {
         std::uint64_t resource{};
         std::shared_ptr<const WorldProgram> program;
@@ -354,10 +355,10 @@ struct SceneWork {
         std::uint32_t material_projection{};
         bool static_texture{};
         std::array<std::uint32_t,4> scissor_chart{},scissor{};
-        // A bounded recycling index keeps recent immutable publications.
-        // Their tapes/history independently retain all older live sources;
-        // a delayed consumer cannot grow the next admission's search work.
-        std::vector<std::shared_ptr<WorldInstance>> instances;
+        // Only the last reader can return a publication to this bounded
+        // idle stash. Queued scenes own their leases independently, so
+        // admission neither scans nor evicts the live source backlog.
+        std::shared_ptr<WorldInstancePool> instances;
     };
     std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
     // Index immutable replacements independently of mutable world instances.
