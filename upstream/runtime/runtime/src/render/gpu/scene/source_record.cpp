@@ -813,7 +813,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 g.motion_clean_color={};
                 g.motion_refusal="native-rgb24-write";
             };
-            if (words && depth_ready && prior.words.lock()==words && prior.x_scale==g.x_scale &&
+            if (words && clear && prior.words.lock()==words && prior.x_scale==g.x_scale &&
                 prior.surround==op.rgb24_surround && prior.clear==*clear) {
                 replace_owner();
                 break;

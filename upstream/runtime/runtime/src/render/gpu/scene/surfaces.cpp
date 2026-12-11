@@ -1056,6 +1056,7 @@ namespace live {
 void restore_saved_planes(At1VkEncoder encoder,Gen &g,bool color,bool depth) {
     if(color && g.saved_color) {
         const auto &v=*g.saved_color;
+        g.backdrop_pixels={};
         surface_resampler.restore(LV.ctx.device,encoder,{g.color,nullptr,nullptr},
             v.width,v.height,v.color,{},{});
         g.saved_color.reset();
