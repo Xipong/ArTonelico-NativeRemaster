@@ -274,6 +274,9 @@ void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
                 if(!setup[48]) {
                     op.motion_clear={{std::uint8_t(v.r),std::uint8_t(v.g),std::uint8_t(v.b),*alpha}};
                     op.overwrite_canvas_bank=ink;
+                    // The proven full RGB overwrite consumes any previous canvas ink.
+                    // Keep the physical clear on this op, not on subsequent clears.
+                    ink=false;
                     break;
                 }
             }
