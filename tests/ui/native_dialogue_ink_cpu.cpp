@@ -212,6 +212,20 @@ int main(int argc,char **argv) { try {
             const auto *fractional=labels::prepare_label(U"アЁA",role,160*16+4,100*16+5,clip,0xffffff,128,scratch);
             check(fractional && fractional->ink!=retained,"fractional phase missing from coverage identity");
         }
+        // Full-height ink needs two extra pixels for the speaker outline.
+        // Inventory rows reserve the adjacent quantity independently per row.
+        ui::LabelLayout fitted;
+        check(at1::text_renderer::layout_label(U"A",ui::LabelRole::speaker_name,78*16,20*16,
+              {20,20,136,44},glyph,fitted,0,nullptr,true) &&
+              fitted.cell==22 && fitted.bounds.top==21 && fitted.bounds.bottom==43,
+              "speaker outline exceeded the frame height");
+        for(int room:{72,48,72}) {
+            check(at1::text_renderer::layout_label(U"ABCD",ui::LabelRole::inventory_translation,
+                  20*16,20*16,{20,20,20+room,44},glyph,fitted) &&
+                  fitted.count==4 && fitted.cell==room/4 && fitted.bounds.right==20+room &&
+                  fitted.bounds.top>=20 && fitted.bounds.bottom<=44,
+                  "item caption lost glyphs or entered the quantity");
+        }
         ui::LabelGlyph crossed,filled;
         check(fine_cross(U'A',crossed) && glyph(U'B',filled),"placed coverage fixtures");
         for(int phase:{0,1,7,15})for(unsigned opacity:{1u,7u,64u,127u,128u}) {

@@ -506,6 +506,19 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
     preflight(s.layout,255,target.grammar,s.d);return s;
 }
+std::uint32_t publish_layout(std::uint32_t slot,Slot &&planned,std::uint64_t owner) {
+    const auto index=(slot-0xc3fb98)/480;
+    const auto pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
+    const auto size=planned.layout.size();
+    require(index<slots.size() && size<=kLayoutStride && span(pointer,kLayoutStride),"derived slot slice bound");
+    copy_to_ram(pointer,planned.layout.data(),size);
+    fill_ram(pointer+std::uint32_t(size),0,kLayoutStride-size);
+    planned.generation=owner;
+    planned.pointer=pointer;
+    slots[index]=std::move(planned);
+    st8(slot+0x5e,255); // The validated layout owns all line breaks.
+    return pointer;
+}
 bool slot_metric_advance(Cpu &c,std::uint32_t pc) {
     auto text=pc==0x1321d4?c.r[17].w[0]:c.r[16].w[0];
     if(text<0xc3fbd8||text>=0xc40538||(text-0xc3fbd8)%480)return false;
@@ -895,7 +908,7 @@ bool ensure_external_text_blob(Cpu &c,std::uint32_t pc,std::string &error){
         return false;
     }
     require(span(base,config.blob.size())&&(base&15)==0,"checked heap returned invalid blob");
-    for(std::size_t i=0;i<config.blob.size();++i)st8(base+std::uint32_t(i),config.blob[i]);
+    copy_to_ram(base,config.blob.data(),config.blob.size());
     config.guest_blob=base;config.blob_proof={};
     require(equal_owned(config.blob_proof,base,config.blob),"immutable text pool publication drift");return true;
 }
@@ -904,7 +917,7 @@ std::uint32_t external_text_address(std::uint32_t offset,std::size_t bytes){
     for(const auto &[start,size]:config.external_ranges)if(offset>=start&&offset-start<=size&&bytes<=size-(offset-start)){
         const auto pointer=config.guest_blob+offset;
         if(!span(pointer,bytes))return 0;
-        for(std::size_t i=0;i<bytes;++i)if(ld8(pointer+std::uint32_t(i))!=config.blob[offset+i])return 0;
+        if(std::memcmp(ram_access_range(pointer,bytes),config.blob.data()+offset,bytes))return 0;
         return pointer;
     }
     return 0;
@@ -942,12 +955,9 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
     // From this point, never catch a fatal partial allocator execution.
     if(!ensure_external_text_blob(c,0x13f2e8,error))return false;
     require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable UI dialogue pool drift; cold process restart required");
-    const auto index=(slot-0xc3fb98)/480;
-    const auto pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
-    require(span(pointer,kLayoutStride),"derived UI slot span bound");
-    for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
-    planned.generation=++generation;planned.pointer=pointer;slots[index]=std::move(planned);
-    st8(slot+0x5e,255);c.r[16].sd[0]=pointer;published=pointer;return true;
+    published=publish_layout(slot,std::move(planned),++generation);
+    c.r[16].sd[0]=published;
+    return true;
 }
 void report(){
     at1_ui_text::report();
@@ -1087,13 +1097,11 @@ bool publish_dialogue(Cpu &c) {
         ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}
     require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
     auto index=(slot-0xc3fb98)/480;auto pointer=config.guest_blob+t.blob_offset;
-    if(config.proportional){
-        pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
-        require(span(pointer,kLayoutStride),"derived slot slice bound");
-        for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
-        planned.generation=selection.source.generation;planned.pointer=pointer;slots[index]=std::move(planned);
-        st8(slot+0x5e,255); // admitted <=254 pairs per hard-break run; no native autowrap
-    }else{slots[index].generation=selection.source.generation;slots[index].pointer=pointer;}
+    if(config.proportional)pointer=publish_layout(slot,std::move(planned),selection.source.generation);
+    else {
+        slots[index].generation=selection.source.generation;
+        slots[index].pointer=pointer;
+    }
     // Fixed mode changes only s0; proportional also publishes this T+30=255.
     // Native next instruction stores the owned pointer, then
     // the original measure/preload/typewriter/draw/count consume this pointer.
@@ -1110,7 +1118,7 @@ bool glyph_leaf(Cpu &c) {
     const auto &tile=config.tiles[owned];
     const auto dst=kCache+0x100+(slot/21)*24*256+(slot%21)*12;
     if(!span(dst,23*256+12)){++stats.refusals;return false;}
-    for(unsigned y=0;y<24;++y)for(unsigned x=0;x<12;++x)st8(dst+y*256+x,tile[y*12+x]);
+    for(unsigned y=0;y<24;++y)copy_to_ram(dst+y*256,tile.data()+y*12,12);
     st8(kDirty,1);++stats.glyphs;
     auto budget=std::int64_t(c.budget)-2601;c.budget=std::int32_t(std::max(budget,std::int64_t(std::numeric_limits<std::int32_t>::min())));
     c.pc=ra;if(c.budget<0&&preempt(c))c.pc=ra|kUnwind;return true;

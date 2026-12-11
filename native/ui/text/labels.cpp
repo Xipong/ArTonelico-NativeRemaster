@@ -100,7 +100,8 @@ const ui::Canvas *prepare_label(std::u32string_view text,ui::LabelRole role,int 
     const bool reusable=label_font==bundled_label_glyph && label_renderer.ready();
     const int origin_x=int(coordinates::floor_div(x,16)),origin_y=int(coordinates::floor_div(y,16));
     const auto phase_x=x-origin_x*16,phase_y=y-origin_y*16;
-    const auto clip_key=(speaker_extended || fit_speaker)
+    const bool inventory_row=role==ui::LabelRole::inventory_translation && clip.bottom-clip.top==24;
+    const auto clip_key=(speaker_extended || fit_speaker || inventory_row)
         ? std::array{clip.left-origin_x,clip.top-origin_y,clip.right-origin_x,clip.bottom-origin_y}
         : std::array<int,4>{};
     const auto visible=[&]{
@@ -332,8 +333,8 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
         return refuse("name-position");
     const auto submit=ui::submitter.load();
     require(submit && label_font_ready(),"owned native Items renderer is unavailable");
-    // Leave enough room for the adjacent right-aligned stock quantity. Use
-    // original logical coordinates; no label scaling or partial clipping.
+    // The localised name may fit its square font to the remaining row.
+    // The right-aligned quantity retains all of its original digit cells.
     const int left=int(x-ox)/16, top=int(y-oy)/16;
     const auto quantity=w+widget_size, amount=ld32(command+12);
     // 31B044/31B4E0 publish a signed-byte amount and packed stock tint.
