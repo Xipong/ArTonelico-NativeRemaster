@@ -51,6 +51,7 @@ std::optional<disc::ArchiveMember> disc::archive_member(std::string_view request
 }
 bool disc::native_read_current(std::uint64_t generation) { return generation == mount; }
 std::function<void()> disc::prepare_archive_warm(ArchiveMember) { return {}; }
+std::uint64_t disc::mount_revision() { return mount; }
 disc::ArchiveRead disc::prepare_archive_read(ArchiveMember member) {
     check(member.ordinal == ordinal && member.bytes == payload.size(), "incorrect named resource selection");
     return {mount, [gate = storage_gate, fail = read_error, pin = std::exchange(source_owner, {})] {

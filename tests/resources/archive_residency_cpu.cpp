@@ -1,4 +1,5 @@
 #include "at1_archive_residency.hpp"
+#include "at1_archive_lookahead.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -17,6 +18,30 @@ template<class Fn> void rejects(Fn fn) {
 }
 
 int main() try {
+    {
+        using namespace ps2::at1::archive_lookahead;
+        History history;
+        constexpr Root a{1,8},b{2,8},c{3,8},d{4,8},other{7,8};
+        for(unsigned pass=0;pass<2;++pass) {
+            history.interrupt();
+            check(!history.observe(1,a)[0] && !history.observe(1,b)[0],
+                  "unconfirmed transition must not speculate");
+            history.observe(1,c);history.observe(1,d);
+        }
+        history.interrupt();
+        history.observe(1,a);
+        const auto predicted=history.observe(1,b);
+        check(predicted[0]==c && predicted[1]==d,
+              "repeated route did not prepare the next two resources");
+        check(!history.observe(1,b)[0],"same packed root trained a false transition");
+        history.observe(1,other); // contradict the old route
+        history.interrupt();
+        history.observe(1,a);
+        check(!history.observe(1,b)[0],"contradicted route still predicts");
+        history.interrupt();
+        history.observe(2,a);
+        check(!history.observe(2,b)[0],"prediction crossed installation identity");
+    }
     // A prepared resource is the same resident payload, not a second cache.
     // Preparation cannot evict demand bytes, and demand still validates.
     {

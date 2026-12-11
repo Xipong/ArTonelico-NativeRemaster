@@ -1,4 +1,5 @@
 #include "at1_archive_io.hpp"
+#include "at1_archive_lookahead.hpp"
 #include "iop/read_deadline.hpp"
 #include "ps2/system.hpp"
 #include "ps2/cpu.hpp"
@@ -145,47 +146,39 @@ public:
         ready_.notify_one();
         if (thread_.joinable()) thread_.join();
     }
-    void submit(std::function<void()> job) {
-        if (!job) return;
+    void submit(std::vector<std::function<void()>> plan) {
         {
             const std::lock_guard lock(mutex_);
-            if (active_ || next_) return;
-            if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
-            next_ = std::move(job);
+            if (!plan.empty() && !thread_.joinable()) thread_ = std::thread([this] { run(); });
+            // A new resolved request supersedes queued predictions. The
+            // in-flight read owns its old mount and cannot publish to guest RAM.
+            next_.swap(plan);
         }
         ready_.notify_one();
     }
-    void cancel_queued() {
-        std::function<void()> retired;
-        const std::lock_guard lock(mutex_);
-        next_.swap(retired);
-    }
+    void cancel_queued() {submit({});}
 private:
     void run() {
         for (;;) {
             std::function<void()> job;
             {
                 std::unique_lock lock(mutex_);
-                ready_.wait(lock, [&] { return stopping_ || next_; });
+                ready_.wait(lock, [&] { return stopping_ || !next_.empty(); });
                 if (stopping_) return;
-                next_.swap(job);
-                active_ = true;
+                job=std::move(next_.front());
+                next_.erase(next_.begin());
             }
             try { job(); } catch (...) {} // demand reports any actual read failure
-            job = {};
-            {
-                const std::lock_guard lock(mutex_);
-                active_ = false;
-            }
         }
     }
     std::mutex mutex_;
     std::condition_variable ready_;
-    std::function<void()> next_;
+    std::vector<std::function<void()>> next_;
     std::thread thread_;
-    bool active_{}, stopping_{};
+    bool stopping_{};
 };
 WarmWorker warm_worker;
+at1::archive_lookahead::History warm_history;
 
 std::uint32_t sectors(std::uint32_t bytes) {
     return bytes / disc::kSector + (bytes % disc::kSector != 0);
@@ -304,9 +297,23 @@ ResourceSource resolve(std::span<const PackedMember> members, std::uint32_t logi
 void warm_source(std::uint32_t root_name) noexcept {
     try {
         const auto member = disc::archive_member(guest_name(root_name));
-        // Do not spend the IO lane on large packs or unauthenticated names.
-        if (member && member->ordinal < archive_count && member->bytes && member->bytes <= (4u << 20))
-            warm_worker.submit(disc::prepare_archive_warm(*member));
+        using at1::archive_lookahead::Root;
+        const auto current=member && member->ordinal<archive_count ? Root{member->ordinal,member->bytes} : Root{};
+        const auto successors=warm_history.observe(disc::mount_revision(),current);
+        // Current demand takes priority, then at most two repeatedly
+        // witnessed successors. No prediction creates another resource cache.
+        std::vector<std::function<void()>> plan;
+        std::size_t bytes=0;
+        const auto append=[&](Root root) {
+            if(!root || root.bytes>(4u<<20) || bytes+root.bytes>(8u<<20))return;
+            if(auto job=disc::prepare_archive_warm({root.ordinal,root.bytes})) {
+                bytes+=root.bytes;
+                plan.push_back(std::move(job));
+            }
+        };
+        append(current);
+        for(auto root:successors)append(root);
+        warm_worker.submit(std::move(plan));
     } catch (...) {} // the authoritative loader retains its original error path
 }
 
@@ -369,6 +376,7 @@ void reset() {
     pending.reset();
     worker.cancel_queued();
     warm_worker.cancel_queued();
+    warm_history.interrupt();
 }
 
 void source_state(state::Stream &stream) {
