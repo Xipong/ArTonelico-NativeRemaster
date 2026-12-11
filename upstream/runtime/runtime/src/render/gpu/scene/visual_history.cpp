@@ -444,6 +444,7 @@ void OwnedScene::prepare_source() const {
     };
     // An ordered source group is consumed once. It uses the same dependency
     // plan, without constructing retained identity or history-cache operands.
+    sample_actions.clear();
     if (!source_raster) {
         topology.clear();
         topology.insert(topology.end(),{width,height,logical_w,logical_h,scale,std::bit_cast<std::uint32_t>(projection)});
@@ -458,6 +459,8 @@ void OwnedScene::prepare_source() const {
         world_actions=0;
         for(std::size_t i=0;i<actions.size();++i) {
             const auto &action=actions[i];
+            if(!std::holds_alternative<Draw>(action) && !std::holds_alternative<Copy>(action))
+                sample_actions.push_back(i);
             if(std::holds_alternative<World>(action)) {
                 ++world_actions;
                 if(i>suffix_index)continue;
@@ -802,6 +805,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     actions=source.actions;
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
     world_actions=source.world_actions;
+    sample_actions=source.sample_actions;
     held_vertices.clear(); held_setups.clear(); topology.clear();
     roster_revision=0;
     events_published=false; fixed_lifetimes=true; fixed_publication.reset();

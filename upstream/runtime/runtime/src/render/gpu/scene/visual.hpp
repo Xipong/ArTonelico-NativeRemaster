@@ -149,6 +149,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable std::shared_ptr<const Geometry> geometry;
     mutable bool geometry_current{};
     mutable std::size_t world_actions{}; // actual roster, not the frozen Screen plan
+    // Time-dependent consumers of this exact action tape. The shared Screen
+    // geometry can collapse a terminal World range, so it cannot own these
+    // ordinals. Immutable raster/copy operands need no same-owner resampling.
+    mutable std::vector<std::size_t> sample_actions;
     mutable std::vector<std::uint32_t> topology;
     mutable std::uint64_t static_content_key{};
     // Geometry/material resources are prepared at publication. Visual time

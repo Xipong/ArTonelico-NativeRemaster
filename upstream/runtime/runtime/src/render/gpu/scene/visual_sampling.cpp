@@ -153,7 +153,13 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
     SampledCamera camera;
     std::size_t canvas_index=0,world_index=0;
     WorldPose pose;
-    for(std::size_t i=0;i<actions.size();++i) {
+    // A paint lease proves the same owner's immutable tape. Check only
+    // its dynamic operands on repeated visual samples; across publications
+    // retain the full structural/material comparison in authored order.
+    const bool dynamic_only=this==old && geometry_current && !source_raster;
+    const auto count=dynamic_only ? sample_actions.size() : actions.size();
+    for(std::size_t ordinal=0;ordinal<count;++ordinal) {
+        const auto i=dynamic_only ? sample_actions[ordinal] : ordinal;
         const auto &action=actions[i], &prior=old->actions[i];
         if(action.index()!=prior.index())return {};
         if(const auto *world=std::get_if<World>(&action)) {
