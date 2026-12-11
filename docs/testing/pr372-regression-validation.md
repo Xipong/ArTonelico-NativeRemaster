@@ -220,7 +220,7 @@ presents, process CPU, route progress and pixels in the final game comparison.
 
 Run on Linux with Python 3.12+, Clang 19, Rust 1.93, glslangValidator, spirv-val and a Vulkan 1.3+ driver. The measured adapter was Mesa 25.0.7 llvmpipe with LLVM 19.1.7 and four driver workers. Point `VK_DRIVER_FILES` at the intended ICD and retain the same device, compiler and worker count for all sides. Hardware timings need a separate run and must not be mixed with these software timings.
 
-Start in the final candidate checkout. Pin its exact commit in the report. Keep all generated inputs, SDKs, objects and logs outside the source checkout. The paths below are examples; `validation` must be a new absolute directory.
+Use the historical checkout at `bc43bf7871f8133add3802e5783f109006c15258` for its pinned fixture adapter. Current benchmarks exercise the active API directly. Pin the exact candidate commit in the report. Keep all generated inputs, SDKs, objects and logs outside the source checkout. The paths below are examples; `validation` must be a new absolute directory.
 
 ```bash
 candidate=$(pwd)

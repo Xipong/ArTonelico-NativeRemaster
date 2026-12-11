@@ -8,6 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = (
+    "tests/rendering/presentation/test_compare_native_recording_bench.py",
     "tests/rendering/presentation/test_presentation_handoff.py",
     "tests/runtime/test_lzr_rejection.py",
     "tests/runtime/test_published_lease.py",

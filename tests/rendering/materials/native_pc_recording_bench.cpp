@@ -199,7 +199,7 @@ int recording_benchmark(int argc,char **argv) {
     visibility_batches=argc>4 ? unsigned(std::stoul(argv[4])) : 0;
     need(visibility_batches<=64,"bounded isolated visibility repetitions");
     need(samples && samples<=1000 && warmup<=100 && instances && instances<=2200,"bounded recording benchmark inputs");
-    need(gpu::init(nullptr) && g_pc_scene,"headless benchmark renderer initialization");
+    need(gpu::init(nullptr),"headless benchmark renderer initialization");
     initialize(PSMCT32);
     need(g_gpu.world_indirect && g_gpu.world_indirect_count,"counted indirect benchmark capabilities");
     auto base=shared_recipe(PSMCT32,0x8101,at1_tim2_transfer::kNativeSourceBit|0x50434d8101ull);
@@ -227,7 +227,18 @@ int recording_benchmark(int argc,char **argv) {
         expected.push_back(describe(item,i,2));
         left.push_back(queue(item));recipes.push_back(std::move(item));
     }
-    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,"benchmark original",3);
+    // Check the analytic oracle and emit all color and D32 identities outside
+    // the timer. A valid tolerance must not hide a change between A/B builds.
+    unsigned observation=0;
+    const auto verify_planes=[&](const Pixels &pixels,const char *label,float shift) {
+        oracle(pixels,expected,PSMCT32,label,3,shift);
+        const auto digest=[](const auto &data) {
+            return static_cast<std::uint64_t>(XXH3_64bits(data.data(),data.size()*sizeof(data[0])));
+        };
+        std::printf("BENCH_PLANES index=%u rgba=%016" PRIx64 " d32=%016" PRIx64 "\n",
+                    observation++,digest(pixels.color),digest(pixels.depth));
+    };
+    verify_planes(read(encode(),SC.target().gen->color,SC.target().gen->depth),"benchmark original",0);
     for(auto &item:recipes) {
         item.source.frame=2;
         auto &camera=item.source.source.camera;
@@ -235,7 +246,7 @@ int recording_benchmark(int argc,char **argv) {
         camera.view=scene_camera::view_from_pose(camera.axes,camera.eye,camera.bias_zoom);
         right.push_back(queue(item));
     }
-    oracle(read(encode(),SC.target().gen->color,SC.target().gen->depth),expected,PSMCT32,"benchmark successor",3,8);
+    verify_planes(read(encode(),SC.target().gen->color,SC.target().gen->depth),"benchmark successor",8);
     auto staging=make_gen(width,height,width,height);
     LOp opening{};opening.picture_layout=0x504342;
     opening.motion_clear=std::array<std::uint8_t,4>{
@@ -255,8 +266,8 @@ int recording_benchmark(int argc,char **argv) {
         for(unsigned quarter=1;quarter<=3;++quarter) {
             const auto encoder=at1VkBeginEncoding(g_device);
             need(frame.record_at(fixture_time({quarter,4}),encoder,*output),"benchmark oracle sample");
-            oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
-                "benchmark independent sampled color and depth",3,float(quarter)*2);
+            verify_planes(read(encoder,output->color(),output->depth()),
+                "benchmark independent sampled color and depth",float(quarter)*2);
         }
     };
     verify();
@@ -315,8 +326,8 @@ int recording_benchmark(int argc,char **argv) {
         unsigned(work.descriptors),unsigned(work.descriptor_entries),sealed_pages,sealed_bytes,buffer_refs,set_refs,visibility_dependencies);
     for(unsigned i=0;i<samples;++i)record(i,true);
     verify();
-    std::printf("BENCH_ACCEPT samples=%u warmup=%u original_oracles=2 sampled_oracles=6 dimensions=%ux%u\n",
-        samples,warmup,width,height);
+    std::printf("BENCH_ACCEPT samples=%u warmup=%u original_oracles=2 sampled_oracles=6 dimensions=%ux%u texture_run=%u homogeneous=%u visibility_batches=%u\n",
+        samples,warmup,width,height,texture_run,unsigned(homogeneous),visibility_batches);
     return 0;
 }
 } // namespace pc_batching_test
