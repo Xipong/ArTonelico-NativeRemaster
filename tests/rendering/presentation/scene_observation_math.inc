@@ -89,7 +89,7 @@ struct Fixture {
                         ending,object_curve,actor_curve,view});
                 }
                 draw.animation=pose;draw.animation_joint=20+part%12;
-                node->program_state=world_model_uniform({draw,draw.source.camera});
+                node->program=std::make_shared<WorldProgram>(world_model_uniform({draw,draw.source.camera}));
                 scene.actions.emplace_back(OwnedScene::World{std::move(node)});
             }
         }

@@ -35,7 +35,7 @@ static void physical_world_operands() {
         // Match the source receiver's immutable program preparation. These
         // synthetic nodes bypass that receiver to exercise resource events.
         const auto &source=next->source.object;
-        next->program_state=source.program ? world_model_uniform({source,source.source.camera}) : WorldModelUniform{};
+        next->program=source.program ? std::make_shared<WorldProgram>(world_model_uniform({source,source.source.camera})) : nullptr;
         return OwnedScene::World{std::move(next)};
     };
     const auto identical=publish(*node,[](auto &){});

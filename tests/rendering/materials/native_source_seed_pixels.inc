@@ -114,8 +114,8 @@ void source_seed_receipt() {
         need(physical.color[margin]==(boundary==Boundary::revision ? revised : original),
              "physical seed reuse preserves the untouched background generation");
         if(boundary==Boundary::independent) {
-            need(std::ranges::all_of(physical.exact,[](unsigned value){return value==independent_raw;}) &&
-                 std::ranges::all_of(physical.depth,[](float value){return value==independent_float;}),
+            need(std::ranges::all_of(physical.exact,[=](unsigned value){return value==independent_raw;}) &&
+                 std::ranges::all_of(physical.depth,[=](float value){return value==independent_float;}),
                  "in-place seed consumption preserves independent raw bits and fractional D32");
         } else {
             const auto background_z=boundary==Boundary::revision ? revised_z : seed_z;

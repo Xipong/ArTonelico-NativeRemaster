@@ -237,16 +237,25 @@ extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice,const At1VkTexelCopyT
     const void *,std::size_t,const At1VkTexelCopyBufferLayout *,const At1VkExtent3D *);
 extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device,const At1VkTexelCopyTextureInfo *to,
     const void *data,std::size_t size,const At1VkTexelCopyBufferLayout *layout,const At1VkExtent3D *extent) {
+    if(std::exchange(world_resource_probe::refuse_upload,false))return false;
     const auto result=__real_at1VkUploadTexture(device,to,data,size,layout,extent);
-    if (result && measure_sampled_images) sampled_image_upload_bytes+=size;
+    if(result) {
+        world_resource_probe::uploaded(size);
+        if(measure_sampled_images)sampled_image_upload_bytes+=size;
+    }
     return result;
 }
 extern "C" At1VkBool __real_at1VkUploadRgba8MipChain(At1VkDevice,At1VkTexture,std::uint32_t,const At1VkRgba8MipData *);
 extern "C" At1VkBool __wrap_at1VkUploadRgba8MipChain(At1VkDevice device,At1VkTexture texture,
     std::uint32_t count,const At1VkRgba8MipData *mips) {
+    if(std::exchange(world_resource_probe::refuse_upload,false))return false;
     const auto result=__real_at1VkUploadRgba8MipChain(device,texture,count,mips);
-    if (result && measure_sampled_images)
-        for (std::uint32_t i=0;i<count;++i) sampled_image_upload_bytes+=mips[i].wordCount*sizeof(std::uint32_t);
+    if(result) {
+        std::size_t bytes=0;
+        for(std::uint32_t i=0;i<count;++i)bytes+=mips[i].wordCount*sizeof(std::uint32_t);
+        world_resource_probe::uploaded(bytes);
+        if(measure_sampled_images)sampled_image_upload_bytes+=bytes;
+    }
     return result;
 }
 

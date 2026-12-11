@@ -339,7 +339,7 @@ void raw_depth_demand_pixels(bool strict) {
         {
             test::Measure measure(writer);
             need(record_world_instance(encoder,pass,bindings,node,sample,planes,target->color(),target->depth(),
-                z.world_attachment_compare(node.material->setup[23]),node.program_state,uploads),
+                z.world_attachment_compare(node.material->setup[23]),node.program_state(),uploads),
                 "record bounded native tail after the first raw reader");
             need(pass.finish() && uploads.finish(),"finish bounded native tail");
         }

@@ -2,7 +2,9 @@
 // pixels. This ownership oracle is separate from the identical A/B workload.
 #define AT1_NATIVE_PC_ONLY
 #define main material_fixture_main
+#define __wrap_at1VkDeviceCreateBuffer prepared_fixture_create_buffer
 #include AT1_BENCH_FIXTURE
+#undef __wrap_at1VkDeviceCreateBuffer
 #undef main
 
 namespace {
@@ -12,9 +14,8 @@ struct VertexWork {
 VertexWork vertex_work;
 bool refuse_vertex_seal{};
 }
-extern "C" At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice,const At1VkBufferDescriptor *);
 extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device,const At1VkBufferDescriptor *desc) {
-    const auto buffer=__real_at1VkDeviceCreateBuffer(device,desc);
+    const auto buffer=prepared_fixture_create_buffer(device,desc);
     if(buffer && desc && desc->memory==At1VkMemory_Upload && desc->usage==At1VkBufferUsage_Vertex) {
         ++vertex_work.allocations;vertex_work.allocated_bytes+=desc->size;
     }
