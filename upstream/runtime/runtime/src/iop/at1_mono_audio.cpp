@@ -280,14 +280,19 @@ struct MusicStream {
     std::shared_ptr<const LosslessMusicCatalog> replacement;
     std::array<Chunk, 2> chunks;
     std::atomic<bool> restoring{false};
+    std::atomic<bool> cancelled{false};
     std::uint64_t produced{};
 
     void read() noexcept {
-        for (auto count = 0u; count < chunks.size() && !terminal_; ++count) {
+        for (auto count = 0u; count < chunks.size() && !terminal_ &&
+             !cancelled.load(std::memory_order_acquire); ++count) {
             auto &chunk = chunks[write_chunk_];
             if (chunk.ready.load(std::memory_order_acquire)) break;
             try {
-                if (!opened_) open();
+                if (!opened_) {
+                    open();
+                    if (cancelled.load(std::memory_order_acquire)) break;
+                }
                 chunk.frames = render(chunk.pcm);
                 terminal_ = chunk.frames < stream_frames ||
                             (!decoder_.header().has_loop && produced + chunk.frames == decoder_.header().samples);
@@ -296,6 +301,7 @@ struct MusicStream {
                 chunk.frames = 0;
                 terminal_ = true;
             }
+            if (cancelled.load(std::memory_order_acquire)) break;
             chunk.last = terminal_;
             chunk.source = replacement ? MusicSource::lossless : MusicSource::original;
             chunk.replacement_rejected = std::exchange(replacement_rejected_, false);
@@ -310,7 +316,10 @@ struct MusicStream {
 
 private:
     void open() {
+        // A claimed prefix can also serve a later cue. Finish its publication
+        // before abandoning this stream's private decoder and PCM chunks.
         if (member->primed) member->wait_for_prefix();
+        if (cancelled.load(std::memory_order_acquire)) return;
         if (!decoder_.open({member->source.size, [this](std::uint64_t offset, std::size_t minimum) {
                 return window(offset, minimum);
             }})) throw std::runtime_error("invalid music cue header");
@@ -328,6 +337,7 @@ private:
                 replacement.reset();
             }
         }
+        if (cancelled.load(std::memory_order_acquire)) return;
         if (!replacement && produced && !decoder_.seek_playback(produced))
             throw std::runtime_error("invalid music cue position");
         opened_ = true;
@@ -359,6 +369,7 @@ private:
             } catch (const std::exception &) {
                 // The selected file can disappear or become unreadable.
             }
+            if (cancelled.load(std::memory_order_acquire)) return 0;
             if (read) return count;
             // The installed original remains the content source if the
             // configured replacement can no longer publish a stereo block.
@@ -664,6 +675,10 @@ bool ready(Slot &slot) {
 }
 
 void stop_music(unsigned index) {
+    // The loader may already own the request outside its queue. Its private
+    // chunks have no consumer once this playback slot is released.
+    if (music[index].stream)
+        music[index].stream->cancelled.store(true, std::memory_order_release);
     if (music[index].stream && music_loader) music_loader->set(index, {});
     music[index].stream.reset();
 }
