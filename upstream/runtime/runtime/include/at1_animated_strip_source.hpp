@@ -209,6 +209,35 @@ inline void clipped(Cpu &c,bool value) {
     }
     else st32(frame(c,emit_at),!value);
 }
+// One authored particle update. Values stay in the native kernel through the
+// color clamp and velocity integration, eliminating intermediate vector
+// register transport and the unclamped color store/reload.
+inline void update(Cpu &c) {
+    authenticate();const auto object=address(c.r[4].w[0],368),settings=address(ld32(object+356),80);
+    auto color=effect_math::add(strip_math::vector(object+192),strip_math::vector(settings+16));
+    c.f[1]=0;c.f[0]=ld32(0xa77fe8u);
+    for(auto &lane:color)lane=fp::vu_min(fp::vu_max(lane,0),c.f[0]);
+    strip_math::store(object+192,color);
+    strip_math::store(object+160,effect_math::add(strip_math::vector(object+160),strip_math::vector(object+176)));
+    strip_math::store(object+176,effect_math::add(strip_math::vector(object+176),strip_math::vector(settings+48)));
+    auto angle=std::uint16_t(ld16(object+332)+ld16(settings+4));
+    c.budget-=41;
+    if(std::int16_t(angle)<0){angle=std::uint16_t(angle+3600);c.budget-=2;}
+    c.budget-=4;
+    if(std::int16_t(angle)>=3600){angle=std::uint16_t(angle-3600);c.budget-=3;}
+    st16(object+332,angle);
+    c.f[0]=ld32(settings+76);strip_math::scale3(object+240,object+240,c.f[0]);
+    strip_math::add3(object+128,object+128,object+240);c.budget-=15;
+    if(const auto remaining=ld16(object+26)) {
+        st16(object+26,std::uint16_t(remaining-1));c.budget-=6;
+        if(remaining==1) {
+            address(settings+80,80);st32(object+356,settings+80);st16(object+26,ld16(settings+80));
+            strip_math::store(object+176,strip_math::vector(settings+112));
+            strip_math::add3(object+240,object+240,settings+144);c.budget-=14;
+        }
+    }
+    c.budget-=2;c.pc=c.r[31].w[0];
+}
 inline screen_source::Vertex read(const Cpu &c,unsigned index) {
     std::array<std::uint32_t,vertex_words> words;
     std::memcpy(words.data(),ram_access_range(slot(c,index),sizeof(words)),sizeof(words));

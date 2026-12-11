@@ -6,6 +6,7 @@ import re
 
 SPANS=(
     (0x169470,0x16a658),
+    (0x16badc,0x16bc38),
     (0x16bd04,0x16bf54),
 )
 
@@ -120,7 +121,10 @@ def instrument_unit(name,text,elf):
     require_retail_elf(elf)
     for first,last in SPANS:
         old=block(text,first,last)
-        changed=direct(old) if first==0x169470 else retained_source(old)
+        if first==0x169470:changed=direct(old)
+        elif first==0x16badc:
+            changed='L_0016BADC:\n    ps2::animated_strip_source::update(c);return;\n'+retired(old,{first})
+        else:changed=retained_source(old)
         if '0x0010694Cu' in changed:raise ValueError('animated strip retained a transport drain')
         if sorted(re.findall(r'^(L_[0-9A-F]{8}):$',changed,re.M))!=sorted(re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M)):
             raise ValueError('animated strip continuation set changed')

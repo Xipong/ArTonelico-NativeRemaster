@@ -185,6 +185,31 @@ void rotations_case() {
         check(!std::memcmp(&vector_state,&c.vu0,sizeof vector_state),"native rotation touched VU0");
     }
 }
+void update_case() {
+    constexpr std::array<unsigned,12> edge{0u,0x80000000u,1u,0x80000001u,0x7fffffffu,0xffffffffu,
+        0x00800000u,0x80800000u,0x3f800001u,0xbf800001u,0x7f800000u,0xff800000u};
+    constexpr std::array<unsigned,6> angles{0u,1u,3599u,3600u,32767u,32768u};
+    constexpr std::array<unsigned,4> durations{0u,1u,2u,65535u};
+    for(unsigned variation=0;variation<512;++variation) {
+        auto c=seed(1,variation,0,false);set32(c.r[4],objects);c.budget=1000;
+        st32(objects+356,settings);st16(objects+26,durations[variation%4]);st16(settings+80,7);
+        st16(objects+332,angles[variation%angles.size()]);st16(settings+4,std::uint16_t(int(variation%11)*701-3500));
+        for(unsigned base:{128u,160u,176u,192u,240u})for(unsigned i=0;i<4;++i)
+            st32(objects+base+4*i,variation<128?edge[(variation+base/16+i)%edge.size()]:std::bit_cast<unsigned>(float(int(variation+i*137)-300)*.75f));
+        for(unsigned base:{16u,48u,112u,144u})for(unsigned i=0;i<4;++i)
+            st32(settings+base+4*i,variation<128?edge[(variation+base/16+i*3)%edge.size()]:std::bit_cast<unsigned>(float(int(variation+i*7)-300)*.125f));
+        putf(settings+76,float(int(variation%17)-8)*.25f);
+        const auto initial=c;std::array<unsigned char,368> source,expected;
+        std::memcpy(source.data(),PS2_RAM+objects,source.size());raw(c,0x16badc,0);
+        std::memcpy(expected.data(),PS2_RAM+objects,expected.size());const auto original=c;
+        c=initial;std::memcpy(PS2_RAM+objects,source.data(),source.size());native(c,0x16badc,0);
+        check(!std::memcmp(expected.data(),PS2_RAM+objects,expected.size()),"native particle update changed source state");
+        check(c.pc==returned && c.budget==original.budget,"native particle update changed timing or return");
+        check(c.fcr31==original.fcr31 && !std::memcmp(c.f,original.f,sizeof c.f),"native particle update changed FPU state");
+        check(!std::memcmp(&c.vu0,&initial.vu0,sizeof c.vu0),"native particle update touched VU0");
+        for(unsigned i=16;i<24;++i)check(c.r[i].d[0]==initial.r[i].d[0],"particle update changed preserved registers");
+    }
+}
 void geometry_case() {
     for(unsigned count:{1u,2u,5u,84u,85u,90u})for(unsigned variation:{0u,1u,2u,4u,8u,16u,32u,64u,128u})compare(count,variation,0);
 }
@@ -346,7 +371,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string action=argv[2];
-        if(action=="rotations")rotations_case();else if(action=="geometry")geometry_case();else if(action=="temporal")temporal_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
+        if(action=="rotations")rotations_case();else if(action=="update")update_case();else if(action=="geometry")geometry_case();else if(action=="temporal")temporal_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
         else if(action=="suspend")suspend_case();else if(action=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s (count=%u variation=%u kind=%u native=%u)\n",error.what(),active_count,active_variation,active_kind,unsigned(native_mode));return 1;}

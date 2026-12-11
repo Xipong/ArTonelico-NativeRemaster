@@ -34,6 +34,6 @@ def strips(tmp_path_factory):
     return build_probe(binary, elf, Path(__file__).with_name('native_animated_strip_cpu.cpp'), timeout=180)
 
 
-@pytest.mark.parametrize('case',['geometry','retained','resources','suspend','guards','rotations','temporal'])
+@pytest.mark.parametrize('case',['geometry','retained','resources','suspend','guards','rotations','temporal','update'])
 def test_native_animated_strip(strips,case):
     check_case(strips, case, timeout=60)
