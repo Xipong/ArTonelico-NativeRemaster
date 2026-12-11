@@ -98,9 +98,9 @@ int main(int argc,char **argv) try {
         geometry->revision=1;geometry->count=table->size();geometry->topology=scene_source::WorldTopology::triangles;
         item.source.geometry=std::move(geometry);recipes.push_back(std::move(item));
     }
-    const auto cpu_time=[] {
+    const auto cpu_time=[](clockid_t clock=CLOCK_THREAD_CPUTIME_ID) {
         timespec stamp{};
-        need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"rigid recording CPU clock");
+        need(clock_gettime(clock,&stamp)==0,"rigid recording CPU clock");
         return std::uint64_t(stamp.tv_sec)*1'000'000'000u+std::uint64_t(stamp.tv_nsec);
     };
     unsigned source_frame=1;
@@ -111,9 +111,11 @@ int main(int argc,char **argv) try {
         if(!affine) {model->camera[0][3]=.00017f;model->camera[1][3]=-.00006f;}
         model->camera[3][0]=float(phase)*.0625f;model->camera[3][1]=float(phase)*.09375f;
         const auto prepared_before=prepared_vertex_draws;
+        const auto drawn_before=paired_repeat_draws;
         const auto passes_before=world_passes,color_copies_before=world_color_copies,depth_copies_before=world_depth_copies;
         sealed_bytes=sealed_pages=0;measure_world=true;
-        draw_sizes.clear();captured_prepared_sizes=&draw_sizes;
+        draw_sizes.clear();captured_world_sizes=&draw_sizes;
+        const auto process_cpu=cpu_time(CLOCK_PROCESS_CPUTIME_ID);
         const auto cpu=cpu_time();const auto begin=std::chrono::steady_clock::now();
         for(std::size_t i=0;i<recipes.size();++i) {
             auto &item=recipes[reversed ? recipes.size()-1-i : i];
@@ -124,24 +126,26 @@ int main(int argc,char **argv) try {
         const auto recorded=std::chrono::steady_clock::now();const auto cpu_recorded=cpu_time();
         submit(encoder);
         const auto submitted=std::chrono::steady_clock::now();const auto cpu_submitted=cpu_time();
-        fence();measure_world=false;captured_prepared_sizes=nullptr;
+        fence();measure_world=false;captured_world_sizes=nullptr;
         const auto complete=std::chrono::steady_clock::now();
+        const auto process_completed=cpu_time(CLOCK_PROCESS_CPUTIME_ID);
         if(program==6) {
             for(unsigned material=0;material<expected_materials.size();++material)
-                need((prepared_vertex_draws[material]>prepared_before[material])==bool(expected_materials[material]),
-                     "rigid workload executes each selected opaque/coverage/signed prepared material");
+                need((paired_repeat_draws[material]>drawn_before[material])==bool(expected_materials[material]),
+                     "rigid workload executes each selected opaque/coverage/signed material");
             need(std::accumulate(draw_sizes.begin(),draw_sizes.end(),0u)==meshes*quads*6,
-                 "rigid workload executed every prepared triangle");
+                 "rigid workload executed every source triangle");
         }
         if(timed)std::printf("RIGID_RECORD phase=%u submission=%llu record_us=%.3f record_cpu_us=%.3f "
-            "finish_submit_us=%.3f finish_submit_cpu_us=%.3f complete_us=%.3f sealed_bytes=%llu pages=%u draws=%u coverage=%u signed=%u passes=%u color_copies=%u depth_copies=%u\n",
+            "finish_submit_us=%.3f finish_submit_cpu_us=%.3f complete_us=%.3f sealed_bytes=%llu pages=%u draws=%u coverage=%u signed=%u passes=%u color_copies=%u depth_copies=%u process_cpu_us=%.3f vertices=%u\n",
             phase,(unsigned long long)last_submission,
             std::chrono::duration<double,std::micro>(recorded-begin).count(),double(cpu_recorded-cpu)/1000.,
             std::chrono::duration<double,std::micro>(submitted-recorded).count(),double(cpu_submitted-cpu_recorded)/1000.,
             std::chrono::duration<double,std::micro>(complete-begin).count(),(unsigned long long)sealed_bytes,sealed_pages,
             prepared_vertex_draws[0]-prepared_before[0],prepared_vertex_draws[1]-prepared_before[1],
             prepared_vertex_draws[2]-prepared_before[2],world_passes-passes_before,
-            world_color_copies-color_copies_before,world_depth_copies-depth_copies_before);
+            world_color_copies-color_copies_before,world_depth_copies-depth_copies_before,
+            double(process_completed-process_cpu)/1000.,std::accumulate(draw_sizes.begin(),draw_sizes.end(),0u));
     };
     // Both routes execute identical color, perspective UV and depth inputs.
     // General Model projection supplies the independent device reference.

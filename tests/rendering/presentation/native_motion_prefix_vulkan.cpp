@@ -67,6 +67,7 @@ std::unordered_map<At1VkRenderPipeline,unsigned> opaque_repeat_attachment_masks;
 std::array<unsigned,4> opaque_repeat_attachment_draws{};
 std::array<unsigned,3> paired_repeat_draws{},prepared_vertex_draws{};
 std::vector<unsigned> *captured_prepared_sizes{};
+std::vector<unsigned> *captured_world_sizes{};
 std::unordered_set<At1VkRenderPipeline> prepared_vertex_programs,prepared_vertex_materials;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
 unsigned world_feedback_gathers{},world_stock_feedback_gathers{},world_stock_feedback_draws{};
@@ -693,6 +694,8 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
     world_raster_draws+=measure_world;
     witness_map_feedback_draw(state);
     if (captured_prepared_sizes && state && prepared_vertex_materials.contains(state->pipeline)) captured_prepared_sizes->push_back(vertices);
+    if (captured_world_sizes && state && paired_repeat_modes.contains(state->pipeline))
+        captured_world_sizes->push_back(vertices*instances);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
