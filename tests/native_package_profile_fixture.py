@@ -146,15 +146,14 @@ def install(test, port, project, put, json_put):
         record = {'format': 'synthetic-exporter-' + mode, 'fixture': True,
                   'instrumenter_sha256': port.digest(script),
                   'input': {'elf_sha256': port.RESOURCE_ELF_SHA, 'files': inputs}, 'files': dict(inputs)}
-        if mode in native_plan.PLANNED_STAGES:
-            emitted = {'format': 'at1-native-plan-v1', 'fixture': True,
-                       'elf': {'sha256': port.RESOURCE_ELF_SHA}, 'hooks': {},
-                       'translator_sha256': translator_sha, 'plan_sha256': plan_sha,
-                       'instrumenter_sha256': port.digest(native_producer)}
-            if mode in native_plan.GENERATED_STAGES:
-                record = emitted
-            else:
-                record['native_plan'] = emitted
+        emitted = {'format': 'at1-native-plan-v1', 'fixture': True,
+                   'elf': {'sha256': port.RESOURCE_ELF_SHA}, 'hooks': {},
+                   'translator_sha256': translator_sha, 'plan_sha256': plan_sha,
+                   'instrumenter_sha256': port.digest(native_producer)}
+        if mode in native_plan.GENERATED_STAGES:
+            record = emitted
+        else:
+            record['native_plan'] = emitted
         if mode == 'ui_text':
             modules = build.UI_INSTRUMENTATION_SOURCES
             module_sources = {name: canonical[name] for name in modules}

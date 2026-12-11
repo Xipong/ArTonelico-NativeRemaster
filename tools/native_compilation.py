@@ -55,7 +55,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
         compilation = Compilation(original, provenance, source_inventory(project), origin=raw)
         files, generated = generate_native(selected, original, provenance, elf, translator, entries,
                                            stages=selected, run=run, cache=cache)
-        compilation.files = MappingProxyType(files)
+        compilation.files = files
         for mode in selected:
             if mode in GENERATED_STAGES:
                 compilation.stages[mode] = generated[mode]
@@ -69,8 +69,11 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
                 updated, metadata = transform(compilation.files, elf, **options)
                 return MappingProxyType(updated), metadata
 
+            # Authored effects inspect raw scopes as well as the transformed
+            # units. Identical generated files alone cannot prove those scopes.
+            inputs = provenance['files'] if mode == 'authored_effect' else None
             compilation.files, metadata = (produce() if cache is None else
-                cache.run(mode, compilation.files, produce))
+                cache.run(mode, compilation.files, produce, producer=inputs))
             compilation.stages[mode] = {**metadata, 'native_plan': generated[mode]}
         if {**original, RAW_RECEIPT: raw_proof} != read_inputs(raw):
             raise ValueError('generated input changed during translation')
