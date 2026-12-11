@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_scene_source.hpp"
+#include <bit>
 
 namespace ps2::screen_source {
 struct EffectGeometry;
@@ -28,6 +29,21 @@ struct EffectSample {
         return true;
     }
 };
+
+// The GPU upload key also distinguishes float bit patterns (including -0).
+// Do not compare padding in the source vertex representation.
+inline bool same_effect_upload(const EffectSample &a,const EffectSample &b) noexcept {
+    if(a.count!=b.count)return false;
+    for(unsigned i=0;i<a.count;++i) {
+        const auto &x=a.vertices[i],&y=b.vertices[i];
+        if(x.x!=y.x || x.y!=y.y || x.z!=y.z || x.rgba!=y.rgba ||
+           x.u!=y.u || x.v!=y.v || x.fog!=y.fog ||
+           std::bit_cast<std::uint32_t>(x.s)!=std::bit_cast<std::uint32_t>(y.s) ||
+           std::bit_cast<std::uint32_t>(x.t)!=std::bit_cast<std::uint32_t>(y.t) ||
+           std::bit_cast<std::uint32_t>(x.q)!=std::bit_cast<std::uint32_t>(y.q))return false;
+    }
+    return true;
+}
 
 struct EffectCameraSample {
     EffectSample geometry;

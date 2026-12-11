@@ -151,6 +151,26 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable bool geometry_current{};
     mutable std::size_t world_actions{}; // actual roster, not the frozen Screen plan
     mutable std::size_t effect_actions{};
+    mutable std::vector<std::size_t> effect_ordinals;
+    // One immutable, compact upload for the last selected effect roster.
+    // Key by actual sampled values and the owned compiler, not by time or
+    // a content hash. Other scene animation need not invalidate these bytes.
+    struct EffectUpload {
+        struct Entry {
+            std::size_t action{};
+            std::shared_ptr<const internal::EffectRaster> source;
+            std::uint32_t setup{};
+            screen_source::EffectSample sample;
+            unsigned first{},vertices{};
+            bool matches(const Entry &other) const noexcept {
+                return action==other.action && source==other.source && setup==other.setup &&
+                    screen_source::same_effect_upload(sample,other.sample);
+            }
+        };
+        std::vector<Entry> inputs;
+        Buffer buffer;
+    };
+    mutable std::optional<EffectUpload> effect_upload;
     mutable std::vector<std::uint32_t> topology;
     mutable std::uint64_t static_content_key{};
     // Geometry/material resources are prepared at publication. Visual time
@@ -401,6 +421,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     void actions_changed() {
         paint_owner.lifetime.reset();paint_owner.submitted_output.reset();
         geometry_current=false;
+        effect_upload.reset();effect_ordinals.clear();effect_actions=0;
         fixed_publication.reset();
         fixed_lifetimes=false;
     }

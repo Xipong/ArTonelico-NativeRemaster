@@ -434,9 +434,11 @@ void OwnedScene::prepare_source() const {
     if(geometry_current)return;
     const auto input_vertices=raster_vertices();
     const auto &input_setups=raster_setups();
-    effect_actions=std::count_if(actions.begin(),actions.end(),[](const Action &action) {
-        const auto *draw=std::get_if<Draw>(&action);return draw && bool(draw->run.effect);
-    });
+    effect_ordinals.clear();
+    for(std::size_t i=0;i<actions.size();++i)
+        if(const auto *draw=std::get_if<Draw>(&actions[i]);draw && draw->run.effect)
+            effect_ordinals.push_back(i);
+    effect_actions=effect_ordinals.size();
     // Effects own their exact endpoint vertices separately. Their changing
     // coordinates must not invalidate or reupload the entire static Screen
     // buffer at every game tick. Keep stable slots in the shared chart; the
@@ -824,6 +826,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     actions=source.actions;
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
     world_actions=source.world_actions;effect_actions=source.effect_actions;
+    effect_ordinals=source.effect_ordinals;effect_upload.reset();
     held_vertices.clear(); held_setups.clear(); topology.clear();
     roster_revision=0;
     events_published=false; fixed_lifetimes=true; fixed_publication.reset();

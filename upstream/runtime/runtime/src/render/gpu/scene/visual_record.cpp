@@ -343,11 +343,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const bool sample_effects=effect_actions && (!source_raster || paint);
     std::vector<EffectDrawSample> effect_draws;
     if(sample_effects)effect_draws.reserve(effect_actions);
-    std::vector<Vtx> effect_vertices;
+    EffectUpload pending_effects;
+    if(sample_effects)pending_effects.inputs.reserve(effect_actions);
     std::unordered_map<const screen_source::EffectGeometry *,screen_source::EffectCameraSample> effect_samples;
-    for(std::size_t i=0;sample_effects && i<actions.size();++i) {
-        const auto *draw=std::get_if<Draw>(&actions[i]);
-        if(!draw || !draw->run.effect)continue;
+    if(sample_effects)for(const auto i:effect_ordinals) {
+        const auto *draw=&std::get<Draw>(actions[i]);
         const auto &effect=*draw->run.effect;
         auto [at,inserted]=effect_samples.try_emplace(effect.geometry.get());
         if(inserted) {
@@ -366,20 +366,43 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const bool endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
         if(source_raster && endpoint)continue;
         const auto original=draw->setup_index|(effect.authored_vertices.front().si&0xc0000000u);
-        auto &changed=effect_draws.emplace_back(i,draw->run);
-        changed.run.first_vertex=static_cast<unsigned>(effect_vertices.size());
-        if(endpoint) {
-            effect_vertices.insert(effect_vertices.end(),effect.authored_vertices.begin(),effect.authored_vertices.end());
-            for(auto &vertex:std::span(effect_vertices).subspan(changed.run.first_vertex))vertex.si=original;
-        } else effect.compile_into(sample,original,effect_vertices);
-        changed.run.vertices=static_cast<unsigned>(effect_vertices.size())-changed.run.first_vertex;
-        const bool cells=effect.kind==ScenePrimitive::Kind::line || effect.kind==ScenePrimitive::Kind::point;
-        changed.run.shapes=cells ? changed.run.vertices/6 : unsigned(changed.run.vertices!=0);
-        if(changed.run.look.two_pass)changed.run.counts.assign(changed.run.shapes,cells ? 6 : changed.run.vertices);
+        pending_effects.inputs.push_back({i,draw->run.effect,original,sample});
     }
-    const auto effect_buffer=effect_vertices.empty() ? Buffer{} :
-        upload_scene_range(device,std::as_bytes(std::span(effect_vertices)),At1VkBufferUsage_Vertex);
-    if(!effect_vertices.empty() && !effect_buffer)throw std::runtime_error("Cannot upload sampled effect vertices");
+    const bool retain_upload=!source_raster && sample_effects;
+    const bool reuse_upload=retain_upload && effect_upload &&
+        std::ranges::equal(effect_upload->inputs,pending_effects.inputs,[](const auto &a,const auto &b) {
+            return a.matches(b);
+        });
+    if(!reuse_upload) {
+        std::vector<Vtx> effect_vertices;
+        for(auto &input:pending_effects.inputs) {
+            const auto &effect=*input.source;
+            const auto &sample=input.sample;
+            input.first=static_cast<unsigned>(effect_vertices.size());
+            if(sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count}) {
+                effect_vertices.insert(effect_vertices.end(),effect.authored_vertices.begin(),effect.authored_vertices.end());
+                for(auto &vertex:std::span(effect_vertices).subspan(input.first))vertex.si=input.setup;
+            } else effect.compile_into(sample,input.setup,effect_vertices);
+            input.vertices=static_cast<unsigned>(effect_vertices.size())-input.first;
+        }
+        if(!effect_vertices.empty()) {
+            pending_effects.buffer=upload_scene_range(device,std::as_bytes(std::span(effect_vertices)),At1VkBufferUsage_Vertex);
+            if(!pending_effects.buffer)throw std::runtime_error("Cannot upload sampled effect vertices");
+        }
+        // Never mutate an allocation referenced by an earlier encoder.
+        // The new immutable upload is usable even if recording is abandoned.
+        if(retain_upload)effect_upload=std::move(pending_effects);
+    }
+    const auto &selected_effects=retain_upload ? *effect_upload : pending_effects;
+    const auto effect_buffer=selected_effects.buffer;
+    for(const auto &input:selected_effects.inputs) {
+        auto &changed=effect_draws.emplace_back(input.action,std::get<Draw>(actions[input.action]).run);
+        changed.run.first_vertex=input.first;
+        changed.run.vertices=input.vertices;
+        const bool cells=input.source->kind==ScenePrimitive::Kind::line || input.source->kind==ScenePrimitive::Kind::point;
+        changed.run.shapes=cells ? input.vertices/6 : unsigned(input.vertices!=0);
+        if(changed.run.look.two_pass)changed.run.counts.assign(changed.run.shapes,cells ? 6 : input.vertices);
+    }
     std::size_t next_effect_draw=0;
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
     unsigned authored_depth_deferred=0;

@@ -141,6 +141,26 @@ void changing_attributes_and_static_buffers() {
     need(middle.pixels==render(admit(reference,false),0).pixels,"stationary fading effect preserves exact geometry and samples its color");
 }
 
+void unchanged_effect_upload() {
+    const auto first=source(1,8,0x901),last=source(2,8,0x901);
+    const auto scene=admit(first,true,false,true);
+    const auto before=render(scene,0);
+    need(scene->effect_upload && scene->effect_upload->buffer,"retain the compiled effect vertex allocation");
+    const auto buffer=scene->effect_upload->buffer;
+    // A different output target forces real raster recording. A different
+    // visual time does not imply different vertices of this stationary effect.
+    const auto middle=render(scene,tick/2);
+    need(scene->effect_upload->buffer==buffer && middle.pixels==before.pixels,
+        "an unchanged sampled effect records RGBA/D32 without another vertex upload");
+    const auto next=source(3,32,0x901);
+    const auto changed=render(scene,3*tick/2);
+    need(scene->effect_upload->buffer!=buffer && changed.pixels!=middle.pixels,
+        "new effect coefficients invalidate the upload even for an old retained scene");
+    const auto replacement=scene->effect_upload->buffer;
+    need(render(scene,3*tick/2).pixels==changed.pixels && scene->effect_upload->buffer==replacement,
+        "changed effect upload is immutable and reusable on the next output");
+}
+
 void clipped_endpoint() {
     const auto first=source(1,72,0xbb),last=source(2,24,0xbb);
     const auto scene=admit(first,true);
@@ -225,7 +245,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace
