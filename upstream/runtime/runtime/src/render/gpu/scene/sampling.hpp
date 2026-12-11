@@ -45,7 +45,7 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         const WorldInstance *node{};
         const scene_source::WorldDraw *author{};
         const scene_source::WorldModelState *program{};
-        std::variant<scene_source::Camera,scene_source::WorldSample> value;
+        std::variant<std::monostate,scene_source::Camera,scene_source::WorldSample> value;
         const scene_source::WorldSample *transient_sample{};
         const scene_source::Camera *transient_camera{};
         mutable std::size_t model{absent};

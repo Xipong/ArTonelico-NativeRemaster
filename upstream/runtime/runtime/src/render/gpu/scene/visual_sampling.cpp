@@ -82,7 +82,10 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
     if(selected==&work.transient) {
         if(&sampled.pose!=&value.node->source.object)value.transient_sample=&work.scratch.sampled;
         value.transient_camera=&sampled.camera;
-    } else if(&sampled.pose==&value.node->source.object) value.value=sampled.camera;
+    } else if(&sampled.pose==&value.node->source.object) {
+        if(&sampled.camera==&value.node->source.object.source.camera)value.transient_camera=&sampled.camera;
+        else value.value=sampled.camera;
+    }
     else value.value=work.scratch.sampled;
     value.sampled=true;
     return value;
