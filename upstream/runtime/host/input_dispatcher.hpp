@@ -160,18 +160,13 @@ private:
             if(exclusive)actions|=at1::input::bit(Action::skip_movie);
         }
         if(menu_navigation_) {
-            const auto has=[&](Action action){return (actions&at1::input::bit(action))!=0;};
-            const int x=int(has(Action::right)||has(Action::left_right))-int(has(Action::left)||has(Action::left_left));
-            const int y=int(has(Action::down)||has(Action::left_down))-int(has(Action::up)||has(Action::left_up));
-            std::uint32_t navigation=0;
-            if(x)navigation|=at1::input::bit(x<0?Action::left:Action::right);
-            if(y)navigation|=at1::input::bit(y<0?Action::up:Action::down);
+            const auto navigation=resolved.menu_directions();
             // Install the new owner before releasing the old one so an arrow
             // held across a lease transition never gains a synthetic edge.
             // Overflow resets both owners and the physical snapshot; the
             // desktop actions computed before it must not survive that reset.
             if(!replace(Source::navigation,0,navigation,time,activity)) return false;
-            actions&=~std::uint32_t(15);
+            actions&=~desktop_input::ActionSnapshot::dpad;
         }
         if(!replace(Source::desktop,0,actions,time,activity)) return false;
         return menu_navigation_ || revoke(Source::navigation,0,time);

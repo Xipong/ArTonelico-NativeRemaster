@@ -1,4 +1,4 @@
-#include "../../native/at1_text_renderer.hpp"
+#include "../native_ink_reference.hpp"
 #include "at1_native_ui.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -21,7 +21,7 @@ int main() {
             std::vector<unsigned> words; check(ui::make_glyph_stream(c,words,direct));
             check(!direct);
             ui::Canvas dense{0,0,48,40,std::vector<unsigned>(48*40*density*density),density};
-            check(at1::text_renderer::paint(c.glyphs,c.glyph_opacity,dense));
+            check(ink_reference::paint(c.glyphs,c.glyph_opacity,dense));
             // Independent transport decoder checked against pre-existing CPU
             // painter. at() bounds checks every published offset/reference.
             for(unsigned y=0;y<40*density;++y) for(unsigned x=0;x<48*density;++x) {

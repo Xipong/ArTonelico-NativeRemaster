@@ -229,16 +229,6 @@ struct CanvasTarget {
 // {x24,y24,glyph index}; positions are fixed24 logical pixels, never rounded
 // glyph origins. A deduplicated 24px/96px alpha4 glyph uses 72/1152 words.
 // Offsets are relative words, never producer pointers. Build before publication.
-// Cheap rejection hint, never an identity or authority: unequal unsampled
-// cells still reach the full byte comparison. No cross-frame cached state.
-inline std::uint64_t high_glyph_hint(const HighGlyph &g) {
-    std::uint64_t h=1469598103934665603ull;
-    for(unsigned at=0;at<g.size();at+=64) {
-        std::uint64_t word;std::memcpy(&word,g.data()+at,sizeof(word));
-        h=(h^word)*1099511628211ull;
-    }
-    return h;
-}
 // Storage words are little-endian packed alpha4. The native source glyph
 // stream and the window painter both consume these very same words.
 inline void append_glyph_words(std::vector<std::uint32_t> &out,const Glyph &glyph) {

@@ -188,10 +188,10 @@ int main(int argc,char **argv) { try {
                 const int x=(160+int(opacity%3))*16+3,y=(100+int(opacity%2))*16+5;
                 const unsigned rgb=(opacity*131u)|(0x42u<<8)|(0x91u<<16);
                 ui::Canvas expected,scratch;
-                check(at1::text_renderer::paint_label(U"アЁA",role,x,y,clip,rgb,
+                check(ink_reference::paint_label(U"アЁA",role,x,y,clip,rgb,
                       role==ui::LabelRole::speaker_name?128:opacity,labels::bundled_label_glyph,expected),"label oracle");
                 if(role==ui::LabelRole::speaker_name)
-                    check(at1::text_renderer::outline_name(expected,clip,opacity),"outline oracle");
+                    check(ink_reference::outline_name(expected,clip,opacity),"outline oracle");
                 const auto *actual=labels::prepare_label(U"アЁA",role,x,y,clip,rgb,opacity,scratch);
                 check(actual && actual->rgba.empty() && actual->ink,"label repainted dense ink");
                 const auto resource=actual->ink;

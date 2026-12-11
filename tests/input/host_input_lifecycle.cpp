@@ -127,6 +127,24 @@ int main() {
 
     assert(pad_mask(SDL_CONTROLLER_BUTTON_A)==8192 && pad_mask(SDL_CONTROLLER_BUTTON_B)==16384);
 
+    // All D-pad and left-stick combinations must agree before and after the
+    // lease transition, including diagonal and opposing bindings.
+    keymap::Config directions;
+    for(int i=0;i<8;++i)directions.inputs[i]={i+1};
+    for(unsigned mask=0;mask<256;++mask) {
+        InputDispatcher navigation;
+        for(int i=0;i<8;++i)if(mask&(1u<<i))navigation.desktop(directions,i+1,true);
+        navigation.set_menu_navigation(directions,true);
+        const auto keys=desktop_input::resolve_actions(directions,desktop_input::Snapshot(mask<<1));
+        const int x=int(bool(mask&0x88))-int(bool(mask&0x44));
+        const int y=int(bool(mask&0x22))-int(bool(mask&0x11));
+        const auto expected=(x>0?32:x<0?128:0)|(y>0?64:y<0?16:0);
+        assert(menu_keyboard_buttons(keys)==expected);
+        assert(at1::input::source_buttons(navigation.held(Source::navigation,0))==expected);
+        navigation.set_menu_navigation(directions,false);
+        assert(!navigation.held(Source::navigation,0) && navigation.held(Source::desktop,0)==mask);
+    }
+
     SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");
     assert(SDL_Init(SDL_INIT_VIDEO)==0);
     auto *window=SDL_CreateWindow("NO GAME pointer lifecycle",0,0,960,720,0);

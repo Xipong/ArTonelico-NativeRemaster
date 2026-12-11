@@ -826,20 +826,30 @@ bool draw_pc_row(std::u32string_view text,int left,int right,int y,at1::native_u
     namespace ui = at1::native_ui;
     // Selection is the original purple plate, not an ASCII caret. Align
     // values against a common inset; action rows have no fake setting value.
-    text.remove_prefix(2); // validated by pc_line
+    if(text.size()<2)return false;
+    text.remove_prefix(2);
     const auto split = text.find(U": ");
-    std::vector<ui::Quad> name, value;
-    if (!::at1::text_renderer::line(text.substr(0,split),0,y,raster,name)) return false;
-    const auto name_width = run_right24(name);
-    if (!name_width) return false;
-    if (split != text.npos && !::at1::text_renderer::line(text.substr(split+2),0,y,raster,value)) return false;
-    const auto value_width = run_right24(value);
-    if (split != text.npos && !value_width) return false;
-    if (name_width + (value_width ? 10*24 + value_width : 0) > (right-left)*24) return false;
-    // Right-align visible ink, keeping the same scale/pen for every value.
-    const auto name_x = value_width ? left*24 : ((left+right)*24-name_width)/2;
-    for (auto &q : name) { ui::position24(q,ui::origin24(q)+name_x); out.push_back(std::move(q)); }
-    for (auto &q : value) { ui::position24(q,ui::origin24(q)+right*24-value_width); out.push_back(std::move(q)); }
+    // Append both runs to the page allocation. Only publish the row after
+    // both widths pass, so an overlong edit can retry without stale glyphs.
+    const auto start=out.size();
+    struct PendingRow {
+        std::vector<ui::Quad> &glyphs;
+        std::size_t first;
+        bool accepted{};
+        ~PendingRow() {if(!accepted)glyphs.resize(first);}
+    } row{out,start};
+    if (!::at1::text_renderer::line(text.substr(0,split),0,y,raster,out)) return false;
+    const auto name_width=run_right24(std::span(out).subspan(start));
+    if(!name_width)return false;
+    const auto middle=out.size();
+    if(split!=text.npos && !::at1::text_renderer::line(text.substr(split+2),0,y,raster,out))return false;
+    const auto value_width=run_right24(std::span(out).subspan(middle));
+    if(split!=text.npos && !value_width)return false;
+    if(name_width+(value_width?10*24+value_width:0)>(right-left)*24)return false;
+    const auto name_x=value_width?left*24:((left+right)*24-name_width)/2;
+    for(auto &q:std::span(out).subspan(start,middle-start))ui::position24(q,ui::origin24(q)+name_x);
+    for(auto &q:std::span(out).subspan(middle))ui::position24(q,ui::origin24(q)+right*24-value_width);
+    row.accepted=true;
     return true;
 }
 }
@@ -1193,7 +1203,11 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
     ui::Canvas canvas{origin_x,origin_y+canvas_y,wide_child ? wide_child_canvas_width : child_canvas_width,
                       is_root ? entry_plate.y+entry_plate.height : canvas_height,{},2};
     canvas.visual_owner={ui::VisualProducer::system_menu,owner,is_root ? 0u : 1u};
-    std::vector<ui::Quad> quads;
+    auto &quads=canvas.glyphs;
+    const auto &model=prepared->model;
+    auto glyph_budget=is_root?model.entry.size():model.title.size()+model.note.size();
+    if(!is_root)for(const auto &row:model.rows)glyph_budget+=row.size();
+    quads.reserve(glyph_budget);
     const auto &language=prepared->language;
     const bool japanese = capture_view.japanese;
     const auto page_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
@@ -1209,11 +1223,10 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
         const unsigned i=is_root?entry_index:slot;
         const auto style = text_style(i,b,wide_child);
         const int x = style.x, y = style.y - canvas_y;
-        std::u32string text;
         const bool row = style.role==TextRole::row;
         if(row && i-1>=layout.count)continue;
         auto raster=page_raster;
-        const auto draw_line = [&] {
+        const auto draw_line = [&](std::u32string_view text) {
             switch (style.role) {
             case TextRole::help:
                 return draw_pc_help(text,x,y,int(help_plate(b,wide_child).width-2*b.pc_help[2]),raster,quads);
@@ -1228,16 +1241,17 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
             }
             return false;
         };
-        text=::at1::pc_settings::line(prepared->model,i);
+        const auto &text=::at1::pc_settings::line(model,i);
         if (japanese && language && std::any_of(text.begin(),text.end(),[](char32_t ch){return ch>=0x0400 && ch<=0x04ff;}))
             raster=pc_edit_tile;
-        if (!draw_line()) {
+        if (!draw_line(text)) {
             if (!language) return refuse(8);
             // An edited line can exceed its pixel budget even with 30 glyphs.
             // Retry the built-in line with the same page-wide face.
-            if (!::at1::pc_settings::localized_line(i, prepared->model, text, nullptr, japanese)) return refuse(8);
+            std::u32string builtin;
+            if (!::at1::pc_settings::localized_line(i,model,builtin,nullptr,japanese)) return refuse(8);
             raster=page_raster;
-            if (!draw_line()) return refuse(8);
+            if (!draw_line(builtin)) return refuse(8);
         }
         if (is_root || row) {
             auto &box=pointer.bounds[is_root?0:i-1];
@@ -1256,7 +1270,6 @@ int draw_native_list_impl(Cpu &c, const PageBinding &b, ChromeLoadRequest *cold)
     }
     if (read<std::uint32_t>(list)!=list || read<std::uint32_t>(list+widget_bytes) || read<std::uint8_t>(b.fade)>128) return refuse(9);
 
-    canvas.glyphs = std::move(quads);
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
     canvas.glyph_mode = true;
     if(ui::high_glyphs(canvas)) canvas.raster_scale=4;

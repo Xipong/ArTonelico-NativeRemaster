@@ -1,4 +1,4 @@
-#include "../../native/at1_text_renderer.hpp"
+#include "../native_ink_reference.hpp"
 #include "../fixtures/system_value_font_boundary.hpp"
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
@@ -67,6 +67,25 @@ int main(int argc, char **argv) {
   try {
     namespace page = ps2::at1_system_menu;
     namespace ui = at1::native_ui;
+    // A failed value cannot leave its name in the page before retry.
+    {
+        std::vector<ui::Quad> rows;
+        check(page::draw_pc_row(U"  A",0,200,12,raster,rows) && rows.size()==1);
+        const auto first=ui::origin24(rows[0]);
+        const auto missing=+[](char32_t c,ui::Glyph &out) {
+            if(c==U'!')throw std::bad_alloc();
+            return c!=U'?' && raster(c,out);
+        };
+        check(!page::draw_pc_row(U"  B: C?",0,200,27,missing,rows));
+        check(!page::draw_pc_row(U"  B: C",0,4,27,missing,rows));
+        try {
+            page::draw_pc_row(U"  B: C!",0,200,27,missing,rows);
+            check(false);
+        } catch(const std::bad_alloc &) {}
+        check(rows.size()==1 && ui::origin24(rows[0])==first);
+        check(page::draw_pc_row(U"  B: C",0,200,27,raster,rows) && rows.size()==3);
+        check(rows[1].y==27 && rows[2].y==27 && ui::origin24(rows[1])<ui::origin24(rows[2]));
+    }
     constexpr unsigned owner = 0x10000, sp = 0x20000, context = 0x21000;
     page::PageBinding b{};
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
@@ -156,7 +175,7 @@ int main(int argc, char **argv) {
     auto rasterize_capture = [&] {
         auto q = captured.glyphs; auto opacity = captured.glyph_opacity;
         captured.glyph_mode=false; captured.glyphs.clear(); captured.rgba.resize(captured.width*captured.height*4);
-        if (!at1::text_renderer::paint(q,opacity,captured)) throw std::runtime_error("glyph oracle");
+        if (!ink_reference::paint(q,opacity,captured)) throw std::runtime_error("glyph oracle");
     };
     rasterize_capture();
     check(std::any_of(captured.rgba.begin(), captured.rgba.end(), [](auto p) { return p >> 24; }));
@@ -172,7 +191,7 @@ int main(int argc, char **argv) {
     check(original_bounds);
     std::vector<ui::Quad> q; check(at1::text_renderer::line(U"A", 12, 6, raster, q));
     ui::Canvas old{179, 52, 432, 268, std::vector<std::uint32_t>(432 * 268)};
-    check(at1::text_renderer::paint(q, 128, old));
+    check(ink_reference::paint(q, 128, old));
     check(std::none_of(old.rgba.begin(), old.rgba.end(), [](auto p) { return p >> 24; }));
     accept = false; c.r[4].d[0] = 0xbad;
     refused=false;const auto before_refusal=c;
