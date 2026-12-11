@@ -163,7 +163,7 @@ std::shared_ptr<const OwnedScene::CanvasEvents> OwnedScene::canvas_event(
 
 namespace {
 std::shared_ptr<const OwnedScene::HseMorphFrames> prepare_hse_morph(
-        const std::shared_ptr<const WorldInstance> &old,const std::shared_ptr<const WorldInstance> &next) {
+        const std::shared_ptr<const WorldInstance> &old,const std::shared_ptr<const WorldInstance> &next) try {
     if(!LV.ctx.device || !old || !next ||
        !old->material || old->material!=next->material || old->mesh!=next->mesh ||
        old->sampled_surface || next->sampled_surface || old->texture || next->texture)return {};
@@ -202,20 +202,15 @@ std::shared_ptr<const OwnedScene::HseMorphFrames> prepare_hse_morph(
         std::rotate(found,found+1,cache.end());
     } else {
         SceneWork::HseMorphEntry entry{key,{},{}};
-        try {
-            const auto decoded=native_image::decode(*image.images[0],image.palette.get(),
-                std::uint64_t(image.texa&255u)|(std::uint64_t((image.texa>>8)&255u)<<32),
-                image.aem,image.width,image.height,image.palette_format,image.palette_first);
-            if(decoded)if(auto atlas=::at1::hse_morph::prepare(*decoded,image.width,image.height,*ca,*cb)) {
-                auto texture=make_sampled_texture(LV.ctx.device,At1VkTextureFormat_RGBA8Unorm,image.width,image.height,1);
-                upload_sampled_texture(LV.ctx.device,texture->texture,0,image.width,image.height,atlas->words);
-                texture->alpha=pc_material::alpha_range(atlas->words,&texture->binary_level_zero);
-                texture->bytes=atlas->words.size()*sizeof(std::uint32_t);
-                entry.texture=std::move(texture);entry.origin=atlas->origin;
-            }
-        } catch(const std::exception &) {
-            // The optional experiment never makes an original cel fail
-            // admission solely because a generated image could not exist.
+        const auto decoded=native_image::decode(*image.images[0],image.palette.get(),
+            std::uint64_t(image.texa&255u)|(std::uint64_t((image.texa>>8)&255u)<<32),
+            image.aem,image.width,image.height,image.palette_format,image.palette_first);
+        if(decoded)if(auto atlas=::at1::hse_morph::prepare(*decoded,image.width,image.height,*ca,*cb)) {
+            auto texture=make_sampled_texture(LV.ctx.device,At1VkTextureFormat_RGBA8Unorm,image.width,image.height,1);
+            upload_sampled_texture(LV.ctx.device,texture->texture,0,image.width,image.height,atlas->words);
+            texture->alpha=pc_material::alpha_range(atlas->words,&texture->binary_level_zero);
+            texture->bytes=atlas->words.size()*sizeof(std::uint32_t);
+            entry.texture=std::move(texture);entry.origin=atlas->origin;
         }
         if(cache.size()>=32)cache.erase(cache.begin());
         cache.push_back(std::move(entry));
@@ -232,6 +227,12 @@ std::shared_ptr<const OwnedScene::HseMorphFrames> prepare_hse_morph(
         (*frames)[phase]=std::move(frame);
     }
     return frames;
+} catch(const std::exception &) {
+    // Optional derived art must not abort the original publication when a
+    // texture, upload, cache entry or frame wrapper cannot be allocated.
+    // Resource failure does not certify incompatible art: no empty entry is
+    // inserted, while an already completed atlas remains reusable on retry.
+    return {};
 }
 } // namespace
 

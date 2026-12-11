@@ -81,7 +81,28 @@ LimitedWorldCaps limited_world_caps{};
 At1VkDevice retiring_fixture_device{};
 At1VkResourceCounts retired_fixture_resources{};
 unsigned observed_device_releases{};
+enum class HseAtlasFailure { none, allocate, upload };
+HseAtlasFailure hse_atlas_failure{};
 
+}
+
+extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
+extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
+    if(hse_atlas_failure==HseAtlasFailure::allocate) {
+        hse_atlas_failure=HseAtlasFailure::none;
+        return nullptr;
+    }
+    return __real_at1VkDeviceCreateTexture(device,desc);
+}
+extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice,const At1VkTexelCopyTextureInfo *,const void *,
+    std::size_t,const At1VkTexelCopyBufferLayout *,const At1VkExtent3D *);
+extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device,const At1VkTexelCopyTextureInfo *destination,
+        const void *data,std::size_t size,const At1VkTexelCopyBufferLayout *layout,const At1VkExtent3D *extent) {
+    if(hse_atlas_failure==HseAtlasFailure::upload) {
+        hse_atlas_failure=HseAtlasFailure::none;
+        return false;
+    }
+    return __real_at1VkUploadTexture(device,destination,data,size,layout,extent);
 }
 
 extern "C" void __real_at1VkDeviceRelease(At1VkDevice);

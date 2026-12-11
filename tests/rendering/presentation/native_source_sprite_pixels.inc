@@ -268,6 +268,23 @@ static void hse_chart_events() {
     need(repeated.resources && repeated.resources->morph &&
          (*repeated.resources->morph)[0]->texture==frames[0]->texture,
          "repeat cel transition reuses the already uploaded atlas");
+    unsigned attempt=0;
+    for(const auto failure:{HseAtlasFailure::allocate,HseAtlasFailure::upload}) {
+        LV.hse_morph_atlases.clear();
+        const auto start=7000+4000*attempt;
+        hse_atlas_failure=failure;
+        const auto refused=morph_pair(103+2*attempt,start);
+        need(hse_atlas_failure==HseAtlasFailure::none && refused.resources && !refused.resources->morph,
+             "failed generated atlas preserves the authored transition");
+        need(LV.hse_morph_atlases.empty(),"temporary atlas failure must not become a permanent art refusal");
+        const auto retried=morph_pair(104+2*attempt,start+2000);
+        need(retried.resources && retried.resources->morph,
+             "the same cel pair retries after texture allocation or upload recovers");
+        visual_state::SceneSampleScope smooth(nullptr,false,{}, {},start+500,visual_state::SceneHistory::visual,true);
+        need(&refused.resource_at(start+500)==refused.resources->previous->value.get(),
+             "retry preserves the original selected cel in an older publication");
+        ++attempt;
+    }
     need(atlas_source->images[0]->pixels==pixels && pixels->packed[(2+1)*64+2+1]==1,
          "synthesis never modifies source pixels");
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
