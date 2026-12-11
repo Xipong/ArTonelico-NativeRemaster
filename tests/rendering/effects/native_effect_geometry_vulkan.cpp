@@ -317,7 +317,7 @@ void gpu_camera_retains_local_vertices() {
         return;
     }
     need(first_stats.effect_camera_shapes==draws.size() && first_stats.effect_camera_groups==1 &&
-         first_stats.effect_camera_bytes==sizeof(scene_source::Matrix),
+         first_stats.effect_camera_bytes==sizeof(EffectCameraUniform),
          "moving camera admits a compatible group with one shared matrix");
     const auto page=scene->effect_upload->pages.front();
     need(scene->reuse_recording(*scene,*first.target,1000000).has_value(),
@@ -326,7 +326,7 @@ void gpu_camera_retains_local_vertices() {
         OwnedScene::RasterStats stats{};
         const auto actual=render(scene,time,&stats);
         need(scene->effect_upload->pages.front()==page && !stats.effect_upload_bytes &&
-             stats.effect_camera_shapes==draws.size() && stats.effect_camera_bytes==sizeof(scene_source::Matrix),
+             stats.effect_camera_shapes==draws.size() && stats.effect_camera_bytes==sizeof(EffectCameraUniform),
              "a new camera sample retains local vertices and uploads only the shared matrix");
         auto expected=draws;
         for(auto &draw:expected) {
@@ -335,6 +335,43 @@ void gpu_camera_retains_local_vertices() {
         }
         need(actual.pixels!=first.pixels && actual.pixels==render(admit_many(expected,false,false,false,6),0).pixels,
             "resident camera projection agrees with canonical host projection in RGBA/D32");
+    }
+}
+
+void gpu_camera_retains_moving_keys() {
+    constexpr std::int64_t duration=4000000;
+    const auto a=camera(0,1,0),b=camera(duration,2,6);
+    auto state=std::make_shared<scene_source::VisualWorldState>();
+    state->time=b.time;state->camera=std::make_shared<const visual_state::CameraCurve>(a,b,false);
+    std::vector<Draw> first,last;
+    for(unsigned i=0;i<4;++i) {
+        auto x=source(1,20.f+float(i),0x1400+i,8,0,0x40506070u,0,duration,1.f,true);
+        auto y=source(2,26.f+float(i),0x1400+i,12,4,0x90a0b0c0u,0,duration,2.f,true);
+        // Publish the actual camera-bound key pair once, with its source
+        // lifetime and matching authored local points.
+        auto from=*x.effect_geometry,to=*y.effect_geometry;
+        from.owner=to.owner=0x1500+i;
+        from.camera=to.camera=state;from.source_camera=to.source_camera=a;
+        publish_effect_geometry(x,std::move(from));publish_effect_geometry(y,std::move(to));
+        first.push_back(std::move(x));last.push_back(std::move(y));
+    }
+    const auto scene=admit_many(first,true,false,false,6);
+    OwnedScene::RasterStats initial{};
+    const auto start=render(scene,1234567,&initial);
+    if(!g_gpu.effect_projection_module)return;
+    need(initial.effect_camera_shapes==first.size() && initial.effect_camera_groups==1,
+        "moving local key pairs share a resident camera projection group");
+    const auto page=scene->effect_upload->pages.front();
+    for(std::int64_t time:{2345678,3456789,4000000}) {
+        OwnedScene::RasterStats stats{};
+        const auto actual=render(scene,time,&stats);
+        need(scene->effect_upload->pages.front()==page && !stats.effect_upload_bytes &&
+             stats.effect_camera_shapes==first.size() && stats.effect_camera_bytes==sizeof(EffectCameraUniform),
+             "non-dyadic local motion and a moving camera retain both source keys");
+        auto expected=first;
+        for(auto &draw:expected)draw.vertices=sample_effect(*draw.effect_geometry,time).vertices;
+        need(actual.pixels!=start.pixels && actual.pixels==render(admit_many(expected,false,false,false,6),0).pixels,
+            "resident moving geometry and camera match the canonical host sample");
     }
 }
 
@@ -548,7 +585,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_retains_local_vertices();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_retains_local_vertices();gpu_camera_retains_moving_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

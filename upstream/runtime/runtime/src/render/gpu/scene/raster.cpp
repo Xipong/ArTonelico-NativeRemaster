@@ -808,7 +808,9 @@ bool build_layouts(Context &c) {
     if (!G.render_module) return false;
     G.raster_utility_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterUtility);
     if(!G.raster_utility_module) return false;
-    if(g_native_color_state && at1VkDeviceHasFeature(c.device,At1VkFeatureName_ExactEffectProjection))
+    if(const auto *disable=std::getenv("AT1_GPU_EFFECT_CAMERA");
+       (!disable || std::string_view(disable)!="0") && g_native_color_state &&
+       at1VkDeviceHasFeature(c.device,At1VkFeatureName_ExactEffectProjection))
         G.effect_projection_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_EffectProjection);
     if (G.local_color_pl) {
         G.local_color_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_Ct24Local);

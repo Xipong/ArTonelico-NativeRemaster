@@ -316,6 +316,20 @@ static void shared_effect_points() {
     }
 }
 
+static void effect_lerp_matches_previous_arithmetic() {
+    std::uint32_t random=0xf14a96b3u;
+    const auto next=[&] {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
+    for(unsigned i=0;i<100000;++i) {
+        const auto a=std::ldexp(float(int(next()%65536)-32768),int(next()%40)-20);
+        const auto b=std::ldexp(float(int(next()%65536)-32768),int(next()%40)-20);
+        const auto t=float(next())/float(UINT32_MAX);
+        assert(std::bit_cast<std::uint32_t>(effect_lerp(a,b,t))==
+               std::bit_cast<std::uint32_t>(std::lerp(a,b,t)));
+        const auto ca=next(),cb=next();
+        assert(effect_tint(ca,cb,t)==visual_state::mix_tint(ca,cb,t));
+    }
+}
+
 static void exact_effect_ratio_codes() {
     // Includes ratios exactly on an integer boundary for which the
     // historical binary64 reciprocal product rounds just below it.
@@ -340,6 +354,6 @@ static void exact_effect_ratio_codes() {
 
 int main() {
     local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();shared_projection_matches_original_arithmetic();prepared_effect_projection();exact_effect_phase_coefficients();shared_effect_points();
-    exact_effect_ratio_codes();
+    effect_lerp_matches_previous_arithmetic();exact_effect_ratio_codes();
     std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";
 }

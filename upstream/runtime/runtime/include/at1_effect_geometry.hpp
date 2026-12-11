@@ -203,11 +203,19 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
 // endpoint and its camera provenance even when the channel advances.
 struct EffectCameraInput {
     std::shared_ptr<const EffectSegment> segment;
-    bool before{};
+    bool before{},paired{};
+    float phase{};
     scene_source::Camera camera;
     scene_source::Matrix projector;
     const EffectKey &key(const EffectGeometry &geometry) const noexcept {
         return segment ? (before ? segment->from : segment->to) : geometry;
+    }
+    const EffectKey &first(const EffectGeometry &geometry) const noexcept {return paired ? segment->from : key(geometry);}
+    const EffectKey &last(const EffectGeometry &geometry) const noexcept {return paired ? segment->to : key(geometry);}
+    EffectLocalBounds bounds(const EffectGeometry &geometry) const noexcept {
+        auto value=first(geometry).local_bounds;
+        if(paired)value.include(last(geometry).local_bounds);
+        return value;
     }
 };
 
@@ -220,6 +228,44 @@ inline bool same_effect_camera_vertices(const EffectKey &a,const EffectKey &b) n
         y.vertices[i].x=y.vertices[i].y=y.vertices[i].z=0;
     }
     return same_effect_upload(x,y);
+}
+
+inline bool effect_gpu_key(const EffectKey &key,bool moving) noexcept {
+    if(!key.local_bounds.valid || (moving && !key.local_bounds.moving_safe) ||
+       key.transforms || key.texture!=EffectKey::Texture::literal)return false;
+    for(unsigned i=0;i<key.count;++i) {
+        const auto &v=key.endpoint[i];
+        if(v.u>0xffffffu || v.v>0xffffffu)return false;
+        for(float value:{v.s,v.t,v.q})if(!(moving ? EffectLocalBounds::motion_normal(value) : EffectLocalBounds::normal(value)) ||
+            std::bit_cast<std::uint32_t>(value)==0x80000000u)return false;
+    }
+    return true;
+}
+
+// The original std::lerp contract used by the supported host libraries,
+// spelled out to give the RTE shader the identical noncontracted sequence.
+// Keep the original endpoint shortcuts in the vector/attribute owners.
+inline float effect_lerp(float a,float b,float t) noexcept {
+    if(!std::isfinite(a) || !std::isfinite(b))return std::lerp(a,b,t);
+    if((a<=0.f && b>=0.f) || (a>=0.f && b<=0.f))return t*b+(1.f-t)*a;
+    if(t==1.f)return b;
+    const auto x=a+t*(b-a);
+    return (t>1.f)==(b>a) ? std::max(b,x) : std::min(b,x);
+}
+inline scene_source::Vector effect_mix(const scene_source::Vector &a,const scene_source::Vector &b,float t) noexcept {
+    if(t==0.f || a==b)return a;
+    if(t==1.f)return b;
+    scene_source::Vector value;
+    for(unsigned i=0;i<4;++i)value[i]=effect_lerp(a[i],b[i],t);
+    return value;
+}
+inline std::uint32_t effect_tint(std::uint32_t a,std::uint32_t b,float t) noexcept {
+    if(a==b || t==0.f)return a;
+    if(t==1.f)return b;
+    std::uint32_t value{};
+    for(unsigned shift=0;shift<32;shift+=8)
+        value|=std::uint32_t(std::clamp(std::lround(effect_lerp(float((a>>shift)&255u),float((b>>shift)&255u),t)),0l,255l))<<shift;
+    return value;
 }
 
 inline std::optional<EffectCameraInput> select_effect_camera(const EffectGeometry &geometry,std::int64_t time) {
@@ -236,25 +282,21 @@ inline std::optional<EffectCameraInput> select_effect_camera(const EffectGeometr
         input.segment=*(at==leaves.end() ? leaves.end()-1 : at);
         phase=visual_state::phase(input.segment->begin,input.segment->end,time);
         input.before=phase==0.f;
-        // Stationary local geometry can still have an arbitrary sampled
-        // camera. Varying local positions or literal attributes retain the
-        // ordinary CPU path until their own exact GPU contract is available.
-        if(phase>0.f && phase<1.f &&
-           !same_effect_camera_vertices(input.segment->from,input.segment->to))return {};
+        const auto &a=input.segment->from,&b=input.segment->to;
+        if(!same_effect_camera_vertices(a,b)) {
+            // A common RTE program can sample both original local keys.
+            // Bound the exponent of every nonzero intermediate, including
+            // cancellation during point interpolation, before projection.
+            const bool interior=phase>0.f && phase<1.f;
+            const bool safe_phase=!interior || (phase>=0x1p-25f && 1.f-phase>=0x1p-25f);
+            if(a.count==b.count && a.depth==b.depth && safe_phase &&
+               effect_gpu_key(a,true) && effect_gpu_key(b,true)) {
+                input.paired=true;input.phase=phase;
+            } else if(interior)return {};
+        }
     }
     const auto &key=input.key(geometry);
-    if(!key.camera || key.transforms || key.texture!=EffectKey::Texture::literal || !key.local_bounds.valid)return {};
-    if(phase>0.f && phase<1.f)for(unsigned i=0;i<key.count;++i) {
-        const auto &v=key.endpoint[i];
-        // Constant attributes in std::lerp/lround must retain the exact
-        // literal bits. Signed zero, nonfinite STQ and large integers are
-        // left to the canonical sampler.
-        if(v.u>0xffffffu || v.v>0xffffffu ||
-           !std::isfinite(v.s) || !std::isfinite(v.t) || !std::isfinite(v.q) ||
-           std::bit_cast<std::uint32_t>(v.s)==0x80000000u ||
-           std::bit_cast<std::uint32_t>(v.t)==0x80000000u ||
-           std::bit_cast<std::uint32_t>(v.q)==0x80000000u)return {};
-    }
+    if(!key.camera || !effect_gpu_key(key,input.paired))return {};
     input.camera=key.source_camera;
     if(!visual_state::evaluate_camera(input.camera,*key.camera,time) ||
        input.camera.identity!=key.source_camera.identity || input.camera.generation!=key.source_camera.generation)return {};
@@ -359,7 +401,7 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
                 // for this certified phase of the immutable source interval.
                 projected=*coefficient;++sampler->effect_coefficient_points;
             } else {
-                const auto point=interior ? visual_state::mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
+                const auto point=interior ? effect_mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
                 if(program && program->prepared(i)) {
                     projected=program->project(i,point,fixed4);++sampler->effect_prepared_points;
                 } else if(sampler) {
@@ -379,11 +421,11 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         }
         if(interior) {
             const auto &before=a->endpoint[i],&after=b->endpoint[i];
-            out.rgba=visual_state::mix_tint(before.rgba,after.rgba,phase);
-            out.fog=std::uint8_t(std::lround(std::lerp(float(before.fog),float(after.fog),phase)));
-            out.u=std::uint32_t(std::lround(std::lerp(float(before.u),float(after.u),phase)));
-            out.v=std::uint32_t(std::lround(std::lerp(float(before.v),float(after.v),phase)));
-            out.s=std::lerp(before.s,after.s,phase);out.t=std::lerp(before.t,after.t,phase);out.q=std::lerp(before.q,after.q,phase);
+            out.rgba=effect_tint(before.rgba,after.rgba,phase);
+            out.fog=std::uint8_t(std::lround(effect_lerp(float(before.fog),float(after.fog),phase)));
+            out.u=std::uint32_t(std::lround(effect_lerp(float(before.u),float(after.u),phase)));
+            out.v=std::uint32_t(std::lround(effect_lerp(float(before.v),float(after.v),phase)));
+            out.s=effect_lerp(before.s,after.s,phase);out.t=effect_lerp(before.t,after.t,phase);out.q=effect_lerp(before.q,after.q,phase);
         }
         if(reproject && endpoint.texture==EffectKey::Texture::integer_w) {
             const auto w=std::trunc(double(projected.w));

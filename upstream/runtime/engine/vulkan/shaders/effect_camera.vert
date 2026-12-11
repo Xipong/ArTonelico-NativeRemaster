@@ -6,15 +6,38 @@
 // interval certificate excludes nonnormal nonzero arithmetic operands.
 spirv_execution_mode(capabilities=[4467], 4462, 32);
 #include "raster_vertex_output.glsl"
-layout(std430,set=0,binding=1) readonly buffer EffectProjectors { mat4 projectors[]; };
+struct EffectCameraUniform { mat4 projector; vec4 sample_time; };
+layout(std430,set=0,binding=1) readonly buffer EffectProjectors { EffectCameraUniform projectors[]; };
 layout(std140,set=0,binding=2) uniform ScreenView { vec4 view; };
-layout(location=0) in vec4 local_point;
+layout(location=0) in vec4 local_from;
 layout(location=1) in uvec4 chart; // origin XY, X scale units, wide bias
-layout(location=2) in vec4 color;
-layout(location=3) in vec3 st;
-layout(location=4) in float fog;
+layout(location=2) in uvec2 colors;
+layout(location=3) in vec3 st0;
+layout(location=4) in uint fog_keys;
 layout(location=5) in uint setup_index;
-layout(location=6) in uint depth_mode;
+layout(location=6) in uint mode;
+layout(location=7) in vec4 local_to;
+layout(location=8) in vec3 st1;
+
+// Same operation sequence as effect_lerp on the host. The interval
+// certificate excludes overflow and subnormal nonzero intermediates.
+float effect_lerp(float a,float b,float t) {
+    if(t==0.0)return a;
+    if(t==1.0)return b;
+    if((a<=0.0 && b>=0.0)||(a>=0.0 && b<=0.0)) {
+        precise float right=t*b;
+        precise float left=(1.0-t)*a;
+        precise float sum=right+left;
+        return sum;
+    }
+    precise float delta=b-a;
+    precise float value=a+t*delta;
+    return b>a ? min(b,value) : max(b,value);
+}
+uint round_unsigned(float value) {
+    uint whole=uint(value);
+    return whole+uint(value-float(whole)>=0.5);
+}
 
 // Reconstruct the exact legacy binary64 reciprocal without using FP64.
 // Split 2^76 into two integer divisions and round its 53-bit significand.
@@ -53,7 +76,12 @@ uint ratio_code(float x,uint w_bits,uint64_t reciprocal,uint fraction) {
 }
 
 void main() {
-    mat4 m=projectors[uint(gl_InstanceIndex)];
+    EffectCameraUniform sample=projectors[uint(gl_InstanceIndex)];
+    mat4 m=sample.projector;
+    float phase=sample.sample_time.x;
+    vec4 local_point=vec4(effect_lerp(local_from.x,local_to.x,phase),effect_lerp(local_from.y,local_to.y,phase),
+                         effect_lerp(local_from.z,local_to.z,phase),effect_lerp(local_from.w,local_to.w,phase));
+    uint depth_mode=mode&3u;
     precise vec4 clip=m[0]*local_point.x;
     clip=clip+m[1]*local_point.y;
     clip=clip+m[2]*local_point.z;
@@ -70,6 +98,13 @@ void main() {
     precise vec2 position=vec2(logical)*(1.0/64.0);
     precise vec2 p=position/view.xy;
     float depth=float(min(z,0xffffffu))*(1.0/16777216.0);
+    vec4 color;
+    for(uint i=0u;i<4u;++i)
+        color[i]=float(round_unsigned(effect_lerp(float((colors.x>>(8u*i))&255u),
+                                                float((colors.y>>(8u*i))&255u),phase)));
+    vec3 st=vec3(effect_lerp(st0.x,st1.x,phase),effect_lerp(st0.y,st1.y,phase),effect_lerp(st0.z,st1.z,phase));
+    if((mode&4u)!=0u)st=vec3(float(round_unsigned(st.x)),float(round_unsigned(st.y)),1.0);
+    float fog=float(round_unsigned(effect_lerp(float(fog_keys&255u),float(fog_keys>>8u),phase)));
     RasterVertex v=RasterVertex(vec4(p.x*2.0-1.0,1.0-p.y*2.0,depth,1.0),
         color,st,fog,setup_index,depth,0u,0u,vec4(0.0),vec4(0.0),
         vec4(0.0),vec4(0.0),vec4(0.0),vec4(0.0),vec4(0.0));

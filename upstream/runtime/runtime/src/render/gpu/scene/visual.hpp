@@ -114,8 +114,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
 
             bool same_camera_vertices(const Entry &other) const noexcept {
                 return camera && other.camera && source->recipe()==other.source->recipe() &&
-                    screen_source::same_effect_camera_vertices(camera->key(*source->geometry),
-                                                                other.camera->key(*other.source->geometry));
+                    screen_source::same_effect_camera_vertices(camera->first(*source->geometry),
+                                                                other.camera->first(*other.source->geometry)) &&
+                    screen_source::same_effect_camera_vertices(camera->last(*source->geometry),
+                                                                other.camera->last(*other.source->geometry));
             }
 
             bool same_base(const Entry &other) const noexcept {
@@ -142,6 +144,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 if(camera || other.camera)
                     return action==other.action && raster==other.raster && setup==other.setup &&
                         scissor==other.scissor && same_camera_vertices(other) &&
+                        std::bit_cast<std::uint32_t>(camera->phase)==std::bit_cast<std::uint32_t>(other.camera->phase) &&
                         std::bit_cast<std::array<std::uint32_t,16>>(camera->projector)==
                         std::bit_cast<std::array<std::uint32_t,16>>(other.camera->projector);
                 if(action!=other.action || raster!=other.raster || setup!=other.setup ||

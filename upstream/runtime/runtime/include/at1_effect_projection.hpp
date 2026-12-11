@@ -44,17 +44,21 @@ inline EffectProjectedPoint quantize_effect_clip(const scene_source::Vector &cli
 // group of triangles with one projector application to this interval.
 struct EffectLocalBounds {
     scene_source::Vector lo{},hi{};
-    bool valid{};
+    bool valid{},moving_safe{};
     static bool normal(float f) noexcept {
         const auto magnitude=std::abs(f);
         return f==0.f || (magnitude>=0x1p-32f && magnitude<=0x1p32f);
     }
+    static bool motion_normal(float f) noexcept {
+        return f==0.f || (std::abs(f)>=0x1p-16f && std::abs(f)<=0x1p32f);
+    }
     static EffectLocalBounds make(std::span<const scene_source::Vector> points) noexcept {
         EffectLocalBounds result;
         if(points.empty())return result;
-        result.lo=result.hi=points.front();
+        result.lo=result.hi=points.front();result.moving_safe=true;
         for(const auto &point:points)for(unsigned i=0;i<4;++i) {
             if(!normal(point[i]))return {};
+            result.moving_safe&=motion_normal(point[i]);
             result.lo[i]=std::min(result.lo[i],point[i]);
             result.hi[i]=std::max(result.hi[i],point[i]);
         }
@@ -62,18 +66,19 @@ struct EffectLocalBounds {
     }
     void include(const EffectLocalBounds &other) noexcept {
         if(!valid || !other.valid) {valid=false;return;}
+        moving_safe&=other.moving_safe;
         for(unsigned i=0;i<4;++i) {lo[i]=std::min(lo[i],other.lo[i]);hi[i]=std::max(hi[i],other.hi[i]);}
     }
     // Output is a conservative interval in raw 12.4 units. Require every
     // point to stay in the canonical projection's valid domain: the old
     // whole-primitive fallback and camera receipt must never be needed.
-    std::optional<std::array<double,4>> project(const scene_source::Matrix &m,bool fixed4) const noexcept {
-        if(!valid)return {};
+    std::optional<std::array<double,4>> project(const scene_source::Matrix &m,bool fixed4,bool moving=false) const noexcept {
+        if(!valid || (moving && !moving_safe))return {};
         std::array<double,4> lower{},upper{};
         for(unsigned row=0;row<4;++row) {
             double magnitude=0.;
             for(unsigned col=0;col<4;++col) {
-                if(!normal(m[col][row]))return {};
+                if(!(moving ? motion_normal(m[col][row]) : normal(m[col][row])))return {};
                 const auto a=double(m[col][row])*lo[col],b=double(m[col][row])*hi[col];
                 lower[row]+=std::min(a,b);upper[row]+=std::max(a,b);
                 magnitude+=std::max(std::abs(a),std::abs(b));

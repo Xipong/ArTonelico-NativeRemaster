@@ -276,15 +276,17 @@ struct EffectRaster {
     }
     std::array<EffectCameraVertex,3> camera_vertices(const screen_source::EffectCameraInput &camera,
                                                      std::uint32_t setup) const {
-        const auto &key=camera.key(*geometry);
-        const screen_source::EffectSample source{key.endpoint,key.count};
+        const auto &from=camera.first(*geometry),&to=camera.last(*geometry);
+        const screen_source::EffectSample a{from.endpoint,from.count},b{to.endpoint,to.count};
         const std::array chart{std::uint32_t(origin[0]),std::uint32_t(origin[1]),x_scale==1.f ? 4u : 3u,
             x_scale==1.f ? 0u : logical_w*8u};
         std::array<EffectCameraVertex,3> result;
         for(unsigned i=0;i<3;++i) {
-            const auto base=triangle_vertex(source,setup,i);
-            result[i]={key.positions[indices[i]],chart,base.r,base.g,base.b,base.a,
-                base.s,base.t,base.q,base.fog,setup,unsigned(key.depth)};
+            const auto x=triangle_vertex(a,setup,i),y=triangle_vertex(b,setup,i);
+            const auto index=indices[i],color=smooth ? index : indices[2];
+            result[i]={from.positions[index],to.positions[index],chart,{from.endpoint[color].rgba,to.endpoint[color].rgba},
+                {x.s,x.t,x.q},{y.s,y.t,y.q},std::uint32_t(from.endpoint[index].fog)|(std::uint32_t(to.endpoint[index].fog)<<8),
+                setup,unsigned(from.depth)|(unsigned(fixed_uv)<<2)};
         }
         return result;
     }

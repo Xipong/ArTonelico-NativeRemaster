@@ -75,12 +75,18 @@ struct EffectPerspectiveVertex {
 static_assert(sizeof(EffectPerspectiveVertex)==68);
 
 struct EffectCameraVertex {
-    scene_source::Vector local;
+    scene_source::Vector from,to;
     std::array<std::uint32_t,4> chart;
-    float r,g,b,a,s,t,q,fog;
-    std::uint32_t si,depth_mode;
+    std::array<std::uint32_t,2> colors;
+    std::array<float,3> st0,st1;
+    std::uint32_t fog_keys,si,mode;
 };
-static_assert(sizeof(EffectCameraVertex)==72);
+static_assert(sizeof(EffectCameraVertex)==92);
+struct EffectCameraUniform {
+    scene_source::Matrix projector;
+    std::array<float,4> sample;
+};
+static_assert(sizeof(EffectCameraUniform)==80);
 
 // How one setup (one state of the chip's registers) is drawn by the card.
 enum Factor { kZero, kOne, kInvSrcA = 3 };
@@ -420,13 +426,15 @@ inline constexpr At1VkVertexAttribute effect_perspective_attributes[]{
 inline constexpr At1VkVertexBufferLayout effect_perspective_stream{
     At1VkVertexStepMode_Vertex,sizeof(EffectPerspectiveVertex),std::size(effect_perspective_attributes),effect_perspective_attributes};
 inline constexpr At1VkVertexAttribute effect_camera_attributes[]{
-    {At1VkTextureFormat_RGBA32Float,offsetof(EffectCameraVertex,local),0},
+    {At1VkTextureFormat_RGBA32Float,offsetof(EffectCameraVertex,from),0},
     {At1VkTextureFormat_RGBA32Uint,offsetof(EffectCameraVertex,chart),1},
-    {At1VkTextureFormat_RGBA32Float,offsetof(EffectCameraVertex,r),2},
-    {At1VkTextureFormat_RGB32Float,offsetof(EffectCameraVertex,s),3},
-    {At1VkTextureFormat_R32Float,offsetof(EffectCameraVertex,fog),4},
+    {At1VkTextureFormat_RG32Uint,offsetof(EffectCameraVertex,colors),2},
+    {At1VkTextureFormat_RGB32Float,offsetof(EffectCameraVertex,st0),3},
+    {At1VkTextureFormat_R32Uint,offsetof(EffectCameraVertex,fog_keys),4},
     {At1VkTextureFormat_R32Uint,offsetof(EffectCameraVertex,si),5},
-    {At1VkTextureFormat_R32Uint,offsetof(EffectCameraVertex,depth_mode),6},
+    {At1VkTextureFormat_R32Uint,offsetof(EffectCameraVertex,mode),6},
+    {At1VkTextureFormat_RGBA32Float,offsetof(EffectCameraVertex,to),7},
+    {At1VkTextureFormat_RGB32Float,offsetof(EffectCameraVertex,st1),8},
 };
 inline constexpr At1VkVertexBufferLayout effect_camera_stream{
     At1VkVertexStepMode_Vertex,sizeof(EffectCameraVertex),std::size(effect_camera_attributes),effect_camera_attributes};
