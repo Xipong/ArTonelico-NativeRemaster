@@ -831,7 +831,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 continue;
             }
             const auto &node=*observed.node;
-            const auto sample=observed.sample();
+            const auto &sample=observed.sample();
             const auto &program=execution->model(observed);
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {

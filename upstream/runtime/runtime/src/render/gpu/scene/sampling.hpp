@@ -43,14 +43,21 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
     static constexpr auto absent=std::numeric_limits<std::size_t>::max();
     struct WorldValue {
         const WorldInstance *node{};
-        const scene_source::WorldDraw *author{};
-        const scene_source::WorldModelState *program{};
         std::variant<std::monostate,scene_source::Camera,scene_source::WorldSample> value;
-        const scene_source::WorldSample *transient_sample{};
-        const scene_source::Camera *transient_camera{};
+        // The evaluator writes directly into value. Every later consumer
+        // borrows this one view, including the final consume-only suffix.
+        std::optional<SampledWorld> sampled;
         mutable std::size_t model{absent};
-        bool camera_driven{},source_program{},sampled{};
-        SampledWorld sample() const;
+        bool source_program{};
+        WorldValue()=default;
+        WorldValue(WorldValue &&) noexcept;
+        WorldValue(const WorldValue &)=delete;
+        WorldValue &operator=(const WorldValue &)=delete;
+        void clear() noexcept {
+            sampled.reset();value.emplace<std::monostate>();
+            node=nullptr;model=absent;source_program=false;
+        }
+        const SampledWorld &sample() const;
     };
     const OwnedScene &scene;
     const bool physical,authored_samples;
@@ -60,12 +67,12 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         std::vector<std::size_t> world_indices;
         std::vector<WorldValue> worlds;
         std::vector<WorldModelUniform> models;
-        WorldPose scratch;
+        SampledModelCamera model_camera;
         WorldValue transient;
         WorldModelUniform transient_model;
         void clear() noexcept {
             world_indices.clear();worlds.clear();models.clear();
-            scratch={};transient={};
+            model_camera={};transient.clear();
         }
         std::size_t capacity_bytes() const noexcept {
             return world_indices.capacity()*sizeof(std::size_t)+worlds.capacity()*sizeof(WorldValue)+
@@ -129,7 +136,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
-    const auto sample=execution.world(action).sample();
+    const auto &sample=execution.world(action).sample();
     // A culled member contributes no samples to any attachment. The recording
     // shares this exact sampled aperture with the remaining World actions.
     if(room_outside(node.source,sample))return PhysicalWorldOperand{};

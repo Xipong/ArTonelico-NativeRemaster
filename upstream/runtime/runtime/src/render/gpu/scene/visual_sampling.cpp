@@ -8,6 +8,51 @@ namespace {
 // Completed executions return capacity only. Two bounded workspaces cover an
 // output and a nested physical reader; larger transition tapes are released.
 thread_local std::array<std::unique_ptr<OwnedScene::Execution::Storage>,2> sample_storage;
+
+// Select immutable authors before asking for numerical storage. A held
+// author needs no local pose, while a live evaluation is born in its final
+// owner instead of being copied out of a recorder-wide scratch object.
+SampledWorld sample_world_into(const OwnedScene::World &world,const WorldInstance &node,
+        std::int64_t time,bool physical,auto &&pose_destination,auto &&camera_destination) {
+    auto &preparation=node.preparation(physical);
+    const auto &source=node.source.object;
+    if (world.object.get()==&node && !preparation.held_local.has_value() && source.program &&
+        !source.animation && !source.visual && !source.placement_visual && !source.visual_updates &&
+        !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
+        (!source.program->skin || !source.program->skin->animated()))
+        preparation.held_local=true;
+    if(world.object.get()==&node && preparation.held_local.value_or(false)) {
+        const scene_source::Camera *view=&source.source.camera;
+        for(const auto *state:{source.visual.get(),source.placement_visual.get()})if(state) {
+            auto &camera=camera_destination();
+            if(visual_state::evaluate_camera(camera,*state,time)) {view=&camera;break;}
+        }
+        return {source,source,*view};
+    }
+    const auto &current=world.object->source.object;
+    const bool discrete_part=&current!=&source && source.actor_local_revision &&
+        source.actor_local_revision!=current.actor_local_revision;
+    // A selected HSE cel owns its local chart and motion. The current actor
+    // supplies only the parent/camera; ordinary compatible trajectories use
+    // the current numerical author while the instance keeps its resources.
+    const auto &author=discrete_part ? source : current;
+    const auto *parent=discrete_part ? &current : nullptr;
+    auto &pose=pose_destination(author,discrete_part ? current.source.camera : author.source.camera);
+    visual_state::evaluate_into(pose,author,{0,time},parent);
+    SampledWorld result(author,pose,pose.camera,&pose,parent);
+    if(bool(result.program)!=bool(source.program) ||
+       (result.program && result.program->program!=source.program->program))
+        result.program=source.program.get();
+    if(world.object.get()==&node && !preparation.held_local.has_value()) {
+        const auto held=[](const auto &state) {
+            return !state || ((!state->object || state->object->held()) && (!state->actor || state->actor->held()));
+        };
+        preparation.held_local=!source.animation && !source.program && source.space!=scene_source::WorldSpace::particle &&
+            !source.visual_updates && !source.placement_updates && held(source.visual) && held(source.placement_visual) &&
+            equal_raster_bytes(static_cast<const scene_source::WorldPose &>(source),result.pose);
+    }
+    return result;
+}
 }
 
 OwnedScene::Execution::Storage &OwnedScene::Execution::workspace() const {
@@ -41,15 +86,26 @@ OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool 
     sampler->cameras.bind_recording(scene.camera_sources,time);
 }
 
-SampledWorld OwnedScene::Execution::WorldValue::sample() const {
-    if(!node || !author || !sampled)throw std::logic_error("Sampling an unobserved World action");
-    const auto *evaluated=transient_sample ? transient_sample : std::get_if<scene_source::WorldSample>(&value);
-    const scene_source::WorldPose &pose=evaluated ? static_cast<const scene_source::WorldPose &>(*evaluated) :
-        static_cast<const scene_source::WorldPose &>(node->source.object);
-    SampledWorld result(*author,pose,transient_camera ? *transient_camera :
-        evaluated ? evaluated->camera : std::get<scene_source::Camera>(value),evaluated);
-    result.program=program;result.camera_driven=camera_driven;
-    return result;
+OwnedScene::Execution::WorldValue::WorldValue(WorldValue &&other) noexcept
+    :node(other.node),value(std::move(other.value)),model(other.model),source_program(other.source_program) {
+    // Active execution storage reserves its final extent before sampling.
+    // Still keep the owner movable: its view must never retain addresses in
+    // an old payload if the storage policy changes or a value is transferred.
+    if(other.sampled) {
+        const auto &before=*other.sampled;
+        const auto *evaluated=std::get_if<scene_source::WorldSample>(&value);
+        const auto *old_camera=std::get_if<scene_source::Camera>(&other.value);
+        const auto &camera=evaluated ? evaluated->camera :
+            old_camera==&before.camera ? std::get<scene_source::Camera>(value) : before.camera;
+        sampled.emplace(before.author,evaluated ? *evaluated : before.pose,camera,evaluated);
+        sampled->program=before.program;sampled->camera_driven=before.camera_driven;
+    }
+    other.clear();
+}
+
+const SampledWorld &OwnedScene::Execution::WorldValue::sample() const {
+    if(!sampled)throw std::logic_error("Sampling an unobserved World action");
+    return *sampled;
 }
 
 const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_t action,bool sample_pose,bool retain) const {
@@ -69,44 +125,38 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
             selected=&work.worlds.emplace_back();
             ++sampled_work.retained_worlds;
         } else {
-            work.transient={};selected=&work.transient;
+            work.transient.clear();selected=&work.transient;
         }
         if(world.visible(time_ns,authored_samples))selected->node=&world.resource_at(time_ns,authored_samples);
     }
     auto &value=*selected;
     if(!sample_pose || !value.node || value.sampled)return value;
-    const auto sampled=sample_world(work.scratch,world,*value.node,time_ns,physical);
+    value.sampled.emplace(sample_world_into(world,*value.node,time_ns,physical,
+        [&](const auto &author,const auto &camera)->scene_source::WorldSample & {
+            return value.value.emplace<scene_source::WorldSample>(author,camera);
+        },[&]()->scene_source::Camera & {return value.value.emplace<scene_source::Camera>();}));
     ++sampled_work.world_evaluations;
-    value.author=&sampled.author;value.program=sampled.program;value.camera_driven=sampled.camera_driven;
+    const auto &sampled=*value.sampled;
     value.source_program=sampled.program && !sampled.program->uv && &sampled.pose==&value.node->source.object;
-    if(selected==&work.transient) {
-        if(&sampled.pose!=&value.node->source.object)value.transient_sample=&work.scratch.sampled;
-        value.transient_camera=&sampled.camera;
-    } else if(&sampled.pose==&value.node->source.object) {
-        if(&sampled.camera==&value.node->source.object.source.camera)value.transient_camera=&sampled.camera;
-        else value.value=sampled.camera;
-    }
-    else value.value=work.scratch.sampled;
-    value.sampled=true;
     return value;
 }
 
 const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) const {
     ++sampled_work.model_requests;
     static const WorldModelUniform empty{};
-    if(!value.program)return empty;
+    if(!value.sample().program)return empty;
     if(value.source_program)return value.node->program_state;
     auto &work=workspace();
     if(&value==&work.transient) {
         ++sampled_work.model_evaluations;
-        work.transient_model=world_model_uniform(value.sample().model(),time_ns,&work.scratch.model_camera);
+        work.transient_model=world_model_uniform(value.sample().model(),time_ns,&work.model_camera);
         return work.transient_model;
     }
     if(value.model==absent) {
         ++sampled_work.model_evaluations;
         if(work.models.empty())work.models.reserve(scene.actions.size());
         value.model=work.models.size();
-        work.models.push_back(world_model_uniform(value.sample().model(),time_ns,&work.scratch.model_camera));
+        work.models.push_back(world_model_uniform(value.sample().model(),time_ns,&work.model_camera));
     }
     return work.models[value.model];
 }
@@ -132,47 +182,10 @@ bool OwnedScene::Execution::record_over(const ::at1::vulkan_scene::VisualScene &
 
 SampledWorld OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,
         std::int64_t time,bool physical) {
-    auto &preparation=node.preparation(physical);
-    const auto &source=node.source.object;
-    if (world.object.get()==&node && !preparation.held_local.has_value() && source.program &&
-        !source.animation && !source.visual && !source.placement_visual && !source.visual_updates &&
-        !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
-        (!source.program->skin || !source.program->skin->animated()))
-        preparation.held_local=true;
-    if(world.object.get()==&node && preparation.held_local.value_or(false)) {
-        // A held local pose is borrowed from its immutable author. Camera
-        // sampling remains independent and owns no replacement source draw.
-        const scene_source::Camera *view=&source.source.camera;
-        for(const auto *state:{source.visual.get(),source.placement_visual.get()})
-            if(state && visual_state::evaluate_camera(sample.camera,*state,time)) {
-                view=&sample.camera;break;
-            }
-        return {source,source,*view};
-    }
-    const auto &current=world.object->source.object;
-    const bool discrete_part=&current!=&source && source.actor_local_revision &&
-        source.actor_local_revision!=current.actor_local_revision;
-    // A selected HSE cel owns its local chart and motion. The current actor
-    // supplies only the parent/camera; ordinary compatible trajectories use
-    // the current numerical author while the instance keeps its resources.
-    const auto &author=discrete_part ? source : current;
-    const auto *parent=discrete_part ? &current : nullptr;
-    auto &pose=sample.sampled;
-    pose=scene_source::WorldSample(author,discrete_part ? current.source.camera : author.source.camera);
-    visual_state::evaluate_into(pose,author,{0,time},parent);
-    SampledWorld result(author,pose,pose.camera,&pose,parent);
-    if(bool(result.program)!=bool(source.program) ||
-       (result.program && result.program->program!=source.program->program))
-        result.program=source.program.get();
-    if(world.object.get()==&node && !preparation.held_local.has_value()) {
-        const auto held=[](const auto &state) {
-            return !state || ((!state->object || state->object->held()) && (!state->actor || state->actor->held()));
-        };
-        preparation.held_local=!source.animation && !source.program && source.space!=scene_source::WorldSpace::particle &&
-            !source.visual_updates && !source.placement_updates && held(source.visual) && held(source.placement_visual) &&
-            equal_raster_bytes(static_cast<const scene_source::WorldPose &>(source),result.pose);
-    }
-    return result;
+    return sample_world_into(world,node,time,physical,
+        [&](const auto &author,const auto &camera)->scene_source::WorldSample & {
+            return sample.sampled=scene_source::WorldSample(author,camera);
+        },[&]()->scene_source::Camera & {return sample.camera;});
 }
 
 void OwnedScene::WorldSamples::append(const WorldInstance &node,const SampledWorld &sample,
@@ -288,7 +301,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             if(!observed.node) { if(painted.node)return {}; continue; }
             const auto &node=*observed.node;
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
-            const auto sample=execution->world(i).sample();
+            const auto &sample=execution->world(i).sample();
             if(!paint->worlds.matches(painted,sample))return {};
             if(sample.program) {
                 const auto &before=painted.program==WorldSamples::source
