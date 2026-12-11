@@ -414,6 +414,7 @@ struct SceneWork {
         std::array<std::uint32_t,8> material_mips{};
         std::optional<std::array<std::int32_t,4>> material_atlas_cell;
         std::shared_ptr<const scene_source::WorldGeometry> material_geometry;
+        bool material_qmap{},material_authored_chart{};
         Look admission_look;
         std::uint32_t material_projection{};
         bool static_texture{};
