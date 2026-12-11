@@ -251,6 +251,7 @@ using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
 // The ticket becomes immutable when that suffix is uploaded at record finish.
 struct WorldGeometryUpload {
     at1::vulkan::UploadReceipt receipt;
+    std::uint64_t admitted_recording{};
     bool ready{};
 };
 using WorldGeometryTicket=std::shared_ptr<WorldGeometryUpload>;
@@ -335,24 +336,36 @@ extern WorldGeometryPages world_geometry_pages;
 class WorldGeometryReads {
     At1VkEncoder encoder_;
     WorldGeometryReads *parent_,*owner_;
+    std::uint64_t recording_;
     std::vector<WorldGeometryTicket> pending_;
     inline static thread_local WorldGeometryReads *current_{};
+    static void admit(const WorldGeometryTicket &ticket,At1VkEncoder encoder,std::uint64_t recording) {
+        // All meshes in an immutable page suffix share this dependency.
+        // Publishing it once to the encoder is sufficient for every later
+        // draw and UV reader; none needs another native receipt traversal.
+        if(recording && ticket->admitted_recording==recording)return;
+        ticket->receipt.use(encoder);
+        ticket->admitted_recording=recording;
+    }
 public:
     explicit WorldGeometryReads(At1VkEncoder encoder) : encoder_(encoder),parent_(current_),
-        owner_(parent_ && parent_->encoder_==encoder ? parent_->owner_ : this) { current_=this; }
+        owner_(parent_ && parent_->encoder_==encoder ? parent_->owner_ : this),
+        recording_(owner_==this ? at1VkEncoderGetRecordingId(encoder) : owner_->recording_) { current_=this; }
     WorldGeometryReads(const WorldGeometryReads &)=delete;
     WorldGeometryReads &operator=(const WorldGeometryReads &)=delete;
     ~WorldGeometryReads() { current_=parent_; }
     static void use(const WorldGeometryTicket &ticket,At1VkEncoder encoder) {
         if(!ticket)return;
-        if(ticket->ready) { ticket->receipt.use(encoder);return; }
-        if(current_ && current_->encoder_==encoder) {
-            auto &pending=current_->owner_->pending_;
+        auto *owner=current_ && current_->encoder_==encoder ? current_->owner_ : nullptr;
+        const auto recording=owner ? owner->recording_ : at1VkEncoderGetRecordingId(encoder);
+        if(ticket->ready) { admit(ticket,encoder,recording);return; }
+        if(owner) {
+            auto &pending=owner->pending_;
             if(pending.empty() || pending.back()!=ticket)
                 if(std::ranges::find(pending,ticket)==pending.end())pending.push_back(ticket);
         } else {
             world_geometry_pages.flush();
-            ticket->receipt.use(encoder);
+            admit(ticket,encoder,recording);
         }
     }
     void finish() {
@@ -360,7 +373,7 @@ public:
         world_geometry_pages.flush();
         for(const auto &ticket:pending_) {
             if(!ticket->ready)throw std::logic_error("Unpublished World geometry reader");
-            ticket->receipt.use(encoder_);
+            admit(ticket,encoder_,recording_);
         }
         pending_.clear();
     }
