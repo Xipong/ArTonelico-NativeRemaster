@@ -82,6 +82,8 @@ public:
 // GPU residency belongs to an ordered compatible run, not an individual mesh:
 // a changed roster therefore still paints one contiguous range per bucket.
 class PreparedVertexCache {
+    using Index=std::uint16_t;
+    static constexpr Index capacity=1024,bucket_count=256,none=capacity;
 public:
     struct Key {
         scene_source::Matrix chart;
@@ -96,15 +98,50 @@ public:
         Key key{};
         std::shared_ptr<PreparedWorldRows> rows;
         std::size_t retained{};
-        std::uint64_t used{};
+        std::uint64_t used{},hash{};
+        Index hash_previous=none,hash_next=none,previous=none,next=none;
         bool valid{};
     };
 private:
-    static constexpr unsigned ways=4,sets=256;
     static constexpr std::size_t retained_limit=32ull<<20;
     std::unique_ptr<Entry[]> entries_;
+    std::array<Index,bucket_count> buckets_;
+    Index free_{},newest_=none,oldest_=none;
     std::size_t retained_{};
     std::uint64_t serial_{},row_identity_{};
+    static Index bucket(std::uint64_t hash) { return (hash^(hash>>32))%bucket_count; }
+    void unlink_recent(Index index) {
+        auto &entry=entries_[index];
+        if(entry.previous!=none)entries_[entry.previous].next=entry.next;
+        else newest_=entry.next;
+        if(entry.next!=none)entries_[entry.next].previous=entry.previous;
+        else oldest_=entry.previous;
+        entry.previous=entry.next=none;
+    }
+    void link_recent(Index index) {
+        auto &entry=entries_[index];
+        entry.previous=none;entry.next=newest_;
+        if(newest_!=none)entries_[newest_].previous=index;
+        else oldest_=index;
+        newest_=index;
+    }
+    void unlink(Index index) {
+        auto &entry=entries_[index];
+        if(entry.hash_previous!=none)entries_[entry.hash_previous].hash_next=entry.hash_next;
+        else buckets_[bucket(entry.hash)]=entry.hash_next;
+        if(entry.hash_next!=none)entries_[entry.hash_next].hash_previous=entry.hash_previous;
+        entry.hash_previous=entry.hash_next=none;
+        unlink_recent(index);
+    }
+    void discard(Index index) {
+        unlink(index);
+        auto &entry=entries_[index];
+        retained_-=entry.retained;entry=Entry{};
+        entry.hash_next=free_;free_=index;
+    }
+    void touch(Index index) {
+        if(newest_!=index) {unlink_recent(index);link_recent(index);}
+    }
     void evict_resident() {
         auto &pages=LV.world_vertex_pages;
         const auto oldest=std::ranges::min_element(pages.resident,{},&WorldVertexPages::Resident::used);
@@ -116,14 +153,11 @@ private:
         while(!pages.resident.empty() && retained_+pages.run_bytes+pages.resident_bytes>retained_limit)
             evict_resident();
         while(retained_+pages.run_bytes>retained_limit) {
-            Entry *oldest=nullptr;
-            for(unsigned i=0;i<ways*sets;++i)
-                if(entries_[i].retained && (!oldest || entries_[i].used<oldest->used))oldest=&entries_[i];
-            assert(oldest);
-            retained_-=oldest->retained;
-            *oldest=Entry{};
+            assert(oldest_!=none);
+            discard(oldest_);
         }
     }
+
     bool promote(std::size_t slot) {
         auto &pages=LV.world_vertex_pages;
         auto &publication=pages.publications[slot];
@@ -171,25 +205,45 @@ public:
     // A miss returns an entry whose old rows may only be rewritten when no
     // queued run still owns them. The row identity is never reused.
     std::pair<Entry &,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key) {
-        if (!entries_) entries_=std::make_unique<Entry[]>(ways*sets);
+        if (!entries_) {
+            entries_=std::make_unique<Entry[]>(capacity);
+            buckets_.fill(none);
+            for(Index i=0;i<capacity;++i)entries_[i].hash_next=i+1;
+        }
         std::uint64_t hash=(14695981039346656037ull^reinterpret_cast<std::uintptr_t>(mesh.get()))*1099511628211ull;
         std::array<std::uint32_t,sizeof(Key)/4> words;
         std::memcpy(words.data(),&key,sizeof(key));
         for (const auto word:words) hash=(hash^word)*1099511628211ull;
-        auto *set=entries_.get()+((hash^(hash>>32))%sets)*ways;
-        auto *victim=set;
-        for (unsigned i=0;i<ways;++i) {
-            auto &entry=set[i];
-            if (entry.used && entry.key==key && !entry.mesh.owner_before(mesh) && !mesh.owner_before(entry.mesh)) {
-                entry.used=++serial_;
-                return {entry,true};
+        const auto head=bucket(hash);
+        Index index=buckets_[head];
+        for(;index!=none;index=entries_[index].hash_next) {
+            auto &entry=entries_[index];
+            if(entry.hash==hash && entry.key==key && !entry.mesh.owner_before(mesh) && !mesh.owner_before(entry.mesh)) {
+                touch(index);
+                if(entry.used) {
+                    entry.used=++serial_;
+                    return {entry,true};
+                }
+                break; // a previous failed build must retry, not cache failure
             }
-            if (!entry.used || (victim->used && entry.used<victim->used)) victim=&entry;
         }
-        victim->used=0;victim->mesh=mesh;victim->key=key;victim->valid=false;
-        if(!victim->rows || !victim->rows.unique())victim->rows=std::make_shared<PreparedWorldRows>();
-        if(!(victim->rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
-        return {*victim,false};
+        if(index==none) {
+            if(free_!=none) {index=free_;free_=entries_[index].hash_next;}
+            else {index=oldest_;unlink(index);}
+            auto &entry=entries_[index];
+            entry.mesh=mesh;entry.key=key;entry.hash=hash;
+            entry.hash_previous=none;entry.hash_next=buckets_[head];
+            if(entry.hash_next!=none)entries_[entry.hash_next].hash_previous=index;
+            buckets_[head]=index;link_recent(index);
+        }
+        auto &entry=entries_[index];
+        // Keep the slot indexed while filling it, but publish readiness only
+        // in retain(). Allocation/build exceptions therefore leave a retryable
+        // key and never put one slot in both the free and active lists.
+        entry.used=0;entry.valid=false;
+        if(!entry.rows || !entry.rows.unique())entry.rows=std::make_shared<PreparedWorldRows>();
+        if(!(entry.rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
+        return {entry,false};
     }
     // The exact ordered IDs include duplicate meshes. Material bindings and
     // rotating uniform offsets bound a run but do not identify its row bytes.
