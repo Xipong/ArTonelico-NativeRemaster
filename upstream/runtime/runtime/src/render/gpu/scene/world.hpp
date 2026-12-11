@@ -43,15 +43,22 @@ std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
 At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At1VkTextureFormat format,bool snapshot=true);
 
 struct Gen;
+struct OwnedScene;
 enum class DepthAuthority { paired, paired_from_raster, raster, raster_and_raw_ceiling };
 
 constexpr bool raw_depth_pending(DepthAuthority value) noexcept {
     return value==DepthAuthority::raster || value==DepthAuthority::raster_and_raw_ceiling;
 }
 struct SceneDepth {
-    // Deferred banks that own a shared-Z dependency, in source order.
-    // A color-only continuation can remain dirty independently of this list.
-    std::vector<Gen *> pending_banks;
+    // Z owns its immutable recipe independently of any color generation.
+    // A still-dirty color may share one replay with the depth consumer; this
+    // hint never supplies the recipe's lifetime or proves that Z was read.
+    Gen *pending_color{};
+    std::shared_ptr<const OwnedScene> pending_recipe;
+    void clear_pending() {
+        pending_color=nullptr;
+        pending_recipe.reset();
+    }
     std::shared_ptr<const SceneSurfaceValue> saved;
     std::array<SceneCheckpointPlane,2> checkpoint_z;
     bool backdrop_depth_clear{};

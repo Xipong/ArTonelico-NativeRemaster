@@ -133,6 +133,8 @@ SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned
 void prepare_replay_resources(std::uint32_t width,std::uint32_t height);
 Gen *visual_target_planes(const ::at1::vulkan_scene::VisualTarget &) noexcept;
 Gen &ensure_visual_target_planes(const ::at1::vulkan_scene::VisualTarget &);
+Gen &private_source_planes(At1VkEncoder,const Gen &);
+Gen &private_source_color(At1VkEncoder,const OwnedScene &);
 
 bool decodable_of(const std::uint32_t *s);
 

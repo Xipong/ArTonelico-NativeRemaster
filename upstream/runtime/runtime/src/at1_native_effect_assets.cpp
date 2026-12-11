@@ -1,6 +1,5 @@
 #include "at1_native_effect_assets.hpp"
 #include "at1_sha256.hpp"
-#include "../../engine/include/at1/textured_effect_source.hpp"
 #include "ps2/memory.hpp"
 
 #include <algorithm>
@@ -10,13 +9,6 @@ namespace ps2::at1_native_effect_assets {
 namespace {
 constexpr std::size_t tim_size = 66080;
 constexpr std::uint32_t descriptors = 0xadeae0, stride = 0x140, count = 0x1055;
-constexpr std::array<ContentVersion,2> tim2_versions{{
-    {0x52,0x8f,0x7f,0xd3,0x17,0xdc,0xef,0x00,0x03,0xef,0xb9,0x2c,0x82,0xbe,0x4f,0x3a,
-     0x51,0x64,0xfc,0xc1,0xd6,0xd5,0x35,0x74,0x37,0xc2,0xb3,0x47,0x02,0xb4,0xb5,0xbc},
-    {0x56,0x57,0x2a,0x29,0xb6,0x11,0x9f,0x5e,0x29,0x3f,0x25,0x9b,0x9a,0x07,0xce,0x52,
-     0x93,0x7b,0x10,0x3b,0x94,0x5d,0xc8,0xc9,0xfd,0x18,0x9b,0xf8,0x3a,0xcc,0xad,0x56},
-}};
-
 std::optional<ImageId> descriptor_id(std::uint64_t descriptor) noexcept {
     if (descriptor < descriptors || (descriptor - descriptors) % stride) return {};
     const auto id = (descriptor - descriptors) / stride;
@@ -49,9 +41,6 @@ std::uint32_t ram32(std::uint32_t address) noexcept {
     const auto *p = ram_access_range(address,4);
     return p[0] | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
 }
-bool descriptor_ready(std::uint32_t d) noexcept {
-    return ld16(d+0x52)==1;
-}
 bool overlap(std::uint32_t a, std::size_t n, std::uint32_t b, std::size_t m) noexcept {
     return a < b + m && b < a + n;
 }
@@ -81,7 +70,6 @@ std::optional<ImageId> source_id(const Cpu &c, bool tim2) noexcept {
 } // namespace
 
 bool Session::acquire(ImageId id, std::span<const std::uint8_t> source) noexcept {
-    rgba_.erase(id.value);
     try {
         if (source.size() == tim_size) {
             const Key key{id, ::at1::identity::sha256(source)};
@@ -100,27 +88,6 @@ bool Session::acquire(ImageId id, std::span<const std::uint8_t> source) noexcept
     return false;
 }
 
-bool Session::acquire_tim2(ImageId id, std::span<const std::uint8_t> source) noexcept {
-    active_.erase(id.value);
-    if (authored_tim2(id) && source.size()==effect_tim2_bytes) {
-        try {
-            const Key key{id, ::at1::identity::sha256(source)};
-            if (auto old=lookup_rgba(id); old && old->key==key) return true;
-            if (next_revision_ && key.version==tim2_versions[id.value-eff1_id]) {
-                if (auto image=::at1::textured_effect_source::decode_tim2_bilinear_material(source,id.value,next_revision_)) {
-                    rgba_.insert_or_assign(id.value,Tim2Binding{{key,std::move(*image)}});
-                    ++next_revision_;
-                    return true;
-                }
-            }
-        } catch (...) {
-            // An unsuccessful replacement cannot keep the previous binding active.
-        }
-    }
-    release(id);
-    return false;
-}
-
 std::optional<Lease> Session::lookup(ImageId id) const noexcept {
     const auto it = active_.find(id.value);
     if (it == active_.end()) return {};
@@ -130,59 +97,8 @@ Image Session::lookup(const Key &key) const noexcept {
     const auto it = active_.find(key.id.value);
     return it != active_.end() && it->second.key == key ? it->second.image : Image{};
 }
-std::optional<RgbaLease> Session::lookup_rgba(ImageId id) const noexcept {
-    const auto it=rgba_.find(id.value);
-    return it==rgba_.end() ? std::optional<RgbaLease>{} : it->second.lease;
-}
-
-std::optional<RgbaLease> Session::resident_tim2(ImageId id) const noexcept {
-    const auto it=rgba_.find(id.value);
-    if (it==rgba_.end() || !it->second.backing) return {};
-    const auto d=descriptors+stride*id.value;
-    if (!descriptor_ready(d) || ram32(d+0x54)!=it->second.backing) return {};
-    return it->second.lease;
-}
-
-void Session::begin_tim2(ImageId id, std::uint32_t source, std::uint32_t sp, std::uint32_t ra) noexcept {
-    // A real reload is another lifetime even when the file and address repeat.
-    release(id);
-    const auto d=descriptors+stride*id.value;
-    if (!authored_tim2(id) || (sp&15) || !ram(sp,4) || ram32(sp)!=effect_tim2_bytes ||
-        (source&15) || !ram(source,effect_tim2_bytes) || overlap(source,effect_tim2_bytes,sp,4) ||
-        overlap(source,effect_tim2_bytes,d,stride) || !acquire_tim2(id,{ram_access_range(source,effect_tim2_bytes),effect_tim2_bytes})) return;
-    auto &entry=rgba_.find(id.value)->second;
-    entry.source=source;
-    entry.caller_sp=sp;
-    entry.caller_ra=ra;
-}
-
-void Session::end_tim2(const Cpu &c) noexcept {
-    // Common parser epilogue (success and error), before the 80-byte frame is popped.
-    const auto sp=c.r[29].d[0];
-    if (!sp || (sp&15) || sp>kRamSize-80) return;
-    const auto saved=static_cast<std::uint32_t>(sp)+72;
-    if (ram32(saved+4)) return;
-    const auto caller=ram32(saved);
-    for (const ImageId id : {ImageId{eff1_id},ImageId{eff2_id}}) {
-        const auto it=rgba_.find(id.value);
-        if (it==rgba_.end()) continue;
-        auto &e=it->second;
-        if (!e.source || sp+80!=e.caller_sp || caller!=e.caller_ra) continue;
-        const auto d=descriptors+stride*id.value;
-        const auto backing=ram32(d+0x54);
-        if (c.r[2].d[0]!=1 || c.r[21].d[0]!=1 || c.r[22].d[0]!=3 || c.r[16].d[0]!=d+stride ||
-            c.r[19].d[0]!=e.source || !descriptor_ready(d) || (backing&15) ||
-            !ram(backing,effect_tim2_bytes) || overlap(backing,effect_tim2_bytes,d,stride) ||
-            ::at1::identity::sha256({ram_access_range(backing,effect_tim2_bytes),effect_tim2_bytes})!=e.lease.key.version) {
-            rgba_.erase(it);
-            continue;
-        }
-        e.backing=backing;
-        e.source=e.caller_sp=e.caller_ra=0;
-    }
-}
-void Session::release(ImageId id) noexcept { active_.erase(id.value); rgba_.erase(id.value); }
-void Session::reset() noexcept { active_.clear(); rgba_.clear(); }
+void Session::release(ImageId id) noexcept { active_.erase(id.value); }
+void Session::reset() noexcept { active_.clear(); }
 Session &session() noexcept { static Session value; return value; }
 
 Image author_image(void *context, std::uint16_t id) noexcept {
@@ -203,11 +119,13 @@ void pre_tim(const Cpu &c) noexcept {
     }
 }
 void foreign_tim(const Cpu &c) noexcept {
+    // Native texture ownership supplies TIM2 materials. A format replacement
+    // must still retire any indexed HSE atlas bound to the same descriptor.
     const auto id=source_id(c,true);
-    if (id) session().begin_tim2(*id,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]);
-    else if (const auto d=descriptor_id(c.r[5].d[0]); d && authored_tim2(*d)) session().release(*d);
+    if (id) session().release(*id);
+    else if (const auto d=descriptor_id(c.r[5].d[0]); d && (d->value==231 || d->value==232))
+        session().release(*d);
 }
-void finish_tim2(const Cpu &c) noexcept { session().end_tim2(c); }
 void retire(const Cpu &c) noexcept {
     const auto id = c.r[4].d[0];
     // The retail teardown ignores reserved descriptors below 7.

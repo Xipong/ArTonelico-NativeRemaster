@@ -37,11 +37,17 @@ std::uint64_t mount{1};
 iop::spu2::NativeStreamInput provider{};
 std::atomic<unsigned> music_reads{};
 std::vector<std::uint8_t> fixture_music;
+std::vector<std::uint8_t> fixture_replacement_music;
 bool gate_music_refill{};
 std::binary_semaphore second_page(0), release_page(0), loop_read(0);
 bool gate_replaced_music{};
 std::atomic<unsigned> replaced_music_reads{};
 std::binary_semaphore replaced_read(0), release_replaced_read(0);
+struct CancelledMusicGate {
+    bool enabled{};
+    std::atomic<unsigned> headers{}, payloads{}, replacement_reads{};
+    std::binary_semaphore header_started{0}, release_header{0}, replacement_started{0};
+} cancelled_music;
 
 void check(bool good, const char *why) {
     if (!good) throw std::runtime_error(why);
@@ -130,7 +136,7 @@ struct MusicReference {
     std::uint32_t loop_start{}, loop_end{};
 
     explicit MusicReference(unsigned cue) {
-        auto encoded = fixture_music;
+        auto encoded = cue == 77 && !fixture_replacement_music.empty() ? fixture_replacement_music : fixture_music;
         if (encoded.empty()) {
             const auto source = installed.open_stream_member(cue);
             check(source.read != nullptr, "fixture lacks installed music cue");
@@ -402,8 +408,21 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
 
 disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
     if (!fixture_music.empty()) {
-        return {::mount, fixture_music.size(), [index](std::uint64_t at, void *memory, std::size_t bytes) {
-            check(at <= fixture_music.size() && bytes <= fixture_music.size() - at, "music extent");
+        const auto *track = index == 77 && !fixture_replacement_music.empty() ? &fixture_replacement_music : &fixture_music;
+        return {::mount, track->size(), [index, track](std::uint64_t at, void *memory, std::size_t bytes) {
+            check(at <= track->size() && bytes <= track->size() - at, "music extent");
+            if (cancelled_music.enabled) {
+                if (index == 120) {
+                    if (!at && cancelled_music.headers.fetch_add(1) == 0) {
+                        cancelled_music.header_started.release();
+                        check(cancelled_music.release_header.try_acquire_for(std::chrono::seconds(5)),
+                              "fixture failed to release cancelled music header");
+                    }
+                    if (at >= 65536) ++cancelled_music.payloads;
+                } else if (index == 77 && cancelled_music.replacement_reads.fetch_add(1) == 0) {
+                    cancelled_music.replacement_started.release();
+                }
+            }
             if (gate_replaced_music && index == 120 && ++replaced_music_reads == 1) {
                 replaced_read.release();
                 check(release_replaced_read.try_acquire_for(std::chrono::seconds(5)),
@@ -414,7 +433,7 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
                 check(release_page.try_acquire_for(std::chrono::seconds(5)), "fixture failed to release music read");
             }
             if (gate_music_refill && music_reads.load() == 2) loop_read.release();
-            std::memcpy(memory, fixture_music.data() + at, bytes);
+            std::memcpy(memory, track->data() + at, bytes);
             ++music_reads;
         }};
     }
@@ -450,6 +469,64 @@ int main(int argc, char **argv) {
             check(replaced_music_reads == 1, "replaced cue continued reading abandoned PCM chunks");
             compare_music(next_music(), reference, music_tick);
             mono::reset();
+            return 0;
+        }
+        if (argc == 4 && std::string_view(argv[1]) == "--cancelled-music") {
+            audio_root = argv[2];
+            const std::string_view transition = argv[3];
+            const bool prefix = transition == "shared-prefix";
+            {
+                std::ifstream track(audio_root / "music.adx", std::ios::binary);
+                fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+                std::ifstream replacement(audio_root / "replacement.adx", std::ios::binary);
+                fixture_replacement_music.assign(std::istreambuf_iterator<char>(replacement), {});
+            }
+            const MusicReference reference(prefix ? 120 : 77);
+            cancelled_music.enabled = true;
+            mono::initialize();
+            if (prefix) prefetch(0, 120, false);
+            start(0, 120);
+            check(cancelled_music.header_started.try_acquire_for(std::chrono::seconds(3)),
+                  "old music request never entered its header read");
+            // Both cues select the same stereo slot. The held header ends at
+            // 64 KiB; any PCM decode of the old cue needs another file read.
+            if (transition == "stop" || prefix) control(0, 0, 120);
+            else if (transition == "reset") mono::initialize();
+            else check(transition == "replace", "unknown music cancellation transition");
+            start(0, prefix ? 120 : 77);
+            // The only worker is still blocked. Seven missed mixer ticks
+            // must leave the bus untouched and the first PCM frame unconsumed.
+            bool silent = provider != nullptr;
+            for (unsigned tick = 0; tick < 7; ++tick) {
+                std::int32_t bus[music_tick][2]{};
+                if (provider && provider(bus, music_tick)) silent = false;
+                for (const auto &frame : bus)
+                    if (frame[0] || frame[1]) silent = false;
+            }
+            cancelled_music.release_header.release();
+            check(silent, "unready replacement contributed audio before its first block");
+            if (prefix) {
+                // The cancelled stream cannot strand a shared prefix in its
+                // reading state or discard it before its next real consumer.
+                prefetch(0, 120, true);
+                check(cancelled_music.headers == 1, "replacement reread the shared music prefix");
+            } else {
+                check(cancelled_music.replacement_started.try_acquire_for(std::chrono::seconds(3)),
+                      "replacement music request remained behind cancelled work");
+                check(cancelled_music.payloads == 0, "cancelled music decoded private PCM after its header read");
+            }
+            for (unsigned frame = 0; frame < 3 * 4096; frame += music_tick)
+                compare_music(next_music(), reference, frame);
+            if (prefix)
+                check(cancelled_music.payloads == 1, "cancelled music consumed a shared prefix for private PCM");
+            // Replacement keeps both refill credits and a restorable cursor.
+            state::Writer saved;
+            mono::source_state(saved);
+            state::Reader restore(saved.out.data(), saved.out.size());
+            mono::source_state(restore);
+            compare_music(next_music(), reference, 3 * 4096);
+            mono::reset();
+            std::cout << "music cancellation " << transition << ": exact replacement, refill and restore PASS\n";
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--partial-prefix") {

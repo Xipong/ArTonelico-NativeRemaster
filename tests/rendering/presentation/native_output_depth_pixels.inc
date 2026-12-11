@@ -1,6 +1,13 @@
 // The same workload can be compiled with the shared-depth baseline. Only the
 // fixture's depth lookup is conditional; all recording and pixels are production.
 namespace pc_material_test {
+// Match the ordered plane requests of scene_export_depth, leaving raw
+// materialization to the exact reader so it can be measured separately.
+void materialize_color_and_depth(At1VkEncoder encoder,Gen &bank) {
+    materialize_shared_depth(encoder,*bank.depth_owner);
+    materialize_visual_surface(encoder,bank,true);
+}
+
 namespace output_depth_test {
 using Target=::at1::vulkan_scene::VisualTarget;
 
@@ -220,7 +227,7 @@ void output_depth_ownership_pixels() {
         BattleGpuWork work;
         {
             test::Measure measured;
-            materialize_visual_surface(physical,*destination,true);
+            materialize_color_and_depth(physical,*destination);
             work=measured.work;
         }
         const auto observed=read_exact_planes(physical,*destination,w,h);

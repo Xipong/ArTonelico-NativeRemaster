@@ -313,6 +313,7 @@ struct MusicStream {
                 chunk.frames = 0;
                 terminal_ = true;
             }
+            if (canceled_.load(std::memory_order_acquire)) break;
             chunk.last = terminal_;
             chunk.source = replacement ? MusicSource::lossless : MusicSource::original;
             chunk.replacement_rejected = std::exchange(replacement_rejected_, false);
@@ -345,6 +346,7 @@ private:
                 replacement.reset();
             }
         }
+        if (canceled_.load(std::memory_order_acquire)) return;
         if (!replacement && produced && !decoder_.seek_playback(produced))
             throw std::runtime_error("invalid music cue position");
         opened_ = true;
@@ -378,6 +380,7 @@ private:
             } catch (const std::exception &) {
                 // The selected file can disappear or become unreadable.
             }
+            if (canceled_.load(std::memory_order_acquire)) return 0;
             if (read) return count;
             // The installed original remains the content source if the
             // configured replacement can no longer publish a stereo block.

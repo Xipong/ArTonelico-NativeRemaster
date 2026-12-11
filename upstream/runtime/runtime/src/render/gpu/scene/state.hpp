@@ -129,22 +129,17 @@ struct Gen {
     OwnedScene::SourcePaint source_paint;
     std::shared_ptr<const OwnedScene> published_scene;
     std::shared_ptr<const OwnedScene> pending_visual;
-    bool visual_dirty{},color_retired{};
+    bool visual_dirty{};
     void discard_deferred() {
-        if (visual_dirty && depth_owner) std::erase(depth_owner->pending_banks,this);
+        if (depth_owner && depth_owner->pending_color==this) depth_owner->pending_color=nullptr;
         visual_dirty=false;
     }
     void defer_visual(std::shared_ptr<const OwnedScene> scene) {
         if (!scene) throw std::runtime_error("Native deferred surface has no scene owner");
-        auto &banks=depth_owner->pending_banks;
-        const bool uses_depth=scene->uses_shared_source_depth();
-        if (!uses_depth && visual_dirty && pending_visual->uses_shared_source_depth())
-            discard_deferred();
-        if (uses_depth && (banks.empty() || banks.back()!=this)) {
-            discard_deferred();
-            if (!banks.empty() && banks.back()->color_retired)
-                banks.back()->discard_deferred();
-            banks.push_back(this);
+        if (depth_owner && depth_owner->pending_color==this) depth_owner->pending_color=nullptr;
+        if (scene->uses_shared_source_depth()) {
+            depth_owner->pending_color=this;
+            depth_owner->pending_recipe=scene;
         }
         source_paint={};
         pending_visual=std::move(scene);
@@ -200,6 +195,7 @@ struct Gen {
         float x_scale{};
         bool surround{};
         std::array<std::uint8_t,4> clear{};
+        std::shared_ptr<std::atomic_bool> submitted;
     } backdrop_pixels;
     std::weak_ptr<const void> sealed_color;
     std::uint64_t sealed_color_serial{};
@@ -587,6 +583,14 @@ struct SceneWork {
         } prefixes;
     } replay_scratch;
     std::unique_ptr<ReplayFeedback> source_replay;
+    // Superseded colors reconstruct against their own temporary depth.
+    // This one extent is reused in source order and is never published as Z.
+    std::unique_ptr<Gen> source_depth;
+    ::at1::vulkan::UploadReceipt source_depth_initialization;
+    // A depth consumer can outlive its original color or follow a color-only
+    // restore. Only that reader needs this private RGBA intermediate.
+    std::unique_ptr<Gen> source_color;
+    ::at1::vulkan::UploadReceipt source_color_initialization;
     // Consecutive source reads can extend the actual attachment frontier.
     // A just-captured seed still occupies these planes before its first draw.
     // Any intervening physical writer or encoder handoff ends the proof.

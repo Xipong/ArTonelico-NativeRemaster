@@ -41,7 +41,10 @@ void scene_visual_reset() noexcept {
     const auto reset=[](Gen &g) {
         g.uniform_alpha.reset();g.masked_canvas_ink=false;g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
         g.checkpoint_color={};g.source_paint={};
-        if(g.depth_owner)g.depth_owner->checkpoint_z={};
+        if(g.depth_owner) {
+            g.depth_owner->clear_pending();
+            g.depth_owner->checkpoint_z={};
+        }
     };
     for (auto &bank:std::views::values(native_targets)) if (bank.gen) reset(*bank.gen);
     for (auto &old:LV.retired) reset(*old);
@@ -131,13 +134,14 @@ void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
     unsigned count=0;
     for (unsigned plane=0;plane<planes.size();++plane) {
         const auto [src,dst]=planes[plane];
-        if (!src && !dst && plane) continue;
+        if (!src && !dst) continue;
         if (!src || !dst)throw std::logic_error("Incomplete scene attachment copy");
         from[count].texture=src;to[count].texture=dst;
         from[count].origin=source;to[count].origin=destination;
         from[count].aspect=to[count].aspect=plane==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_All;
         ++count;
     }
+    if (!count)throw std::logic_error("Empty scene attachment copy");
     LV.encoded_work=true;
     if (count==3)at1VkEncoderCopyTextureTriple(encoder,from,to,&extent);
     else if (count==2)at1VkEncoderCopyTexturePair(encoder,from,to,&extent);
@@ -162,8 +166,8 @@ void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
 }
 
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {
-    materialize_visual_surface(enc,g);
     materialize_shared_depth(enc,*g.depth_owner);
+    materialize_visual_surface(enc,g);
     auto &replay=*g.motion->native;
     auto &z=*g.depth_owner;
     if (!z.independent_writes.empty()) z.ensure_integer(enc,g.w,g.h,g.depth);

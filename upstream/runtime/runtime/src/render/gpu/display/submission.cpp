@@ -470,14 +470,16 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    At1VkEncoder enc{};
+    using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,decltype(&at1VkEncoderRelease)>;
+    Encoder encoder(nullptr,at1VkEncoderRelease);
     if (device_work) {
         wt::Scope s(wt::kEncoder);
-        enc = at1VkBeginEncoding(g_device);
-        if (!enc) throw std::runtime_error("cannot begin source scene encoding");
+        encoder.reset(at1VkBeginEncoding(g_device));
+        if (!encoder) throw std::runtime_error("cannot begin source scene encoding");
         if (pass_timing_enabled())
-            at1VkEncoderInsertDebugMarker(enc,view("at1-timing:source-scene"));
+            at1VkEncoderInsertDebugMarker(encoder.get(),view("at1-timing:source-scene"));
     }
+    const auto enc=encoder.get();
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) trace->begin=EncodeFrontierTrace::Clock::now();
     const bool finished=!card_work || hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache,g_param_records},deadline);
@@ -499,31 +501,22 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     std::shared_ptr<CaptureReadback::Result> pixels;
     if(finished && capture && enc) {
         const auto &image=capture->image;
-        try {
-            pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
-                image.scale,image.x_scale,render_source_frame(),capture->cached.first_tile);
-        } catch(...) {
-            if(enc)at1VkEncoderRelease(enc);
-            throw;
-        }
+        pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
+            image.scale,image.x_scale,render_source_frame(),capture->cached.first_tile);
     }
     const bool gpu_work=pixels || (card_work && hw::scene_encoded_work());
     if (card_work && !enc) ++source_recording_stats.logical_turns;
     if (enc && !gpu_work) ++source_recording_stats.empty_encoders;
+    post::Job job;
     if (gpu_work) {
-        ++source_recording_stats.device_turns;
-        ++g_submits;
-        if(wt::g_on)++wt::g_submits;
-        auto &j=post::slot();
-        j.scene_prefix=card_work ? hw::take_scene_prefix_receipt() : nullptr;
-        j.capture=pixels;
-        j.enc=enc;
-        j.trace_route=capture ? "capture" : "source-scene-post";
-        j.trace_frame=trace_frame;
-        j.trace_commands=finished ? g_commands.size() : 0;
-        j.frontier_frame=trace ? trace->frame : 0;
-        j.frontier_serial=trace ? trace->serial : 0;
-    } else if (enc) at1VkEncoderRelease(enc);
+        job.scene_prefix=card_work ? hw::take_scene_prefix_receipt() : nullptr;
+        job.capture=pixels;
+        job.trace_route=capture ? "capture" : "source-scene-post";
+        job.trace_frame=trace_frame;
+        job.trace_commands=finished ? g_commands.size() : 0;
+        job.frontier_frame=trace ? trace->frame : 0;
+        job.frontier_serial=trace ? trace->serial : 0;
+    } else encoder.reset();
     if(finished && source_work) {
         // Even a refused/unreferenced canvas can have assigned atlas slots.
         // Retire dirty slot data before advancing the source serial, so a
@@ -539,7 +532,17 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
         g_arena.clear();
         source_stage=SourceStage::unprepared;
     }
-    if(gpu_work)post::go();
+    if(gpu_work) {
+        // Recording/publication can throw before a worker owns the encoder.
+        // Keep its receipt local too, so no unissued slot retains stale work.
+        auto &slot=post::slot();
+        slot=std::move(job);
+        slot.enc=encoder.release();
+        ++source_recording_stats.device_turns;
+        ++g_submits;
+        if(wt::g_on)++wt::g_submits;
+        post::go();
+    }
     // Publish the mapping only after its promise has a submission owner.
     if(pixels)capture->cached.rgb=std::move(pixels);
     // A logical-only prefix can finish while recording credits are occupied.
