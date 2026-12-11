@@ -268,6 +268,9 @@ static void exact_effect_phase_coefficients() {
     }
     publish_effect_geometry(first,a);publish_effect_geometry(last,b);
     visual_state::SceneSampler sampler;
+    // A dense interval may first be observed at an irregular phase.
+    // Negative sparse admission must not prevent a later exact phase.
+    // Use a nanosecond interval with a non-power-of-two denominator below.
     for(std::int64_t time:{128,256,512,768}) {
         const auto expected=sample_effect(*first.effect_geometry,time);
         visual_state::SceneSampleScope scope(&sampler,false,{}, {},time);
@@ -275,6 +278,19 @@ static void exact_effect_phase_coefficients() {
         assert(same_effect_upload(expected,actual.geometry));
         assert(sampler.effect_coefficient_points==3 && !sampler.effect_prepared_points &&
             !sampler.effect_points.computed());
+    }
+    const auto second_life=effect_lifetime::begin(0x458);
+    first=shape(1,10);last=shape(2,30);
+    a.owner=b.owner=0x458;a.lifetime=b.lifetime=second_life;
+    a.time.time_ns=0;b.time.time_ns=1000;
+    publish_effect_geometry(first,a);publish_effect_geometry(last,b);
+    for(std::int64_t time:{123,500,753}) {
+        const auto expected=sample_effect(*first.effect_geometry,time);
+        visual_state::SceneSampleScope scope(&sampler,false,{}, {},time);
+        const auto actual=sample_effect_for_output(first.effect_geometry,time);
+        assert(same_effect_upload(expected,actual.geometry));
+        if(time==500)assert(sampler.effect_coefficient_points==3);
+        else assert(!sampler.effect_coefficient_points && sampler.effect_points.computed()==3);
     }
 }
 

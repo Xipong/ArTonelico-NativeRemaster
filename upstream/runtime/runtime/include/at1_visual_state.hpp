@@ -869,7 +869,7 @@ class SceneSampler {
     Samples<std::shared_ptr<const screen_source::EffectGeometry>,OutputEffect> effects_;
     struct ProjectionProgram {
         std::unique_ptr<screen_source::EffectProjectionProgram> value;
-        bool initialized{},used{};
+        bool initialized{},phase_initialized{},used{};
     };
     Samples<std::shared_ptr<const screen_source::EffectSegment>,ProjectionProgram> effect_programs_;
     struct PerspectiveProgram {
@@ -960,12 +960,21 @@ public:
 
     template<class Build>
     const screen_source::EffectProjectionProgram *effect_program(
-        const std::shared_ptr<const screen_source::EffectSegment> &segment,Build build) {
+        const std::shared_ptr<const screen_source::EffectSegment> &segment,bool phase_requested,Build build) {
         auto &entry=effect_programs_.get(segment);
-        if(!entry.initialized) {
-            auto value=build();
-            if(value.any())entry.value=std::make_unique<screen_source::EffectProjectionProgram>(std::move(value));
+        const bool rows=!entry.initialized;
+        const bool coefficients=phase_requested && !entry.phase_initialized;
+        if(rows || coefficients) {
+            // Irregular output phases cannot consume a dyadic proof at all.
+            // Delay that work until a compatible phase actually asks for it.
+            if(entry.value)build(*entry.value,rows,coefficients);
+            else {
+                screen_source::EffectProjectionProgram value;
+                build(value,rows,coefficients);
+                if(value.any())entry.value=std::make_unique<screen_source::EffectProjectionProgram>(std::move(value));
+            }
             entry.initialized=true;
+            entry.phase_initialized|=coefficients;
         }
         entry.used=true;
         return entry.value.get();

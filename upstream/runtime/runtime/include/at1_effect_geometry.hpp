@@ -75,34 +75,43 @@ struct EffectSegment {
 inline std::optional<EffectPerspectiveKeys> effect_perspective_keys(const EffectSegment &segment) {
     const auto &a=segment.from,&b=segment.to;
     if(a.count!=b.count || !a.count || a.count>4)return {};
+    std::array<std::array<float,2>,4> w{};
+    bool changed_w=false;
+    for(unsigned i=0;i<b.count;++i) {
+        const auto &m=b.transforms ? b.transforms->projectors[i] : b.projector;
+        w[i]={effect_clip_row(m,a.positions[i],3),effect_clip_row(m,b.positions[i],3)};
+        if(!(w[i][0]>0.f && w[i][1]>0.f) || !std::isfinite(w[i][0]) || !std::isfinite(w[i][1]))return {};
+        changed_w|=w[i][0]!=w[i][1];
+    }
+    // Constant W keeps the cheaper affine program. Do not evaluate the
+    // other projector rows just to discover that no rational key is needed.
+    if(!changed_w)return {};
     EffectPerspectiveKeys keys;
     bool varying=false;
     for(unsigned i=0;i<b.count;++i) {
         const auto &m=b.transforms ? b.transforms->projectors[i] : b.projector;
-        const auto first=effect_clip(m,a.positions[i]),last=effect_clip(m,b.positions[i]);
-        if(!scene_source::finite(first) || !scene_source::finite(last) || !(first[3]>0) || !(last[3]>0))return {};
-        const auto maximum=std::max(double(first[3]),double(last[3]));
+        const auto maximum=std::max(double(w[i][0]),double(w[i][1]));
         int exponent{};
         std::frexp(maximum,&exponent);
-        auto wa=std::ldexp(double(first[3]),16-exponent),wb=std::ldexp(double(last[3]),16-exponent);
+        auto wa=std::ldexp(double(w[i][0]),16-exponent),wb=std::ldexp(double(w[i][1]),16-exponent);
         // Prefer an exactly scaled binary ratio (e.g. 1:2) whenever it
         // fits, before approximating arbitrary floating homogeneous weights.
         if(wa<1 || wb<1 || wa>65535 || wb>65535 ||
            std::trunc(wa)!=wa || std::trunc(wb)!=wb) {
-            wa=std::round(double(first[3])/maximum*65535.0);
-            wb=std::round(double(last[3])/maximum*65535.0);
+            wa=std::round(double(w[i][0])/maximum*65535.0);
+            wb=std::round(double(w[i][1])/maximum*65535.0);
         }
         if(wa<1 || wb<1 || wa>65535 || wb>65535)return {};
         const auto left=std::uint32_t(wa),right=std::uint32_t(wb);
         auto &point=keys.points[i];
         point.weights=left|(right<<16);varying|=left!=right;
         for(unsigned endpoint=0;endpoint<2;++endpoint) {
-            const auto &clip=endpoint ? last : first;
+            const auto &position=endpoint ? b.positions[i] : a.positions[i];
             const auto &source=endpoint ? b.endpoint[i] : a.endpoint[i];
             const auto weight=endpoint ? right : left;
             for(unsigned axis=0;axis<2;++axis) {
                 const auto code=axis ? source.y : source.x;
-                const auto projected=double(clip[axis])/double(clip[3])*16.0;
+                const auto projected=double(effect_clip_row(m,position,axis))/double(w[i][endpoint])*16.0;
                 if(code>65535 || !std::isfinite(projected) || projected<0 || projected>65536)return {};
                 const auto low=std::uint64_t(code)*weight,high=low+weight-1;
                 // This clamp guarantees the two authored endpoints; a
@@ -252,14 +261,18 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
     // another projector and must not consume the fixed interval program.
     // Build on the render owner, never on every EE publication.
     if(reproject && interior && !projectors && selected_segment && sampler) {
-        program=sampler->effect_program(selected_segment,[&] {
-            EffectProjectionProgram prepared;
-            for(unsigned i=0;i<result.count;++i)
-                prepared.prepare(i,endpoint.transforms ? endpoint.transforms->projectors[i] : endpoint.projector,
-                    a->positions[i],b->positions[i],fixed4);
-            return prepared;
-        });
+        const auto lattice=phase*65536.f;
+        const bool phase_requested=std::trunc(lattice)==lattice;
+        program=sampler->effect_program(selected_segment,phase_requested,
+            [&](EffectProjectionProgram &prepared,bool rows,bool coefficients) {
+                for(unsigned i=0;i<result.count;++i) {
+                    const auto &m=endpoint.transforms ? endpoint.transforms->projectors[i] : endpoint.projector;
+                    if(rows)prepared.prepare(i,m,a->positions[i],b->positions[i],fixed4,coefficients);
+                    else if(coefficients)prepared.prepare_phase(i,m,a->positions[i],b->positions[i]);
+                }
+            });
     }
+    std::optional<unsigned> common_projection;
     for(unsigned i=0;i<result.count;++i) {
         auto &out=result.vertices[i];
         EffectProjectedPoint projected{};
@@ -275,8 +288,14 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
                 const auto point=interior ? visual_state::mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
                 if(program && program->prepared(i)) {
                     projected=program->project(i,point,fixed4);++sampler->effect_prepared_points;
-                } else if(sampler)projected=sampler->effect_points.project(projector,point,fixed4);
-                else projected=quantize_effect_clip(effect_clip(projector,point),fixed4);
+                } else if(sampler) {
+                    auto &cache=sampler->effect_points;
+                    if(endpoint.transforms)projected=cache.project(projector,point,fixed4);
+                    else {
+                        if(!common_projection)common_projection=cache.select(projector);
+                        projected=cache.project(*common_projection,projector,point,fixed4);
+                    }
+                } else projected=quantize_effect_clip(effect_clip(projector,point),fixed4);
             }
             if(!projected.valid)return hold();
             out.x=projected.x;out.y=projected.y;

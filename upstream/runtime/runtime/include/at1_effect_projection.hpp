@@ -16,19 +16,23 @@ struct EffectProjectedPoint {
     bool operator==(const EffectProjectedPoint &) const = default;
 };
 
+inline float effect_clip_row(const scene_source::Matrix &projector,
+                              const scene_source::Vector &point,unsigned row) noexcept {
+    auto sum=projector[0][row]*point[0];sum+=projector[1][row]*point[1];
+    sum+=projector[2][row]*point[2];return sum+projector[3][row]*point[3];
+}
+
 inline scene_source::Vector effect_clip(const scene_source::Matrix &projector,
                                         const scene_source::Vector &point) noexcept {
     scene_source::Vector clip{};
-    for(unsigned row=0;row<4;++row) {
-        auto sum=projector[0][row]*point[0];sum+=projector[1][row]*point[1];
-        sum+=projector[2][row]*point[2];clip[row]=sum+projector[3][row]*point[3];
-    }
+    for(unsigned row=0;row<4;++row)clip[row]=effect_clip_row(projector,point,row);
     return clip;
 }
 
-inline EffectProjectedPoint quantize_effect_clip(const scene_source::Vector &clip,bool fixed4) noexcept {
+inline EffectProjectedPoint quantize_effect_clip(const scene_source::Vector &clip,bool fixed4,
+                                                  double reciprocal=0.) noexcept {
     if(!scene_source::finite(clip) || !(clip[3]>0))return {};
-    const auto q=1.0/double(clip[3]);
+    const auto q=reciprocal>0. ? reciprocal : 1.0/double(clip[3]);
     const auto x=std::trunc(double(clip[0])*q*16),y=std::trunc(double(clip[1])*q*16);
     const auto z=std::trunc(double(clip[2])*q*(fixed4 ? 16 : 1));
     if(x<0 || x>65535 || y<0 || y>65535 || !std::isfinite(z) || z<INT32_MIN || z>INT32_MAX)return {};
@@ -80,7 +84,7 @@ public:
     std::uint64_t computed() const noexcept {return computed_;}
     std::uint64_t reused() const noexcept {return reused_;}
 
-    EffectProjectedPoint project(const scene_source::Matrix &matrix,const scene_source::Vector &point,bool fixed4) {
+    unsigned select(const scene_source::Matrix &matrix) {
         const auto key=std::bit_cast<MatrixBits>(matrix);
         auto at=last_group;
         if(!groups || groups_[at].key!=key) {
@@ -93,6 +97,14 @@ public:
             }
             last_group=at;
         }
+        return at;
+    }
+
+    // One matrix selection for the complete triangle/quad unless a vertex
+    // actually owns a different projector. The selected index is local to
+    // that immediate sampling loop, not an external lifetime token.
+    EffectProjectedPoint project(unsigned at,const scene_source::Matrix &matrix,
+                                 const scene_source::Vector &point,bool fixed4) {
         auto &group=groups_[at];
         const auto point_key=std::bit_cast<PointBits>(point);
         for(unsigned i=0;i<group.count;++i) {
@@ -106,6 +118,9 @@ public:
         if(group.count<group.points.size())++group.count;
         group.next=(group.next+1)%group.points.size();
         ++computed_;return value;
+    }
+    EffectProjectedPoint project(const scene_source::Matrix &matrix,const scene_source::Vector &point,bool fixed4) {
+        return project(select(matrix),matrix,point,fixed4);
     }
 };
 
@@ -122,6 +137,7 @@ class EffectPhaseProjection {
     struct Row {std::int32_t start{},delta{};float unit{};};
     std::array<Row,4> rows_{};
     unsigned bits_{};
+    double reciprocal_{};
 
     static Number number(float f) noexcept {
         const auto bits=std::bit_cast<std::uint32_t>(f);
@@ -160,7 +176,7 @@ class EffectPhaseProjection {
 public:
     bool prepare(const scene_source::Matrix &m,const scene_source::Vector &a,
                  const scene_source::Vector &b) noexcept {
-        bits_=0;
+        bits_=0;reciprocal_=0.;
         if(!scene_source::finite(m) || !scene_source::finite(a) || !scene_source::finite(b))return false;
         std::array<Pair,4> inputs{},rows{};
         unsigned bits=16;
@@ -210,6 +226,10 @@ public:
             else out={std::int32_t(r.a),0,std::ldexp(1.f,r.exponent)};
         }
         bits_=bits;
+        if(!rows_[3].delta) {
+            const auto w=float(rows_[3].start)*rows_[3].unit;
+            if(w>0.f && std::isfinite(w))reciprocal_=1.0/double(w);
+        }
         return true;
     }
 
@@ -227,7 +247,7 @@ public:
             // float representation, not just the two endpoint values.
             clip[i]=float(std::int64_t(r.start)+std::int64_t(r.delta)*q)*r.unit;
         }
-        return quantize_effect_clip(clip,fixed4);
+        return quantize_effect_clip(clip,fixed4,reciprocal_);
     }
 };
 
@@ -255,6 +275,7 @@ class EffectProjectionProgram {
         bool prepared{};
         std::optional<EffectProjectedPoint> invariant;
         EffectPhaseProjection phase;
+        double reciprocal{};
     };
     std::array<PointProgram,4> points_{};
 
@@ -286,21 +307,27 @@ class EffectProjectionProgram {
 public:
     // The source has already validated its matrix/positions. Reject a
     // nonfinite input here as well; a dense row keeps the general projector.
-    void prepare(unsigned i,const Matrix &matrix,const Vector &a,const Vector &b,bool fixed4) noexcept {
+    void prepare(unsigned i,const Matrix &matrix,const Vector &a,const Vector &b,bool fixed4,
+                 bool prepare_phase=true) noexcept {
         auto &p=points_[i];p={};
         if(!scene_source::finite(matrix) || !scene_source::finite(a) || !scene_source::finite(b))return;
-        p.phase.prepare(matrix,a,b);
+        if(prepare_phase)p.phase.prepare(matrix,a,b);
         bool invariant=true;
         for(unsigned row=0;row<4;++row) {
             if(!make_row(p.rows[row],matrix,a,b,row))return;
             invariant &= p.rows[row].moving==4;
         }
         p.prepared=true;
+        if(p.rows[3].moving==4 && p.rows[3].prefix>0.f && std::isfinite(p.rows[3].prefix))
+            p.reciprocal=1.0/double(p.rows[3].prefix);
         if(invariant) {
             Vector clip{};
             for(unsigned row=0;row<4;++row)clip[row]=p.rows[row].prefix;
             p.invariant=quantize_effect_clip(clip,fixed4);
         }
+    }
+    void prepare_phase(unsigned i,const Matrix &matrix,const Vector &a,const Vector &b) noexcept {
+        points_[i].phase.prepare(matrix,a,b);
     }
     bool prepared(unsigned i) const noexcept {return points_[i].prepared;}
     std::optional<EffectProjectedPoint> at_phase(unsigned i,float phase,bool fixed4) const noexcept {
@@ -315,7 +342,7 @@ public:
         if(p.invariant)return *p.invariant;
         Vector clip{};
         for(unsigned row=0;row<4;++row)clip[row]=p.rows[row].evaluate(point);
-        return quantize_effect_clip(clip,fixed4);
+        return quantize_effect_clip(clip,fixed4,p.reciprocal);
     }
 };
 

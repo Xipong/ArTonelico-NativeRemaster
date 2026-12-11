@@ -1428,6 +1428,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             static_cast<unsigned long long>(effect_upload_pages),static_cast<unsigned long long>(effect_reused_pages),
             static_cast<unsigned long long>(effect_upload_bytes),static_cast<unsigned long long>(effect_culled),
             static_cast<unsigned long long>(effect_translated_shapes),static_cast<unsigned long long>(effect_morphed_shapes),static_cast<unsigned long long>(effect_perspective_shapes));
+        if(const auto *sampler=visual_state::active_scene_sampler;sampler && effect_actions)
+            std::fprintf(stderr,"[visual-effect-projection] full=%llu shared=%llu prepared=%llu coefficients=%llu\n",
+                static_cast<unsigned long long>(sampler->effect_points.computed()),
+                static_cast<unsigned long long>(sampler->effect_points.reused()),
+                static_cast<unsigned long long>(sampler->effect_prepared_points),
+                static_cast<unsigned long long>(sampler->effect_coefficient_points));
         std::fprintf(stderr,"[visual-uploads] source=%llu game_ns=%llu pose_slices=%u pose_payload=%llu pose_copy=%llu prepared_worlds=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(game_time_ns),
             worlds->uploads.poses.slices(),static_cast<unsigned long long>(worlds->uploads.poses.payload_bytes()),
