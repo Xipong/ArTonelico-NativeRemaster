@@ -143,10 +143,12 @@ void authored_uv_during_camera_motion() {
     // The endpoint stays still while the literal changes which texel it reads.
     using Words=scene_source::uv_endpoint::Words;
     struct AnimatedUv final : scene_source::WorldUvAnimation {
+        const float before,after;
         mutable unsigned evaluations{};
+        AnimatedUv(float before=.75f,float after=.25f):before(before),after(after) {}
         Words sample(std::int64_t time) const override {
             ++evaluations;
-            return std::bit_cast<Words>(std::array{time<4*visual_fixture_period ? .75f : .25f,.25f});
+            return std::bit_cast<Words>(std::array{time<4*visual_fixture_period ? before : after,.25f});
         }
     };
     auto expression=std::make_shared<scene_source::WorldUvExpression>();
@@ -165,13 +167,19 @@ void authored_uv_during_camera_motion() {
     const auto still=endpoint(3,0.f);
     const auto &scene=*still.motion.scene;
     const auto target=material_sample_target(still);
-    const auto paint_uv=[&](std::int64_t time,unsigned texel) {
+    const auto paint_uv=[&](const MaterialEndpoint &selected,const std::shared_ptr<AnimatedUv> &animation,
+            const ::at1::vulkan_scene::VisualTarget &output,std::int64_t time,unsigned texel) {
+        const auto &selected_scene=*selected.motion.scene;
         const auto encoder=at1VkBeginEncoding(g_device);
-        const auto previous=clip->evaluations;
-        need(encoder && scene.record_at(time,encoder,*target),"record sampled UV");
-        need(clip->evaluations==previous+1,"all three materials share the sampled UV operand");
-        const auto pixels=read(encoder,target->color(),target->depth());
-        scene.recording_submitted(*target);
+        const auto previous=animation->evaluations;
+        need(encoder && selected_scene.record_at(time,encoder,output),"record sampled UV");
+        // A reuse probe or another output may already have sampled this
+        // immutable author at the exact same time. Keeping that value is
+        // valid; selecting a different author must still select its numbers.
+        const auto evaluations=animation->evaluations-previous;
+        need(evaluations<=1,"all three materials share at most one new evaluation of the immutable UV operand");
+        const auto pixels=read(encoder,output.color(),output.depth());
+        selected_scene.recording_submitted(output);
         std::vector<Layer> expected;
         for (const auto &draw:draws) {
             auto layer=draw.layer;
@@ -179,15 +187,39 @@ void authored_uv_during_camera_motion() {
             expected.push_back(layer);
         }
         oracle(pixels,expected,PSMCT24,"sampled HiP UV color and depth",0);
+        std::printf("World sampled UV: time=%lld new_evaluations=%u texel=%u\n",
+                    static_cast<long long>(time),evaluations,texel);
+        return pixels;
     };
     const auto start=3*visual_fixture_period,change=4*visual_fixture_period;
-    paint_uv(start,1);
+    paint_uv(still,clip,*target,start,1);
     need(scene.reuse_recording(scene,*target,start+visual_fixture_period/2).has_value(),
          "held UV sample retains the submitted image at a new presentation time");
     need(!scene.reuse_recording(scene,*target,change),"an animated texture offset requires a new image");
-    paint_uv(change,0);
+    const auto original=paint_uv(still,clip,*target,change,0);
     need(scene.reuse_recording(scene,*target,change+1).has_value(),"the next held texel can reuse its own image");
-    std::puts("PASS HiP authored UV: exact texel and depth at five camera poses for all three UV modes.");
+
+    // The source publisher replaces an immutable curve when its coefficients
+    // change, even at the same game time. New and retained outputs must keep
+    // their respective authors while reusing the sampler's storage.
+    const auto replacement=std::make_shared<AnimatedUv>(.25f,.75f);
+    auto revised_expression=std::make_shared<scene_source::WorldUvExpression>();
+    revised_expression->frame=4;revised_expression->literal_animation=replacement;
+    revised_expression->literal=replacement->sample(change);
+    const auto revised_uv=std::make_shared<scene_source::WorldUvValue>(revised_expression,revised_expression->frame);
+    scene_world_uv_prepare(revised_uv);
+    for(auto &draw:draws) {
+        auto program=std::make_shared<scene_source::WorldModelState>(*draw.source.program);
+        program->uv=revised_uv;draw.source.program=std::move(program);
+    }
+    const auto revised=endpoint(4,0.f);
+    const auto replacement_target=material_sample_target(revised);
+    const auto changed=paint_uv(revised,replacement,*replacement_target,change,1);
+    need(changed.color!=original.color,"replacing the UV author changes visible texels at the same timestamp");
+    const auto retained_target=material_sample_target(still);
+    need(paint_uv(still,clip,*retained_target,change,0)==original,
+         "a fresh output preserves the retained UV author after a same-time replacement");
+    std::puts("PASS HiP authored UV: exact texel and depth at five camera poses, same-time author replacement and retained outputs for all three UV modes.");
 }
 
 void flat_screen_depth_before_world() {
