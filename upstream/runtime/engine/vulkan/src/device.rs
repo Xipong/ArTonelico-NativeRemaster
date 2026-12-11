@@ -1316,6 +1316,7 @@ mod tests {
     use super::*;
     use crate::commands::test_api::*;
     mod retained_state;
+    mod descriptor_admission;
 
     #[test]
     fn require_vulkan_13_and_accept_newer_core_versions() {
@@ -1790,6 +1791,7 @@ mod tests {
         baseline_shader_outputs(handle);
         shared_storage_and_local_layout_readback(handle);
         retained_state::outputs(handle);
+        descriptor_admission::outputs(handle);
         at1VkDeviceRelease(handle);
         let retired = Arc::downgrade(&device);
         drop(device);

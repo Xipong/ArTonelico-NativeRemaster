@@ -117,6 +117,23 @@ pub(super) unsafe fn outputs(device: At1VkDevice) {
         layout: uniforms, entryCount: 1, entries: &descriptor_entry, ..Default::default()
     });
     assert!(!group.is_null());
+    let mut before = At1VkDescriptorWorkCounts::default();
+    assert_eq!(at1VkDescriptorSetLayoutGetWorkCounts(uniforms, &mut before), 1);
+    for _ in 0..128 {
+        let same = at1VkDeviceCreateDescriptorSet(device, &At1VkDescriptorSetDescriptor {
+            layout: uniforms, entryCount: 1, entries: &descriptor_entry, ..Default::default()
+        });
+        assert!(!same.is_null());
+        at1VkDescriptorSetRelease(same);
+    }
+    let mut after = At1VkDescriptorWorkCounts::default();
+    assert_eq!(at1VkDescriptorSetLayoutGetWorkCounts(uniforms, &mut after), 1);
+    assert_eq!(after.requests - before.requests, 128);
+    assert_eq!(after.reused - before.reused, 128);
+    assert_eq!(after.materializations, before.materializations);
+    assert_eq!(after.nativeUpdates, before.nativeUpdates);
+    eprintln!("[descriptor-admission] requests={} reused={} materializations={} updates={}",
+        after.requests, after.reused, after.materializations, after.nativeUpdates);
     at1VkDescriptorSetLayoutRelease(uniforms);
     at1VkDescriptorSetLayoutRelease(empty);
     at1VkBufferRelease(tint);

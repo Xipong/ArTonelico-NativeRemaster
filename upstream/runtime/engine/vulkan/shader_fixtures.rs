@@ -1,4 +1,10 @@
 const FIXTURE_PROGRAMS: &[(&str, &[Entry])] = &[
+    ("FixtureDescriptorAdmission", &[
+        shader("vs", "fullscreen.vert", &[]),
+        shader("fs", "fixtures/descriptor_material.frag", &[
+            (0, 1, "SAMPLED_IMAGE"), (0, 4, "SAMPLER"), (0, 7, "UNIFORM_BUFFER"),
+        ]),
+    ]),
     ("FixtureRetainedState", &[
         shader("vs", "fixtures/prepared_vertex.vert", &[]),
         shader("low", "fixtures/retained_low.frag", &[(0, 0, "UNIFORM_BUFFER")]),
