@@ -196,6 +196,15 @@ bool optional_interlock_program(std::string_view fragment) {
         fragment=="fs_field_ordered" || fragment=="fs_ct24_ordered";
 }
 
+// Effect vertex specializations are optional. A driver that cannot compile
+// one must keep the original sampled Screen pipeline available.
+bool optional_raster_program(const RasterProgramKey &key) {
+    return optional_interlock_program(key.fragment_entry) ||
+        key.vertex_entry=="vs_translated" || key.vertex_entry=="vs_depth_translated" ||
+        key.vertex_entry=="vs_morphed" || key.vertex_entry=="vs_depth_morphed" ||
+        key.vertex_entry=="vs_perspective" || key.vertex_entry=="vs_depth_perspective";
+}
+
 At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         const RasterParameters &parameters,PipelineUse use) {
     desc.nativeRaster=true;
@@ -214,11 +223,12 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
             raster_programs.push_back({key,nullptr,std::make_unique<RasterProgramSource>(desc)});
             return nullptr;
         }
+        if(optional_raster_program(key))return nullptr;
         throw std::logic_error("native material has an unprepared program signature");
     }
     if(use==PipelineUse::Collect)return nullptr;
     if(!found->pipeline) {
-        if(optional_interlock_program(key.fragment_entry))return nullptr;
+        if(optional_raster_program(key))return nullptr;
         throw std::logic_error("native material program was not completed before publication");
     }
     At1VkRasterMaterialState state{};
@@ -230,7 +240,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
     } else state.depthCompare=At1VkCompareFunction_Always;
     state.colorCount=desc.fragment->targetCount;state.colors=desc.fragment->targets;
     const auto material=at1VkCreateRasterMaterial(found->pipeline,&state);
-    if(!material && !optional_interlock_program(key.fragment_entry))
+    if(!material && !optional_raster_program(key))
         throw std::runtime_error("Cannot create required native raster material");
     return material;
 }
@@ -287,7 +297,7 @@ void compile_raster_programs() {
             index=next.fetch_add(1,std::memory_order_relaxed)) {
             auto &job=*jobs[index];
             const auto begin=Clock::now();
-            job.pipeline=optional_interlock_program(job.key.fragment_entry) ?
+            job.pipeline=optional_raster_program(job.key) ?
                 at1VkDeviceTryCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor) :
                 at1VkDeviceCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor);
             durations[index]=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
@@ -307,9 +317,9 @@ void compile_raster_programs() {
     }
     for(auto *job:jobs) {
         if(!job->pipeline) {
-            if(!optional_interlock_program(job->key.fragment_entry))
+            if(!optional_raster_program(job->key))
                 throw std::runtime_error("Cannot create required native raster program");
-            std::fprintf(stderr,"[native-programs] optional Interlock program %.*s unavailable; using ordinary material passes\n",
+            std::fprintf(stderr,"[native-programs] optional raster program %.*s unavailable; using ordinary material passes\n",
                 int(job->key.fragment_entry.size()),job->key.fragment_entry.data());
         }
         job->source.reset();

@@ -77,6 +77,25 @@ void prepare_scene_pipelines() {
             }
         }
     }
+    // A selected effect program changes the vertex input signature. Register
+    // these signatures before raster compilation, not at the first visual
+    // sample. Only direct color-only Screen draws can select them.
+    if(g_native_color_state) for(unsigned mode:{1u,2u,3u})
+    for(bool sloped:{false,true}) {
+        Look effect;effect.ok=true;effect.native_compose=true;
+        effect.sloped_depth=sloped;
+        effect.translated_effect=mode==1;
+        effect.morphed_effect=mode==2;
+        effect.perspective_effect=mode==3;
+        build_pipeline(effect,false,PipelineUse::Collect);
+        effect.stock_level_zero=true;
+        build_pipeline(effect,false,PipelineUse::Collect);
+        effect.stock_level_zero=false;
+        for(auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
+            effect.surface_sampling=sampling;
+            build_pipeline(effect,false,PipelineUse::Collect);
+        }
+    }
     if (g_native_color_state) for (const bool write:{false,true}) {
         Look solid;
         solid.solid_screen=true;

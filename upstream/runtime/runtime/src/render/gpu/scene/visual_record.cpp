@@ -195,7 +195,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(input.endpoint)continue;
         }
         const auto &look=draw->run.look;
-        if(!authored_samples && !source_raster && !draw->destination && !draw->self_source && !draw->source &&
+        if(g_native_color_state && !authored_samples && !source_raster && !draw->destination && !draw->self_source && !draw->source &&
            !draw->material && !look.zwrite && !look.ztest && !look.two_pass && !look.hardware_z &&
            !look.live_exact_depth && !look.fused_afail && !look.reads_fork_alpha && !look.solid_screen &&
            !look.ct24_sprite && !look.ct24_depth_sprite && !look.surface_rgb && !look.captured_band) {
