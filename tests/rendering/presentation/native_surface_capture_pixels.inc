@@ -462,12 +462,21 @@ void native_surface_capture_pixels() {
             gpu::upload_surface_pixels(bank,logical_w,logical_h,pixels,true,{});
             gpu::wait_idle();
             const auto physical=hw::scene_read_surface(bank);
+            // The import has finished its color write. A subsequent all-plane
+            // capture queues its own resolve for the latest shared depth, just
+            // as surface_state submits the ordered read before copying pixels.
+            gpu::wait_idle();
             need(physical && (read_sample(physical.color.color,width/2,height/2)&0xffffffu)==pixels->front(),
                  "backdrop reused pixels from a previous immutable image");
             const auto z=tick==13 ? 0x4321u : 0u;
-            need(read_sample(physical.integer,width/2,height/2)==z &&
-                 read_sample(physical.depth,width/2,height/2,true)==std::bit_cast<unsigned>(float(z)/16777216.f),
-                 "repeated RGB backdrop lost a shared depth clear");
+            const auto raw=read_sample(physical.integer,width/2,height/2);
+            const auto depth=read_sample(physical.depth,width/2,height/2,true);
+            const auto expected_depth=std::bit_cast<unsigned>(float(z)/16777216.f);
+            if(raw!=z || depth!=expected_depth)
+                std::cerr<<"repeated backdrop tick "<<tick<<" bank "<<unsigned(turn.draw_bank)
+                    <<" scale "<<g_scale<<" wide "<<wide<<" raw 0x"<<std::hex<<raw
+                    <<" expected 0x"<<z<<" D32 bits 0x"<<depth<<" expected 0x"<<expected_depth<<std::dec<<'\n';
+            need(raw==z && depth==expected_depth,"repeated RGB backdrop lost a shared depth clear");
         }
         {
             const auto resource=owner.current()->colors[0].value;
