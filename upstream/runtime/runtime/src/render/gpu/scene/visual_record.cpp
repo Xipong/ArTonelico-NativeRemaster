@@ -230,8 +230,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     for(auto &vertex:std::span(effect_vertices).subspan(input.first))vertex.si=input.setup;
                 } else effect.compile_into(input.sample,input.setup,effect_vertices);
                 input.vertices=static_cast<unsigned>(effect_vertices.size())-input.first;
-                input.bounds=internal::sampled_screen_bounds(std::span(effect_vertices).subspan(input.first,input.vertices),
-                    input.scissor,width,height,logical_w,logical_h);
+                const auto vertices=std::span(effect_vertices).subspan(input.first,input.vertices);
+                input.bounds=internal::sampled_screen_bounds(vertices,input.scissor,width,height,logical_w,logical_h);
+                input.field_triangle=effect.kind==ScenePrimitive::Kind::triangle && vertices.size()==3 &&
+                    input.bounds.area() && std::ranges::all_of(vertices,[](const Vtx &v) {
+                        return std::isfinite(v.x) && std::isfinite(v.y);
+                    });
                 if(retain_upload && !input.bounds.area()) {
                     // This sample has no raster consumer. It still owns a
                     // content/camera receipt and can become visible later.
@@ -320,12 +324,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         paint->submitted=false;paint->reusable=false;paint->seed.reset();
         paint->canvases.clear();paint->worlds.clear();paint->effects=std::move(effect_receipts);
     }
+    const auto effect_at=[&](std::size_t i)->const EffectDrawSample * {
+        const auto at=std::lower_bound(effect_draws.begin(),effect_draws.end(),i,
+            [](const EffectDrawSample &sample,std::size_t ordinal){return sample.action<ordinal;});
+        return at!=effect_draws.end() && at->action==i ? &*at : nullptr;
+    };
     const auto selected_run=[&](const Draw &draw,std::size_t i)->const Run & {
-        if(draw.run.effect) {
-            const auto at=std::lower_bound(effect_draws.begin(),effect_draws.end(),i,
-                [](const EffectDrawSample &sample,std::size_t ordinal){return sample.action<ordinal;});
-            if(at!=effect_draws.end() && at->action==i)return at->run;
-        }
+        if(draw.run.effect)if(const auto *effect=effect_at(i))return effect->run;
         return draw.run;
     };
     // Each segment's hierarchy is evaluated once per sampled camera and
@@ -392,7 +397,34 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         sampled=clipped;
     }
-    const auto &waves=geometry->fields;
+    // The exact Field material is independent of the source of its vertices.
+    // Once a sampled effect proves a single finite triangle, the existing
+    // Interlock wave can include it beside frozen Screen geometry. The
+    // gather/fold path remains untouched: it has a distinct sample contract.
+    std::vector<HeldFieldWave> sampled_fields;
+    bool use_sampled_fields=false;
+    if(retain_upload && selected_effects && g_gpu.field_ordered && !damage.area() &&
+       geometry->field_admission.size()==sampled.size() &&
+       (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_StorageBinding)) {
+        auto admission=geometry->field_admission;
+        for(const auto &page:selected_effects->pages)for(const auto &input:page->inputs) {
+            if(!input.field_triangle)continue;
+            const auto &draw=std::get<Draw>(actions[input.action]);
+            const auto words=setup_for(draw);
+            // Do not infer the original endpoint's snapshot_afail proof.
+            // We proved the selected single triangle above. Reapply the
+            // exact material-family proof to this draw, including FB_ONLY.
+            if(!draw.destination || draw.self_source || draw.source || draw.material ||
+               ((words[0]&2u) && !draw.texture) || words[41] || words[51] || words[6]!=PSMZ16S ||
+               !internal::field_capture_material(draw.run.look,words.data()))continue;
+            admission[input.raster]=1;
+            use_sampled_fields=true;
+        }
+        if(use_sampled_fields)
+            sampled_fields=local::plan_held_fields(actions,sampled,admission,false,true,
+                geometry->field_prefix ? geometry->field_prefix : std::numeric_limits<std::size_t>::max());
+    }
+    const auto &waves=use_sampled_fields ? sampled_fields : geometry->fields;
     const Seed *initial=seed.get();
     // A physical source owns every output attachment. Defer the replay pool
     // until a Screen snapshot or World draw uses it. Display targets borrow R32.
@@ -1091,6 +1123,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 const auto &item=std::get<Draw>(actions[action]);
                 const auto material=bind_for(item,false,false);
                 if(!material)throw std::runtime_error("Cannot bind retained field source");
+                if(item.run.effect) {
+                    const auto *effect=effect_at(action);
+                    if(!effect || !effect->buffer)throw std::runtime_error("Missing sampled Field triangle");
+                    return OrderedFieldDraw{effect->run.scissor,effect->run.vertices,effect->run.first_vertex,material,effect->buffer};
+                }
                 return OrderedFieldDraw{item.run.scissor,item.run.vertices,item.run.first_vertex,material};
             };
             const auto rd=pass_descriptor(false,true,batch->bounds);
@@ -1098,6 +1135,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if(!bindings.field_depth_import)bindings.field_depth_import=std::make_shared<NativeDepthSync::CachedGroup>();
                 record_field_ordered(encoder,rd,inputs.get(),actual.color,replay_depth.integer,vb,batch->count,
                     [&](unsigned index) {return draw_at(batch->action+index);},publication.parts(),*bindings.field_depth_import);
+                if(stats && use_sampled_fields)
+                    for(unsigned slot=0;slot<batch->count;++slot)
+                        stats->effect_ordered_shapes+=bool(std::get<Draw>(actions[batch->action+slot]).run.effect);
             } else {
                 if (!batch_index) {
                     if (!bind_field(wave.binding))throw std::runtime_error("Cannot bind Field gather metadata");

@@ -84,6 +84,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             bool endpoint{};
             unsigned first{},vertices{};
             Box bounds{};
+            bool field_triangle{};
 
             static Entry select(std::size_t action,std::size_t raster,const Draw &draw,
                                 const screen_source::EffectSample &sample) {
@@ -137,6 +138,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         bool bounded_writers{true},pixel_local_screen{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
+        std::vector<std::uint8_t> field_admission; // frozen inputs for sampled ordered waves
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
         scene_snapshot_batch::Rect prefix_patch{};
         // Share identity only after comparing the frozen operands of a complete
@@ -428,7 +430,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RasterStats {
         std::uint64_t passes{},draws{},joined{},snapshot_groups{},snapshot_shapes{},field_groups{},field_shapes{},field_bytes{};
         std::uint64_t binding_creates{},binding_hits{};
-        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{},damage_pixels{};
+        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{},damage_pixels{},effect_ordered_shapes{};
         std::array<std::uint64_t,3> copies{},copy_bytes{};
         std::function<void(std::size_t,unsigned,unsigned)> snapshot;
     };

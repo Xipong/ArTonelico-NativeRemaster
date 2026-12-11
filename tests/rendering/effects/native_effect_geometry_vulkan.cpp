@@ -42,10 +42,17 @@ std::shared_ptr<OwnedScene> admit_many(std::span<const Draw> draws,bool motion,b
     if(material==1) {state.prim|=64;c.alpha=0x44;}
     if(material==2)c.test|=1u|(5u<<1)|(64u<<4)|(3u<<12); // GREATER, RGB_ONLY
     if(material==3)c.test|=1u|(2u<<1)|(64u<<4)|(2u<<12); // LESS, ZB_ONLY
-    if(material==4) {c.frame|=std::uint64_t(PSMCT24)<<24;c.test=0x30000;}
+    if(material==4) {c.frame|=std::uint64_t(PSMCT24)<<24;c.zbuf|=1ull<<32;}
+    if(material==5) {
+        c.frame|=std::uint64_t(PSMCT24)<<24;c.zbuf=0x0a000080u;
+        state.prim|=64;c.alpha=0x44u|(128ull<<32);
+        c.test=0x50000u|(1u<<12)|(64u<<4)|(5u<<1)|1u;
+    }
+    if(material==6)c.zbuf|=1ull<<32;
     c.native_width=w;c.native_height=h;c.native_color=0xf501;c.native_depth=0xf502;
-    scene_surface_bindings({SceneSurfaceBinding{c.native_color,c.native_depth,0,0x31,w,h},{}});
-    SceneBatch target{};target.width=w;target.height=h;target.depth_format=0x31;
+    const unsigned depth_format=material==5 ? PSMZ16S : PSMZ24;
+    scene_surface_bindings({SceneSurfaceBinding{c.native_color,c.native_depth,0,depth_format,w,h},{}});
+    SceneBatch target{};target.width=w;target.height=h;target.depth_format=depth_format;
     target.color_resource=c.native_color;target.depth_resource=c.native_depth;target.initialize_surfaces=true;
     scene_display_target(target);
     const auto convert=[](const Draw &draw) {
@@ -190,13 +197,13 @@ void compatible_effect_batch() {
         publish_effect_geometry(a,std::move(from));publish_effect_geometry(b,std::move(to));
         first.push_back(std::move(a));last.push_back(std::move(b));
     }
-    const auto scene=admit_many(first,true);
+    const auto scene=admit_many(first,true,false,false,6);
     OwnedScene::RasterStats stats{};
     const auto actual=render(scene,tick/2,&stats);
     need(stats.joined==first.size()-1 && stats.draws==1,
         "compatible ordered native effects use one ordinary Screen draw");
     for(auto &draw:first)for(auto &v:draw.vertices)v.x+=16*6;
-    need(actual.pixels==render(admit_many(first,false),0).pixels,
+    need(actual.pixels==render(admit_many(first,false,false,false,6),0).pixels,
         "batched native effect pages preserve overlapping RGBA and depth");
 }
 
@@ -258,6 +265,43 @@ void sampled_effect_footprints() {
     const auto enters=render(hidden,tick);
     need(enters.pixels!=absent.pixels && enters.pixels==render(admit(visible,false),0).pixels,
         "culling the current sample never discards the effect's later publication");
+}
+
+void sampled_effect_ordered_field() {
+    // Use the exact CT24 / Z16S / GEQUAL / FB_ONLY family implemented by
+    // Field, with alpha below and above its reference and overlapping
+    // triangles. Compare against independently authored ordinary Screen
+    // recording, not another call to the dynamic sampler.
+    std::vector<Draw> first,last;
+    for(unsigned i=0;i<4;++i) {
+        auto a=source(1,8.f+float(i),0x1200+i);
+        auto b=source(2,20.f+float(i),0x1200+i);
+        auto from=*a.effect_geometry,to=*b.effect_geometry;
+        for(unsigned v=0;v<3;++v) {
+            const auto rgba=((i%2 ? 96u : 32u)<<24)|((20u+i*40u)<<8)|100u;
+            a.vertices[v].rgba=b.vertices[v].rgba=rgba;
+            a.vertices[v].z=b.vertices[v].z=400u+100u*v+30u*i;
+            from.positions[v][2]=to.positions[v][2]=float(a.vertices[v].z);
+        }
+        publish_effect_geometry(a,std::move(from));publish_effect_geometry(b,std::move(to));
+        first.push_back(std::move(a));last.push_back(std::move(b));
+    }
+    const auto scene=admit_many(first,true,false,false,5);
+    OwnedScene::RasterStats actual_stats{};
+    const auto actual=render(scene,tick/2,&actual_stats);
+    for(auto &draw:first)for(auto &v:draw.vertices)v.x+=16*6;
+    // Keep the portable snapshot control available even on a device with
+    // ordered Interlock. Restore pipeline handles before other fixtures.
+    struct RestoreField {
+        At1VkRenderPipeline ordered=g_gpu.field_ordered,gather=g_gpu.field_gather;
+        ~RestoreField(){g_gpu.field_ordered=ordered;g_gpu.field_gather=gather;}
+    } restore;
+    g_gpu.field_ordered=nullptr;g_gpu.field_gather=nullptr;
+    const auto expected=render(admit_many(first,false,false,false,5),0);
+    need(actual.pixels==expected.pixels,"sampled Field material matches ordered Screen RGBA/D32");
+    if(restore.ordered && (at1VkTextureGetUsage(actual.bank->color)&At1VkTextureUsage_StorageBinding))
+        need(actual_stats.effect_ordered_shapes==first.size(),"native effect triangles use the active ordered Field route");
+    else std::cout<<"SKIP native effect Interlock route: no active ordered pipeline/storage target\n";
 }
 
 void sampled_effect_damage() {
@@ -373,7 +417,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();segmented_effect_upload();sampled_effect_footprints();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

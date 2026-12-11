@@ -38,7 +38,7 @@ bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> verti
 
 std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> actions,
         std::span<const HeldFieldWave::Box> sampled,std::span<const std::uint8_t> admitted,
-        bool transient,bool ordered) {
+        bool transient,bool ordered,std::size_t split) {
     // Interlock never allocates per-shape samples or loops over a fold stack.
     // One contiguous run can share its read-only D32 and publish depth once.
     // Keep a bounded set of publication regions instead of a fold rectangle.
@@ -59,6 +59,7 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         std::uint64_t pixels=0, accepted_pixels=0;
         unsigned members=0;
         for (unsigned j=0;j<max_stack && i+j<actions.size();++j) {
+            if(j && i+j==split)break;
             const auto *next=std::get_if<OwnedScene::Draw>(&actions[i+j]);
             if (!next) break;
             const auto box=sampled[n+j];
@@ -659,6 +660,8 @@ void OwnedScene::prepare_source() const {
             if (!candidate->vertices || !candidate->setups || !candidate->view)
                 throw std::runtime_error("Cannot upload retained Screen vertices, setups or view");
         }
+        if(!source_raster && effect_actions && g_gpu.field_ordered)
+            candidate->field_admission.assign(admission.begin(),admission.begin()+admitted);
         candidate->fields=plan_held_fields(actions,candidate->bounds,admission.first(admitted),
             bool(source_raster),g_gpu.field_ordered!=nullptr);
         const auto first_other=std::ranges::find_if_not(actions,[&](const Action &action) {
