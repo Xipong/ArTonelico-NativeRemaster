@@ -1559,6 +1559,7 @@ void prepared_depth_bound_pixels() {
             // Author four ordinary depth writers in this same pass. A restored
             // composition may copy D32 into a new output and defer its R32
             // export, which correctly prevents prepared-pair admission.
+            std::vector<Recipe> seeds;
             for(unsigned band=0;band<4;++band) {
                 Layer base;base.x=0;base.y=float(band*(height/4));base.w=width;base.h=height/4;
                 base.z=float(std::array{0u,200u,232u,1000u}[band]);
@@ -1566,23 +1567,31 @@ void prepared_depth_bound_pixels() {
                 auto mesh=std::make_shared<scene_source::WorldGeometry>(*seed.source.geometry);
                 for(auto &v:mesh->vertices)v.extra={float(background&255u),float((background>>8)&255u),
                     float((background>>16)&255u),128.f};
-                seed.source.geometry=mesh;seed.source.program=seed_model;queue(seed);
+                seed.source.geometry=mesh;seed.source.program=seed_model;seeds.push_back(std::move(seed));
             }
             auto model=std::make_shared<scene_source::WorldModelState>();
             model->program=program;model->camera=model->normal=identity;
             model->clip={0,0,0,c.clipped ? .5f : 1000000.f};model->color={1,1,1,1};
             item.source.program=model;item.source.instance=0x444500+program;
-            queue(item);std::vector<unsigned> sizes;captured_prepared_sizes=&sizes;measure_world=true;
-            const auto encoder=encode();measure_world=false;captured_prepared_sizes=nullptr;
-            if(program==6 && g_gpu.paired_vertex_layout && g_gpu.map_ordered_local && g_gpu.world_indirect && g_gpu.pc_dual_source) {
-                unsigned vertices=0;for(auto size:sizes)vertices+=size;
-                const unsigned expected=(format==PSMZ16 || format==PSMZ16S) ? 24u+6u*unsigned(!c.clipped) : 0u;
-                if(vertices!=expected)std::fprintf(stderr,"prepared bound route format=%x writes=%u left=%g right=%g clipped=%u program=%u vertices=%u expected=%u\n",
-                    format,unsigned(writes),c.left,c.right,unsigned(c.clipped),program,vertices,expected);
-                need(vertices==expected,
-                     "flat depth bound exercises the prepared Z16 route and other depth formats retain their path");
-            }
-            return read_exact_planes(encoder,*SC.target().gen);
+            return cold_and_repeated_world([&](bool repeated) {
+                for(auto &seed:seeds) {
+                    if(repeated)++seed.source.frame;
+                    queue(seed);
+                }
+                if(repeated)++item.source.frame;
+                queue(item);std::vector<unsigned> sizes;captured_prepared_sizes=&sizes;measure_world=true;
+                const auto encoder=encode();measure_world=false;captured_prepared_sizes=nullptr;
+                if(program==6 && g_gpu.paired_vertex_layout && g_gpu.map_ordered_local && g_gpu.world_indirect && g_gpu.pc_dual_source &&
+                   (repeated || (format!=PSMZ16 && format!=PSMZ16S))) {
+                    unsigned vertices=0;for(auto size:sizes)vertices+=size;
+                    const unsigned expected=(format==PSMZ16 || format==PSMZ16S) ? 24u+6u*unsigned(!c.clipped) : 0u;
+                    if(vertices!=expected)std::fprintf(stderr,"prepared bound route format=%x writes=%u left=%g right=%g clipped=%u program=%u vertices=%u expected=%u\n",
+                        format,unsigned(writes),c.left,c.right,unsigned(c.clipped),program,vertices,expected);
+                    need(vertices==expected,
+                         "flat depth bound exercises the prepared Z16 route and other depth formats retain their path");
+                }
+                return read_exact_planes(encoder,*SC.target().gen);
+            });
         };
         const auto reference=draw(8),actual=draw(6);
         need(actual==reference,"prepared flat, sloped, saturated, wrapped and clipped depth matches Model in all three planes");
