@@ -188,6 +188,9 @@ void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigne
             native_depth_sync.sync_authored_depth(encoder,floating,integer,{0,0,width,height},true,export_binding);
             authority=DepthAuthority::paired_from_raster;
             reset_dirty_integer();
+            // This export already served an integer consumer. Preserve its
+            // demand so later native writers retain bounded export regions.
+            sampled_integer_=true;
         }
     } catch(...) {
         export_binding.reset();
