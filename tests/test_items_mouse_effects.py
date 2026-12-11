@@ -1,4 +1,4 @@
-"""Actual target draw -> presented ACK -> checked mover -> original selector/actor consumer."""
+"""SDL mouse queue -> target draw receipt -> original actor effect and inventory."""
 import os
 from pathlib import Path
 from items_kernel_sources import controlled_geometry, run_items_kernel
@@ -33,25 +33,27 @@ def main():
  bodies+=effect_bodies
  f=(ROOT/'tests/items_kernel_host.hpp').read_text()
  support='''
+namespace ps2 {bool native_input_replaying(){return false;}}
 namespace ps2 {void dispatch(Cpu&c,unsigned,unsigned d){check(c.pc==0x11efbc,"only original target mover");category_move_native(c,0,d);}}
 void setup_cpu(){using namespace ps2::kernel;stopped=false;g_text_call=g_recipe_call=g_battle_call=g_in_handler=g_reschedule=false;g_guest_calls.clear();g_pending_alarms.clear();g_threads.clear();Thread t;t.id=1;t.status=kRun;t.stack=T-0x1000;t.stack_size=0x20000;g_threads[1]=t;g_current=1;g_ee_thread=std::this_thread::get_id();g_cpu={};g_cpu.r[28].sd[0]=0xa7ea70;g_cpu.cop0[12]=0x70010c01;g_cpu.budget=100000;st32(T-16,0x328620);}
 void prepare(){fixture();setup_cpu();Cpu c{};c.r[29].w[0]=P;co.items_observe(c,0x2c54a4,ram());c.r[29].w[0]=T;co.items_target_observe(c,0x3285d8,ram());check(co.owner()==dp::Owner::items_target,"target modal ownership");}
 void show(bool ok=true){draw();++tick;co.on_frame_submitted(ram(),tick);check(co.on_frame_presented(tick,ok),"target ACK accepted");co.frame_boundary(ram());}
-void click(int card){transport.click(tick,((250+190*(card/4))*65536+639)/640,((30+95*(card%4))*65536+447)/448,false);}
+void click(mouse_route::Driver &mouse,int card){mouse.click(2*(250+190*(card/4)),(30+95*(card%4))*960/448);}
 void run_target(){g_cpu.r[4].sd[0]=T;g_cpu.r[29].sd[0]=T-48;g_cpu.r[31].sd[0]=0x13cd18;g_cpu.budget=10000;consumer(g_cpu,0,0);}
 constexpr unsigned ACTORS=0xd03c70,PARTY=0xd04390,INVENTORY=0xd26fb0;
 void game_state(int hp){st16(PARTY+32,8);for(unsigned i=0;i<8;++i){st16(PARTY+i*2,i);std::memset(g_ram+ACTORS+i*228,0,228);st16(ACTORS+i*228+2,hp);st16(ACTORS+i*228+44,1000);}st8(INVENTORY+119*3,5);st32(0x8fb7f8,0x1d00000);st64(0x1d00000+168,1);}
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
- for(int card=0;card<8;++card){prepare();game_state(50);show();click(card);run_target();for(int i=0;i<8;++i)check(i==card?ld16(ACTORS+i*228+2)>50:ld16(ACTORS+i*228+2)==50,"mouse wrong healing actor");check(ld8(INVENTORY+119*3)==4,"mouse item decrement");run_target();check(ld8(INVENTORY+119*3)==4,"mouse click replay decremented again");}
- prepare();game_state(1000);show();click(4);run_target();check(ld8(INVENTORY+119*3)==5,"mouse full HP spent item");
- prepare();game_state(990);show();click(7);run_target();check(ld16(ACTORS+7*228+2)==1000&&ld8(INVENTORY+119*3)==4,"mouse actual HP clamp");
- prepare();game_state(50);show();click(4);transport.publish_environment({true,false,false,1});run_target();check(ld16(ACTORS+4*228+2)==50&&ld8(INVENTORY+119*3)==5,"stale click changed health/inventory");
- std::cout<<"production mouse ACK -> original selector -> original effect/HP/inventory PASS; isolated RAM\\n";
+ check(co.bind_cold_boot(rp::retail_sha256),"boot");mouse_route::Driver mouse(tick,1280,960);
+ for(int card=0;card<8;++card){prepare();game_state(50);show();click(mouse,card);run_target();for(int i=0;i<8;++i)check(i==card?ld16(ACTORS+i*228+2)>50:ld16(ACTORS+i*228+2)==50,"mouse wrong healing actor");check(ld8(INVENTORY+119*3)==4,"mouse item decrement");run_target();check(ld8(INVENTORY+119*3)==4,"mouse click replay decremented again");}
+ prepare();game_state(1000);show();click(mouse,4);run_target();check(ld8(INVENTORY+119*3)==5,"mouse full HP spent item");
+ prepare();game_state(990);show();click(mouse,7);run_target();check(ld16(ACTORS+7*228+2)==1000&&ld8(INVENTORY+119*3)==4,"mouse actual HP clamp");
+ prepare();game_state(50);show();click(mouse,4);mouse.focus(false);run_target();check(ld16(ACTORS+4*228+2)==50&&ld8(INVENTORY+119*3)==5,"stale click changed health/inventory");
+ check(mouse.game_events.empty(),"item clicks leaked to global pad input");
+ std::cout<<"SDL mouse ACK -> original selector -> original effect/HP/inventory PASS; isolated RAM\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- run_items_kernel(controlled_geometry('#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support), os.environ['AT1_ELF'], optimization='-O1')
+ run_items_kernel(controlled_geometry('#include "input/sdl_mouse_route.hpp"\n#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support), os.environ['AT1_ELF'], optimization='-O1', sdl=True)
 
 def test_items_mouse_effects(raw_aot):
     main()
