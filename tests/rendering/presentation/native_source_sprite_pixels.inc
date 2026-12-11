@@ -40,7 +40,12 @@ static void physical_world_operands() {
     need(operand(moved,2)!=original && operand(identical,2)==original,"a different sampled pose repaints World");
     need(operand(camera,2)!=original && operand(first,2)==original,"a new camera repaints World");
     auto current=publish(*node,[](auto &value){value.texture=std::make_shared<DecodedTexture>();});
-    current.resources=std::make_shared<const OwnedScene::PastResources>(OwnedScene::PastResources{{node,4}});
+    OwnedScene original_scene,revised_scene;
+    original_scene.actions.emplace_back(first);
+    original_scene.publish_events(0);
+    revised_scene.actions.emplace_back(current);
+    revised_scene.publish_events(4);
+    current=std::get<OwnedScene::World>(revised_scene.actions[0]);
     need(operand(current,3)==original && operand(current,4)!=original,
         "a decoded texture revision takes effect at its own publication time");
     const auto rigid=publish(*current.object,[](auto &value){
@@ -249,6 +254,22 @@ static void hse_chart_events() {
     const auto &stable=std::get<OwnedScene::World>(settled.actions[0]);
     need(!stable.resources && !stable.prior_memberships && stable.select(650).node==guest.get(),
          "a stable seal drops expired resources and membership history");
+    // A standalone XYOFFSET command does not change the mesh, material
+    // or numerical pose. Each raster change must wait for its own seal.
+    const auto origin_time=700+visual_history_ns;
+    guest=std::make_shared<WorldInstance>(*guest);
+    guest->source.xy_offset={16,0};
+    field(origin_time);
+    guest=std::make_shared<WorldInstance>(*guest);
+    guest->scissor={3,4,8,9};
+    const auto clipped=field(origin_time+10);
+    for(const int delta:{-1,0,9,10}) {
+        OwnedScene::Execution execution(clipped,origin_time+delta);
+        const auto &selected=execution.world(0);
+        need(selected.node && selected.node->source.xy_offset[0]==(delta<0 ? 0u : 16u) &&
+             selected.node->scissor[0]==(delta<10 ? 0u : 3u),
+             "delayed samples apply independent World origin and scissor changes exactly at each seal");
+    }
     const auto widgets=[&](std::int64_t time,unsigned pieces) {
         OwnedScene scene;scene.continuity=2;
         for(unsigned i=0;i<pieces;++i)for(unsigned owner:{1u,2u})
@@ -267,6 +288,8 @@ static void hse_chart_events() {
             now.bounds==old.bounds && bool(piece.sample(800))==(i<2),
             "interleaved canvas owners retain independent piece histories");
     }
+    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    physical_world_operands();
     LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
     LV.visual_roster_chart=saved_chart;LV.visual_roster_revision=saved_revision;
     LV.closed_roster_revision=saved_closed;
@@ -1060,7 +1083,6 @@ void native_source_sprite_pixels() {
             }
         }
     }
-    physical_world_operands();
     retained_sprite_damage_pixels();
     source::enabled.store(false);
     need(!wrong_pixels,"source sprite changed nearest texels, image identity or palette generation");

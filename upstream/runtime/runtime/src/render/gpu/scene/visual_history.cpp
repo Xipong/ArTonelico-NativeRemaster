@@ -180,6 +180,11 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         // Ordered vertex equivalence shares the base mesh independently of
         // the immutable normal-history stream selected by this publication.
         return a.mesh==b.mesh && a.skin_prefix==b.skin_prefix && a.material==b.material &&
+            // The selected draw supplies raster placement independently
+            // of interpolated pose. A new origin can reuse every material.
+            a.texture==b.texture && a.source.xy_offset==b.source.xy_offset && a.scissor==b.scissor &&
+            a.source.width==b.source.width && a.source.height==b.source.height &&
+            a.source.room_visibility==b.source.room_visibility && a.source.room_member==b.source.room_member &&
             x.actor_local_revision==y.actor_local_revision &&
             a.sampled_surface.resource==b.sampled_surface.resource &&
             a.sampled_surface.generation==b.sampled_surface.generation && x.prim==y.prim && x.space==y.space &&
