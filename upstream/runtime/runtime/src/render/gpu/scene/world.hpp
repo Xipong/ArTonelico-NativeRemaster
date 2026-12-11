@@ -368,7 +368,10 @@ struct WorldMesh : WorldMeshTraits {
 struct WorldImage {
     SceneReplacement source;
     bool exact_alpha{};
-    std::shared_ptr<DecodedTexture> texture;
+    // Admission owns the selected immutable pixels, not a sampled allocation.
+    // The graphics owner resolves this shared image only when a consumer
+    // needs its opacity or texels; unpublished/replaced scenes do no decoding.
+    mutable std::shared_ptr<DecodedTexture> texture;
 };
 struct WorldMaterialPlan {
     pc_material::Material material;
@@ -392,6 +395,8 @@ struct WorldMaterial {
     std::optional<qmap_alpha_support::Chart> qmap_chart;
     std::shared_ptr<const scene_source::WorldGeometry> qmap_geometry;
     std::unique_ptr<const qmap_alpha_support::LocalCoverage> qmap_support;
+    // GPU setup ranges are admitted with the first raster consumer. Source
+    // publication and exact material proofs keep only the CPU words above.
     SceneBuffer buffer;
     std::uint32_t setup_words{};
     // Source-pixel constants are only bound for this exact decoded lease.

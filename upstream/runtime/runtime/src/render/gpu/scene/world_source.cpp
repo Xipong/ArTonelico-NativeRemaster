@@ -405,7 +405,6 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
     auto image=std::make_shared<WorldImage>();
     image->source=source;
     image->exact_alpha=key.exact_alpha;
-    image->texture=native_texture_decoder.acquire_replacement(source.image,key.exact_alpha);
     LV.world_images.emplace(key,image);
     return image;
 }
@@ -767,7 +766,6 @@ void scene_world_draw(SceneWorldDraw draw) {
             if (!material->authored.pose_dependent())
                 material->visual_plans.variants[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
-            std::tie(material->buffer,material->setup_words)=resident_world_material(words);
             material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
             parameters.material=std::move(material);
         }

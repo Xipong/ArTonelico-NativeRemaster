@@ -322,6 +322,11 @@ bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Mate
         (material.premultiply==Premultiply::none || material.premultiply==Premultiply::weight);
 }
 
+bool uses_repeat_modulate_program(const WorldMaterial &owner,const pc_material::Material &material,WorldPath path) {
+    return g_gpu.world_indirect && g_gpu.pc_dual_source && path==WorldPath::unlit_model &&
+        repeat_modulate_material(owner,material);
+}
+
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool paired_depth) {
     const auto &material=plan.material;
@@ -330,8 +335,7 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         std::array<At1VkRenderPipeline,4> pipelines{};
         const bool indirect=g_gpu.world_indirect && material.pass_count==1;
         const bool stock=node.material->routes.stock_level_zero;
-        const bool repeat_modulate=indirect && g_gpu.pc_dual_source && path==WorldPath::unlit_model &&
-            repeat_modulate_material(*node.material,material);
+        const bool repeat_modulate=uses_repeat_modulate_program(*node.material,material,path);
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
                 indirect,false,stock,false,repeat_modulate,false,
@@ -418,16 +422,16 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
 void resolve_world_texture(const WorldInstance &node) {
     auto &material=*node.material;
     if (!material.routes.resolved) material.routes=world_material_routes(material);
-    if(node.texture || !material.native_image || material.replacement)return;
+    if (const auto &image=material.replacement) {
+        if (!image->texture)
+            image->texture=native_texture_decoder.prepare_replacement(image->source.image,image->exact_alpha);
+        return;
+    }
+    if(node.texture || !material.native_image)return;
     if (!material.texture) {
-        material.texture=native_texture_decoder.acquire(*material.native_image);
-        if (material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture) {
-            auto words=material.setup;
-            const auto alpha=material.texture->alpha;
-            words[53]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
-            words[54]=*material.texture->uniform_rgb_texel;
-            std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
-        }
+        // Material and reuse proofs consume immutable opacity, not a GPU
+        // image. Only an admitted raster reader promotes the prepared view.
+        material.texture=native_texture_decoder.prepare(*material.native_image);
         if (material.atlas_taps) {
             const auto [left,top,right,bottom]=*material.atlas_taps;
             material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);

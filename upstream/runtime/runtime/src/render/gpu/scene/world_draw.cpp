@@ -300,13 +300,30 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto *camera=world_camera_parameters(sample_camera,state,uploads.precompose_camera);
     if(!camera) throw std::runtime_error("Cannot acquire sampled World camera parameters");
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
-    const bool uniform_texel=node.material->uniform_texel_buffer && !node.sampled_surface &&
-        node.sampled_texture()==node.material->texture;
+    auto &material=*node.material;
+    const bool uniform_texel=!node.sampled_surface && node.sampled_texture()==material.texture &&
+        material.texture && material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture;
+    if (uniform_texel && !material.uniform_texel_buffer) {
+        auto words=material.setup;
+        const auto alpha=material.texture->alpha;
+        words[53]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
+        words[54]=*material.texture->uniform_rgb_texel;
+        std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
+    } else if (!uniform_texel && !material.buffer)
+        std::tie(material.buffer,material.setup_words)=resident_world_material(material.setup);
     const auto setup_words=uniform_texel ? node.material->uniform_texel_words : node.material->setup_words;
+    // Classification and output reuse may inspect an image without painting
+    // it. Materialize texels after the exact material and geometry have
+    // admitted a consumer, preserving the selected publication's lease.
+    const auto &sampled_texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
+    // This selected program consumes a constant RGBA value from its setup.
+    // Other programs and RGB-only constants can still read texture alpha.
+    const bool constant_image=uniform_texel && material.texture->alpha.known &&
+        material.texture->alpha.minimum==material.texture->alpha.maximum && native &&
+        uses_repeat_modulate_program(material,pc,unlit_model ? WorldPath::unlit_model : path);
+    const auto sampled_image=sampled_texture && !constant_image ? native_texture_decoder.image(sampled_texture) : LV.dummy_tex;
     SceneBindingKey key{(uniform_texel ? node.material->uniform_texel_buffer : node.material->buffer).get(),
-        node.mesh->storage.get(),uniform.buffer,
-        node.material->replacement ? node.material->replacement->texture->texture :
-            node.sampled_texture() ? node.sampled_texture()->texture : LV.dummy_tex,
+        node.mesh->storage.get(),uniform.buffer,sampled_image,
         native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr),
         node.sampled_surface ? node.sampled_surface.color : LV.dummy_tex,
         LV.dummy_tex,look.live_exact_depth ? depth.integer : LV.dummy_depth,true,program_uniform.buffer,
