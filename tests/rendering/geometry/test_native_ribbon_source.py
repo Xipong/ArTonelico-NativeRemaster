@@ -31,6 +31,6 @@ def ribbon(tmp_path_factory):
     return build_probe(binary, elf, Path(__file__).with_name('native_ribbon_source_cpu.cpp'), timeout=180)
 
 
-@pytest.mark.parametrize('case',['geometry','resources','suspend','guards','temporal','lifetime','caps'])
+@pytest.mark.parametrize('case',['geometry','resources','suspend','guards','temporal','lifetime','caps','camera-cache'])
 def test_native_ribbon_source(ribbon,case):
     check_case(ribbon, case, timeout=60)

@@ -69,14 +69,16 @@ struct CameraBinding {
     std::optional<effect_camera::Binding> binding;
     scene_source::Matrix projector{};
     std::uint64_t token{},ram{},epoch{},world{};
+    unsigned stack{};
     bool identity{};
 };
-inline const CameraBinding &camera_binding(unsigned stack) {
+inline const CameraBinding &camera_binding(unsigned stack,bool fresh=false) {
     static CameraBinding cached;
+    stack=ram_address::offset(stack);
     const auto token=ld64(stack+camera_token_at),world=scene_source::world_epoch.load(std::memory_order_relaxed);
-    if(cached.token!=token || cached.ram!=source_memory_revision::ram_generation ||
+    if(fresh || cached.stack!=stack || cached.token!=token || cached.ram!=source_memory_revision::ram_generation ||
        cached.epoch!=scene_source::visual_epoch || cached.world!=world) {
-        cached={};cached.token=token;cached.ram=source_memory_revision::ram_generation;
+        cached={};cached.stack=stack;cached.token=token;cached.ram=source_memory_revision::ram_generation;
         cached.epoch=scene_source::visual_epoch;cached.world=world;
         const auto projector=strip_math::matrix(stack+projector_at),model=strip_math::matrix(stack+model_at);
         cached.binding=effect_camera::capture(ld32(stack+544),projector,model);
@@ -97,9 +99,11 @@ inline void capture_projection(Cpu &c,unsigned source) {
     // Verify the known camera once for this author invocation. A source token
     // lives in the original frame's unused alignment padding; the optional
     // binding is rebuilt after RAM replacement and never owns game state.
+    // A restored frame may carry the next process-local serial, so every new
+    // invocation refreshes even when its canonical stack and token collide.
     static std::uint64_t serial{};
     if(serial==UINT64_MAX)throw std::runtime_error("Ribbon camera source token exhausted");
-    st64(c.r[29].w[0]+camera_token_at,++serial);(void)camera_binding(c.r[29].w[0]);
+    st64(c.r[29].w[0]+camera_token_at,++serial);(void)camera_binding(c.r[29].w[0],true);
 }
 inline effect_math::Projected project(const Cpu &c,unsigned source) {
     return effect_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),strip_math::vector(source));
