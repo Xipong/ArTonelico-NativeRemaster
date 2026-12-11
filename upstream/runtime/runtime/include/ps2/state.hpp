@@ -15,7 +15,8 @@
 
 namespace ps2::state {
 
-inline constexpr std::uint32_t current_version = 61;
+// Native projected effects and dynamic Blend own suspended numerical inputs.
+inline constexpr std::uint32_t current_version = 62;
 
 class Stream {
 public:
