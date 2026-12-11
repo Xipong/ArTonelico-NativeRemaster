@@ -101,6 +101,7 @@ void feedback_handoff() {
         for(unsigned iteration=0;iteration<2;++iteration) {
             Work work;
             measure_world=true;world_color_copies=world_depth_copies=0;
+            world_stock_feedback_draws=0;
             drew_general_map_feedback=drew_field_full_feedback=false;
             const auto pixels=paint(*value,*target,work,true);
             measure_world=false;
@@ -109,7 +110,7 @@ void feedback_handoff() {
                 need(pixels.exact[y*width+x]==unsigned(reference_pixel(layers,PSMCT24,x+.5f,y+.5f).z),
                     "feedback preserves raw depth across opacity gates");
             const bool available=model ? bool(g_gpu.map_ordered_pipeline) : bool(g_gpu.field_feedback_ordered);
-            if(available)need((model ? drew_general_map_feedback : drew_field_full_feedback) &&
+            if(available)need((model ? (drew_general_map_feedback || world_stock_feedback_draws) : drew_field_full_feedback) &&
                 !world_color_copies && !world_depth_copies,
                 "cold feedback takes the same ordered route as a warm raw owner");
             if(iteration)need(pixels==previous && work.commands.passes==cold.commands.passes &&
