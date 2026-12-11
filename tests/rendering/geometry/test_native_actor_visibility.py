@@ -82,7 +82,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
                  'else ps2::observe_field_turn(c,pc);\n}\n'
                  'void run(Cpu &c) {\n'+field+'} }\n')
     mutations.append((field_unit, raw_field.replace('L_001B5034:\n','L_001B5034:\n    // drift\n').encode()))
-    for unit,(entry,stop,_,_,_,source,_) in hse_transform.PRIVATE_PRODUCERS.items():
+    for unit,(entry,stop,_,_,source,_) in hse_transform.PRIVATE_PRODUCERS.items():
         original=(Path(generated)/unit).read_text()
         native=hse_transform.instrument_unit(unit,original)
         for variant,text in (('original',original),('native',native)):
@@ -96,11 +96,11 @@ def test_original_actor_visibility_and_packets(tmp_path):
                      'void run(Cpu &c) {\n'+body+'} }\n')
         mutations.append((unit, original.replace(f'L_{entry:08X}:\n',f'L_{entry:08X}:\n    // drift\n').encode()))
     battle_unit='unit_0036.cpp'
-    pc,first,last,witness,_=hse_transform.SHARED_PRODUCERS[battle_unit][0]
+    pc,first,last,_=hse_transform.SHARED_PRODUCERS[battle_unit][0]
     battle_source=(Path(generated)/battle_unit).read_text()
     start=battle_source.index(first,battle_source.index(f'\nL_{pc:08X}:\n'))
     battle_basis=battle_source[start:battle_source.index(last,start)]
-    assert hashlib.sha256(battle_basis.encode()).hexdigest()==witness
+    assert hashlib.sha256(battle_basis.encode()).hexdigest() == '627620f04979d562c2e17df5bde050ff7284413ea6b4b6ee1f6d7404af72e060'
     output+=('namespace original_hse_basis { using namespace ps2; void publish(Cpu &c) {\n'+battle_basis+'} }\n')
     sys.path[:0]=[str(ROOT/'tests'),str(ROOT/'tests/rendering/effects')]
     from test_effect_projected_hse import retail_trig_slices
