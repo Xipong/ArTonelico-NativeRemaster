@@ -16,7 +16,7 @@ void live_input() {
     tap(Action::confirm, Source::desktop);
     latch_pads_now();
     assert(sample(0).buttons == (1u << 13));
-    auto frame = native_input_frame();
+    const auto frame = native_input_frame();
     assert(frame.count == 2 && frame.released[0] == bit(Action::confirm));
     latch_pads_now();
     assert(!sample(0).buttons);
@@ -24,6 +24,8 @@ void live_input() {
     tap(Action::skip_movie, Source::desktop);
     latch_pads_now();
     assert(!sample(0).buttons && take_native_movie_skip() && !take_native_movie_skip());
+    assert(!native_input_frame().pressed[0]);
+    assert(frame.pressed[0] == bit(Action::confirm) && frame.events[0].action == Action::confirm);
     submit_native_input({Action::skip_movie, Edge::press, Source::controller});
     latch_pads_now();
     assert(!take_native_movie_skip());
