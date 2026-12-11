@@ -78,7 +78,7 @@ inline bool can_share_paired_roster(const SceneDepth &depth) {
 
 // Coverage mode draws the plan's first pass. Signed source-over replaces the
 // material color with the decoded texel and keeps only ordered depth.
-bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const NativeBufferSlice &pose,
+bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,
         SceneBindings &bindings,const WorldMaterialPlan &plan,PairedMaterial mode);
 
 // Evaluate both opacity outcomes in primitive order. A failed gate preserves
@@ -86,7 +86,7 @@ bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const Nati
 std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
         const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances,
-        bool physical,const auto &write_bounds,const NativeBufferSlice &pose,SceneBindings &bindings,
+        bool physical,const auto &write_bounds,const auto &bind_direct,SceneBindings &bindings,
         const qmap_alpha_support::RasterCoverage &coverage,const auto &prepare_vertices,const auto &plan_for,
         const WorldTargetInitialization *initialize=nullptr) {
     using Gate=pc_material::Gate;
@@ -117,18 +117,7 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
     auto *scratch=!depth.exact_float_view && !depth.raster_supplies_integer() ?
         &replay_feedback(physical,target.w,target.h) : nullptr;
     const auto local_depth=scratch ? scratch->raster_input(encoder) : depth.integer;
-    const auto input=covered_depth_input(local_depth,scratch ? scratch->qmap_input : depth.local_input);
-    const WorldAttachments target_views{color,local_depth,floating};
-    if (!input)return false;
-    if (!depth.exact_float_view) {
-        if (!pass.continues_covered_field(encoder,target_views,input)) {
-            if (!pass.close(world_split_depth))return false;
-            NativeDepthSync::CachedGroup transient;
-            native_depth_sync.sync_authored_depth(encoder,floating,local_depth,{0,0,unsigned(target.w),unsigned(target.h)},
-                true,scratch ? transient : depth.export_binding,true);
-            if (!scratch)depth.mark_native_depth_write(0xffffu,true);
-        }
-    } else if (depth.integer_pending()) {
+    if (depth.exact_float_view && depth.integer_pending()) {
         if (!depth.raster_supplies_integer())return {};
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
@@ -142,13 +131,26 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
     if (repeat && material.operation==Operation::add && can_share_paired_roster(depth)) {
         if (const auto targets=target.bind_ordered_feedback(color,floating)) {
             prepare_vertices();
-            if (!prepare_local_roster(paint,node,pose,bindings,plan,PairedMaterial::coverage)) return false;
+            if (!prepare_local_roster(paint,node,bindings,plan,PairedMaterial::coverage)) return false;
             pass.audit_object(node,depth,material,&paint,paint.count,instances,"ordered_coverage_paired");
-            if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint,true)) return false;
+            if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint)) return false;
             depth.native_write(true,0xffffu);
             return true;
         }
     }
+    const auto input=covered_depth_input(local_depth,scratch ? scratch->qmap_input : depth.local_input);
+    const WorldAttachments target_views{color,local_depth,floating};
+    if (!input)return false;
+    if (!depth.exact_float_view) {
+        if (!pass.continues_covered_field(encoder,target_views,input)) {
+            if (!pass.close(world_split_depth))return false;
+            NativeDepthSync::CachedGroup transient;
+            native_depth_sync.sync_authored_depth(encoder,floating,local_depth,{0,0,unsigned(target.w),unsigned(target.h)},
+                true,scratch ? transient : depth.export_binding,true);
+            if (!scratch)depth.mark_native_depth_write(0xffffu,true);
+        }
+    }
+    bind_direct();
     const bool floating_input=!depth.exact_float_view;
     auto &pipeline=plan.covered[static_cast<unsigned>(path)][floating_input][repeat];
     if (!pipeline) pipeline=pc_pipeline_for(material,a,path,false,PipelineUse::Draw,false,true,
@@ -225,7 +227,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         return alternate;
     };
     if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,uniform,transient_bindings,coverage->regions,[]{},prepared_plan,initialize)) {
+            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,[]{},transient_bindings,coverage->regions,[]{},prepared_plan,initialize)) {
         if(*folded)own_raster(paint);
         return *folded;
     }

@@ -35,7 +35,7 @@ bool exact_unit_blend(const std::uint32_t *s, Look &l) {
 }
 
 unsigned native_attachment_blend(const std::uint32_t *s,Look &l,BlendSource source) {
-    constexpr unsigned excluded=128u|1024u|65536u; // DATE/PABE/DIMX
+    constexpr unsigned excluded=128u|1024u; // DATE/PABE
     if (!g_native_color_state || !l.native_compose || !l.blend || !l.mask || s[3]>1 ||
         !(s[0]&2048u) || (s[0]&excluded) || ((s[0]&4u) && source!=BlendSource::world_byte_fog))
         return 0;

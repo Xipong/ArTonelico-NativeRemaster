@@ -675,6 +675,44 @@ void exercise_sprite_identity(At1VkDevice device) {
     const auto projected_reset=renderer.prepare(projected,target,{0,255,255});assert(projected_reset);
     verify(*projected_reset,2*tick_ns+tick_ns/2,{{4,indexed_red}});
     verify(*projected_reset,3*tick_ns,{{6,indexed_red}});
+    // A layered effect can display the same HSE record several times.
+    // Motion follows its layer, while overlap follows the current pass order.
+    ++projected.owner;
+    projected_red=part(8,84,0);
+    projected_green=part(9,84,4);
+    projected_red.source->motion_layer=1;
+    projected_green.source->motion_layer=2;
+    projected.passes={projected_red,projected_green};
+    projected.time_ns=0;
+    const auto layered=renderer.prepare(projected,target,{0,255,255});
+    assert(layered);
+    projected_red.source->model[3][0]=2;
+    (*projected_red.source->authored_clip)[3][0]=2;
+    projected_green.source->model[3][0]=-2;
+    (*projected_green.source->authored_clip)[3][0]=-2;
+    projected.passes={projected_green,projected_red};
+    projected.time_ns=tick_ns;
+    const auto overlap=renderer.prepare(projected,target,{0,255,255});
+    assert(overlap);
+    verify(*overlap,tick_ns/2,{{1,indexed_red},{3,indexed_green}});
+    verify(*overlap,tick_ns,{{2,indexed_green},{2,indexed_red}});
+    projected.passes={projected_red,projected_red};
+    assert(!renderer.prepare(projected,target,{0,255,255}));
+
+    // Eight layers of 16 parts and a middle pose exceed 128 physical
+    // quads but remain just nine authored draws.
+    projected.passes.clear();
+    for(unsigned layer=1;layer<=9;++layer) {
+        for(unsigned i=0;i<16;++i) {
+            auto quad=part(8,12+i*28,0);
+            quad.source->motion_layer=layer;
+            projected.passes.emplace_back(std::move(quad));
+        }
+    }
+    projected.time_ns=2*tick_ns;
+    assert(renderer.prepare(projected,target,{0,255,255}));
+    for(auto &pass:projected.passes)std::get<author::ImageQuad>(pass).source->motion_layer=0;
+    assert(!projected.valid_pass_count());
     std::cout<<"sprite owner events: exact birth, retirement, reordering and atlas activation pixels\n";
 }
 

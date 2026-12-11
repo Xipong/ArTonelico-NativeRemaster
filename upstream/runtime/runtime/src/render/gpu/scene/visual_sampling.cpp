@@ -264,14 +264,7 @@ bool same_raster_state(const OwnedScene::Draw &left,const OwnedScene::Draw &righ
         a.vertices==b.vertices && a.shapes==b.shapes &&
         a.snapshot_afail==b.snapshot_afail && a.flat_z_compare_mask==b.flat_z_compare_mask &&
         a.flat_zero_depth==b.flat_zero_depth && a.counts==b.counts && equal_raster_bytes(a.scissor,b.scissor) &&
-        bool(a.effect)==bool(b.effect) && (!a.effect || (a.effect->indices==b.effect->indices &&
-            a.effect->origin==b.effect->origin && a.effect->kind==b.effect->kind &&
-            a.effect->depth_origin==b.effect->depth_origin && a.effect->raw_depth==b.effect->raw_depth &&
-            a.effect->smooth==b.effect->smooth && a.effect->fixed_uv==b.effect->fixed_uv &&
-            a.effect->source_scissor==b.effect->source_scissor && a.effect->width==b.effect->width &&
-            a.effect->height==b.effect->height && a.effect->logical_w==b.effect->logical_w &&
-            a.effect->logical_h==b.effect->logical_h && a.effect->x_scale==b.effect->x_scale &&
-            a.effect->cell_centers==b.effect->cell_centers && a.effect->feedback_edges==b.effect->feedback_edges)) &&
+        (a.effect==b.effect || (a.effect && b.effect && a.effect->recipe()==b.effect->recipe())) &&
         l==r && l.fused_afail==r.fused_afail &&
         l.hardware_z==r.hardware_z && l.live_exact_depth==r.live_exact_depth &&
         l.reads_fork_alpha==r.reads_fork_alpha;
@@ -400,9 +393,11 @@ std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sam
     static_assert(sizeof(Inputs)==7*8+3*64+sizeof(scene_source::WorldPose)+4);
     const auto &author=sample.author;
     const auto &geometry=*node.source.object.geometry;
+    const auto program_key=!program ? 0 : node.program && program==&node.program->state ?
+        node.program->content : XXH3_64bits(program,sizeof(*program));
     const Inputs inputs{
         {author.resource,author.lifetime,author.instance,geometry.revision,geometry.variant,
-         node.sampled_surface ? node.sampled_surface.generation : 0,program ? XXH3_64bits(program,sizeof(*program)) : 0},
+         node.sampled_surface ? node.sampled_surface.generation : 0,program_key},
         node.source.object.source.local,sample.pose,sample.camera.view,sample.camera.projection,
         std::uint32_t(bool(node.sampled_surface))};
     return XXH3_64bits(&inputs,sizeof(inputs));
@@ -464,7 +459,7 @@ scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &
             [](const EffectUpload::Entry &input,std::size_t n){return input.raster<n;});
         return at!=inputs.end() && at->raster==raster ? &*at : nullptr;
     };
-    if(effects.size()!=effect_actions || paint.effects.size()!=prior.effect_actions ||
+    if(effects.size()!=effect_ordinals.size() || paint.effects.size()!=prior.effect_ordinals.size() ||
        paint.canvases.size()!=prior.geometry->canvas_actions.size()) {
         damage.include({0,0,width,height});
         return damage;

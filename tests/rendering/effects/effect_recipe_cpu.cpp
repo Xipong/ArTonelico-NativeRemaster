@@ -5,6 +5,7 @@
 #include "at1_effect_graph_cut.hpp"
 #endif
 #include "effect_recipe_retail_harness.inc"
+#include "../../fixtures/retail_ee_image.hpp"
 #endif
 #if defined(AT1_RECIPE_WAVE_FAMILY) || defined(AT1_RECIPE_PLAIN)
 #include "at1_effect_recipe_binding.hpp"
@@ -171,6 +172,31 @@ static Resources resources() {
     return res;
 }
 
+#if defined(AT1_RECIPE_RETAIL) && (defined(AT1_RECIPE_PLAIN) || defined(AT1_RECIPE_MODE5))
+static void equal_atlases(const model::Group &a,const model::Group &b) {
+    assert(a.images.size()==b.images.size());
+    for (std::size_t i=0;i<a.images.size();++i) {
+        const auto &x=a.images[i], &y=b.images[i];
+        assert(x.ordinal==y.ordinal && x.sampling==y.sampling && x.linear==y.linear);
+        const auto &u=std::get<model::Image::Indexed>(x.pixels);
+        const auto &v=std::get<model::Image::Indexed>(y.pixels);
+        assert(u && v && u->palette==v->palette && u->indices==v->indices);
+    }
+}
+
+static void equal_paint(const model::HseDraw &a,const model::HseDraw &b) {
+    assert(a.material==b.material && a.depth==b.depth && a.color_mask==b.color_mask);
+    assert(a.projection.has_value()==b.projection.has_value());
+    const auto &x=a.transform, &y=b.transform;
+    assert(x.origin.x16==y.origin.x16 && x.origin.y16==y.origin.y16);
+    assert(x.x_scale==y.x_scale && x.y_scale==y.y_scale);
+    assert(x.rotation==y.rotation && x.flip_x==y.flip_x && x.flip_y==y.flip_y);
+    const auto &u=*a.pose, &v=*b.pose;
+    assert(u.cel_count==v.cel_count && u.group==v.group && u.duration==v.duration);
+    assert(u.x==v.x && u.y==v.y && u.parts==v.parts);
+}
+#endif
+
 #ifdef AT1_RECIPE_MODE5
 #include "at1/effect_mode5_recipe.hpp"
 #include "effect_mode5_recipe_cpu.inc"
@@ -180,6 +206,48 @@ static Resources resources() {
 #include "at1/effect_plain_recipe.hpp"
 #include "effect_plain_recipe_cpu.inc"
 #endif
+
+static void layer_identity_test() {
+    Snapshot input;
+    put(input.effect,20,1u);
+    put(input.effect,44,std::int8_t{2});
+    put(input.effect,45,std::uint8_t{128});
+    put(input.effect,46,std::uint8_t{128});
+    put(input.actor,119,std::uint8_t{128});
+    put(input.actor,126,std::int16_t{0});
+    auto res=resources();
+    auto src=source(res);
+    src.hse_projection=recipe::Source::HseProjection{*src.projection,true};
+    src.hse_motion={7,2};
+    const auto layers=[&] {
+        const auto in=recipe::read_layered(input.effect,input.actor);
+        assert(in);
+        const auto group=recipe::compile_layered(*in,src);
+        assert(group);
+        std::vector<unsigned> result;
+        std::uint64_t part{};
+        for (const auto &pass:group->passes) {
+            if (const auto *quad=std::get_if<model::ImageQuad>(&pass)) {
+                assert(quad->source && quad->motion_lifetime==7 && quad->motion_part);
+                if (!part) part=quad->motion_part;
+                assert(part==quad->motion_part);
+                result.push_back(quad->source->motion_layer);
+            } else if (const auto *surface=std::get_if<model::SurfaceDraw>(&pass)) {
+                assert(surface->resident);
+                result.push_back(surface->resident->transform.motion_layer);
+            }
+        }
+        assert(part);
+        return result;
+    };
+    // Two leading layers and the middle draw all display the same cel.
+    // The lower-alpha trailing layers use surfaces instead of direct HSE.
+    const auto all=layers();
+    assert(all.size()==5);
+    for (auto layer:all) assert(layer && std::ranges::count(all,layer)==1);
+    put(input.effect,45,std::uint8_t{0});
+    assert((layers()==std::vector<unsigned>{all[1],all[2],all[4]}));
+}
 
 static void cpu_test() {
     Snapshot input;
@@ -277,20 +345,7 @@ static void family_test() {
 #ifdef AT1_RECIPE_RETAIL
 static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts) {
     using namespace ps2;
-    // Populate data segments exactly as in the existing trace witness.
-    std::ifstream file(elf,std::ios::binary);
-    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(file)),{});
-    const auto read=[&]<class T>(unsigned at) {
-        T word{}; std::memcpy(&word,bytes.data()+at,sizeof(T)); return word;
-    };
-    const auto offset=read.operator()<std::uint32_t>(28);
-    const auto size=read.operator()<std::uint16_t>(42), count=read.operator()<std::uint16_t>(44);
-    for (unsigned i=0;i<count;++i) {
-        const auto at=offset+i*size;
-        if (read.operator()<std::uint32_t>(at)!=1) continue;
-        std::memcpy(g_ram+read.operator()<std::uint32_t>(at+8),bytes.data()+read.operator()<std::uint32_t>(at+4),
-                    read.operator()<std::uint32_t>(at+16));
-    }
+    ee_fixture::load_retail_payload(elf,g_ram,9974324);
     constexpr unsigned owner=0x18000, actor=0x13000, gp=0x40000, sp=0x1000000;
     // Vertical half-layout strips need more packet storage than horizontal ones.
     // Keep the complete observed output clear of the gp-relative globals.
@@ -449,6 +504,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
 
 int main(int argc,char **argv) {
     cpu_test();
+    layer_identity_test();
     family_test();
 #ifdef AT1_RECIPE_MODE5
     mode5_cpu_test();

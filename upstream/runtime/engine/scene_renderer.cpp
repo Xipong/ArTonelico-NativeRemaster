@@ -366,7 +366,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         return {}; // at most one index per authorized direct author
     constexpr unsigned position_bits=8;
     constexpr unsigned position_count=1u<<position_bits;
-    if (source.passes.empty() || source.passes.size()>128 ||
+    if (!source.valid_pass_count() ||
         targets.empty() || targets.size()>32 || source.surfaces.size()!=targets.size() ||
         source.images.size()!=images.size() || images.size()>position_count) return std::nullopt;
     for (unsigned i=0;i<targets.size();++i) {
@@ -416,7 +416,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     for (const auto &entry:source.passes) {
         std::size_t count=0;
         if (const auto *draw=std::get_if<HseDraw>(&entry)) {
-            if (!draw->pose || draw->pose->parts.size()>127) return std::nullopt;
+            if (!draw->pose || draw->pose->parts.size()>Group::max_parts) return std::nullopt;
             count=0; // immutable resident unit geometry; only instance parameters follow
         } else if (const auto *draw=std::get_if<SurfaceDraw>(&entry)) {
             if (draw->sprites.size()>max_vertices/6 || draw->quads.size()>max_vertices/6) return std::nullopt;
@@ -444,6 +444,11 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         return plan.batches.emplace_back(EffectPlan::Batch{{dest.color,dest.depth,load,clear,rect},{}});
     };
     std::size_t author_index=0, emitted=0;
+    // Keep authored layers disjoint from ordinary pass indices. Several
+    // layers can display the same HSE record, even on the same tick.
+    const auto sprite_author=[&](std::uint32_t layer) {
+        return layer ? 0x80000000u | layer : static_cast<std::uint32_t>(author_index);
+    };
     const auto emit=[&](unsigned index,Rect rect,At1VkDescriptorSet material,Paint paint,unsigned first,MaterialPolicy policy,
                         At1VkDescriptorSet backdrop=nullptr) {
         const unsigned count=plan.vertices.size()-first;
@@ -557,9 +562,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 // change this owner's channels; the complete ID and reset
                 // incarnation stay intact through the renderer boundary.
                 const bool identified=draw->motion_part && draw->motion_lifetime;
-                plan.sprites.push_back({state,source.owner,source.lifetime,
-                    identified ? UINT32_MAX : static_cast<std::uint32_t>(author_index),
-                    draw->motion_part,instance.authored_clip.has_value(),draw->motion_lifetime});
+                const auto author=identified && !instance.motion_layer ? UINT32_MAX : sprite_author(instance.motion_layer);
+                const auto part=identified || !instance.motion_layer ? draw->motion_part : instance.local_part;
+                plan.sprites.push_back({state,source.owner,source.lifetime,author,part,
+                    instance.authored_clip.has_value(),draw->motion_lifetime});
                 if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
                     push(index,*clipped,At1VkLoadOp_Load,{});
                 auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;
@@ -657,7 +663,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             state.model=instance.model;state.view=instance.view;state.projection=instance.projection;
             state.wave=resident.wave;state.box=resident.box;
             const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
-            plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),0});
+            plan.sprites.push_back({state,source.owner,source.lifetime,sprite_author(instance.motion_layer),0});
             if(previous!=index || (plan.batches.back().target.scissor!=*clipped && !plan.batches.back().draws.empty()))
                 push(index,*clipped,At1VkLoadOp_Load,{});
             auto &batch=plan.batches.back();if(batch.draws.empty())batch.target.scissor=*clipped;

@@ -37,7 +37,6 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
 
 void WorldDrawPreparation::republish(unsigned changes) {
     if(!changes)return;
-    if(observation) {observation->pose.invalidate();observation->program.reset();}
     if(changes&pose_inputs) {held_local.reset();panorama.reset();pending_source_pose=true;}
     if(changes&(pose_inputs|material_inputs))source_pc_proof.reset();
     if(prepared_native && (changes&(native_inputs|material_inputs|pose_inputs)))prepared_native->reset();
@@ -70,7 +69,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             else vertices=pc_material::model_alpha(node.mesh->model_alpha_min,node.mesh->model_alpha_max,
                 program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
         }
-        const auto texture=material.replacement ? material.replacement->texture : node.sampled_texture();
+        const auto &texture=material.replacement ? material.replacement->texture : node.sampled_texture();
         const auto tint=sample.pose.tint>>24;
         inputs.source_alpha=pc_material::shaded_alpha(raster,
             texture ? texture->alpha : pc_material::AlphaRange{},vertices,tint);
@@ -159,7 +158,7 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
 std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_material::Material &material,
         const SampledWorld &draw,const WorldDrawParameters &state,
         const scene_source::Camera &camera,unsigned vertices) noexcept {
-    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    constexpr auto &identity=world_chart_identity;
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
     WorldCoverage coverage{node.scissor};
     using Gate=pc_material::Gate;
@@ -293,9 +292,10 @@ static WorldMaterial::Routes world_material_routes(const WorldMaterial &owner) {
     return routes;
 }
 
-bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const NativeBufferSlice &pose,
+bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,
         SceneBindings &bindings,const WorldMaterialPlan &plan,PairedMaterial mode) {
-    if (!paint.literal && paint.pose_page && paint.camera_page) {
+    if (!paint.literal) {
+        assert(paint.pose_page && paint.camera_page);
         // The instance roster supplies this draw's real pose and setup offsets.
         // Its material descriptor covers their full immutable setup page.
         auto &key=paint.indirect_key;
@@ -305,9 +305,6 @@ bool prepare_local_roster(WorldPaint &paint,const WorldInstance &node,const Nati
         if(!paint.material)return false;
         paint.indirect=true;paint.native=true;paint.cull=false;
         paint.copy_color=paint.copy_depth=false;
-    } else if (!paint.literal) {
-        paint.camera=ordered_rigid_pose(pose,bindings);
-        paint.camera_offset=0;
     }
     paint.count=3u*node.mesh->rigid_triangles;
     const bool literal=bool(paint.literal);

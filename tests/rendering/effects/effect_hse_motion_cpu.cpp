@@ -134,7 +134,7 @@ int main() {
     // The battle constructor uses the same effect reset/link source, outside
     // the twenty field slots. Its resident group keeps one incarnation while
     // camera parameters move, then cuts the interpolation at source reuse.
-    constexpr unsigned battle_owner=0x60000,battle_effect=0x70000,battle_actor=battle_owner+256;
+    constexpr unsigned battle_owner=0x60000,battle_effect=0x70000,battle_actor=battle_owner+264;
     std::memcpy(g_ram+battle_actor,g_ram+actor,160);
     st32(battle_owner+180,battle_effect);st32(battle_effect+8,battle_actor);
     st32(battle_effect+20,0);st64(battle_effect+256,0x500);st32(sp,battle_owner);st64(sp+8,0x1db8e8);
@@ -150,6 +150,13 @@ int main() {
     c=lifecycle(battle_effect);set32(c.r[5],battle_actor);effect_rebind(c);
     const auto reused_battle=binding::bind_plain(battle,{chart,{}},images,&session);
     assert(reused_battle.value && reused_battle.value->group.generation!=generation);
+
+    // A battle actor can be 8-byte aligned. Reinitializing it in place
+    // must stop motion even if none of its eventual bytes changed.
+    ingress::hse_motion(battle,ingress::HseMotionEvent::actor_reset);
+    const auto reset_battle=binding::bind_plain(battle,{chart,{}},images,&session);
+    assert(reset_battle.value && reset_battle.value->group.generation &&
+           reset_battle.value->group.generation!=reused_battle.value->group.generation);
 
     // Static HSE source/relocation rows are decoded once and shared across
     // camera samples. A real part write replaces only that source lease;

@@ -284,19 +284,24 @@ inline std::uint32_t effect_tint(std::uint32_t a,std::uint32_t b,float t) noexce
     return value;
 }
 
+inline EffectInterval effect_interval(const EffectGeometry &geometry,std::int64_t time) {
+    const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
+    const auto &curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
+    if(!curve)return {nullptr,1.f};
+    const auto leaves=curve->segments.view();
+    const auto at=std::lower_bound(leaves.begin(),leaves.end(),time,[](const auto &leaf,std::int64_t t) {
+        return leaf->end.time_ns<t;
+    });
+    const auto &leaf=at==leaves.end() ? leaves.back() : *at;
+    return {leaf,visual_state::phase(leaf->begin,leaf->end,time)};
+}
+
 inline std::optional<EffectCameraInput> select_effect_camera(const EffectGeometry &geometry,std::int64_t time) {
     if(!geometry.camera)return {};
-    const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
-    const auto curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
+    auto [segment,phase]=effect_interval(geometry,time);
     EffectCameraInput input;
-    float phase=1.f;
-    if(curve) {
-        const auto leaves=curve->segments.view();
-        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time,[](const auto &leaf,std::int64_t t) {
-            return leaf->end.time_ns<t;
-        });
-        input.segment=*(at==leaves.end() ? leaves.end()-1 : at);
-        phase=visual_state::phase(input.segment->begin,input.segment->end,time);
+    if(segment) {
+        input.segment=std::move(segment);
         input.before=phase==0.f;
         const auto &a=input.segment->from,&b=input.segment->to;
         if(!same_effect_camera_vertices(a,b)) {
@@ -337,21 +342,12 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         if(observed_camera && geometry.camera)*observed_camera=geometry.source_camera;
         return {geometry.endpoint,geometry.count};
     }
-    const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
-    const auto curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
+    const auto [selected_segment,phase]=effect_interval(geometry,time);
     const EffectKey *a=&geometry,*b=&geometry;
-    std::shared_ptr<const EffectSegment> selected_segment;
-    float phase=1.f;
-    if(curve) {
-        const auto leaves=curve->segments.view();
-        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time,[](const auto &leaf,std::int64_t t) {
-            return leaf->end.time_ns<t;
-        });
-        const auto &leaf=*(at==leaves.end() ? leaves.end()-1 : at);
-        selected_segment=leaf;
-        const auto &segment=*leaf;
-        a=&segment.from;b=&segment.to;phase=visual_state::phase(segment.begin,segment.end,time);
-        if(interval)*interval={leaf,phase};
+    if(selected_segment) {
+        a=&selected_segment->from;
+        b=&selected_segment->to;
+        if(interval)*interval={selected_segment,phase};
     }
     const auto &endpoint=phase==0 ? *a : *b;
     EffectSample result{endpoint.endpoint,endpoint.count};

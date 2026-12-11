@@ -163,7 +163,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (!source_raster) draw_scope.emplace(draw_frame);
     draw_trace::watch(encoder);
     using Box=scene_snapshot_batch::Rect;
-    const auto begin=tail_trace::Clock::now();
+    const auto begin=trace && !source_raster ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     const auto actions=std::span(this->actions);
     std::optional<Box> content_bounds;
     const auto pixels=std::uint64_t(width)*height;
@@ -173,18 +173,21 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     SampledCamera camera;
     TargetPaint *paint=nullptr;
     const bool capture_paint=!physical || source_paint;
-    std::vector<EffectUpload::Entry> effect_receipts;
+    // A source raster can draw an endpoint without uploading it. Its receipt
+    // includes those endpoints. A sampled output already has one entry per effect.
+    std::vector<EffectUpload::Entry> source_receipts;
     bool can_reuse=!trace && !trace_visual;
 #ifdef _WIN32
     can_reuse &= !at1_input_response::enabled();
 #endif
     struct EffectDrawSample {std::size_t action;Run run;At1VkBuffer buffer;std::uint32_t first_instance{};};
+    const auto effect_actions=effect_ordinals.size();
     const bool sample_effects=effect_actions && (!source_raster || capture_paint);
     std::vector<EffectDrawSample> effect_draws;
     if(sample_effects)effect_draws.reserve(effect_actions);
     std::vector<EffectUpload::Entry> pending_effects;
     if(sample_effects)pending_effects.reserve(effect_actions);
-    if(capture_paint && sample_effects)effect_receipts.reserve(effect_actions);
+    if(source_raster && sample_effects)source_receipts.reserve(effect_actions);
     const auto direct_neighbors=[&](std::size_t a,std::size_t b) {
         const auto &x=std::get<Draw>(actions[a]),&y=std::get<Draw>(actions[b]);
         return a+1==b && !x.destination && !y.destination && !x.self_source && !y.self_source &&
@@ -333,7 +336,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         auto input=EffectUpload::Entry::select(i,raster,*draw,sample);
         if(source_raster) {
-            if(capture_paint) {input.bounds=input.scissor;effect_receipts.push_back(input);}
+            if(capture_paint) {input.bounds=input.scissor;source_receipts.push_back(input);}
             if(input.endpoint)continue;
         }
         const auto &look=draw->run.look;
@@ -528,15 +531,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     std::span<const Box> sampled=geometry->bounds;
     auto screen_writes=geometry->screen_writes;
     if(retain_upload && selected_effects) {
-        sampled_storage=geometry->bounds;
         for(const auto &input:pending_effects) {
+            if(sampled[input.raster]==input.bounds)continue;
+            if(sampled_storage.empty())sampled_storage=geometry->bounds;
             sampled_storage[input.raster]=input.bounds;
-            if(capture_paint)effect_receipts.push_back(input);
         }
-        sampled=sampled_storage;
-        screen_writes={};
-        for(const auto box:sampled)if(box.area())screen_writes=scene_snapshot_batch::unite(screen_writes,box);
+        if(!sampled_storage.empty()) {
+            sampled=sampled_storage;
+            screen_writes={};
+            for(const auto box:sampled)if(box.area())screen_writes=scene_snapshot_batch::unite(screen_writes,box);
+        }
     }
+    auto &effect_receipts=source_raster ? source_receipts : pending_effects;
     if (!physical && !applied && !seed && !clear[0] && !clear[1] && !clear[2] &&
         geometry->bounded_writers && geometry->canvas_actions.empty() && world_actions<=64 &&
         screen_writes.area()<pixels-pixels/4)
@@ -566,7 +572,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         paint->lifetime.reset();
         paint->room={};paint->bounds.reset();paint->model_capture.reset();
         paint->submitted=false;paint->reusable=false;paint->screen_depth_current=false;paint->seed.reset();
-        paint->canvases.clear();paint->worlds.clear();paint->effects=std::move(effect_receipts);
+        paint->canvases.clear();paint->worlds.clear();
     }
     const auto effect_at=[&](std::size_t i)->const EffectDrawSample * {
         const auto at=std::lower_bound(effect_draws.begin(),effect_draws.end(),i,
@@ -648,7 +654,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if(retain_upload && selected_effects && g_gpu.field_ordered && !damage.area() &&
        geometry->field_admission.size()==sampled.size() &&
        (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_StorageBinding)) {
-        auto admission=geometry->field_admission;
+        std::vector<std::uint8_t> admission;
         for(const auto &input:pending_effects) {
             if(!input.field_triangle)continue;
             const auto &draw=std::get<Draw>(actions[input.action]);
@@ -659,6 +665,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(!draw.destination || draw.self_source || draw.source || draw.material ||
                ((words[0]&2u) && !draw.texture) || words[41] || words[51] || words[6]!=PSMZ16S ||
                !internal::field_capture_material(draw.run.look,words.data()))continue;
+            if(admission.empty())admission=geometry->field_admission;
             admission[input.raster]=1;
             use_sampled_fields=true;
         }
@@ -666,6 +673,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             sampled_fields=local::plan_held_fields(actions,sampled,admission,false,true,
                 geometry->field_prefix ? geometry->field_prefix : std::numeric_limits<std::size_t>::max());
     }
+    if(paint)paint->effects=std::move(effect_receipts);
     const auto &waves=use_sampled_fields ? sampled_fields : geometry->fields;
     const Seed *initial=seed.get();
     // Both physical and display outputs own their exact-depth history.
@@ -1055,13 +1063,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // Its destination is the current pixel in primitive order. No frozen plane
     // is needed for the integer blend, channel mask or destination alpha test.
     const auto local_screen=[&](const Draw &draw,const Run &run,const Look &look) {
-        const auto &setup=setup_for(draw);
         return g_native_color_state && color_readable && draw.destination && !draw.self_source && run.shapes==1 &&
             (run.vertices==3 || run.vertices==6) && look.native_compose && !look.ztest &&
             !look.zwrite && !look.sloped_depth && !look.hardware_z && !look.two_pass &&
             !look.reads_fork_alpha && !look.solid_screen &&
-            !look.surface_rgb && !look.ct24_depth_sprite && !look.ct24_sprite &&
-            (!(setup[0]&65536u) || (setup[3]!=PSMCT16 && setup[3]!=PSMCT16S));
+            !look.surface_rgb && !look.ct24_depth_sprite && !look.ct24_sprite;
     };
     const auto snapshot_frontier=[&](std::size_t i,const Draw &first) {
         // Merge adjacent reads when earlier draws cannot alter their plane

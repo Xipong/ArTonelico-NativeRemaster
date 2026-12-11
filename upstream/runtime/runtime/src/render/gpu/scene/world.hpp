@@ -411,8 +411,9 @@ public:
         if(ticket->ready) { admit(ticket,encoder,recording);return; }
         if(owner) {
             auto &pending=owner->pending_;
-            if(pending.empty() || pending.back()!=ticket)
-                if(std::ranges::find(pending,ticket)==pending.end())pending.push_back(ticket);
+            // Only the current page suffix can be unpublished. Rollover
+            // seals the previous ticket before another one can be reserved.
+            if(pending.empty() || pending.back()!=ticket)pending.push_back(ticket);
         } else {
             world_geometry_pages.flush();
             admit(ticket,encoder,recording);
@@ -639,10 +640,9 @@ public:
             // With nonzero operands between 2^-30 and 2^30, every product
             // and intermediate sum is normal or zero. The smallest quantum
             // of the rounded products is 2^-83. Device denorm modes agree.
-            constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
             // The retail map mostly uses identity locals. Its products retain
             // all normal camera exponents, including very small rotations.
-            const bool identity_product=local==identity;
+            const bool identity_product=local==world_chart_identity;
             admitted_=std::fegetround()==FE_TONEAREST && ordinary(camera,identity_product) &&
                 (identity_product || ordinary(local));
             // Billboard axes are already in view space. Transform only the
@@ -740,7 +740,6 @@ using FloorPolygonWords=std::array<std::uint32_t,floor_polygon_words>;
 extern NativeParameterArena<floor_polygon_words, At1VkBufferUsage_Storage> world_floor_polygons;
 extern SceneBuffer world_floor_indices;
 extern SceneBuffer world_identity_roster;
-extern SceneBuffer world_single_pose_roster;
 // Only the operation words are immutable CPU data. UV values can be
 // produced by compute and must not be overwritten by a deferred upload.
 extern NativeParameterArena<4, At1VkBufferUsage_Uniform> world_uv_operations;
@@ -761,6 +760,8 @@ struct WorldParameters {
 // bytes; sampled palettes and encoder-local UV values never enter this lease.
 struct WorldProgram {
     const WorldModelUniform state;
+    // A model's parts share the full coefficient block and its image key.
+    const std::uint64_t content=XXH3_64bits(&state,sizeof(state));
     mutable WorldParameters uniform;
     explicit WorldProgram(WorldModelUniform value) : state(std::move(value)) {}
 };
@@ -800,10 +801,6 @@ struct WorldPanoramaSample {
     scene_source::Matrix view,projection;
     std::optional<WorldUniform> panel;
 };
-struct WorldNumericalObservation {
-    visual_state::WorldObservation pose;
-    std::optional<WorldModelUniform> program;
-};
 struct WorldDrawPreparation {
     // Publication inputs of a pooled instance. Each group resets its readers;
     // an unchanged publication keeps the whole preparation.
@@ -811,8 +808,7 @@ struct WorldDrawPreparation {
         native_inputs=1u,   // scissor, room visibility, target extent: prepared paint
         material_inputs=2u, // material, images, sampled surface, model: and opacity proof
         pose_inputs=4u,     // source pose, motion, geometry, chart: every pose-bound field
-        observation_inputs=8u, // camera observation without changing the local pose
-        all_inputs=15u,
+        all_inputs=native_inputs|material_inputs|pose_inputs,
     };
     WorldDrawParameters state;
     WorldParameters uniform;
@@ -823,7 +819,6 @@ struct WorldDrawPreparation {
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
-    std::unique_ptr<WorldNumericalObservation> observation;
     bool pending_source_pose{true};
     void republish(unsigned changes=all_inputs);
 };
@@ -847,7 +842,6 @@ struct SampledWorld {
     const scene_source::WorldModelState *program;
     const scene_source::Matrix *normal{};
     const scene_source::SkinPalette *skin{};
-    std::optional<WorldModelUniform> *constants{};
     bool camera_driven{};
     SampledWorld(const scene_source::WorldDraw &source,const scene_source::WorldPose &value,
                  const scene_source::Camera &view,const scene_source::WorldSample *evaluated=nullptr,

@@ -1,7 +1,7 @@
 #include "at1_effect_surface_source.hpp"
 #include "at1_surface_geometry_source.hpp"
 #include <cmath>
-#include <fstream>
+#include "../../fixtures/retail_ee_image.hpp"
 #include <iostream>
 #include <random>
 #include <vector>
@@ -139,12 +139,8 @@ void dimensions(unsigned w,unsigned h){st16(gp-26614,w);st16(gp-26612,h);}
 }
 
 int main(int argc,char **argv){try {
-    check(argc==2,"retail ELF required");std::ifstream input(argv[1],std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    auto word=[&](unsigned at){unsigned value{};std::memcpy(&value,elf.data()+at,4);return value;};
-    for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i) {
-        const auto at=word(28)+32*i;if(word(at)==1)std::copy_n(elf.data()+word(at+4),word(at+16),g_ram+word(at+8));
-    }
+    check(argc==2,"retail ELF required");
+    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
     source_memory_revision::replace_ram(g_ram);
     const std::vector<std::uint8_t> retail(g_ram,g_ram+kRamSize);
     screen_source::submit=+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;};

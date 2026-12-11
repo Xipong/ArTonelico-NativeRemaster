@@ -97,13 +97,8 @@ static void mode5_cpu_test() {
 
 #ifdef AT1_RECIPE_RETAIL
 static void mode5_compare(const model::Group &native,const model::Group &retail) {
-    assert(native.surfaces.front().clip==retail.surfaces.front().clip && native.images.size()==retail.images.size());
-    for (unsigned i=0;i<native.images.size();++i) {
-        assert(native.images[i].ordinal==retail.images[i].ordinal);
-        const auto &a=std::get<model::Image::Indexed>(native.images[i].pixels);
-        const auto &b=std::get<model::Image::Indexed>(retail.images[i].pixels);
-        assert(a && b && a->palette==b->palette && a->indices==b->indices);
-    }
+    assert(native.surfaces.front().clip==retail.surfaces.front().clip);
+    equal_atlases(native,retail);
     const auto &clear=std::get<model::Clear>(native.passes[0]);
     const auto *paint=std::get_if<model::HseDraw>(&native.passes[1]);
     auto cursor=native.passes.begin()+2;
@@ -114,20 +109,7 @@ static void mode5_compare(const model::Group &native,const model::Group &retail)
             assert(clear.rgba==other->rgba && native.surfaces[clear.target].clip==retail.surfaces[source_id].clip);
         } else if (const auto *expected=std::get_if<model::HseDraw>(&b)) {
             assert(paint);
-            const auto &other=*expected;
-            assert(paint->depth==other.depth && paint->material==other.material);
-            assert(paint->color_mask==other.color_mask && paint->projection.has_value()==other.projection.has_value());
-            assert(paint->transform.origin.x16==other.transform.origin.x16 && paint->transform.origin.y16==other.transform.origin.y16);
-            assert(paint->transform.x_scale==other.transform.x_scale && paint->transform.y_scale==other.transform.y_scale);
-            assert(paint->transform.rotation==other.transform.rotation && paint->transform.flip_x==other.transform.flip_x && paint->transform.flip_y==other.transform.flip_y);
-            assert(paint->pose->cel_count==other.pose->cel_count && paint->pose->group==other.pose->group && paint->pose->duration==other.pose->duration);
-            assert(paint->pose->x==other.pose->x && paint->pose->y==other.pose->y && paint->pose->parts.size()==other.pose->parts.size());
-            for (unsigned j=0;j<paint->pose->parts.size();++j) {
-                const auto &u=paint->pose->parts[j], &v=other.pose->parts[j];
-                assert(u.offset==v.offset && u.flags==v.flags && u.size_flags==v.size_flags);
-                assert(u.image==v.image && u.u==v.u && u.v==v.v && u.width==v.width && u.height==v.height);
-                assert(u.rotation==v.rotation && u.x==v.x && u.y==v.y && u.x_scale==v.x_scale && u.y_scale==v.y_scale);
-            }
+            equal_paint(*paint,*expected);
         } else if (const auto *expected=std::get_if<model::ImageQuad>(&b)) {
             assert(cursor!=native.passes.end());
             const auto &draw=std::get<model::ImageQuad>(*cursor++);

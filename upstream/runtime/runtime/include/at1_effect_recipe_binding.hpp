@@ -78,6 +78,12 @@ template<std::size_t N> inline bool copy(std::uint64_t address, std::array<std::
     return true;
 }
 
+// The same actor addresses must qualify at bind time and at the reset
+// notification. In particular a battle actor only needs 8-byte alignment.
+inline bool valid_actor(std::uint64_t address) noexcept {
+    return !(address&7u) && valid_ram(address,160);
+}
+
 inline constexpr std::uint32_t hse_registry=0x00c265e0;
 inline std::uint32_t hse_owner(std::uint32_t table,std::uint16_t resource) noexcept {
     if (!table || (table&15) || resource>=414) return 0;
@@ -167,7 +173,7 @@ public:
             return;
         case Event::pool_reset: clear(); return;
         case Event::actor_reset: {
-            if (!arg || (arg&15u) || arg>=kRamSize || 160u>kRamSize-arg) return;
+            if (!valid_actor(arg)) return;
             for (unsigned i=0;i<count;++i) if (active_[i].actor==arg) retire(i);
             std::erase_if(instances_,[&](const auto &entry){return entry.second.binding.actor==arg;});
             return;
@@ -184,7 +190,7 @@ public:
     }
     std::uint64_t identity(std::uint32_t effect,std::uint32_t actor,std::uint32_t owner,
                            std::uint32_t registry) {
-        if(!machine_ || !valid_ram(effect,effect_size) || !valid_ram(actor,160) || !owner ||
+        if(!machine_ || !valid_ram(effect,effect_size) || !valid_actor(actor) || !owner ||
            read<std::uint32_t>(effect+8)!=actor ||
            !(read<std::uint64_t>(effect+256)&256))return 0;
         const Binding current{effect,owner,actor,read<std::uint32_t>(actor+8),registry,read<std::uint16_t>(actor+122)};
@@ -341,7 +347,7 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
     std::array<std::uint8_t,160> actor_bytes{};
     if (!detail::copy(effect,effect_bytes)) return reject(Refusal::call);
     const auto actor=le<std::uint32_t>(effect_bytes,8);
-    if ((actor&7) || !detail::copy(actor,actor_bytes)) return reject(Refusal::actor);
+    if (!valid_actor(actor) || !detail::copy(actor,actor_bytes)) return reject(Refusal::actor);
     auto input=[&] {
         if constexpr (Kind==Author::mode5) return recipe::read_mode5(effect_bytes,actor_bytes);
         else if constexpr (Kind==Author::plain) return recipe::read_plain(effect_bytes,actor_bytes);

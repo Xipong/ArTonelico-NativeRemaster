@@ -121,7 +121,7 @@ void retire_idle_shadows(SceneWork::ShadowExtent drawable);
 
 // The source recorder queues each copy before its readers and drains the
 // previous handoff before recording the next. Published colors and frozen
-// source snapshots have separate storage. Use the exact extent for dither.
+// source snapshots have separate storage.
 const SceneShadow *scene_shadow(const Gen &g,bool acquire=true,const char **failure=nullptr);
 
 void make_source_snapshot(Gen &g);
@@ -158,10 +158,6 @@ inline bool scene_indexed_point_sprite(const std::uint32_t *s, const ScenePrimit
 
 unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
                                    std::array<std::uint32_t,2> &bounds);
-
-// Discrete native lines own their step interpolation. Quantize each byte once
-// before expanding its logical cell to two native triangles.
-bool scene_line_channel(unsigned a, unsigned b, unsigned k, unsigned steps, unsigned &value);
 
 // Points and lines cover discrete logical cells. Their texture coordinates,
 // fog and integer depth are carried by those cells into the normal painter.
@@ -216,8 +212,7 @@ inline float scene_project_x(float x, std::uint32_t logical_w = SC.chart().logic
     return float(::at1::camera::project_x(x,logical_w,x_scale));
 }
 inline std::uint32_t scene_projected_edge(float edge, std::uint32_t size, std::uint32_t logical) {
-    const double sample = std::ceil(double(edge)*size/logical - 0.5);
-    return static_cast<std::uint32_t>(std::clamp(sample, 0.0, double(size)));
+    return projected_sample_start(edge,size,logical);
 }
 inline std::uint32_t scene_x_edge(float edge) {
     return scene_projected_edge(scene_project_x(edge), SC.chart().width, SC.chart().logical_w);
@@ -234,7 +229,7 @@ inline bool scene_full_x_scissor(std::uint32_t word, std::uint32_t logical_w = S
 // as a physical raster edge leaves a line between successive copy strips.
 // Only change destination coverage: the feedback shader still reads the
 // original native sample (and the admitted translation/filter phase).
-bool scene_feedback_target_edges(std::size_t begin, const ScenePrimitive &r, bool full_surface);
+bool scene_feedback_target_edges(std::size_t begin, const ScenePrimitive &r, bool viewport_space);
 
 // First PC sample whose center is on or after a logical scissor edge.
 inline std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {

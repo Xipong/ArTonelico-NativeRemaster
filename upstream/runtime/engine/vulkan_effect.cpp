@@ -142,7 +142,7 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
         !scene.width || !scene.height || !scene.depth_max) return {};
     auto &s=*storage_;
     if (source.surfaces.size()>TextureResourceManager::max_surfaces+1 || source.images.size()>TextureResourceManager::max_images ||
-        source.passes.empty() || source.passes.size()>128) return {};
+        !source.valid_pass_count()) return {};
 
     const auto &base=source.surfaces.front().clip;
     if (!base.width || !base.height) return {};
