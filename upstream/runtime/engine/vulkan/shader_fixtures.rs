@@ -1,4 +1,9 @@
 const FIXTURE_PROGRAMS: &[(&str, &[Entry])] = &[
+    ("FixtureRetainedState", &[
+        shader("vs", "fixtures/prepared_vertex.vert", &[]),
+        shader("low", "fixtures/retained_low.frag", &[(0, 0, "UNIFORM_BUFFER")]),
+        shader("high", "fixtures/retained_high.frag", &[(1, 0, "UNIFORM_BUFFER")]),
+    ]),
     ("FixtureComputeStep", &[
         shader("step", "fixtures/step.comp", &[(0, 0, "STORAGE_BUFFER"), (0, 1, "STORAGE_BUFFER")]),
     ]),

@@ -1315,6 +1315,7 @@ pub extern "C" fn at1VkSetLogLevel(level: u32) {
 mod tests {
     use super::*;
     use crate::commands::test_api::*;
+    mod retained_state;
 
     #[test]
     fn require_vulkan_13_and_accept_newer_core_versions() {
@@ -1788,6 +1789,7 @@ mod tests {
         let handle = arc_handle(device.clone());
         baseline_shader_outputs(handle);
         shared_storage_and_local_layout_readback(handle);
+        retained_state::outputs(handle);
         at1VkDeviceRelease(handle);
         let retired = Arc::downgrade(&device);
         drop(device);
