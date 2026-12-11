@@ -86,6 +86,19 @@ unsigned observed_device_releases{};
 bool reject_fixture_integer_allocation{};
 unsigned rejected_fixture_integer_allocations{};
 std::uint64_t fixture_integer_allocations{},fixture_integer_bytes{};
+struct FixtureRawDepthWork { std::uint64_t attachment_passes{},clear_pixels{}; };
+FixtureRawDepthWork *fixture_raw_depth_work{};
+void observe_raw_depth_pass(At1VkRenderPass pass,const At1VkRenderPassDescriptor *desc) {
+    if(!fixture_raw_depth_work || !pass || !desc)return;
+    for(const auto &attachment:std::span(desc->colorAttachments,desc->colorAttachmentCount)) {
+        if(!attachment.view || at1VkTextureGetFormat(attachment.view)!=At1VkTextureFormat_R32Uint)continue;
+        ++fixture_raw_depth_work->attachment_passes;
+        if(attachment.loadOp==At1VkLoadOp_Clear)
+            fixture_raw_depth_work->clear_pixels+=desc->renderArea[2] ?
+                std::uint64_t(desc->renderArea[2])*desc->renderArea[3] :
+                std::uint64_t(at1VkTextureGetWidth(attachment.view))*at1VkTextureGetHeight(attachment.view);
+    }
+}
 
 }
 
@@ -471,6 +484,7 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
     const auto pass=__real_at1VkEncoderBeginColorInputsPass(encoder,desc,inputs);
+    observe_raw_depth_pass(pass,desc);
     covered_field_pass=nullptr;
     if (battle_gpu_work && pass) ++battle_gpu_work->passes;
     if (capture_indirect_calls) captured_pass_encoder=encoder;
@@ -483,6 +497,7 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder 
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
     observe_sprite_pass(desc);
     const auto pass=__real_at1VkEncoderBeginColorInputPass(encoder,desc);
+    observe_raw_depth_pass(pass,desc);
     covered_field_pass=nullptr;
     if (battle_gpu_work && pass) ++battle_gpu_work->passes;
     if (capture_indirect_calls) captured_pass_encoder=encoder;
@@ -522,6 +537,7 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
     }
     if(capture_indirect_calls)captured_pass_encoder=encoder;
     const auto pass=source_field_begin_pass(encoder,desc);
+    observe_raw_depth_pass(pass,desc);
     if (battle_gpu_work && pass) ++battle_gpu_work->passes;
     return pass;
 }
@@ -2993,6 +3009,7 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_ct24_sprite_pixels.inc"
 #include "../materials/native_source_seed_pixels.inc"
 #include "native_output_depth_pixels.inc"
+#include "native_raw_depth_pixels.inc"
 #include "../textures/world_resource_demand_vulkan.inc"
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
@@ -3035,6 +3052,8 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
     {"native-source-seed-receipt", pc::source_seed_receipt},
     {"native-output-depth-ownership", pc::output_depth_ownership_pixels},
+    {"native-raw-depth-demand", [] { pc::raw_depth_demand_pixels(true); }},
+    {"native-raw-depth-work", [] { pc::raw_depth_demand_pixels(false); }},
     {"native-world-resource-demand", [] { pc::world_resource_demand(true); }},
     {"native-world-resource-work", [] { pc::world_resource_demand(false); }},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},

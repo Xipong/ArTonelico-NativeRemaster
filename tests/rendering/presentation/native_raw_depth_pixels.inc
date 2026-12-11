@@ -1,0 +1,235 @@
+// The work mode compiles unchanged against eager and demand-owned depth.
+// Readback is outside the measured recording: observing exact Z is itself a
+// raw consumer, and must not hide the allocation avoided by a D32-only output.
+namespace pc_material_test {
+namespace raw_depth_test {
+namespace output=output_depth_test;
+struct Work {
+    BattleGpuWork commands;
+    FixtureRawDepthWork raw;
+    std::uint64_t allocations{},bytes{};
+};
+struct Measure {
+    Work &work;
+    BattleGpuWork *old_commands;
+    FixtureRawDepthWork *old_raw;
+    std::uint64_t allocations=fixture_integer_allocations,bytes=fixture_integer_bytes;
+    explicit Measure(Work &value):work(value),old_commands(std::exchange(battle_gpu_work,&value.commands)),
+        old_raw(std::exchange(fixture_raw_depth_work,&value.raw)) {}
+    ~Measure() {
+        battle_gpu_work=old_commands;fixture_raw_depth_work=old_raw;
+        work.allocations=fixture_integer_allocations-allocations;
+        work.bytes=fixture_integer_bytes-bytes;
+    }
+};
+void report(const char *name,const Work &work) {
+    std::printf("RAW_DEPTH_WORK case=%s allocations=%llu bytes=%llu raw_passes=%llu clear_pixels=%llu passes=%llu draws=%llu dispatches=%llu workgroups=%llu copies=%llu copy_bytes=%llu\n",
+        name,static_cast<unsigned long long>(work.allocations),static_cast<unsigned long long>(work.bytes),
+        static_cast<unsigned long long>(work.raw.attachment_passes),static_cast<unsigned long long>(work.raw.clear_pixels),
+        static_cast<unsigned long long>(work.commands.passes),static_cast<unsigned long long>(work.commands.direct_draws),
+        static_cast<unsigned long long>(work.commands.dispatches),static_cast<unsigned long long>(work.commands.workgroups),
+        static_cast<unsigned long long>(work.commands.image_copies),static_cast<unsigned long long>(work.commands.attachment_copy_bytes));
+}
+SceneDepth &depth(const output::Target &target) {
+    auto *planes=output::planes<OwnedScene::TargetPaint>(target,LV);
+    need(planes && planes->depth_owner,"a recorded output retains depth authority");
+    return *planes->depth_owner;
+}
+std::shared_ptr<OwnedScene> scene() {
+    auto value=output::scene(width,height);
+    value->clear={std::uint8_t(background),std::uint8_t(background>>8),
+        std::uint8_t(background>>16),std::uint8_t(background>>24)};
+    return value;
+}
+Pixels paint(OwnedScene &scene,const output::Target &target,Work &work,bool raw=false) {
+    const auto encoder=at1VkBeginEncoding(g_device);
+    {
+        Measure measure(work);
+        need(scene.record_at(1,encoder,target),"record depth-demand output");
+    }
+    if(raw)depth(target).ensure_integer(encoder,width,height,target.depth());
+    auto pixels=read(encoder,target.color(),target.depth(),width,height,raw ? depth(target).integer : nullptr);
+    scene.recording_submitted(target);
+    return pixels;
+}
+void verify_raw(const Pixels &pixels,std::span<const Layer> expected) {
+    oracle(pixels,expected,PSMCT32,"demand-owned depth",0);
+    need(pixels.exact.size()==width*height,"exact-depth observer received a complete plane");
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+        need(pixels.exact[y*width+x]==unsigned(reference_pixel(expected,PSMCT32,x+.5f,y+.5f).z),
+            "materialized raw depth matches the independent attachment oracle");
+}
+} // namespace raw_depth_test
+
+void raw_depth_demand_pixels(bool strict) {
+    namespace test=raw_depth_test;
+    namespace output=output_depth_test;
+    initialize(PSMCT32,width,height,PSMZ24);
+    auto native=test::scene(),empty=test::scene(),rejected=test::scene();
+    std::array<Layer,2> layers;
+    layers[0].x=8;layers[0].y=4;layers[0].w=18;layers[0].h=15;layers[0].z=100;
+    layers[1].x=32;layers[1].y=18;layers[1].w=18;layers[1].h=16;layers[1].z=200;
+    layers[1].color=0x80513419u;
+    for(unsigned i=0;i<layers.size();++i) {
+        auto item=recipe(layers[i],PSMCT32,0x7e1000u+i,PSMZ24);
+        item.source.source.kind=scene_source::actor_strip;
+        native->actions.emplace_back(OwnedScene::World{queue(item)});
+    }
+    auto culled=layers[0];culled.color=0;culled.alpha_test=true;culled.alpha_compare=AlphaTest::never;
+    auto rejected_item=recipe(culled,PSMCT32,0x7e2000u,PSMZ24);
+    rejected->actions.emplace_back(OwnedScene::World{queue(rejected_item)});
+    hw::scene_prepare();
+    auto prepare=at1VkBeginEncoding(g_device);
+    need(hw::scene_encode(prepare,~0u),"prepare native depth-demand resources");
+    submit(prepare);fence();
+
+    auto native_target=output::target(width,height);
+    test::Work native_work;
+    const auto native_pixels=test::paint(*native,*native_target,native_work);
+    oracle(native_pixels,layers,PSMCT32,"ordinary native output without raw observer",0);
+    if(strict)need(!test::depth(*native_target).integer && !native_work.allocations &&
+        !native_work.raw.attachment_passes && !native_work.commands.dispatches,
+        "ordinary native output allocates, clears and exports no raw plane");
+    test::report("native",native_work);
+    output::digest("raw-demand-native",native_pixels);
+    for(const auto &[name,value]:std::array{std::pair{"empty",empty},std::pair{"rejected",rejected}}) {
+        auto target=output::target(width,height);
+        test::Work work;
+        const auto pixels=test::paint(*value,*target,work);
+        oracle(pixels,{},PSMCT32,name,0);
+        need(work.commands.passes==1 && !work.commands.direct_draws,
+            "an empty or rejected scene still executes exactly one initializing clear");
+        if(strict)need(!test::depth(*target).integer && !work.allocations && !work.raw.attachment_passes,
+            "empty and rejected scenes have no integer attachment consumer");
+        test::report(name,work);
+    }
+
+    // A physical bank already owns unrelated integer bytes. The source has
+    // never requested R32. Its two-plane copy must invalidate those old bytes
+    // before a later raw read, even though the destination texture exists.
+    {
+        auto destination=make_gen(width,height,width,height);
+        constexpr unsigned poison=0xfedcba98u;
+        const std::vector<unsigned> rgba(width*height,0x7d624321u),raw(width*height,poison),
+            floating(width*height,std::bit_cast<unsigned>(.375019f));
+        auto encoder=at1VkBeginEncoding(g_device);
+        surface_resampler.restore(g_device,encoder,{destination->color,destination->depth_owner->integer,destination->depth},
+            width,height,rgba,raw,floating);
+        submit(encoder);fence();
+        auto &z=*destination->depth_owner;
+        z.authority=DepthAuthority::paired;z.exact_float_view=z.z16_range=z.z24_range=false;z.reset_dirty_integer();
+        destination->defer_visual(native);
+        encoder=at1VkBeginEncoding(g_device);
+        test::Work work;
+        {test::Measure measure(work);materialize_visual_surface(encoder,*destination,true);}
+        if(strict)need(work.commands.image_copies==2 && !work.commands.direct_draws &&
+            !work.commands.dispatches && z.integer_pending() && !test::depth(*native_target).integer,
+            "D32-only submitted source imports two planes and invalidates old destination raw authority");
+        const auto pixels=read_exact_planes(encoder,*destination);
+        test::verify_raw(pixels,layers);
+        test::report("source-into-stale-raw",work);
+        output::digest("raw-demand-source",pixels);
+    }
+
+    // An actual late raw observer pays materialization once. Repeating that
+    // observer reads the same owner and records no clear or export.
+    {
+        auto encoder=at1VkBeginEncoding(g_device);
+        test::Work work;
+        {test::Measure measure(work);test::depth(*native_target).ensure_integer(encoder,width,height,native_target->depth());}
+        auto pixels=read(encoder,native_target->color(),native_target->depth(),width,height,test::depth(*native_target).integer);
+        test::verify_raw(pixels,layers);
+        if(strict)need(work.allocations==1 && work.bytes==width*height*4 && work.commands.dispatches==1,
+            "the first exact observer materializes one bounded integer image and exports native writes once");
+        test::report("first-raw-reader",work);
+        encoder=at1VkBeginEncoding(g_device);test::Work repeated;
+        {test::Measure measure(repeated);test::depth(*native_target).ensure_integer(encoder,width,height,native_target->depth());}
+        pixels=read(encoder,native_target->color(),native_target->depth(),width,height,test::depth(*native_target).integer);
+        test::verify_raw(pixels,layers);
+        need(!repeated.allocations && !repeated.commands.passes && !repeated.commands.dispatches,
+            "a repeated exact reader performs no materialization work");
+    }
+
+    auto mixed=test::scene();mixed->actions=native->actions;
+    output::raster(*mixed,33,21,7,5,0x00336699u,739);
+    Pixels mixed_pixels;
+    {
+        auto target=output::target(width,height);test::Work work;
+        mixed_pixels=test::paint(*mixed,*target,work,true);
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const auto at=y*width+x;const bool changed=x>=33 && x<40 && y>=21 && y<26;
+            const auto expected=reference_pixel(layers,PSMCT32,x+.5f,y+.5f);
+            need(mixed_pixels.color[at]==(changed ? (expected.color&0xff000000u)|0x00336699u : expected.color) &&
+                mixed_pixels.depth[at]==(changed ? 739.f : expected.z)*depth_unit &&
+                mixed_pixels.exact[at]==unsigned(changed ? 739.f : expected.z),
+                "native-to-raw handoff preserves color, depth and untouched samples");
+        }
+        test::report("native-then-screen",work);
+        output::digest("raw-demand-mixed",mixed_pixels);
+        auto cold=test::scene();output::raster(*cold,9,5,18,11,0x00517329u,157);
+        auto cold_target=output::target(width,height);test::Work cold_work;
+        const auto cold_pixels=test::paint(*cold,*cold_target,cold_work,true);
+        need(cold_work.allocations==1 && cold_work.commands.passes==1 && cold_work.raw.clear_pixels==width*height,
+            "the first raw writer shares its ordinary opening clear, including cold outputs");
+        need(cold_pixels.exact[6*width+10]==157 && cold_pixels.exact.front()==0,
+            "the first raw writer sees initialized surroundings");
+        test::report("screen-cold",cold_work);
+    }
+
+    // D32-only seed copies retain fractional D32 bits. They do not manufacture
+    // a paired raw receipt, and their first exact reader derives all texels.
+    {
+        constexpr float floating=.375019f;
+        auto bank=make_gen(width,height,width,height);
+        const std::vector<unsigned> rgba(width*height,background),raw(width*height,0xfedcba98u),
+            depth_words(width*height,std::bit_cast<unsigned>(floating));
+        auto encoder=at1VkBeginEncoding(g_device);
+        surface_resampler.restore(g_device,encoder,{bank->color,bank->depth_owner->integer,bank->depth},
+            width,height,rgba,raw,depth_words);
+        auto seeded=test::scene();seeded->seed=std::make_shared<OwnedScene::Seed>();
+        auto &seed=*seeded->seed;
+        need(seed.prepare(g_device,{width,height,1},{{},true}),"allocate two-plane fractional seed");
+        seed.authority=DepthAuthority::raster;seed.content_key=0x7e3000;
+        copy_seed_attachments(encoder,{width,height,1},{{{bank->color,seed.color},{bank->depth,seed.depth}}});
+        submit(encoder);fence();
+        auto target=output::target(width,height);test::Work work;
+        const auto pixels=test::paint(*seeded,*target,work);
+        need(std::ranges::all_of(pixels.color,[](unsigned value){return value==background;}) &&
+            std::ranges::all_of(pixels.depth,[=](float value){return std::bit_cast<unsigned>(value)==std::bit_cast<unsigned>(floating);}),
+            "two-plane seed preserves exact color and fractional D32 bits");
+        if(strict)need(!test::depth(*target).integer && !work.allocations && work.commands.image_copies==2,
+            "a D32-only seed performs no integer allocation or copy");
+        test::report("fractional-seed",work);
+        encoder=at1VkBeginEncoding(g_device);test::depth(*target).ensure_integer(encoder,width,height,target->depth());
+        const auto exact=read(encoder,target->color(),target->depth(),width,height,test::depth(*target).integer);
+        need(exact.color==pixels.color && exact.depth==pixels.depth &&
+            std::ranges::all_of(exact.exact,[](unsigned value){return value==unsigned(std::nearbyint(floating*16777216.f));}),
+            "late integer export does not quantize or overwrite canonical fractional D32");
+    }
+
+    // Dropped command buffers never publish the logical clear. A retry must
+    // execute it before the new reader, including failures at raw allocation.
+    {
+        auto target=output::target(width,height);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(native->record_at(1,encoder,*target),"record an abandoned D32-only output");
+        at1VkEncoderRelease(encoder);
+        need(!native->reusable_recording(*target),"abandoned initialization publishes no reusable output");
+        test::Work work;
+        need(test::paint(*mixed,*target,work,true)==mixed_pixels,"retry after abandoned D32-only clear initializes all raw samples");
+        target=output::target(width,height);
+        const auto failed=at1VkBeginEncoding(g_device);
+        reject_fixture_integer_allocation=true;bool caught=false;
+        try {mixed->record_at(1,failed,*target);}catch(const std::runtime_error &){caught=true;}
+        at1VkEncoderRelease(failed);
+        need(caught && !reject_fixture_integer_allocation && !mixed->reusable_recording(*target),
+            "failed first raw allocation publishes no output proof");
+        test::Work retry;
+        need(test::paint(*mixed,*target,retry,true)==mixed_pixels,"retry after first raw allocation failure restores all planes");
+    }
+    const auto owner=output::lease<OwnedScene::TargetPaint>(*native_target);
+    native_target.reset();
+    need(owner.expired(),"retiring the output releases its lazily materialized raw storage");
+    std::puts("PASS raw-depth demand: native, empty, rejected, raw handoff, stale destination, fractional seed, cancel and retry.");
+}
+} // namespace pc_material_test
