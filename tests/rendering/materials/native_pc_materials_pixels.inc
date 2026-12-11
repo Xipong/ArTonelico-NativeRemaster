@@ -2906,7 +2906,7 @@ void precomposed_field_planes() {
                 uploads.precompose_camera=!object_chart && precompose;
                 const SampledWorld sample(source,pose,sample_camera);
                 need(record_world_instance(encoder,pass,bindings,*node,sample,target,
-                    target.color,target.depth,false,node->program_state,uploads,nullptr,false,nullptr,physical),
+                    target.color,target.depth,false,node->program_state(),uploads,nullptr,false,nullptr,physical),
                     "record Field chart fixture");
                 need(pass.finish() && uploads.finish(),"seal Field chart fixture");
                 if(check_held) {

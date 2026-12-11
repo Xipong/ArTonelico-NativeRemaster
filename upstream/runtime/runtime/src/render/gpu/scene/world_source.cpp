@@ -382,6 +382,15 @@ live::WorldParameters upload_world_model(const live::WorldModelUniform &state) {
     return {slice,live::SceneBuffer(slice.buffer,[](At1VkBuffer buffer){at1VkBufferRelease(buffer);})};
 }
 
+NativeBufferSlice world_source_program(const live::WorldInstance &node,const live::WorldModelUniform &state) {
+    // UV numbers may contain an encoder's dynamic offset even when their
+    // current bytes equal the source. Never publish that binding as resident.
+    if (!node.program || (node.source.object.program && node.source.object.program->uv) ||
+        (&state!=&node.program->state && state!=node.program->state)) return {};
+    if (!node.program->uniform) node.program->uniform=upload_world_model(node.program->state);
+    return node.program->uniform.slice;
+}
+
 std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw) {
     using namespace live;
     const auto &source=draw.replacement;
@@ -551,7 +560,7 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         s.color_format==surface.color_format;
     const bool materials=node.material.get()==material &&
         old.native_image==draw.native_image && old.replacement==draw.replacement && sampled &&
-        node.program_state==program;
+        node.program_state()==program;
     // The paint owns its scissor and room culling route, not a destination.
     // Recording binds the current color/depth and checks its depth domain.
     const bool native=node.scissor==scissor && old.room_visibility==draw.room_visibility &&
@@ -794,7 +803,7 @@ void scene_world_draw(SceneWorldDraw draw) {
         mesh->skin_at(LV.ctx.device,*object.geometry) : nullptr;
     // The previous source is still the instance's draw here.
     auto program_state=object.program ? world_model_uniform({object,object.source.camera}) :
-        instance->source.object.program ? WorldModelUniform{} : instance->program_state;
+        instance->source.object.program ? WorldModelUniform{} : instance->program_state();
     if(pooled) {
         const auto changes=world_publication_changes(*instance,draw,mesh,skin_prefix,parameters.material.get(),
             surface,program_state,scissor);
@@ -824,19 +833,15 @@ void scene_world_draw(SceneWorldDraw draw) {
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
-    instance->program_state=program_state;
     if(object.program) {
-        // A queued native UV dependency resolves before this node is encoded.
-        // Its final numeric lease participates in the original uniform key;
-        // do not upload an intermediate unbound model state first.
-        if(!object.program->uv && (!parameters.program_uniform || parameters.program_state!=instance->program_state)) {
-            parameters.program_state=instance->program_state;
-            parameters.program_uniform=upload_world_model(parameters.program_state);
-        }
-        instance->program_uniform=object.program->uv ? WorldParameters{} : parameters.program_uniform;
+        // The source owns coefficients without requiring a GPU reader. Equal
+        // publications keep the same lease, including its eventual residency.
+        if(!parameters.program || parameters.program->state!=program_state)
+            parameters.program=std::make_shared<const WorldProgram>(program_state);
+        instance->program=parameters.program;
     } else {
-        if(!field_model_parameters)field_model_parameters=upload_world_model({});
-        instance->program_uniform=field_model_parameters;
+        if(!field_model_parameters)field_model_parameters=std::make_shared<const WorldProgram>(WorldModelUniform{});
+        instance->program=field_model_parameters;
     }
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;

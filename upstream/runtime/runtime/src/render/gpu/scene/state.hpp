@@ -303,7 +303,7 @@ struct SceneWork {
     WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
     struct WorldState {
         std::uint64_t resource{};
-        WorldModelUniform program_state;WorldParameters program_uniform;
+        std::shared_ptr<const WorldProgram> program;
         std::shared_ptr<WorldMaterial> material;
         std::array<std::uint32_t,kSetupWords> material_setup{};
         std::array<std::uint32_t,8> material_mips{};

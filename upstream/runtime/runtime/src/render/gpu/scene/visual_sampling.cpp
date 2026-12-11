@@ -193,9 +193,9 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             if(!paint->worlds.matches(painted,sample))return {};
             if(sample.program) {
                 const auto &before=painted.program==WorldSamples::source
-                    ? painted.node->program_state : paint->worlds.programs[painted.program];
+                    ? painted.node->program_state() : paint->worlds.programs[painted.program];
                 if(&sample.pose==&node.source.object && !sample.program->uv) {
-                    if(&before!=&node.program_state && before!=node.program_state)return {};
+                    if(&before!=&node.program_state() && before!=node.program_state())return {};
                 } else {
                     std::optional<WorldModelUniform> temporary;
                     const auto &program=sample_world_program(temporary,sample,time,&pose.model_camera);

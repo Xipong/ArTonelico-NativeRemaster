@@ -283,9 +283,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             world_floor_indices=resident_buffer(std::span<const std::uint32_t>(vertices),At1VkBufferUsage_Vertex,"world floor fan");
         }
     }
-    auto program_uniform=node.program_uniform.slice;
+    auto program_uniform=world_source_program(node,program);
     const bool dirty_state=!clipped && !held;
-    const bool dirty_program=!program_uniform.buffer || (&program!=&node.program_state && program!=node.program_state);
+    const bool dirty_program=!program_uniform.buffer;
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
         if(dirty_state && packed_chart) {

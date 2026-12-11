@@ -607,6 +607,14 @@ struct WorldParameters {
     SceneBuffer owner;
     explicit operator bool() const {return bool(owner);}
 };
+// Source publications share immutable numerical coefficients. The graphics
+// owner adds a GPU slice only when a raster consumer selects these exact
+// bytes; sampled palettes and encoder-local UV values never enter this lease.
+struct WorldProgram {
+    const WorldModelUniform state;
+    mutable WorldParameters uniform;
+    explicit WorldProgram(WorldModelUniform value) : state(std::move(value)) {}
+};
 struct WorldFloorClip {
     scene_source::Matrix model;
     std::array<scene_source::Vector,scene_source::floor_clip_capacity> planes;
@@ -637,7 +645,7 @@ struct WorldUvResident final : scene_source::WorldUvLease {
 };
 extern std::map<std::array<std::uint32_t, 2>, std::weak_ptr<const WorldUvNumber>> world_uv_literals;
 extern std::array<std::uint32_t, 2> world_uv_literal_cursor;
-extern WorldParameters field_model_parameters;
+extern std::shared_ptr<const WorldProgram> field_model_parameters;
 struct WorldPreparedNative;
 struct WorldPanoramaSample {
     scene_source::Matrix view,projection;
@@ -722,8 +730,11 @@ struct WorldInstance {
         return texture ? texture : material->texture;
     }
     std::array<std::uint32_t,4> scissor{};
-    WorldModelUniform program_state;
-    WorldParameters program_uniform;
+    std::shared_ptr<const WorldProgram> program;
+    const WorldModelUniform &program_state() const {
+        static const WorldModelUniform empty;
+        return program ? program->state : empty;
+    }
     mutable WorldDrawPreparations preparations;
     WorldDrawPreparation &preparation(bool physical) const {
         if (!physical)return preparations.visual;

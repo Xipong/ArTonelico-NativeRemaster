@@ -836,7 +836,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto sample=sample_world(worlds->pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.program && !sample.program->uv && &sample.pose==&node.source.object;
-            const auto &program=source_program ? node.program_state : sample.program ?
+            const auto &program=source_program ? node.program_state() : sample.program ?
                 sample_world_program(computed_program,sample,game_time_ns,&worlds->pose.model_camera) : empty_program;
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {

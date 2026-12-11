@@ -84,6 +84,106 @@ unsigned observed_device_releases{};
 bool measure_sampled_images{};
 std::uint64_t sampled_image_allocations{},sampled_image_upload_bytes{};
 
+// Measure actual Vulkan admission, including host-visible parameter suffixes.
+// Labels identify production owners without adding counters to their hot paths.
+struct AdmissionWork {
+    struct Buffers {
+        std::uint64_t allocations{},allocation_bytes{},flushes{},flush_bytes{},uploads{},upload_bytes{};
+    };
+    std::map<std::string,Buffers> buffers;
+    std::uint64_t descriptors{},world_descriptors{},camera_descriptors{},pipelines{},raster_materials{};
+    Buffers buffer(std::string_view label) const {
+        const auto found=buffers.find(std::string(label));
+        return found==buffers.end() ? Buffers{} : found->second;
+    }
+    std::uint64_t buffer_allocations() const {
+        std::uint64_t result{};
+        for(const auto &[label,work]:buffers)result+=work.allocations;
+        return result;
+    }
+    std::uint64_t buffer_flush_bytes() const {
+        std::uint64_t result{};
+        for(const auto &[label,work]:buffers)result+=work.flush_bytes;
+        return result;
+    }
+    std::uint64_t buffer_upload_bytes() const {
+        std::uint64_t result{};
+        for(const auto &[label,work]:buffers)result+=work.upload_bytes;
+        return result;
+    }
+};
+AdmissionWork *admission_work{};
+std::mutex admission_mutex;
+std::unordered_map<At1VkBuffer,std::string> admission_buffer_labels;
+struct AdmissionMeasure {
+    AdmissionWork *previous{};
+    explicit AdmissionMeasure(AdmissionWork &work) {
+        const std::lock_guard lock(admission_mutex);
+        previous=std::exchange(admission_work,&work);
+    }
+    ~AdmissionMeasure() {
+        const std::lock_guard lock(admission_mutex);
+        admission_work=previous;
+    }
+};
+
+}
+
+extern "C" At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice,const At1VkBufferDescriptor *);
+extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device,const At1VkBufferDescriptor *desc) {
+    const auto buffer=__real_at1VkDeviceCreateBuffer(device,desc);
+    if(buffer && desc) {
+        const auto label=desc->label.data ? std::string(desc->label.data,
+            desc->label.length==AT1_VK_STRLEN ? std::strlen(desc->label.data) : desc->label.length) : std::string{};
+        const std::lock_guard lock(admission_mutex);
+        admission_buffer_labels[buffer]=label;
+        if(admission_work) {
+            auto &work=admission_work->buffers[label];
+            ++work.allocations;work.allocation_bytes+=desc->size;
+        }
+    }
+    return buffer;
+}
+extern "C" At1VkBool __real_at1VkBufferFlush(At1VkBuffer,std::uint64_t,std::uint64_t);
+extern "C" At1VkBool __wrap_at1VkBufferFlush(At1VkBuffer buffer,std::uint64_t offset,std::uint64_t size) {
+    const auto result=__real_at1VkBufferFlush(buffer,offset,size);
+    if(result) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work) {
+            const auto found=admission_buffer_labels.find(buffer);
+            auto &work=admission_work->buffers[found==admission_buffer_labels.end() ? std::string{} : found->second];
+            ++work.flushes;work.flush_bytes+=size;
+        }
+    }
+    return result;
+}
+extern "C" At1VkBool __real_at1VkUploadBuffer(At1VkDevice,At1VkBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" At1VkBool __wrap_at1VkUploadBuffer(At1VkDevice device,At1VkBuffer buffer,std::uint64_t offset,
+        const void *data,std::size_t size) {
+    const auto result=__real_at1VkUploadBuffer(device,buffer,offset,data,size);
+    if(result) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work) {
+            const auto found=admission_buffer_labels.find(buffer);
+            auto &work=admission_work->buffers[found==admission_buffer_labels.end() ? std::string{} : found->second];
+            ++work.uploads;work.upload_bytes+=size;
+        }
+    }
+    return result;
+}
+extern "C" At1VkDescriptorSet __real_at1VkDeviceCreateDescriptorSet(At1VkDevice,const At1VkDescriptorSetDescriptor *);
+extern "C" At1VkDescriptorSet __wrap_at1VkDeviceCreateDescriptorSet(At1VkDevice device,const At1VkDescriptorSetDescriptor *desc) {
+    const auto set=__real_at1VkDeviceCreateDescriptorSet(device,desc);
+    if(set && desc) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work) {
+            ++admission_work->descriptors;
+            const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+            admission_work->world_descriptors+=desc->layout==gpu.world_layout;
+            admission_work->camera_descriptors+=desc->layout==gpu.world_camera_layout;
+        }
+    }
+    return set;
 }
 
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
@@ -594,6 +694,10 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
         }
     }
     const auto pipeline=__real_at1VkDeviceCreateRenderPipeline(device,desc);
+    if(pipeline) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work)++admission_work->pipelines;
+    }
     if(pipeline && desc && desc->fragment) {
         const auto name=entry_name(desc->fragment->entryPoint);
         static std::mutex pipeline_tracker;
@@ -635,6 +739,10 @@ extern "C" At1VkRenderPipeline __real_at1VkCreateRasterMaterial(At1VkRenderPipel
 extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipeline program,
         const At1VkRasterMaterialState *state) {
     const auto material=__real_at1VkCreateRasterMaterial(program,state);
+    if(material) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work)++admission_work->raster_materials;
+    }
     if (material && state && paired_repeat_programs.contains(program)) paired_repeat_modes[material]=state->parameters[1];
     else paired_repeat_modes.erase(material);
     if (material && state && repeat_attachment_programs.contains(program) && state->colorCount==2 &&
@@ -1090,13 +1198,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             original.program=std::make_shared<const scene_source::WorldModelState>();
             const auto &camera=original.source.camera;
             for (unsigned i=0;i<128;++i)
-                samples.append(mesh,{original,original,camera},mesh.program_state,true);
+                samples.append(mesh,{original,original,camera},mesh.program_state(),true);
             need(samples.entries.size()==128 && samples.cameras.size()==1 &&
                  samples.locals.empty() && samples.programs.empty(),"rigid meshes retain one exact camera");
             auto moved=original;
             moved.model[3][0]=3.f;
             moved.source.camera.eye[1]=-0.f;
-            auto sampled=mesh.program_state;
+            auto sampled=mesh.program_state();
             sampled.eye[0]=0.25f;
             samples.append(mesh,{moved,moved,moved.source.camera},sampled,false);
             samples.append(mesh,{moved,moved,moved.source.camera},sampled,false);
@@ -2985,6 +3093,7 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_pc_geometry_pixels.inc"
 #include "../materials/native_pc_depth_domain_pixels.inc"
 #include "../materials/native_pc_transition_pixels.inc"
+#include "../materials/native_world_program_admission.inc"
 #if defined(CLOCK_THREAD_CPUTIME_ID)
 #include "visual_roster_bench.inc"
 #endif
@@ -3058,6 +3167,7 @@ constexpr PixelFixture pixel_fixtures[]{
         pc::filtered_coverage_pixels();
     }},
     {"native-pc-transitions", hw::pc_transition_test::coverage_motion},
+    {"native-world-program-admission", hw::pc_program_admission_test::pixels},
     {"native-pc-translation", [] {
         hw::pc_translation_test::instance_motion();
         // Inspect the device while its final public owner is still live.

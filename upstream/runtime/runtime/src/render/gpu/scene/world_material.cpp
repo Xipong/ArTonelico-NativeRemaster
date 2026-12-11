@@ -53,7 +53,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
         WorldDrawPreparation &preparation) {
     // A held pose owns immutable opacity inputs, including the decoded view.
-    const bool source=&sample.pose==&node.source.object && &state==&preparation.state && &program==&node.program_state;
+    const bool source=&sample.pose==&node.source.object && &state==&preparation.state && &program==&node.program_state();
     if (source && preparation.source_pc_proof) return *preparation.source_pc_proof;
     const auto &material=*node.material;
     const auto &raster=material.authored;

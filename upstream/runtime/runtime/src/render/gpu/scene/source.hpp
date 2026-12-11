@@ -433,6 +433,10 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldModelSample
 
 live::WorldParameters upload_world_model(const live::WorldModelUniform &state);
 
+// Return a resident immutable source slice only for its exact final value.
+// A sampled or UV-bound value remains owned by the consuming encoder.
+NativeBufferSlice world_source_program(const live::WorldInstance &node,const live::WorldModelUniform &state);
+
 std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw);
 
 std::shared_ptr<const live::WorldMesh> retain_world_mesh(
