@@ -1640,6 +1640,17 @@ void validate_projected_strips() {
         ++count;
     }
     if(count!=projected_strip::parked.size())throw std::runtime_error("Saved projected strip has no EE continuation");
+    for(const auto &[key,p]:projected_strip::projections) {
+        const auto thread=g_threads.find(int(key.first));
+        if(thread==g_threads.end() || thread->second.status==kDormant)
+            throw std::runtime_error("Saved effect projection has no live EE owner");
+        const auto &t=thread->second;
+        const auto pc=int(key.first)==g_current ? g_cpu.pc : t.context.pc;
+        const auto *regs=int(key.first)==g_current ? g_cpu.r : t.context.r;
+        if(!thread_stack_contains(t,p.stack,p.stack+projected_strip::stack_bytes(p.author)) ||
+           !projected_strip::valid_continuation(p,pc,regs))
+            throw std::runtime_error("Saved effect projection does not match its EE source frame");
+    }
 }
 
 void validate_dynamic_blends() {

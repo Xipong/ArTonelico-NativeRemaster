@@ -678,7 +678,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_movie_read_source::reset();
     at1_movie_file::reset();
     at1_game_cadence::reset();
-    projected_strip::parked.clear();
+    projected_strip::reset();
     dynamic_blend::active.clear();
     ::at1::field_grid::collision_owner().reset();
     at1_field_rooms::rooms.clear();

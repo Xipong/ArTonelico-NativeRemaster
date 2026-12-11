@@ -2,6 +2,7 @@
 
 #include "at1_screen_source.hpp"
 #include "at1_effect_math.hpp"
+#include "at1_effect_camera.hpp"
 #include "ps2/state.hpp"
 #include "ps2/memory.hpp"
 #include <map>
@@ -14,6 +15,30 @@ namespace ps2::projected_strip {
 // runs synchronously to return on the kernel stack and resumes its own
 // unwind before the dispatcher can switch ordinary EE threads.
 constexpr unsigned handler_context=256;
+constexpr unsigned record_bytes(unsigned author) {
+    switch(author) {
+    case 0x155634:return 68;case 0x155b64:return 52;case 0x155c58:return 80;
+    case 0x156b64:return 152;case 0x1571b4:return 83;case 0x157fc8:return 80;case 0x15811c:return 144;
+    default:return 0;
+    }
+}
+constexpr unsigned stack_bytes(unsigned author) {
+    return author==0x15811c?160:author==0x155c58?128:
+        (author==0x156b64 || author==0x157fc8?112:96);
+}
+constexpr unsigned vertex_count(unsigned author) {
+    return author==0x155c58 || author==0x156b64 || author==0x15811c?4:2;
+}
+constexpr unsigned return_offset(unsigned author) {
+    return stack_bytes(author)-(author==0x157fc8?8:16);
+}
+constexpr unsigned projector_author(unsigned return_pc) {
+    switch(return_pc) {
+    case 0x155684:return 0x155634;case 0x155bb4:return 0x155b64;case 0x155ca8:return 0x155c58;
+    case 0x156ba4:return 0x156b64;case 0x157204:return 0x1571b4;case 0x158038:return 0x157fc8;
+    case 0x158198:return 0x15811c;default:return 0;
+    }
+}
 inline unsigned context() {
     if(kernel::in_handler())return handler_context;
     const auto id=kernel::current_thread();
@@ -31,6 +56,7 @@ inline std::map<unsigned,Progress> parked;
 // yields. Its immutable inputs are independent of later edits to the records.
 struct Projection {
     unsigned stack{},record{},author{},count{},mask{};
+    std::uint64_t return_address{};
     effect_math::Mat matrix{};
     std::array<effect_math::Vec,4> positions{},integer{},texture{};
     scene_source::VisualTime time{};
@@ -41,9 +67,11 @@ struct Projection {
 };
 using ProjectionKey=std::pair<unsigned,unsigned>; // thread / source stack
 inline std::map<ProjectionKey,Projection> projections;
+inline void reset() {parked.clear();projections.clear();effect_camera::reset();}
 inline void discard_thread(int id) {
     parked.erase(unsigned(id));
     std::erase_if(projections,[&](const auto &entry){return entry.first.first==unsigned(id);});
+    effect_camera::discard_thread(id);
 }
 
 inline void save(unsigned id,Progress progress) {
@@ -57,6 +85,40 @@ inline Progress take(unsigned id,unsigned sp,unsigned record,unsigned count) {
     return std::move(node.mapped());
 }
 
+inline bool valid_continuation(const Projection &p,unsigned pc,const Reg128 *regs) {
+    pc&=~kUnwind;
+    const auto sp=ram_address::offset(regs[29].w[0]);
+    if(!sp || sp>p.stack || ld64(p.stack+return_offset(p.author))!=p.return_address)return false;
+    const auto record_register=p.author==0x15811c?19:17;
+    const bool direct=sp==p.stack && ram_address::offset(regs[record_register].w[0])==p.record;
+    if(pc==0x15873c || pc==0x158758) {
+        const auto base=p.author==0x15811c?regs[16].w[0]:0;
+        const auto done=pc==0x158758?regs[12].w[0]:0;
+        return direct && projector_author(regs[31].w[0])==p.author && base<p.count &&
+            regs[6].w[0]==(p.author==0x15811c?1:p.count) &&
+            done<regs[6].w[0] && (pc!=0x158758 || done) && p.mask==(1u<<(base+done))-1;
+    }
+    if(pc==0x158170) {
+        const auto done=regs[16].w[0];
+        return direct && p.author==0x15811c && done && done<4 && p.mask==(1u<<done)-1;
+    }
+    if(pc==0x156cec)
+        return direct && p.author==0x156b64 && p.mask==15 && regs[12].w[0] && regs[12].w[0]<4;
+    if(p.mask!=(1u<<p.count)-1 || (p.author!=0x156b64 && p.author!=0x1571b4))return false;
+    const auto image=p.author==0x156b64?0x156c1cu:0x157248u;
+    const auto palette=p.author==0x156b64?0x156c68u:0x157294u;
+    if(direct) {
+        if(pc==0x10cbd4)return regs[31].w[0]==image;
+        if(pc==0x10cd80)return regs[31].w[0]==palette;
+        return pc==image || pc==palette || pc==(p.author==0x156b64?0x156c6cu:0x157298u);
+    }
+    // Both texture callbacks preserve the source record in s1 and put their
+    // return link at a fixed offset immediately below this source frame.
+    // Descendant calls may have moved SP further down that same live stack.
+    return (p.stack>=48 && sp<=p.stack-48 && ld32(p.stack-16)==image && ld32(p.stack-40)==p.record) ||
+           (p.stack>=32 && sp<=p.stack-32 && ld32(p.stack-8)==palette && ld32(p.stack-24)==p.record);
+}
+
 // Called inside the synchronous render checkpoint. An allocated GPU bank
 // can still belong to a parked strip after its guest registration retired.
 // All users of one restored bank share its actual lifetime.
@@ -68,7 +130,7 @@ inline std::shared_ptr<const void> restore_surface(std::uint64_t color,std::shar
     return owner;
 }
 inline void state(ps2::state::Stream &s) {
-    if(s.loading()){parked.clear();projections.clear();}
+    if(s.loading())reset();
     s.tag("stq-loop");
     auto encode=[&](unsigned &id,Progress &p) {
         s.pod(id);s.pod(p.stack);s.pod(p.record);s.pod(p.count);s.pod(p.texture);
@@ -88,13 +150,15 @@ inline void state(ps2::state::Stream &s) {
     s.tag("effect-projection");
     auto projection=[&](ProjectionKey &key,Projection &p) {
         s.pod(key.first);s.pod(key.second);s.pod(p.stack);s.pod(p.record);
-        s.pod(p.author);s.pod(p.count);s.pod(p.mask);s.pod(p.matrix);
+        s.pod(p.author);s.pod(p.count);s.pod(p.mask);s.pod(p.return_address);s.pod(p.matrix);
         s.pod(p.positions);s.pod(p.integer);s.pod(p.texture);s.pod(p.coherent);
         s.pod(p.time);s.pod(p.source_camera);s.pod(p.model);
-        if(key.first>handler_context || key.second!=p.stack || !p.stack ||
-           p.stack>kRamSize-160 || (p.stack&15) || !p.record ||
-           p.record>kRamSize-152 || (p.record&15) || !p.count || p.count>4 ||
-           p.mask>=(1u<<p.count))throw std::runtime_error("Invalid saved effect projection");
+        if(key.first>=handler_context || key.second!=p.stack || !p.stack || !record_bytes(p.author) ||
+           p.stack>kRamSize-stack_bytes(p.author) || (p.stack&15) || !p.record ||
+           p.record>kRamSize-record_bytes(p.author) || (p.record&15) || p.count!=vertex_count(p.author) ||
+           p.mask>=(1u<<p.count) || !p.return_address || (p.return_address&3) ||
+           (p.source_camera.identity && (!scene_source::valid(p.source_camera) || !scene_source::finite(p.model))))
+            throw std::runtime_error("Invalid saved effect projection");
     };
     const auto pending=s.count(projections.size(),handler_context*32);
     if(s.saving())for(auto &[key,value]:projections){auto k=key;projection(k,value);}

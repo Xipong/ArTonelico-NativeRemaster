@@ -49,20 +49,30 @@ inline void fixed_uv(screen_source::Vertex &out,unsigned source) {
     out.u=ld32(source)&16383u;out.v=ld32(source+4)&16383u;
 }
 inline unsigned projector_author(const Cpu &c) noexcept {
-    switch(c.r[31].w[0]) {
-    case 0x155684:return 0x155634;
-    case 0x155bb4:return 0x155b64;
-    case 0x155ca8:return 0x155c58;
-    case 0x156ba4:return 0x156b64;
-    case 0x157204:return 0x1571b4;
-    case 0x158038:return 0x157fc8;
-    case 0x158198:return 0x15811c;
-    default:return 0;
-    }
+    return projected_strip::projector_author(c.r[31].w[0]);
 }
 inline effect_math::Vec load_vector(unsigned source) {
     effect_math::Vec out;
     std::memcpy(out.data(),ram_access_range(source&~15u,16),16);return out;
+}
+// 1C2210 owns this projection for the authored projective strip. Keep the two
+// RAM matrices that other source consumers can observe, while eliminating its
+// 32 VU multiply/accumulate operations and all temporary register/flag traffic.
+inline void prepare_camera(Cpu &c,unsigned context) {
+    require_source();
+    const auto model=effect_camera::load_matrix(context+16);
+    const auto view=effect_camera::load_matrix(context+80);
+    const auto projection=effect_camera::load_matrix(context+144);
+    const auto world=effect_math::multiply(projection,view);
+    const auto combined=effect_math::multiply(world,model);
+    for(unsigned i=0;i<4;++i) {
+        Reg128 value;
+        std::memcpy(&value,world[i].data(),16);st128((context+960+16*i)&~15u,value);
+        std::memcpy(&value,combined[i].data(),16);st128((context+208+16*i)&~15u,value);
+    }
+    set32(c.r[12],context+208);set32(c.r[14],context+960);set32(c.r[15],context+208);
+    std::memcpy(c.vu0.vf+20,combined.data(),64);
+    effect_camera::loaded(c,context);
 }
 inline void convert_integer(Cpu &,unsigned output,unsigned source) {
     Reg128 value;
@@ -71,26 +81,15 @@ inline void convert_integer(Cpu &,unsigned output,unsigned source) {
 }
 inline void begin(Cpu &c,unsigned author) {
     require_source();
-    const unsigned size=author==0x15811c?160:author==0x155c58?128:
-        (author==0x156b64 || author==0x157fc8?112:96);
-    const auto stack=address(c.r[29].w[0]-size,160);
+    const auto size=projected_strip::stack_bytes(author);
+    const auto stack=address(c.r[29].w[0]-size,size);
     auto &source=projected_strip::projections[{projected_strip::context(),stack}];
-    source={};source.stack=stack;source.record=address(c.r[5].w[0],152);source.author=author;
-    source.count=author==0x155c58 || author==0x156b64 || author==0x15811c?4:2;
+    source={};source.stack=stack;source.record=address(c.r[5].w[0],projected_strip::record_bytes(author));source.author=author;
+    source.count=projected_strip::vertex_count(author);source.return_address=c.r[31].d[0];
     std::memcpy(source.matrix.data(),c.vu0.vf+20,64);
     source.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
-    // The unique 156B64 caller at 1C2408 supplies the context in A0. Its
-    // authenticated producer composes (P*V)*M at +208 from +144/+80/+16.
-    // No persistent "current camera" survives unrelated matrix writers.
-    if(author==0x156b64 && c.r[31].w[0]==0x1c2410u) {
-        const auto context=c.r[4].w[0];
-        if(!(context&15u) && field_camera::span(context,208)) {
-            effect_math::Mat model;
-            std::memcpy(model.data(),ram_access_range(context+16,64),64);
-            if(auto bound=effect_camera::capture(context,source.matrix,model)) {
-                source.source_camera=bound->source;source.model=bound->model;source.camera=std::move(bound->visual);
-            }
-        }
+    if(auto bound=effect_camera::bound(c,c.r[4].w[0],source.matrix)) {
+        source.source_camera=bound->source;source.model=bound->model;source.camera=std::move(bound->visual);
     }
 }
 // The general source helper remains available to unrelated callers. Only the
@@ -100,15 +99,15 @@ inline bool native_projector(Cpu &c,bool resume=false) {
     const auto author=projector_author(c);
     if(!author)return false;
     require_source();
-    const auto sp=address(c.r[29].w[0],160);
+    const auto sp=address(c.r[29].w[0],projected_strip::stack_bytes(author));
     const projected_strip::ProjectionKey key{projected_strip::context(),sp};
     auto &source=projected_strip::projections[key];
     const unsigned base=author==0x15811c?c.r[16].w[0]:0;
     if(!resume) {
         if(!base && source.author!=author) {
             source={};source.stack=sp;source.author=author;
-            source.record=address(c.r[author==0x15811c?19:17].w[0],152);
-            source.count=author==0x155c58 || author==0x156b64 || author==0x15811c?4:2;
+            source.record=address(c.r[author==0x15811c?19:17].w[0],projected_strip::record_bytes(author));
+            source.count=projected_strip::vertex_count(author);source.return_address=ld64(sp+projected_strip::return_offset(author));
             std::memcpy(source.matrix.data(),c.vu0.vf+20,64);
         }
         for(unsigned reg:{7u,8u,9u,10u,12u})c.r[reg].d[0]=0;

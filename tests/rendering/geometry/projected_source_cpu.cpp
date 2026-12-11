@@ -357,6 +357,8 @@ void camera_sampling() {
     field_camera::publish(c,context,camera_source,camera_world);
     check(field_camera::find(context),"camera fixture did not publish the source pose");
     auto raw=c;invoke(raw,0x156b64,false);const auto expected=emitted(0x156b64);
+    std::memcpy(g_ram+context+208,combined.data(),64);c.r[17].d[0]=context;
+    oracle::loaded_camera(c,0x1c2398);
     invoke(c,0x156b64,true);
     check(draws.size()==1 && draws.front().effect_geometry && draws.front().effect_geometry->camera,
           "authenticated projected author did not retain camera ownership");
@@ -378,11 +380,80 @@ void camera_sampling() {
     check(std::abs(std::int64_t(middle.vertices[0].x)-expected_x)<=1,"display sample ignored camera or local-to-world transform");
     check(std::abs(std::int64_t(middle.vertices[0].x)-(std::int64_t(original.vertices[0].x)+end.vertices[0].x)/2)>8,
           "projected effect interpolated screen XY instead of perspective camera");
-    // A forged private caller with the identical matrix cannot borrow camera
-    // motion. Provenance is the authenticated context operand and source call.
+    // An opaque writer of identical bytes cannot borrow the previous camera.
     c=registers();c.r[4].d[0]=context;std::memcpy(c.vu0.vf+20,combined.data(),64);
+    effect_camera::invalidate(c);
     invoke(c,0x156b64,true);
     check(draws.back().effect_geometry && !draws.back().effect_geometry->camera,"private matrix acquired an inferred camera");
+    for(const auto author:authors) {
+        setup(author);
+        for(unsigned i=0;i<count(author);++i) {
+            const auto at=record+input_offset(author)+(author==0x157fc8?32:16)*i;
+            const unsigned local[]{12+43*i,6+31*i,200+37*i,1};
+            for(unsigned lane=0;lane<4;++lane)st32(at+lane*4,
+                author==0x157fc8 || author==0x15811c ? local[lane] : std::bit_cast<unsigned>(float(local[lane])));
+        }
+        c=registers();c.r[4].d[0]=context;c.r[17].d[0]=context;
+        oracle::native_camera(c,0x1c22a0);
+        invoke(c,author,true);
+        check(draws.size()==1 && draws.front().effect_geometry && draws.front().effect_geometry->camera,
+              "projected family lost its authenticated inherited camera");
+        check(draws.front().effect_geometry->positions[0]==Vector{12,6,200,1},"camera-aware family lost source coordinates");
+    }
+    c=registers();c.r[4].d[0]=context;c.r[17].d[0]=context;
+    auto flat=projection;flat[0]={0,0,0,0};
+    std::memcpy(g_ram+context+144,flat.data(),64);
+    oracle::native_camera(c,0x1c22a0);
+    const auto exact=c.vu0.vf[20];
+    oracle::foreign_camera(c,0x338000);
+    check(!std::memcmp(&exact,&c.vu0.vf[20],16) && !effect_camera::current().context,
+          "same-value masked write retained stale camera authority");
+    oracle::loaded_camera(c,0x1c2398);
+    check(effect_camera::current().context==context,"source load did not renew camera authority");
+    state::Writer out;projected_strip::state(out);
+    state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);
+    check(!effect_camera::current().context,"checkpoint restored transient camera authority");
+    oracle::loaded_camera(c,0x1c2398);++scene_source::visual_epoch;
+    check(!effect_camera::current().context,"world epoch retained transient camera authority");
+}
+void camera_producer() {
+    constexpr unsigned context=0x1a00000;
+    std::mt19937 rng(0x1c2210);
+    for(unsigned iteration=0;iteration<4000;++iteration) {
+        for(unsigned offset=16;offset<208;offset+=4)
+            st32(context+offset,iteration&1?std::bit_cast<unsigned>(float(int(rng()%65536)-32768)/256.f):rng());
+        auto raw=registers(),c=raw;c.r[17].d[0]=raw.r[17].d[0]=context;
+        oracle::raw_camera(raw,0x1c22a0);
+        const auto world=effect_camera::load_matrix(context+960),combined=effect_camera::load_matrix(context+208);
+        auto expected=c.vu0;std::memcpy(expected.vf+20,raw.vu0.vf+20,64);
+        oracle::native_camera(c,0x1c22a0);
+        check(world==effect_camera::load_matrix(context+960) && combined==effect_camera::load_matrix(context+208),
+              "native producer changed observable world/object matrices");
+        check(!std::memcmp(&expected,&c.vu0,sizeof expected),"native producer retained temporary vector/flag traffic");
+        for(unsigned reg:{12u,13u,14u,15u})check(c.r[reg].d[0]==raw.r[reg].d[0],"producer changed live source operand");
+        check(c.budget==raw.budget,"producer changed source timing");
+    }
+}
+void projection_state() {
+    for(const auto author:authors) {
+        setup(author);projected_strip::reset();
+        auto c=registers();c.budget=-100;preempt_once=true;invoke(c,author,true);
+        check((c.pc&kUnwind) && projected_strip::projections.size()==1,"source projection did not park");
+        auto &p=projected_strip::projections.begin()->second;
+        check(projected_strip::valid_continuation(p,c.pc,c.r),"valid source projection failed continuation proof");
+        auto changed=c;changed.r[29].w[0]+=16;
+        check(!projected_strip::valid_continuation(p,c.pc,changed.r),"orphan projection accepted another stack");
+        changed=c;changed.r[author==0x15811c?19:17].w[0]+=16;
+        check(!projected_strip::valid_continuation(p,c.pc,changed.r),"projection accepted another source record");
+        const auto mask=p.mask;p.mask^=1;
+        check(!projected_strip::valid_continuation(p,c.pc,c.r),"projection accepted another vertex prefix");p.mask=mask;
+        state::Writer out;projected_strip::state(out);
+        state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);in.require_end();
+        check(projected_strip::projections.size()==1 && projected_strip::valid_continuation(
+              projected_strip::projections.begin()->second,c.pc,c.r),"projection checkpoint lost native progress");
+        for(unsigned n=0;c.pc!=returned && n<20;++n) {c.budget=100000;invoke(c,c.pc&~kUnwind,true);}
+        check(draws.size()==1 && projected_strip::projections.empty(),"restored projection did not publish and retire");
+    }
 }
 template<class F> void rejects(F action) {bool failed{};try{action();}catch(const std::runtime_error&){failed=true;}check(failed,"unowned projected work accepted");}
 void guards() {
@@ -403,7 +474,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"arguments");
         ee_fixture::load_retail_payload(argv[1], ps2::g_ram, 9974324);
-        const std::string action=argv[2];if(action=="stq")stq_continuation();else if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else if(action=="math")native_values();else if(action=="camera")camera_sampling();else check(false,"unknown case");
+        const std::string action=argv[2];if(action=="stq")stq_continuation();else if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else if(action=="math")native_values();else if(action=="camera")camera_sampling();else if(action=="producer")camera_producer();else if(action=="state")projection_state();else check(false,"unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}
 }

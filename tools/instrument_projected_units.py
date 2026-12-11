@@ -37,6 +37,16 @@ SPANS = {
         (0x1585c0,0x15873c,None),
     ),
 }
+UNITS=(*SPANS,'unit_0030.cpp')
+
+
+def producer(body):
+    first=body.index('    set32(c.r[12], c.r[17].w[0] + 960u);\n')
+    last=body.index('    st32((c.r[17].w[0] + 1156u), 0u);\n',first)
+    old=body[first:last]
+    if old.count('vu::')!=32 or old.count('ld128')!=20 or old.count('st128')!=8:
+        raise ValueError('projected camera producer drift')
+    return body[:first]+'    ps2::projected_source::prepare_camera(c,c.r[17].w[0]);\n'+body[last:]
 
 
 def block(text, first, last):
@@ -124,10 +134,10 @@ def transform(body,first,owner):
 
 
 def instrument_unit(name,text,elf):
-    if name not in SPANS:return text
+    if name not in UNITS:return text
     if 'projected_source::' in text:raise ValueError('projected source already translated')
     validate_elf(elf)
-    for first,last,owner in SPANS[name]:
+    for first,last,owner in SPANS.get(name,()):
         old=block(text,first,last)
         text=text.replace(old,retired(old) if owner is None else transform(old,first,owner),1)
     if name=='unit_0016.cpp':
@@ -135,4 +145,7 @@ def instrument_unit(name,text,elf):
             label=f'L_{pc:08X}:\n'
             if text.count(label)!=1:raise ValueError('projector continuation drift')
             text=text.replace(label,label+f'    if(ps2::projected_source::native_projector(c,{resume}))return;\n',1)
+    if name=='unit_0030.cpp':
+        old=block(text,0x1c2210,0x1c2428)
+        text=text.replace(old,producer(old),1)
     return '#include "at1_projected_source.hpp"\n'+text
