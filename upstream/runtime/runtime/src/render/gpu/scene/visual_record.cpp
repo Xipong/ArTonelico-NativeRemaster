@@ -112,7 +112,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
 
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
-        const OwnedScene *prior,SourcePaint *source_paint,RasterStats *stats) const try {
+        const OwnedScene *prior,SourcePaint *source_paint,RasterStats *stats,bool source_seed_current) const try {
     const bool authored_samples=physical || authored_only();
     const bool preserve_source_depth=physical && !uses_shared_source_depth();
     const auto scene_history=authored_samples ?
@@ -531,7 +531,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
             if (dirty.area())replay_depth.native_clear();
         }
-        if (preserve_source_depth && initial) {
+        if (physical && source_seed_current && initial==seed.get()) {
+            // Capture did not modify these source attachments. Keep their
+            // current raw-depth authority as well as their pixels. A cached
+            // replacement prefix has a different seed and must still restore.
+        } else if (preserve_source_depth && initial) {
             // This continuation starts with captured color. Its Screen and
             // Canvas suffix has no Z consumers. Keep the current shared Z,
             // which can already belong to a newer bank.
@@ -1198,13 +1202,14 @@ void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
     const bool raster=scene->geometry->bounds.size()==scene->actions.size() && scene->geometry->fields.empty();
     const auto prior=std::exchange(LV.applied_raster,{});
     std::optional<std::size_t> applied;
-    if (raster && prior.matches(encoder,surface)) {
+    const bool seed_current=prior.matches(encoder,surface) && prior.contains_seed(*scene);
+    if (raster && !prior.captured_seed && prior.matches(encoder,surface)) {
         if (prior.scene==scene.get()) applied=prior.draws;
         else if (!prior.scene && !scene->seed && scene->clear==std::array<std::uint8_t,4>{}) applied=0;
     }
     const bool owns_depth=scene->uses_shared_source_depth();
     if (!scene->restore_source(encoder,surface,*output) &&
-        !scene->record(scene->source_time_ns,encoder,*output,&surface,applied,nullptr,&surface.source_paint))
+        !scene->record(scene->source_time_ns,encoder,*output,&surface,applied,nullptr,&surface.source_paint,nullptr,seed_current))
         throw std::runtime_error("Native visual surface materialization failed");
     surface.source_paint.scene=scene;
     if (scene->reusable_recording(*output)) surface.source_paint.recording=output;

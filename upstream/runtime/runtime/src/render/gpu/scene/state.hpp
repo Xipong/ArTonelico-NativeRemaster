@@ -471,20 +471,27 @@ struct SceneWork {
         } prefixes;
     } replay_scratch;
     std::unique_ptr<ReplayFeedback> source_replay;
-    // Consecutive Screen reads in one source encoder can extend the three
-    // actual output planes. Any intervening physical write ends the proof.
+    // Consecutive source reads can extend the actual attachment frontier.
+    // A just-captured seed still occupies these planes before its first draw.
+    // Any intervening physical writer or encoder handoff ends the proof.
     struct AppliedRaster {
         At1VkEncoder encoder{};
         Gen *surface{};
         const OwnedScene *scene{}; // null for a fresh three-plane zero clear
         std::size_t draws{};
         std::array<At1VkTexture,3> planes{};
+        const OwnedScene::Seed *captured_seed{};
+        std::uint64_t seed_revision{};
 
         AppliedRaster()=default;
         AppliedRaster(At1VkEncoder enc,Gen &g,const OwnedScene *recorded,std::size_t count)
             : encoder(enc),surface(&g),scene(recorded),draws(count),planes{g.color,g.depth_owner->integer,g.depth} {}
         bool matches(At1VkEncoder enc,Gen &g) const {
             return encoder==enc && surface==&g && planes==std::array{g.color,g.depth_owner->integer,g.depth};
+        }
+        bool contains_seed(const OwnedScene &recorded) const {
+            return captured_seed && scene==&recorded && recorded.seed.get()==captured_seed &&
+                recorded.seed->revision==seed_revision;
         }
     } applied_raster;
     struct FeedbackResources {

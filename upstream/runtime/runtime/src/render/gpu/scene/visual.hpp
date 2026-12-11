@@ -623,7 +623,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr,
-        RasterStats *stats=nullptr) const;
+        RasterStats *stats=nullptr,bool source_seed_current=false) const;
 
 };
 
