@@ -44,6 +44,7 @@ struct EffectKey {
     enum class Depth : std::uint8_t { integer, integer24, fixed4_24 };
     enum class Texture : std::uint8_t { literal, integer_w };
     scene_source::Matrix positions{},projector{};
+    EffectLocalBounds local_bounds;
     scene_source::Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     std::array<scene_source::Vector,4> texture_coordinates{};
     std::array<Vertex,4> endpoint{};
@@ -156,6 +157,7 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
        !scene_source::finite(geometry.projector) || !scene_source::finite(geometry.model))return;
     if(geometry.transforms)for(unsigned i=0;i<geometry.count;++i)
         if(!scene_source::finite(geometry.transforms->projectors[i]) || !scene_source::finite(geometry.transforms->models[i]))return;
+    geometry.local_bounds=EffectLocalBounds::make(std::span(geometry.positions).first(geometry.count));
     using Id=std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>;
     struct Owner {
         EffectKey last;
@@ -194,6 +196,78 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
         owner.channel->publish(geometry.curve);geometry.updates=owner.channel;
     }
     draw.effect_geometry=std::make_shared<const EffectGeometry>(std::move(geometry));
+}
+
+// Selection without projecting any points. Used by the resident camera
+// program and its image-reuse proof. The selected leaf pins the exact
+// endpoint and its camera provenance even when the channel advances.
+struct EffectCameraInput {
+    std::shared_ptr<const EffectSegment> segment;
+    bool before{};
+    scene_source::Camera camera;
+    scene_source::Matrix projector;
+    const EffectKey &key(const EffectGeometry &geometry) const noexcept {
+        return segment ? (before ? segment->from : segment->to) : geometry;
+    }
+};
+
+inline bool same_effect_camera_vertices(const EffectKey &a,const EffectKey &b) noexcept {
+    if(a.count!=b.count || a.depth!=b.depth ||
+       std::bit_cast<std::array<std::uint32_t,16>>(a.positions)!=std::bit_cast<std::array<std::uint32_t,16>>(b.positions))return false;
+    EffectSample x{a.endpoint,a.count},y{b.endpoint,b.count};
+    for(unsigned i=0;i<a.count;++i) {
+        x.vertices[i].x=x.vertices[i].y=x.vertices[i].z=0;
+        y.vertices[i].x=y.vertices[i].y=y.vertices[i].z=0;
+    }
+    return same_effect_upload(x,y);
+}
+
+inline std::optional<EffectCameraInput> select_effect_camera(const EffectGeometry &geometry,std::int64_t time) {
+    if(!geometry.camera)return {};
+    const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
+    const auto curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
+    EffectCameraInput input;
+    float phase=1.f;
+    if(curve) {
+        const auto leaves=curve->segments.view();
+        const auto at=std::lower_bound(leaves.begin(),leaves.end(),time,[](const auto &leaf,std::int64_t t) {
+            return leaf->end.time_ns<t;
+        });
+        input.segment=*(at==leaves.end() ? leaves.end()-1 : at);
+        phase=visual_state::phase(input.segment->begin,input.segment->end,time);
+        input.before=phase==0.f;
+        // Stationary local geometry can still have an arbitrary sampled
+        // camera. Varying local positions or literal attributes retain the
+        // ordinary CPU path until their own exact GPU contract is available.
+        if(phase>0.f && phase<1.f &&
+           !same_effect_camera_vertices(input.segment->from,input.segment->to))return {};
+    }
+    const auto &key=input.key(geometry);
+    if(!key.camera || key.transforms || key.texture!=EffectKey::Texture::literal || !key.local_bounds.valid)return {};
+    if(phase>0.f && phase<1.f)for(unsigned i=0;i<key.count;++i) {
+        const auto &v=key.endpoint[i];
+        // Constant attributes in std::lerp/lround must retain the exact
+        // literal bits. Signed zero, nonfinite STQ and large integers are
+        // left to the canonical sampler.
+        if(v.u>0xffffffu || v.v>0xffffffu ||
+           !std::isfinite(v.s) || !std::isfinite(v.t) || !std::isfinite(v.q) ||
+           std::bit_cast<std::uint32_t>(v.s)==0x80000000u ||
+           std::bit_cast<std::uint32_t>(v.t)==0x80000000u ||
+           std::bit_cast<std::uint32_t>(v.q)==0x80000000u)return {};
+    }
+    input.camera=key.source_camera;
+    if(!visual_state::evaluate_camera(input.camera,*key.camera,time) ||
+       input.camera.identity!=key.source_camera.identity || input.camera.generation!=key.source_camera.generation)return {};
+    if(input.camera.view==key.source_camera.view && input.camera.projection==key.source_camera.projection)return {};
+    auto *sampler=visual_state::active_scene_sampler;
+    if(sampler) {
+        sampler->effect_projectors.select(input.camera);
+        input.projector=sampler->effect_projectors.project(key.model);
+    } else {
+        const auto camera=scene_camera::multiply(input.camera.projection,input.camera.view);
+        input.projector=scene_camera::multiply(camera,key.model);
+    }
+    return input;
 }
 
 inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t time,bool authored=false,

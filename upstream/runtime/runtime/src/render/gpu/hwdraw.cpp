@@ -587,6 +587,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);
     release(g_gpu.local_screen_module,at1VkShaderModuleRelease);
+    release(g_gpu.effect_projection_module,at1VkShaderModuleRelease);
     release(g_gpu.raster_utility_module,at1VkShaderModuleRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);
     g_gpu.ctx=nullptr;

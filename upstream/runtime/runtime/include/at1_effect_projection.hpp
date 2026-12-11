@@ -39,6 +39,62 @@ inline EffectProjectedPoint quantize_effect_clip(const scene_source::Vector &cli
     return {std::uint32_t(x),std::uint32_t(y),std::uint32_t(std::int32_t(z)),clip[3],true};
 }
 
+// Bounding volume of the original homogeneous local points. It is
+// independent of the sampled camera. The render owner can certify a whole
+// group of triangles with one projector application to this interval.
+struct EffectLocalBounds {
+    scene_source::Vector lo{},hi{};
+    bool valid{};
+    static bool normal(float f) noexcept {
+        const auto magnitude=std::abs(f);
+        return f==0.f || (magnitude>=0x1p-32f && magnitude<=0x1p32f);
+    }
+    static EffectLocalBounds make(std::span<const scene_source::Vector> points) noexcept {
+        EffectLocalBounds result;
+        if(points.empty())return result;
+        result.lo=result.hi=points.front();
+        for(const auto &point:points)for(unsigned i=0;i<4;++i) {
+            if(!normal(point[i]))return {};
+            result.lo[i]=std::min(result.lo[i],point[i]);
+            result.hi[i]=std::max(result.hi[i],point[i]);
+        }
+        result.valid=true;return result;
+    }
+    void include(const EffectLocalBounds &other) noexcept {
+        if(!valid || !other.valid) {valid=false;return;}
+        for(unsigned i=0;i<4;++i) {lo[i]=std::min(lo[i],other.lo[i]);hi[i]=std::max(hi[i],other.hi[i]);}
+    }
+    // Output is a conservative interval in raw 12.4 units. Require every
+    // point to stay in the canonical projection's valid domain: the old
+    // whole-primitive fallback and camera receipt must never be needed.
+    std::optional<std::array<double,4>> project(const scene_source::Matrix &m,bool fixed4) const noexcept {
+        if(!valid)return {};
+        std::array<double,4> lower{},upper{};
+        for(unsigned row=0;row<4;++row) {
+            double magnitude=0.;
+            for(unsigned col=0;col<4;++col) {
+                if(!normal(m[col][row]))return {};
+                const auto a=double(m[col][row])*lo[col],b=double(m[col][row])*hi[col];
+                lower[row]+=std::min(a,b);upper[row]+=std::max(a,b);
+                magnitude+=std::max(std::abs(a),std::abs(b));
+            }
+            // Four products and three ordered sums. This outward error
+            // exceeds their binary32 rounding errors, and the inputs'
+            // exponent restriction excludes subnormal nonzero results.
+            const auto error=magnitude*0x1p-20+0x1p-90;
+            lower[row]-=error;upper[row]+=error;
+        }
+        if(!(lower[3]>0.) || lower[0]<0. || lower[1]<0. ||
+           std::max(std::abs(lower[2]),std::abs(upper[2]))*(fixed4 ? 16. : 1.)/lower[3]>=2147483647.)return {};
+        const auto x0=16.*lower[0]/upper[3],y0=16.*lower[1]/upper[3];
+        const auto x1=16.*upper[0]/lower[3],y1=16.*upper[1]/lower[3];
+        if(!(x1<65535. && y1<65535.))return {};
+        // Truncation (including the reciprocal's exact-integer correction)
+        // can put the result below the real quotient by one code.
+        return std::array{x0-1.,y0-1.,x1+1.,y1+1.};
+    }
+};
+
 // Exact truncation of the original binary64 reciprocal/product of two
 // normal binary32 operands. A nonintegral rational cannot cross an integer
 // boundary at these output magnitudes. At an integral rational the rounded

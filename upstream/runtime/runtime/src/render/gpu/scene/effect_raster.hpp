@@ -256,6 +256,39 @@ struct EffectRaster {
         return vertices;
     }
 
+    bool camera_recipe() const noexcept {
+        return translation_base && kind==ScenePrimitive::Kind::triangle && !raw_depth &&
+            (x_scale==1.f || x_scale==.75f) && logical_w<=65535 &&
+            std::ranges::all_of(origin,[](int n){return n>=-65535 && n<=65535;});
+    }
+    scene_snapshot_batch::Rect camera_bounds(const std::array<double,4> &raw,
+                                               scene_snapshot_batch::Rect scissor) const noexcept {
+        std::array<Vtx,2> corners{};
+        for(unsigned i=0;i<2;++i) {
+            const auto x=(raw[2*i]-origin[0])/16.;
+            const auto y=(raw[2*i+1]-origin[1])/16.;
+            // Bound the final conversion to logical float and its projection.
+            const auto apron=i ? 1.f : -1.f;
+            corners[i].x=float(::at1::camera::project_x(x,logical_w,x_scale))+apron;
+            corners[i].y=float(y)+apron;
+        }
+        return sampled_screen_bounds(corners,scissor,width,height,logical_w,logical_h);
+    }
+    std::array<EffectCameraVertex,3> camera_vertices(const screen_source::EffectCameraInput &camera,
+                                                     std::uint32_t setup) const {
+        const auto &key=camera.key(*geometry);
+        const screen_source::EffectSample source{key.endpoint,key.count};
+        const std::array chart{std::uint32_t(origin[0]),std::uint32_t(origin[1]),x_scale==1.f ? 4u : 3u,
+            x_scale==1.f ? 0u : logical_w*8u};
+        std::array<EffectCameraVertex,3> result;
+        for(unsigned i=0;i<3;++i) {
+            const auto base=triangle_vertex(source,setup,i);
+            result[i]={key.positions[indices[i]],chart,base.r,base.g,base.b,base.a,
+                base.s,base.t,base.q,base.fog,setup,unsigned(key.depth)};
+        }
+        return result;
+    }
+
     void compile_into(const screen_source::EffectSample &sample,std::uint32_t setup,std::vector<Vtx> &out) const {
         const auto begin=out.size();
         const auto vertex=[&](unsigned i)->const screen_source::Vertex & {return sample.vertices[indices[i]];};
