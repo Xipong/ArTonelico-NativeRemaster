@@ -59,6 +59,69 @@ void verify_raw(const Pixels &pixels,std::span<const Layer> expected) {
         need(pixels.exact[y*width+x]==unsigned(reference_pixel(expected,PSMCT32,x+.5f,y+.5f).z),
             "materialized raw depth matches the independent attachment oracle");
 }
+void feedback_handoff() {
+    // The ordinary World feedback ABI must be selected before a cold output
+    // owns an integer image. Exercise both the Field and HiP classifiers.
+    for(bool model:{false,true}) {
+        initialize(PSMCT24,width,height,PSMZ16);
+        std::array<Layer,3> layers;
+        constexpr unsigned colors[]{0xc12525e0u,0x3fca0473u,0x400082e7u};
+        constexpr unsigned depths[]{400,450,425};
+        for(unsigned i=0;i<layers.size();++i) {
+            auto &layer=layers[i];layer.color=colors[i];layer.z=float(depths[i]);
+            layer.x+=float(i)*2;layer.y+=float(i);layer.blend=Blend::over;
+            layer.alpha_test=true;layer.alpha_fail=1;layer.reference=64;layer.upper_left_triangle=true;
+        }
+        auto item=recipe(layers.front(),PSMCT24,0x7e4000u+model,PSMZ16);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        const auto corners=geometry->vertices;
+        geometry->count=3*layers.size();geometry->vertices.resize(geometry->count);
+        for(unsigned p=0;p<layers.size();++p)for(unsigned v=0;v<3;++v) {
+            const auto &layer=layers[p];auto &vertex=geometry->vertices[p*3+v];
+            vertex=corners[v];vertex.local={layer.x+(v==1 ? layer.w : 0.f),
+                layer.y+(v==2 ? layer.h : 0.f),layer.z,1};
+            vertex.rgba=layer.color;
+            vertex.extra={float(layer.color&255u),float(layer.color>>8&255u),
+                float(layer.color>>16&255u),float(layer.color>>24)};
+        }
+        item.source.geometry=geometry;
+        if(model) {
+            auto program=std::make_shared<scene_source::WorldModelState>();
+            program->program=6;program->camera=program->normal=identity;
+            program->clip={0,0,0,1000000};program->color.fill(1.f);
+            item.source.program=program;
+        }
+        auto value=scene();value->actions.emplace_back(OwnedScene::World{queue(item)});
+        hw::scene_prepare();
+        auto encoder=at1VkBeginEncoding(g_device);
+        need(hw::scene_encode(encoder,~0u),"prepare cold feedback owner");submit(encoder);fence();
+        auto target=output::target(width,height);
+        Pixels previous;
+        Work cold;
+        for(unsigned iteration=0;iteration<2;++iteration) {
+            Work work;
+            measure_world=true;world_color_copies=world_depth_copies=0;
+            drew_general_map_feedback=drew_field_full_feedback=false;
+            const auto pixels=paint(*value,*target,work,true);
+            measure_world=false;
+            oracle(pixels,layers,PSMCT24,"cold and warm ordered feedback",1);
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+                need(pixels.exact[y*width+x]==unsigned(reference_pixel(layers,PSMCT24,x+.5f,y+.5f).z),
+                    "feedback preserves raw depth across opacity gates");
+            const bool available=model ? bool(g_gpu.map_ordered_pipeline) : bool(g_gpu.field_feedback_ordered);
+            if(available)need((model ? drew_general_map_feedback : drew_field_full_feedback) &&
+                !world_color_copies && !world_depth_copies,
+                "cold feedback takes the same ordered route as a warm raw owner");
+            if(iteration)need(pixels==previous && work.commands.passes==cold.commands.passes &&
+                work.commands.image_copies==cold.commands.image_copies &&
+                work.commands.direct_draws==cold.commands.direct_draws,
+                "cold and warm feedback preserve pixels and raster command counts");
+            else {previous=pixels;cold=work;}
+            report(model ? (iteration ? "map-feedback-warm" : "map-feedback-cold") :
+                (iteration ? "field-feedback-warm" : "field-feedback-cold"),work);
+        }
+    }
+}
 } // namespace raw_depth_test
 
 void raw_depth_demand_pixels(bool strict) {
@@ -132,9 +195,12 @@ void raw_depth_demand_pixels(bool strict) {
         if(strict)need(work.commands.image_copies==2 && !work.commands.direct_draws &&
             !work.commands.dispatches && z.integer_pending() && !test::depth(*native_target).integer,
             "D32-only submitted source imports two planes and invalidates old destination raw authority");
+        test::Work raw_reader;
+        {test::Measure measure(raw_reader);z.ensure_integer(encoder,width,height,destination->depth);}
         const auto pixels=read_exact_planes(encoder,*destination);
         test::verify_raw(pixels,layers);
         test::report("source-into-stale-raw",work);
+        test::report("source-first-raw-reader",raw_reader);
         output::digest("raw-demand-source",pixels);
     }
 
@@ -163,6 +229,8 @@ void raw_depth_demand_pixels(bool strict) {
     {
         auto target=output::target(width,height);test::Work work;
         mixed_pixels=test::paint(*mixed,*target,work,true);
+        need(work.commands.passes==native_work.commands.passes+1,
+            "compiled Screen demand shares the existing native opening clear on cold mixed output");
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
             const auto at=y*width+x;const bool changed=x>=33 && x<40 && y>=21 && y<26;
             const auto expected=reference_pixel(layers,PSMCT32,x+.5f,y+.5f);
@@ -237,6 +305,7 @@ void raw_depth_demand_pixels(bool strict) {
     const auto owner=output::lease<OwnedScene::TargetPaint>(*native_target);
     native_target.reset();
     need(owner.expired(),"retiring the output releases its lazily materialized raw storage");
+    test::feedback_handoff();
     std::puts("PASS raw-depth demand: native, empty, rejected, raw handoff, stale destination, fractional seed, cancel and retry.");
 }
 } // namespace pc_material_test
