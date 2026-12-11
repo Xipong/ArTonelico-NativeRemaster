@@ -533,6 +533,7 @@ jobs:
             qhd-portrait-dialogue battle-party-layout world-persistent-source world-native-images \
             native-display-surfaces native-surface-feedback world-source-images $MOTION_SURFACE_CASES \
             $MOTION_MATERIAL_CASES native-pc-transitions native-pc-translation $MOTION_INDIRECT_CASES \
+            native-world-program-admission native-world-coverage-admission native-world-geometry-admission \
             $MOTION_PROGRAM_CASES world-floor-clip split-z16s-seed native-depth-owner \
             partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch \
             resident-materials projected-dialogue-ink retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide
@@ -738,6 +739,7 @@ jobs:
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py \
             $MOTION_INDIRECT_CASES $MOTION_SURFACE_CASES native-pc-translation $MOTION_MATERIAL_CASES \
             native-depth-owner partial-replay-snapshots native-pc-transitions scene-fork-liveness \
+            native-world-program-admission native-world-coverage-admission native-world-geometry-admission \
             visual-scene-reuse world-persistent-source world-native-images $MOTION_PROGRAM_CASES \
             retained-pointer-geometry scheduled-pointer-geometry scheduled-pointer-wide || status=1
           mkdir -p "$RUNNER_TEMP/at1-field"

@@ -493,6 +493,13 @@ unsafe fn make_bgl(
         if entry.visibility == 0 || entry.visibility & !stages != 0 {
             return Err("invalid descriptor stage visibility".into());
         }
+        if !matches!(entry.type_, At1VkDescriptor_Sampler | At1VkDescriptor_SampledImage |
+            At1VkDescriptor_StorageImage | At1VkDescriptor_UniformBuffer | At1VkDescriptor_StorageBuffer |
+            At1VkDescriptor_DynamicUniformBuffer | At1VkDescriptor_DynamicStorageBuffer |
+            At1VkDescriptor_InputAttachment)
+        {
+            return Err("unsupported native descriptor type".into());
+        }
     }
     entries.sort_unstable_by_key(|e| e.binding);
     if entries.windows(2).any(|p| p[0].binding == p[1].binding) {
@@ -551,6 +558,9 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSetLayout(
             let desc = descriptor
                 .as_ref()
                 .ok_or("null bind group layout descriptor")?;
+            if desc.entryCount != 0 && desc.entries.is_null() {
+                return Err("null descriptor layout entries".into());
+            }
             make_bgl(
                 device.clone(),
                 slice(desc.entries, desc.entryCount).to_vec(),
@@ -624,6 +634,9 @@ pub unsafe extern "C" fn at1VkDeviceCreatePipelineLayout(
             let desc = descriptor
                 .as_ref()
                 .ok_or("null pipeline layout descriptor")?;
+            if desc.descriptorSetLayoutCount != 0 && desc.descriptorSetLayouts.is_null() {
+                return Err("null descriptor layout sequence".into());
+            }
             let sets = slice(desc.descriptorSetLayouts, desc.descriptorSetLayoutCount)
                 .iter()
                 .map(|&h| {
@@ -1310,6 +1323,13 @@ pub unsafe extern "C" fn at1VkCreateRasterMaterial(
     )
 }
 
+
+#[cfg(test)]
+#[path = "pipeline/interface_tests.rs"]
+mod interface_tests;
+
+#[cfg(test)]
+pub(crate) use interface_tests::canonical_binding_interfaces;
 
 #[cfg(test)]
 mod profile_stage_tests {

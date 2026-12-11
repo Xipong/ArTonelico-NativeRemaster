@@ -479,23 +479,30 @@ SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned
     return *pool;
 }
 
-Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
+Gen *native_replay_scratch(At1VkEncoder encoder,std::uint32_t width,std::uint32_t height) {
     auto &pool=LV.replay_scratch;
     const auto &ctx=LV.ctx;
-    if (pool.device==ctx.device && pool.width==width && pool.height==height)
+    if (pool.device==ctx.device && pool.width==width && pool.height==height) {
+        pool.initialization.use(encoder);
         return pool.planes.get();
+    }
     // One exact-extent slot. The render owner submits or drops the previous
     // optional encoder before recording another, on this same queue. A
     // submitted command retains its resources and queue order precedes the
     // next overwrite. None of these planes is in an output/source lease.
     if (!width || !height) throw std::logic_error("Cannot allocate empty replay attachments");
-    pool={};
     auto planes=std::make_unique<Gen>();
     planes->w=width; planes->h=height;
+    ::at1::vulkan::UploadStream initializer(ctx.device);
+    auto capture=initializer.capture();
     make_depth(*planes,false); // the float plane belongs to the exclusive output
     if (!planes->depth_owner->integer)
         throw std::runtime_error("Cannot allocate replay integer depth");
-    pool={ctx.device,width,height,std::move(planes),{},{}};
+    auto receipt=capture.seal();
+    // A canceled private recording cannot own this cached allocation's first
+    // layout. Keep it with the pool until an actual reader submits it.
+    pool={ctx.device,width,height,std::move(planes),std::move(receipt),{},{}};
+    pool.initialization.use(encoder);
     return pool.planes.get();
 }
 } // namespace live

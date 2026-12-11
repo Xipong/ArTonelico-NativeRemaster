@@ -359,10 +359,10 @@ pub unsafe extern "C" fn at1VkEncoderClearRenderRectangles(
         offset: vk::Offset2D { x: x as i32, y: y as i32 },
         extent: vk::Extent2D { width: x2 - x, height: y2 - y },
     };
-    targets.begin(encoder, pass.color_count, bounds, false, &clears, AccessDomain::Images,
+    targets.begin(encoder, pass.color_count, bounds, false, &clears, AccessDomain::Explicit,
         pass.profile_label.clone());
     encoder.emit(Command::EndRendering);
-    encoder.end_access(AccessDomain::Images);
+    encoder.end_access();
     1
 }
 unsafe fn with_render(
@@ -706,12 +706,12 @@ impl RenderTargets<'_> {
     }
 }
 impl RenderState {
-    unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) -> AccessDomain {
-        // With no draw there are no implicit descriptor/vertex consumers.
-        // Still honor an explicitly declared field buffer, if any.
-        let domain = if drawing || self.targets.field_samples.is_some() {
+    unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) {
+        // A no-draw pass has only the explicit attachments/field operands
+        // recorded by begin(), so unrelated resource uses remain pending.
+        let domain = if drawing {
             AccessDomain::Both
-        } else { AccessDomain::Images };
+        } else { AccessDomain::Explicit };
         self.targets.begin(encoder, self.color_count, self.render_area,
             device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE, &[], domain,
             self.profile_label.clone());
@@ -722,7 +722,6 @@ impl RenderState {
             encoder.emit(Command::Stencil(self.stencil_ref));
         }
         self.opened = true;
-        domain
     }
 
     unsafe fn ready(&mut self, device: &Device, encoder: &mut EncoderState) -> bool {
@@ -963,13 +962,12 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
     let scope = &mut *owner.pass.get();
     if let Some(mut pass) = scope.take() {
         let encoder = owner.state_mut();
-        let domain = if pass.opened {
-            AccessDomain::Both
-        } else if !encoder.failed && pass.targets.has_attachment_side_effects() {
-            pass.open(&owner.device, encoder, false)
-        } else { return };
+        if !pass.opened {
+            if encoder.failed || !pass.targets.has_attachment_side_effects() { return; }
+            pass.open(&owner.device, encoder, false);
+        }
         encoder.emit(Command::EndRendering);
-        encoder.end_access(domain);
+        encoder.end_access();
     }
 }
 

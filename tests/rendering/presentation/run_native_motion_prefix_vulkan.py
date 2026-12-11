@@ -217,7 +217,9 @@ def main():
              'at1VkEncoderDispatch', 'at1VkRenderPassDraw', 'at1VkRenderPassDrawWithState',
              'at1VkEncoderClearRenderRectangles', 'at1VkEncoderCopyBufferToBuffer',
              'at1VkRenderPassDrawIndirectWithState', 'at1VkRenderPassDrawIndirectCountWithState',
-             'at1VkDeviceCreateRenderPipeline','at1VkCreateRasterMaterial')
+             'at1VkDeviceCreateRenderPipeline','at1VkCreateRasterMaterial',
+             'at1VkDeviceCreateTexture', 'at1VkUploadTexture', 'at1VkUploadRgba8MipChain',
+             'at1VkDeviceCreateBuffer', 'at1VkBufferFlush', 'at1VkUploadBuffer', 'at1VkDeviceCreateDescriptorSet')
     if not args.pc_material_only:
         wraps += ('at1VkSubmitWithAdmission', 'at1VkEncoderFinish')
     binary = build_painter(obj / 'native-motion-prefix', Path(__file__).with_name('native_motion_prefix_vulkan.cpp'),

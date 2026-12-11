@@ -131,6 +131,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         scene_trace::graphics(scene_trace::Stage::record,{scene_trace::ns(game_time_ns),picture,layout_generation,
             continuity,output.generation(),bool(physical),first,seed ? seed->content_key : 0});
     if (!encoder) throw std::logic_error("Missing recording encoder");
+    WorldGeometryReads geometry_reads(encoder);
     if (game_time_ns<0) throw std::logic_error("Negative visual sample time");
     if (device!=LV.ctx.device) throw std::logic_error("Scene belongs to a different Vulkan device");
     if (layout_generation && output.layout().generation!=layout_generation)
@@ -266,13 +267,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     At1VkTexture color_snapshot{},depth_snapshot{};
     if (!physical) {
         ++LV.replay_depth_revision;
-        scratch=native_replay_scratch(width,height);
+        scratch=native_replay_scratch(encoder,width,height);
     }
     At1VkTexture frozen_source{}; // populated only by the ordered Copy below
     const auto feedback_planes=[&](bool color,bool depth) {
         auto &pool=replay_feedback(physical!=nullptr,width,height);
-        if (color && !color_snapshot) color_snapshot=pool.image(pool.color,At1VkTextureFormat_RGBA8Unorm);
-        if (depth && !depth_snapshot) depth_snapshot=pool.image(pool.depth,At1VkTextureFormat_R32Uint);
+        if (color && !color_snapshot) color_snapshot=pool.image(encoder,pool.color,At1VkTextureFormat_RGBA8Unorm);
+        if (depth && !depth_snapshot) depth_snapshot=pool.image(encoder,pool.depth,At1VkTextureFormat_R32Uint);
     };
     // Source banks share their ordered depth owner. Display recordings
     // publish a reusable prefix only after queue submission.
@@ -449,7 +450,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth,At1VkTexture under=nullptr) -> At1VkDescriptorSet {
         if (draw.material) return draw.material;
         SceneBindingKey key{sb,LV.dummy_buf,view,
-            draw.texture ? native_texture_decoder.image(draw.texture) : LV.dummy_tex,
+            draw.texture ? native_texture_decoder.image(draw.texture,encoder) : LV.dummy_tex,
             native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
             draw.source ? draw.source : draw.self_source ? frozen_source : LV.dummy_tex,
             under ? under : destination ? color_snapshot : LV.dummy_tex,
@@ -762,7 +763,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             room_background=captured->planes;
         }
     };
-    std::size_t prefix_world_index=0;
     first+=folded_draws;n+=folded_draws;
     for (std::size_t i=first;i<actions.size();++i) try {
         while (!sprite_spans.empty() && sprite_spans.front().end<=i) sprite_spans=sprite_spans.subspan(1);
@@ -835,7 +835,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             finish_pass();
             source_copies=source_copies.subspan(1);
             auto &pool=replay_feedback(physical!=nullptr,width,height);
-            frozen_source=pool.image(pool.frozen,At1VkTextureFormat_RGBA8Unorm,false);
+            frozen_source=pool.image(encoder,pool.frozen,At1VkTextureFormat_RGBA8Unorm,false);
             copy_box(output.color(),frozen_source,c->source,At1VkTextureAspect_All);
             continue;
         }
@@ -877,14 +877,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 continue;
             }
             const auto &node=world->resource_at(game_time_ns,authored_samples);
-            const auto index=prefix_world_index++;
-            const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
-                ? &world_prefix.samples[index] : nullptr;
-            const auto sample=saved ? saved->sample() : sample_world(worlds->pose,*world,node,game_time_ns,bool(physical));
+            const auto sample=sample_world(worlds->pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.program && !sample.program->uv && &sample.pose==&node.source.object;
-            if(sample.program && !source_program)computed_program=world_model_uniform(sample.model(),game_time_ns,&worlds->pose.model_camera);
-            const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
+            const auto &program=source_program ? node.program_state() : sample.program ?
+                sample_world_program(computed_program,sample,game_time_ns,&worlds->pose.model_camera) : empty_program;
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
                 paint->worlds.append(node,sample,program,source_program);
@@ -929,7 +926,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto *over=std::get_if<Draw>(&actions[i+1]);
             const auto &a=sampled[n],&b=sampled[n+1];
             if (over && over->blends_previous_sprite && a.x==b.x && a.y==b.y && a.w==b.w && a.h==b.h) {
-                under=native_texture_decoder.image(std::get<Draw>(action).texture);
+                under=native_texture_decoder.image(std::get<Draw>(action).texture,encoder);
                 ++i;++n;
             }
         }
@@ -1200,6 +1197,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         field_params.flush();
         flush_world_parameters();
     }
+    geometry_reads.finish();
     return true;
 } catch (const std::exception &error) {
     char detail[768];

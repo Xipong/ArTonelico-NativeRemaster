@@ -600,7 +600,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_source::Camera camera;
     };
     static SampledWorld sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,
-                                    bool physical=false,bool probe=false);
+                                    bool physical=false,bool retain_observation=false);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         const auto *paint=paint_for(target);
         return paint && paint->submitted && paint->reusable;

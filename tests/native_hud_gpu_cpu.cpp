@@ -13,6 +13,7 @@ extern "C" {
 void at1VkBufferRelease(At1VkBuffer) {std::abort();}
 void at1VkSurfaceRelease(At1VkSurface) {std::abort();}
 void at1VkUploadStreamRelease(At1VkUploadStream) {std::abort();}
+void at1VkUploadReceiptRelease(At1VkUploadReceipt) {std::abort();}
 void at1VkDescriptorSetRelease(At1VkDescriptorSet) {std::abort();}
 void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
 void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}

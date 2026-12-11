@@ -5,7 +5,7 @@ namespace ps2::renderer::gpu::hw {
 namespace live {
 
 SampledWorld OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,
-        std::int64_t time,bool physical,bool probe) {
+        std::int64_t time,bool physical,bool retain_observation) {
     auto &preparation=node.preparation(physical);
     const auto &source=node.source.object;
     if (world.object.get()==&node && !preparation.held_local.has_value() && source.program &&
@@ -31,15 +31,38 @@ SampledWorld OwnedScene::sample_world(WorldPose &sample,const World &world,const
     // the current numerical author while the instance keeps its resources.
     const auto &author=discrete_part ? source : current;
     const auto *parent=discrete_part ? &current : nullptr;
-    auto &pose=sample.sampled;
-    const auto evaluate=[&] {
-        pose=scene_source::WorldSample(author,discrete_part ? current.source.camera : author.source.camera);
-        visual_state::evaluate_into(pose,author,{0,time},parent);
-    };
-    if(!physical && visual_state::active_scene_sampler)
-        visual_state::active_scene_sampler->sample_draw(pose,author,parent,time,probe,evaluate);
-    else evaluate();
+    const auto &view=discrete_part ? current.source.camera : author.source.camera;
+    const scene_source::WorldSample *evaluated=nullptr;
+    WorldNumericalObservation *observation=nullptr;
+    // Skin palettes already have one output-scoped evaluator. Keeping their
+    // shared lease in an instance between outputs would force a new palette
+    // allocation at the next sample instead of reusing its private storage.
+    const bool animated_skin=author.program && author.program->skin && author.program->skin->animated();
+    if(visual_state::active_scene_sampler && !animated_skin) {
+        if(!preparation.observation && retain_observation)
+            preparation.observation=std::make_unique<WorldNumericalObservation>();
+        observation=preparation.observation.get();
+        if(observation) {
+            evaluated=observation->pose.find(author,view,{0,time},parent);
+            if(!evaluated && retain_observation) {
+                const auto reading=observation->pose.read(author,view,{0,time},parent);
+                observation->program.reset();
+                evaluated=&reading.value;
+            }
+        }
+    }
+    if(!evaluated) {
+        // A direct recording with no preceding probe has one consumer. Keep
+        // its numeric result in the recorder's scratch instead of retaining
+        // another copy for every unvisited suffix object.
+        observation=nullptr;
+        sample.sampled=scene_source::WorldSample(author,view);
+        visual_state::evaluate_into(sample.sampled,author,{0,time},parent);
+        evaluated=&sample.sampled;
+    }
+    const auto &pose=*evaluated;
     SampledWorld result(author,pose,pose.camera,&pose,parent);
+    if(observation)result.constants=&observation->program;
     if(bool(result.program)!=bool(source.program) ||
        (result.program && result.program->program!=source.program->program))
         result.program=source.program.get();
@@ -184,11 +207,12 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             if(!paint->worlds.matches(painted,sample))return {};
             if(sample.program) {
                 const auto &before=painted.program==WorldSamples::source
-                    ? painted.node->program_state : paint->worlds.programs[painted.program];
+                    ? painted.node->program_state() : paint->worlds.programs[painted.program];
                 if(&sample.pose==&node.source.object && !sample.program->uv) {
-                    if(&before!=&node.program_state && before!=node.program_state)return {};
+                    if(&before!=&node.program_state() && before!=node.program_state())return {};
                 } else {
-                    const auto program=world_model_uniform(sample.model(),time,&pose.model_camera);
+                    std::optional<WorldModelUniform> temporary;
+                    const auto &program=sample_world_program(temporary,sample,time,&pose.model_camera);
                     if(program.reads_uv_buffer() || program!=before)return {};
                 }
             }

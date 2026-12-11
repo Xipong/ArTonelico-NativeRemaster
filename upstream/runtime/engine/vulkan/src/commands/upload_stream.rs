@@ -10,8 +10,9 @@ struct UploadStream {
 
 struct Active {
     stream: Arc<UploadStream>,
-    encoder: At1VkEncoder,
+    kind: Scope,
 }
+enum Scope { Recording(At1VkEncoder), Capture }
 impl Drop for Active {
     fn drop(&mut self) {
         self.stream.active.store(false, Ordering::Release);
@@ -19,12 +20,12 @@ impl Drop for Active {
 }
 
 thread_local! {
-    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<Vec<Active>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn with_batch<T>(device: &Arc<Device>, write: impl FnOnce(&mut UploadBatch) -> T) -> T {
     // Release the TLS borrow before invoking allocation and error reporting.
-    let stream = ACTIVE.with_borrow(|active| active.as_ref()
+    let stream = ACTIVE.with_borrow(|active| active.last()
         .filter(|owner| Arc::ptr_eq(device, &owner.stream.device))
         .map(|owner| owner.stream.clone()));
     if let Some(stream) = stream {
@@ -55,8 +56,14 @@ pub unsafe extern "C" fn at1VkUploadStreamEnter(stream: At1VkUploadStream, handl
         return 0;
     }
     ACTIVE.with_borrow_mut(|active| {
-        if active.is_some() || stream.active.swap(true, Ordering::AcqRel) { return 0; }
-        *active = Some(Active { stream, encoder: handle });
+        if !active.is_empty() || stream.active.swap(true, Ordering::AcqRel) { return 0; }
+        // Immutable initializers have independent receipts, unlike a private
+        // recording's cumulative mutable writes. Keep those owners separate.
+        if stream.batch.lock().append_sealed_pages {
+            stream.active.store(false, Ordering::Release);
+            return 0;
+        }
+        active.push(Active { stream, kind: Scope::Recording(handle) });
         1
     })
 }
@@ -64,10 +71,11 @@ pub unsafe extern "C" fn at1VkUploadStreamEnter(stream: At1VkUploadStream, handl
 #[no_mangle]
 pub unsafe extern "C" fn at1VkUploadStreamLeave(stream: At1VkUploadStream, handle: At1VkEncoder) -> At1VkBool {
     let owner = ACTIVE.with_borrow_mut(|active| {
-        let owner = active.as_ref()?;
+        let owner = active.last()?;
+        let Scope::Recording(encoder) = owner.kind else { return None; };
         if Arc::as_ptr(&owner.stream) != stream.cast()
-            || (!handle.is_null() && handle != owner.encoder) { return None; }
-        active.take()
+            || (!handle.is_null() && handle != encoder) { return None; }
+        active.pop()
     });
     let Some(owner) = owner else { return 0; };
     if handle.is_null() { return 1; }
@@ -77,6 +85,87 @@ pub unsafe extern "C" fn at1VkUploadStreamLeave(stream: At1VkUploadStream, handl
     *recording = Some(owner.stream.batch.lock().seal());
     1
 }
+
+// The logical C++ resource owns this receipt; native allocations never point
+// back to it. Its cut retains initialization resources without an Arc cycle.
+struct UploadReceipt {
+    cut: UploadCut,
+    device: Arc<Device>,
+}
+reference_api!(UploadReceipt, at1VkUploadReceiptRelease, At1VkUploadReceipt, at1VkUploadReceiptAddRef);
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkUploadStreamBeginCapture(handle: At1VkUploadStream) -> At1VkBool {
+    if handle.is_null() { return 0; }
+    let stream = clone_handle::<UploadStream, _>(handle);
+    if stream.device.lost.load(Ordering::Acquire) { return 0; }
+    ACTIVE.with_borrow_mut(|active| {
+        if active.last().is_some_and(|parent| !Arc::ptr_eq(&parent.stream.device, &stream.device))
+            || stream.active.swap(true, Ordering::AcqRel) { return 0; }
+        {
+            let mut batch = stream.batch.lock();
+            // A dedicated initializer cannot implicitly capture mutable
+            // writes left by an ordinary recording on this stream.
+            if batch.pending.is_some() || batch.cut.pending() {
+                stream.active.store(false, Ordering::Release);
+                return 0;
+            }
+            batch.append_sealed_pages = true;
+        }
+        active.push(Active { stream, kind: Scope::Capture });
+        1
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkUploadStreamEndCapture(handle: At1VkUploadStream) -> At1VkUploadReceipt {
+    if handle.is_null() { return ptr::null_mut(); }
+    let owner = ACTIVE.with_borrow_mut(|active| {
+        let owner = active.last()?;
+        if !matches!(owner.kind, Scope::Capture) || Arc::as_ptr(&owner.stream) != handle.cast() {
+            return None;
+        }
+        active.pop()
+    });
+    let Some(owner) = owner else { return ptr::null_mut(); };
+    let cut = {
+        let mut batch = owner.stream.batch.lock();
+        batch.seal();
+        // Each resource owns exactly its initialization. A later capture must
+        // neither submit it nor retain it after that resource is abandoned.
+        // Staging pages still share their unused tails.
+        std::mem::take(&mut batch.cut)
+    };
+    arc_handle(Arc::new(UploadReceipt { cut, device: owner.stream.device.clone() }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkUploadReceiptPending(handle: At1VkUploadReceipt) -> At1VkBool {
+    if handle.is_null() { return 0; }
+    ref_handle::<UploadReceipt, _>(handle).cut.pending().into()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderUseUploadReceipt(
+    handle: At1VkEncoder, receipt: At1VkUploadReceipt,
+) -> At1VkBool {
+    if handle.is_null() || receipt.is_null() { return 0; }
+    let encoder = ref_handle::<Encoder, _>(handle);
+    let receipt = ref_handle::<UploadReceipt, _>(receipt);
+    if !Arc::ptr_eq(&encoder.device, &receipt.device) || encoder.device.lost.load(Ordering::Acquire) { return 0; }
+    let Some(state) = encoder.upload_state() else { return 0; };
+    if !receipt.cut.pending() { return 1; }
+    let key = Arc::as_ptr(receipt.cut.0.as_ref().unwrap()) as usize;
+    let native = state.native.as_mut().unwrap();
+    if native.upload_receipt_keys.insert(key, ()).is_none() {
+        native.upload_receipts.push(receipt.cut.clone());
+    }
+    1
+}
+
+#[cfg(test)]
+#[path = "upload_receipt_tests.rs"]
+mod receipt_tests;
 
 #[cfg(test)]
 mod tests {

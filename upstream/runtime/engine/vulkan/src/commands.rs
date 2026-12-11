@@ -1,6 +1,7 @@
-//! Vulkan operations acquire their declared operands and release them to their
-//! allocation's stable read layout/scope. Independently recorded command lists
-//! only retain resource lifetimes, so cancelling one cannot affect another.
+//! An encoder owns the access history of its operands. Explicit operations
+//! transition directly from the last use of each resource; implicit readers and
+//! Finish publish the allocation's stable read layout/scope. Independently
+//! recorded lists share no mutable access state, including on cancellation.
 use crate::ffi::*;
 use crate::*;
 use std::{
@@ -65,7 +66,12 @@ impl Hasher for FxHasher {
         }
     }
     fn write_usize(&mut self, value: usize) {
-        self.0 = (self.0.rotate_left(5) ^ value as u64).wrapping_mul(0x517cc1b727220a95);
+        self.write_u64(value as u64);
+    }
+    fn write_u64(&mut self, value: u64) {
+        // Vulkan non-dispatchable handles are u64, including on a 32-bit host.
+        // Mix a handle once rather than routing it through eight byte writes.
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517cc1b727220a95);
     }
     fn write_u32(&mut self, value: u32) {
         self.write_usize(value as usize);
@@ -155,6 +161,8 @@ pub(crate) struct PooledEncoder {
     display_writes: Vec<usize>,
     keep: Vec<Keep>,
     uploads: Vec<UploadLease>,
+    upload_receipts: Vec<UploadCut>,
+    upload_receipt_keys: FastMap<usize, ()>,
     compute: compute::ComputeBindings,
     bind_offsets: Vec<u32>,
     packet: packet::Packet,
@@ -163,8 +171,9 @@ pub(crate) struct PooledEncoder {
     image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_releases: Vec<vk::BufferMemoryBarrier2<'static>>,
     image_releases: Vec<vk::ImageMemoryBarrier2<'static>>,
-    pending_buffers: Vec<vk::BufferMemoryBarrier2<'static>>,
-    pending_images: Vec<vk::ImageMemoryBarrier2<'static>>,
+    pending_buffers: FastMap<vk::Buffer, vk::BufferMemoryBarrier2<'static>>,
+    pending_images: FastMap<vk::Image, smallvec::SmallVec<[vk::ImageMemoryBarrier2<'static>; 1]>>,
+    image_overlap_releases: Vec<vk::ImageMemoryBarrier2<'static>>,
 }
 pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     for native in pool.lock().drain(..) {
@@ -207,6 +216,8 @@ impl Drop for Recorded {
             native.acquired_images.clear();
             native.keep.clear();
             native.uploads.clear();
+            native.upload_receipts.clear();
+            native.upload_receipt_keys.clear();
             native.compute.reset();
             native.buffer_barriers.clear();
             native.image_barriers.clear();
@@ -214,6 +225,7 @@ impl Drop for Recorded {
             native.image_releases.clear();
             native.pending_buffers.clear();
             native.pending_images.clear();
+            native.image_overlap_releases.clear();
             self.recycle.lock().push(native);
         }
     }
@@ -338,6 +350,9 @@ pub(crate) struct UploadBatch {
     pending: Option<EncoderState>,
     cut: UploadCut,
     pages: Vec<UploadPage>,
+    // Immutable captures seal many small resource packets before one submit.
+    // Their stream may append into unused tails of its still-retained pages.
+    append_sealed_pages: bool,
     // Only the prefix belongs to pending. Each page is retained once by its
     // command list, through cancellation or GPU retirement.
     active_pages: usize,

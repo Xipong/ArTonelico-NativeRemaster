@@ -1254,6 +1254,8 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 auto saved=g_gpu.paired_vertex_layout;
                 if (!batched)g_gpu.paired_vertex_layout=nullptr;
                 const auto before=prepared_vertex_draws[0],stock_before=repeat_modulate_draws;
+                const vulkan_test::Owned<At1VkEncoder,at1VkEncoderRelease> admission(
+                    rollover ? at1VkBeginEncoding(g_device) : nullptr);
                 for (unsigned i=0;i<9;++i) {
                     if (rollover && (i==2 || i==5)) {
                         // Keep earlier meshes live while the next immutable
@@ -1272,7 +1274,10 @@ void repeat_modulate_pixels(unsigned depth_format) {
                     }
                     member.source.geometry=geometry;
                     member.source.model[3][0]=float(i<4 ? 4 : 9);
-                    queue(member);
+                    const auto published=queue(member);
+                    // Publication alone no longer occupies a GPU page. An
+                    // explicit first reader makes the forced rollover real.
+                    if(rollover)admit_world_geometry(*published,admission.get());
                 }
                 measure_world=true;
                 const auto encoder=encode();
@@ -2937,7 +2942,7 @@ void precomposed_field_planes() {
                 uploads.precompose_camera=!object_chart && precompose;
                 const SampledWorld sample(source,pose,sample_camera);
                 need(record_world_instance(encoder,pass,bindings,*node,sample,target,
-                    target.color,target.depth,false,node->program_state,uploads,nullptr,false,nullptr,physical),
+                    target.color,target.depth,false,node->program_state(),uploads,nullptr,false,nullptr,physical),
                     "record Field chart fixture");
                 need(pass.finish() && uploads.finish(),"seal Field chart fixture");
                 if(check_held) {

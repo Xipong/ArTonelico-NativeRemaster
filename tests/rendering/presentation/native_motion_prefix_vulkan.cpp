@@ -86,7 +86,140 @@ LimitedWorldCaps limited_world_caps{};
 At1VkDevice retiring_fixture_device{};
 At1VkResourceCounts retired_fixture_resources{};
 unsigned observed_device_releases{};
+bool measure_sampled_images{};
+// The Qmap attachment has no sampled view. Observe it through a diagnostic
+// copy without changing the strict sampling-only snapshot image contract.
+bool readable_feedback_attachment{};
+std::uint64_t sampled_image_allocations{},sampled_image_upload_bytes{};
 
+// Measure actual Vulkan admission, including host-visible parameter suffixes.
+// Labels identify production owners without adding counters to their hot paths.
+struct AdmissionWork {
+    struct Buffers {
+        std::uint64_t allocations{},allocation_bytes{},flushes{},flush_bytes{},uploads{},upload_bytes{};
+    };
+    std::map<std::string,Buffers> buffers;
+    std::uint64_t descriptors{},world_descriptors{},camera_descriptors{},pipelines{},raster_materials{};
+    Buffers buffer(std::string_view label) const {
+        const auto found=buffers.find(std::string(label));
+        return found==buffers.end() ? Buffers{} : found->second;
+    }
+    std::uint64_t buffer_allocations() const {
+        std::uint64_t result{};
+        for(const auto &[label,work]:buffers)result+=work.allocations;
+        return result;
+    }
+    std::uint64_t buffer_flush_bytes() const {
+        std::uint64_t result{};
+        for(const auto &[label,work]:buffers)result+=work.flush_bytes;
+        return result;
+    }
+    std::uint64_t buffer_upload_bytes() const {
+        std::uint64_t result{};
+        for(const auto &[label,work]:buffers)result+=work.upload_bytes;
+        return result;
+    }
+};
+AdmissionWork *admission_work{};
+std::mutex admission_mutex;
+std::unordered_map<At1VkBuffer,std::string> admission_buffer_labels;
+struct AdmissionMeasure {
+    AdmissionWork *previous{};
+    explicit AdmissionMeasure(AdmissionWork &work) {
+        const std::lock_guard lock(admission_mutex);
+        previous=std::exchange(admission_work,&work);
+    }
+    ~AdmissionMeasure() {
+        const std::lock_guard lock(admission_mutex);
+        admission_work=previous;
+    }
+};
+
+}
+
+extern "C" At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice,const At1VkBufferDescriptor *);
+extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device,const At1VkBufferDescriptor *desc) {
+    const auto buffer=__real_at1VkDeviceCreateBuffer(device,desc);
+    if(buffer && desc) {
+        const auto label=desc->label.data ? std::string(desc->label.data,
+            desc->label.length==AT1_VK_STRLEN ? std::strlen(desc->label.data) : desc->label.length) : std::string{};
+        const std::lock_guard lock(admission_mutex);
+        admission_buffer_labels[buffer]=label;
+        if(admission_work) {
+            auto &work=admission_work->buffers[label];
+            ++work.allocations;work.allocation_bytes+=desc->size;
+        }
+    }
+    return buffer;
+}
+extern "C" At1VkBool __real_at1VkBufferFlush(At1VkBuffer,std::uint64_t,std::uint64_t);
+extern "C" At1VkBool __wrap_at1VkBufferFlush(At1VkBuffer buffer,std::uint64_t offset,std::uint64_t size) {
+    const auto result=__real_at1VkBufferFlush(buffer,offset,size);
+    if(result) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work) {
+            const auto found=admission_buffer_labels.find(buffer);
+            auto &work=admission_work->buffers[found==admission_buffer_labels.end() ? std::string{} : found->second];
+            ++work.flushes;work.flush_bytes+=size;
+        }
+    }
+    return result;
+}
+extern "C" At1VkBool __real_at1VkUploadBuffer(At1VkDevice,At1VkBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" At1VkBool __wrap_at1VkUploadBuffer(At1VkDevice device,At1VkBuffer buffer,std::uint64_t offset,
+        const void *data,std::size_t size) {
+    const auto result=__real_at1VkUploadBuffer(device,buffer,offset,data,size);
+    if(result) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work) {
+            const auto found=admission_buffer_labels.find(buffer);
+            auto &work=admission_work->buffers[found==admission_buffer_labels.end() ? std::string{} : found->second];
+            ++work.uploads;work.upload_bytes+=size;
+        }
+    }
+    return result;
+}
+extern "C" At1VkDescriptorSet __real_at1VkDeviceCreateDescriptorSet(At1VkDevice,const At1VkDescriptorSetDescriptor *);
+extern "C" At1VkDescriptorSet __wrap_at1VkDeviceCreateDescriptorSet(At1VkDevice device,const At1VkDescriptorSetDescriptor *desc) {
+    const auto set=__real_at1VkDeviceCreateDescriptorSet(device,desc);
+    if(set && desc) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work) {
+            ++admission_work->descriptors;
+            const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+            admission_work->world_descriptors+=desc->layout==gpu.world_layout;
+            admission_work->camera_descriptors+=desc->layout==gpu.world_camera_layout;
+        }
+    }
+    return set;
+}
+
+extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
+extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
+    auto readable=*desc;
+    if(readable_feedback_attachment && (desc->usage&At1VkTextureUsage_InputAttachment))
+        readable.usage|=At1VkTextureUsage_CopySrc;
+    auto texture=__real_at1VkDeviceCreateTexture(device,&readable);
+    if (measure_sampled_images && texture &&
+        desc->usage==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst))
+        ++sampled_image_allocations;
+    return texture;
+}
+extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice,const At1VkTexelCopyTextureInfo *,
+    const void *,std::size_t,const At1VkTexelCopyBufferLayout *,const At1VkExtent3D *);
+extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device,const At1VkTexelCopyTextureInfo *to,
+    const void *data,std::size_t size,const At1VkTexelCopyBufferLayout *layout,const At1VkExtent3D *extent) {
+    const auto result=__real_at1VkUploadTexture(device,to,data,size,layout,extent);
+    if (result && measure_sampled_images) sampled_image_upload_bytes+=size;
+    return result;
+}
+extern "C" At1VkBool __real_at1VkUploadRgba8MipChain(At1VkDevice,At1VkTexture,std::uint32_t,const At1VkRgba8MipData *);
+extern "C" At1VkBool __wrap_at1VkUploadRgba8MipChain(At1VkDevice device,At1VkTexture texture,
+    std::uint32_t count,const At1VkRgba8MipData *mips) {
+    const auto result=__real_at1VkUploadRgba8MipChain(device,texture,count,mips);
+    if (result && measure_sampled_images)
+        for (std::uint32_t i=0;i<count;++i) sampled_image_upload_bytes+=mips[i].wordCount*sizeof(std::uint32_t);
+    return result;
 }
 
 extern "C" void __real_at1VkDeviceRelease(At1VkDevice);
@@ -572,6 +705,10 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
         }
     }
     const auto pipeline=__real_at1VkDeviceCreateRenderPipeline(device,desc);
+    if(pipeline) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work)++admission_work->pipelines;
+    }
     if(pipeline && desc && desc->fragment) {
         const auto name=entry_name(desc->fragment->entryPoint);
         static std::mutex pipeline_tracker;
@@ -613,6 +750,10 @@ extern "C" At1VkRenderPipeline __real_at1VkCreateRasterMaterial(At1VkRenderPipel
 extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipeline program,
         const At1VkRasterMaterialState *state) {
     const auto material=__real_at1VkCreateRasterMaterial(program,state);
+    if(material) {
+        const std::lock_guard lock(admission_mutex);
+        if(admission_work)++admission_work->raster_materials;
+    }
     if (material && state && paired_repeat_programs.contains(program)) paired_repeat_modes[material]=state->parameters[1];
     else paired_repeat_modes.erase(material);
     if (material && state && repeat_attachment_programs.contains(program) && state->colorCount==2 &&
@@ -1070,13 +1211,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             original.program=std::make_shared<const scene_source::WorldModelState>();
             const auto &camera=original.source.camera;
             for (unsigned i=0;i<128;++i)
-                samples.append(mesh,{original,original,camera},mesh.program_state,true);
+                samples.append(mesh,{original,original,camera},mesh.program_state(),true);
             need(samples.entries.size()==128 && samples.cameras.size()==1 &&
                  samples.locals.empty() && samples.programs.empty(),"rigid meshes retain one exact camera");
             auto moved=original;
             moved.model[3][0]=3.f;
             moved.source.camera.eye[1]=-0.f;
-            auto sampled=mesh.program_state;
+            auto sampled=mesh.program_state();
             sampled.eye[0]=0.25f;
             samples.append(mesh,{moved,moved,moved.source.camera},sampled,false);
             samples.append(mesh,{moved,moved,moved.source.camera},sampled,false);
@@ -1109,6 +1250,10 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         // A following publication of identical parameters keeps each GPU lease.
         {
             WorldInstance copy=*node;
+            const auto parameter_encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,decltype(&at1VkEncoderRelease)>(
+                at1VkBeginEncoding(g_device),at1VkEncoderRelease);
+            need(bool(parameter_encoder),"record the geometry binding for explicit pose parameters");
+            admit_world_geometry(copy,parameter_encoder.get());
             Gen chart;
             chart.w=chart.logical_w=width;chart.h=chart.logical_h=height;chart.x_scale=1.f;
             const auto sample=[&](bool physical) {
@@ -1118,7 +1263,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                     {copy.source.object,copy.source.object,copy.source.object.source.camera},chart,physical);
                 need(&pose==&preparation.state && pose.parameters[1]==float(chart.w),
                      "World recorder owns the held pose for its actual viewport");
-                return world_source_parameters(preparation).slice;
+                return world_source_parameters(copy,preparation).slice;
             };
             const auto display_pose=sample(false);
             chart.w=2*width;
@@ -2058,7 +2203,8 @@ void partial_replay_snapshot_pixels() {
     constexpr unsigned rgba=0x76543210u,raw_z=0xfedcba98u;
     hw::scene_extent(width,height,width,height);
     auto source=make_gen(width,height,width,height);
-    const auto scratch=native_replay_scratch(width,height);
+    const auto initialize=at1VkBeginEncoding(g_device);
+    const auto scratch=native_replay_scratch(initialize,width,height);
     need(source && scratch,"allocate the replay fixture");
 
     const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureReplayRead);
@@ -2078,8 +2224,8 @@ void partial_replay_snapshot_pixels() {
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
     auto &feedback=replay_feedback(false,width,height);
-    const std::array snapshots{feedback.image(feedback.color,At1VkTextureFormat_RGBA8Unorm),
-                               feedback.image(feedback.depth,At1VkTextureFormat_R32Uint)};
+    const std::array snapshots{feedback.image(initialize,feedback.color,At1VkTextureFormat_RGBA8Unorm),
+                               feedback.image(initialize,feedback.depth,At1VkTextureFormat_R32Uint)};
     entries[0].textureView=snapshots[0];
     entries[1].textureView=snapshots[1];
     entries[2].buffer=result;entries[2].size=sizeof(Readback);
@@ -2087,6 +2233,7 @@ void partial_replay_snapshot_pixels() {
     binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
     const auto group=at1VkDeviceCreateDescriptorSet(g_device,&binds);
     need(group,"bind the real private replay snapshots");
+    submit_replay(initialize,"initialize private replay fixture allocations");
 
     const Pixel copied{rgba,raw_z},untouched{0xa1b2c3d4u,0x13579bdfu};
     auto layout_bytes=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -2337,8 +2484,10 @@ void split_z16s_seed_fixture() {
     const auto output_depth=texture(At1VkTextureFormat_Depth32Float,
         At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
     const auto output=Target::retain({layout,w,h},991,output_color.get(),output_depth.get(),0xffffff,source->x_scale);
-    const auto scratch=native_replay_scratch(w,h);
+    const auto initialize=at1VkBeginEncoding(g_device);
+    const auto scratch=native_replay_scratch(initialize,w,h);
     need(bool(output) && scratch,"exclusive replay target");
+    submit_replay(initialize,"initialize split-depth replay fixture allocations");
     const auto submit=[&](At1VkEncoder enc,bool handoff=true) {
         const auto producing=submit_replay(enc);
         if(handoff) scene_submitted();
@@ -3086,6 +3235,9 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_pc_geometry_pixels.inc"
 #include "../materials/native_pc_depth_domain_pixels.inc"
 #include "../materials/native_pc_transition_pixels.inc"
+#include "../materials/native_world_program_admission.inc"
+#include "../materials/native_world_coverage_admission.inc"
+#include "../materials/native_world_geometry_admission.inc"
 #if defined(CLOCK_THREAD_CPUTIME_ID)
 #include "visual_roster_bench.inc"
 #endif
@@ -3159,6 +3311,9 @@ constexpr PixelFixture pixel_fixtures[]{
         pc::filtered_coverage_pixels();
     }},
     {"native-pc-transitions", hw::pc_transition_test::coverage_motion},
+    {"native-world-program-admission", hw::pc_program_admission_test::pixels},
+    {"native-world-coverage-admission", hw::pc_coverage_admission_test::pixels},
+    {"native-world-geometry-admission", hw::pc_geometry_admission_test::pixels},
     {"native-pc-translation", [] {
         hw::pc_translation_test::instance_motion();
         // Inspect the device while its final public owner is still live.

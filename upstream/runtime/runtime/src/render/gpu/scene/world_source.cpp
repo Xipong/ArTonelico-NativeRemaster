@@ -53,7 +53,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     const auto &object=draw.object;
     const auto &pose=sample.pose;
     const auto &camera=sample.camera;
-    const bool uses_prefix=prefix && prefix->storage;
+    const bool uses_prefix=prefix && prefix->present();
     live::WorldDrawParameters state;
     state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
     state.model=pose.model;
@@ -82,8 +82,8 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={pose.fog/255.f,float(target.w),extend ? float(sample.author.panorama_edge) : 0.f};
     state.source_count=mesh.source_count;
-    if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
-    state.floor_info[3]=mesh.local_words;
+    // GPU addresses are bound only when this state is uploaded. CPU proofs
+    // and pose caches must not depend on whether another frame admitted it.
     // These are properties of the immutable local pose, not of its camera.
     // Camera motion therefore never invalidates this certification or slice.
     if(!object.program && object.space!=scene_source::WorldSpace::particle && !extend && !pose.floor_plane_count) {
@@ -382,6 +382,15 @@ live::WorldParameters upload_world_model(const live::WorldModelUniform &state) {
     return {slice,live::SceneBuffer(slice.buffer,[](At1VkBuffer buffer){at1VkBufferRelease(buffer);})};
 }
 
+NativeBufferSlice world_source_program(const live::WorldInstance &node,const live::WorldModelUniform &state) {
+    // UV numbers may contain an encoder's dynamic offset even when their
+    // current bytes equal the source. Never publish that binding as resident.
+    if (!node.program || (node.source.object.program && node.source.object.program->uv) ||
+        (&state!=&node.program->state && state!=node.program->state)) return {};
+    if (!node.program->uniform) node.program->uniform=upload_world_model(node.program->state);
+    return node.program->uniform.slice;
+}
+
 std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw) {
     using namespace live;
     const auto &source=draw.replacement;
@@ -405,34 +414,8 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
     auto image=std::make_shared<WorldImage>();
     image->source=source;
     image->exact_alpha=key.exact_alpha;
-    image->texture=native_texture_decoder.acquire_replacement(source.image,key.exact_alpha);
     LV.world_images.emplace(key,image);
     return image;
-}
-
-std::shared_ptr<const live::WorldMesh> retain_world_mesh(
-        const std::shared_ptr<const scene_source::WorldGeometry> &source,WorldMeshPack &&packed,
-        const live::SceneBuffer &storage,std::uint32_t first_word) {
-    using namespace live;
-    auto mesh=std::make_shared<WorldMesh>();
-    static_cast<WorldMeshTraits &>(*mesh)=packed.traits;
-    mesh->source=source;
-    mesh->line_clip=WorldLineClip(*source);
-    mesh->storage=storage;
-    mesh->local_words=first_word;
-    mesh->count=packed.vertex_count();
-    mesh->rigid_ordinals=std::move(packed).take_rigid_ordinals();
-    const auto pattern=world_index_pattern(source->topology);
-    auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
-    if (mesh->count>stream.capacity) {
-        const auto capacity=std::bit_ceil(mesh->count);
-        std::vector<std::uint32_t> indices(capacity);
-        for (unsigned i=0;i<capacity;++i) indices[i]=world_source_index(pattern,i);
-        stream.buffer=resident_buffer(std::span<const std::uint32_t>(indices),At1VkBufferUsage_Vertex,"world topology indices");
-        stream.capacity=capacity;
-    }
-    mesh->indices=stream.buffer;
-    return mesh;
 }
 
 std::shared_ptr<const live::WorldMesh> resident_mesh(
@@ -441,13 +424,57 @@ std::shared_ptr<const live::WorldMesh> resident_mesh(
     if(!geometry || !scene_source::valid_lease(*geometry))
         throw std::runtime_error("Invalid resident World geometry lease");
     const tail_trace::Scope prepare("world-mesh-prepare",tail_trace::source_frame+1,geometry->count);
-    WorldMeshPack packed(*geometry);
-    world_geometry_pages.make_room(LV.ctx.device,packed.size());
-    const auto reservation=world_geometry_pages.reserve(packed.size());
-    packed.pack(reservation.words);
-    return retain_world_mesh(geometry,std::move(packed),reservation.storage,reservation.first_word);
+    auto mesh=std::make_shared<WorldMesh>();
+    mesh->source=geometry;
+    mesh->line_clip=WorldLineClip(*geometry);
+    mesh->packing=std::make_unique<WorldMeshPack>(*geometry);
+    static_cast<WorldMeshTraits &>(*mesh)=mesh->packing->traits;
+    mesh->count=mesh->packing->vertex_count();
+    return mesh;
+}
+
+void admit_world_geometry(const live::WorldInstance &node,At1VkEncoder encoder) {
+    node.mesh->admit(live::LV.ctx.device,encoder);
+    if(node.skin_prefix)node.skin_prefix->admit(live::LV.ctx.device,encoder);
+}
+
+live::WorldUniform bind_world_geometry(live::WorldUniform state,const live::WorldInstance &node) {
+    state.floor_info[3]=node.mesh->local_words;
+    // The same word carries Qmap constant RGBA or clipped-floor vertices on
+    // those routes. Only the skinned model interprets it as a prefix offset.
+    if((unsigned(state.xy_kind[2])&2u) && !state.floor_info[0]) {
+        assert(node.skin_prefix && node.skin_prefix->storage);
+        state.floor_info[2]=node.skin_prefix->first_vec4;
+    }
+    return state;
 }
 } // namespace internal
+
+void live::WorldMesh::admit(At1VkDevice device,At1VkEncoder encoder,bool raster) const {
+    if(!storage) {
+        world_geometry_pages.make_room(device,packing->size());
+        auto reservation=world_geometry_pages.reserve(packing->size());
+        packing->pack(reservation.words);
+        local_words=reservation.first_word;
+        initialization=std::move(reservation.initialization);
+        storage=std::move(reservation.storage);
+    }
+    WorldGeometryReads::use(initialization,encoder);
+    if(raster && !indices) {
+        const auto pattern=world_index_pattern(source->topology);
+        auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
+        if(count>stream.capacity) {
+            const auto capacity=std::bit_ceil(count);
+            std::vector<std::uint32_t> values(capacity);
+            for(unsigned i=0;i<capacity;++i)values[i]=world_source_index(pattern,i);
+            auto buffer=internal::resident_buffer(std::span<const std::uint32_t>(values),
+                At1VkBufferUsage_Vertex,"world topology indices");
+            stream.buffer=std::move(buffer);
+            stream.capacity=capacity;
+        }
+        indices=stream.buffer;
+    }
+}
 
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue> value) {
     if(!value)throw std::runtime_error("Missing native UV value");
@@ -552,7 +579,7 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         s.color_format==surface.color_format;
     const bool materials=node.material.get()==material &&
         old.native_image==draw.native_image && old.replacement==draw.replacement && sampled &&
-        node.program_state==program;
+        node.program_state()==program;
     // The paint owns its scissor and room culling route, not a destination.
     // Recording binds the current color/depth and checks its depth domain.
     const bool native=node.scissor==scissor && old.room_visibility==draw.room_visibility &&
@@ -767,7 +794,6 @@ void scene_world_draw(SceneWorldDraw draw) {
             if (!material->authored.pose_dependent())
                 material->visual_plans.variants[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
-            std::tie(material->buffer,material->setup_words)=resident_world_material(words);
             material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
             parameters.material=std::move(material);
         }
@@ -793,10 +819,10 @@ void scene_world_draw(SceneWorldDraw draw) {
         parameters.instances.push_back(instance);
     }
     decltype(instance->skin_prefix) skin_prefix=object.program && object.program->program==5 ?
-        mesh->skin_at(LV.ctx.device,*object.geometry) : nullptr;
+        mesh->skin_at(*object.geometry) : nullptr;
     // The previous source is still the instance's draw here.
     auto program_state=object.program ? world_model_uniform({object,object.source.camera}) :
-        instance->source.object.program ? WorldModelUniform{} : instance->program_state;
+        instance->source.object.program ? WorldModelUniform{} : instance->program_state();
     if(pooled) {
         const auto changes=world_publication_changes(*instance,draw,mesh,skin_prefix,parameters.material.get(),
             surface,program_state,scissor);
@@ -805,6 +831,9 @@ void scene_world_draw(SceneWorldDraw draw) {
         const auto &chart_gen=*SC.target().gen;
         const std::array rect{float(chart_gen.logical_w),float(chart_gen.logical_h),float(chart_gen.h),chart_gen.x_scale};
         const auto republish=[&](WorldDrawPreparation &preparation) {
+            // CPU pose equality no longer includes allocation addresses.
+            // A replacement geometry/prefix needs its own late-bound slice.
+            if(instance->mesh!=mesh || instance->skin_prefix!=skin_prefix)preparation.uniform={};
             const bool bound=preparation.pending_source_pose ||
                 (preparation.state.rect==rect && preparation.state.parameters[1]==float(chart_gen.w));
             preparation.republish(changes|(bound ? 0u : unsigned(WorldDrawPreparation::pose_inputs)));
@@ -826,19 +855,15 @@ void scene_world_draw(SceneWorldDraw draw) {
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
-    instance->program_state=program_state;
     if(object.program) {
-        // A queued native UV dependency resolves before this node is encoded.
-        // Its final numeric lease participates in the original uniform key;
-        // do not upload an intermediate unbound model state first.
-        if(!object.program->uv && (!parameters.program_uniform || parameters.program_state!=instance->program_state)) {
-            parameters.program_state=instance->program_state;
-            parameters.program_uniform=upload_world_model(parameters.program_state);
-        }
-        instance->program_uniform=object.program->uv ? WorldParameters{} : parameters.program_uniform;
+        // The source owns coefficients without requiring a GPU reader. Equal
+        // publications keep the same lease, including its eventual residency.
+        if(!parameters.program || parameters.program->state!=program_state)
+            parameters.program=std::make_shared<const WorldProgram>(program_state);
+        instance->program=parameters.program;
     } else {
-        if(!field_model_parameters)field_model_parameters=upload_world_model({});
-        instance->program_uniform=field_model_parameters;
+        if(!field_model_parameters)field_model_parameters=std::make_shared<const WorldProgram>(WorldModelUniform{});
+        instance->program=field_model_parameters;
     }
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;

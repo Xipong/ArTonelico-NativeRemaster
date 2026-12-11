@@ -37,6 +37,7 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
 
 void WorldDrawPreparation::republish(unsigned changes) {
     if(!changes)return;
+    if(observation) {observation->pose.invalidate();observation->program.reset();}
     if(changes&pose_inputs) {held_local.reset();panorama.reset();pending_source_pose=true;}
     if(changes&(pose_inputs|material_inputs))source_pc_proof.reset();
     if(prepared_native)prepared_native->reset();
@@ -52,7 +53,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         const SampledWorld &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
         WorldDrawPreparation &preparation) {
     // A held pose owns immutable opacity inputs, including the decoded view.
-    const bool source=&sample.pose==&node.source.object && &state==&preparation.state && &program==&node.program_state;
+    const bool source=&sample.pose==&node.source.object && &state==&preparation.state && &program==&node.program_state();
     if (source && preparation.source_pc_proof) return *preparation.source_pc_proof;
     const auto &material=*node.material;
     const auto &raster=material.authored;
@@ -155,11 +156,22 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
-bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_material::Material &material,
+std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_material::Material &material,
         const SampledWorld &draw,const WorldDrawParameters &state,
-        const scene_source::Camera &camera,qmap_alpha_support::RasterCoverage &coverage) noexcept {
+        const scene_source::Camera &camera,unsigned vertices) noexcept {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
+    WorldCoverage coverage{node.scissor};
+    using Gate=pc_material::Gate;
+    coverage.paired=node.mesh->arity==3 && vertices>3 && material.pass_count==2 &&
+        material.passes[0].gate==Gate::passed && material.passes[1].gate==Gate::failed &&
+        !material.passes[0].alpha_only && !material.passes[1].alpha_only &&
+        material.passes[0].dual_source==material.passes[1].dual_source;
+    // Independent color masks with read-only depth preserve primitive order
+    // on each component even when a gate consumes the complete mesh.
+    const bool independent=material.pass_count==2 && !material.passes[0].depth_write &&
+        !material.passes[1].depth_write && !(material.passes[0].color_mask&material.passes[1].color_mask);
+    coverage.count=material.pass_count==1 || coverage.paired || independent ? vertices : node.mesh->arity;
     // The scissor trims raster work on the two native opacity outcomes. It
     // leaves their order, original mesh, sample interpolants and depth tests
     // intact. A sampled projection outside this affine billboard chart uses
@@ -169,29 +181,29 @@ bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_m
     // The two triangles of a certified rectangle own disjoint samples. Each
     // gate can draw the complete mesh without interleaving per triangle.
     // Recheck the camera on every sampled pose, including a prepared mesh.
-    if (paint.paired_coverage && node.mesh->rectangle_pair && !draw.program &&
+    if (coverage.paired && node.mesh->rectangle_pair && !draw.program &&
         source.space!=scene_source::WorldSpace::particle && !state.parameters[2] &&
         !state.floor_info[0] && !state.floor_info[1] && field_rectangle_chart(state,camera))
-        paint.paired_coverage=false;
+        coverage.paired=false;
     const auto &owner=*node.material;
     if(!owner.qmap_support || node.source.native_image!=owner.native_image || node.source.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
        source.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        source.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
-       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
+       sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return coverage;
     const auto &asset=*owner.qmap_support;
-    if(!asset.count)return false;
+    if(!asset.count)return {};
     const auto crop=[&](const auto &bounds) {
         return qmap_alpha_support::project({bounds,asset.outer.original},state.billboard[3],camera,state.rect,
-                                           state.parameters[1],state.xy_kind,paint.scissor);
+                                           state.parameters[1],state.xy_kind,coverage.scissor);
     };
-    paint.scissor=crop(asset.outer.support);
+    coverage.scissor=crop(asset.outer.support);
     if(asset.count==2) {
-        coverage=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),paint.scissor);
-        if(!coverage.count)return false;
-        if(coverage.count==1)paint.scissor=coverage.strips[0];
+        coverage.regions=qmap_alpha_support::raster_coverage(crop(asset.regions[0]),crop(asset.regions[1]),coverage.scissor);
+        if(!coverage.regions.count)return {};
+        if(coverage.regions.count==1)coverage.scissor=coverage.regions.strips[0];
     }
-    return paint.scissor[2] && paint.scissor[3];
+    return coverage.scissor[2] && coverage.scissor[3] ? std::optional{coverage} : std::nullopt;
 }
 
 bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
@@ -321,6 +333,11 @@ bool repeat_modulate_material(const WorldMaterial &owner,const pc_material::Mate
         (material.premultiply==Premultiply::none || material.premultiply==Premultiply::weight);
 }
 
+bool uses_repeat_modulate_program(const WorldMaterial &owner,const pc_material::Material &material,WorldPath path) {
+    return g_gpu.world_indirect && g_gpu.pc_dual_source && path==WorldPath::unlit_model &&
+        repeat_modulate_material(owner,material);
+}
+
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool paired_depth) {
     const auto &material=plan.material;
@@ -329,8 +346,7 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         std::array<At1VkRenderPipeline,4> pipelines{};
         const bool indirect=g_gpu.world_indirect && material.pass_count==1;
         const bool stock=node.material->routes.stock_level_zero;
-        const bool repeat_modulate=indirect && g_gpu.pc_dual_source && path==WorldPath::unlit_model &&
-            repeat_modulate_material(*node.material,material);
+        const bool repeat_modulate=uses_repeat_modulate_program(*node.material,material,path);
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
                 indirect,false,stock,false,repeat_modulate,false,
@@ -417,16 +433,16 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
 void resolve_world_texture(const WorldInstance &node) {
     auto &material=*node.material;
     if (!material.routes.resolved) material.routes=world_material_routes(material);
-    if(node.texture || !material.native_image || material.replacement)return;
+    if (const auto &image=material.replacement) {
+        if (!image->texture)
+            image->texture=native_texture_decoder.prepare_replacement(image->source.image,image->exact_alpha);
+        return;
+    }
+    if(node.texture || !material.native_image)return;
     if (!material.texture) {
-        material.texture=native_texture_decoder.acquire(*material.native_image);
-        if (material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture) {
-            auto words=material.setup;
-            const auto alpha=material.texture->alpha;
-            words[53]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
-            words[54]=*material.texture->uniform_rgb_texel;
-            std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
-        }
+        // Material and reuse proofs consume immutable opacity, not a GPU
+        // image. Only an admitted raster reader promotes the prepared view.
+        material.texture=native_texture_decoder.prepare(*material.native_image);
         if (material.atlas_taps) {
             const auto [left,top,right,bottom]=*material.atlas_taps;
             material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
@@ -441,7 +457,7 @@ void resolve_world_texture(const WorldInstance &node) {
     }
 }
 
-const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
+const WorldParameters &world_source_parameters(const WorldInstance &node,WorldDrawPreparation &preparation,
         const scene_source::Matrix *chart,const WorldUniform *panel,bool field_chart) {
     if(panel) {chart=&panel->billboard;field_chart=false;}
     if(chart) {
@@ -449,7 +465,7 @@ const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation
         if(!preparation.uniform || !preparation.uploaded_chart || preparation.uploaded_edge!=edge ||
            preparation.uploaded_field_chart!=field_chart ||
            std::memcmp(&*preparation.uploaded_chart,chart,sizeof(*chart))) {
-            WorldUniform packed=preparation.state;
+            WorldUniform packed=bind_world_geometry(preparation.state,node);
             packed.billboard=*chart;
             packed.parameters[2]=edge;
             if(field_chart)packed.xy_kind[2]+=float(world_field_chart_bit);
@@ -459,7 +475,7 @@ const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation
             preparation.uploaded_field_chart=field_chart;
         }
     } else if(!preparation.uniform || preparation.uploaded_chart) {
-        preparation.uniform=upload_world_parameters(preparation.state);
+        preparation.uniform=upload_world_parameters(bind_world_geometry(preparation.state,node));
         preparation.uploaded_chart.reset();
         preparation.uploaded_field_chart=false;
     }
