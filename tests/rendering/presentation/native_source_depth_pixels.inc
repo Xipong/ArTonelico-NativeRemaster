@@ -140,6 +140,113 @@ void latest_color(bool strict) {
     std::printf("LATEST_COLOR_CONSUMERS color=1 depth=0 retained_depth_clear=%u\n",unsigned(untouched));
     if(strict)need(!work.direct_draws && untouched,
         "a matching color-only reader consumed the latest scene's unrequested depth");
+
+    // A real COW copies that color, then a later color-only writer replaces
+    // it. Retiring the old Gen must leave the still-unread depth recipe alive.
+    const auto old_color=bank->color;
+    const auto old_lease=color_lease(*bank);
+    auto next=make_gen(w,h,w,h,false);
+    next->x_scale=source->projection;next->depth_owner=bank->depth_owner;next->depth=bank->depth;
+    auto &fork=push_op(LOp::SceneFork,next.get());fork.src=bank.get();
+    constexpr unsigned fresh=0x5d765432u;
+    auto &color_write=push_op(LOp::Draw,next.get());
+    color_write.clear_color=color_write.surface_layout.color=true;color_write.clear_rgba=fresh;
+    hw::scene_prepare();
+    encoder=at1VkBeginEncoding(g_device);
+    need(hw::scene_encode(encoder,~0u),"copy a sealed color and apply its next color-only writer");
+    LV.retired.push_back(std::move(bank));
+    submit(encoder);fence();
+    encoder=at1VkBeginEncoding(g_device);
+    BattleGpuWork late;
+    {
+        output::Measure measure;
+        materialize_shared_depth(encoder,*next->depth_owner);
+        late=measure.work;
+    }
+    const vulkan_test::Readback held(g_device,pixels*4);
+    copy_to_buffer(encoder,old_color,held.get(),{w,h,1},{0,w*4,h});
+    const auto changed=read_exact_planes(encoder,*next,w,h);
+    std::array<unsigned,pixels> old_pixels{};
+    need(held.read(sizeof old_pixels,old_pixels.data(),last_submission),"read the sealed original color after retired-owner depth replay");
+    need(std::ranges::equal(old_pixels,expected.color) && changed.exact==expected.exact && changed.depth==expected.depth &&
+         std::ranges::all_of(changed.color,[](auto color){return color==fresh;}),
+         "late shared Z must survive COW and Gen retirement without repainting either source color");
+    if(strict)need(late.direct_draws==1,"the real late Z consumer must execute its retained producer once");
+    report("late-depth-after-color-copy-and-retirement",late);
+
+    // A full Z clear can accompany a partial color draw. The preserved color
+    // has a matching submitted image; the original Z still has no consumer.
+    auto replacement=make_gen(w,h,w,h);replacement->x_scale=source->projection;
+    encoder=at1VkBeginEncoding(g_device);
+    clear(encoder,*replacement,poison);submit(encoder);fence();
+    replacement->defer_visual(source);
+    auto patch=output::scene(w,h);
+    output::raster(*patch,8,5,6,4,0x00776655u,301);
+    const auto &draw=std::get<OwnedScene::Draw>(patch->actions.front());
+    auto run=draw.run;
+    const auto setup_index=unsigned(LV.setups.size()/kHwSetup);
+    const auto &setup=patch->held_setups[draw.setup_index];
+    LV.setups.insert(LV.setups.end(),setup.begin(),setup.end());LV.material_sources.emplace_back();
+    run.first_vertex=unsigned(LV.vertices.size());
+    for(auto vertex:patch->held_vertices) {vertex.si=setup_index;LV.vertices.push_back(vertex);}
+    auto &replace=push_op(LOp::Draw,replacement.get());
+    replace.clear_depth=replace.surface_layout.depth=replace.surface_layout.color=true;
+    replace.run_first=unsigned(LV.runs.size());replace.run_count=1;LV.runs.push_back(run);
+    hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
+    BattleGpuWork replacement_work;
+    {
+        output::Measure measure;
+        need(hw::scene_encode(encoder,~0u),"clear all Z while retaining color outside the new rectangle");
+        materialize_shared_depth(encoder,*replacement->depth_owner);
+        replacement_work=measure.work;
+    }
+    const auto replaced=read_exact_planes(encoder,*replacement,w,h);
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+        const auto at=y*w+x;
+        const bool inside=x>=8 && y>=5 && x<14 && y<9;
+        const auto z=inside ? 301u : 0u;
+        need(replaced.color[at]==(inside ? 0x5d776655u : expected.color[at]) &&
+             replaced.exact[at]==z && replaced.depth[at]==z*depth_unit,
+             "full depth replacement with a partial color draw lost its preserved RGBA or exact cleared Z");
+    }
+    if(strict)need(replacement_work.direct_draws==1,"a full Z replacement executed its unconsumed predecessor");
+    report("full-depth-clear-with-color-draw",replacement_work);
+
+    // The first user of a new private RGBA extent fails after recording its
+    // clear and Screen geometry. Retry imports that allocation's independent
+    // initialization receipt and retains the same pending Z without republish.
+    constexpr unsigned retry_w=w+16;
+    auto failed=recipe(3,retry_w,h),other_scene=recipe(1,retry_w,h);
+    failed->actions.emplace_back(OwnedScene::Canvas{output::ink(retry_w,h,0x60132537u),{0,0,retry_w,h},
+        {at1::native_ui::VisualProducer::dialogue,0x7d2000,0}});
+    failed->actions_changed();
+    const auto failed_output=output::target(retry_w,h),other_output=output::target(retry_w,h);
+    const auto failed_reference=output::paint(*failed,*failed_output);
+    (void)output::paint(*other_scene,*other_output);
+    auto retry=make_gen(retry_w,h,retry_w,h);retry->x_scale=failed->projection;
+    encoder=at1VkBeginEncoding(g_device);clear(encoder,*retry,poison);submit(encoder);fence();
+    retry->defer_visual(failed);
+    encoder=at1VkBeginEncoding(g_device);materialize_visual_surface(encoder,*retry,true);submit(encoder);fence();
+    auto &overwrite=push_op(LOp::Draw,retry.get());
+    overwrite.clear_color=overwrite.surface_layout.color=true;overwrite.clear_rgba=fresh;
+    hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
+    need(hw::scene_encode(encoder,~0u),"replace only color before the independent Z request");
+    submit(encoder);fence();
+    const auto unavailable=std::exchange(g_gpu.canvas_replay,nullptr);
+    encoder=at1VkBeginEncoding(g_device);
+    bool refused=false;
+    try { materialize_shared_depth(encoder,*retry->depth_owner); }
+    catch(const std::runtime_error &error) {
+        refused=std::string_view(error.what()).find("retained Canvas ink")!=std::string_view::npos;
+    }
+    g_gpu.canvas_replay=unavailable;at1VkEncoderRelease(encoder);hw::scene_submitted();
+    need(refused,"a late Canvas failure must abandon the first private RGBA reader");
+    encoder=at1VkBeginEncoding(g_device);materialize_shared_depth(encoder,*retry->depth_owner);
+    const auto recovered=read_exact_planes(encoder,*retry,retry_w,h);
+    need(recovered.exact==failed_reference.exact && recovered.depth==failed_reference.depth &&
+         std::ranges::all_of(recovered.color,[](auto color){return color==fresh;}),
+         "a failed private color reader lost pending Z, its initialization receipt, or the newer source color");
+    std::puts("PASS latest source color: independent Z demand, full replacement, COW, retirement and failed private RGBA initialization");
 }
 
 void demand(bool strict) {
@@ -373,7 +480,7 @@ void demand(bool strict) {
     // A replacement may be refused before it records any attachment write.
     // The source request reports its error, then another bank can still read
     // the previously published shared depth without publishing it again.
-    for(unsigned mode=0;mode<3;++mode) {
+    for(unsigned same=0;same<2;++same)for(unsigned mode=0;mode<3;++mode) {
         auto producer=make_gen(w,h,w,h),replacement=make_gen(w,h,w,h,false);
         replacement->depth_owner=producer->depth_owner;replacement->depth=producer->depth;
         const auto published=recipe(2);
@@ -382,7 +489,8 @@ void demand(bool strict) {
         clear(encoder,*producer,poison);clear(encoder,*replacement,poison);
         submit(encoder);fence();
         producer->defer_visual(published);
-        auto &overwrite=push_op(LOp::Draw,replacement.get());
+        auto *destination=same ? producer.get() : replacement.get();
+        auto &overwrite=push_op(LOp::Draw,destination);
         overwrite.picture_layout=1;
         overwrite.clear_depth=overwrite.surface_layout.depth=true;
         overwrite.surface_layout.color=mode!=0;
@@ -394,7 +502,7 @@ void demand(bool strict) {
         hw::scene_prepare();
         encoder=at1VkBeginEncoding(g_device);
         rejected_source_clear=encoder;
-        rejected_source_clear_attachment=replacement->color;
+        rejected_source_clear_attachment=destination->color;
         rejected_source_clear_integer=replacement->depth_owner->integer;
         const auto before=rejected_source_clear_count;
         bool refused=false;
@@ -415,8 +523,12 @@ void demand(bool strict) {
         const auto survived=read_exact_planes(encoder,*producer,w,h);
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
             const auto at=y*w+x,z=raw(2,x,y);
-            need(survived.color[at]==rgba(2,x,y) && survived.exact[at]==z && survived.depth[at]==z*depth_unit,
-                 "a refused full clear withdrew another bank's unconsumed depth producer");
+            // A failed full color replacement has already revoked that color
+            // recipe. Independent Z recovery must preserve its physical bytes;
+            // this does not assert rollback of the complete source journal.
+            const auto color=same && mode ? poison : rgba(2,x,y);
+            need(survived.color[at]==color && survived.exact[at]==z && survived.depth[at]==z*depth_unit,
+                 "a refused full clear withdrew its unconsumed depth producer or repainted revoked color");
         }
     }
 
