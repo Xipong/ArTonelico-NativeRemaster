@@ -188,7 +188,7 @@ std::optional<WorldCoverage> world_coverage(const WorldInstance &node,const pc_m
     const auto &owner=*node.material;
     if(!owner.qmap_support || node.source.native_image!=owner.native_image || node.source.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
-       source.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
+       node.mesh->source!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        source.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
        sample.billboard!=billboard || draw.program || sample.floor_plane_count || state.parameters[2]!=0.f)return coverage;
     const auto &asset=*owner.qmap_support;

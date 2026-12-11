@@ -280,6 +280,11 @@ void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
                     break;
                 }
             }
+            // A seed that did not become a logical clear still executes
+            // the proven full RGB write physically: retained draws
+            // exclude motion_seed. Consume its ink at this ordered frontier,
+            // before a later Canvas can establish a new obligation.
+            if(op.motion_seed && op.full_rgb_overwrite)ink=false;
             if (alpha) {
                 const auto runs=std::span(LV.runs).subspan(op.run_first,op.run_count);
                 if(std::ranges::any_of(runs,[](const Run &r) { return (r.look.mask&8u); }))
@@ -988,11 +993,23 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     } else if (source_needs_decode(setup,false)) texture=native_texture_decoder.prepare(image_source(setup));
                     const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
                     const bool destination=run.look.native_compose && !setup[51];
-                    scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices);
+                    scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices,
+                        op.full_exact_depth_write && op.run_count==1);
                 }
                 g.defer_visual(g.motion->native);
                 break;
-            } else resolve(&g);
+            } else {
+                // A proven replacement consumes the old deferred pixels. Do
+                // not rasterize that recipe just before overwriting it. Its
+                // shared Z remains a live output unless this writer replaces
+                // it too, or the recipe was only a color continuation.
+                const bool replaces_color=op.clear || op.clear_color || op.full_color_overwrite;
+                const bool replaces_depth=op.clear || op.clear_depth || op.full_exact_depth_write;
+                const bool replaces_deferred=replaces_color && !op.src && !op.sampled_color &&
+                    !op.destination_snapshot && (replaces_depth ||
+                        (g.pending_visual && !g.pending_visual->uses_shared_source_depth()));
+                if (!replaces_deferred) resolve(&g);
+            }
             g.backdrop_pixels={};
             // A physical resource writer replaces the previous publication.
             // Only a newly owned composition may be selected after this write.
@@ -1130,6 +1147,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const auto source=draw->sampled_color && !guest_band ? draw->sampled_color.raster->color :
                     draw->src ? (draw->src_frozen ? draw->src->source_snapshot : draw->src->color) : nullptr;
                 OwnedScene::Draw command{run,si,std::move(texture),false,run.look.native_compose && !setup[51],false,source};
+                command.full_depth_overwrite=draw->full_exact_depth_write && draw->run_count==1 && !run.effect;
                 if (draw->reads_fork_alpha) {
                     command.run.look=fork_alpha_look();command.material=fork_alpha_group.get();
                     command.destination=false;
@@ -1247,7 +1265,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                                 throw std::runtime_error("Native raster resource has no complete scene binding");
                             }
                             const bool destination=run.look.native_compose && !setup[51];
-                            t.hold_draw({run,0,item.texture,draw.src!=nullptr,destination},setup,vertices);
+                            t.hold_draw({run,0,item.texture,draw.src!=nullptr,destination},setup,vertices,
+                                draw.full_exact_depth_write && draw.run_count==1);
                         }
                     }
                 }

@@ -291,6 +291,7 @@ void shutdown_native(bool process_exit) noexcept {
     g_pending_encounter_base={};
     g_window_pictures.reset();
     g_window_payload_pool.clear();
+    window_uploads.reset();
     g_display_resources.reset();
     g_surface_readbacks={};
     g_band_image={};

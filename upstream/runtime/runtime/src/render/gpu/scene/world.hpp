@@ -199,9 +199,21 @@ struct SceneDepth {
         // Z32 can saturate but still orders above a certified Z16 destination.
         return exact_float_view && supports_native_compare(mask);
     }
-    void native_write(bool paired,std::uint32_t upper_bound) noexcept {
+    void native_write(bool paired,std::uint32_t upper_bound,bool complete=false) noexcept {
         checkpoint_z={};
-        backdrop_depth_clear=false;
+        backdrop_depth_clear=complete && paired && !upper_bound;
+        if (complete) {
+            // The raw writer replaced every old integer and D32 sample.
+            // Neither deferred exports nor the old input's range constrain
+            // this new paired result.
+            authority=DepthAuthority::paired;
+            reset_dirty_integer();
+            deferred_integer_clear.reset();
+            exact_float_view=paired;
+            z16_range=upper_bound<=0xffffu;
+            z24_range=upper_bound<=0xffffffu;
+            return;
+        }
         if (authority==DepthAuthority::paired_from_raster && (!paired || upper_bound>0xffffffu))
             authority=DepthAuthority::paired;
         exact_float_view &= paired;

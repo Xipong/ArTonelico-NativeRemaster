@@ -247,12 +247,15 @@ bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
     // pose, camera, normal, skin and program below, including later authors
     // at the same timestamp. A normal-prefix stream has its own immutable
     // resource identity and must agree independently of those coefficients.
+    // The mesh owner already proves ordered vertex and guard equivalence
+    // across lazy source snapshots. A different snapshot address does not
+    // invalidate those pixels once mesh and selected prefix still agree.
     return bool(x.program)==bool(y.program) && a.skin_prefix==b.skin_prefix &&
         !a.sampled_surface && !b.sampled_surface &&
         x.space!=scene_source::WorldSpace::particle && x.space==y.space &&
         x.panorama_edge==scene_source::PanoramaEdge::none && x.panorama_edge==y.panorama_edge &&
         a.mesh==b.mesh && a.material==b.material && a.texture==b.texture &&
-        s.native_image==t.native_image && x.geometry==y.geometry && x.atlas_cell==y.atlas_cell &&
+        s.native_image==t.native_image && x.atlas_cell==y.atlas_cell &&
         x.prim==y.prim && x.source.kind==y.source.kind && x.source.version==y.source.version &&
         x.source.local==y.source.local && x.anchor==y.anchor &&
         s.room_visibility==t.room_visibility && s.room_member==t.room_member &&

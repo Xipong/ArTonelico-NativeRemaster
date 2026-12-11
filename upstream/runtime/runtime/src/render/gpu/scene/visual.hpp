@@ -59,6 +59,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         // The source tape pins that bank through this synchronous recording.
         At1VkTexture source{};
         At1VkDescriptorSet material{};
+        // Admission proved one constant rectangle replacing both depth planes
+        // over this scene's complete chart. Keep it with the immutable draw.
+        bool full_depth_overwrite{};
     };
     struct Copy {
         scene_snapshot_batch::Rect source;
@@ -560,7 +563,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             return !std::memcmp(&a,&b,sizeof(Vtx));
         });
     }
-    void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices) {
+    void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices,
+                   bool full_depth_overwrite=false) {
+        draw.full_depth_overwrite=(draw.full_depth_overwrite || full_depth_overwrite) && !draw.run.effect;
         unsigned source_mode=0;
         auto &look=draw.run.look;
         if (!draw.run.effect && look.ct24_sprite && (setup[0]&2u) && !setup[51] && draw.texture && !draw.self_source &&

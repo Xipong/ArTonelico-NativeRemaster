@@ -675,7 +675,9 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         p.program==q.program && p.actor_opacity==q.actor_opacity && p.actor_local_revision==q.actor_local_revision &&
         p.visual==q.visual && p.placement_visual==q.placement_visual && p.animation==q.animation &&
         p.animation_joint==q.animation_joint && p.visual_updates==q.visual_updates && p.placement_updates==q.placement_updates &&
-        p.resource==q.resource && p.geometry==q.geometry && p.space==q.space && p.panorama_edge==q.panorama_edge &&
+        // The canonical mesh below already certifies all ordered vertex and
+        // guard inputs; a lazy snapshot's address is not another pose input.
+        p.resource==q.resource && p.space==q.space && p.panorama_edge==q.panorama_edge &&
         p.source.version==q.source.version && p.source.kind==q.source.kind && same(p.source.local,q.source.local) &&
         // Only particles carry a camera inside the local draw uniform.
         // Other draws bind the current camera separately at raster time.
@@ -771,9 +773,19 @@ void scene_world_draw(SceneWorldDraw draw) {
             (!surface || (words[44]==surface.logical_w && words[45]==surface.logical_h &&
                           words[46]==surface_projection && words[47]==surface.color_format));
     }();
+    const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
+        object.source.version==scene_source::qmap_version &&
+        (object.source.kind==scene_source::qmap_rectangle || object.source.kind==scene_source::qmap_quad);
+    // Mesh equivalence does not certify the author's projection route.
+    // Model and floor programs disable authored atlas and opacity charts.
+    const bool authored_chart=!object.program && !object.floor_plane_count;
+    // Material geometry reads topology, UV and position rows, never the
+    // independently selected skin prefix. Preserve the canonical mesh proof
+    // instead of rebuilding these operands for equivalent lazy snapshots.
     const bool same_material=known_setup && same_image && same_surface_chart && parameters.material->native_image==draw.native_image &&
         parameters.material_projection==projection && parameters.material_mips==draw.mipmaps &&
-        parameters.material_geometry==object.geometry && parameters.material_atlas_cell==object.atlas_cell &&
+        parameters.material_geometry==mesh->source && parameters.material_atlas_cell==object.atlas_cell &&
+        parameters.material_qmap==qmap && parameters.material_authored_chart==authored_chart &&
         parameters.static_texture==draw.static_texture;
     if (!same_material) {
         auto look=admission;
@@ -861,12 +873,8 @@ void scene_world_draw(SceneWorldDraw draw) {
                 stock_triangle_address(words);
         }
         std::optional<std::array<unsigned,4>> atlas_taps;
-        const bool qmap=(object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
-            object.source.version==scene_source::qmap_version &&
-            (object.source.kind==scene_source::qmap_rectangle || object.source.kind==scene_source::qmap_quad);
         if (draw.native_image && draw.native_image->palette && !draw.replacement &&
-            (qmap || object.atlas_cell) && object.geometry->count<=4 && !object.program &&
-            !object.floor_plane_count) {
+            (qmap || object.atlas_cell) && object.geometry->count<=4 && authored_chart) {
             const auto &first=object.geometry->vertex(0).uv;
             std::array<float,4> uv{first[0],first[1],first[0],first[1]};
             for (unsigned i=0;i<object.geometry->count;++i) {
@@ -886,13 +894,13 @@ void scene_world_draw(SceneWorldDraw draw) {
             (mesh_shape.topology==scene_source::WorldTopology::strip && mesh_shape.count==4);
         if(qmap && billboard_chart && draw.native_image &&
            draw.native_image->levels==1 && draw.native_image->palette && !draw.replacement &&
-           !object.program && !object.floor_plane_count &&
+           authored_chart &&
            qmap_alpha_support::zero_opacity_is_inert(raster)) {
             qmap_chart=qmap_alpha_support::authored_chart(words.data(),qmap_alpha_support::source_uv(*object.geometry));
         }
         // The UV chart belongs to the decoded image revision. The mapped XY
-        // footprint also depends on this particular source geometry lease.
-        const auto qmap_geometry=qmap_chart ? object.geometry : nullptr;
+        // footprint uses the canonical ordered geometry selected above.
+        const auto qmap_geometry=qmap_chart ? mesh->source : nullptr;
         if (!parameters.material || parameters.material->setup!=words || !same_image ||
             parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps ||
             parameters.material->qmap_geometry!=qmap_geometry) {
@@ -911,7 +919,8 @@ void scene_world_draw(SceneWorldDraw draw) {
         parameters.admission_look=admission;
         parameters.material_setup=material_setup;
         parameters.material_mips=draw.mipmaps;
-        parameters.material_geometry=object.geometry;
+        parameters.material_geometry=mesh->source;
+        parameters.material_qmap=qmap;parameters.material_authored_chart=authored_chart;
         parameters.material_atlas_cell=object.atlas_cell;
         parameters.material_projection=projection;
         parameters.static_texture=draw.static_texture;

@@ -282,7 +282,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
             at1VkRenderPassSetScissorRect(rp,0,0,drawable.width,drawable.height);
         }
     }
-    if(!preserved)window.record(rp,rect,window_clip);
+    if(!preserved)window.record(enc,rp,rect,window_clip);
     const auto window_content=window.content;
     at1::VisualContent content;
     content.add(content_key);content.add(params.source_width);content.add(params.source_height);
@@ -390,7 +390,7 @@ WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted
     return result;
 }
 
-void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<WindowRect> clip) const {
+void WindowPlan::record(At1VkEncoder encoder,At1VkRenderPass pass,WindowRect fitted,std::optional<WindowRect> clip) const {
     if (!count)return;
     at1VkRenderPassSetViewport(pass,0,0,float(drawable.width),float(drawable.height),0,1);
     at1VkRenderPassSetPipeline(pass,g_window_pipeline);
@@ -404,6 +404,7 @@ void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<Win
             at1VkRenderPassSetScissorRect(pass,unsigned(area.x),unsigned(area.y),unsigned(area.width),unsigned(area.height));
             previous_hud=draw.hud;
         }
+        layers[i]->use(encoder);
         const auto *payload=layers[i]->gpu.get();
         if(group!=payload->group)
             at1VkRenderPassSetDescriptorSet(pass,0,group=payload->group,0,nullptr);
@@ -433,18 +434,12 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
             return g_window_pictures.stage(std::move(layer));
         }
         if(auto *pending=g_window_pictures.pending_hud(packet);
-           pending && g_window_payload_pool.exclusive(pending->gpu) && draw_bytes<=pending->gpu->draw_capacity && atlas_bytes<=pending->gpu->atlas_capacity) {
+           pending && !pending->gpu->initialized && g_window_payload_pool.exclusive(pending->gpu) &&
+           draw_bytes<=pending->gpu->draw_capacity && atlas_bytes<=pending->gpu->atlas_capacity) {
             // The previous payload is a byte/field-identical prefix of this
             // same unpresented frame. Its unused suffix has no GPU readers.
-            const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
-            const auto draw_offset=draws*sizeof(at1::window_ui::Draw);
-            const auto atlas_offset=pixels*sizeof(std::uint32_t);
+            const auto draws=pending->packet.draws.size();
             pending->update_quad_revisions(packet,shown.get(),++g_window_content_revision,draws);
-            at1VkUploadBuffer(g_device,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
-            if(atlas_bytes>atlas_offset)
-                packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
-                    at1VkUploadBuffer(g_device,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
-                });
             pending->packet=std::move(packet);
             return true;
         }
@@ -480,13 +475,6 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
             if(!gpu.group)return false;
             if(pooled)g_window_payload_pool.remember(payload,completed);
         }
-        auto &gpu=*payload;
-        const float surface[]{float(current.drawable_width),float(current.drawable_height),float(layer->packet.space.width),float(layer->packet.space.height)};
-        at1VkUploadBuffer(g_device,gpu.surface,0,surface,sizeof surface);
-        at1VkUploadBuffer(g_device,gpu.draws,0,layer->packet.draws.data(),draw_bytes);
-        layer->packet.atlas.visit(0,[&](std::size_t offset,std::span<const std::uint32_t> block){
-            at1VkUploadBuffer(g_device,gpu.atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
-        });
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
@@ -595,6 +583,30 @@ WindowLayer::Payload::~Payload() {
             if(atlas)at1VkBufferRelease(atlas);
         }
 
+void WindowLayer::use(At1VkEncoder encoder) const {
+    if(!gpu->initialized) {
+        if(!window_uploads)window_uploads=std::make_unique<::at1::vulkan::UploadStream>(g_device);
+        auto capture=window_uploads->capture();
+        const auto &display=packet.space.display;
+        const float surface[]{float(display.drawable_width),float(display.drawable_height),
+                              float(packet.space.width),float(packet.space.height)};
+        const auto upload=[](At1VkBuffer buffer,std::size_t offset,const void *data,std::size_t size) {
+            if(size && !at1VkUploadBuffer(g_device,buffer,offset,data,size))
+                throw std::runtime_error("Cannot initialize retained window pixels");
+        };
+        upload(gpu->surface,0,surface,sizeof surface);
+        upload(gpu->draws,0,packet.draws.data(),packet.draws.size()*sizeof(at1::window_ui::Draw));
+        packet.atlas.visit(0,[&](std::size_t offset,std::span<const std::uint32_t> block){
+            upload(gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
+        });
+        gpu->initialization=capture.seal();
+        gpu->initialized=true;
+    }
+    // The independent initialization precedes the consuming command list,
+    // including when this call occurs inside its logical rendering scope.
+    gpu->initialization.use(encoder);
+}
+
 bool WindowLayer::Pool::reusable(const Slot &slot,At1VkSubmissionIndex completed) {
             return slot.payload && slot.payload.use_count()==1 && !slot.recorded &&
                    slot.last_submit<=completed;
@@ -603,7 +615,13 @@ bool WindowLayer::Pool::reusable(const Slot &slot,At1VkSubmissionIndex completed
 std::shared_ptr<WindowLayer::Payload> WindowLayer::Pool::acquire(std::size_t draws,std::size_t atlas,At1VkSubmissionIndex completed) {
             for(auto &slot:slots_)
                 if(reusable(slot,completed) && slot.payload->draw_capacity>=draws &&
-                   slot.payload->atlas_capacity>=atlas) return slot.payload;
+                   slot.payload->atlas_capacity>=atlas) {
+                    // This storage has no logical reader and its last GPU
+                    // reader is complete. A new packet needs its own pixels.
+                    slot.payload->initialization={};
+                    slot.payload->initialized=false;
+                    return slot.payload;
+                }
             return {};
         }
 

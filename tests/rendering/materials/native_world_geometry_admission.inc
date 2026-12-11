@@ -248,10 +248,205 @@ void uv_without_raster() {
                 mesh_bytes,2*prefix_bytes);
 }
 
+void equivalent_publications() {
+    namespace visual=at1::vulkan_scene;
+    for(unsigned format:{PSMCT24,PSMCT32})for(bool skin:{false,true}) {
+        initialize(format);
+        Layer leaf;leaf.x=7;leaf.y=9;leaf.w=18;leaf.h=20;leaf.z=180;leaf.color=0x80604820u;
+        auto item=skin ? skinned(leaf,format,0x47454f04) :
+            pc_program_admission_test::modeled(leaf,format,0x47454f04);
+        if(!skin)item.source.geometry=ordered_geometry(*item.source.geometry,1.f);
+        const auto make_scene=[&](const std::shared_ptr<const WorldInstance> &node) {
+            auto scene=std::make_shared<OwnedScene>();
+            scene->device=g_device;scene->continuity=0x47454f04;
+            scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
+            scene->projection=1.f;
+            scene->clear={std::uint8_t(background),std::uint8_t(background>>8),
+                std::uint8_t(background>>16),std::uint8_t(background>>24)};
+            scene->actions.emplace_back(OwnedScene::World{node});
+            return scene;
+        };
+        const auto first=queue(item);
+        const auto older=make_scene(first);
+        submit(encode(true,background,false));
+        const auto surface=make_gen(width,height,width,height);
+        const auto target=visual::VisualTarget::retain({0x47454f04,width,height},surface->id,
+            surface->color,surface->depth,0xffffffu);
+        const auto record=[&](const OwnedScene &scene,const Layer &expected) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(scene.record_at(0,encoder,*target),"record equivalent geometry publication");
+            const auto *paint=scene.paint_for(*target);
+            need(paint && paint->planes,"equivalent geometry owns its selected depth");
+            auto &depth=*paint->planes->depth_owner;
+            depth.ensure_integer(encoder,width,height,target->depth());
+            auto pixels=read(encoder,target->color(),target->depth(),width,height,depth.integer);
+            oracle(pixels,std::span(&expected,1),format,"equivalent geometry publication pixels");
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+                need(pixels.exact[y*width+x]==unsigned(reference_pixel(std::span(&expected,1),format,x+.5f,y+.5f).z),
+                     "equivalent geometry keeps exact raw depth");
+            scene.recording_submitted(*target);
+            return pixels;
+        };
+        const auto original=record(*older,leaf);
+        auto equivalent=ordered_geometry(*item.source.geometry,1.f);
+        equivalent->normal_plan=item.source.geometry->normal_plan;
+        ++equivalent->revision;item.source.geometry=std::move(equivalent);
+        ++item.source.frame;++item.source.source.camera.sample;
+        const auto second=queue(item);
+        const auto newer=make_scene(second);
+        submit(encode(true,background,false));
+        need(first->source.object.geometry!=second->source.object.geometry && first->mesh==second->mesh &&
+             first->material==second->material && first->skin_prefix==second->skin_prefix,
+             "distinct ordered geometry publications retain one proven raster resource");
+        need(newer->reuse_recording(*older,*target,0).has_value(),
+             "equivalent ordered geometry retains the completed image proof");
+        need(record(*newer,leaf)==original,"equivalent geometry agrees with complete raster color and depth");
+
+        if(skin) {
+            auto normals=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            normals->normal_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(
+                std::vector<scene_source::WorldNormalPrefix>(normals->count,{0.f,{.25f,0,0,0}}));
+            ++normals->revision;item.source.geometry=std::move(normals);
+            ++item.source.frame;++item.source.source.camera.sample;
+            const auto selected=queue(item);
+            const auto changed=make_scene(selected);
+            submit(encode(true,background,false));
+            need(selected->mesh==second->mesh && selected->skin_prefix!=second->skin_prefix,
+                 "changed normal history shares only the ordered vertex allocation");
+            need(!changed->reuse_recording(*newer,*target,0),"changed normal prefix rejects completed pixels");
+            auto dimmed=leaf;dimmed.color=0x803c2d14u; // (0.5 + 0.5*0.25) times authored RGB
+            record(*changed,dimmed);
+            record(*newer,leaf);
+        }
+
+        auto moved=leaf;moved.x+=5.f;
+        auto replacement=skin ? skinned(moved,format,unsigned(item.source.resource)) :
+            pc_program_admission_test::modeled(moved,format,unsigned(item.source.resource));
+        if(!skin)replacement.source.geometry=ordered_geometry(*replacement.source.geometry,1.f);
+        replacement.source.frame=3;replacement.source.source.camera.sample=3;
+        const auto changed=make_scene(queue(replacement));
+        submit(encode(true,background,false));
+        need(!changed->reuse_recording(*newer,*target,0),"changed ordered vertices reject completed pixels");
+        record(*changed,moved);
+        need(!older->reuse_recording(*changed,*target,0),"old geometry cannot reuse a moved mesh result");
+        need(record(*older,leaf)==original,"delayed geometry remains exact after a changed publication");
+        std::printf("World geometry equivalence: format=%u skin=%u new_snapshot=hit changed_vertices=reject changed_normals=reject old_new_old=exact\n",format,unsigned(skin));
+    }
+}
+
+void pooled_equivalent_publications() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=7;leaf.y=9;leaf.w=18;leaf.h=20;leaf.z=180;leaf.color=0x80604820u;
+        auto item=recipe(leaf,format,0x47454f06);
+        item.source.geometry=ordered_geometry(*item.source.geometry,1.f);
+        auto node=queue(item);
+        const auto original=read_exact_planes(encode(),*SC.target().gen);
+        oracle(original,std::span(&leaf,1),format,"pooled geometry original pixels");
+        const auto &prepared=node->preparation(true);
+        need(!prepared.pending_source_pose &&
+             prepared.prepared_native && prepared.prepared_native->ready,
+             "first physical consumer completes pose and native paint preparation");
+        const auto native=prepared.prepared_native;
+        const auto slice=prepared.uniform.slice;
+        const auto address=node.get();
+        scene_visual_reset();
+        need(node.use_count()==1,"completed publication can return after its last consumer");
+        node.reset();
+        auto equivalent=ordered_geometry(*item.source.geometry,1.f);
+        equivalent->normal_plan=item.source.geometry->normal_plan;
+        ++equivalent->revision;item.source.geometry=std::move(equivalent);
+        ++item.source.frame;++item.source.source.camera.sample;
+        node=queue(item);
+        const auto &reused=node->preparation(true);
+        need(node.get()==address && !reused.pending_source_pose &&
+             reused.prepared_native==native && native->ready,
+             "equivalent geometry keeps the pooled pose and native paint completion");
+        const auto unchanged=read_exact_planes(encode(),*SC.target().gen);
+        need(unchanged==original && reused.uniform.slice.buffer==slice.buffer && reused.uniform.slice.offset==slice.offset,
+             "pooled completion reuse keeps exact color, raw depth, raster depth and uniform bytes");
+
+        scene_visual_reset();node.reset();
+        item.source.model[3][0]=5.f;
+        ++item.source.frame;++item.source.source.camera.sample;
+        node=queue(item);
+        need(node->preparation(true).pending_source_pose && !native->ready,
+             "real pose change invalidates a pooled completed paint");
+        auto moved=leaf;moved.x+=5.f;
+        oracle(read_exact_planes(encode(),*SC.target().gen),std::span(&moved,1),format,
+               "pooled changed pose selects new projected pixels");
+        std::printf("World pooled geometry: format=%u equivalent_pose=retained native_paint=retained color_depth=exact changed_pose=reject\n",format);
+    }
+}
+
+void normal_history_events() {
+    namespace visual=at1::vulkan_scene;
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=7;leaf.y=9;leaf.w=18;leaf.h=20;leaf.z=180;leaf.color=0x80604820u;
+        auto item=skinned(leaf,format,0x47454f05);
+        const auto make_scene=[&](const std::shared_ptr<const WorldInstance> &node,std::int64_t time) {
+            auto scene=std::make_shared<OwnedScene>();
+            scene->device=g_device;scene->continuity=0x47454f05;
+            scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
+            scene->projection=1.f;
+            scene->clear={std::uint8_t(background),std::uint8_t(background>>8),
+                std::uint8_t(background>>16),std::uint8_t(background>>24)};
+            scene->actions.emplace_back(OwnedScene::World{node});
+            scene->publish_events(time);
+            return scene;
+        };
+        const auto first=queue(item);
+        submit(encode(true,background,false));
+        const auto older=make_scene(first,0);
+        const auto surface=make_gen(width,height,width,height);
+        const auto target=visual::VisualTarget::retain({0x47454f05,width,height},surface->id,
+            surface->color,surface->depth,0xffffffu);
+        const auto record=[&](const OwnedScene &scene,std::int64_t time,const Layer &expected) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(scene.record_at(time,encoder,*target),"record normal history event");
+            const auto *paint=scene.paint_for(*target);
+            need(paint && paint->planes,"normal event owns its selected depth");
+            auto &depth=*paint->planes->depth_owner;
+            depth.ensure_integer(encoder,width,height,target->depth());
+            auto pixels=read(encoder,target->color(),target->depth(),width,height,depth.integer);
+            oracle(pixels,std::span(&expected,1),format,"live normal history activation pixels");
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+                need(pixels.exact[y*width+x]==unsigned(reference_pixel(std::span(&expected,1),format,x+.5f,y+.5f).z),
+                     "normal event preserves exact raw depth");
+            scene.recording_submitted(*target);
+            return pixels;
+        };
+        const auto original=record(*older,0,leaf);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        geometry->normal_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(
+            std::vector<scene_source::WorldNormalPrefix>(geometry->count,{0.f,{.25f,0,0,0}}));
+        ++geometry->revision;item.source.geometry=std::move(geometry);
+        ++item.source.frame;++item.source.source.camera.sample;
+        const auto second=queue(item);
+        submit(encode(true,background,false));
+        const auto newer=make_scene(second,10);
+        need(first->mesh==second->mesh && first->material==second->material && first->skin_prefix!=second->skin_prefix,
+             "normal update is independent of the shared base geometry and material");
+        need(record(*newer,9,leaf)==original,"new publication keeps the old prefix before its exact activation");
+        auto dimmed=leaf;dimmed.color=0x803c2d14u;
+        const auto changed=record(*newer,10,dimmed);
+        need(changed!=original && record(*newer,11,dimmed)==changed,
+             "new prefix becomes visible at activation and remains selected afterwards");
+        need(record(*older,11,leaf)==original,"retained older scene owns its original normal prefix");
+        need(record(*newer,9,leaf)==original && record(*newer,10,dimmed)==changed,
+             "out-of-order visual samples retain both normal histories");
+        std::printf("World normal events: format=%u before=original at=updated after=updated retained_old=exact\n",format);
+    }
+}
+
 void pixels() {
     invisible_and_first_visible();
     retained_and_cancelled();
     uv_without_raster();
+    equivalent_publications();
+    pooled_equivalent_publications();
+    normal_history_events();
     std::puts("PASS lazy World geometry: empty consumers, retained source revisions, private cancellation and UV-only normal selections preserve actual GPU output.");
 }
 } // namespace pc_geometry_admission_test

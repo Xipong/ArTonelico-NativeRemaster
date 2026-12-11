@@ -53,6 +53,8 @@ at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 
 WindowLayer::Pool g_window_payload_pool;
 
+std::unique_ptr<::at1::vulkan::UploadStream> window_uploads;
+
 At1VkRenderPipeline g_window_pipeline=nullptr;
 
 At1VkDescriptorSetLayout g_window_layout=nullptr;

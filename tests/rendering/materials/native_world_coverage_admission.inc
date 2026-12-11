@@ -202,6 +202,13 @@ void pixels() {
         geometry->vertices[3]=geometry->vertices[4];
         geometry->vertices.resize(4);geometry->count=4;
         for (auto &vertex:geometry->vertices) {vertex.uv[0]*=4.f;vertex.uv[1]*=2.f;}
+        using View=scene_source::WorldGeometry::VertexView;
+        const auto rows=std::make_shared<View::Table>(geometry->vertices);
+        const auto order=std::make_shared<scene_source::DeferredIndexOrder>(4,[] {
+            return scene_source::DeferredIndexOrder::Order{0,1,2,3};
+        });
+        geometry->vertex_view=std::make_shared<View>(rows,true,0,4,false,nullptr,nullptr,order);
+        geometry->vertices.clear();
         item.source.geometry=geometry;
         item.source.resource=scene_source::field_qmap_resource|0x343400ull;
         item.source.space=scene_source::WorldSpace::billboard;
@@ -251,7 +258,79 @@ void pixels() {
                 "empty raster coverage admits no geometry or index range");
         }
         std::printf("World empty coverage: format=%u image_allocations=0 image_bytes=0 world_descriptors=0 camera_descriptors=0 parameter_bytes=0 geometry_bytes=0 pipelines=0\n",format);
+
+        // A new lazy source snapshot can select the same ordered rows. The
+        // material and its exact opacity footprint belong to that mesh, so
+        // the transparent margin must still reject all downstream admission.
+        item.source.geometry=std::make_shared<scene_source::WorldGeometry>(*geometry);
+        ++item.source.frame;++item.source.source.camera.sample;
+        AdmissionWork equivalent_work;
+        sampled_image_allocations=sampled_image_upload_bytes=0;
+        std::shared_ptr<const WorldInstance> equivalent;
+        {
+            AdmissionMeasure measure(equivalent_work);
+            measure_sampled_images=true;
+            equivalent=queue(item);
+            encoder=encode();
+            flush_world_parameters();
+            measure_sampled_images=false;
+        }
+        const auto unchanged=read_exact_planes(encoder,*SC.target().gen);
+        need(unchanged==blank,"equivalent Qmap publication preserves exact empty color and depth");
+        need(equivalent->source.object.geometry!=hidden->source.object.geometry &&
+             equivalent->mesh==hidden->mesh && equivalent->material==hidden->material,
+             "equivalent Qmap snapshot retains its completed material and opacity proof");
+        need(!sampled_image_allocations && !sampled_image_upload_bytes &&
+             !equivalent_work.world_descriptors && !equivalent_work.camera_descriptors &&
+             !equivalent_work.pipelines && !equivalent_work.raster_materials,
+             "equivalent empty coverage performs no image, descriptor or pipeline work");
+        for(const auto label:{"world material descriptors","world pose parameters","world model parameters",
+                "world camera parameters","world geometry page","world topology indices"}) {
+            const auto buffer=equivalent_work.buffer(label);
+            need(!buffer.allocations && !buffer.flush_bytes && !buffer.upload_bytes,
+                 "equivalent opacity support admits no parameters or geometry");
+        }
+        std::printf("World equivalent coverage: format=%u material=retained color_depth=exact image_bytes=0 parameter_bytes=0 geometry_bytes=0 pipelines=0\n",format);
         cancelled_prepared_image(hidden,leaf,format);
+
+        // Geometry equivalence says nothing about whether the source may use
+        // an authored opacity chart. Exercise each independent key input at
+        // the production publication boundary before the visible pixel test.
+        const auto admit_chart=[&](Recipe candidate) {
+            const auto node=queue(candidate);
+            submit(encode(true,background,false));
+            return node;
+        };
+        need(equivalent->material->qmap_chart && equivalent->material->atlas_taps,
+             "ordinary Qmap publication owns both authored chart proofs");
+        auto other_kind=item;other_kind.source.source.kind=scene_source::actor_strip;
+        const auto non_qmap=admit_chart(other_kind);
+        need(non_qmap->mesh==equivalent->mesh && !non_qmap->material->qmap_chart && !non_qmap->material->atlas_taps,
+             "source-kind change invalidates Qmap and atlas eligibility despite equal geometry");
+        const auto restored=admit_chart(item);
+        need(restored->mesh==equivalent->mesh && restored->material->qmap_chart && restored->material->atlas_taps,
+             "returning Qmap source restores its own chart eligibility");
+        auto programmed=item;programmed.source.program=pc_program_admission_test::model();
+        const auto modeled=admit_chart(programmed);
+        need(modeled->mesh==equivalent->mesh && !modeled->material->qmap_chart && !modeled->material->atlas_taps,
+             "model program disables authored charts despite equal geometry");
+
+        auto floor=item;
+        auto fan=std::make_shared<scene_source::WorldGeometry>(*floor.source.geometry);
+        fan->topology=scene_source::WorldTopology::fan;floor.source.geometry=fan;
+        floor.source.space=scene_source::WorldSpace::world;
+        floor.source.prim=(floor.source.prim&~7u)|unsigned(scene_source::WorldTopology::fan);
+        floor.state.prim=floor.source.prim;
+        const auto unclipped=admit_chart(floor);
+        need(unclipped->material->atlas_taps.has_value(),"ordinary source fan owns an authored atlas proof");
+        floor.source.floor_plane_count=1;floor.source.floor_planes[0]={0,0,1,-1};
+        const auto clipped=admit_chart(floor);
+        need(clipped->mesh==unclipped->mesh && !clipped->material->qmap_chart && !clipped->material->atlas_taps,
+             "floor projection disables authored atlas proof despite equal geometry");
+        const auto restored_after_floor=admit_chart(item);
+        need(restored_after_floor->material->qmap_chart && restored_after_floor->material->atlas_taps,
+             "returning unprojected Qmap restores both chart proofs");
+        std::printf("World geometry chart guards: format=%u changed_kind=reject model=reject floor=reject restored=valid\n",format);
 
         // Retain camera endpoints of this exact image. The geometry moves
         // across the aperture while its source-owned opacity chart stays fixed.
