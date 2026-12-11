@@ -275,15 +275,19 @@ public:
     // The exact ordered IDs include duplicate meshes. Material bindings and
     // rotating uniform offsets bound a run but do not identify its row bytes.
     template<class Input>
-    NativeBufferSlice upload(std::size_t count,const Input &input) {
+    NativeBufferSlice upload(std::size_t count,const Input &input,std::uint64_t hash=0,std::uint64_t bytes=0) {
         assert(count);
         auto &recording=*input(0).recording;
-        std::uint64_t hash=14695981039346656037ull,bytes=0;
-        for(std::size_t i=0;i<count;++i) {
-            const auto &value=input(i);
-            assert(value && value.recording==&recording);
-            hash=(hash^value.rows->identity)*1099511628211ull;
-            bytes+=value.rows->bytes();
+        // The source recorder already accumulated these facts while forming
+        // the run. Standalone callers can supply only their ordered inputs.
+        if(!bytes) {
+            hash=14695981039346656037ull;
+            for(std::size_t i=0;i<count;++i) {
+                const auto &value=input(i);
+                assert(value && value.recording==&recording);
+                hash=(hash^value.rows->identity)*1099511628211ull;
+                bytes+=value.rows->bytes();
+            }
         }
         assert(recording.fits_page(bytes));
         auto &pages=LV.world_vertex_pages;
@@ -606,6 +610,7 @@ class SceneRenderPass {
     struct PendingPaint {
         WorldPaint paint;
         unsigned block{},candidate{},bucket{},capacity{},draw_capacity{},next{},first_command{};
+        std::uint64_t row_hash{},row_bytes{};
     };
     struct PendingBlock {
         At1VkBuffer pose{},camera{};
@@ -627,7 +632,7 @@ class SceneRenderPass {
     void discard_pending() {
         for (const auto &item:pending_) {
             const auto &run=item.paint;
-            if (run.indirect && !item.capacity) continue;
+            if ((run.indirect || run.literal) && !item.capacity) continue;
             at1VkDescriptorSetRelease(run.material);
             if(run.vertices)at1VkBufferRelease(run.vertices);
             if (run.camera) at1VkDescriptorSetRelease(run.camera);
@@ -886,19 +891,9 @@ class SceneRenderPass {
             const auto &item=pending_[at];
             const auto &run=item.paint;
             if (run.literal) {
-                auto next=at+1;
-                while (next<pending_.size()) {
-                    const auto &other=pending_[next].paint;
-                    if (!other.literal || other.literal.recording!=run.literal.recording ||
-                        other.literal.window!=run.literal.window ||
-                        other.pipelines[0]!=run.pipelines[0] || other.scissor!=run.scissor ||
-                        other.material!=run.material || other.material_offsets!=run.material_offsets)
-                        break;
-                    ++next;
-                }
-                const auto slice=prepared_world_vertices().upload(next-at,[&](std::size_t i)->const PreparedWorldInput & {
+                const auto slice=prepared_world_vertices().upload(item.capacity,[&](std::size_t i)->const PreparedWorldInput & {
                     return pending_[at+i].paint.literal;
-                });
+                },item.row_hash,item.row_bytes);
                 commands_.pipeline(run.pipelines[0]);
                 commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
                 commands_.binding(1,run.camera,&run.camera_offset);
@@ -910,7 +905,7 @@ class SceneRenderPass {
                     auto bound=run;bound.vertices=slice.buffer;
                     draw_audit_->direct(bound,first_ordinal+static_cast<unsigned>(at),1,draw_flush);
                 }
-                at=next;
+                at+=item.capacity;
                 continue;
             }
             if (!run.indirect) {
@@ -983,7 +978,29 @@ class SceneRenderPass {
         if (pending_.empty()) {pending_target_=target;pending_encoder_=encoder;}
         if (!pending_.capacity()) pending_.reserve(world_indirect_limit);
         PendingPaint item{run};
-        if (run.indirect) {
+        if (run.literal) {
+            // Form the exact ordered run as its draws arrive. Its leader
+            // retains the bindings once; each draw independently retains
+            // its immutable CPU rows until upload. Flush need not rediscover
+            // boundaries, hash the roster or recount its bytes.
+            assert(!run.indirect);
+            const auto &previous=pending_.empty() ? run : pending_.back().paint;
+            const bool joins=!pending_.empty() && previous.literal &&
+                previous.literal.recording==run.literal.recording && previous.literal.window==run.literal.window &&
+                previous.pipelines[0]==run.pipelines[0] && previous.scissor==run.scissor &&
+                previous.material==run.material && previous.material_offsets==run.material_offsets;
+            if(joins) {
+                auto &leader=pending_[pending_bucket_start_];
+                ++leader.capacity;
+                leader.row_hash=(leader.row_hash^run.literal.rows->identity)*1099511628211ull;
+                leader.row_bytes+=run.literal.rows->bytes();
+            } else {
+                pending_bucket_start_=static_cast<unsigned>(pending_.size());
+                item.capacity=1;
+                item.row_hash=(14695981039346656037ull^run.literal.rows->identity)*1099511628211ull;
+                item.row_bytes=run.literal.rows->bytes();
+            }
+        } else if (run.indirect) {
             if (block==pending_block_count_) {
                 pending_blocks_[block]={run.pose_page,run.camera_page};
                 ++pending_block_count_;
@@ -1014,10 +1031,11 @@ class SceneRenderPass {
                 item.capacity=item.draw_capacity=1;
             }
         }
-        pending_.push_back(item);
-        // For an indirect follower only its scalar culling data and offsets
-        // enter the roster. The bucket leader owns every bound resource.
-        if (run.indirect && !item.capacity) return true;
+        const bool follower=(run.indirect || run.literal) && !item.capacity;
+        pending_.push_back(std::move(item));
+        // Only the bucket leader binds these resources. A prepared follower
+        // still owns its row lease; an indirect follower supplies scalars.
+        if (follower) return true;
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
         at1VkDescriptorSetAddRef(run.material);
