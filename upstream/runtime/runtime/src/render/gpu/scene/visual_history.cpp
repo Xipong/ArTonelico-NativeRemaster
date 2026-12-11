@@ -177,7 +177,9 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     const auto revision=roster_revision=++LV.visual_roster_revision;
     const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
         const auto &x=a.source.object;const auto &y=b.source.object;
-        return a.mesh==b.mesh && a.material==b.material &&
+        // Ordered vertex equivalence shares the base mesh independently of
+        // the immutable normal-history stream selected by this publication.
+        return a.mesh==b.mesh && a.skin_prefix==b.skin_prefix && a.material==b.material &&
             x.actor_local_revision==y.actor_local_revision &&
             a.sampled_surface.resource==b.sampled_surface.resource &&
             a.sampled_surface.generation==b.sampled_surface.generation && x.prim==y.prim && x.space==y.space &&
