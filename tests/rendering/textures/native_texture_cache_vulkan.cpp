@@ -145,6 +145,58 @@ void deferred_sampling() {
         "sampling promotes the shared buffer and preserves the retained draw");
 }
 
+void retained_texture_program() {
+    Fixture f;
+    constexpr unsigned width=257,height=129;
+    std::vector<std::uint8_t> indices(std::size_t(width)*height);
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+        indices[std::size_t(y)*width+x]=std::uint8_t((x/3+y*17)%256);
+    source::Texture view;
+    view.width=width-2;view.height=height-1;
+    view.images[0]=f.images.upload({1},{width,height,0x13},indices);
+    std::array<std::uint32_t,512> palette{};
+    std::bitset<512> valid;valid.set();
+    std::vector<std::shared_ptr<hw::DecodedTexture>> held;
+    const auto uploads=uploaded_bytes,allocations=allocation_calls;
+    for(unsigned revision=0;revision<96;++revision) {
+        for(unsigned i=0;i<256;++i)
+            palette[i]=((i%3 ? 128u : 0u)<<24)|((i*0x10203u+revision)&0xffffffu);
+        view.palette=f.images.intern_palette(palette,valid);
+        held.push_back(f.decoder.prepare(view));
+        require(held.back()->alpha==hw::pc_material::AlphaRange{0,128,true},
+            "unpainted indexed program must already classify exact palette opacity");
+    }
+    const auto before=f.decoder.preparation_work();
+    require(before.scanned_texels==std::uint64_t(view.width)*view.height && before.programs==1 &&
+            before.program_hits==95 && before.expanded_texels==0 && before.support_texels==0,
+        "palette-only admissions expanded RGBA or rescanned the immutable index crop");
+    require(uploaded_bytes==uploads && allocation_calls==allocations,
+        "unpainted palette publications reached the GPU");
+    const auto old=*source::decode(*view.images[0],view.palette.get(),0,false,view.width,view.height);
+    const auto chosen=held.back();
+    f.images.clear();view={};
+    require(pixels(f.gpu,f.decoder.image(chosen))==old,
+        "first sample after source retirement changed the prepared palette or crop");
+    const auto after=f.decoder.preparation_work();
+    require(after.expanded_texels==old.size() && uploaded_bytes-uploads==old.size()*4 &&
+            allocation_calls-allocations==1,
+        "first real sample did not perform exactly one final RGBA expansion and upload");
+    const auto unchanged=f.decoder.preparation_work();
+    f.decoder.image(chosen);
+    require(f.decoder.preparation_work().expanded_texels==unchanged.expanded_texels &&
+            uploaded_bytes-uploads==old.size()*4,"retained sample repeated expansion or upload");
+    // A previous material remains independently usable after the latest
+    // source publication and its cache working set have both been retired.
+    const auto original=pixels(f.gpu,f.decoder.image(held.front()));
+    for(std::size_t i=0;i<original.size();++i)
+        require((original[i]&0xff000000u)==(old[i]&0xff000000u) &&
+                (original[i]&0xffffffu)==((old[i]-95u)&0xffffffu),
+            "later palette publication rewrote a retained material program");
+    std::printf("texture-program: publications=96 source_texels=%llu expanded_before_sample=0 expanded_after_sample=%llu upload_bytes=%llu\n",
+        (unsigned long long)before.scanned_texels,(unsigned long long)after.expanded_texels,
+        (unsigned long long)(after.expanded_texels*4));
+}
+
 void native_leases() {
     Fixture f;
     auto texture=f.native(1,8,8,0x80446688u);
@@ -607,6 +659,7 @@ int main(int argc,char **argv) {
     const std::string_view test=argv[1];
     if(test=="native-leases")native_leases();
     else if(test=="deferred-sampling")deferred_sampling();
+    else if(test=="texture-program")retained_texture_program();
     else if(test=="retired-storage"){retired_sampled_storage();same_layout_retirement();
         republished_source_keeps_warm_storage();lower_mip_retirement();}
     else if(test=="replacement-leases")replacement_leases();
