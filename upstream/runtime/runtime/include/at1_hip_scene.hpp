@@ -313,9 +313,10 @@ inline constexpr unsigned uv_slots=1024,uv_slot_mask=uv_slots-1;
 struct Mesh {
     unsigned address{},kind{};
     unsigned batch{},buffer{},attributes{},output_offset{},count_word{};
+    unsigned input_words{}; // Nonzero only on the first mesh of an input bank.
     std::shared_ptr<const scene_source::WorldGeometry> geometry;
     std::shared_ptr<const scene_source::WorldGeometry> source_geometry;
-    std::shared_ptr<const UvWords> input;
+    mutable std::shared_ptr<const UvWords> input;
 };
 enum class UvMode { plain, marker, anchor, animated, count };
 inline UvMode uv_mode(unsigned program) noexcept {
@@ -339,11 +340,9 @@ struct UvTransfer {
 };
 struct UvPlan {
     static constexpr unsigned no_capture=~0u;
-    struct MeshUse {
-        std::optional<UvProducer> phase;
-        unsigned capture{no_capture};
-    };
-    std::vector<MeshUse> meshes;
+    std::vector<unsigned> captures;
+    std::vector<std::optional<UvProducer>> samples; // Bank8 only
+    bool has_sample(std::size_t index) const {return !samples.empty() && samples[index].has_value();}
     std::vector<UvTransfer> transfers;
     unsigned capture_count{};
     bool reverse_side{};
@@ -428,6 +427,24 @@ struct Part {
     std::shared_ptr<Layout> layout;
     explicit Part(const Part *previous=nullptr)
         :layout(previous ? previous->layout : std::make_shared<Layout>()) {}
+    // A later bank usually overwrites the entire group before anyone
+    // samples it. Build a lease only for surviving transfers and Bank8
+    // dependencies. Like the plan, this cache belongs to the EE evaluator.
+    const std::shared_ptr<const UvWords> &authored_input(std::size_t first) const {
+        const auto &head=meshes.at(first);
+        if(!head.input) {
+            auto words=std::make_shared<UvWords>();
+            for(auto i=first;words->size()<head.input_words;++i) {
+                const auto &mesh=meshes.at(i);
+                if(!mesh.source_geometry)continue; // Empty material-only section.
+                words->append({mesh.count_word,mesh.kind},{mesh.attributes,0},mesh.source_geometry);
+            }
+            if(!head.input_words || words->size()!=head.input_words)
+                throw std::logic_error("HiP UV bank extent changed");
+            head.input=std::move(words);
+        }
+        return head.input;
+    }
     const UvPlan &uv_plan(UvMode mode,bool bank) const;
     unsigned capacity{};
     // The part is the source allocation owner. Authored children retain only
@@ -563,31 +580,37 @@ struct OrderedDepthRow {
         if(previous && previous->source==source && std::equal(row.begin(),row.begin()+3,previous->row.begin()))
             spatial=previous->spatial ? previous->spatial : std::make_shared<const Projection>();
     }
+    // Rotations compute the full dot product in one walk. On a pan only
+    // retain XYZ. The fourth multiply and add still affect bucket ties.
+    template<unsigned N>
+    Depths project_terms() const {
+        const auto &positions=source->depth_layout().positions;
+        const auto &vertices=*source->vertices;
+        Depths result(positions.empty() ? vertices.size() : positions.size());
+        for(unsigned i=0;i<result.size();++i) {
+            const auto words=std::bit_cast<DepthRow>(vertices[positions.empty() ? i : positions[i]].local);
+            auto z=fp::mul(row[0],words[0]);
+            for(unsigned j=1;j<N;++j)z=fp::add(z,fp::mul(row[j],words[j]));
+            result[i]=z;
+        }
+        return result;
+    }
     const Depths &project() const {
         return depths.get([&] {
+            if(!spatial)return project_terms<4>();
+            const auto &base=spatial->get([&] {return project_terms<3>();});
             const auto &positions=source->depth_layout().positions;
-            const auto count=positions.empty() ? source->vertices->size() : positions.size();
-            const auto vertex=[&](auto i) -> const auto & {
-                return (*source->vertices)[positions.empty() ? i : positions[i]].local;
+            const auto offset=[&](auto i) {
+                const auto w=(*source->vertices)[positions.empty() ? i : positions[i]].local[3];
+                return fp::mul(row[3],std::bit_cast<std::uint32_t>(w));
             };
-            const auto xyz=[&](auto i) {
-                const auto words=std::bit_cast<DepthRow>(vertex(i));
-                auto z=fp::mul(row[0],words[0]);
-                for(unsigned j=1;j<3;++j)z=fp::add(z,fp::mul(row[j],words[j]));
-                return z;
-            };
-            const auto *base=spatial ? &spatial->get([&] {
-                Depths result(count);
-                for(unsigned i=0;i<count;++i)result[i]=xyz(i);
-                return result;
-            }) : nullptr;
-            // Keep the exact final VU multiply and add. Even a uniform
-            // translation can change bucket ties after truncation.
-            const auto offset=[&](auto i) {return fp::mul(row[3],std::bit_cast<std::uint32_t>(vertex(i)[3]));};
-            const auto common=source->uniform_weights && count ? offset(0) : 0u;
-            Depths result(count);
-            for(unsigned i=0;i<count;++i)
-                result[i]=fp::add(base ? (*base)[i] : xyz(i),source->uniform_weights ? common : offset(i));
+            Depths result(base.size());
+            if(source->uniform_weights && !base.empty()) {
+                const auto common=offset(0);
+                for(unsigned i=0;i<base.size();++i)result[i]=fp::add(base[i],common);
+            } else {
+                for(unsigned i=0;i<base.size();++i)result[i]=fp::add(base[i],offset(i));
+            }
             return result;
         });
     }
@@ -694,6 +717,10 @@ struct OrderedSection {
     bool project(const std::shared_ptr<const OrderBuckets> &buckets) {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         if(frozen->triangles.empty())return false;
+        // A single face already in authored order cannot move between
+        // slots. Its incomplete tail also stays in place for every camera.
+        if(frozen->triangles.size()==1 && frozen->authored->size()>=3 &&
+           std::ranges::equal(frozen->triangles.front(),std::span(*frozen->authored).first(3)))return false;
         const auto &row=buckets->input.row;
         if(!depth || depth->source!=frozen || depth->row!=row)
             depth=std::make_shared<const OrderedDepthRow>(frozen,row,depth.get());
@@ -1252,11 +1279,12 @@ inline const UvPlan &Part::uv_plan(UvMode mode,bool bank) const {
     auto &cached=layout->plans[unsigned(mode)][bank];
     if(cached)return *cached;
     UvPlan plan;
-    plan.meshes.resize(meshes.size());
+    plan.captures.assign(meshes.size(),UvPlan::no_capture);
     std::array<UvProducer,uv_slots> value;
     for(unsigned i=0;i<value.size();++i)value[i]={UvSource::incoming,0,i};
     const bool animated=mode==UvMode::animated;
-    std::vector<unsigned> phase_start(animated ? meshes.size() : 0);
+    if(animated)plan.samples.resize(meshes.size());
+    std::vector<unsigned> phase_start(plan.samples.size());
     std::vector<bool> live_phase(phase_start.size());
     const auto assign=[&](unsigned at,unsigned count,UvProducer producer) {
         for(unsigned i=0;i<count;++i) {
@@ -1271,12 +1299,12 @@ inline const UvPlan &Part::uv_plan(UvMode mode,bool bank) const {
         assign(24,section.coefficient_count,{UvSource::section_coefficient,s,0});
         for(auto i=section.begin;i<section.end;++i) {
             const auto &mesh=meshes[i];
-            if(mesh.input) {
+            if(mesh.input_words) {
                 input=uv_input_base(side);
                 side=!side;
                 phase=unsigned(i);
-                assign(input,unsigned(mesh.input->size()),{UvSource::authored_input,unsigned(i),0});
-                if(animated)plan.meshes[i].phase=value[uv_sample_address(mesh.buffer)];
+                assign(input,mesh.input_words,{UvSource::authored_input,unsigned(i),0});
+                if(animated)plan.samples[i]=value[uv_sample_address(mesh.buffer)];
             }
             if(!mesh.source_geometry)continue;
             if(animated) {
@@ -1294,8 +1322,8 @@ inline const UvPlan &Part::uv_plan(UvMode mode,bool bank) const {
     }
     const auto require_producer=[&](const UvProducer &producer) {
         if(producer.kind!=UvSource::vertex && producer.kind!=UvSource::anchor)return;
-        auto &use=plan.meshes[producer.index];
-        if(use.capture==UvPlan::no_capture)use.capture=plan.capture_count++;
+        auto &capture=plan.captures[producer.index];
+        if(capture==UvPlan::no_capture)capture=plan.capture_count++;
         if(animated)live_phase[phase_start[producer.index]]=true;
     };
     for(unsigned at=0;at<value.size();) {
@@ -1308,7 +1336,7 @@ inline const UvPlan &Part::uv_plan(UvMode mode,bool bank) const {
         require_producer(ref);
     }
     for(auto i=phase_start.size();i>0;) {
-        auto &sample=plan.meshes[--i].phase;
+        auto &sample=plan.samples[--i];
         if(!sample)continue;
         if(live_phase[i])require_producer(*sample);
         else sample.reset();
@@ -1382,8 +1410,8 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                 ranges.emplace_back(part+4,4);
                 ranges.emplace_back(part+12,4);
             }
-            unsigned buffer=0,ordinal=0,output_offset=0;
-            std::shared_ptr<UvWords> model_input;
+            unsigned buffer=0,output_offset=0;
+            std::size_t input_start=0;
             auto section=advance(part,16);
             const auto group_count=ordered ? ordered->sections.size() : read<std::uint32_t>(part+12);
             if(group_count>bytes/48)throw std::runtime_error("HiP sections exceed their part");
@@ -1471,10 +1499,8 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         else if(kind==3)raster-=raster%3;
                         else if((kind==4 || kind==5) && raster<3)raster=0;
                         else if(kind==2 && raster<2)raster=0;
-                        auto full=local;
-                        if(raster!=count)local=std::make_shared<scene_source::WorldGeometry>(*full);
-                        local->count=raster;
                         using Lease=std::shared_ptr<const scene_source::WorldGeometry>;
+                        const auto ordinal=out.meshes.size();
                         const auto *prior=same_prefix && ordinal<previous->meshes.size() ? &previous->meshes[ordinal] : nullptr;
                         const auto publish=[](auto &next,const Lease *held) -> Lease {
                             if(held && *held && (*held)->topology==next->topology && (*held)->count==next->count &&
@@ -1489,35 +1515,35 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         item.attributes=(attributes&8u)|((flags&attributes)&16u);
                         if(raster) {
                             const bool matches=prior && prior->address==descriptor && prior->batch==item.batch;
-                            item.geometry=publish(local,matches ? &prior->geometry : nullptr);
+                            auto draw=raster==count ? std::move(local) :
+                                std::make_shared<scene_source::WorldGeometry>(*local);
+                            draw->count=raster;
+                            item.geometry=publish(draw,matches ? &prior->geometry : nullptr);
                         }
                         if(raster==count)item.source_geometry=item.geometry;
                         else {
                             // Parameter rows include the non-raster tail as a point set.
-                            full->topology=scene_source::WorldTopology::points;
-                            item.source_geometry=publish(full,prior ? &prior->source_geometry : nullptr);
+                            local->topology=scene_source::WorldTopology::points;
+                            item.source_geometry=publish(local,prior ? &prior->source_geometry : nullptr);
                         }
-                        if(!model_input) {
-                            model_input=std::make_shared<UvWords>();
-                            item.input=model_input;
-                        }
+                        if(!output_offset)input_start=ordinal;
                         item.output_offset=output_offset;
                         item.count_word=count|(flushed ? 0x8000u : 0u);
-                        model_input->append({item.count_word,kind},{item.attributes,0},item.source_geometry);
                         output_offset+=4+3*count;
-                        out.meshes.push_back(std::move(item));++ordinal;
+                        out.meshes.push_back(std::move(item));
+                        out.meshes[input_start].input_words+=2+4*count;
                         input-=2+4*count;output-=3+4*count;
                         auto consumed=count-unsigned(carry_center);
                         if(consumed!=remaining)consumed-=overlap[kind];
                         if(!consumed || consumed>remaining)throw std::runtime_error("HiP source group does not advance");
                         remaining-=consumed;cursor+=consumed;
-                        if(flushed){input=capacity;output=250;++buffer;output_offset=0;model_input.reset();}
+                        if(flushed){input=capacity;output=250;++buffer;output_offset=0;}
                     }
                     if(!ordered_section)descriptor=next_record(descriptor);
                 }
                 if(out.meshes.size()==first_section_mesh) {
                     Mesh item;item.address=section;
-                    out.meshes.push_back(std::move(item));++ordinal;
+                    out.meshes.push_back(std::move(item));
                 }
                 out.sections.push_back({section,coefficients,coefficient_count,first_section_mesh,out.meshes.size()});
                 section=descriptor;
@@ -2278,7 +2304,7 @@ class PartUvEvaluation {
         return uv_word(value.data());
     }
     const std::shared_ptr<UvOutput> &capture(unsigned mesh) const {
-        return captures_[plan_.meshes[mesh].capture];
+        return captures_[plan_.captures[mesh]];
     }
 public:
     PartUvEvaluation(const Part &part,UvMode mode,unsigned attributes)
@@ -2288,16 +2314,16 @@ public:
           captures_(large_captures_.empty() ? std::span(inline_captures_).first(plan_.capture_count) :
                                             std::span(large_captures_)) {}
     bool needs_capture(std::size_t mesh) const {
-        return plan_.meshes[mesh].capture!=UvPlan::no_capture;
+        return plan_.captures[mesh]!=UvPlan::no_capture;
     }
-    bool has_sample(std::size_t mesh) const {return plan_.meshes[mesh].phase.has_value();}
+    bool has_sample(std::size_t mesh) const {return plan_.has_sample(mesh);}
     std::shared_ptr<scene_source::WorldUvValue> sample(std::size_t mesh,std::uint64_t frame) const {
-        const auto &ref=*plan_.meshes[mesh].phase;
+        const auto &ref=*plan_.samples[mesh];
         const auto slot=uv_sample_address(part_.meshes[mesh].buffer);
         switch(ref.kind) {
         case UvSource::incoming:return binding.uv.sample(ref.first,frame);
         case UvSource::section_coefficient:return binding.uv.literal_value(slot,coefficient(ref));
-        case UvSource::authored_input:return binding.uv.authored_value(slot,part_.meshes[ref.index].input,ref.first);
+        case UvSource::authored_input:return binding.uv.authored_value(slot,part_.authored_input(ref.index),ref.first);
         case UvSource::output_header:return binding.uv.literal_value(slot,headers(part_.meshes[ref.index])[ref.first]);
         case UvSource::vertex:case UvSource::anchor:
             return UvBoundary::vertex_result(*capture(ref.index),ref.first,ref.kind==UvSource::anchor,frame);
@@ -2317,7 +2343,7 @@ public:
         vertex.frame=camera.sample;vertex.lifetime=part_.lifetime;vertex.instance=instance;
         vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
         vertex.visual=field_camera::visual_snapshot(camera);vertex.animation=std::move(animation);vertex.animation_joint=joint;
-        captures_[plan_.meshes[index].capture]=std::move(output);
+        captures_[plan_.captures[index]]=std::move(output);
     }
     void commit() const {
         for(const auto &[destination,count,ref]:plan_.transfers) {
@@ -2329,7 +2355,7 @@ public:
                 break;
             }
             case UvSource::authored_input:
-                binding.uv.authored_words(destination,count,part_.meshes[ref.index].input,ref.first);
+                binding.uv.authored_words(destination,count,part_.authored_input(ref.index),ref.first);
                 break;
             case UvSource::output_header: {
                 const auto values=headers(part_.meshes[ref.index]);
@@ -2430,7 +2456,7 @@ inline void draw(Cpu &c,unsigned state) {
             if(section.coefficient_count)parameters.bind_coefficients(coefficients);
             for(auto m=section.begin;m<section.end;++m) {
                 const auto &mesh=part->meshes[m];
-                if(mesh.input) {
+                if(mesh.input_words) {
                     uv.reset();
                     if(animation.has_sample(m)) {
                         flush_group();

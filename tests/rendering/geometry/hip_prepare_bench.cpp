@@ -53,12 +53,13 @@ int main(int argc,char **argv) try {
         const auto begin=cpu_now();
         const auto next=hip_scene::prepare_part(state,0);
         const auto prepared=cpu_now();meshes=next->meshes.size();
-        for(const auto &mesh:next->meshes) {
+        for(std::size_t m=0;m<meshes;++m) {
+            const auto &mesh=next->meshes[m];
             const auto &geometry=*mesh.source_geometry;
             const auto vertex=geometry.vertex(geometry.count-1);
             checksum=(checksum^bits(vertex.local[0]))*0x100000001b3ull;
             checksum+=bits(geometry.normal_rows().back().residual);
-            if(mesh.input)checksum+=mesh.input->at(mesh.input->size()-1)[0];
+            if(mesh.input_words)checksum+=next->authored_input(m)->at(mesh.input_words-1)[0];
         }
         const auto consumed=cpu_now();
         if(!i)cold_us=double(consumed-begin)/1000.;

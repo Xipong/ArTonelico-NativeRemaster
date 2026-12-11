@@ -422,11 +422,12 @@ void selected_uv_layout() {
     Part part;
     part.capacity=30;
     auto &mesh=part.meshes.emplace_back();
-    auto words=std::make_shared<UvWords>();
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->count=3;geometry->vertices.resize(3);
-    words->append({3,5},{0,0},geometry);
-    mesh.input=words;mesh.kind=5;mesh.source_geometry=mesh.geometry=geometry;
+    mesh.input_words=14;
+    mesh.count_word=3;
+    mesh.kind=5;
+    mesh.source_geometry=mesh.geometry=geometry;
     part.sections.push_back({0,0,2,0,1});
     const auto builds=[&] {
         unsigned count=0;
@@ -445,12 +446,16 @@ void selected_uv_layout() {
         require(sources[24]==UvSource::section_coefficient && sources[input]==UvSource::authored_input &&
                 sources[input+30]==UvSource::output_header && sources[input+34]==UvSource::vertex &&
                 sources[uv_input_base(!bank)]==UvSource::incoming && plan.reverse_side &&
-                bool(plan.meshes.at(0).phase)==(mode==UvMode::animated) && plan.capture_count==1,
+                plan.has_sample(0)==(mode==UvMode::animated) && plan.capture_count==1,
                 "selected source bank lost its own transfers, capture or phase");
         require(sources[118]==(mode==UvMode::anchor || mode==UvMode::marker ? UvSource::marker : UvSource::incoming) &&
                 sources[119]==(mode==UvMode::anchor ? UvSource::anchor : UvSource::incoming),
                 "UV marker or anchor crossed program ownership");
     }
+    require(!mesh.input,"UV planning constructed an unread input bank");
+    const auto words=part.authored_input(0);
+    require(words->size()==14 && words->at(0)==UvWord{3,5} && part.authored_input(0)==words,
+            "first actual UV read lost the bank header or its lease");
 }
 
 void lazy_shape_order() {
@@ -476,6 +481,17 @@ void lazy_shape_order() {
         {bits(3.f),0,0,bits(1.f)},{bits(2.f),0,0,bits(1.f)}};
     const OrderBounds forward{{bits(1.f),0,0,0},bounds};
     const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
+    OrderedPart single;
+    auto &face=single.sections.emplace_back();
+    face.vertices.resize(4);
+    face.authored_order={0,1,2,3};
+    face.triangles={{0,1,2}};
+    face.freeze_vertices(true);
+    single.resolve(std::make_shared<const OrderBuckets>(forward));
+    single.resolve(std::make_shared<const OrderBuckets>(
+        OrderBounds{reverse.row,OrderBounds::Endpoints{reverse.lower,reverse.upper}}));
+    require(single.revision==1 && !face.depth && face.order_indices()==*face.frozen->authored,
+            "camera change rebuilt a single fixed triangle and its tail");
     shape.update(forward);
     require(!shape.parts[0].applied_projection && !shape.parts[1].applied_projection &&
             !shape.parts[0].sections[0].depth,"projection sorted an unused part");

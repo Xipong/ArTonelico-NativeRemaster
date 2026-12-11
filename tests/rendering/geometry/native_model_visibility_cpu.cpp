@@ -1453,11 +1453,11 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
                     check(std::bit_cast<std::uint32_t>(before_prefix[row].blend[j])==std::bit_cast<std::uint32_t>(after_prefix[row].blend[j]),
                           "ordered Shape changed the normal blend dependency");
             }
-            check(bool(a.input)==bool(b.input),"ordered Shape changed Bank8 input ownership");
-            if(a.input) {
-                check(a.input->size()==b.input->size(),"ordered Shape changed Bank8 input extent");
-                for(unsigned word=0;word<a.input->size();++word)
-                    check(a.input->at(word)==b.input->at(word),"ordered Shape changed the Bank8 source inputs");
+            check(a.input_words==b.input_words,"ordered Shape changed Bank8 ownership or extent");
+            if(a.input_words) {
+                const auto &left=old.authored_input(i),&right=next.authored_input(i);
+                for(unsigned word=0;word<a.input_words;++word)
+                    check(left->at(word)==right->at(word),"ordered Shape changed the Bank8 source inputs");
             }
             vertices+=after.count;
         }
