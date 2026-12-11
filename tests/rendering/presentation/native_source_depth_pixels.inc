@@ -338,6 +338,52 @@ void demand(bool strict) {
     const auto retried=read_exact_planes(encoder,*failed_bank,w,h);
     need(retried==reference,"failed source recording lost the pending producer before a successful retry");
 
+    // A replacement may be refused before it records any attachment write.
+    // The source request reports its error, then another bank can still read
+    // the previously published shared depth without publishing it again.
+    for(unsigned mode=0;mode<3;++mode) {
+        auto producer=make_gen(w,h,w,h),replacement=make_gen(w,h,w,h,false);
+        replacement->depth_owner=producer->depth_owner;replacement->depth=producer->depth;
+        const auto published=recipe(2);
+        published->prepare_source();
+        encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,*producer,poison);clear(encoder,*replacement,poison);
+        submit(encoder);fence();
+        producer->defer_visual(published);
+        auto &overwrite=push_op(LOp::Draw,replacement.get());
+        overwrite.picture_layout=1;
+        overwrite.clear_depth=overwrite.surface_layout.depth=true;
+        overwrite.surface_layout.color=mode!=0;
+        if(mode==1)overwrite.clear_color=true;
+        else if(mode==2) {
+            overwrite.motion_clear=std::array<std::uint8_t,4>{18,52,86,93};
+            overwrite.overwrite_canvas_bank=true;
+        }
+        hw::scene_prepare();
+        encoder=at1VkBeginEncoding(g_device);
+        rejected_source_clear=encoder;
+        const auto before=rejected_source_clear_count;
+        bool refused=false;
+        try { hw::scene_encode(encoder,~0u); }
+        catch(const std::runtime_error &error) {
+            refused=std::string_view(error.what())==(mode==2 ?
+                "Cannot store uniform masked source clear" : "Cannot begin source clear");
+        }
+        rejected_source_clear=nullptr;
+        at1VkEncoderRelease(encoder);
+        hw::scene_submitted();
+        need(refused && rejected_source_clear_count==before+1,
+             "refuse exactly the requested physical source clear");
+        encoder=at1VkBeginEncoding(g_device);
+        materialize_shared_depth(encoder,*replacement->depth_owner);
+        const auto survived=read_exact_planes(encoder,*producer,w,h);
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            const auto at=y*w+x,z=raw(2,x,y);
+            need(survived.color[at]==rgba(2,x,y) && survived.exact[at]==z && survived.depth[at]==z*depth_unit,
+                 "a refused full clear withdrew another bank's unconsumed depth producer");
+        }
+    }
+
     std::puts("PASS independent source color/depth: last consumer, late colors and cancelled initialization preserve RGBA8/R32/D32");
 }
 } // namespace source_depth_test
