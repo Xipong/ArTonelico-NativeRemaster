@@ -549,9 +549,11 @@ unsafe fn inspect_adapter(
     require_api_version(properties.api_version, "device")?;
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut v13props = vk::PhysicalDeviceVulkan13Properties::default();
+    let mut float_controls = vk::PhysicalDeviceFloatControlsProperties::default();
     let mut properties2 = vk::PhysicalDeviceProperties2::default()
         .push(&mut driver)
-        .push(&mut v13props);
+        .push(&mut v13props)
+        .push(&mut float_controls);
     instance
         .raw
         .get_physical_device_properties2(physical, &mut properties2);
@@ -721,6 +723,8 @@ unsafe fn inspect_adapter(
     let mut features = Vec::new();
     for (supported, name) in [
         (dynamic_color_state, At1VkFeatureName_DynamicColorState),
+        (base.shader_int64 != 0 && float_controls.shader_rounding_mode_rte_float32 != 0,
+            At1VkFeatureName_ExactEffectProjection),
         (base.independent_blend != 0, At1VkFeatureName_IndependentBlend),
         (color_local_read.is_some(), At1VkFeatureName_OrderedColorAttachmentRead),
         (
@@ -921,6 +925,7 @@ unsafe fn open_device(
         .pipeline_statistics_query(supported.pipeline_statistics_query != 0 &&
             crate::pass_timing::requested().is_some() &&
             std::env::var_os("AT1_VK_PASS_INVOCATIONS").is_some_and(|v| v == "1"))
+        .shader_int64(adapter.has_feature(At1VkFeatureName_ExactEffectProjection))
         .independent_blend(supported.independent_blend != 0)
         .geometry_shader(supported.geometry_shader != 0)
         .dual_src_blend(supported.dual_src_blend != 0)

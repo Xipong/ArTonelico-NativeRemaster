@@ -327,6 +327,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("raster_map_local.frag", STOCK),
         shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", RASTER_PAIRED_INPUT),
     ]),
+    ("EffectProjection", &[
+        shader("vs_effect_camera", "effect_camera.vert", &[(0, 1, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")]),
+    ]),
     ("RasterUtility", &[
         shader("fs_field_capture", "field_capture.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),

@@ -39,6 +39,30 @@ inline EffectProjectedPoint quantize_effect_clip(const scene_source::Vector &cli
     return {std::uint32_t(x),std::uint32_t(y),std::uint32_t(std::int32_t(z)),clip[3],true};
 }
 
+// Exact truncation of the original binary64 reciprocal/product of two
+// normal binary32 operands. A nonintegral rational cannot cross an integer
+// boundary at these output magnitudes. At an integral rational the rounded
+// reciprocal can put the product one binary64 ULP below that integer.
+// Recover that case from the reciprocal remainder and halfway threshold.
+// This is also the portable reference for the integer shader implementation.
+inline std::uint32_t effect_ratio_code(float x,float w,unsigned fraction) noexcept {
+    const auto a=std::bit_cast<std::uint32_t>(std::abs(x));
+    const auto b=std::bit_cast<std::uint32_t>(w);
+    if(!a)return 0;
+    const auto shift=int(a>>23)-int(b>>23)+int(fraction);
+    if(shift<0)return 0;
+    const auto mx=(a&0x7fffffu)|0x800000u,mw=(b&0x7fffffu)|0x800000u;
+    const auto numerator=std::uint64_t(mx)<<shift;
+    auto q=std::uint32_t(numerator/mw);
+    if(q && numerator%mw==0) {
+        const auto rem=(((1ull<<52)%mw)<<24)%mw;
+        const auto exponent=31u-std::countl_zero(q);
+        const auto halfway=1ull<<(exponent+((q&(q-1)) ? 23u : 22u));
+        if(rem*2<mw && std::uint64_t(q)*rem>halfway)--q;
+    }
+    return q;
+}
+
 // A rational GPU key pair uses a common positive homogeneous weight for
 // each endpoint. Keep a full 32-bit weighted numerator instead of rounding
 // the projected endpoint to its authored 12.4 code before interpolation.
