@@ -127,7 +127,7 @@ pub(crate) struct Declarations {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{atomic::{AtomicUsize, Ordering}, Barrier};
 
     #[test]
     fn unrelated_native_creation_is_not_serialized_by_the_index() {
@@ -168,4 +168,36 @@ mod tests {
         assert!(weak.upgrade().is_none());
         assert_eq!(*index.get_or_create(7, || Ok(Arc::new(91))).unwrap(), 91);
     }
+    #[test]
+    fn interface_creation_is_per_key_and_failure_is_retryable() {
+        let cache = LiveDeclarations::<u32, u32>::default();
+        let calls = AtomicUsize::new(0);
+        let start = Barrier::new(12);
+        let values = std::thread::scope(|scope| {
+            (0..12).map(|_| scope.spawn(|| {
+                start.wait();
+                cache.get_or_create(7, || {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    // Creating an unrelated interface from a creator must not
+                    // encounter a held map lock or serialize behind this key.
+                    let other = cache.get_or_create(31, || Ok(Arc::new(31)))?;
+                    assert_eq!(*other, 31);
+                    Ok(Arc::new(7))
+                }).unwrap()
+            })).collect::<Vec<_>>().into_iter().map(|job| job.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(values.iter().all(|value| Arc::ptr_eq(value, &values[0])));
+        assert!(cache.get_or_create(99, || Err("transient allocation failure".into())).is_err());
+        assert_eq!(*cache.get_or_create(99, || Ok(Arc::new(99))).unwrap(), 99);
+
+        let expired = Arc::downgrade(&values[0]);
+        drop(values);
+        assert!(expired.upgrade().is_none());
+        let held = cache.get_or_create(7, || Ok(Arc::new(17))).unwrap();
+        for key in 100..400 { drop(cache.get_or_create(key, || Ok(Arc::new(key))).unwrap()); }
+        assert!(cache.0.lock().values.len() <= 64, "dead interfaces cannot accumulate indefinitely");
+        assert!(Arc::ptr_eq(&held, &cache.get_or_create(7, || panic!("a live interface was pruned")).unwrap()));
+    }
+
 }

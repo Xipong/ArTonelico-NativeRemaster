@@ -2,38 +2,6 @@ use super::*;
 use crate::commands::test_api::*;
 use std::sync::{atomic::AtomicUsize, Barrier};
 
-#[test]
-fn interface_creation_is_per_key_and_failure_is_retryable() {
-    let cache = InterfaceCache::<u32, u32>::default();
-    let calls = AtomicUsize::new(0);
-    let start = Barrier::new(12);
-    let values = std::thread::scope(|scope| {
-        (0..12).map(|_| scope.spawn(|| {
-            start.wait();
-            cache.acquire(7, || {
-                calls.fetch_add(1, Ordering::Relaxed);
-                // Creating an unrelated interface from a creator must not
-                // encounter a held map lock or serialize behind this key.
-                let other = cache.acquire(31, || Ok(Arc::new(31)))?;
-                assert_eq!(*other, 31);
-                Ok(Arc::new(7))
-            }).unwrap()
-        })).collect::<Vec<_>>().into_iter().map(|job| job.join().unwrap()).collect::<Vec<_>>()
-    });
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert!(values.iter().all(|value| Arc::ptr_eq(value, &values[0])));
-    assert!(cache.acquire(99, || Err("transient allocation failure".into())).is_err());
-    assert_eq!(*cache.acquire(99, || Ok(Arc::new(99))).unwrap(), 99);
-
-    let expired = Arc::downgrade(&values[0]);
-    drop(values);
-    assert!(expired.upgrade().is_none());
-    let held = cache.acquire(7, || Ok(Arc::new(17))).unwrap();
-    for key in 100..400 { drop(cache.acquire(key, || Ok(Arc::new(key))).unwrap()); }
-    assert!(cache.entries.lock().len() <= 64, "dead interfaces cannot accumulate indefinitely");
-    assert!(Arc::ptr_eq(&held, &cache.acquire(7, || panic!("a live interface was pruned")).unwrap()));
-}
-
 // Used by both native Vulkan baseline/readback tests. They exercise actual
 // descriptor binding after releasing all public layout/module handles and
 // check that the complete device retires, in both inline and module modes.
