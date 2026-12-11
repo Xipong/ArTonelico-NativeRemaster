@@ -86,7 +86,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::optional<std::array<std::uint8_t,3>> opening_rgb;
         std::size_t black_clear_prefix{};
         struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
-        std::vector<SpriteSpan> local_sprite_spans;
+        std::vector<SpriteSpan> local_sprite_spans,ordered_sprite_spans;
         bool bounded_writers{true},pixel_local_screen{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;

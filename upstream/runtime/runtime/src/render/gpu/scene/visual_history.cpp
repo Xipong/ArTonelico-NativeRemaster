@@ -506,7 +506,7 @@ void OwnedScene::prepare_source() const {
     }
     auto candidate=source_raster ? source_raster->plan : std::make_shared<Geometry>();
     if (source_raster) {
-        candidate->bounds.clear();candidate->local_sprite_spans.clear();
+        candidate->bounds.clear();candidate->local_sprite_spans.clear();candidate->ordered_sprite_spans.clear();
         candidate->screen_writes={};candidate->bounded_writers=true;
         candidate->metadata.reset();candidate->metadata_words.reset();
     }
@@ -649,24 +649,40 @@ void OwnedScene::prepare_source() const {
         });
         candidate->zero_depth_sprite_end=std::size_t(first_other-actions.begin());
         // A mixed scene can have a complete HUD sprite stack after World.
-        // Opaque and cutout sprites in the span use the same input-attachment
-        // program as its fractional readers and preserve their ordering.
-        for (std::size_t i=0,n=0;i<actions.size();) {
-            const auto first=i;
-            scene_snapshot_batch::Rect area{};
-            bool reads=false;
-            for (;i<actions.size();++i,++n) {
-                const auto *draw=std::get_if<Draw>(&actions[i]);
-                if (!draw || !(draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) || draw->self_source || !draw->texture ||
-                    (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
-                if (const auto box=candidate->bounds[n];box.area()) {
-                    area=scene_snapshot_batch::unite(area,box);
-                    reads|=draw->destination;
+        // Opaque, cutout and additive sprites keep their place among the
+        // fractional readers. Both in-place routes use the same source and
+        // per-draw destination admission; storage owns only RGB, never Z.
+        const auto plan_sprites=[&](auto &spans,bool storage) {
+            for (std::size_t i=0,n=0;i<actions.size();) {
+                const auto first=i;
+                scene_snapshot_batch::Rect area{};
+                bool reads=false;
+                for (;i<actions.size();++i,++n) {
+                    const auto *draw=std::get_if<Draw>(&actions[i]);
+                    if (!draw || !(draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) || draw->self_source || !draw->texture ||
+                        (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
+                    if (storage) {
+                        const auto &look=draw->run.look;
+                        const auto mode=setup_for(*draw)[51];
+                        if (!look.ct24_sprite || look.ct24_depth_sprite || look.zwrite || look.ztest || look.two_pass ||
+                            look.sloped_depth || look.hardware_z || look.live_exact_depth || look.reads_fork_alpha ||
+                            !look.native_compose || look.mask!=7) break;
+                        if (mode==3) {
+                            if (!look.blend || look.src!=kOne || look.dst!=kOne || look.op) break;
+                        } else if ((mode!=0 && mode!=2 && mode!=5) ||
+                                   (look.blend && (look.src!=kOne || look.dst!=kZero || look.op))) break;
+                    }
+                    if (const auto box=candidate->bounds[n];box.area()) {
+                        area=scene_snapshot_batch::unite(area,box);
+                        reads|=draw->destination;
+                    }
                 }
+                if (reads)spans.push_back({first,i,area});
+                if (i<actions.size()) { n+=std::holds_alternative<Draw>(actions[i]);++i; }
             }
-            if (reads)candidate->local_sprite_spans.push_back({first,i,area});
-            if (i<actions.size()) { n+=std::holds_alternative<Draw>(actions[i]);++i; }
-        }
+        };
+        plan_sprites(candidate->local_sprite_spans,false);
+        plan_sprites(candidate->ordered_sprite_spans,true);
         if(!source_raster && !candidate->fields.empty()) {
             // Only a frozen Screen prefix can precede a later pose. A field
             // wave spanning that frontier still needs its gathered fragments
