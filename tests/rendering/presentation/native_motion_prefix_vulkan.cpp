@@ -3364,6 +3364,8 @@ constexpr PixelFixture pixel_fixtures[]{
     {"hip-held-bench", [] { pc::hip_fade_bench(true, false, false); }},
     {"hip-visual-held-bench", [] { pc::hip_fade_bench(true, true, false); }},
     {"hip-visual-faded-prefix", [] { pc::hip_fade_bench(true, true, true); }},
+    {"hip-visual-sampled-held-bench", [] { pc::hip_fade_bench(true, true, false, true); }},
+    {"hip-visual-sampled-fade-bench", [] { pc::hip_fade_bench(false, true, false, true); }},
     {"field-bounds-bench", pc::field_bounds_bench},
     {"field-coverage-bench", [] { pc::field_coverage_bench(false, false); }},
     {"field-coverage-moving", [] { pc::field_coverage_bench(true, false); }},

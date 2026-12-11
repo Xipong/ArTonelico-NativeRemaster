@@ -4566,8 +4566,14 @@ void field_bounds_bench() {
 
 // A held HiP layer can be fully faded while an overlapping layer still
 // paints. Alternate visibility at publication to exercise material proof reuse.
-void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=false) {
+void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=false,bool sampled_models=false) {
+    struct HeldAnimation final : scene_source::WorldAnimation {
+        bool sample(std::int64_t,unsigned,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
+            world=normal=identity;return true;
+        }
+    };
     initialize(PSMCT24,512,384,0x3au);
+    const auto animation=sampled_models ? std::make_shared<HeldAnimation>() : nullptr;
     auto program=std::make_shared<scene_source::WorldModelState>();
     program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
     const auto clipped=std::make_shared<scene_source::WorldModelState>(*program);
@@ -4584,7 +4590,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=f
         auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
         for(auto &v:geometry->vertices)v.extra={128,128,128,128};
         item.source.resource|=1ull<<63;
-        item.source.geometry=geometry;item.source.program=program;
+        item.source.geometry=geometry;item.source.program=program;item.source.animation=animation;
         actors.push_back(std::move(item));
     }
     const auto display=visual ? make_gen(512,384,width,height) : nullptr;
