@@ -12,6 +12,8 @@
 | Выбор image/palette/mips | Повторное разрешение всех источников после любой публикации в реестре | [`Registry::observe`, `SourceReceipt` и `TextureViews`](../../../upstream/runtime/runtime/src/render/gpu/native_image_views.hpp) |
 | Текстурные данные | Разворачивание RGBA и пространственный анализ до первого реального потребителя; повторный анализ индексов при перекраске | [`texture_program::Pixels`](../../../upstream/runtime/runtime/src/render/gpu/native_texture_program.hpp), [`AtlasOpacity`](../../../upstream/runtime/runtime/src/render/gpu/native_texture_opacity.hpp), `TextureDecoder` |
 | HD и локализованное artwork | Получение нового shared owner неизменённого каталога на каждом материале; lookup заведомо неподходящей формы | [`PublishedLease::Observer`](../../../upstream/runtime/runtime/include/at1_published_lease.hpp), `at1::hd::Consumer` |
+| Боевые подписи | Получение publication lease и линейный поиск атласа при каждом обращении | [`battle_materials::SourceBindings`](../../../native/at1_battle_materials.hpp) с тремя выбранными атласами |
+| Видимость комнаты | Построение маски при неизменных численных границах камеры | [`RoomVisibility::sample`](../../../upstream/runtime/runtime/include/at1_room_visibility.hpp) конкретного неизменяемого room roster |
 | Объявления Vulkan | Создание одинаковых живых shader/layout/descriptor объектов разными потребителями | [`LiveDeclarations`](../../../upstream/runtime/engine/vulkan/src/pipeline/declarations.rs), [`BindingPlan`](../../../upstream/runtime/engine/vulkan/src/pipeline/bindings.rs) |
 | Запись Vulkan | Повторные bind и dynamic-state команды после окончания логической rendering scope | [`CommandState`](../../../upstream/runtime/engine/vulkan/src/commands/state.rs) конкретного command buffer |
 | Чтение установленного RPK | Разбор имени и повторный обход каждого закреплённого родителя при открытии члена | [`installed_file::Source`](../../../native/at1_installed_file_source.hpp) и Windows opener закреплённого корня |
@@ -70,6 +72,28 @@ Observer имеет одного вызывающего владельца; move
 Значение может пережить publisher; перед наблюдением нового publisher в памяти
 прежнего требуется `reset()`. Рабочий `source_catalog` имеет статическое время жизни.
 
+Боевые подписи используют такой же допуск публикации. Один проход каталога
+выбирает три оригинальных atlas с прежним правилом первого совпадения.
+Смена каталога перестраивает выбор, отсутствие atlas даёт пустой результат,
+а отзыв `battle_resource_served` освобождает текущую таблицу. Старые подписи
+сохраняют свой asset lease; допуск widget, UV и TEX0 остаётся живой проверкой.
+
+### Видимость комнаты
+
+`RoomVisibility` удерживает две последние неизменяемые маски. Ключ состоит
+ровно из численных плоскостей `RoomAperture`, читаемых классификатором:
+матрицы, viewport, widescreen scale и logical origin учитываются через эти
+плоскости. Номер публикации камеры и частота вывода не меняют геометрию.
+Одинаковые запросы authored и interpolated камеры могут чередоваться без
+повторного обхода дерева. Новая геометрия принадлежит другому room owner.
+
+Perspective, некорректная камера и неподходящий billboard по-прежнему
+отклоняются до поиска маски и сохраняют консервативный полный набор draw.
+Mutex защищает допуск и индекс при одновременных запросах. Нехватка памяти
+не публикует незавершённую маску; старые leases переживают вытеснение и room.
+
+### Установленный RPK
+
 RPK source сохраняет допуск, каталог и подготовленный opener. Каждый запрос
 владеет своим leaf handle. Проверки identity, изменения файла и текущего пути
 сохраняются, включая запись через Linux/WSL. После положительного допуска fixed local NTFS
@@ -104,6 +128,8 @@ Device индексирует живые объявления слабыми с�
 | Pixel programs | 32 MiB cache hold; charge заранее включает возможные tile sets; большие живые leases допустимы отдельно |
 | Decoded GPU textures | Cache hold 96 MiB, либо 256 MiB для discrete adapter; live leases могут пережить вытеснение |
 | HD selections и memo | 64 выбранных override; по 2048 записей в native memo и pixel-digest memo |
+| Боевые atlas | Три alias lease на текущий каталог; отзыв допуска освобождает таблицу |
+| Видимость комнаты | Две маски по числу placements, плюс фиксированные ключи; старые recording leases учитываются отдельно |
 | Vulkan declarations | Слабые записи; очистка мёртвых после 64 успешных созданий, живые владельцы определяют количество ресурсов |
 
 В слабых индексах Texture/palette и support удаляются истёкшие записи.
@@ -125,6 +151,8 @@ Alpha, TEXA/AEM, palette coverage, scissor, mip, depth/blend и color masks
 | TextureViews | `requests`, `reused`, `resolved`, `source_reads`, `palette_builds` |
 | TextureDecoder | `scanned_texels`, `expanded_texels`, `programs`, `program_hits`, `support_texels`, `support_planes`, `support_hits`, `retained_program_bytes` |
 | HD | `[native-hd] source_observations`, `source_acquisitions`, `source_shape_filtered`, `pixel_digest_scans` |
+| Battle sources | `SourceBindings::Work`: `requests`, `publications`, `catalog_scans`, `asset_checks`, `reused` |
+| Room visibility | `sample_work()`: `requests`, `reused`, `materialized`; попадание не строит массив и не обходит дерево |
 | Vulkan recorder | `at1VkEncoderGetWorkCounts`: state requests/commands, material requests/commands, descriptor sets и native bind calls |
 | Vulkan descriptor | `at1VkDescriptorSetLayoutGetWorkCounts`: `requests`, `reused`, `materializations`, `failures`, `nativeUpdates` |
 | RPK open | `[rpk-open] relative_attempts`, `relative_opened`, `unsupported`, `rejected` показывают фактически выбранный маршрут |
@@ -160,6 +188,35 @@ DIMX показывает цену удержания и поиска при о�
 дифференциальное обновление сохраняет уже упакованную матрицу.
 Три раунда показывают заметный разброс. Микрозамер не измеряет всю игру,
 переход в бой или FPS RX 6800 XT.
+
+## Измерение подготовки видимости
+
+В [CSV](room-visibility-benchmark.csv) сохранены все 18 измерений для
+[CPU-стенда](../../../tests/rendering/geometry/room_visibility_benchmark.cpp):
+4096 placements, 16 384 запросов, три раунда с чередующимся порядком.
+Использованы GCC 14.2.0, `-std=c++20 -O2 -Wall -Wextra -Werror -pthread`,
+process CPU time. Построение общего spatial index прогревается до замера.
+Baseline компилируется с заголовком `at1_room_visibility.hpp` из `c3913495`;
+кандидат использует текущий заголовок и `-DRETAINED`. Остальной код стенда
+и входные данные одинаковы, контрольные суммы совпали во всех парах.
+
+| Камера | Baseline, ms | Retained, ms | Построено масок кандидатом, включая прогрев |
+|---|---:|---:|---:|
+| Неизменные плоскости, новые publication IDs | 100.614 | 0.848 | 1 |
+| Чередование двух apertures | 105.520 | 0.940 | 2 |
+| Постоянно новый pan, 4096 вариантов | 101.698 | 92.962 | 16 384 |
+
+Здесь измерена только подготовка видимости. В третьем сценарии обход дерева
+сохраняется на каждом новом запросе, а shared owner и поиск добавляют работу.
+Его разброс составил 94.011–133.002 ms у baseline и 91.298–106.895 ms у
+кандидата; эти данные не подтверждают ускорение самого холодного обхода.
+Проверка lifecycle отдельно включает 8193 обращения с одной компиляцией,
+смену viewport/origin/scale, нехватку памяти, вытеснение и concurrent readers.
+
+Для боевых подписей fixture выполняет 86 016 повторных обращений через
+production entry point и сравнивает каждый результат с прежним поиском.
+Baseline выполняет 1 892 352 проверок asset; после допуска новой таблицы
+повторные обращения выполняют ноль проверок asset и ноль проходов каталога.
 
 ## Воспроизводимые проверки
 
@@ -217,10 +274,12 @@ AT1_UI_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 CXX=g++ python3 -m pytest -q \
 | Material + HUD, итоговый прогон | 4 теста прошли |
 | Начальный core-прогон | 7 прошли, 5 завершились ошибкой LeakSanitizer под ptrace; те же 5 binaries прошли с `detect_leaks=0` |
 | Пакет ресурсов | `native slice archive transform receipt mismatch: audio` воспроизведён и на неизменённом `ac5eaaa8`; это существующий отказ package gate |
-| Windows | Cross-compilation проверяется отдельно; реальное исполнение Windows fixtures и runtime CI ожидаются |
+| Windows на `c3913495` | Production source compile и реальное исполнение relative-source fixture прошли в [CI](https://github.com/Xipong/ArTonelico-NativeRemaster/actions/runs/48691376463/job/149667346301) |
+| Runtime CI на `c3913495` | Все семь выполняемых jobs прошли, включая source-only acceptance и финальные World/HiP/Field pixels; шесть full-scope jobs пропущены настроенным smoke scope |
 
-Начальный строгий sanitizer gate остаётся с описанным ограничением:
+Начальный локальный sanitizer gate имеет описанное ограничение ptrace:
 повтор с отключённым leak detector проверяет ASan/UBSan, но не утечки LSan.
+Полный source-only gate на `c3913495` прошёл в обычном CI-окружении.
 Прохождение CPU/pixel fixtures не заменяет PLAYER-прогон на целевом драйвере.
 Для оценки перехода в бой сохраните одинаковые ввод, разрешение, язык,
 art/audio и состояние pipeline cache, затем отдельно сравните допуск ресурсов,
