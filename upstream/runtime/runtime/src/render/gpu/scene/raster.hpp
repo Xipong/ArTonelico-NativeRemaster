@@ -224,6 +224,8 @@ struct Gpu {
     At1VkPipelineLayout local_color_pl{},covered_field_pl{};
     At1VkShaderModule covered_field_module{};
     At1VkShaderModule local_color_module{},local_screen_module{};
+    At1VkDescriptorSetLayout sprite_ordered_layout{};
+    At1VkRenderPipeline sprite_ordered_pipeline{};
     At1VkShaderModule map_local_module{};
     At1VkDescriptorSetLayout fork_alpha_layout = nullptr;
     At1VkPipelineLayout fork_alpha_pl = nullptr;
@@ -464,9 +466,10 @@ public:
 // compiler join. No startup handles or callable work escape into a game frame.
 struct FixedRasterInputs {
     At1VkShaderModule ordered{}, signed_color{};
-    At1VkPipelineLayout map_layout{};
+    At1VkPipelineLayout map_layout{},sprite_layout{};
     At1VkShaderModule map_shader{}; // borrowed from ordered or g_gpu.map_local_module
     ~FixedRasterInputs() {
+        if (sprite_layout) at1VkPipelineLayoutRelease(sprite_layout);
         if (map_layout) at1VkPipelineLayoutRelease(map_layout);
         if (signed_color) at1VkShaderModuleRelease(signed_color);
         if (ordered) at1VkShaderModuleRelease(ordered);

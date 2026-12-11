@@ -256,6 +256,10 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs);
 
 void map_materials(const FixedRasterInputs &inputs, PipelineUse use);
 
+void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs);
+
+void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use);
+
 bool scene_init(Context &ctx);
 
 void scene_reset_work();

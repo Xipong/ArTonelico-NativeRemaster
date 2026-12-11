@@ -254,6 +254,35 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
         inputs.signed_color=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor);
 }
 
+void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs) {
+    if (!g_native_color_state || !inputs.ordered) return;
+    // CT24 Screen spans only need their live color; they neither sample nor
+    // publish integer depth and do not inherit the World target layout.
+    auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    color.binding=6; color.visibility=At1VkShaderStage_Fragment;
+    color.type=At1VkDescriptor_StorageImage;
+    const auto target=make_layout(ctx,{color});
+    if (!target) return;
+    inputs.sprite_layout=make_raster_layout(ctx,{g_gpu.render_layout,target});
+    if (!inputs.sprite_layout) {
+        at1VkDescriptorSetLayoutRelease(target);
+        return;
+    }
+    g_gpu.sprite_ordered_layout=target;
+}
+
+void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use) {
+    if (!inputs.sprite_layout) return;
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    fragment.module=inputs.ordered;fragment.entryPoint=sv("fs_ct24_ordered");
+    auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
+    depth.format=At1VkTextureFormat_Depth32Float;
+    depth.depthWriteEnabled=AT1_VK_FALSE;depth.depthCompare=At1VkCompareFunction_Always;
+    auto desc=raster_descriptor(inputs.sprite_layout,"vs_ct24_sprite",{&screen_stream,1},fragment,&depth);
+    desc.label=sv("native CT24 ordered sprite span");
+    g_gpu.sprite_ordered_pipeline=raster_material(desc,{},use);
+}
+
 void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     if (!g_gpu.map_ordered_target_layout) return;
     const bool local=g_gpu.map_ordered_local;
