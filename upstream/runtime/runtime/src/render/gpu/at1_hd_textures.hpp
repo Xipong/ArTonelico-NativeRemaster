@@ -191,9 +191,11 @@ private:
     struct Payload {
         BlockPayload blocks;
         std::vector<Cached *> users;
+        std::uint64_t digest{}, used{};
+        Payload *older{}, *newer{};
+        bool startup_resident = false;
         void reserve_user();
-        bool evictable(std::uint64_t used_through) const;
-        std::uint64_t last_used() const;
+        bool evictable() const;
     };
     using PayloadIndex = std::unordered_multimap<std::uint64_t,std::weak_ptr<Payload>>;
     struct Cached {
@@ -201,9 +203,7 @@ private:
         std::shared_ptr<Payload> payload;
         std::size_t user_index{}; // position in payload->users while attached
         const std::string *key = nullptr;
-        std::uint64_t used = 0;
         bool pending = false;
-        bool startup_resident = false;
         // Zero + no image is a persistent intake refusal; nonzero is transient
         // pin pressure, retried when ownership permits admission, without I/O
         // while pressure persists. Neither state certifies GPU residency.
@@ -303,6 +303,11 @@ private:
     OverrideResolver overrides_;
     std::unordered_map<std::string,Cached> cache_;
     PayloadIndex payloads_;
+    // Recency belongs to the entire byte group. An access through any alias
+    // refreshes every name. Permanently pinned startup groups never join.
+    Payload *oldest_{}, *newest_{};
+    void unlink(Payload &) noexcept;
+    void touch(Payload &) noexcept;
     std::uint64_t payload_revision_ = 0;
     std::unique_ptr<Worker> worker_;
     std::shared_ptr<const at1::resources::SourceCatalog> source_catalog_;
@@ -334,7 +339,7 @@ private:
     std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
         const ps2::renderer::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);
     static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
-    static std::shared_ptr<Payload> retain_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
+    static std::shared_ptr<Payload> create_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
     static void attach_payload(Cached &, std::shared_ptr<Payload>, std::shared_ptr<Image>);
     bool can_fit(std::size_t bytes, std::uint64_t used_through = ~std::uint64_t{}) const;
     bool finish_intake(Cached &, const OverrideSource &, Intake);

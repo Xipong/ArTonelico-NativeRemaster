@@ -14,10 +14,25 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <random>
 #include <thread>
 
 using namespace ps2::renderer::queue;
+
+namespace {
+thread_local std::size_t *count_allocations{};
+}
+void *operator new(std::size_t size) {
+    if(count_allocations)++*count_allocations;
+    if(auto *p=std::malloc(size ? size : 1))return p;
+    throw std::bad_alloc{};
+}
+void *operator new[](std::size_t size) {return ::operator new(size);}
+[[gnu::noinline]] void operator delete(void *p) noexcept {std::free(p);}
+void operator delete[](void *p) noexcept {::operator delete(p);}
+void operator delete(void *p,std::size_t) noexcept {::operator delete(p);}
+void operator delete[](void *p,std::size_t) noexcept {::operator delete(p);}
 
 namespace {
 
@@ -294,6 +309,49 @@ void check_refused_prepared_operand() {
     if(!ring.empty())std::abort();
 }
 
+// A short stream whose consumer keeps up should not keep allocating
+// transport storage. Construction of the actual source is outside the probe.
+void check_steady_transport() {
+    struct OwnedPicture final : Ring::Picture {
+        std::shared_ptr<unsigned> owner;
+        OwnedPicture(unsigned frame,std::shared_ptr<unsigned> value)
+            :Picture(frame,0),owner(std::move(value)) {}
+    };
+    using Lease=std::shared_ptr<unsigned>;
+    Ring ring;
+    ring.start(128,true);
+    auto owner=std::make_shared<unsigned>();
+    std::array<std::uint8_t,Message::max_payload> bytes{};
+    std::size_t allocations{};
+    for(unsigned frame=0;frame<4352;++frame) {
+        auto picture=std::make_unique<OwnedPicture>(frame,owner);
+        if(frame>=256)count_allocations=&allocations;
+        ring.hold();
+        for(unsigned n=0;n<16;++n) {
+            bytes.back()=pattern(frame,n);
+            ring.prepare_operand<Lease>()=owner;
+            ring.post({kWorldScene,frame,n,bytes});
+        }
+        ring.seal(std::move(picture));
+        Header header;
+        const std::uint8_t *payload;
+        for(unsigned n=0;n<16;++n) {
+            if(!ring.peek(header,payload) || header.type!=kWorldScene ||
+               header.arg0!=frame || header.arg1!=n || header.bytes!=bytes.size() ||
+               payload[bytes.size()-1]!=pattern(frame,n) || ring.front_operand<Lease>()!=owner)
+                std::abort();
+            ring.pop();
+        }
+        if(!ring.peek(header,payload) || header.type!=kPresent || header.arg0!=frame ||
+           owner.use_count()!=2)std::abort();
+        ring.pop();
+        if(owner.use_count()!=1 || !ring.empty())std::abort();
+        count_allocations=nullptr;
+    }
+    std::printf("steady transport: 65536 commands and 4096 seals, %zu allocations after warmup\n",allocations);
+    if(allocations)std::abort();
+}
+
 void check_sparse_operand_lifetimes() {
     struct Operand {
         std::shared_ptr<unsigned> value;
@@ -526,6 +584,7 @@ int main() {
     check_source_frontier();
     check_elastic_frontier();
     check_refused_prepared_operand();
+    check_steady_transport();
     check_sparse_operand_lifetimes();
     check_mixed_operand_types();
     check_retyped_operands();

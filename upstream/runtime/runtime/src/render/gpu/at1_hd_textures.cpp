@@ -285,7 +285,7 @@ struct Consumer::Intake {
     std::shared_ptr<Image> image;
     std::exception_ptr error;
     std::size_t bytes = 0;
-    std::uint64_t read_bytes = 0;
+    std::uint64_t read_bytes = 0, digest = 0;
 
     template<class Admit>
     static Intake read(const OverrideSource &source, const Admit &admit) {
@@ -338,6 +338,9 @@ struct Consumer::Intake {
             image->blocks = std::move(blocks);
             image->source = source;
             image->art_profile = read_art_profile(source, *image);
+            // Keep the full payload scan with intake, off the publication
+            // thread for streamed HD. Exact comparisons still decide sharing.
+            result.digest = XXH3_64bits(image->blocks.data(),result.bytes);
             result.image = std::move(image);
         } catch (...) {
             result.error = std::current_exception();
@@ -349,16 +352,27 @@ struct Consumer::Intake {
 void Consumer::Payload::reserve_user() {
     if (users.size()==users.capacity()) users.reserve(std::max<std::size_t>(1,users.size()*2));
 }
-bool Consumer::Payload::evictable(std::uint64_t used_through) const {
-    return !users.empty() && std::all_of(users.begin(),users.end(),[&](const Cached *entry) {
-        return entry->image && !entry->startup_resident && entry->image.use_count()==1 &&
-               entry->used<=used_through;
+bool Consumer::Payload::evictable() const {
+    return std::all_of(users.begin(),users.end(),[](const Cached *entry) {
+        return entry->image.use_count()==1;
     });
 }
-std::uint64_t Consumer::Payload::last_used() const {
-    std::uint64_t result=0;
-    for (const auto *entry:users) result=std::max(result,entry->used);
-    return result;
+void Consumer::unlink(Payload &payload) noexcept {
+    if (payload.older) payload.older->newer=payload.newer;
+    else oldest_=payload.newer;
+    if (payload.newer) payload.newer->older=payload.older;
+    else newest_=payload.older;
+    payload.older=payload.newer=nullptr;
+}
+void Consumer::touch(Payload &payload) noexcept {
+    if (payload.startup_resident) return;
+    payload.used=++clock_;
+    if (newest_==&payload) return;
+    if (payload.newer) unlink(payload);
+    payload.older=newest_;
+    if (newest_) newest_->newer=&payload;
+    else oldest_=&payload;
+    newest_=&payload;
 }
 std::shared_ptr<Consumer::Payload> Consumer::matching_payload(const PayloadIndex &payloads, const BlockPayload &blocks,
                                                             std::uint64_t digest) {
@@ -367,10 +381,10 @@ std::shared_ptr<Consumer::Payload> Consumer::matching_payload(const PayloadIndex
         if (auto payload=it->second.lock(); payload && payload->blocks==blocks) return payload;
     return {};
 }
-std::shared_ptr<Consumer::Payload> Consumer::retain_payload(PayloadIndex &payloads, const BlockPayload &blocks,
+std::shared_ptr<Consumer::Payload> Consumer::create_payload(PayloadIndex &payloads, const BlockPayload &blocks,
                                                           std::uint64_t digest) {
-    if (auto payload=matching_payload(payloads,blocks,digest)) return payload;
     auto payload=std::make_shared<Payload>();
+    payload->digest=digest;
     payload->blocks=blocks;
     // Reserve the first membership before publication. A failed allocation
     // must not leave an expired weak node in the index between admissions.
@@ -489,6 +503,7 @@ Consumer::~Consumer() = default;
 void Consumer::configure(const std::string &root, const std::string &locale_root,
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
+    oldest_=newest_=nullptr;
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); payloads_.clear(); ++payload_revision_;
     selected_overrides_={}; native_memo_.clear(); stats_={}; locale_extra_=0;
     previous_frame_clock_=frame_clock_=clock_;
@@ -556,11 +571,13 @@ void Consumer::prepare_localization() {
             auto &cached=it->second;
             cached.key=&it->first;
             const auto &blocks=intake.image->blocks;
-            auto payload=retain_payload(payloads,blocks,XXH3_64bits(blocks.data(),blocks.size()*4));
-            payload->reserve_user();
-            if (payload->users.empty()) bytes+=intake.bytes;
+            auto payload=matching_payload(payloads,blocks,intake.digest);
+            if (!payload) {
+                payload=create_payload(payloads,blocks,intake.digest);
+                payload->startup_resident=true;
+                bytes+=intake.bytes;
+            } else payload->reserve_user();
             attach_payload(cached,std::move(payload),std::move(intake.image));
-            cached.startup_resident = true;
         }
     } catch (const std::bad_alloc &) {
         if (installed) throw;
@@ -595,8 +612,10 @@ void Consumer::publish_ready(std::uint64_t intervals) {
             const auto bytes = job->intake.image ? job->intake.bytes : 0;
             if (!finish_intake(entry, job->source, std::move(job->intake)))
                 cache_.erase(it);
-            else if (entry.image)
+            else if (entry.image) {
+                touch(*entry.payload);
                 ++stats_.streamed;
+            }
             remaining -= std::min(remaining, bytes);
         }
         if (frame_requested_) {
@@ -1055,7 +1074,7 @@ std::shared_ptr<const Image> Consumer::lookup_resolved(const OverrideSource &fil
             ++stats_.cache_pressure; ++stats_.reject; return {};
         }
     }
-    it->second.used=++clock_;
+    if (it->second.payload) touch(*it->second.payload);
     // A pending optional image can still use the certified original snapshot.
     // An unavailable selected image rejects snapshot admission.
     if (refused) *refused=!it->second.image && !it->second.pending;
@@ -1088,8 +1107,7 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
         return true;
     }
     std::shared_ptr<Payload> payload;
-    const auto digest=intake.image ? XXH3_64bits(intake.image->blocks.data(),n) : 0;
-    if (intake.image) payload=matching_payload(payloads_,intake.image->blocks,digest);
+    if (intake.image) payload=matching_payload(payloads_,intake.image->blocks,intake.digest);
     if (!intake.image || (!payload && !can_fit(n,used_through))) {
         entry.waiting_for_bytes=n;
         entry.waiting_payload_revision=payload_revision_;
@@ -1098,8 +1116,8 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     }
     const bool fresh=!payload;
     try {
-        if (!payload) payload=retain_payload(payloads_,intake.image->blocks,digest);
-        payload->reserve_user();
+        if (fresh) payload=create_payload(payloads_,intake.image->blocks,intake.digest);
+        else payload->reserve_user();
     } catch (const std::bad_alloc &) {
         ++stats_.cache_pressure; ++stats_.reject;
         return false;
@@ -1107,20 +1125,19 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     // Publish only a fully validated image. The worker cannot evict anything,
     // and arrivals cannot displace the source frame's visible working set
     // merely because its payload has already been copied into a GPU arena.
+    auto *next=oldest_;
     while (fresh && stats_.cachebytes-locale_extra_ > budget_-n) {
-        std::shared_ptr<Payload> victim;
-        auto victim_index=payloads_.end();
-        for (auto it=payloads_.begin();it!=payloads_.end();++it) {
-            if (auto candidate=it->second.lock(); candidate && candidate->evictable(used_through) &&
-                (!victim || candidate->last_used()<victim->last_used())) {
-                victim=std::move(candidate);
-                victim_index=it;
-            }
-        }
-        require(bool(victim),"HD cache ownership changed during admission");
-        // The whole payload group is retired together. Erase exactly its
-        // index node, not all colliding digests or unrelated residents.
-        payloads_.erase(victim_index);
+        // can_fit already proved this prefix sufficient. Visit each pinned
+        // group only once even when one large DDS displaces many small ones.
+        while (next && !next->evictable()) next=next->newer;
+        require(next && next->used<=used_through,"HD cache ownership changed during admission");
+        const auto victim=next->users.back()->payload;
+        next=victim->newer;
+        unlink(*victim);
+        const auto [first,last]=payloads_.equal_range(victim->digest);
+        const auto index=std::find_if(first,last,[&](const auto &node){return node.second.lock()==victim;});
+        require(index!=last,"HD payload index lost a resident group");
+        payloads_.erase(index);
         stats_.cachebytes-=victim->blocks.size()*4;
         while (!victim->users.empty()) {
             const auto it=cache_.find(*victim->users.back()->key);
@@ -1131,7 +1148,6 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     }
     if (fresh) { stats_.cachebytes+=n; ++payload_revision_; }
     attach_payload(entry,std::move(payload),std::move(intake.image));
-    entry.used=++clock_;
     ++stats_.load;
     if (stats_.load<=16)
         std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u format=%s layer=%s\n",source.key.c_str(),entry.image->width,entry.image->height,
@@ -1250,9 +1266,8 @@ bool Consumer::can_fit(std::size_t bytes,std::uint64_t used_through) const {
     const auto allowed=budget_-bytes;
     if (accounted<=allowed) return true;
     auto needed=accounted-allowed;
-    for (const auto &[digest,weak]:payloads_) {
-        (void)digest;
-        if (auto payload=weak.lock(); payload && payload->evictable(used_through)) {
+    for (auto *payload=oldest_;payload && payload->used<=used_through;payload=payload->newer) {
+        if (payload->evictable()) {
             const auto reclaimed=payload->blocks.size()*4;
             if (reclaimed>=needed) return true;
             needed-=reclaimed;
