@@ -112,6 +112,11 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environme
     require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
     return {{text("PS2_MASTER_VOLUME"),volume},{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer},{text("PS2_AUDIO_DEVICE"),device}};
 }
+template<class Char>
+inline std::optional<int> frame_latency(const std::basic_string<Char> &text) {
+    if(text.size()!=1 || text.front()<Char('0') || text.front()>Char('8'))return std::nullopt;
+    return int(text.front()-Char('0'));
+}
 // Canonical advanced presentation configuration, shared by native launcher/GUI.
 // Auto adds no override: the backend keeps its supported-mode/default policy.
 template<class Char>
@@ -123,7 +128,7 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> presentation_en
     const auto mode=read("present_mode","auto"),latency=read("frame_latency","0");
     require(mode==text("auto")||mode==text("fifo")||mode==text("mailbox")||mode==text("immediate")||mode==text("relaxed"),
             "present_mode must be auto, fifo, mailbox, immediate or relaxed");
-    require(latency.size()==1&&latency[0]>=Char('0')&&latency[0]<=Char('8'),"frame_latency must be 0..8 (0 = auto)");
+    require(frame_latency(latency).has_value(),"frame_latency must be 0..8 (0 = auto)");
     std::map<Text,Text> environment;
     if(mode!=text("auto"))environment[text("PS2_PRESENT_MODE")]=mode;
     if(latency!=text("0"))environment[text("PS2_FRAME_LATENCY")]=latency;

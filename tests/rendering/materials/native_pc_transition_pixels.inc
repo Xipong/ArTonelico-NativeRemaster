@@ -23,8 +23,9 @@ void queue_image_layer(const Recipe &item,const std::shared_ptr<const ::at1::hd:
     draw.object=item.source;
     const auto &state=item.state;
     const auto &context=state.ctx[0];
-    gpu::make_setup(state,draw.object.prim,draw.setup.data(),&context);
-    gpu::make_mip(state,draw.object.prim,draw.mipmaps.data(),&context);
+    const auto &program=gpu::compiled_material(state,draw.object.prim,&context);
+    draw.setup=program.setup;
+    draw.mipmaps=program.mip;
     draw.xy_offset={unsigned(context.xyoffset&65535u),unsigned(context.xyoffset>>32)&65535u};
     draw.color_resource=context.native_color;draw.depth_resource=context.native_depth;
     draw.width=context.native_width;draw.height=context.native_height;

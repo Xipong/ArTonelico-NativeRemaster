@@ -853,6 +853,34 @@ void payload_eviction(const Path &root) {
     check(!get(next),"different payload bypassed the shared group's live pins");
 
     check(equivalent(get(f.c),retry) && !get(next),"repeated pressure changed an available alias or admitted unrelated bytes");
+
+    // One large admission must skip a pinned oldest group and reclaim four
+    // colder groups before the two names of the most recently sampled bytes.
+    Fixture batch(root/"batch");
+    Source d(4),e(5),g(6),other_name(7),large(8);
+    save(batch.hd/(d.key(keys)+".dds"),dds(0x14));
+    save(batch.hd/(e.key(keys)+".dds"),dds(0x15));
+    save(batch.hd/(g.key(keys)+".dds"),dds(0x16));
+    save(batch.hd/(other_name.key(keys)+".dds"),dds(0x12));
+    save(batch.hd/(large.key(keys)+".dds"),dds(0x17,8));
+    Consumer groups(6*base);
+    groups.configure(batch.hd.string());
+    auto pinned=selected(groups,batch.a);
+    check(pinned && pinned->blocks[0]==0x11,"batch pin missing");
+    for (auto *source:{&batch.b,&other_name,&batch.c,&d,&e,&g})
+        check(bool(selected(groups,*source)),"batch warmup failed");
+    verify(groups,other_name,0x12,OverrideLayer::user_hd);
+    const auto full=selected(groups,large);
+    check(full && full->blocks[0]==0x17 && groups.stats().evict==4,"incorrect batch eviction");
+    const auto reads=groups.stats().dds_read_bytes;
+    verify(groups,batch.a,0x11,OverrideLayer::user_hd);
+    verify(groups,batch.b,0x12,OverrideLayer::user_hd);
+    verify(groups,other_name,0x12,OverrideLayer::user_hd);
+    check(groups.stats().dds_read_bytes==reads,"admission evicted a pinned or recently sampled alias");
+    bounded(groups,6*base);
+    pinned.reset();
+    verify(groups,batch.c,0x13,OverrideLayer::user_hd);
+    check(groups.stats().evict==5,"oldest group did not retire after releasing the pin");
 }
 void background(const Path &root) {
     using namespace std::chrono_literals;

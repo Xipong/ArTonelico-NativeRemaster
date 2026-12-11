@@ -54,7 +54,7 @@ public:
 // allocating a pixel buffer. The painter below has no role/anchor decisions.
 inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, int x16, int y16,
                          ui_coordinates::source::Rect clip, native_ui::LabelRaster raster,
-                         native_ui::LabelLayout &out, int fixed_cell16=0, bool transparent=false,
+                         native_ui::LabelLayout &out, int fixed_cell16=0,
                          bool *speaker_width_exceeded=nullptr, bool fit_speaker=false, int speaker_em=0) {
     namespace source = ui_coordinates::source;
     constexpr int unit=native_ui::label_font_units;
@@ -69,7 +69,6 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
         clip.left<0 || clip.top<0 || clip.right>source::width || clip.bottom>source::height ||
         clip.left>=clip.right || clip.top>=clip.bottom || x16<0 || x16>=source::width*16 ||
         y16<0 || y16>=source::height*16) return false;
-    if (transparent) { out={};return true; }
     native_ui::LabelLayout next;
     unsigned count=0;
     int pen=0,min_x=unit*source::width,min_y=unit*source::height,max_x=0,max_y=0;
@@ -103,7 +102,7 @@ inline bool layout_label(std::u32string_view text, native_ui::LabelRole role, in
                 const int ink_room=(clip.right-clip.left-2)*unit;
                 const int estimate=ink_room*style.cell/(max_x-min_x);
                 for(int em=std::min(style.cell-1,estimate);em>0;--em)
-                    if(layout_label(text,role,x16,y16,clip,raster,out,0,false,nullptr,false,em))return true;
+                    if(layout_label(text,role,x16,y16,clip,raster,out,0,nullptr,false,em))return true;
             }
             if(speaker_width_exceeded)*speaker_width_exceeded=true;
             return false;
@@ -142,7 +141,7 @@ inline bool make_label_ink(std::u32string_view text,native_ui::LabelRole role,in
     namespace ui=native_ui;
     namespace source=ui_coordinates::source;
     ui::LabelLayout layout;
-    if(rgb>0xffffff || !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16,false,speaker_width_exceeded,fit_speaker))return false;
+    if(rgb>0xffffff || !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16,speaker_width_exceeded,fit_speaker))return false;
     if(!layout.count){out={};return true;}
     auto b=layout.bounds;
     const bool speaker=role==ui::LabelRole::speaker_name;
@@ -180,122 +179,38 @@ inline bool make_label_ink(std::u32string_view text,native_ui::LabelRole role,in
     out=std::move(next);return true;
 }
 
-inline bool paint_label(std::u32string_view text, native_ui::LabelRole role, int x16, int y16, ui_coordinates::source::Rect clip,
-                        std::uint32_t rgb, unsigned opacity, native_ui::LabelRaster raster, native_ui::Canvas &out, int fixed_cell16=0) {
-    namespace source=ui_coordinates::source;
-    constexpr int scale=native_ui::label_raster_density, sample=native_ui::label_font_units/scale;
-    native_ui::LabelLayout layout;
-    if (rgb>0xffffff || opacity>128 ||
-        !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16,!opacity)) return false;
-    if (!layout.count) { out={};return true; }
-    const auto b=layout.bounds;
-    native_ui::Canvas next{b.left,b.top,unsigned(b.right-b.left),unsigned(b.bottom-b.top),{},scale};
-    const auto stride=next.width*scale;
-    next.rgba.resize(std::size_t(stride)*next.height*scale);
-    for (unsigned i=0;i<layout.count;++i) {
-        const auto &p=layout.glyphs[i];
-        const auto &b=p.glyph.ink;
-        const int gx=p.x,gy=p.y;
-        const auto first=[&](int start,int edge) {return int(source::ceil_div(start+edge*layout.cell-sample/2,sample));};
-        for (int row=first(gy,b.y0);row<first(gy,b.y1);++row) {
-            const int sy=(row*sample+sample/2-gy)/layout.cell;
-            for (int col=first(gx,b.x0);col<first(gx,b.x1);++col) {
-                const int sx=(col*sample+sample/2-gx)/layout.cell;
-                const auto a=((*p.glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
-                auto &pixel=next.rgba[row*stride+col];
-                pixel=std::max(pixel,a?rgb|(((a*opacity+7)/15)<<24):0u);
-            }
-        }
-    }
-    out=std::move(next);
-    return true;
-}
-
-// One source-bound name plate: keep the authentic 1px white ring and the
-// TIM-derived fill, then fade the complete ink once. The undilated fill is
-// the ordinary high-outline label canvas. Do not grow the authored header.
-inline bool outline_name(native_ui::Canvas &out, ui_coordinates::source::Rect clip, unsigned opacity) {
-    constexpr int radius=1, scale=4;
-    if(!valid(out) || out.raster_scale!=scale || out.glyph_mode || out.ink || opacity>128 ||
-       out.x-radius<clip.left || out.y-radius<clip.top ||
-       out.x+int(out.width)+radius>clip.right || out.y+int(out.height)+radius>clip.bottom) return false;
-    native_ui::Canvas next{out.x-radius,out.y-radius,out.width+2*radius,out.height+2*radius,{},scale};
-    const int stride=int(next.width)*scale, old_stride=int(out.width)*scale;
-    const int old_rows=int(out.height)*scale;
-    next.rgba.resize(std::size_t(stride)*next.height*scale);
-    if(!valid(next)) return false;
-    for(int y=0;y<old_rows;++y) for(int x=0;x<old_stride;++x) {
-        const auto fill=out.rgba[y*old_stride+x];
-        if(!(fill>>24)) continue;
-        for(int dy=0;dy<=2;++dy) for(int dx=0;dx<=2;++dx) {
-            auto &sample=next.rgba[(y+dy*scale)*stride+x+dx*scale];
-            sample=std::max(sample,(fill&0xff000000u)|0x00ffffffu);
-        }
-    }
-    for(int y=0;y<int(next.height)*scale;++y) for(int x=0;x<stride;++x) {
-        auto &sample=next.rgba[y*stride+x];
-        const unsigned bound=sample>>24;
-        if(!bound) continue;
-        const int sx=x-scale,sy=y-scale;
-        const auto fill=sx>=0 && sx<old_stride && sy>=0 && sy<old_rows ? out.rgba[sy*old_stride+sx] : 0;
-        const unsigned a=fill>>24;
-        // The outline owns the outer coverage; colour occupies the fraction
-        // of that coverage measured by the undilated glyph stencil.
-        unsigned rgb=0;
-        for(unsigned shift=0;shift<24;shift+=8)
-            rgb|=(((fill>>shift&255)*a+255*(bound-a)+bound/2)/bound)<<shift;
-        const auto alpha=(bound*opacity+64)/128;
-        sample=alpha ? rgb|(alpha<<24) : 0;
-    }
-    out=std::move(next);
-    return true;
-}
-
 // All glyphs/metrics and bounds are checked before publication. Never silently
 // clip a missing glyph or overflowing label into a successful native page.
 inline bool line(std::u32string_view text, int x, int y, native_ui::Raster raster, std::vector<native_ui::Quad> &out) {
     constexpr int width=native_ui::max_canvas_width, height=native_ui::max_canvas_height;
     if (!raster || text.size()>60 || x<0 || x>width || y<0 || y>height-14) return false;
-    std::vector<native_ui::Quad> next;
+
     // Keep the pen in 1/24 logical pixels. Rounding every 24px-font advance
     // separately at 14px accumulates a half-pixel error per glyph and makes
     // otherwise fitting PC labels drift into adjacent controls or refuse.
     // Keep each absolute origin exact through alignment and atlas transport;
     // only the renderer quantizes to its sample lattice. Retain the existing
     // minimum one-pixel advance contract.
-    int pen = 0;
-    for (auto scalar : text) {
-        native_ui::Glyph glyph;
-        const int origin = x*24 + pen;
-        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || origin > (width - 14)*24) return false;
-        native_ui::Quad quad{0,y,14,glyph};position24(quad,origin);
-        next.push_back(std::move(quad));
-        pen += std::max(24, glyph.advance * 14);
-    }
-    out.insert(out.end(), next.begin(), next.end());
-    return true;
-}
-inline bool paint(std::span<const native_ui::Quad> quads, unsigned opacity, native_ui::Canvas &out) {
-    if (!valid(out) || out.glyph_mode || out.ink || opacity > 128 || quads.size() > 540) return false;
-    for (const auto &q : quads)
-        if (!valid_quad(q,out.width,out.height)) return false;
-    std::fill(out.rgba.begin(), out.rgba.end(), 0);
-    // CPU oracle samples the selected immutable 24px or 96px source.
-    // Source metrics remain logical; raster density never changes anchors.
-    const int scale = int(out.raster_scale);
-    for (const auto &q : quads) {
-        const int side = q.glyph.high ? 96 : 24;
-        const auto *tile = q.glyph.high ? q.glyph.high->data() : q.glyph.alpha4.data();
-        const auto first=ui_coordinates::source::ceil_div(origin24(q)*scale,24);
-        const auto last=ui_coordinates::source::ceil_div(right24(q)*scale,24);
-        for (int y=0;y<q.size*scale;++y) for (auto x=first;x<last;++x) {
-            const auto sx=(x*24-origin24(q)*scale)*side/(q.size*24*scale);
-            const auto sy=y*side/(q.size*scale);
-            const auto a=((tile[sy*(side/2)+sx/2]>>((sx&1)*4))&15)*opacity/15;
-            auto &pixel=out.rgba[(q.y*scale+y)*(out.width*scale)+x];
-            // Match the atlas renderer's max-coverage rule for overlapping ink.
-            if (a>(pixel>>24)) pixel=0x00ffffffu|(a<<24);
+    const auto start=out.size();
+    if(text.size()>out.max_size()-start)return false;
+    out.resize(start+text.size());
+    try {
+        int pen = 0;
+        for(std::size_t i=0;i<text.size();++i) {
+            auto &quad=out[start+i];
+            const int origin=x*24+pen;
+            if(!raster(text[i],quad.glyph) || quad.glyph.advance<=0 || quad.glyph.advance>24 ||
+               origin>(width-14)*24) {
+                out.resize(start);
+                return false;
+            }
+            quad.y=y;
+            position24(quad,origin);
+            pen+=std::max(24,quad.glyph.advance*14);
         }
+    } catch(...) {
+        out.resize(start);
+        throw;
     }
     return true;
 }

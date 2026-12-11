@@ -67,7 +67,7 @@ enum class Operation : std::uint8_t { add,subtract,reverse_subtract };
 enum class Premultiply : std::uint8_t { none,weight,inverse_weight,floor_product,ceil_product };
 enum class DepthCompare : std::uint8_t { always,greater_equal,greater };
 enum class AlphaCompare : std::uint8_t { never,always,less,less_equal,equal,greater_equal,greater,not_equal };
-enum class Gate : std::uint8_t { all,passed,failed,color_or_depth,all_filtered };
+enum class Gate : std::uint8_t { all,passed,failed,color_or_depth };
 
 enum class TextureOpacity : std::uint8_t { vertex,modulate,replace,highlight };
 
@@ -316,7 +316,14 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     if (raster.partial_mask&writable) return effect(Effect::channel_bits);
     if (flags&128u) return effect(Effect::destination_test);
     if (raster.scanline_mask) return effect(Effect::scanline_mask);
-    if ((flags&(8u|1024u))==(8u|1024u)) return effect(Effect::per_pixel_blend);
+    if ((flags&(8u|1024u))==(8u|1024u)) {
+        // PABE selects the RGB equation only. ZB_ONLY and raw alpha
+        // writes have no destination color dependency. Keep the original
+        // discrete texture taps if sampled opacity reaches the framebuffer.
+        if (writable&7u) return effect(Effect::per_pixel_blend);
+        if ((writable&8u) && raster.texture_opacity!=TextureOpacity::vertex)
+            result.exact_texel_filter=true;
+    }
     if (!(flags&2048u) && (writable&7u)) return effect(Effect::color_wrap);
 
     if ((flags&8u) && (writable&7u)) {
@@ -405,7 +412,8 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     // exact texture filtering used by the original gated shader.
     if (count==2 && fail==3 && !write_depth && !proof.dual_source && result.uses_alpha_factor() && (color_mask&8u)) {
         result.passes[0]={Gate::passed,8,false,true};
-        result.passes[1]={Gate::all_filtered,coverage_passes[1].color_mask};
+        result.passes[1]={Gate::all,coverage_passes[1].color_mask};
+        result.exact_texel_filter=true;
         result.pass_count=2;
         return result;
     }

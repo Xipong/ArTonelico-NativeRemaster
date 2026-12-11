@@ -130,9 +130,30 @@ void native_display_resource_pixels() {
             value.color_resource=binding.color;value.depth_resource=binding.depth;
             value.width=value.height=value.logical_w=value.logical_h=16;
             value.x_scale=1;value.scale=1;
-            value.color.assign(256,0x123456);value.integer.assign(256,0);value.depth.assign(256,0);
+            value.color.assign(256,0x123456);
+            if(binding.color!=sibling.color) {
+                value.integer.assign(256,0);value.depth.assign(256,0);
+            }
         }
-        hw::scene_restore_surface_values(std::move(checkpoint));
+        hw::scene_restore_surface_values(checkpoint);
+        const auto original=hw::scene_saved_surface(first.color);
+        need(original && hw::scene_saved_surface(sibling.color).depth==original.depth,
+             "checkpoint siblings share the first depth payload");
+        const auto reject=[&](auto bad) {
+            try { hw::scene_restore_surface_values(std::move(bad)); }
+            catch(const std::runtime_error &) {
+                const auto current=hw::scene_saved_surface(first.color);
+                return current.color==original.color && current.depth==original.depth;
+            }
+            return false;
+        };
+        auto invalid=checkpoint;
+        invalid[1].depth.assign(256,1);
+        need(reject(std::move(invalid)),"a second Z payload must not replace the live checkpoint");
+        invalid=checkpoint;invalid[0].integer.pop_back();
+        need(reject(std::move(invalid)),"a truncated raw plane must not replace the live checkpoint");
+        checkpoint[1].color_resource=first.color;
+        need(reject(std::move(checkpoint)),"a repeated color must not replace the live checkpoint");
         hw::scene_surface_owner(sibling.color,survivor);
         const auto retained_depth=hw::scene_saved_surface(sibling.color).depth;
         expired.reset();
@@ -229,13 +250,14 @@ void native_display_resource_pixels() {
         state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24);
         state.ctx[0].test=0x30000;
         state.ctx[0].scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
-        gpu::make_setup(state,state.prim,material.raster.data());
-        fixture_data::LegacyScenePrimitive rectangle{};
-        rectangle[1]=1;rectangle[3]=(width-1)|((height-1)<<16);
-        rectangle[6]=std::bit_cast<unsigned>(float(width));rectangle[7]=std::bit_cast<unsigned>(float(height));
-        rectangle[11]=255u<<8;rectangle[13]=rgba;
-        rectangle[20]=std::bit_cast<unsigned>(1.f);rectangle[24]=z;
-        const auto primitive=fixture_data::scene_primitive(rectangle);
+        material.raster.words=gpu::compiled_material(state,state.prim).setup;
+        ScenePrimitive primitive{};
+        primitive.geometry=ScenePrimitive::Rectangle{{0.f,0.f},{float(width),float(height)}};
+        primitive.bounds={0,0,width-1,height-1};
+        primitive.fog[1]=255;
+        primitive.rgba[1]=rgba;
+        primitive.stq[1][2]=1.f;
+        primitive.depth=z;
         SceneBatch draw{};
         draw.primitives={&primitive,1};draw.materials={&material,1};
         draw.width=width;draw.height=height;draw.color_format=PSMCT24;draw.depth_format=PSMZ16S;
@@ -277,21 +299,19 @@ void native_display_resource_pixels() {
         // The source is selected exclusively by its object. These unused
         // legacy fields name neither native color's historical placement.
         state.ctx[0].tex0=0x70ull|(1ull<<14)|(1ull<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
-        gpu::make_setup(state,state.prim,material.raster.data());
-        std::vector<fixture_data::LegacyScenePrimitive> rectangles(samples.size());
+        material.raster.words=gpu::compiled_material(state,state.prim).setup;
+        std::vector<ScenePrimitive> primitives(samples.size());
         for(unsigned i=0;i<samples.size();++i) {
-            const auto &p=samples[i];auto &r=rectangles[i];
-            r[1]=1;r[2]=p.x|(p.y<<16);r[3]=(p.x+p.w-1)|((p.y+p.h-1)<<16);
-            for(unsigned axis=0;axis<2;++axis) {
-                r[4+axis]=std::bit_cast<unsigned>(float(axis?p.y:p.x));
-                r[6+axis]=std::bit_cast<unsigned>(float(axis?p.h:p.w));
-                r[15+axis]=std::bit_cast<unsigned>(float((axis?p.v:p.u)*16+8));
-                r[18+axis]=std::bit_cast<unsigned>(float(((axis?p.v:p.u)+(axis?p.h:p.w))*16+8));
-            }
-            r[11]=255u<<8;r[13]=0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
+            const auto &p=samples[i];
+            auto &r=primitives[i];
+            r.geometry=ScenePrimitive::Rectangle{{float(p.x),float(p.y)},{float(p.w),float(p.h)}};
+            r.bounds={std::uint16_t(p.x),std::uint16_t(p.y),std::uint16_t(p.x+p.w-1),std::uint16_t(p.y+p.h-1)};
+            r.stq[0]={float(p.u*16+8),float(p.v*16+8),0.f};
+            r.stq[1]={float((p.u+p.w)*16+8),float((p.v+p.h)*16+8),1.f};
+            r.fog[1]=255;
+            r.rgba[1]=0x80808080u;
         }
         material.surface=resources->colors[source].value;
-        const auto primitives=fixture_data::scene_primitives(rectangles);
         SceneBatch draw{};
         draw.primitives=primitives;
         draw.materials={&material,1};draw.width=width;draw.height=height;draw.color_format=PSMCT24;

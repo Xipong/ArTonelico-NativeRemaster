@@ -2,9 +2,23 @@
 
 #include "native_image_resources.hpp"
 #include "native_pc_material.hpp"
-#include <list>
+#include <map>
 
 namespace ps2::renderer::gpu::hw::texture_program {
+
+// Only the key can survive between admissions because lookups may erase a
+// stale entry. Within this bounded sweep, erasing a node preserves its successor.
+template<class Map,class Retire>
+void prune_expired(Map &entries,typename Map::key_type &cursor,Retire retire) {
+    if(entries.empty())return;
+    auto it=entries.upper_bound(cursor);
+    for(auto left=std::min<std::size_t>(8,entries.size());left;--left) {
+        if(it==entries.end())it=entries.begin();
+        if(left==1)cursor=it->first;
+        if(retire(it->second))it=entries.erase(it);
+        else ++it;
+    }
+}
 
 // These sets describe source indices, independently of the colors selected by
 // a material. Recoloring a TIM does not change its crop or texel arrangement.
@@ -260,16 +274,21 @@ public:
             if(!map.palette || map.palette->available<count || !map.palette->valid.includes(used_))
                 throw std::runtime_error("Incomplete native image palette");
             result.alpha={255,0,true};
-            result.uniform_rgb_texel=map.palette->rgba[first_];
-            unsigned bits=0;
-            used_.each([&](unsigned i) {
+            const auto first=map.palette->rgba[first_];
+            unsigned bits=0,difference=0;
+            const auto include=[&](unsigned i) {
                 const auto value=map.palette->rgba[i],alpha=value>>24;
                 result.alpha.minimum=std::min(result.alpha.minimum,alpha);
                 result.alpha.maximum=std::max(result.alpha.maximum,alpha);
                 bits|=alpha;
-                if(result.uniform_rgb_texel && ((value^*result.uniform_rgb_texel)&0xffffffu))
-                    result.uniform_rgb_texel.reset();
-            });
+                difference|=value^first;
+            };
+            // Consecutive colors need no bit scan when the image uses every
+            // index. Sparse crops still inspect only their own palette entries.
+            if(count==256 && std::ranges::all_of(used_.words,[](auto word){return word==UINT64_MAX;})) {
+                for(unsigned i=0;i<256;++i)include(i);
+            } else used_.each(include);
+            if(!(difference&0xffffffu))result.uniform_rgb_texel=first;
             result.binary=(bits&127u)==0;
         } else {
             result.alpha=direct_alpha_;
@@ -380,15 +399,6 @@ class Cache {
         }
         entry.retained=program;retained_bytes_+=entry.charge;append(entry);
     }
-    void prune() {
-        const auto count=std::min<std::size_t>(8,entries_.size());
-        for(std::size_t i=0;i<count && !entries_.empty();++i) {
-            auto it=entries_.upper_bound(cursor_);
-            if(it==entries_.end())it=entries_.begin();
-            cursor_=it->first;
-            if(it->second.live.expired())entries_.erase(it);
-        }
-    }
 public:
     struct Work {std::uint64_t scanned_texels,programs,hits;std::size_t retained_bytes;};
     Work work() const noexcept {return {scanned_texels_,builds_,hits_,retained_bytes_};}
@@ -408,7 +418,7 @@ public:
             }
             entries_.erase(prior);
         }
-        prune();
+        prune_expired(entries_,cursor_,[](const Entry &entry){return entry.live.expired();});
         auto program=std::make_shared<Pixels>(image,width,height);
         scanned_texels_+=std::uint64_t(width)*height;++builds_;
         auto &entry=entries_.try_emplace(key).first->second;

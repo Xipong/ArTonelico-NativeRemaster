@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+from types import MappingProxyType
 
 from aot_stage import ELF_VMA_BIAS, file_hashes, plain_path, read_inputs, retail_elf_binding, sha
 
@@ -10,7 +11,6 @@ from aot_stage import ELF_VMA_BIAS, file_hashes, plain_path, read_inputs, retail
 GENERATED_STAGES = ('fastboot', 'text', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer',
                     'controller', 'card', 'movie_file', 'ui_text', 'name_text', 'audio', 'texture_label', 'save_backgrounds',
                     'widescreen', 'menu_keyboard', 'fmv')
-PLANNED_STAGES = (*GENERATED_STAGES, 'resource', 'authored_effect', 'screen')
 PLAN_SOURCES = ('tools/native_plan.py', 'tools/native_input_plan.py', 'tools/native_service_plan.py',
                 'tools/native_ui_plan.py', 'tools/native_audio_plan.py', 'tools/native_visual_plan.py', 'tools/native_resource_plan.py', 'tools/native_field_plan.py', 'tools/native_battle_plan.py',
                 'tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 'tools/native_screen_plan.py', 'tools/native_effect_plan.py')
@@ -245,19 +245,24 @@ def plan_for(modes, image, *, stages):
                                 for region in plan.feature_ranges}
         records[mode] = record
     encoded = plan.encode()
+    plan_digest = sha(encoded)
     for record in records.values():
-        record['plan_sha256'] = sha(encoded)
+        record['plan_sha256'] = plan_digest
     return encoded, records, plan.assets
 
 
 def generate_native(modes, original, provenance, elf, translator, entries, *, stages, run=None, cache=None):
     """Replay the admitted producer with a native plan; raw stays an independent oracle."""
     plan, receipts, assets = plan_for(modes, plain_path(elf).read_bytes(), stages=stages)
+    instrumenter = sha(Path(__file__).read_bytes())
     for receipt in receipts.values():
         receipt['translator_sha256'] = provenance['inputs']['translator']
-        receipt['instrumenter_sha256'] = sha(Path(__file__).read_bytes())
-    return _translation(original, provenance, elf, translator, entries, plan=plan,
-                        receipts=receipts, assets=assets, run=run, cache=cache)
+        receipt['instrumenter_sha256'] = instrumenter
+    # The same decoder plan can target changed C++ consumers. Only the
+    # emitted files are reusable. Bind them to this run's source witnesses.
+    files, _ = _translation(original, provenance, elf, translator, entries, plan=plan,
+                            assets=assets, run=run, cache=cache)
+    return files, receipts
 
 
 def verify_raw(original, provenance, elf, translator, entries, *, run=None, cache=None):
@@ -265,7 +270,7 @@ def verify_raw(original, provenance, elf, translator, entries, *, run=None, cach
     return _translation(original, provenance, elf, translator, entries, run=run, cache=cache)[1]
 
 
-def _translation(original, provenance, elf, translator, entries, *, plan=None, receipts=None,
+def _translation(original, provenance, elf, translator, entries, *, plan=None,
                  assets=None, run=None, cache=None):
     if (provenance.get('format') != 'at1-raw-ee-translation-v1' or
             provenance.get('files') != file_hashes(original)):
@@ -323,7 +328,7 @@ def _translation(original, provenance, elf, translator, entries, *, plan=None, r
             raise ValueError('native generation unit inventory differs from raw translation')
         if assets.keys() & emitted.keys() or any(Path(name).name != name or not name.endswith('.hpp') for name in assets):
             raise ValueError('native asset inventory conflicts with translation')
-        return {**original, **emitted, **assets}, receipts
+        return MappingProxyType({**original, **emitted, **assets}), {}
 
     result = produce() if cache is None else cache.run(mode, original, produce,
         producer={'inputs': inputs, 'environment': environment, 'plan': sha(plan) if plan is not None else None,

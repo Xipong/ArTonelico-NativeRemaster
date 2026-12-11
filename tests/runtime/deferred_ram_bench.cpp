@@ -53,12 +53,16 @@ double nanoseconds() {
 int main(int argc,char **argv) {
     if(argc!=2) {
         std::fprintf(stderr,"usage: %s empty|outside|between|same-page|callback|"
-            "callback-gap|two-gaps|two-callback-gaps|tile-republish|tile-overwrite|tile-hit|bank-hit\n",argv[0]);
+            "callback-gap|two-gaps|two-callback-gaps|tile-republish|dual-republish|tile-overwrite|tile-hit|bank-hit\n",argv[0]);
         return 1;
     }
     const std::string_view mode=argv[1];
     const auto pixels=std::make_shared<Pixels>();
-    if(mode=="tile-republish") {
+    if(mode=="tile-republish" || mode=="dual-republish") {
+        // A still-pending old capture bank survives replacement of the
+        // current tile. Neither publication should read either bank.
+        const bool dual=mode=="dual-republish";
+        if(dual)publish_device_ram(last,b::rgb_bytes,pixels);
         auto other=std::make_shared<Pixels>();
         other->value=0x5a;
         constexpr unsigned runs=131072;
@@ -69,8 +73,9 @@ int main(int argc,char **argv) {
         // The materialization is outside the publication timer, but verifies
         // that the final publication owns the range and no old source was read.
         if(pixels->reads || other->reads || ld32(first)!=0x5a5a5a5au ||
-           other->reads!=1 || deferred_ram::pending.load())return 2;
-        std::printf("tile-republish %.3f ns/publication reads=%u\n",elapsed/runs,other->reads);
+           other->reads!=1 || deferred_ram::pending.load()!=dual)return 2;
+        if(dual && (ld32(last)!=0xa5a5a5a5u || pixels->reads!=1 || deferred_ram::pending.load()))return 3;
+        std::printf("%s %.3f ns/publication reads=%u\n",argv[1],elapsed/runs,other->reads+pixels->reads);
         return 0;
     }
     if(mode=="tile-overwrite" || mode=="tile-hit" || mode=="bank-hit") {

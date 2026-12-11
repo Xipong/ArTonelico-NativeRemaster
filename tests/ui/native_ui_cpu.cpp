@@ -1,4 +1,4 @@
-#include "../../native/at1_text_renderer.hpp"
+#include "../native_ink_reference.hpp"
 // Native geometry/alpha and exact hardware-boundary admission, no game/GPU.
 #include "at1_native_ui.hpp"
 #include <array>
@@ -45,12 +45,12 @@ int main() {
     check(!at1::text_renderer::line(std::u32string(2,char32_t(2)),625,6,proportional,fractional) && fractional.size()==count);
     Canvas canvas{179, 52, 432, 268, std::vector<std::uint32_t>(432 * 268)};
     check(canvas.raster_scale == 1); // existing aggregate layout/default unchanged
-    check(valid(canvas) && at1::text_renderer::paint(quads, 128, canvas));
+    check(valid(canvas) && ink_reference::paint(quads, 128, canvas));
     check(canvas.rgba[6 * 432 + 12] == 0);
     check(canvas.rgba[6 * 432 + 13] == 0x80ffffff);
-    check(at1::text_renderer::paint(quads, 0, canvas));
+    check(ink_reference::paint(quads, 0, canvas));
     check(std::all_of(canvas.rgba.begin(), canvas.rgba.end(), [](auto p) { return p == 0; }));
-    check(at1::text_renderer::paint(quads, 64, canvas));
+    check(ink_reference::paint(quads, 64, canvas));
     check(canvas.rgba[6 * 432 + 13] == 0x40ffffff);
     const auto snapshot = canvas.rgba;
     // Whole-canvas byte oracle for the pre-density 24px -> 14px path.
@@ -63,13 +63,13 @@ int main() {
     }
     check(snapshot == legacy);
     auto invalid = quads; invalid[0].size = 25;
-    check(!at1::text_renderer::paint(invalid, 128, canvas) && canvas.rgba == snapshot);
-    check(!at1::text_renderer::paint(quads, 129, canvas) && canvas.rgba == snapshot);
+    check(!ink_reference::paint(invalid, 128, canvas) && canvas.rgba == snapshot);
+    check(!ink_reference::paint(quads, 129, canvas) && canvas.rgba == snapshot);
     for (int extreme : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
         invalid = quads; invalid[0].x = extreme;
-        check(!at1::text_renderer::paint(invalid, 64, canvas) && canvas.rgba == snapshot);
+        check(!ink_reference::paint(invalid, 64, canvas) && canvas.rgba == snapshot);
         invalid = quads; invalid[0].y = extreme;
-        check(!at1::text_renderer::paint(invalid, 64, canvas) && canvas.rgba == snapshot);
+        check(!ink_reference::paint(invalid, 64, canvas) && canvas.rgba == snapshot);
     }
     check(blend(0, 0xdeadbeef) == 0xdeadbeef);
     check(blend(0x80ffffff, 0x12408020) == 0x80ffffff);
@@ -88,10 +88,10 @@ int main() {
         Canvas dense{0, 0, 432, 268, std::vector<std::uint32_t>(432 * 268 * density * density), density};
         check(valid(dense)); // PC page keeps its existing logical area/density
         check(!target.refusal(dense));
-        check(at1::text_renderer::paint(quads, 64, dense));
+        check(ink_reference::paint(quads, 64, dense));
         check(dense.rgba[(6 * density) * (432 * density) + 13 * density] == 0x40ffffff);
         const auto saved = dense.rgba;
-        check(!at1::text_renderer::paint(invalid, 64, dense) && dense.rgba == saved);
+        check(!ink_reference::paint(invalid, 64, dense) && dense.rgba == saved);
         dense.rgba.back() = 0x81000000;
         check(target.refusal(dense)!=nullptr);
         dense.rgba.back() = 0;
@@ -102,7 +102,7 @@ int main() {
         auto bad = canvas; bad.raster_scale = density;
         const auto pixels = bad.rgba;
         check(!valid(bad));
-        check(!at1::text_renderer::paint(quads, 128, bad) && bad.rgba == pixels);
+        check(!ink_reference::paint(quads, 128, bad) && bad.rgba == pixels);
         check(target.refusal(bad)!=nullptr);
     }
     for (unsigned axis = 0; axis < 4; ++axis) {

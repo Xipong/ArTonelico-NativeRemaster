@@ -189,7 +189,6 @@ extern At1VkRenderPipeline g_native_size_blit;
 extern At1VkRenderPipeline g_area_blit;
 extern At1VkSampler g_blit_sampler;
 extern At1VkBuffer g_blit_params;
-extern bool g_pc_scene;
 extern At1VkDescriptorSetLayout g_blit_layout;
 
 // Kept private to the source FIFO until every command preceding its seal is
@@ -526,17 +525,11 @@ namespace ps2::renderer::gpu::detail::post {
 
 void write_picture_uniform(const native_video::BlitParams &params);
 
-void run(Job &j);
-
-bool try_idle();
-
-void drain();
-
 // The sole producer has already admitted a credit for this encoder.
 
 Job &slot();
 
-void submit_visual(At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual);
+void submit_visual(Job &job,At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual);
 
 } // namespace ps2::renderer::gpu::detail::post
 
@@ -588,17 +581,32 @@ extern SourceStage source_stage;
 
 std::uint32_t mip_top_of(const std::uint32_t *mip);
 
+At1VkDescriptorSetLayout create_window_layout();
+extern at1::ui_canvas::Hud g_hud_builder;
+
+// Commit a complete composed canvas; do not re-enter authored-base admission.
+// Input was encoded by window_ui::encode or the incremental HUD owner.
+bool stage_window_packet(at1::window_ui::Packet);
+
+std::shared_ptr<const owned_image::Palette> native_palette_view(
+        const std::shared_ptr<const owned_image::Image> &image,const scene_source::PaletteSource &source);
+
+owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::uint32_t *mip,scene_source::ImageSource source,
+                                           const scene_source::PaletteSource &palette_source,
+                                           std::span<const scene_source::ImageSource> mip_sources);
+
+void collect_display();
+At1VkBuffer make_optional_overlay_buffer(std::uint64_t size,At1VkBufferUsage usage);
+extern std::unique_ptr<::at1::vulkan::UploadStream> visual_uploads;
+#ifdef _WIN32
+extern bool g_save_vulkan_pipeline_cache;
+#endif
+
 } // namespace ps2::renderer::gpu::detail
 
 namespace ps2::renderer::gpu {
 
 using namespace detail;
-
-extern bool initialized;
-
-bool prepare_surface(const WindowTarget &target);
-
-bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
 class SurfaceCapabilities {
     At1VkSurfaceCapabilities value_ = AT1_VK_SURFACE_CAPABILITIES_INIT;
@@ -613,46 +621,6 @@ public:
     std::span<const At1VkPresentMode> modes() const {return {value_.presentModes,value_.presentModeCount};}
     At1VkTextureUsage usages() const {return value_.usages;}
 };
-
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
-
-At1VkDescriptorSetLayout create_window_layout();
-extern at1::ui_canvas::Hud g_hud_builder;
-
-// Commit a complete composed canvas; do not re-enter authored-base admission.
-// Input was encoded by window_ui::encode or the incremental HUD owner.
-bool stage_window_packet(at1::window_ui::Packet);
-
-void reset_native_images();
-
-std::shared_ptr<const owned_image::Palette> native_palette_view(
-        const std::shared_ptr<const owned_image::Image> &image,const scene_source::PaletteSource &source);
-
-owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::uint32_t *mip,scene_source::ImageSource source,
-                                           const scene_source::PaletteSource &palette_source,
-                                           std::span<const scene_source::ImageSource> mip_sources);
-
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
-
-void wait_idle();
-
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
-
-void collect_display();
-
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
 
 void collect_surface_replacement();
 
@@ -670,41 +638,11 @@ bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int per
 
 bool prepare_surface(const WindowTarget &target);
 
-bool has_surface();
-
 // Timeout only means the image or frame slot was still busy. The next
 // acquisition can reuse the same swapchain, even after repeated timeouts.
 
 void note_acquire(unsigned status, double ms);
 
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu::detail {
-
-bool scene_audit_includes(std::uint64_t frame);
-
-At1VkBuffer make_optional_overlay_buffer(std::uint64_t size,At1VkBufferUsage usage);
-
-bool prepare_overlay_resources(std::uint64_t bytes);
-
-} // namespace ps2::renderer::gpu::detail
-
-namespace ps2::renderer::gpu {
-
-using namespace detail;
-
 void release_surface_programs(SurfacePrograms &program);
 
-void suspend_presentation();
-
-void stop_presentation();
-
 } // namespace ps2::renderer::gpu
-
-#ifdef _WIN32
-namespace ps2::renderer::gpu::detail { extern bool g_save_vulkan_pipeline_cache; }
-#endif
-
-namespace ps2::renderer::gpu::detail {
-extern std::unique_ptr<::at1::vulkan::UploadStream> visual_uploads;
-}

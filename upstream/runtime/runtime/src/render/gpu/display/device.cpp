@@ -34,11 +34,7 @@ std::uint32_t g_scale = 1;
 
 int g_render_percent = 0;
 
-std::uint32_t g_sharp_2d = 1;
-
 bool g_discrete_adapter = false;
-
-std::uint32_t g_vendor_id = 0;
 
 At1VkLimits g_video_limits = AT1_VK_LIMITS_INIT;
 
@@ -137,7 +133,6 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     }
     auto info = AT1_VK_DEVICE_INFO_INIT;
     if (at1VkDeviceGetInfo(g_device, &info) != At1VkStatus_Success) return give_up();
-    g_vendor_id = info.vendorID;
     g_discrete_adapter = info.deviceType == At1VkDeviceType_DiscreteGPU;
     const bool software = info.deviceType == At1VkDeviceType_CPU;
     if (software && !software_probe) {
@@ -235,7 +230,6 @@ bool init(const WindowTarget *target) {
         if(!native_video::decimal(scale,native_video::kMaxScale,requested_scale))
             throw std::runtime_error("invalid native sample density");
     g_scale=unsigned(requested_scale);
-    if(const char *sharp=std::getenv("PS2_SHARP_2D"))g_sharp_2d=std::clamp(std::atoi(sharp),0,2);
     // Fixed-frame diagnostics retain synchronous replacement timing. The
     // windowed player can display original art while optional HD files arrive.
     const auto hd_loading = target ? at1::hd::Consumer::UserHdLoading::background :
@@ -256,8 +250,7 @@ bool init(const WindowTarget *target) {
     ensure_capacity();
 
     hw::Context hc{g_device, g_layout, g_scale, post::drain, g_discrete_adapter};
-    g_pc_scene = hw::scene_init(hc);
-    if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
+    if (!hw::scene_init(hc)) throw std::runtime_error("native PC scene initialization failed");
     hw::scene_visual_reset();
     const auto authored_ready=hw::authored_scene_init(g_device);
     if (!authored_ready)
@@ -336,7 +329,6 @@ void shutdown_native(bool process_exit) noexcept {
     at1VkFinishQueueTiming(g_device);
     release(g_device,at1VkDeviceRelease);
     release(g_instance,at1VkInstanceRelease);
-    g_pc_scene=false;
     initialized=false;
 }
 

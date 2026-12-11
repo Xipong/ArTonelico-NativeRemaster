@@ -127,6 +127,24 @@ int main() {
 
     assert(pad_mask(SDL_CONTROLLER_BUTTON_A)==8192 && pad_mask(SDL_CONTROLLER_BUTTON_B)==16384);
 
+    // All D-pad and left-stick combinations must agree before and after the
+    // lease transition, including diagonal and opposing bindings.
+    keymap::Config directions;
+    for(int i=0;i<8;++i)directions.inputs[i]={i+1};
+    for(unsigned mask=0;mask<256;++mask) {
+        InputDispatcher navigation;
+        for(int i=0;i<8;++i)if(mask&(1u<<i))navigation.desktop(directions,i+1,true);
+        navigation.set_menu_navigation(directions,true);
+        const auto keys=desktop_input::resolve_actions(directions,desktop_input::Snapshot(mask<<1));
+        const int x=int(bool(mask&0x88))-int(bool(mask&0x44));
+        const int y=int(bool(mask&0x22))-int(bool(mask&0x11));
+        const auto expected=(x>0?32:x<0?128:0)|(y>0?64:y<0?16:0);
+        assert(menu_keyboard_buttons(keys)==expected);
+        assert(at1::input::source_buttons(navigation.held(Source::navigation,0))==expected);
+        navigation.set_menu_navigation(directions,false);
+        assert(!navigation.held(Source::navigation,0) && navigation.held(Source::desktop,0)==mask);
+    }
+
     SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");
     assert(SDL_Init(SDL_INIT_VIDEO)==0);
     auto *window=SDL_CreateWindow("NO GAME pointer lifecycle",0,0,960,720,0);
@@ -189,6 +207,37 @@ int main() {
     input_frame=game.latch();
     assert(input_frame.count==6 && input_frame.buttons(0)==(1u<<13));
     for(int n=1;n<3;++n){assert(!game.latch().buttons(0));assert(game.latch().buttons(0)==(1u<<13));}
+    assert(!game.latch().buttons(0));
+    // One wheel event bound to many actions can exhaust the dispatcher.
+    // The entire physical event is retired, including the remaining detents.
+    const auto normal_keys=stream_keys;
+    for(int a=0;a<keymap::kChangeableCount;++a)stream_keys.inputs[a]={keymap::kWheelUp};
+    stream_keys.inputs[keymap::LeftUp]={SDL_SCANCODE_W};
+    SDL_Event held{};
+    held.type=SDL_KEYDOWN;held.key.windowID=SDL_GetWindowID(window);held.key.keysym.scancode=SDL_SCANCODE_W;
+    streamed.handle(held,true,false,20);
+    assert(streamed.sample(20).test(SDL_SCANCODE_W));
+    edge.wheel.y=-16;
+    streamed.handle(edge,true,false,20);
+    bool reset_seen=false;
+    actions.drain([&](const RoutedAction &action){
+        assert(action.event.edge==Edge::reset);
+        reset_seen=true;
+        game.revoke(action.event.source,action.event.port);
+    });
+    assert(reset_seen && !game.latch().buttons(0));
+    const auto neutralized=streamed.sample(20);
+    assert(!neutralized.test(keymap::kWheelUp) && !neutralized.test(SDL_SCANCODE_W));
+    streamed.handle(held,true,false,20);
+    assert(!streamed.sample(20).test(SDL_SCANCODE_W));
+    held.type=SDL_KEYUP;streamed.handle(held,true,false,20);
+    // The next physical event must be accepted without any leftover actions.
+    stream_keys=normal_keys;
+    edge.wheel.y=-1;
+    streamed.handle(edge,true,false,20);
+    actions.drain([&](const RoutedAction &action){game.submit(action.event);});
+    input_frame=game.latch();
+    assert(input_frame.count==2 && input_frame.buttons(0)==(1u<<13));
     assert(!game.latch().buttons(0));
     // Grant the lease immediately before the first event, without an earlier
     // read_keyboard/poll_port call. A whole W tap must still become menu Up.

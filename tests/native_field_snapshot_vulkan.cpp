@@ -146,9 +146,23 @@ void run_field_planner() {
                  "Interlock planning must preserve every command boundary and source ordinal");
         }
     }
+    // Padding between marks is allowed only if overlaps in this run
+    // already paid for it. Keep the final disjoint draw in source order.
+    {
+        std::vector<Scene::Action> edits(10);
+        std::vector<Rect> marks{{0,0,8,8}};
+        for(unsigned i=0;i<8;++i)marks.push_back({i*10,0,8,8});
+        marks.push_back({248,120,8,8});
+        std::vector<std::uint8_t> supported(edits.size(),1);
+        const auto padded=live::local::plan_held_fields(edits,marks,supported,false,true);
+        need(padded.size()==1 && padded[0].shapes.size()==marks.size() && padded[0].pixels==640,
+             "one overlapping mark pays for a short gap without a second publication");
+        for(unsigned i=0;i<marks.size();++i)
+            need(padded[0].shapes[i][0]==marks[i].x && padded[0].shapes[i][1]==marks[i].y,
+                 "compaction must preserve the authored draw coordinates and order");
+    }
     // A long sparse tape keeps up to eight disjoint regions in each ordered
-    // pass. The ninth would collapse the region set into a padded envelope;
-    // split before that collapse. Planning consumes accepted prefixes once.
+    // pass. With no overlap to pay for padding the ninth starts a new pass.
     actions.assign(65536,Scene::Draw{});
     admitted.assign(actions.size(),1);
     sampled.clear();sampled.reserve(actions.size());
@@ -176,7 +190,7 @@ void run_field_planner() {
 void run_regional_depth_export() {
     namespace live=hw::live;
     using Rect=hw::scene_snapshot_batch::Rect;
-    need(init(nullptr) && g_scale==1 && g_pc_scene,"headless depth export initialization");
+    need(init(nullptr) && g_scale==1,"headless depth export initialization");
     ps2::tail_trace::source_frame=1;
     live::SceneDepth owner;
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
@@ -253,7 +267,7 @@ Ink ink(unsigned i) {
 }
 
 void run_field(const char *output,std::string_view route,bool sparse,bool varied) {
-    need(init(nullptr) && g_scale==1 && g_pc_scene,"headless field initialization");
+    need(init(nullptr) && g_scale==1,"headless field initialization");
     hw::scene_extent(w,h,w,h);
     seed_native_planes(PSMCT24,PSMZ16S,[](unsigned){return initial_raw_z;});
     auto state0=state(0,PSMCT24);
@@ -302,7 +316,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     publish_image({{palette_id,0,0},256,1,PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
     const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
-    std::array<unsigned,kSetupWords> setup{};make_setup(draw_state,draw_state.prim,setup.data());
+    auto setup=compiled_material(draw_state,draw_state.prim).setup;
     const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
     need(bool(image),"field owns indexed image and palette");
     const auto aref=[varied](unsigned i) {

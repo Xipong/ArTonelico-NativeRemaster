@@ -36,21 +36,6 @@ void sample_time(bool transition,double started) {
     std::printf("%s %.3f\n",transition ? "transition" : "steady",cpu_us()-started);
 }
 
-// Build the same authored keys against either revision's clip importer.
-template<class T> void set_controls(T &track,std::vector<Vector> values) {
-    if constexpr(requires {track.set_keys(std::move(values));})track.set_keys(std::move(values));
-    else track.keys=std::move(values);
-}
-template<class T> auto clip_from(std::vector<Track> tracks) {
-    if constexpr(std::is_constructible_v<T,std::vector<Track>,unsigned>)
-        return std::make_shared<T>(std::move(tracks),joint_count);
-    else {
-        auto clip=std::make_shared<T>();
-        clip->tracks=std::move(tracks);
-        for(unsigned i=0;i<joint_count;++i)clip->destinations.push_back(i);
-        return clip;
-    }
-}
 auto authored_clip(unsigned actor,std::string_view mode) {
     std::vector<Track> tracks;
     for(unsigned joint=0;joint<joint_count;++joint) {
@@ -68,10 +53,10 @@ auto authored_clip(unsigned actor,std::string_view mode) {
                 values.push_back({value,value+1.1f,value-2.2f,value+.211f});
             }
         }
-        set_controls(track,std::move(values));
+        track.set_keys(std::move(values));
         tracks.push_back(std::move(track));
     }
-    return clip_from<AnimationClip>(std::move(tracks));
+    return std::make_shared<AnimationClip>(std::move(tracks),joint_count);
 }
 void skeletons(std::string_view mode) {
     auto start=cpu_us();
@@ -152,10 +137,6 @@ GuestSkeleton guest_skeleton(unsigned actor) {
     }
     return {base,base+128,joints,results};
 }
-template<class Clip> const JointTransform &exact_joint(const Clip &clip,unsigned index) {
-    if constexpr(requires {clip.at(index);})return clip.at(index);
-    else return clip.rows.at(index);
-}
 void skeletal_callbacks(bool held,bool source_only=false) {
     std::array<GuestSkeleton,skeleton_count> models;
     for(unsigned actor=0;actor<skeleton_count;++actor)models[actor]=guest_skeleton(actor);
@@ -186,7 +167,7 @@ void skeletal_callbacks(bool held,bool source_only=false) {
                 // every fourth update consumes a real exact hierarchy path.
                 hash_vector(channels.rows[edited].local.translation);
                 if(step%4==0) {
-                    const auto &joint=exact_joint(*clip_transforms(model.results),edited);
+                    const auto &joint=clip_transforms(model.results)->at(edited);
                     hash_matrix(joint.world);hash_matrix(joint.normal);
                 }
                 continue;
@@ -197,7 +178,7 @@ void skeletal_callbacks(bool held,bool source_only=false) {
                 }
                 const auto clip=clip_transforms(model.results);
                 for(unsigned joint=0;joint<joint_count;++joint) {
-                    const auto &row=exact_joint(*clip,joint);
+                    const auto &row=clip->at(joint);
                     hash_matrix(row.world);hash_matrix(row.normal);
                 }
             }

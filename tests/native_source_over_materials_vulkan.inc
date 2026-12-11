@@ -28,25 +28,29 @@ void native_source_over_materials() {
             auto &c=st.ctx[0];st.texa=0x8000008080ull;
             c.frame=(10ull<<16)|(mode<0?1ull<<24:0ull);c.zbuf=0x10a000118ull;
             initialize_fixture_target(st);
-            std::array<hw::SceneMaterial,2> materials{};make_setup(st,6,materials[0].raster.data());
+            std::array<hw::SceneMaterial,2> materials{};materials[0].raster.words=compiled_material(st,6).setup;
             c.tex0=0x20158705dd30afc0ull;c.tex1=0x60;c.alpha=0x8000000044ull;c.test=0x30000;
             if(scenario.clip)c.scissor=304ull|(330ull<<16)|(198ull<<32)|(240ull<<48);
-            make_setup(st,mode<0?0x176:0x136,materials[1].raster.data());
+            materials[1].raster.words=compiled_material(st,mode<0?0x176:0x136).setup;
             materials[1].image=bind_native_image(materials[1].raster.data(),nullptr,{image_id,0,0},palette);
-            std::array<unsigned,84> prim{};
-            const auto sprite=[&](unsigned slot,unsigned si,const std::array<float,8> &value,unsigned rgba) {
-                auto *r=prim.data()+slot*28;r[0]=si;r[1]=1;r[11]=0xff00;r[13]=rgba;
-                constexpr unsigned at[8]{4,5,6,7,15,16,18,19};
-                for(unsigned i=0;i<8;++i)r[at[i]]=std::bit_cast<unsigned>(value[i]);
-                r[20]=std::bit_cast<unsigned>(1.f);r[24]=si?16777215:0;
-            };
-            sprite(0,0,{0,0,640,448,0,0,0,0},mode<0?0x009f4c1eu:0u);
+            std::array<hw::ScenePrimitive,3> primitives{};
+            auto &background=primitives[0];
+            background.geometry=hw::ScenePrimitive::Rectangle{{0,0},{640,448}};
+            background.fog[1]=255;
+            background.rgba[1]=mode<0?0x009f4c1eu:0u;
+            background.stq[1][2]=1.f;
             for(unsigned slot=1;slot<=(mode<0?2u:1u);++slot) {
                 const auto &p=xyuv[mode<0?slot-1:mode];
-                sprite(slot,1,{(p[0]-27648)/16.f,(p[1]-29184)/16.f,(p[2]-p[0])/16.f,(p[3]-p[1])/16.f,
-                    float(p[4]),float(p[5]),float(p[6]),float(p[7])},(scenario.alpha<<24)|0x808080u);
+                auto &sprite=primitives[slot];
+                sprite.material=1;
+                sprite.geometry=hw::ScenePrimitive::Rectangle{
+                    {(p[0]-27648)/16.f,(p[1]-29184)/16.f},{(p[2]-p[0])/16.f,(p[3]-p[1])/16.f}};
+                sprite.fog[1]=255;
+                sprite.rgba[1]=(scenario.alpha<<24)|0x808080u;
+                sprite.stq[0]={float(p[4]),float(p[5]),0.f};
+                sprite.stq[1]={float(p[6]),float(p[7]),1.f};
+                sprite.depth=16777215;
             }
-            const auto primitives=fixture_data::scene_primitives(prim);
             hw::SceneBatch batch{};batch.primitives=std::span(primitives).first(mode<0?3:2);
             batch.materials=materials;batch.width=640;batch.height=448;batch.color_format=materials[0].raster.words[3];
             batch.depth_format=materials[0].raster.words[6];batch.maxx=639;batch.maxy=447;
@@ -82,26 +86,29 @@ void native_destination_materials() {
         auto state=ps2::renderer::gpu::state(0,PSMCT32,logical_w,logical_h);
         state.ctx[0].frame=10ull<<16;initialize_fixture_target(state);
         std::array<hw::SceneMaterial,5> materials{};
-        make_setup(state,6,materials[0].raster.data());
+        materials[0].raster.words=compiled_material(state,6).setup;
         for (auto &material : std::span(materials).subspan(1)) material.raster=materials[0].raster;
         auto &blend=materials[1].raster.words;blend[0]|=8;blend[7]=0x54u<<12;
         auto &masked=materials[2].raster.words;masked[0]|=128|256;masked[4]=0x0f;
         auto &date=materials[3].raster.words;date[0]|=128|256;
         auto &wrap=materials[4].raster.words;wrap[0]=(wrap[0]|8)&~2048u;wrap[7]=0x68u<<12;wrap[9]=255;
-        std::array<unsigned,140> prim{};
+        std::array<hw::ScenePrimitive,5> primitives{};
         const auto sprite=[&](unsigned slot,float x,float y,float sw,float sh,unsigned rgba) {
-            auto *r=prim.data()+slot*28;r[0]=slot;r[1]=1;r[11]=0xff00;r[13]=rgba;
-            r[4]=std::bit_cast<unsigned>(x);r[5]=std::bit_cast<unsigned>(y);
-            r[6]=std::bit_cast<unsigned>(sw);r[7]=std::bit_cast<unsigned>(sh);
+            auto &shape=primitives[slot];
+            shape.material=slot;
+            shape.geometry=hw::ScenePrimitive::Rectangle{{x,y},{sw,sh}};
+            shape.fog[1]=255;
+            shape.rgba[1]=rgba;
         };
         sprite(0,0,0,640,448,0x40906020u);
-        auto *triangle=prim.data()+28;triangle[0]=1;triangle[1]=0;triangle[11]=0xffffff;
-        triangle[12]=triangle[13]=triangle[14]=0xc02080c0u;
-        const float xy[]{100,100,500,100,320,400};
-        for(unsigned i=0;i<6;++i)triangle[4+i]=std::bit_cast<unsigned>(xy[i]);
+        auto &triangle=primitives[1];
+        triangle.material=1;
+        using XY=hw::ScenePrimitive::XY;
+        triangle.geometry=hw::ScenePrimitive::Triangle{{XY{100,100},XY{500,100},XY{320,400}}};
+        triangle.fog.fill(255);
+        triangle.rgba.fill(0xc02080c0u);
         sprite(2,270,190,110,80,0x2045a7dbu);sprite(3,270,190,110,80,0xff112233u);
         sprite(4,300,210,40,40,0x80808080u);
-        const auto primitives=fixture_data::scene_primitives(prim);
         hw::SceneBatch batch{};batch.primitives=primitives;
         batch.materials=materials;batch.width=640;batch.height=448;batch.color_format=0;batch.depth_format=materials[0].raster.words[6];batch.maxx=639;batch.maxy=447;
         batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;

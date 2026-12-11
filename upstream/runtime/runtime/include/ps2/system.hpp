@@ -113,6 +113,8 @@ struct WindowTarget {
 
 // Lets the native GPU renderer present straight to the game's window.
 bool attach_window(const WindowTarget &target);
+// The window owner observes the accepted policy after attach or surface replacement.
+int window_present_mode();
 void resize_window(std::uint32_t width, std::uint32_t height);
 // Window/render owner only. Drawable dimensions are in physical pixels. Returns
 // nullptr on success; a rejected request leaves the previous GPU state active.
@@ -139,7 +141,7 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
 std::uint32_t render_wake_ticket();
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake);
 bool wait_render_deadline(std::chrono::steady_clock::time_point deadline,
-                          std::uint32_t observed_wake, bool held_marker, bool passive);
+                          std::uint32_t observed_wake, bool held_marker);
 void wake_render_thread();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();

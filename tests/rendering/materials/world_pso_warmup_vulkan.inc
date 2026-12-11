@@ -96,7 +96,7 @@ int exercise(bool fixed_color) {
     }
     immutable_color=fixed_color;
     ProbeScope driver;
-    need(gpu::init(nullptr) && g_pc_scene,"native programs must initialize before the first source");
+    need(gpu::init(nullptr),"native programs must initialize before the first source");
     driver.state.refuse=true;
     need(cold_states()==0,"native programs must preserve source material pixels");
     verify_frame_masks();

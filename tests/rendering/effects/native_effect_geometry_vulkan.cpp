@@ -808,5 +808,5 @@ void exercise() {
 int main() try {
     struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
     using namespace ps2::renderer::gpu;
-    need(init(nullptr) && g_pc_scene,"headless Vulkan initialization");effect_raster_checks();exercise();return 0;
+    need(init(nullptr),"headless Vulkan initialization");effect_raster_checks();exercise();return 0;
 } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

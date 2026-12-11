@@ -1,4 +1,4 @@
-#include "../native/at1_text_renderer.hpp"
+#include "native_ink_reference.hpp"
 #include "fixtures/system_value_font_boundary.hpp"
 // Real translated System/selector/list consumers; controlled scheduler and native renderer.
 #include "ps2/cpu.hpp"
@@ -93,7 +93,7 @@ void export_ink(const at1::native_ui::Canvas &canvas, const char *name) {
     namespace ui=at1::native_ui;
     ui::Canvas pixels{canvas.x,canvas.y,canvas.width,canvas.height,{},2};
     pixels.rgba.resize(pixels.width*pixels.height*4);
-    check(at1::text_renderer::paint(canvas.glyphs,canvas.glyph_opacity,pixels),"could not raster the actual native glyph canvas");
+    check(ink_reference::paint(canvas.glyphs,canvas.glyph_opacity,pixels),"could not raster the actual native glyph canvas");
     std::ofstream out(std::string(visual_output)+"/"+name,std::ios::binary);
     out << "P5\n" << pixels.width*2 << ' ' << pixels.height*2 << "\n255\n";
     for (auto pixel:pixels.rgba) out.put(char((pixel>>24)*255/128));

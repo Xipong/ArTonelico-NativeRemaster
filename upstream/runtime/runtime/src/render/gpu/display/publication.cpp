@@ -54,7 +54,7 @@ void audit_scene(std::uint64_t frame,bool non_movie_source,
 }
 
 void finish_source_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
-    if (!g_pc_scene) return;
+    if (!initialized) return;
     // Admit the last pending native batch before matching its source proof.
     flush_all();
     hw::scene_finish_hud(hud,wide);
@@ -75,7 +75,7 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
         if (visual::output) visual::output->discard_selection();
         g_picture.available=false;
     }
-    if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;
+    if (!initialized || g_hardware_scene_aspect == next_aspect) return;
     // Finish preceding work in its old chart even if a blank scanout has no
     // picture to seal. The next source must agree with the EE producer.
     flush_all();
@@ -97,7 +97,7 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
             static_cast<unsigned long long>(std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize)));
         throw std::logic_error(detail);
     };
-    if (!g_pc_scene) fail("native scene recorder is unavailable");
+    if (!initialized) fail("native scene recorder is unavailable");
     if (!src.native_color) fail("scanout has no source color identity");
     // The wide aspect classifier is inactive in classic mode. A non-movie
     // classic scanout can still display a fully witnessed menu roster.

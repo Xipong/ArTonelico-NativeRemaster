@@ -35,7 +35,7 @@ int main(){
             Menu::draw_note(size.first,size.second,language ? "Сохранено" : "Saved",picture);
             assert(!picture.rgba.empty());
             assert(picture.x+picture.width<=size.first&&picture.y+picture.height<=size.second);
-            menu.move(6);assert(menu.choose()==Command::change_keys);
+            menu.move(5);assert(menu.choose()==Command::change_keys);
             menu.draw(size.first,size.second,values,picture);
             assert(picture.width>0&&picture.height>0&&picture.x>=0&&picture.y>=0);
             assert(picture.x+picture.width<=size.first&&picture.y+picture.height<=size.second);

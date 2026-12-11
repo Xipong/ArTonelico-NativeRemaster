@@ -97,10 +97,14 @@ struct TransformKey {
     }
 };
 inline Matrix transform(const TransformKey &a,const TransformKey &b,float t) noexcept {
-    if(t==0 || a.exact==b.exact)return a.exact;
+    if(t==0)return a.exact;
     if(t==1)return b.exact;
     if(!a.continuous || !b.continuous ||
        std::signbit(a.scale[0])!=std::signbit(b.scale[0]))return a.exact;
+    // Translation does not change the linear transform. Rebuilding an
+    // unchanged basis from normalized quaternions can move its last bits.
+    if(a.exact[0]==b.exact[0] && a.exact[1]==b.exact[1] && a.exact[2]==b.exact[2])
+        return {a.exact[0],a.exact[1],a.exact[2],mix(a.exact[3],b.exact[3],t)};
     auto axes=scene_camera::detail::basis(rotation(a.orientation,b.orientation,t));
     const auto scale=mix(a.scale,b.scale,t);
     for(unsigned column=0;column<3;++column)
@@ -362,7 +366,7 @@ struct ObjectSegment {
             :from(a,TransformKey::Preparation::deferred),to(b,TransformKey::Preparation::deferred) {}
         Motion(const Basis &a,const Basis &b):Motion(basis_matrix(a),basis_matrix(b)) {}
         Matrix at(float t) const noexcept {
-            if(t==0 || from.exact==to.exact)return from.exact;
+            if(t==0)return from.exact;
             if(t==1)return to.exact;
             std::call_once(prepared,[this] {from.prepare();to.prepare();});
             return transform(from,to,t);
@@ -861,15 +865,14 @@ class SceneSampler {
         bool used{};
     };
     Samples<const void *,Observation> observations_;
-    // Numerical draw observations are shared by reuse probes and the actual
-    // recording of one output. They are never carried to another observation
-    // (an owner may publish new coefficients at the very same game time).
-    struct DrawObservation {
-        const WorldDraw *placement{};
-        std::int64_t time{};
-        WorldSample value;
+    // Keep an immutable world publication across outputs. The channel key
+    // owns its slot lifetime; refresh still checks for a same-time replacement
+    // on every new observation, without pinning a stable slot for every draw.
+    struct WorldPublication {
+        scene_source::VisualWorldChannel::Observer reader;
+        bool used{};
     };
-    std::unordered_map<const WorldDraw *,DrawObservation> draw_observations_;
+    Samples<std::shared_ptr<const scene_source::VisualWorldChannel>,WorldPublication> world_publications_;
     // Unlike immutable actor coefficients, an effect can see a newly
     // published curve or camera at the same timestamp in the next output.
     struct OutputEffect {
@@ -937,36 +940,17 @@ public:
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
         observation_=next_observation_.fetch_add(1,std::memory_order_relaxed)+1;
         history_=scene_history;
-        end_draw_observations();
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
-        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
+        uvs_.begin();memberships_.begin();world_publications_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
     void reset() {
         observation_=0;
         cameras.reset();effect_projectors.reset();
-        end_draw_observations();
         actors_.reset();animations_.reset();skins_.reset();
-        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
+        uvs_.reset();memberships_.reset();world_publications_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
         effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
-    }
-
-    void end_draw_observations() noexcept {draw_observations_.clear();}
-
-    void sample_draw(WorldSample &out,const WorldDraw &author,const WorldDraw *placement,
-                     std::int64_t time,bool retain,const auto &evaluate) {
-        if(!draw_observations_.empty()) {
-            const auto at=draw_observations_.find(&author);
-            if(at!=draw_observations_.end() && at->second.placement==placement && at->second.time==time) {
-                out=at->second.value;
-                return;
-            }
-        }
-        evaluate();
-        // A draw reached only by the actual recorder will not be sampled
-        // again for that output. Do not retain or allocate a second pose.
-        if(retain)draw_observations_.insert_or_assign(&author,DrawObservation{placement,time,out});
     }
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
@@ -1042,6 +1026,18 @@ public:
         return entry.value;
     }
 
+    const std::shared_ptr<const scene_source::VisualWorldState> &observe(
+            const std::shared_ptr<const scene_source::VisualWorldChannel> &channel) {
+        static const std::shared_ptr<const scene_source::VisualWorldState> empty;
+        if(history_==SceneHistory::authored)return empty;
+        auto &entry=world_publications_.get(channel);
+        if(!entry.used) {
+            channel->refresh(entry.reader);
+            entry.used=true;
+        }
+        return entry.reader.value();
+    }
+
     template<class Channel>
     auto observe(const std::shared_ptr<const Channel> &channel) {
         using Value=typename decltype(channel->lease())::element_type;
@@ -1092,7 +1088,6 @@ public:
     }
     ~SceneSampleScope() {
         if(!resumed_ && active_scene_sampler!=previous_) {
-            active_scene_sampler->end_draw_observations();
             active_scene_sampler->cameras.reset();
         }
         active_scene_sampler=previous_;
@@ -1123,17 +1118,27 @@ inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &st
 }
 inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime time,
                           const WorldMotion *placement=nullptr) {
-    const auto current=motion.visual_updates ? observe_channel(motion.visual_updates) : nullptr;
+    // A sampler already owns the immutable states through this output.
+    // Only a standalone invocation needs a separate lease for each input.
+    using State=scene_source::VisualWorldState;
+    const auto observe=[](const auto &channel,std::shared_ptr<const State> &lease) -> const State * {
+        if(!channel)return nullptr;
+        if(active_scene_sampler)return active_scene_sampler->observe(channel).get();
+        lease=channel->lease();
+        return lease.get();
+    };
+    std::shared_ptr<const State> local_lease,parent_lease;
+    const auto *current=observe(motion.visual_updates,local_lease);
     const auto *primary=motion.visual.get();
     const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
     const auto *part_curve=current && motion.actor_local_revision ?
         current->part_at(motion.actor_local_revision,{epoch,time.time_ns}) : nullptr;
-    if(current && !motion.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current.get();
+    if(current && !motion.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current;
     const auto &parent_motion=placement ? *placement : motion;
-    const auto parent=parent_motion.placement_updates ? observe_channel(parent_motion.placement_updates) : nullptr;
+    const auto *parent=observe(parent_motion.placement_updates,parent_lease);
     const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
         parent_motion.placement_visual ? parent_motion.placement_visual->time.epoch : 0;
-    const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent.get() : nullptr;
+    const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent : nullptr;
     bool has_camera=false;
     // Each pointer stays pinned by the draw or by this operation's live lease.
     const auto apply=[&](const scene_source::VisualWorldState *state) {
@@ -1165,16 +1170,18 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
         const Animation *source{};
         std::shared_ptr<const Animation> value;
         Animation::Reader *reader{};
-        bool sample(std::int64_t t,unsigned joint,Matrix &world,Matrix &normal) const {
+        bool sample(std::int64_t t,unsigned joint,Matrix &world,Matrix &normal) {
+            // Merely comparing a skin anchor with its pinned publication
+            // needs no per-skeleton reader or joint scratch.
+            if(!reader && active_scene_sampler)reader=active_scene_sampler->reader(value);
             return reader ? reader->sample(t,joint,world,normal) : value->sample(t,joint,world,normal);
         }
     };
     std::array<Lease,5> leases;unsigned count{}; // one model plus four skin bindings
-    const auto lease=[&](const std::shared_ptr<const Animation> &source)->const Lease & {
+    const auto lease=[&](const std::shared_ptr<const Animation> &source)->Lease & {
         for(unsigned i=0;i<count;++i)if(leases[i].source==source.get())return leases[i];
         auto &entry=leases[count++];entry.source=source.get();entry.value=source->lease_at(time.time_ns);
         if(!entry.value)entry.value=source;
-        if(active_scene_sampler)entry.reader=active_scene_sampler->reader(entry.value);
         return entry;
     };
     if(motion.animation) {
@@ -1186,20 +1193,30 @@ inline void evaluate_into(WorldSample &draw,const WorldMotion &motion,VisualTime
     if(animated) {
         const auto build=[&](std::shared_ptr<scene_source::SkinPalette> &palette) {
             const auto &skin=*motion.program->skin;
-            const auto active=[&](const auto &joint) {return joint.animation && joint.time.time_ns!=time.time_ns;};
-            if(std::ranges::none_of(skin.joints,active)) {palette.reset();return;}
-            // Every slot is assigned below. A retained mesh keeps its prior
-            // palette, while an unreferenced sample can reuse its allocation.
-            if(!palette || palette.use_count()!=1)palette=std::make_shared_for_overwrite<scene_source::SkinPalette>();
+            bool changed=false;
             for(unsigned i=0;i<skin.joints.size();++i) {
                 const auto &binding=skin.joints[i];
-                // The authored source palette uses EE multiply/add rounding.
-                if(!active(binding)) {(*palette)[i]=skin.matrices[i];continue;}
-                Matrix world,normal;
-                if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
-                    throw std::runtime_error("Invalid visual skin joint");
-                (*palette)[i]=scene_camera::multiply(world,binding.inverse_bind);
+                Matrix value;
+                if(binding.animation && binding.time.time_ns!=time.time_ns) {
+                    Matrix world,normal;
+                    if(!lease(binding.animation).sample(time.time_ns,binding.joint,world,normal))
+                        throw std::runtime_error("Invalid visual skin joint");
+                    value=scene_camera::multiply(world,binding.inverse_bind);
+                } else if(!binding.animation || !binding.animation->refresh_skin_anchor(
+                        *lease(binding.animation).value,time.time_ns,binding.joint,binding.inverse_bind,value)) {
+                    if(changed)(*palette)[i]=skin.matrices[i];
+                    continue;
+                }
+                // Allocate only at the first changed slot. A fully authored
+                // palette keeps its original owner without copying any rows.
+                if(!changed) {
+                    if(!palette || palette.use_count()!=1)palette=std::make_shared_for_overwrite<scene_source::SkinPalette>();
+                    std::copy_n(skin.matrices.begin(),i,palette->begin());
+                    changed=true;
+                }
+                (*palette)[i]=value;
             }
+            if(!changed)palette.reset();
         };
         SceneSampler::SampledSkin standalone;
         auto &skin=active_scene_sampler ? active_scene_sampler->skin(motion.program->skin) : standalone;

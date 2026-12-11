@@ -23,7 +23,7 @@ int main(){
         for(int a=0;a<keymap::ActionCount;++a)config.inputs[a]={300+a};
         const auto original=config;
         quickmenu::Menu menu;menu.open();menu.set_key_rows(keymap::kChangeableCount);
-        menu.move(6);assert(menu.choose()==quickmenu::Command::change_keys);
+        menu.move(5);assert(menu.choose()==quickmenu::Command::change_keys);
         menu.move(23);assert(menu.key_row()==keymap::Select&&menu.choose()==quickmenu::Command::key_edit);
         menu.stop_capture();menu.move(1);
         assert(menu.choose()==quickmenu::Command::none&&menu.choose()==quickmenu::Command::key_defaults);

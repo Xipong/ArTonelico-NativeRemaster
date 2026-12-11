@@ -28,7 +28,6 @@ constexpr int kWheelUp = 1010, kWheelDown = 1011;
 struct Config {
     std::vector<int> inputs[ActionCount];
     int look = -1;             // the picture look (F2) written in keys.ini, -1 when the file has no 'look' line
-    int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
 };
 
 // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
@@ -38,9 +37,6 @@ const char *look_name(int look);           // "Soft + smooth edges", for the tit
 const char *look_word(int look);           // the word written in keys.ini
 // keys.ini text with its 'look' line set to `look` (other lines untouched; the line is added at the end when missing)
 std::string with_look(const std::string &file_text, int look);
-// the same for the 'sharp_2d' line (the quick menu's 2D art filter, used when the game starts the next time)
-std::string with_sharp_2d(const std::string &file_text, int sharp);
-const char *sharp_2d_word(int sharp);  // "soft", "sharp", "sharpest"
 
 const char *action_name(int action);  // the word used in keys.ini
 

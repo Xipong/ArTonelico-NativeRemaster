@@ -74,6 +74,11 @@ public:
     // An empty lease means this provider is already immutable; its caller's
     // existing shared ownership keeps it alive for all joint samples.
     virtual std::shared_ptr<const WorldAnimation> lease_at(std::int64_t) const { return {}; }
+    // A dynamic binding can replace an exact joint at the very same time.
+    // Use the already pinned publication and its author's matrix arithmetic.
+    // False preserves the palette supplied by the draw.
+    virtual bool refresh_skin_anchor(const WorldAnimation &,std::int64_t,unsigned,
+                                     const Matrix &,Matrix &) const {return false;}
     virtual bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const=0;
 };
 struct WorldAnimationBinding {

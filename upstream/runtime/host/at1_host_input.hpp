@@ -15,17 +15,21 @@ inline void connect_desktop(desktop_input::State &desktop, const keymap::Config 
     desktop_input::pointer_bridge().set_event_sink([&dispatcher](const desktop_input::PointerDispatch &command) {
         dispatcher.pointer(command, SDL_GetTicks());
     });
-    desktop.set_event_sink([&keys, &dispatcher](int input, bool down) {
+    using Change=desktop_input::State::Change;
+    desktop.set_event_sink([&keys, &dispatcher](int input, Change change,unsigned count) {
         const auto environment = desktop_input::pointer_bridge().environment();
         auto &keyboard = desktop_input::keyboard_navigation();
         const auto ticks = SDL_GetTicks();
-        dispatcher.set_menu_navigation(keys, keyboard.active(ps2::frames_run(), environment), ticks);
+        if(!dispatcher.set_menu_navigation(keys, keyboard.active(ps2::frames_run(), environment), ticks))return false;
         if (input == SDL_SCANCODE_ESCAPE) {
-            if (down && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
-                dispatcher.cancel_game_menu(ticks);
-            return;
+            if (change==Change::press && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
+                return dispatcher.cancel_game_menu(ticks);
+            return true;
         }
-        dispatcher.desktop(keys, input, down, ticks);
+        if(change!=Change::tap)return dispatcher.desktop(keys,input,change==Change::press,ticks);
+        for(unsigned n=0;n<count;++n)
+            if(!dispatcher.desktop(keys,input,true,ticks) || !dispatcher.desktop(keys,input,false,ticks))return false;
+        return true;
     }, [&dispatcher] { dispatcher.revoke(Source::pointer, 0); });
 }
 // Change only the requested bindings. Preserve all unrelated lines, including
@@ -120,15 +124,9 @@ using SelectGate = ::at1::input::SelectGate;
 using PortGate = ::at1::input::PortGate;
 // Only called under the authenticated, render-acknowledged menu lease. Keep
 // held inputs and original game repeat timing; do not inject OS repeat pulses.
-inline std::uint16_t menu_keyboard_buttons(const desktop_input::ActionSnapshot &actions) {
-    const auto down=[&](int action){return actions.down.test(action);};
-    auto buttons=desktop_input::project_source_pad(actions);
-    buttons&=~std::uint16_t((1u<<4)|(1u<<5)|(1u<<6)|(1u<<7));
-    const int x=int(down(keymap::DpadRight)||down(keymap::LeftRight))-int(down(keymap::DpadLeft)||down(keymap::LeftLeft));
-    const int y=int(down(keymap::DpadDown)||down(keymap::LeftDown))-int(down(keymap::DpadUp)||down(keymap::LeftUp));
-    if(x)buttons|=1u<<(x>0?5:7);
-    if(y)buttons|=1u<<(y>0?6:4);
-    return buttons;
+inline std::uint16_t menu_keyboard_buttons(desktop_input::ActionSnapshot actions) {
+    actions.down=(actions.down.to_ulong()&~desktop_input::ActionSnapshot::dpad)|actions.menu_directions();
+    return desktop_input::project_source_pad(actions);
 }
 inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
                     std::uint8_t rx, std::uint8_t ry) {

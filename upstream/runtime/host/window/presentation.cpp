@@ -110,16 +110,19 @@ void publish_window_mode() {
         ps2::wake_render_thread();
 }
 
-PresentationService service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace, bool allow_record,bool successor_queued) {
+struct PresentationService {
+    bool admitted{}, cap_limited{};
+};
+static PresentationService service_gpu_presentation(WindowMode mode, ps2::tail_trace::WindowPresentTrace *trace = nullptr,
+                                                     bool allow_record = true, bool successor_queued = false) {
     using ps2::tail_trace::WindowDecision;
     const auto begin=trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
     WindowDecision result=WindowDecision::unavailable;
-    const auto mode=g_render_window.load(std::memory_order_acquire);
-    ps2::renderer::gpu::set_visual_running(mode==WindowMode::animating);
     if (mode==WindowMode::hidden) {
         ps2::renderer::gpu::suspend_presentation();
         result=WindowDecision::hidden;
     } else {
+        ps2::renderer::gpu::set_visual_running(mode==WindowMode::animating);
         using ps2::renderer::gpu::PictureAdmission;
         switch (ps2::renderer::gpu::present_scheduled_picture(allow_record,successor_queued)) {
         case PictureAdmission::no_work: result=WindowDecision::no_work; break;
@@ -145,7 +148,7 @@ void wait_for_render_event(std::uint32_t ticket, bool held_head, bool awaiting_g
         // A due slot with no free GPU recording target must poll its fence.
         until=std::min(until,due>now ? due : now+ps2::gpu_fence_poll_interval);
     }
-    if (!ps2::wait_render_deadline(until,ticket,held_head,true)) {
+    if (!ps2::wait_render_deadline(until,ticket,held_head)) {
         const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(until-Clock::now()).count();
         if (held_head) std::this_thread::sleep_until(until);
         else if (ms<=0) std::this_thread::yield();
@@ -206,6 +209,7 @@ int run_window(const std::function<int()> &emulate,
         std::fprintf(stderr, "[video] cannot attach the required native GPU drawable\n");
         return 1;
     }
+    sync_present_mode(ps2::window_present_mode());
 #ifdef _WIN32
     code_prewarm.finish();
 #endif
@@ -284,11 +288,11 @@ int run_window(const std::function<int()> &emulate,
         const auto prior_marker=trace_window || hitch_history ? ps2::picture_frame() : 0;
         const bool trace_prior=trace_window && ps2::tail_trace::includes(prior_marker);
         const auto t0=g_waits.on ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-        const bool exact_or_interactive=drain_diagnostic_sources ||
-            g_render_window.load(std::memory_order_acquire)!=WindowMode::animating;
+        const auto mode=g_render_window.load(std::memory_order_acquire);
+        const bool exact_or_interactive=drain_diagnostic_sources || mode!=WindowMode::animating;
         const auto pending=ps2::pending_source_pictures();
         const bool allow_record=source_catchup.allow_visual(pending,exact_or_interactive);
-        const auto service=service_gpu_presentation(trace_slow || trace_prior ? present_trace.get() : nullptr,
+        const auto service=service_gpu_presentation(mode,trace_slow || trace_prior ? present_trace.get() : nullptr,
             allow_record,!allow_record && pending>=2 && !exact_or_interactive);
         if (service.admitted) source_catchup.admitted();
         // A cap that cannot currently admit a picture must not keep slicing
@@ -351,6 +355,7 @@ int run_window(const std::function<int()> &emulate,
         {
             const ps2::hitch_history::Scope activity("window-poll", "window", prior_marker, observed_wake, 0,
                                                      std::chrono::milliseconds(1));
+            sync_present_mode(ps2::window_present_mode());
             if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
                 const auto p0 = WaitLog::Clock::now();
                 poll();
@@ -388,8 +393,9 @@ int run_window(const std::function<int()> &emulate,
     // source or waiting for a frame that the game did not produce.
     while(drain_diagnostic_sources || ps2::renderer::profile_report_pending()) {
         const auto ticket=ps2::render_wake_ticket();
+        sync_present_mode(ps2::window_present_mode());
         poll();
-        service_gpu_presentation();
+        service_gpu_presentation(g_render_window.load(std::memory_order_acquire));
         const bool capture_held=ps2::renderer::gpu::capture_source_pending();
         const auto state=capture_held ? ps2::Rendered::waiting :
             ps2::render_pending(true,{},drain_diagnostic_sources ? 1.0 : 0.0);

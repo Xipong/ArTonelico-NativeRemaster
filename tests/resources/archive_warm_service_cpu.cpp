@@ -7,6 +7,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <condition_variable>
 #include <future>
 #include <iostream>
@@ -136,7 +138,72 @@ void unchanged(const std::vector<std::uint8_t> &ram) {
 }
 }
 
-int main() try {
+namespace {
+constexpr unsigned member_base=0x100000, query=0x200000;
+unsigned member_name(unsigned i) {return member_base+64*i;}
+void set_name(unsigned at,std::string_view text) {
+    check(text.size()<64,"fixture name exceeds guest field");
+    copy_to_ram(at,text.data(),text.size());
+    st8(at+unsigned(text.size()),0);
+}
+void packed_choices() {
+    using namespace at1_archive_io;
+    const std::string stem="res/TIM/test/packed.tm2";
+    set_name(query,stem);
+    std::array<PackedMember,4> rows{};
+    const std::array<std::string_view,4> suffixes{"",".abc",".lzr",".zzz"};
+    for(unsigned i=0;i<rows.size();++i) {
+        rows[i]={member_name(i),0x310000+12*i,i};
+        set_name(member_name(i),stem+std::string(suffixes[i]));
+        st32(0x409da8+12*i,name_address(i));
+    }
+    const auto expect=[&](auto members,unsigned index,bool compressed) {
+        const auto source=resolve(members,query);
+        check(source.root_name==name_address(index) && source.member_row==rows[index].row &&
+              source.compressed==compressed,"packed resolution precedence changed");
+    };
+    expect(rows,2,true);
+    expect(std::span(rows).first(2),0,false);
+    expect(std::span(rows).first(1),0,false);
+    const auto missing=resolve(std::span(rows).last(1),query);
+    check(!missing.compressed && !missing.member_row && missing.root_name==query,"prefix mistaken for member");
+    set_name(query,stem+".lzr");
+    expect(rows,2,false);
+    set_name(query,std::string(63,'z'));
+    check(!resolve(rows,query).member_row,"maximal guest name crossed its bound");
+}
+
+void benchmark_resolution() {
+    using namespace at1_archive_io;
+    constexpr unsigned count=8021,runs=200000;
+    std::vector<PackedMember> rows;
+    for(unsigned i=0;i<count;++i) {
+        char name[64];
+        std::snprintf(name,sizeof(name),"res/TIM/test/asset-%05u.tm2%s",i,i%2?".lzr":"");
+        set_name(member_name(i),name);
+        rows.push_back({member_name(i),0x310000+12*i,0});
+    }
+    st32(0x409da8,name_address(0));
+    for(unsigned key:{4000u,4001u,count}) {
+        char name[64];
+        std::snprintf(name,sizeof(name),"res/TIM/test/asset-%05u.tm2",key);
+        set_name(query,name);
+        std::uint64_t total=0;
+        const auto before=std::clock();
+        for(unsigned i=0;i<runs;++i) {
+            const auto result=resolve(rows,query);
+            total+=result.member_row+result.compressed;
+        }
+        const auto elapsed=std::clock()-before;
+        const auto expected=key<count?rows[key].row+key%2:0;
+        check(total==std::uint64_t(runs)*expected,"benchmark resolved wrong member");
+        std::printf("key=%u ns/resolve=%.3f\n",key,elapsed*1e9/CLOCKS_PER_SEC/runs);
+    }
+}
+}
+int main(int argc,char **) try {
+    packed_choices();
+    if(argc>1) {benchmark_resolution();return 0;}
     for(unsigned i=0;i<names.size();++i) {
         std::copy(names[i].begin(),names[i].end(),g_ram+name_address(i));
         st32(descriptor(i)+8,bytes);

@@ -299,9 +299,17 @@ fn image_read_scope(usage: u32) -> TextureState {
     } else if usage & At1VkTextureUsage_ColorAttachment != 0 {
         (vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT, vk::AccessFlags2::COLOR_ATTACHMENT_READ,
          vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-    } else {
+    } else if usage & At1VkTextureUsage_InputAttachment != 0 {
+        (vk::PipelineStageFlags2::FRAGMENT_SHADER, vk::AccessFlags2::INPUT_ATTACHMENT_READ,
+         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+    } else if usage & At1VkTextureUsage_CopySrc != 0 {
         (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ,
          vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+    } else {
+        // A transfer-only destination has no reader and cannot transition
+        // to TRANSFER_SRC_OPTIMAL without the corresponding usage bit.
+        (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::NONE,
+         vk::ImageLayout::TRANSFER_DST_OPTIMAL)
     };
     // A storage-backed scene plane can be read by a later copy while
     // staying in GENERAL. Publish that reader even if an independent
@@ -311,6 +319,21 @@ fn image_read_scope(usage: u32) -> TextureState {
         stage: stage | if stable_copy { vk::PipelineStageFlags2::COPY } else { vk::PipelineStageFlags2::empty() },
         access: access | if stable_copy { vk::AccessFlags2::TRANSFER_READ } else { vk::AccessFlags2::empty() },
         layout,
+    }
+}
+
+#[test]
+fn transfer_boundaries_require_the_corresponding_usage() {
+    for usage in [At1VkTextureUsage_CopyDst, At1VkTextureUsage_CopySrc,
+                  At1VkTextureUsage_CopyDst | At1VkTextureUsage_CopySrc,
+                  At1VkTextureUsage_InputAttachment | At1VkTextureUsage_CopyDst] {
+        let scope = image_read_scope(usage);
+        match scope.layout {
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => assert_ne!(usage & At1VkTextureUsage_CopySrc, 0),
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL => assert_ne!(usage & At1VkTextureUsage_CopyDst, 0),
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => assert_ne!(usage & At1VkTextureUsage_InputAttachment, 0),
+            _ => panic!("unexpected transfer boundary layout"),
+        }
     }
 }
 

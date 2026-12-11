@@ -616,6 +616,15 @@ public:
         const auto pose=lease_at(game_time_ns);
         return pose && pose->sample(game_time_ns,joint,world,normal);
     }
+    bool refresh_skin_anchor(const WorldAnimation &selected,std::int64_t time,unsigned joint,
+                             const Matrix &inverse,Matrix &result) const override {
+        if(captured_->time.time_ns!=time || captured_->pose.get()==&selected)return false;
+        Matrix world,normal;
+        if(!selected.sample(time,joint,world,normal))
+            throw std::runtime_error("Invalid replacement skin joint");
+        result=clip_product(world,inverse);
+        return true;
+    }
 };
 
 struct HierarchyJoint {

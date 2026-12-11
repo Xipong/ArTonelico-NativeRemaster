@@ -122,12 +122,6 @@ issue_native_capture(const ::at1::display_resources::CaptureSpan &source) {
     return publish_native_capture(source);
 }
 
-// Synchronous API for explicit observers and single-threaded fixtures.
-::at1::display_resources::CapturedTiles capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
-    const auto request=issue_native_capture(source);
-    if(!request)return {};
-    return request->await();
-}
 gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg1)throw std::logic_error("invalid native capture marker");
     auto &slot=queue::render().front_operand<std::shared_ptr<NativeCaptureRequest>>();

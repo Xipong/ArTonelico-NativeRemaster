@@ -156,7 +156,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
                 raise ValueError("all runs must use the same Vulkan adapter")
             measured = re.findall(
                 r"^SAMPLE (\d+) ([\d.]+) exports=(\d+) folds=(\d+) color_copies=(\d+)"
-                r"(?: gathers=(\d+) raster_folds=(\d+) ordered_passes=(\d+) compute_folds=(\d+) depth_commits=(\d+))?$",
+                r" gathers=(\d+) raster_folds=(\d+) ordered_passes=(\d+)$",
                 result.stdout, re.M)
             if len(measured) != args.samples or [int(r[0]) for r in measured] != [
                     (i + args.warmup) % 4 for i in range(args.samples)]:
@@ -201,12 +201,10 @@ def measure(args, order, *, queue_trace=False, incremental=False):
                 row.update(copied_texels=int(work_samples[index][1]), compute_groups=int(work_samples[index][2]))
                 sample = measured[index]
                 row.update(depth_exports=int(sample[2]), field_batches=int(sample[3]), color_copies=int(sample[4]))
-                if sample[5]:
-                    parts = tuple(map(int, sample[5:]))
-                    row.update(zip(("field_gathers", "field_raster_folds", "field_ordered_passes",
-                                    "field_compute_folds", "field_depth_commits"), parts))
-                    if sum(parts[1:4]) != row["field_batches"]:
-                        raise ValueError("Field stage counters disagree with resolved batches")
+                parts = tuple(map(int, sample[5:]))
+                row.update(zip(("field_gathers", "field_raster_folds", "field_ordered_passes"), parts))
+                if sum(parts[1:]) != row["field_batches"]:
+                    raise ValueError("Field stage counters disagree with resolved batches")
                 if queue_trace:
                     row["gpu_ms"] = gpu_times[ids[index]]
                 if abs(sum(values[1:4]) - row["measured_ms"]) > 0.00001:

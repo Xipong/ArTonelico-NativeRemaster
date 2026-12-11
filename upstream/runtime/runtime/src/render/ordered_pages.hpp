@@ -29,6 +29,7 @@ class OrderedPages {
         virtual ~Storage()=default;
         virtual void retire(CellBase *) noexcept=0;
         virtual void cancel(CellBase *) noexcept=0;
+        virtual bool rewind() noexcept=0;
     };
     template<class U> struct Operands final : Storage {
         explicit Operands(std::size_t size):Storage(&type_key<U>),remaining(size) {}
@@ -61,6 +62,13 @@ class OrderedPages {
             return cell;
         }
         void retire(CellBase *cell) noexcept override {static_cast<Cell<U> *>(cell)->item.reset();}
+        bool rewind() noexcept override {
+            // pop() retired the typed objects individually. Keep the blocks
+            // and their unallocated capacity, never an old operand cursor.
+            if(!block && !used)return false;
+            block=used=0;
+            return true;
+        }
         void cancel(CellBase *cell) noexcept override {
             // The producer may cancel both its following prepared value and
             // the newest unpublished marker, across a typed block boundary.
@@ -106,7 +114,7 @@ private:
     struct Page {
         explicit Page(std::uint64_t first, std::size_t count)
             : first(first), items(std::make_unique_for_overwrite<T[]>(count)) {}
-        const std::uint64_t first;
+        std::uint64_t first;
         std::unique_ptr<T[]> items;
         std::vector<std::unique_ptr<Storage>> operands;
         std::unique_ptr<Storage> extended_payloads;
@@ -118,7 +126,23 @@ private:
     // acquires the next slot, so a failed/refused put cannot orphan the
     // preceding still-extensible marker.
     std::unique_ptr<Page> reserved_;
+    // A single fully drained page can return to the producer. Keep the
+    // spare independent of the unread suffix, even during long backlogs.
+    std::atomic<Page *> spare_{nullptr};
     alignas(64) Page *read_{};
+
+    std::unique_ptr<Page> acquire_page(std::uint64_t first) {
+        std::unique_ptr<Page> page(spare_.exchange(nullptr,std::memory_order_acquire));
+        if(!page)return std::make_unique<Page>(first,size_);
+        page->first=first;
+        page->next.store(nullptr,std::memory_order_relaxed);
+        // Discard pools absent from the last use of this page. A temporary
+        // change to the command mix must not pin all historic types.
+        std::erase_if(page->operands,[](auto &pool){return !pool->rewind();});
+        if(page->extended_payloads && !page->extended_payloads->rewind())
+            page->extended_payloads.reset();
+        return page;
+    }
 
 public:
     // Valid only while the owning journal keeps the first entry unpublished.
@@ -138,6 +162,7 @@ public:
     OrderedPages &operator=(const OrderedPages &) = delete;
     ~OrderedPages() {
         // Only at quiescence. Destroy the unread suffix without recursion.
+        delete spare_.load(std::memory_order_relaxed);
         while (read_) {
             auto *next = read_->next.load(std::memory_order_relaxed);
             delete read_;
@@ -156,7 +181,7 @@ public:
         assert(write_ && sequence >= write_->first);
         if (sequence - write_->first >= size_) {
             assert(sequence - write_->first == size_);
-            auto page = reserved_ ? std::move(reserved_) : std::make_unique<Page>(sequence, size_);
+            auto page = reserved_ ? std::move(reserved_) : acquire_page(sequence);
             assert(page->first == sequence);
             auto *previous = write_;
             write_ = page.release();
@@ -175,7 +200,10 @@ public:
             auto *previous = read_;
             read_ = previous->next.load(std::memory_order_acquire);
             assert(read_);
-            delete previous;
+            // Only this consumer installs a spare. The producer may remove
+            // one concurrently, but cannot fill a slot we saw empty.
+            if(spare_.load(std::memory_order_relaxed))delete previous;
+            else spare_.store(previous,std::memory_order_release);
         }
         return read_->items[sequence - read_->first];
     }
@@ -188,7 +216,7 @@ public:
         auto *page = write_;
         if (sequence - write_->first >= size_) {
             assert(sequence - write_->first == size_);
-            if (!reserved_) reserved_ = std::make_unique<Page>(sequence, size_);
+            if (!reserved_) reserved_ = acquire_page(sequence);
             page = reserved_.get();
         }
         if constexpr(ExtendedPayload) {

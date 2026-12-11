@@ -52,26 +52,49 @@ public:
         for (auto box:parts()) pixels+=box.area();
         return pixels;
     }
-    void include(Rect box) {
-        if (!box.area()) return;
+    // False leaves the set untouched. It means a new isolated region
+    // needs padding or another pass, never that a merge ran out of space.
+    bool try_include(Rect box) {
+        if (!box.area()) return true;
         for (std::size_t i=0;i<count_;) {
             const auto part=boxes_[i];
             const auto overlap=intersection(part,box);
-            const auto combined=unite(part,box);
-            if (!overlap.area() && combined.area()!=part.area()+box.area()) {
+            if (overlap==box) return true;
+            if (!overlap.area() &&
+                !(part.x==box.x && part.w==box.w && (part.y+part.h==box.y || box.y+box.h==part.y)) &&
+                !(part.y==box.y && part.h==box.h && (part.x+part.w==box.x || box.x+box.w==part.x))) {
                 ++i;
                 continue;
             }
-            box=combined;
+            box=unite(part,box);
             boxes_[i]=boxes_[--count_];
             // A bounding box can now intersect a part that was tested before.
             i=0;
         }
-        if (count_==capacity) {
-            box=unite(bounds(),box);
-            count_=0;
-        }
+        if (count_==capacity) return false;
         boxes_[count_++]=box;
+        return true;
+    }
+    void include(Rect box) {
+        if (try_include(box)) return;
+        // Keep sparse screen edits and depth publications local. All
+        // nine boxes are disjoint here, so the extra pixel count is
+        // exact for each pair, including pairs of older boxes.
+        std::size_t first=0,second=capacity;
+        auto least=UINT64_MAX;
+        for (std::size_t i=0;i<count_;++i) {
+            const auto a=boxes_[i];
+            for (std::size_t j=i+1;j<=count_;++j) {
+                const auto b=j==count_ ? box : boxes_[j];
+                const auto extra=unite(a,b).area()-a.area()-b.area();
+                if (extra<least) { least=extra;first=i;second=j; }
+            }
+        }
+        if (second!=count_) std::swap(box,boxes_[second]);
+        box=unite(box,boxes_[first]);
+        boxes_[first]=boxes_[--count_];
+        // Padding can cross another box. A blend must still run once.
+        try_include(box);
     }
 
     template<class Emit>

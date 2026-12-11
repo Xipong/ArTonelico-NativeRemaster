@@ -276,50 +276,6 @@ static void sampled_pose_ownership() {
     assert(sampled.camera==view);
 }
 
-static void shared_draw_observation() {
-    visual_state::SceneSampler sampler;
-    auto author=object(0),parent=object(10);
-    WorldSample pose;
-    unsigned evaluations=0;
-    const auto observe=[&](const WorldDraw *placement,std::int64_t time,bool retain) {
-        visual_state::active_scene_sampler->sample_draw(pose,author,placement,time,retain,[&] {
-            ++evaluations;
-            pose=WorldSample(author,placement ? placement->source.camera : author.source.camera);
-            visual_state::evaluate_into(pose,author,{0,time},placement);
-        });
-    };
-    {
-        visual_state::SceneSampleScope output(&sampler);
-        observe(nullptr,10,true);
-        const auto first=pose;
-        { // Reuse and recording enter nested scopes for the same output.
-            visual_state::SceneSampleScope recording;
-            observe(nullptr,10,false);
-            assert(evaluations==1 && pose.model==first.model && pose.camera.sample==first.camera.sample);
-            observe(&parent,10,true);
-            assert(evaluations==2 && pose.camera.sample==parent.source.camera.sample);
-            observe(&parent,20,false);
-            assert(evaluations==3);
-        }
-        { // A physical source is independent of the current visual sample.
-            visual_state::SceneSampleScope physical(nullptr,false);
-            observe(&parent,10,false);
-            assert(evaluations==4);
-        }
-        observe(&parent,10,false);
-        assert(evaluations==4);
-    }
-    {
-        // A new publication at the same timestamp must reacquire its owners.
-        author.model[3][0]=123.f;
-        visual_state::SceneSampleScope next(&sampler);
-        observe(&parent,10,false);
-        assert(evaluations==5 && pose.model[3][0]==123.f);
-        observe(&parent,10,false);
-        assert(evaluations==6); // recorder-only draws never allocate a cache entry
-    }
-}
-
 static void shared_world_observation() {
     struct CountedModel final : visual_state::ObjectSegment {
         float offset;
@@ -381,7 +337,6 @@ static void shared_world_observation() {
 }
 
 int main() {
-    shared_draw_observation();
     shared_world_observation();
     sampled_pose_ownership();
     authored_camera_reads();
@@ -672,6 +627,21 @@ int main() {
             visual_state::SceneSampleScope next(sampler);
             expect(18);
         }
+        // Withdraw both channels, then recycle their publication slots at
+        // the same requested time. An empty observation is pinned as well.
+        local->publish(nullptr);parent->publish(nullptr);
+        {
+            visual_state::SceneSampleScope output(&sampler);
+            expect(2);
+            publish(26);publish(34);publish(42);
+            expect(2);
+        }
+        {
+            visual_state::SceneSampleScope output(&sampler);
+            expect(42);
+        }
+        sampler.reset();
+        close(visual_state::evaluate(draw,time).model[3][0],42);
     }
 
     // A composed actor observes one complete local publication. An EE turn
@@ -792,6 +762,21 @@ int main() {
         m[0][1]=float(std::sin(angle));m[1][0]=-m[0][1];
         return m;
     };
+    // A pure displacement may not perturb the authored axes through
+    // quaternion reconstruction, even by one bit on a scaled model.
+    for (unsigned degrees=1;degrees<=180;++degrees) {
+        auto from=turn(degrees);
+        for (auto &lane:from[1])lane*=2.f;
+        from[0][2]=-0.f;
+        auto to=from;
+        to[3]={10,-4,2,1};
+        const visual_state::ModelSegment segment({1,0},from,{1,100},to,false);
+        WorldPose pose;
+        segment.sample(pose,50);
+        auto expected=from;
+        expected[3]={5,-2,1,1};
+        assert(!std::memcmp(&pose.model,&expected,sizeof expected));
+    }
     visual_state::TransformKey left(turn(170)),right(turn(-170));
     const auto rotated=visual_state::transform(left,right,.5);
     close(rotated[0][0],-1);close(rotated[0][1],0);

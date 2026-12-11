@@ -1,5 +1,3 @@
-// The same workload can be compiled with the shared-depth baseline. Only the
-// fixture's depth lookup is conditional; all recording and pixels are production.
 namespace pc_material_test {
 // Match the ordered plane requests of scene_export_depth, leaving raw
 // materialization to the exact reader so it can be measured separately.
@@ -11,24 +9,11 @@ void materialize_color_and_depth(At1VkEncoder encoder,Gen &bank) {
 namespace output_depth_test {
 using Target=::at1::vulkan_scene::VisualTarget;
 
-template<class Paint,class Work>
-Gen *planes(const Target &target,Work &work) {
-    if constexpr(requires(Paint &paint){paint.planes;}) {
-        const auto *paint=dynamic_cast<const Paint *>(target.recording.get());
-        return paint ? paint->planes.get() : nullptr;
-    } else return work.replay_scratch.planes.get();
-}
-
-template<class Paint>
 std::weak_ptr<Gen> lease(const Target &target) {
-    if constexpr(requires(Paint &paint){paint.planes;}) {
-        const auto *paint=dynamic_cast<const Paint *>(target.recording.get());
-        return paint ? paint->planes : std::shared_ptr<Gen>{};
-    } else return {};
+    const auto *paint=dynamic_cast<const OwnedScene::TargetPaint *>(target.recording.get());
+    need(paint && paint->planes,"recorded target retains its planes");
+    return paint->planes;
 }
-
-template<class Paint>
-constexpr bool independent=requires(Paint &paint){paint.planes;};
 
 struct Measure {
     BattleGpuWork work;
@@ -101,7 +86,7 @@ Pixels paint(OwnedScene &scene,const Target &target,const OwnedScene *prior=null
              "record output ownership workload");
         if(work)*work=measured.work;
     }
-    auto *surface=planes<OwnedScene::TargetPaint>(target,LV);
+    auto *surface=visual_target_planes(target);
     need(surface && surface->depth_owner,"recorded output owns an exact Z representation");
     auto &depth=*surface->depth_owner;
     const auto [generation,w,h]=target.layout();
@@ -122,7 +107,6 @@ void digest(const char *name,const Pixels &pixels) {
 void output_depth_ownership_pixels() {
     namespace test=output_depth_test;
     constexpr unsigned w=640,h=360;
-    constexpr bool independent=test::independent<OwnedScene::TargetPaint>;
     initialize(PSMCT24,w,h);
     auto first=test::target(w,h),neighbor=test::target(w,h),reference=test::target(w,h);
     need(!first->recording && !neighbor->recording && !reference->recording,
@@ -137,29 +121,29 @@ void output_depth_ownership_pixels() {
     const auto allocated_before=fixture_integer_allocations,bytes_before=fixture_integer_bytes;
     const auto original=test::paint(*old,*first);
     const auto first_allocations=fixture_integer_allocations-allocated_before;
-    const auto first_depth=test::lease<OwnedScene::TargetPaint>(*first);
+    const auto first_depth=test::lease(*first);
     const auto noise=test::paint(*poison,*neighbor);
-    const auto neighbor_depth=test::lease<OwnedScene::TargetPaint>(*neighbor);
+    const auto neighbor_depth=test::lease(*neighbor);
     const auto second_allocations=fixture_integer_allocations-allocated_before-first_allocations;
-    need(first_allocations==1 && second_allocations==(independent ? 1u : 0u),
+    need(first_allocations==1 && second_allocations==1,
          "only first execution allocates each output integer plane");
-    std::printf("OUTPUT_DEPTH_MEMORY independent=%u first_allocations=%llu second_allocations=%llu nominal_bytes=%llu\n",
-        unsigned(independent),static_cast<unsigned long long>(first_allocations),
+    std::printf("OUTPUT_DEPTH_MEMORY first_allocations=%llu second_allocations=%llu nominal_bytes=%llu\n",
+        static_cast<unsigned long long>(first_allocations),
         static_cast<unsigned long long>(second_allocations),static_cast<unsigned long long>(fixture_integer_bytes-bytes_before));
-    need(original.exact!=noise.exact,"neighbor actually overwrites the baseline's shared exact plane");
-    if(independent)need(first_depth.lock()!=neighbor_depth.lock(),"each recorded output has one exclusive raw-depth owner");
+    need(original.exact!=noise.exact,"neighbor paints distinct depth values");
+    need(first_depth.lock()!=neighbor_depth.lock(),"each recorded output has one exclusive raw-depth owner");
     BattleGpuWork repaired_work,full_work;
     const auto repaired=test::paint(*current,*first,old.get(),&repaired_work);
     const auto complete=test::paint(*current,*reference,nullptr,&full_work);
     need(repaired==complete && repaired!=original,"interleaved repair matches an independent complete three-plane paint");
     need(original.exact[14*w+20]==101 && repaired.exact[14*w+20]==0 && repaired.exact[18*w+24]==149,
          "damage must restore old Z and write the new object depth");
-    if(independent)need(repaired_work.workgroups<full_work.workgroups &&
+    need(repaired_work.workgroups<full_work.workgroups &&
         current->changed_bounds(*first).has_value(),"neighbor output must not force a full-screen Canvas replay");
-    std::printf("OUTPUT_DEPTH_WORK case=interleaved independent=%u full_workgroups=%llu repaired_workgroups=%llu extra_raw_bytes=%llu\n",
-        unsigned(independent),static_cast<unsigned long long>(full_work.workgroups),
+    std::printf("OUTPUT_DEPTH_WORK case=interleaved full_workgroups=%llu repaired_workgroups=%llu extra_raw_bytes=%llu\n",
+        static_cast<unsigned long long>(full_work.workgroups),
         static_cast<unsigned long long>(repaired_work.workgroups),
-        static_cast<unsigned long long>(independent ? std::uint64_t(w)*h*4 : 0));
+        static_cast<unsigned long long>(std::uint64_t(w)*h*4));
     test::digest("interleaved",repaired);
 
     // Dropping a command buffer invalidates only its own output evidence.
@@ -191,9 +175,9 @@ void output_depth_ownership_pixels() {
         const auto resized_pixels=test::paint(*new_scene,*resized);
         need(std::ranges::all_of(resized_pixels.exact,[](unsigned z){return z==91;}),"resized epoch has its own exact-depth contents");
         need(test::paint(*old,*first)==original,"recording another extent leaves the old output's pixels intact");
-        const auto retired=test::lease<OwnedScene::TargetPaint>(*resized);
+        const auto retired=test::lease(*resized);
         resized.reset();
-        if(independent)need(retired.expired(),"retired output releases its exact-depth owner");
+        need(retired.expired(),"retired output releases its exact-depth owner");
     }
 
     // A late physical consumer follows another visual sample. Preserve an
@@ -232,15 +216,15 @@ void output_depth_ownership_pixels() {
         }
         const auto observed=read_exact_planes(physical,*destination,w,h);
         need(observed==visual && !destination->visual_dirty,"late physical reader sees the exact submitted output");
-        if(independent)need(!work.direct_draws && !work.dispatches && work.image_copies==3,
+        need(!work.direct_draws && !work.dispatches && work.image_copies==3,
             "physical reader imports the submitted three planes without replaying Canvas or geometry");
-        std::printf("OUTPUT_DEPTH_WORK case=late-source independent=%u draws=%llu dispatches=%llu workgroups=%llu copies=%llu bytes=%llu\n",
-            unsigned(independent),static_cast<unsigned long long>(work.direct_draws),
+        std::printf("OUTPUT_DEPTH_WORK case=late-source draws=%llu dispatches=%llu workgroups=%llu copies=%llu bytes=%llu\n",
+            static_cast<unsigned long long>(work.direct_draws),
             static_cast<unsigned long long>(work.dispatches),static_cast<unsigned long long>(work.workgroups),
             static_cast<unsigned long long>(work.image_copies),static_cast<unsigned long long>(work.attachment_copy_bytes));
         test::digest("late-source",observed);
     }
-    if(independent) {
+    {
         auto failed_target=test::target(w,h);
         const auto attempts=rejected_fixture_integer_allocations;
         const auto allocations=fixture_integer_allocations;
@@ -249,16 +233,16 @@ void output_depth_ownership_pixels() {
         bool failed=false;
         try { current->record_at(1,encoder,*failed_target); } catch(const std::runtime_error &) {failed=true;}
         at1VkEncoderRelease(encoder);
-        const auto *failed_planes=test::planes<OwnedScene::TargetPaint>(*failed_target,LV);
+        const auto *failed_planes=visual_target_planes(*failed_target);
         need(failed && !reject_fixture_integer_allocation && rejected_fixture_integer_allocations==attempts+1 &&
              fixture_integer_allocations==allocations && !current->reusable_recording(*failed_target) &&
              (!failed_planes || !failed_planes->depth_owner->integer),
              "failed exact-depth allocation publishes neither storage nor paint evidence");
         need(test::paint(*current,*failed_target)==complete,"allocation failure can retry with a complete accurate paint");
     }
-    const auto retired=test::lease<OwnedScene::TargetPaint>(*first);
+    const auto retired=test::lease(*first);
     first->recording.reset();
-    if(independent)need(retired.expired() && !old->reusable_recording(*first),
+    need(retired.expired() && !old->reusable_recording(*first),
         "resetting output evidence releases depth and cannot resurrect a previous source paint");
     need(test::paint(*old,*first)==original,"record after reset establishes a new complete output");
     std::puts("PASS output-owned exact depth: interleaving, source read, cancellation, layout, resize and retirement.");

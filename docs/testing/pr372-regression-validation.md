@@ -220,16 +220,18 @@ presents, process CPU, route progress and pixels in the final game comparison.
 
 Run on Linux with Python 3.12+, Clang 19, Rust 1.93, glslangValidator, spirv-val and a Vulkan 1.3+ driver. The measured adapter was Mesa 25.0.7 llvmpipe with LLVM 19.1.7 and four driver workers. Point `VK_DRIVER_FILES` at the intended ICD and retain the same device, compiler and worker count for all sides. Hardware timings need a separate run and must not be mixed with these software timings.
 
-Start in the final candidate checkout. Pin its exact commit in the report. Keep all generated inputs, SDKs, objects and logs outside the source checkout. The paths below are examples; `validation` must be a new absolute directory.
+Run these commands from the [original report revision](https://github.com/Xipong/ArTonelico-NativeRemaster/commit/402fce34510433a6bb857fdf61c2c498edc41568). It includes the comparison adapter and the same production sources as the repaired revision above. The [current renderer checks](portable-validation.md#итерация-рендера-без-игры) use the active API directly. Keep generated inputs, SDKs, objects and logs in a fresh directory outside the checkout.
 
 ```bash
-candidate=$(pwd)
+candidate=$(git rev-parse --show-toplevel)
+test "$(git -C "$candidate" rev-parse HEAD)" = 402fce34510433a6bb857fdf61c2c498edc41568 || exit 1
+presentation="$candidate/tests/rendering/presentation"
 validation=/absolute/path/to/pr372-validation
 mkdir -p "$validation"
 git worktree add --detach "$validation/main" ec19a87d10bda4c4192d66a06d89f1c8a216d92c
 git worktree add --detach "$validation/pr372" 1a24572770020c498e78233f5b15a3482be65fa2
 
-python -B "$candidate/tests/rendering/presentation/make_renderer_comparison_fixture.py" \
+python -B "$presentation/make_renderer_comparison_fixture.py" \
   --base-source "$candidate" --output "$validation/common"
 
 for side in main pr372 candidate; do
@@ -240,7 +242,7 @@ for side in main pr372 candidate; do
     --sdk "$validation/sdk-$side" --jobs 4
   for workload in rigid dense; do
     AT1_LINUX_VULKAN_ROOT="$validation/sdk-$side" \
-      python -B "$candidate/tests/rendering/presentation/build_native_recording_bench.py" \
+      python -B "$presentation/build_native_recording_bench.py" \
       --source-root "$source_tree" --fixture-root "$validation/common" \
       --objects "$validation/objects" --output "$validation/$side-$workload" \
       --workload "$workload" --compiler clang++ --build-jobs 4
@@ -261,7 +263,7 @@ binaries = {
 PY
 
 # Finish every build and other benchmark before starting this serial comparison.
-python -B "$candidate/tests/rendering/presentation/compare_renderer_receipts.py" \
+python -B "$presentation/compare_renderer_receipts.py" \
   --binaries "$validation/binaries.json" --output "$validation/comparison" \
   --rounds 3 --rigid-samples 24 --rigid-warmup 8 --meshes 128 \
   --dense-batches 8 --dense-warmup 2 --dense-instances 128 \
@@ -273,7 +275,7 @@ The JSON input maps side names to absolute `rigid` and `dense` binary paths. The
 The focused affinity follow-up used the same `binaries.json`:
 
 ```bash
-python -B "$candidate/tests/rendering/presentation/compare_renderer_receipts.py" \
+python -B "$presentation/compare_renderer_receipts.py" \
   --binaries "$validation/binaries.json" --output "$validation/comparison-dense-affinity" \
   --rounds 3 --dense-batches 8 --dense-warmup 2 --dense-instances 128 \
   --cpu-affinity 0,1,2,3,4 --case dense
@@ -302,7 +304,7 @@ for side in main pr372 candidate; do
   if [ "$side" = candidate ]; then source_tree="$candidate"; fi
   sdk="$validation/sdk-$side"
   AT1_LINUX_VULKAN_ROOT="$sdk" \
-    python -B "$candidate/tests/rendering/presentation/build_native_recording_bench.py" \
+    python -B "$presentation/build_native_recording_bench.py" \
     --source-root "$source_tree" --fixture-root "$validation/common" \
     --objects "$validation/objects" --output "$validation/$side-publication-backlog" \
     --workload publication-backlog --compiler clang++ --build-jobs 4

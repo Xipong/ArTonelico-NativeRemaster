@@ -24,7 +24,10 @@ namespace desktop_input {
 // existing atomic pad setters; it never calls SDL or polls global Windows keys.
 class State {
 public:
-    using EventSink=std::function<void(int,bool)>;
+    // A physical event has one navigation lease, including a multi-detent
+    // wheel event. A false result means the dispatcher neutralized its queue.
+    enum class Change { press, release, tap };
+    using EventSink=std::function<bool(int,Change,unsigned)>;
     using ResizeSink=std::function<void(int,int)>;
     void set_event_sink(EventSink sink,std::function<void()> cancel_pointer={}) {
         event_sink_=std::move(sink);cancel_pointer_=std::move(cancel_pointer);
@@ -61,7 +64,7 @@ public:
         focused_ = focused;
         keyboard_navigation().revoke_context();
         for (int input : active_inputs_) {
-            if (slots_[input].held() && event_sink_) event_sink_(input, false);
+            if (slots_[input].held() && event_sink_) event_sink_(input, Change::release,1);
             slots_[input].reset();
         }
         active_inputs_.clear();
@@ -72,7 +75,7 @@ public:
         keyboard_navigation().revoke_context();
         for (int input : active_inputs_) {
             auto &button = slots_[input];
-            if (button.held() && event_sink_) event_sink_(input, false);
+            if (button.held() && event_sink_) event_sink_(input, Change::release,1);
             button.suppress();
         }
         pointer_bridge().clear();
@@ -147,8 +150,7 @@ public:
             // action stream. Bound pathological synthetic events to the same
             // per-event budget as the pointer mailbox.
             const auto input = direction > 0 ? keymap::kWheelUp : keymap::kWheelDown;
-            for (int n=0, remaining=direction; remaining && n<16;
-                 ++n, remaining += remaining>0 ? -1 : 1) tap(input);
+            tap(input,0,unsigned(std::abs(std::clamp(direction,-16,16))));
         }
     }
     void validate_pointer_pulses(std::uint64_t frame) {
@@ -189,22 +191,29 @@ private:
         ++viewport_revision_;
         publish_current_environment();
     }
+    void deliver(int input,Change change,unsigned count=1) {
+        if(event_sink_ && !event_sink_(input,change,count)) {
+            // The aggregate stick sample must observe the same reset as the
+            // action stream. Held keys stay blocked until physical release.
+            for(int active:active_inputs_)slots_[active].suppress();
+        }
+    }
     void press(int input, bool allowed) {
         if (input <= 0 || input >= kInputCount) return;
         const bool fresh=!slots_[input].held();
         if (fresh) track(input);
         slots_[input].press(allowed);
-        if(fresh && allowed && event_sink_) event_sink_(input,true);
+        if(fresh && allowed) deliver(input,Change::press);
     }
     void release(int input) {
         if (input <= 0 || input >= kInputCount) return;
         slots_[input].release();
-        if(event_sink_) event_sink_(input,false);
+        deliver(input,Change::release);
     }
-    void tap(int input, std::uint64_t generation = 0) {
+    void tap(int input, std::uint64_t generation = 0,unsigned count=1) {
         track(input);
         slots_[input].tap(generation);
-        if(event_sink_) { event_sink_(input,true); event_sink_(input,false); }
+        deliver(input,Change::tap,count);
     }
     bool viewport(int x, int y, bool widescreen, int &nx, int &ny) const {
         return normalize_pointer(source_viewport(widescreen),x,y,nx,ny);

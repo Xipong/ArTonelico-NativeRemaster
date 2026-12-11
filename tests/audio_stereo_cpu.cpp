@@ -44,6 +44,57 @@ Frames pipe_signal(bool side) {
 }
 
 namespace {
+void test_search_edge() {
+    // At tempo 0.2 the third hop sees 212 coarse positions, from 0 to
+    // floor(2 * 512 * 0.2) + 640 = 844. Plant the only exact match at the
+    // last position, in a partial batch. Its reference starts at 1024.
+    constexpr int hop = Stretcher::kHop, edge = 844, reference = 2 * hop;
+    auto input = noise(4 * hop, 819);
+    for (int i = 0; i < hop * 2; ++i) input[reference * 2 + i] = input[edge * 2 + i];
+    Stretcher s;
+    Frames out(3 * hop * 2);
+    check(s.push(input.data(), 4 * hop) == 4 * hop && s.pull(out.data(), 3 * hop, 0.2) == 3 * hop &&
+          std::equal(out.begin(), out.end(), input.begin()),
+          "the final search candidate preserves an exactly matching stereo hop");
+    check(s.pull(out.data(), 1, 1.0) == 1 && s.position() == edge + hop + 1,
+          "unity playback continues from the winning edge candidate");
+}
+
+void test_output_gain() {
+    PipeConfig config;
+    config.stretch = false;
+    SoundPipe pipe(config);
+    Frames pcm(1024 * 2), out(pcm.size());
+    // Include both signs of exact half-way values and full-scale endpoints.
+    constexpr std::int16_t values[] = {-32768, 32767, -150, 150, -1, 1, -50, 50};
+    for (std::size_t i = 0; i < pcm.size(); ++i) pcm[i] = values[i % std::size(values)];
+    constexpr int frames = 240;
+    int focus = frames, gain = 100 * frames;
+    double now = 0;
+    for (const auto &[volume, muted] : {std::pair{37, false}, {50, true}, {99, false}, {0, false}, {100, false}}) {
+        pipe.request_volume(volume);
+        pipe.request_muted(muted);
+        bool exact = true;
+        for (std::size_t count : {37, 89, 1024, 1024}) {
+            pipe.push(pcm.data(), count, now);
+            pipe.render(out.data(), count, now);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (muted && focus) --focus;
+                if (!muted && focus < frames) ++focus;
+                if (gain < volume * frames) gain = std::min(gain + 100, volume * frames);
+                if (gain > volume * frames) gain = std::max(gain - 100, volume * frames);
+                for (unsigned ch = 0; ch < 2; ++ch) {
+                    const auto sample = i * 2 + ch;
+                    const double scale = double(pcm[sample]) * gain * focus / (100 * frames * frames);
+                    exact &= out[sample] == std::lround(scale);
+                }
+            }
+            now += double(count) / kRate;
+        }
+        check(exact, "stereo gain matches the full ramp and nearest-integer rounding across split callbacks");
+    }
+}
+
 void test_short_queue_keeps_playing() {
     SoundPipe pipe;
     constexpr std::size_t block = 1024, initial = 3100, burst = 32;
@@ -185,6 +236,8 @@ int main(int argc, char **argv) {
         test_restart_history("retail STREAM.AFS excerpt", real);
         return g_failed ? 1 : 0;
     }
+    test_search_edge();
+    test_output_gain();
     test_short_queue_keeps_playing();
     test_restart_history("deterministic stereo control", noise(kFreshFrames, 773));
     const Frames mid = polar_tone(48000 * 3, 1), side = polar_tone(48000 * 3, -1);

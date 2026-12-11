@@ -32,21 +32,6 @@ extern std::function<void(std::uint64_t,bool,bool,desktop_input::GeometryReceipt
 
 namespace {
 bool measure_world{};
-// The same harness also builds against the baseline before Field acquired
-// these pipelines. Keep the optional production fields in a dependent context.
-auto field_feedback_pipelines(auto &gpu) {
-    if constexpr (requires { gpu.field_feedback_ordered; gpu.field_feedback_stock; })
-        return std::array{&gpu.field_feedback_ordered,&gpu.field_feedback_stock};
-    else return std::array<At1VkRenderPipeline *,2>{};
-}
-auto field_color_interlock_pipeline(auto &gpu) {
-    if constexpr (requires { gpu.field_color_interlock; })return &gpu.field_color_interlock;
-    else return static_cast<At1VkRenderPipeline *>(nullptr);
-}
-auto sprite_interlock_pipeline(auto &gpu) {
-    if constexpr (requires { gpu.sprite_ordered_pipeline; })return &gpu.sprite_ordered_pipeline;
-    else return static_cast<At1VkRenderPipeline *>(nullptr);
-}
 bool drew_field_full_feedback{};
 std::uint64_t interlock_storage_draws{};
 std::uint64_t sprite_interlock_draws{};
@@ -90,7 +75,7 @@ struct IndirectCall {
 std::vector<IndirectCall> *capture_indirect_calls{};
 At1VkEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{},rgba_z_copy_bytes{};
-unsigned world_compute_dispatches{}, world_compact_dispatches{}, world_visibility_dispatches{}, visibility_dependencies{};
+unsigned world_compute_dispatches{}, world_visibility_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
 At1VkDevice retiring_fixture_device{};
@@ -109,7 +94,7 @@ struct AdmissionWork {
         std::uint64_t allocations{},allocation_bytes{},flushes{},flush_bytes{},uploads{},upload_bytes{};
     };
     std::map<std::string,Buffers> buffers;
-    std::uint64_t descriptors{},world_descriptors{},camera_descriptors{},pipelines{},raster_materials{};
+    std::uint64_t descriptors{},descriptor_entries{},world_descriptors{},camera_descriptors{},pipelines{},raster_materials{};
     Buffers buffer(std::string_view label) const {
         const auto found=buffers.find(std::string(label));
         return found==buffers.end() ? Buffers{} : found->second;
@@ -191,9 +176,11 @@ extern "C" At1VkBool __wrap_at1VkBufferFlush(At1VkBuffer buffer,std::uint64_t of
     }
     return result;
 }
+static thread_local At1VkBuffer rejected_upload{};
 extern "C" At1VkBool __real_at1VkUploadBuffer(At1VkDevice,At1VkBuffer,std::uint64_t,const void *,std::size_t);
 extern "C" At1VkBool __wrap_at1VkUploadBuffer(At1VkDevice device,At1VkBuffer buffer,std::uint64_t offset,
         const void *data,std::size_t size) {
+    if (buffer && buffer==rejected_upload) return false;
     const auto result=__real_at1VkUploadBuffer(device,buffer,offset,data,size);
     if(result) {
         const std::lock_guard lock(admission_mutex);
@@ -212,6 +199,7 @@ extern "C" At1VkDescriptorSet __wrap_at1VkDeviceCreateDescriptorSet(At1VkDevice 
         const std::lock_guard lock(admission_mutex);
         if(admission_work) {
             ++admission_work->descriptors;
+            admission_work->descriptor_entries+=desc->entryCount;
             const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
             admission_work->world_descriptors+=desc->layout==gpu.world_layout;
             admission_work->camera_descriptors+=desc->layout==gpu.world_camera_layout;
@@ -446,7 +434,7 @@ static void staged_source_during_visual_submit() {
             at1VkEncoderCopyBufferToBuffer(encoder,input.get(),0,buffer.get(),0,4);
             uploads.seal();
             surface.begin_submission(&target,acquired->image.texture);
-            post::submit_visual(encoder,1,{1,1,1,SurfaceWorker::Clock::now(),false,&surface});
+            post::submit_visual(post::slot(),encoder,1,{1,1,1,SurfaceWorker::Clock::now(),false,&surface});
         };
         const auto record_source=[&] {
             at1VkUploadBuffer(g_device,input.get(),0,&source,sizeof source);
@@ -606,7 +594,6 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTex
     }
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
-#ifdef AT1_VK_HAS_TEXTURE_COPY_TRIPLE
 extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
     const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
@@ -617,7 +604,6 @@ extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkT
     }
     __real_at1VkEncoderCopyTextureTriple(e,a,b,n);
 }
-#endif
 static std::array<unsigned,4> sprite_clear_area{};
 static unsigned sprite_passes{};
 static std::optional<bool> sprite_clear_binds_depth;
@@ -639,14 +625,10 @@ static bool drew_general_map_feedback{},drew_local_field_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (!state || !state->pipeline) return;
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
-    const auto color_interlock=field_color_interlock_pipeline(gpu);
-    const bool field_color=color_interlock && *color_interlock && state->pipeline==*color_interlock;
-    const auto sprite_interlock=sprite_interlock_pipeline(gpu);
-    const bool sprite=sprite_interlock && *sprite_interlock && state->pipeline==*sprite_interlock;
+    const bool field_color=state->pipeline==gpu.field_color_interlock;
+    const bool sprite=state->pipeline==gpu.sprite_ordered_pipeline;
     sprite_interlock_draws+=sprite;
-    bool field_feedback=false;
-    for (const auto pipeline:field_feedback_pipelines(gpu))
-        field_feedback|=pipeline && *pipeline && state->pipeline==*pipeline;
+    const bool field_feedback=state->pipeline==gpu.field_feedback_ordered || state->pipeline==gpu.field_feedback_stock;
     interlock_storage_draws+=sprite || state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
         (field_feedback || state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.map_ordered_stock ||
          state->pipeline==gpu.unlit_ordered_pipeline || state->pipeline==gpu.unlit_ordered_stock));
@@ -911,10 +893,8 @@ extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComp
     }
     if(measure_world) {
         world_compute_dispatches+=count;
-        for (const auto &dispatch:std::span(dispatches,count)) {
-            world_compact_dispatches+=dispatch.pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compact;
+        for (const auto &dispatch:std::span(dispatches,count))
             world_visibility_dispatches+=dispatch.pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute;
-        }
     }
     if(measure_world && count && dispatches[0].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute)
         visibility_dependencies+=use_count;
@@ -3015,8 +2995,7 @@ void scene_fork_liveness_fixture() {
             auto &camera=world.source.camera;
             camera.identity=camera.generation=camera.sample=1;
             camera.view=camera.projection=identity;
-            std::array<unsigned,kSetupWords> setup{};
-            make_setup(depth,3,setup.data());
+            auto setup=compiled_material(depth,3).setup;
             SceneWorldDraw draw;
             draw.object=std::move(world);draw.setup=setup;
             draw.color_resource=fixture_color;draw.depth_resource=fixture_depth;
@@ -3500,14 +3479,10 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
     {"native-source-seed-receipt", pc::source_seed_receipt},
     {"native-output-depth-ownership", pc::output_depth_ownership_pixels},
-    {"native-raw-depth-demand", [] { pc::raw_depth_demand_pixels(true); }},
-    {"native-raw-depth-work", [] { pc::raw_depth_demand_pixels(false); }},
-    {"native-world-resource-demand", [] { pc::world_resource_demand(true); }},
-    {"native-world-resource-work", [] { pc::world_resource_demand(false); }},
-    {"native-source-depth-demand", [] { pc::source_depth_test::demand(true); }},
-    {"native-source-depth-work", [] { pc::source_depth_test::demand(false); }},
-    {"native-latest-color-demand", [] { pc::source_depth_test::latest_color(true); }},
-    {"native-latest-color-work", [] { pc::source_depth_test::latest_color(false); }},
+    {"native-raw-depth-demand", pc::raw_depth_demand_pixels},
+    {"native-world-resource-demand", pc::world_resource_demand},
+    {"native-source-depth-demand", pc::source_depth_test::demand},
+    {"native-latest-color-demand", pc::source_depth_test::latest_color},
     {"native-source-depth-lifetime", pc::source_depth_test::lifetime},
     {"source-resize-demand", pc::source_resize_test::demand},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
@@ -3575,7 +3550,7 @@ constexpr PixelFixture pixel_fixtures[]{
         need(!n.textures && !n.textureViews && !n.descriptorSets && !n.descriptorSetLayouts &&
              !n.renderPipelines && !n.computePipelines && !n.pipelineLayouts && !n.shaderModules,
              "renderer shutdown must retire scene images, descriptors and pipelines before device release");
-        need(init(nullptr) && g_pc_scene,"reinitialize the renderer after retiring source descriptors");
+        need(init(nullptr),"reinitialize the renderer after retiring source descriptors");
         hw::pc_translation_test::shared_actor_placement();
         std::puts("PASS source descriptor lifetime: handoff, shutdown and reinitialization preserve actor pixels without retained scene resources.");
     }},
@@ -3620,16 +3595,14 @@ constexpr PixelFixture pixel_fixtures[]{
         pc::opaque_screen_depth();
         pc::screen_level_zero_pixels();
         pc::retained_canvas_backdrop_pixels();
-        hw::native_canvas_overwrite_pixels(true);
+        hw::native_canvas_overwrite_pixels();
     }},
     {"native-surface-capture", hw::native_surface_capture_pixels},
     {"native-surface-capture-2x", hw::native_surface_capture_pixels},
     {"native-depth-owner", hw::native_depth_owner_fixture},
     {"native-surface-liveness", hw::native_surface_liveness_pixels},
-    {"native-depth-replacement", [] { hw::native_depth_replacement_pixels(true); }},
-    {"native-depth-replacement-work", [] { hw::native_depth_replacement_pixels(false); }},
-    {"native-canvas-physical-overwrite", [] { hw::native_canvas_overwrite_pixels(true); }},
-    {"native-canvas-physical-overwrite-work", [] { hw::native_canvas_overwrite_pixels(false); }},
+    {"native-depth-replacement", hw::native_depth_replacement_pixels},
+    {"native-canvas-physical-overwrite", hw::native_canvas_overwrite_pixels},
     {"authored-depth", hw::pc_geometry_test::authored_depth},
     {"world-floor-clip", hw::pc_geometry_test::floor_clips},
     {"recycled-motion-history", hw::seed_pool_fixture},
@@ -3641,6 +3614,10 @@ constexpr PixelFixture pixel_fixtures[]{
 } // namespace
 
 int main(int argc,char **argv) try {
+    if(argc==2 && std::string_view(argv[1])=="--list-pixels") {
+        for(const auto &fixture:pixel_fixtures)std::cout<<fixture.name<<'\n';
+        return 0;
+    }
     // Match the production host's explicit GPU lifetime, including early
     // returns and exceptions. Lazy Vulkan-layer globals can be destroyed
     // before an atexit callback, so GPU teardown must precede process exit.
@@ -3672,15 +3649,14 @@ int main(int argc,char **argv) try {
         if(mode=="native-program-immutable-color")return pso::exercise(true);
         if(mode=="native-program-init-failure")return pso::required_failure();
     }
-    need(init(nullptr) && g_pc_scene,"headless renderer initialization");
+    need(init(nullptr),"headless renderer initialization");
     if (mode=="native-interlock-capabilities") {
         auto info=AT1_VK_DEVICE_INFO_INIT;
         need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"query benchmark device identity");
-        const auto field=field_feedback_pipelines(hw::g_gpu);
         std::printf("INTERLOCK_CAPS device_type=%u vendor_id=%u device_id=%u api_version=%u interlock=%u local_read=%u map_pipeline=%u field_pipeline=%u screen_pipeline=%u\n",
             unsigned(info.deviceType),info.vendorID,info.deviceID,info.apiVersion,
             unsigned(at1VkDeviceHasOrderedFragmentInterlock(g_device)),unsigned(hw::g_gpu.map_ordered_local),
-            unsigned(bool(hw::g_gpu.map_ordered_pipeline)),unsigned(field[0] && *field[0]),unsigned(bool(hw::g_gpu.field_ordered)));
+            unsigned(bool(hw::g_gpu.map_ordered_pipeline)),unsigned(bool(hw::g_gpu.field_feedback_ordered)),unsigned(bool(hw::g_gpu.field_ordered)));
         return 0;
     }
     if (check_unlit_triangles) {

@@ -411,13 +411,35 @@ inline void move_ram(std::uint32_t to,std::uint32_t from,std::uint32_t bytes) {
         // the cached gaps and avoid constructing a projection copy plan.
         if(owner->projected.intersects(from,from+bytes) ||
            owner->projected.intersects(to,to+bytes)) {
-            gaps=owner->projected.copy_range(to,from,bytes);
+            // Only a world write callback can read back a freshly published
+            // destination before the CPU gaps are copied. The observer may
+            // remain installed even when no destination page is watched.
+            const std::uint8_t *freeze_source=nullptr;
+            if(to!=from && to<from+bytes && from<to+bytes &&
+               scene_source::world_write_observer.load(std::memory_order_relaxed)) {
+                const auto last=(to+bytes-1)>>ram_write_pages::shift;
+                for(auto page=to>>ram_write_pages::shift;page<=last;++page)
+                    if(ram_write_pages::load(page)&ram_write_pages::world) {
+                        freeze_source=g_ram+from;
+                        break;
+                    }
+            }
+            gaps=owner->projected.copy_range(to,from,bytes,freeze_source);
             refresh_pending(*owner);
         }
     }
     scene_registry_revision::written_ram(to,bytes);
     if(!gaps)std::memmove(g_ram+to,g_ram+from,bytes);
-    else for(const auto &[offset,length]:*gaps)std::memmove(g_ram+to+offset,g_ram+from+offset,length);
+    else if(gaps->frozen.empty()) {
+        for(const auto &[offset,length]:gaps->spans)
+            std::memmove(g_ram+to+offset,g_ram+from+offset,length);
+    } else {
+        const auto *p=gaps->frozen.data();
+        for(const auto &[offset,length]:gaps->spans) {
+            std::memcpy(g_ram+to+offset,p,length);
+            p+=length;
+        }
+    }
 }
 // A producer keeps its original admission, clipping, scheduling and completion
 // policy. Publish only the physical span it is actually about to write, after

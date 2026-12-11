@@ -1,6 +1,6 @@
 // A complete admitted Screen writer ends the lifetime of incoming depth,
 // including its deferred export and range/equivalence restrictions.
-void native_depth_replacement_pixels(bool strict) {
+void native_depth_replacement_pixels() {
     using namespace live;
     namespace output=pc_material_test::output_depth_test;
     namespace work=pc_material_test::raw_depth_test;
@@ -78,7 +78,7 @@ void native_depth_replacement_pixels(bool strict) {
         work::Work measured;
         {work::Measure measure(measured);scene_encode(encoder,~0u);}
         auto &depth=*SC.target().gen->depth_owner;
-        need(!strict || clipped || (depth.exact_float_view && depth.z16_range && depth.z24_range && !depth.integer_pending()),
+        need(clipped || (depth.exact_float_view && depth.z16_range && depth.z24_range && !depth.integer_pending()),
              "source complete write must replace the old depth proofs and consume pending export");
         finish(encoder);scene_extent(width,height,width,height);
         probe(3);scene_prepare({});encoder=at1VkBeginEncoding(g_device);scene_encode(encoder,~0u);
@@ -86,7 +86,7 @@ void native_depth_replacement_pixels(bool strict) {
         const auto pixels=pc_material_test::read_exact_planes(encoder,*SC.target().gen,width,height);
         scene_submitted();verify(pixels,clipped,high,saturated);
         work::report(clipped ? "source-depth-clipped" : "source-depth-complete",measured);
-        need(!strict || (clipped ? measured.commands.dispatches!=0 : measured.commands.dispatches==0),
+        need((clipped ? measured.commands.dispatches!=0 : measured.commands.dispatches==0),
              "only the source writer preserving the high-bit gap requires an old-depth export");
     }
 
@@ -124,14 +124,14 @@ void native_depth_replacement_pixels(bool strict) {
         encoder=at1VkBeginEncoding(g_device);work::Work measured;
         {work::Measure measure(measured);need(scene->record_at(1000,encoder,*target),"record retained replacement and GEQUAL");}
         auto &depth=work::depth(*target);
-        need(!strict || clipped || (depth.exact_float_view && depth.z16_range && depth.z24_range && !depth.integer_pending()),
+        need(clipped || (depth.exact_float_view && depth.z16_range && depth.z24_range && !depth.integer_pending()),
              "retained complete write must establish its own equivalent depth range");
         depth.ensure_integer(encoder,width,height,target->depth());
         const auto pixels=pc_material_test::read(encoder,target->color(),target->depth(),width,height,depth.integer);
         scene->recording_submitted(*target);verify(pixels,clipped,lazy ? 0x600000u : high,old_float);
         work::report(lazy ? (clipped ? "visual-lazy-clipped" : "visual-lazy-complete") :
             (clipped ? "visual-independent-clipped" : "visual-independent-complete"),measured);
-        need(!strict || !lazy || clipped || !measured.commands.dispatches,
+        need(!lazy || clipped || !measured.commands.dispatches,
              "a lazy raw plane must not export incoming D32 that is completely replaced");
     }
     std::puts("PASS complete depth replacement: physical/retained, pending/lazy, high-bit/fractional, clipped and GEQUAL.");

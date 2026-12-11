@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <vector>
 #include "../runtime/include/ps2/at1_session_timing.hpp"
@@ -73,7 +74,7 @@ struct Snapshot {
 class SourceCatchup {
 public:
     bool allow_visual(std::uint64_t pending, bool exact_or_interactive,
-                      Clock::time_point now = Clock::now()) {
+                      std::optional<Clock::time_point> now = std::nullopt) {
         peak_pending_ = std::max(peak_pending_, pending);
         if (exact_or_interactive || pending <= 1) active_ = false;
         else if (pending >= 3 && !active_) {
@@ -81,7 +82,7 @@ public:
             ++episodes_;
         }
         const bool allow = !active_ || !have_admitted_ ||
-            now - last_admitted_ >= std::chrono::milliseconds(50);
+            (now ? *now : Clock::now()) - last_admitted_ >= std::chrono::milliseconds(50);
         if (!allow) ++deferred_turns_;
         return allow;
     }
@@ -132,7 +133,7 @@ public:
         if (now >= next) return std::min(maximum, 0.25);
         return std::min(maximum, std::max(0.25, std::chrono::duration<double, std::milli>(next - now).count()));
     }
-    // Call immediately BEFORE the actual SDL_RenderPresent/at1VkSurfacePresent.
+    // Reserve a visual sample after acquiring the drawable and recording credits.
     // No sleep or source-clock change. Keep phase across normal source jitter,
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {
@@ -246,7 +247,6 @@ private:
 // One instance shared with the native GPU completion owner, including its
 // asynchronous submit thread. Do NOT replace with one TU-local instance.
 inline Boundary boundary;
-inline bool begin() { return boundary.begin(); }
 
 using SourceAckWindow = ps2::diagnostics::SourceFrameRange<4096>;
 

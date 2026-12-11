@@ -229,24 +229,15 @@ struct CanvasTarget {
 // {x24,y24,glyph index}; positions are fixed24 logical pixels, never rounded
 // glyph origins. A deduplicated 24px/96px alpha4 glyph uses 72/1152 words.
 // Offsets are relative words, never producer pointers. Build before publication.
-// Cheap rejection hint, never an identity or authority: unequal unsampled
-// cells still reach the full byte comparison. No cross-frame cached state.
-inline std::uint64_t high_glyph_hint(const HighGlyph &g) {
-    std::uint64_t h=1469598103934665603ull;
-    for(unsigned at=0;at<g.size();at+=64) {
-        std::uint64_t word;std::memcpy(&word,g.data()+at,sizeof(word));
-        h=(h^word)*1099511628211ull;
-    }
-    return h;
-}
 // Storage words are little-endian packed alpha4. The native source glyph
 // stream and the window painter both consume these very same words.
 inline void append_glyph_words(std::vector<std::uint32_t> &out,const Glyph &glyph) {
     const auto *bytes=glyph.high?glyph.high->data():glyph.alpha4.data();
     const auto size=glyph.high?glyph.high->size():glyph.alpha4.size();
-    for(std::size_t i=0;i<size;i+=4)
-        out.push_back(unsigned(bytes[i]) | (unsigned(bytes[i+1])<<8) |
-                      (unsigned(bytes[i+2])<<16) | (unsigned(bytes[i+3])<<24));
+    static_assert(std::endian::native==std::endian::little);
+    const auto offset=out.size();
+    out.resize(offset+size/4);
+    std::memcpy(out.data()+offset,bytes,size);
 }
 // Packet-local interning: identities of immutable catalog tiles are checked in
 // constant expected time. Non-catalog tiles are hashed in full once per distinct
@@ -289,7 +280,61 @@ public:
         return index;
     }
 };
-inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
+// Direct source-area filtering can sum per-glyph integrals only when actual
+// nonzero ink cells do not overlap. Prove that in exact 1/48 logical-pixel units;
+// ambiguous overlap retains the existing max-coverage dense-grid path.
+struct HighInkBounds { int x0=96,y0=96,x1=0,y1=0; };
+inline HighInkBounds high_ink_bounds(const HighGlyph &glyph) {
+    HighInkBounds ink;
+    // Only row extremes can affect a bounding box. Read packed alpha bytes,
+    // skipping the empty border without visiting every interior nibble.
+    for(int y=0;y<96;++y) {
+        const auto *row=glyph.data()+y*48;
+        int first=0;
+        while(first<48 && row[first]==0) ++first;
+        if(first==48) continue;
+        int last=47;
+        while(last>first && row[last]==0) --last;
+        const int left=first*2+((row[first]&15)==0);
+        const int right=last*2+((row[last]&240)!=0)+1;
+        ink.x0=std::min(ink.x0,left);ink.x1=std::max(ink.x1,right);
+        ink.y0=std::min(ink.y0,y);ink.y1=y+1;
+    }
+    return ink;
+}
+
+// Reuse the glyph stream's interned tiles and spatial bins. Every ink box
+// is inside its 14px quad, so intersecting boxes must share at least one bin.
+inline bool direct_high_coverage(const Canvas &c,std::span<const Glyph *const> atlas,
+                                 std::span<const unsigned> indices,std::span<const unsigned> stream,
+                                 unsigned tiles) {
+    std::vector<HighInkBounds> ink;
+    ink.reserve(atlas.size());
+    for(const auto *g:atlas)ink.push_back(high_ink_bounds(*g->high));
+    std::vector<HighInkBounds> boxes;
+    boxes.reserve(c.glyphs.size());
+    for(unsigned i=0;i<c.glyphs.size();++i) {
+        const auto &q=c.glyphs[i];
+        const auto &b=ink[indices[i]];
+        const int x=int(origin24(q)*2),y=q.y*48;
+        boxes.push_back({x+b.x0*7,y+b.y0*7,x+b.x1*7,y+b.y1*7});
+    }
+    for(unsigned t=0;t<tiles;++t) {
+        const unsigned slot=5+2*t;
+        const auto refs=stream.subspan(stream[slot],stream[slot+1]);
+        for(unsigned i=0;i<refs.size();++i) {
+            const auto &b=boxes[refs[i]];
+            if(b.x0>=b.x1 || b.y0>=b.y1)continue;
+            for(unsigned j=0;j<i;++j) {
+                const auto &other=boxes[refs[j]];
+                if(std::max(b.x0,other.x0)<std::min(b.x1,other.x1) &&
+                   std::max(b.y0,other.y0)<std::min(b.y1,other.y1))return false;
+            }
+        }
+    }
+    return true;
+}
+inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out, bool &direct_high) {
     if (!c.glyph_mode || !valid(c)) return false;
     const unsigned columns = (c.width + 15)/16, rows = (c.height + 15)/16;
     const bool high = high_glyphs(c);
@@ -337,6 +382,7 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
     for (const auto *g : atlas) append_glyph_words(next,*g);
     // Worst case: 540 unique 96px tiles plus bounded tile lists/quad metadata.
     if(next.size()>700000) return false;
+    direct_high=high && direct_high_coverage(c,atlas,indices,next,tiles);
     out = std::move(next); return true;
 }
 // Rectangles share the glyph upload and require no retained image or texture.
@@ -417,29 +463,6 @@ bool make_ink_stream(const Canvas &c,Resolve resolve,std::vector<std::uint32_t> 
     }
     out=std::move(next);return true;
 }
-// Direct source-area filtering can sum per-glyph integrals only when actual
-// nonzero ink cells do not overlap. Prove that in exact 1/48 logical-pixel units;
-// ambiguous overlap retains the existing max-coverage dense-grid path.
-struct HighInkBounds { int x0=96,y0=96,x1=0,y1=0; };
-inline HighInkBounds high_ink_bounds(const HighGlyph &glyph) {
-    HighInkBounds ink;
-    // Only row extremes can affect a bounding box. Read packed alpha bytes,
-    // skipping the empty border without visiting every interior nibble.
-    for(int y=0;y<96;++y) {
-        const auto *row=glyph.data()+y*48;
-        int first=0;
-        while(first<48 && row[first]==0) ++first;
-        if(first==48) continue;
-        int last=47;
-        while(last>first && row[last]==0) --last;
-        const int left=first*2+((row[first]&15)==0);
-        const int right=last*2+((row[last]&240)!=0)+1;
-        ink.x0=std::min(ink.x0,left);ink.x1=std::max(ink.x1,right);
-        ink.y0=std::min(ink.y0,y);ink.y1=y+1;
-    }
-    return ink;
-}
-
 // Shared source-bound PC label painter. Geometry is in logical source units;
 // four samples per logical pixel is ink density, not a render-percent override.
 enum class LabelRole { menu_item, setting_value, actor_name, inventory_translation, speaker_name };
@@ -474,29 +497,6 @@ struct LabelLayout {
     int cell{};
 };
 
-inline bool direct_high_coverage(const Canvas &c) {
-    if(!c.glyph_mode || !high_glyphs(c) || !valid(c)) return false;
-    using Bounds = HighInkBounds;
-    struct Cached { const HighGlyph *glyph; Bounds ink; };
-    std::vector<Cached> cache;
-    std::vector<Bounds> boxes;
-    cache.reserve(c.glyphs.size());boxes.reserve(c.glyphs.size());
-    for(const auto &q:c.glyphs) {
-        const auto *glyph=q.glyph.high.get();
-        auto it=std::find_if(cache.begin(),cache.end(),[&](const auto &v){return v.glyph==glyph;});
-        if(it==cache.end()) {
-            const auto ink=high_ink_bounds(*glyph);
-            cache.push_back({glyph,ink});it=cache.end()-1;
-        }
-        const auto &ink=it->ink;
-        if(ink.x0>=ink.x1 || ink.y0>=ink.y1) continue;
-        Bounds b{int(origin24(q)*2)+ink.x0*7,q.y*48+ink.y0*7,int(origin24(q)*2)+ink.x1*7,q.y*48+ink.y1*7};
-        for(const auto &other:boxes)
-            if(b.x0<other.x1 && other.x0<b.x1 && b.y0<other.y1 && other.y0<b.y1) return false;
-        boxes.push_back(b);
-    }
-    return true;
-}
 // CPU oracle for the native source blend material's signed /128 rule.
 inline std::uint32_t blend(std::uint32_t source, std::uint32_t destination) {
     const int a = int(source >> 24);

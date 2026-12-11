@@ -1400,7 +1400,6 @@ void install_consumers() {
     at1_backdrop_source::surface_submit.store(submit_surface_image,std::memory_order_release);
     ::at1::display_resources::consumer.store(submit_native_display,std::memory_order_release);
     ::at1::surface_resources::consumer.store(submit_native_surface,std::memory_order_release);
-    at1_native_capture_source::capture.store(capture_native_color,std::memory_order_release);
     at1_native_capture_source::issue.store(issue_native_capture,std::memory_order_release);
     install_ui_consumers();
 }

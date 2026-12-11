@@ -21,6 +21,17 @@ public:
     bool preview=false,recovery=false;
     std::uint32_t deadline=0;
     void edit() { draft=current;note.clear();if(!path.empty())expected=at1_player_settings::read_player(path); }
+    bool sync_present_mode(Video &live,int mode) {
+        const auto previous=live.present_mode;
+        if (previous==mode) return false;
+        // A surface can lose the live mode during an edit or a preview.
+        // Keep a different draft and a different rollback target intact.
+        if (boot.present_mode<0) boot.present_mode=mode;
+        if (current.present_mode==previous) current.present_mode=mode;
+        if (draft.present_mode==previous) draft.present_mode=mode;
+        live.present_mode=mode;
+        return true;
+    }
     bool cancel(const Setter &set) {
         if(preview){std::string error;if(!set(current,error)){recovery=true;note={StatusCode::diagnostic,"REVERT FAILED: "+error};return false;}}
         preview=false;recovery=false;draft=current;return true;

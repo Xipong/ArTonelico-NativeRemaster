@@ -11,8 +11,6 @@ namespace ps2::at1_native_capture_source {
 using namespace ::at1::backdrop;
 using CaptureGuard = source_witness::Guard;
 using CaptureBinding = source_witness::Binding<source_witness::Proof::native_capture>;
-using Capture=::at1::display_resources::CapturedTiles (*)(const ::at1::display_resources::CaptureSpan &);
-inline std::atomic<Capture> capture{};
 using Issue=std::shared_ptr<const ::at1::display_resources::CaptureReceipt> (*)(const ::at1::display_resources::CaptureSpan &);
 inline std::atomic<Issue> issue{};
 
@@ -117,14 +115,11 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
     const auto caller=ld64(sp+168);
     const bool menu=caller==0x2bef84 || caller==0x2cdcf8;
     const ::at1::display_resources::CaptureSpan request{resources,resources->colors[bank],first,count,true};
-    if(!request.valid())throw std::runtime_error("native capture was not accepted");
-    auto &pending=at1_backdrop_source::pending_backdrop;
-    std::shared_ptr<const ::at1::display_resources::CaptureReceipt> receipt;
-    if(const auto publish=issue.load(std::memory_order_acquire))receipt=publish(request);
-    else if(const auto read=capture.load(std::memory_order_acquire))
-        receipt=std::make_shared<::at1::display_resources::ReadyCapture>(read(request));
+    const auto publish=issue.load(std::memory_order_acquire);
+    const auto receipt=publish && request.valid() ? publish(request) : nullptr;
     if(!receipt)throw std::runtime_error("native capture was not accepted");
     if(!first)at1_backdrop_source::end_current_capture();
+    auto &pending=at1_backdrop_source::pending_backdrop;
     pending.before(request,base,menu);
     publish_device_ram(destination,count*tile_bytes,receipt->guest_bytes());
     pending.after(request,receipt);

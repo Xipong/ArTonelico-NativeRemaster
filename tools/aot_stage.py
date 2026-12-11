@@ -199,21 +199,22 @@ def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, com
     raw = record['raw']
     if (not isinstance(raw, dict) or raw.get('format') != 'at1-raw-ee-translation-v1'
             or raw.get('files') != record['input'] or not isinstance(raw.get('inputs'), dict)
-            or raw['inputs'].get('elf') != (elf_sha or ELF_SHA256)):
+            or raw['inputs'].get('elf') != (elf_sha or ELF_SHA256)
+            or not isinstance(raw['inputs'].get('translator'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', raw['inputs']['translator'])):
         raise ValueError('native compilation raw producer/inventory drift')
-    from native_plan import GENERATED_STAGES, PLANNED_STAGES
+    from native_plan import GENERATED_STAGES
     for mode, metadata in stages.items():
         producer = ('tools/native_plan.py' if mode in GENERATED_STAGES else
                     'tools/instrument_' + mode + '_units.py')
         if producer not in record['sources'] or ('instrumenter_sha256' in metadata and
                 metadata['instrumenter_sha256'] != record['sources'][producer]):
             raise ValueError('native compilation instrumenter provenance drift: ' + mode)
-        if mode in PLANNED_STAGES:
-            generated = metadata if mode in GENERATED_STAGES else metadata.get('native_plan', {})
-            if (generated.get('format') != 'at1-native-plan-v1' or
-                    generated.get('translator_sha256') != raw['inputs'].get('translator') or
-                    generated.get('instrumenter_sha256') != record['sources'].get('tools/native_plan.py')):
-                raise ValueError('native compilation generator provenance drift: ' + mode)
+        generated = metadata if mode in GENERATED_STAGES else metadata.get('native_plan')
+        if (not isinstance(generated, dict) or generated.get('format') != 'at1-native-plan-v1' or
+                generated.get('translator_sha256') != raw['inputs']['translator'] or
+                generated.get('instrumenter_sha256') != record['sources'].get('tools/native_plan.py')):
+            raise ValueError('native compilation generator provenance drift: ' + mode)
         assets = metadata.get('assets', {})
         if not isinstance(assets, dict) or any(name not in record['output'] or record['output'][name] != value
                                                for name, value in assets.items()):

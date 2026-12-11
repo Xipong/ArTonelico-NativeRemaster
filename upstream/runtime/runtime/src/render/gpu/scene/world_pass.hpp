@@ -83,7 +83,10 @@ public:
 // a changed roster therefore still paints one contiguous range per bucket.
 class PreparedVertexCache {
     using Index=std::uint16_t;
-    static constexpr Index capacity=1024,bucket_count=256,none=capacity;
+    // A repeating 1,100-instance source must survive one complete traversal
+    // in both the probation FIFO and the active LRU. The byte cap still
+    // limits larger geometry independently of the number of row recipes.
+    static constexpr Index capacity=2048,bucket_count=1024,none=capacity;
 public:
     struct Key {
         scene_source::Matrix chart;
@@ -249,10 +252,8 @@ public:
     // rejection: the same exact key can enter on a later recording.
     std::pair<Entry *,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key,
                                    std::uint64_t recording) {
-        std::uint64_t hash=(14695981039346656037ull^reinterpret_cast<std::uintptr_t>(mesh.get()))*1099511628211ull;
-        std::array<std::uint32_t,sizeof(Key)/4> words;
-        std::memcpy(words.data(),&key,sizeof(key));
-        for (const auto word:words) hash=(hash^word)*1099511628211ull;
+        const auto hash=XXH3_64bits(&key,sizeof(key)) ^
+            (reinterpret_cast<std::uintptr_t>(mesh.get())*0x9e3779b97f4a7c15ull);
         const auto head=bucket(hash);
         Index index=entries_ ? buckets_[head] : none;
         for(;index!=none;index=entries_[index].hash_next) {
@@ -625,10 +626,20 @@ class SceneRenderPass {
     // Keep both native direct draws and visibility candidates in authored
     // order until an attachment dependency. A coverage gate is not a GPU
     // dependency and must not split visibility preparation into tiny passes.
+    // Only bucket leaders need the full material and binding state. The
+    // other instances contribute contiguous scalar inputs, and prepared
+    // followers own exactly one immutable row lease until submission.
+    static constexpr unsigned pending_limit=2048;
+    using Words=std::array<std::uint32_t,4>;
+    struct PendingCandidate {
+        Words instance;
+        WorldVisibilityInput visibility;
+    };
     struct PendingPaint {
         WorldPaint paint;
-        unsigned block{},candidate{},bucket{},capacity{},draw_capacity{},next{},first_command{};
+        unsigned block{},candidate{},bucket{},capacity=1,draw_capacity=1,next{},first_command{},first_input{};
         std::uint64_t row_hash{},row_bytes{};
+        explicit PendingPaint(const WorldPaint &run):paint(run) {}
     };
     struct PendingBlock {
         At1VkBuffer pose{},camera{};
@@ -639,10 +650,12 @@ class SceneRenderPass {
         }
     };
     std::vector<PendingPaint> pending_;
+    std::vector<PendingCandidate> candidates_;
+    std::vector<PreparedWorldInput> literal_followers_;
     std::array<PendingBlock,world_indirect_block_limit> pending_blocks_;
     WorldAttachments pending_target_{};
     At1VkEncoder pending_encoder_{};
-    unsigned pending_block_count_{},pending_bucket_start_{};
+    unsigned pending_block_count_{},pending_count_{};
     std::optional<ReplayParameterSlab> indirect_upload_;
     At1VkEncoder indirect_encoder_{};
     std::optional<WorldDrawBucketAudit> draw_audit_;
@@ -650,15 +663,15 @@ class SceneRenderPass {
     void discard_pending() {
         for (const auto &item:pending_) {
             const auto &run=item.paint;
-            if ((run.indirect || run.literal) && !item.capacity) continue;
             at1VkDescriptorSetRelease(run.material);
             if(run.vertices)at1VkBufferRelease(run.vertices);
             if (run.camera) at1VkDescriptorSetRelease(run.camera);
             if (run.pose_page) at1VkBufferRelease(run.pose_page);
             if (run.camera_page) at1VkBufferRelease(run.camera_page);
         }
-        pending_.clear();pending_encoder_=nullptr;
-        pending_block_count_=0;
+        pending_.clear();candidates_.clear();literal_followers_.clear();
+        pending_encoder_=nullptr;
+        pending_block_count_=pending_count_=0;
     }
     bool seal_indirect_input() {
         const bool ok=!indirect_upload_ || indirect_upload_->finish();
@@ -750,16 +763,16 @@ class SceneRenderPass {
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
         NativeBufferSlice authored_commands;
-        bool needs_culling{},fixed{};
+        bool fixed{};
         ~PreparedIndirect() { at1VkDescriptorSetRelease(input); }
     };
 
-    bool prepare_indirect(At1VkEncoder encoder,unsigned index,PreparedIndirect &prepared,bool identity) {
+    bool prepare_indirect(At1VkEncoder encoder,unsigned index,PreparedIndirect &prepared) {
         const auto &input_page=pending_blocks_[index];
-        using Words=std::array<std::uint32_t,4>;
         const auto count=input_page.candidates;
         // An always-admitted block has no bounds or scissor inputs to upload.
-        const unsigned candidate_words=identity ? 1u : input_page.needs_culling ? 5u : 2u;
+        const bool identity=!input_page.needs_culling;
+        const unsigned candidate_words=identity ? 1u : 5u;
         const unsigned ranges_begin=candidate_words*count;
         const Words header{input_page.buckets,index,ranges_begin,count};
         // An uncullable roster already established every run of equal mesh
@@ -776,38 +789,38 @@ class SceneRenderPass {
             auto *ranges=instances+ranges_begin*sizeof(Words);
             auto at=input_page.first;
             unsigned emitted=0;
-            Words draw{};
-            for (unsigned i=0;i<count;++i) {
+            for(unsigned bucket=0;bucket<input_page.buckets;++bucket) {
                 auto &item=pending_[at];
-                const auto &paint=item.paint;
-                const Words instance{paint.material_offsets[0]/4,paint.camera_offset/4,paint.setup_words,paint.instance};
-                std::memcpy(instances+i*sizeof(instance),&instance,sizeof(instance));
+                const auto first=item.candidate;
                 if (pack) {
-                    const bool start=item.capacity || draw[0]!=paint.count || draw[2]!=paint.first;
-                    if (start) {
-                        if (i) std::memcpy(ranges+emitted++*sizeof(Words),&draw,sizeof(draw));
-                        draw={paint.count,0,paint.first,i};
-                        if (item.capacity) {
-                            item.first_command=emitted;
-                            const Words counts{item.draw_capacity,item.capacity,i,0};
-                            std::memcpy(ranges+(input_page.range_count+item.bucket)*sizeof(Words),&counts,sizeof(counts));
-                        }
-                    }
-                    ++draw[1];
+                    item.first_command=emitted;
+                    const Words counts{item.draw_capacity,item.capacity,first,0};
+                    std::memcpy(ranges+(input_page.range_count+bucket)*sizeof(Words),&counts,sizeof(counts));
                 } else if (!identity) {
-                    const Words geometry{paint.count,paint.first,0,unsigned(paint.cull)};
-                    if (input_page.needs_culling) {
-                        const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,geometry};
+                    const Words range{first,item.capacity,item.draw_capacity,0};
+                    std::memcpy(ranges+bucket*sizeof(range),&range,sizeof(range));
+                }
+                Words draw{};
+                for(unsigned j=0;j<item.capacity;++j) {
+                    const auto &candidate=candidates_[item.first_input+j];
+                    const auto i=first+j;
+                    std::memcpy(instances+i*sizeof(Words),&candidate.instance,sizeof(Words));
+                    if (pack) {
+                        const auto &geometry=candidate.visibility.geometry;
+                        if (!j || draw[0]!=geometry[0] || draw[2]!=geometry[1]) {
+                            if (j) std::memcpy(ranges+emitted++*sizeof(Words),&draw,sizeof(draw));
+                            draw={geometry[0],0,geometry[1],i};
+                        }
+                        ++draw[1];
+                    } else if (!identity) {
+                        const auto &input=candidate.visibility;
                         std::memcpy(visibility+i*sizeof(input),&input,sizeof(input));
-                    } else std::memcpy(visibility+i*sizeof(geometry),&geometry,sizeof(geometry));
-                    if (item.capacity) {
-                        const Words range{i,item.capacity,item.draw_capacity,0};
-                        std::memcpy(ranges+item.bucket*sizeof(range),&range,sizeof(range));
                     }
                 }
+                if (pack) std::memcpy(ranges+emitted++*sizeof(Words),&draw,sizeof(draw));
                 at=item.next;
             }
-            if (pack) std::memcpy(ranges+emitted*sizeof(Words),&draw,sizeof(draw));
+            assert(!pack || emitted==input_page.range_count);
         });
         if (!slice.buffer) return false;
         if (pack) prepared.authored_commands={slice.buffer,slice.offset+command_offset,input_page.range_count*sizeof(Words)};
@@ -829,7 +842,7 @@ class SceneRenderPass {
         if (!input) return false;
         if (reusable) at1VkDescriptorSetAddRef(input);
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
-        prepared.needs_culling=input_page.needs_culling;prepared.fixed=identity;
+        prepared.fixed=identity;
         prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
     }
@@ -857,14 +870,13 @@ class SceneRenderPass {
             }
             identity=world_identity_roster.get();
         }
-        const bool compute=blocks && (!identity || std::ranges::any_of(input_blocks,
-            [](const PendingBlock &b){return b.needs_culling;}));
+        const bool compute=std::ranges::any_of(input_blocks,&PendingBlock::needs_culling);
         if (compute) end_pass(world_split_block);
         // The fixed block's authored commands use its immutable input page;
         // compute blocks write only their separate output windows. Both
         // routes remain consumers of the original ordered raster sequence.
         for (unsigned i=0;i<blocks;++i)
-            if (!prepare_indirect(encoder,i,prepared[i],identity && !pending_blocks_[i].needs_culling)) return false;
+            if (!prepare_indirect(encoder,i,prepared[i])) return false;
         if (compute) {
             // Every block owns a disjoint output window. The encoder records
             // their shared input/output dependency once before this batch.
@@ -877,7 +889,7 @@ class SceneRenderPass {
                 const auto &batch=prepared[i];
                 if(batch.fixed)continue;
                 auto &dispatch=dispatches[count++];
-                dispatch.pipeline=batch.needs_culling ? g_gpu.world_indirect_compute : g_gpu.world_indirect_compact;
+                dispatch.pipeline=g_gpu.world_indirect_compute;
                 dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
                 dispatch.sets[1]={batch.input,1,&batch.offset};
                 dispatch.workgroups[0]=(batch.buckets+63)/64;
@@ -904,13 +916,14 @@ class SceneRenderPass {
             contains_world_=true;++pass_count;
             mixed_passes+=contains_effects_;
         }
-        const auto first_ordinal=draw_count-static_cast<unsigned>(pending_.size());
-        for (std::size_t at=0;at<pending_.size();) {
-            const auto &item=pending_[at];
+        auto next_ordinal=draw_count-pending_count_;
+        for (const auto &item:pending_) {
+            const auto ordinal=next_ordinal;
+            next_ordinal+=item.capacity;
             const auto &run=item.paint;
             if (run.literal) {
                 const auto slice=prepared_world_vertices().upload(item.capacity,[&](std::size_t i)->const PreparedWorldInput & {
-                    return pending_[at+i].paint.literal;
+                    return i ? literal_followers_[item.first_input+i-1] : run.literal;
                 },item.row_hash,item.row_bytes);
                 commands_.pipeline(run.pipelines[0]);
                 commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
@@ -921,16 +934,14 @@ class SceneRenderPass {
                 ++native_draws;
                 if (draw_audit_) {
                     auto bound=run;bound.vertices=slice.buffer;
-                    draw_audit_->direct(bound,first_ordinal+static_cast<unsigned>(at),1,draw_flush);
+                    draw_audit_->direct(bound,ordinal,1,draw_flush);
                 }
-                at+=item.capacity;
                 continue;
             }
             if (!run.indirect) {
                 const auto calls=run.paint(commands_);
                 native_draws+=calls;
-                if (draw_audit_) draw_audit_->direct(run,first_ordinal+static_cast<unsigned>(at),calls,draw_flush);
-                ++at;
+                if (draw_audit_) draw_audit_->direct(run,ordinal,calls,draw_flush);
                 continue;
             }
             const auto &batch=prepared[item.block];
@@ -945,12 +956,18 @@ class SceneRenderPass {
                 ++native_draws;
                 if (auto *frame=draw_trace::current) frame->uncullable_candidates-=item.capacity;
             }
-            if (draw_audit_) draw_audit_->bucket(run,first_ordinal+static_cast<unsigned>(at),item.capacity,
+            if (draw_audit_) draw_audit_->bucket(run,ordinal,item.capacity,
                 draw_flush,item.block,item.bucket,direct_instances);
-            at+=item.capacity;
         }
         discard_pending();
         return true;
+    }
+    PendingPaint &append_leader(const WorldPaint &run) {
+        // Most runs share a few bindings. If a fragmented scene outgrows
+        // the first block, move those bindings only once before the flush.
+        if (pending_.size()==pending_.capacity())
+            pending_.reserve(pending_.empty() ? world_indirect_limit : pending_limit);
+        return pending_.emplace_back(run);
     }
     bool enqueue_native(At1VkEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
         const auto views=std::array{target.color,target.exact,target.depth};
@@ -980,7 +997,7 @@ class SceneRenderPass {
             (pending_encoder_!=encoder ||
              pending_target_.local_inputs!=target.local_inputs ||
              std::array{pending_target_.color,pending_target_.exact,pending_target_.depth}!=views ||
-             pending_.size()==2048 || (run.indirect && block==world_indirect_block_limit))) {
+             pending_count_==pending_limit || (run.indirect && block==world_indirect_block_limit))) {
             const bool new_encoder=pending_encoder_!=encoder;
             if (!flush_pending()) return false;
             if (draw_audit_) {
@@ -994,13 +1011,8 @@ class SceneRenderPass {
             block=0;
         }
         if (pending_.empty()) {pending_target_=target;pending_encoder_=encoder;}
-        if (!pending_.capacity()) pending_.reserve(world_indirect_limit);
-        PendingPaint item{run};
+        ++pending_count_;
         if (run.literal) {
-            // Form the exact ordered run as its draws arrive. Its leader
-            // retains the bindings once; each draw independently retains
-            // its immutable CPU rows until upload. Flush need not rediscover
-            // boundaries, hash the roster or recount its bytes.
             assert(!run.indirect);
             const auto &previous=pending_.empty() ? run : pending_.back().paint;
             const bool joins=!pending_.empty() && previous.literal &&
@@ -1008,52 +1020,55 @@ class SceneRenderPass {
                 previous.pipelines[0]==run.pipelines[0] && previous.scissor==run.scissor &&
                 previous.material==run.material && previous.material_offsets==run.material_offsets;
             if(joins) {
-                auto &leader=pending_[pending_bucket_start_];
-                ++leader.capacity;
-                leader.row_hash=(leader.row_hash^run.literal.rows->identity)*1099511628211ull;
-                leader.row_bytes+=run.literal.rows->bytes();
+                literal_followers_.push_back(run.literal);
+                ++pending_.back().capacity;
             } else {
-                pending_bucket_start_=static_cast<unsigned>(pending_.size());
-                item.capacity=1;
-                item.row_hash=(14695981039346656037ull^run.literal.rows->identity)*1099511628211ull;
-                item.row_bytes=run.literal.rows->bytes();
+                auto &leader=append_leader(run);
+                leader.first_input=static_cast<unsigned>(literal_followers_.size());
+                leader.row_hash=14695981039346656037ull;
             }
+            auto &leader=pending_.back();
+            leader.row_hash=(leader.row_hash^run.literal.rows->identity)*1099511628211ull;
+            leader.row_bytes+=run.literal.rows->bytes();
+            if(joins)return true;
         } else if (run.indirect) {
             if (block==pending_block_count_) {
                 pending_blocks_[block]={run.pose_page,run.camera_page};
                 ++pending_block_count_;
             }
-            const auto at=static_cast<unsigned>(pending_.size());
             auto &input_page=pending_blocks_[block];
-            if (input_page.candidates) pending_[input_page.last].next=at;
-            else input_page.first=at;
-            input_page.last=at;
-            item.block=block;
             input_page.needs_culling |= run.cull;
-            item.candidate=input_page.candidates++;
-            if (at && pending_.back().paint.indirect &&
+            const auto candidate=input_page.candidates++;
+            if (!candidates_.capacity()) candidates_.reserve(pending_limit);
+            const auto first_input=static_cast<unsigned>(candidates_.size());
+            candidates_.push_back({{run.material_offsets[0]/4,run.camera_offset/4,run.setup_words,run.instance},
+                {run.mesh_bounds[0],run.mesh_bounds[1],run.scissor,{run.count,run.first,0,unsigned(run.cull)}}});
+            if (!pending_.empty() && pending_.back().paint.indirect &&
                 pending_.back().block==block && pending_.back().paint.same_bucket(run)) {
-                auto &bucket=pending_[pending_bucket_start_];
+                auto &bucket=pending_.back();
                 ++bucket.capacity;
                 // Removing culled candidates cannot create more contiguous
                 // vertex-range runs than the complete authored sequence.
-                const auto &previous=pending_.back().paint;
-                if (previous.first!=run.first || previous.count!=run.count) {
+                const auto &previous=candidates_[first_input-1].visibility.geometry;
+                if (previous[1]!=run.first || previous[0]!=run.count) {
                     ++bucket.draw_capacity;
                     ++input_page.range_count;
                 }
-            } else {
-                pending_bucket_start_=at;
-                item.bucket=input_page.buckets++;
-                ++input_page.range_count;
-                item.capacity=item.draw_capacity=1;
+                return true;
             }
-        }
-        const bool follower=(run.indirect || run.literal) && !item.capacity;
-        pending_.push_back(std::move(item));
-        // Only the bucket leader binds these resources. A prepared follower
-        // still owns its row lease; an indirect follower supplies scalars.
-        if (follower) return true;
+            // A block may recur after another material or visibility class.
+            // Link only its buckets; each bucket's candidates are contiguous.
+            const auto at=static_cast<unsigned>(pending_.size());
+            auto &leader=append_leader(run);
+            if (input_page.buckets) pending_[input_page.last].next=at;
+            else input_page.first=at;
+            input_page.last=at;
+            leader.block=block;
+            leader.candidate=candidate;
+            leader.first_input=first_input;
+            leader.bucket=input_page.buckets++;
+            ++input_page.range_count;
+        } else append_leader(run);
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
         at1VkDescriptorSetAddRef(run.material);

@@ -7,7 +7,7 @@ isolated runs; each invocation still publishes its own source-bound output.
 """
 from __future__ import annotations
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from functools import cache
 
 import errno
@@ -74,28 +74,6 @@ def digest(path: Path) -> str:
         for chunk in iter(lambda: stream.read(4 << 20), b''):
             h.update(chunk)
     return h.hexdigest()
-
-
-def hook_script(mode: str) -> Path:
-    return Path(__file__).resolve().with_name('instrument_' + mode + '_units.py')
-
-
-@contextmanager
-def native_tool_imports(directory):
-    """Keep a SOURCE checkout's sibling imports inside that source boundary."""
-    names = {path.stem for path in directory.glob('*.py')}
-    previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
-    search = sys.path[:]
-    try:
-        sys.path.insert(0, str(directory))
-        yield
-    finally:
-        sys.path[:] = search
-        for name in names:
-            sys.modules.pop(name, None)
-        sys.modules.update(previous)
-
-
 
 
 _NATIVE_SOURCES = load_tool(Path(__file__).with_name('native_sources.py'))

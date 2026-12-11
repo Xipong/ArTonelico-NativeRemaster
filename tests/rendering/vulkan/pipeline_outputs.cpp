@@ -596,27 +596,40 @@ void attachmentless_ordered_color(bool separate_encoders) {
     auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.textureView=target;
     auto gd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;gd.layout=layout.groups[0];gd.entryCount=1;gd.entries=&entry;
     const auto group=at1VkDeviceCreateDescriptorSet(device,&gd);assert(group);
-    auto encoder=at1VkBeginEncoding(device);
+    auto encoder=separate_encoders ? at1VkBeginDeferredEncoding(device) : at1VkBeginEncoding(device);
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.orderedColor=target;
     desc.renderArea[0]=2;desc.renderArea[1]=1;desc.renderArea[2]=4;desc.renderArea[3]=2;
-    const auto draw=[&] {
+    const auto draw=[&](const At1VkRenderDrawState *state=nullptr) {
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
         at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
-        at1VkRenderPassDraw(pass,3,1,0,0);at1VkRenderPassEnd(pass);
+        if(state) {
+            at1VkRenderPassDrawWithState(pass,state,3,1,0,0);
+        } else {
+            // A full-scene command must still respect the retained damage rectangle.
+            if(!separate_encoders)at1VkRenderPassSetScissorRect(pass,0,0,width,height);
+            at1VkRenderPassDraw(pass,3,1,0,0);
+        }
+        at1VkRenderPassEnd(pass);
     };
     draw();
+    At1VkRenderDrawState state{};
+    state.setScissor=true;
+    state.scissor[0]=4;state.scissor[1]=2;state.scissor[2]=4;state.scissor[3]=2;
+    draw(&state); // Only [4,6) x [2,3) overlaps the damage.
+    state.scissor[0]=6;state.scissor[2]=2;
+    draw(&state); // Touching the right edge contributes no fragments.
     if(separate_encoders) {submit(encoder);encoder=at1VkBeginEncoding(device);}
     for(auto &value:desc.renderArea)value=0;
     draw();
     at1VkDescriptorSetRelease(group);at1VkRenderPipelineRelease(render);at1VkShaderModuleRelease(module);
     const auto pixels=readback(encoder,target);
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-        const auto repeats=1u+unsigned(x>=2 && x<6 && y>=1 && y<3);
+        const auto repeats=1u+unsigned(x>=2 && x<6 && y>=1 && y<3)+unsigned(x>=4 && x<6 && y==2);
         const Pixel expected{std::uint8_t(10+repeats*(x+1)),std::uint8_t(20+repeats*(y+1)),
             std::uint8_t(30+repeats*3),77};
         assert(pixels[y*width+x]==expected);
     }
-    std::printf("PASS attachmentless ordered color: bounded/full chart, preserved alpha and storage dependency (separate=%u)\n",
+    std::printf("PASS attachmentless ordered color: bounded/full/partial/disjoint scissors, preserved alpha and storage dependency (separate=%u)\n",
                 separate_encoders);
 }
 

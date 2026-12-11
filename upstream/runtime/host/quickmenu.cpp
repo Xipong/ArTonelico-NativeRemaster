@@ -7,10 +7,10 @@
 namespace quickmenu {
 namespace {
 
-constexpr int kEntries = 8;
+constexpr int kEntries = 7;
 constexpr Command kCommands[kEntries] = {Command::resume, Command::save, Command::load, Command::look,
-                                       Command::sharp_2d, Command::keys, Command::change_keys, Command::quit};
-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", ""};
+                                       Command::keys, Command::change_keys, Command::quit};
+constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", ""};
 GlyphProvider g_font = nullptr;
 bool g_russian = false;
 template<class Visit> void visit_text(std::string_view text,Visit &&visit) {
@@ -115,13 +115,6 @@ std::string entry_text(int i,const Values &v,bool quit_armed,bool localized) {
     case Command::save: return label("Быстрое сохранение","Quick save");
     case Command::load: return label("Быстрая загрузка","Quick load");
     case Command::look: return std::string(label("Вид изображения:  < ","Picture look:  < ")) + v.look + " >";
-
-    case Command::sharp_2d: {
-        const char *const kNames[] = {label("мягко","soft"),label("чётко","sharp"),label("очень чётко","sharpest")};
-        const auto name = [&](int n) { return kNames[n >= 0 && n <= 2 ? n : 1]; };
-        if (v.sharp_locked) return std::string(label("Текст и меню: ","Text and menus: ")) + name(v.sharp_now) + label(" (PS2_SHARP_2D)"," (set by PS2_SHARP_2D)");
-        return std::string(label("Текст и меню:  < ","Text and menus:  < ")) + name(v.sharp_next) + " >" + (v.sharp_next != v.sharp_now ? label("  после перезапуска","  at the next start") : "");
-    }
     case Command::keys: return label("Показать кнопки","Show keys");
     case Command::change_keys: return label("Настроить кнопки","Change keys");
     case Command::quit: return quit_armed ? std::string(label("Выйти?  ","Really quit?  ")) + v.confirm_key + label(" / кнопка подтверждения ещё раз"," / pad confirm again") : label("Выйти из игры","Quit the game");
@@ -215,7 +208,7 @@ Command Menu::choose() {
 Command Menu::side() const {
     if (page_ == Page::keys) return Command::none;
     const Command c = kCommands[selected_];
-    return c == Command::look || c == Command::sharp_2d ? c : Command::none;
+    return c == Command::look ? c : Command::none;
 }
 
 bool Menu::select_at(int x, int y) {

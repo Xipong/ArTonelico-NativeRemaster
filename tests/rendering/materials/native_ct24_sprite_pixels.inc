@@ -48,14 +48,10 @@ void ct24_sprite_interlock_pixels() {
         layer(0,1,12.25f+shift,12.75f,15,12,65);
         return scene;
     };
-    const auto planned=[](const auto &geometry)->std::optional<std::size_t> {
-        if constexpr(requires { geometry.ordered_sprite_spans; })return geometry.ordered_sprite_spans.size();
-        else return {};
-    };
     auto probe=make_scene(false);
     probe->prepare_source();
-    if(const auto spans=planned(*probe->geometry)) {
-        need(*spans!=0,"color-only CT24 destination readers have an ordered storage plan");
+    {
+        need(!probe->geometry->ordered_sprite_spans.empty(),"color-only CT24 destination readers have an ordered storage plan");
         for(unsigned refusal=0;refusal<6;++refusal) {
             auto adverse=make_scene(false);
             adverse->actions.resize(1);
@@ -67,17 +63,15 @@ void ct24_sprite_interlock_pixels() {
             if(refusal==4)draw.self_source=true;
             if(refusal==5)draw.run.look.ct24_depth_sprite=true;
             adverse->actions_changed();adverse->prepare_source();
-            need(planned(*adverse->geometry)==0,"depth or self-source sprite cannot enter a color-only storage span");
+            need(adverse->geometry->ordered_sprite_spans.empty(),"depth or self-source sprite cannot enter a color-only storage span");
         }
         std::puts("PASS CT24 sprite storage planner: admit color-only readers and reject depth/self-source effects.");
-    } else std::puts("SKIP CT24 sprite storage planner: unavailable in this production revision.");
+    }
     struct Routes {
         At1VkPipelineLayout local;
-        At1VkRenderPipeline *storage;
         At1VkRenderPipeline saved;
-        ~Routes(){g_gpu.local_color_pl=local;if(storage)*storage=saved;}
-    } routes{g_gpu.local_color_pl,sprite_interlock_pipeline(g_gpu),nullptr};
-    routes.saved=routes.storage ? *routes.storage : nullptr;
+        ~Routes(){g_gpu.local_color_pl=local;g_gpu.sprite_ordered_pipeline=saved;}
+    } routes{g_gpu.local_color_pl,g_gpu.sprite_ordered_pipeline};
     auto bank=make_gen(w,h,w,h);bank->x_scale=1.f;
     const auto target=visual::VisualTarget::retain({1,w,h},bank->id,bank->color,bank->depth,0xffffffu);
     const auto initialize_planes=[&](At1VkEncoder encoder) {
@@ -141,27 +135,27 @@ void ct24_sprite_interlock_pixels() {
     };
     const auto equal=[](const Pixels &a,const Pixels &b) {return a.color==b.color && a.exact==b.exact && a.depth==b.depth;};
     for(bool linear:{false,true}) {
-        g_gpu.local_color_pl=nullptr;if(routes.storage)*routes.storage=nullptr;
+        g_gpu.local_color_pl=nullptr;g_gpu.sprite_ordered_pipeline=nullptr;
         const auto reference=render(make_scene(linear),"portable",true);
         if(routes.local) {
             g_gpu.local_color_pl=routes.local;
             need(equal(reference,render(make_scene(linear),"local",true)),"local sprites match exact portable color and both depth planes");
         }
         if(routes.saved) {
-            g_gpu.local_color_pl=nullptr;*routes.storage=routes.saved;
+            g_gpu.local_color_pl=nullptr;g_gpu.sprite_ordered_pipeline=routes.saved;
             need(equal(reference,render(make_scene(linear),"interlock",true)),
                 "storage sprites match point/bilinear addressing, wraps, modes and alpha extrapolation");
         }
     }
     // A changed narrow sprite repairs only the old/new footprint. Its
     // overlapping stationary layers still see the same ordered destination.
-    g_gpu.local_color_pl=nullptr;if(routes.storage)*routes.storage=nullptr;
+    g_gpu.local_color_pl=nullptr;g_gpu.sprite_ordered_pipeline=nullptr;
     auto first=make_scene(true),moved=make_scene(true,8);
     const auto expected=render(moved,"portable",false);
     for(unsigned path=0;path<3;++path) {
         if((path==1 && !routes.local) || (path==2 && !routes.saved))continue;
         g_gpu.local_color_pl=path==1 ? routes.local : nullptr;
-        if(routes.storage)*routes.storage=path==2 ? routes.saved : nullptr;
+        g_gpu.sprite_ordered_pipeline=path==2 ? routes.saved : nullptr;
         const char *name=path==0 ? "portable" : path==1 ? "local" : "interlock";
         render(first,name,false);
         const auto repaired=render(moved,name,false,first.get());

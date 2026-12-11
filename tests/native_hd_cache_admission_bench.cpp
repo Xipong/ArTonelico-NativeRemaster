@@ -11,6 +11,7 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 using namespace at1::hd;
 using Path = std::filesystem::path;
@@ -89,9 +90,53 @@ void churn(const Path &root) {
         static_cast<unsigned long long>(c.stats().load),static_cast<unsigned long long>(c.stats().evict),
         c.stats().cachebytes,ms);
 }
+// One 128x128 BC3 arrival replaces 1024 distinct 4x4 blocks. Time only
+// the production lookup, including reading and admitting that last DDS.
+void batch(const Path &root) {
+    constexpr unsigned count=1024, side=128;
+    require(std::filesystem::create_directory(root));
+    const auto dummy=root/"1-00000000.dds";
+    make(dummy,4,1);
+    Consumer consumer(side*side);
+    consumer.configure(root.string());
+    namespace image=ps2::renderer::gpu::hw::native_image;
+    image::Registry registry;
+    const Request req{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0,0,false};
+    std::vector<image::Texture> inputs(count+1);
+    for (unsigned i=0;i<=count;++i) {
+        std::array<std::uint8_t,64> bytes{};
+        bytes[0]=i&255;bytes[1]=i>>8;
+        auto &texture=inputs[i];
+        texture.width=texture.height=4;
+        texture.images[0]=registry.upload({i+1},{4,4,0},bytes);
+        std::string key;
+        consumer.lookup_native(req,texture,&key);
+        require(!key.empty());
+        const auto path=root/(key+".dds");
+        make(path,i<count ? 4 : side,1);
+        std::fstream file(path,std::ios::in|std::ios::out|std::ios::binary);
+        file.seekp(128);
+        file.write(reinterpret_cast<const char *>(bytes.data()),2);
+        require(bool(file));
+    }
+    std::filesystem::remove(dummy);
+    consumer.configure(root.string());
+    for (unsigned i=0;i<count;++i) {
+        const auto small=consumer.lookup_native(req,inputs[i]);
+        require(small && small->blocks[0]==i);
+    }
+    require(consumer.stats().cachebytes==side*side && !consumer.stats().evict);
+    const auto start=std::chrono::steady_clock::now();
+    const auto large=consumer.lookup_native(req,inputs.back());
+    const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    require(large && large->blocks[0]==count && consumer.stats().evict==count &&
+            consumer.stats().cachebytes==side*side);
+    std::printf("DDS batch: %u evictions, %zu bytes, %.4f ms\n",count,consumer.stats().cachebytes,ms);
+}
 int main(int argc, char **argv) {
     try {
         require(argc == 3);
+        if (std::string(argv[1]) == "batch") { batch(std::filesystem::absolute(argv[2])); return 0; }
         if (std::string(argv[1]) == "churn") { churn(std::filesystem::absolute(argv[2])); return 0; }
         const bool budget = std::string(argv[1]) == "budget", pinned = std::string(argv[1]) == "pinned";
         require(budget || pinned);

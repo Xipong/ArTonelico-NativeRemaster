@@ -1417,7 +1417,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 flush_all();
                 hw::SceneWorldDraw native;
                 native.object=object;
-                make_setup(field,field.prim,native.setup.data());make_mip(field,field.prim,native.mipmaps.data());
+                const auto &program=compiled_material(field,field.prim);
+                native.setup=program.setup;
+                native.mipmaps=program.mip;
                 native.xy_offset={unsigned(c.xyoffset&65535u),unsigned((c.xyoffset>>32)&65535u)};
                 native.color_resource=c.native_color;native.depth_resource=c.native_depth;
                 native.width=c.native_width;native.height=c.native_height;
@@ -1445,9 +1447,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 flush_all();
                 hw::SceneMaterial material{};
                 const auto &setup=material.raster.words;
-                std::array<unsigned,kMipWords> mip{};
-                make_setup(field,field.prim,material.raster.data());
-                make_mip(field,field.prim,mip.data());
+                const auto &program=compiled_material(field,field.prim);
+                material.raster.words=program.setup;
+                const auto &mip=program.mip;
                 material.mip_policy=mip[0];
                 std::array<hw::ScenePrimitive,2> triangles{};
                 for(unsigned i=1;i<3;++i) {
@@ -2184,7 +2186,6 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
 
 int field_regression(std::string_view test) {
     need(init(nullptr)&&g_scale==1,"offscreen GPU");
-    need(g_pc_scene,"production headless scene pipelines");
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }

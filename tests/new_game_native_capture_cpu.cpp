@@ -59,7 +59,7 @@ static void publish() {
     if (++reads==split || (refill && reads==split+1)) running->budget=-1;
 }
 
-static at1::display_resources::CapturedTiles native_capture(const at1::display_resources::CaptureSpan &request) {
+static std::shared_ptr<const at1::display_resources::CaptureReceipt> native_capture(const at1::display_resources::CaptureSpan &request) {
     capture_continuation(running->r[29].w[0]);
     ++requests;
     check(request.valid() && request.resources==ps2::at1_display_source::owner.current() &&
@@ -80,7 +80,8 @@ static at1::display_resources::CapturedTiles native_capture(const at1::display_r
     };
     auto pixels=std::make_shared<Pixels>();
     pixels->data=std::move(destination);
-    return {std::move(pixels),{},0,request.count*ng::tile_bytes};
+    return std::make_shared<at1::display_resources::ReadyCapture>(
+        at1::display_resources::CapturedTiles{std::move(pixels),{},0,request.count*ng::tile_bytes});
 }
 
 namespace ps2 {
@@ -179,7 +180,7 @@ int main(int argc,char **argv) {
         ps2::at1_display_source::owner.initialize(ng::display,
             ps2::scene_source::world_epoch.load(),{640,448,at1::display_resources::ColorFormat::rgb8,
             at1::display_resources::DepthFormat::unsigned16},{640,448,true,false});
-        ng::capture.store(native_capture);
+        ng::issue.store(native_capture);
     }
     st64(0xade670+96,0x140000ull); // FRAME table, display bank 0 in bit 0..8
     st64(0xade670+464,0x14008cull); // display bank 1 (140 pages)

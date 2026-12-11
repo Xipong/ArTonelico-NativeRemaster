@@ -198,6 +198,30 @@ static void lifetime() {
         catch(const std::runtime_error &) {rejected=true;}
         require(rejected,"missing color or incomplete bank was admitted");
     }
+
+    // Omitting one entry at any bit position must affect only images that
+    // actually reference it. Use the second 256-color bank and every bit.
+    std::array<std::uint8_t,256> indices{};
+    for(unsigned i=0;i<indices.size();++i)indices[i]=std::uint8_t(i);
+    const auto full=cache.acquire(*registry.upload({3},{16,16,0x13},indices),16,16);
+    entries.fill(0x80112233u);
+    valid.set();
+    for(unsigned hole=0;hole<indices.size();++hole) {
+        valid.reset(256+hole);
+        const auto palette=registry.intern_palette(entries,valid);
+        const auto map=program::mapping(palette.get(),0,256,0,false);
+        bool rejected=false;
+        try {full->classify(map);} catch(const std::runtime_error &) {rejected=true;}
+        require(rejected,"a complete index set sampled an invalid palette entry");
+        indices[hole]=std::uint8_t(hole+1);
+        const auto subset=cache.acquire(*registry.upload({4},{16,16,0x13},indices),16,16);
+        const auto proof=subset->classify(map);
+        require(proof.binary && proof.uniform_rgb_texel==0x80112233u &&
+            proof.alpha==hw::pc_material::AlphaRange::constant(128),
+            "an unused invalid palette entry changed color or opacity");
+        indices[hole]=std::uint8_t(hole);
+        valid.set(256+hole);
+    }
 }
 
 static void allocation_retry() {

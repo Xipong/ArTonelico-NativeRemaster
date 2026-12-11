@@ -23,6 +23,11 @@ struct Texture {
     std::uint32_t width{},height{},levels{1},texa{},palette_format{},palette_first{};
     bool aem{};
     using Key=std::array<std::uint64_t,21>;
+    bool expands_alpha() const {
+        const auto format=images[0]->format;
+        return palette ? palette_format==2 || palette_format==0x0a :
+            format==1 || format==0x31 || format==2 || format==0x0a || format==0x32 || format==0x3a;
+    }
     Key key() const {
         Key out{};
         for(unsigned i=0;i<levels;++i) {
@@ -30,22 +35,27 @@ struct Texture {
         }
         out[14]=palette ? palette->id : 0;out[15]=palette ? palette->revision : 0;
         out[16]=(std::uint64_t(width)<<32)|height;
-        const auto format=images[0]->format;
-        const bool alpha=palette ? palette_format==2 || palette_format==0x0a :
-            format==1 || format==0x31 || format==2 || format==0x0a || format==0x32 || format==0x3a;
+        const bool alpha=expands_alpha();
         out[17]=levels;out[18]=alpha ? texa : 0;
         out[19]=palette ? (std::uint64_t(palette_format)<<32)|palette_first : 0;
         out[20]=alpha && aem;
         return out;
     }
-    Key decoded_key() const {
-        auto out=key();
-        for(unsigned i=0;i<levels;++i) {
-            // A published value has one immutable layout and byte sequence,
-            // even when several independently retired objects use it.
-            out[i*2]=0;
-            out[i*2+1]=images[i]->pixels->revision;
-        }
+    // The decoded value uses immutable pixel revisions, not logical object IDs.
+    // Compare the common single-level image and CLUT before any lower mips.
+    struct DecodedKey {
+        std::uint64_t base{},palette_revision{};
+        std::uint32_t width{},height{},levels{},texa{},palette_format{},palette_first{};
+        bool aem{};
+        std::array<std::uint64_t,6> mips{};
+        auto operator<=>(const DecodedKey &) const =default;
+    };
+    DecodedKey decoded_key() const {
+        const bool alpha=expands_alpha();
+        DecodedKey out{images[0]->pixels->revision,palette ? palette->revision : 0,
+            width,height,levels,alpha ? texa : 0,palette ? palette_format : 0,
+            palette ? palette_first : 0,alpha && aem};
+        for(unsigned i=1;i<levels;++i)out.mips[i-1]=images[i]->pixels->revision;
         return out;
     }
 };
