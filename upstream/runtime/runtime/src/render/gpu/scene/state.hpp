@@ -35,10 +35,17 @@ struct WorldVertexPages {
         SceneBuffer storage;
         std::uint64_t generation{},capacity{},used{};
     };
+    struct Run {
+        std::vector<std::uint64_t> rows;
+        Receipt upload;
+        std::uint64_t used{},recording{};
+    };
+    static constexpr unsigned run_ways=4,run_sets=64;
     std::array<SceneBuffer,3> writable;
     std::array<Publication,3> publications;
     std::vector<Resident> resident;
-    std::uint64_t resident_bytes{},promotions{},reused_bytes{};
+    std::array<Run,run_ways*run_sets> runs;
+    std::uint64_t resident_bytes{},run_bytes{},promotions{},reused_bytes{};
 };
 
 struct Gen {

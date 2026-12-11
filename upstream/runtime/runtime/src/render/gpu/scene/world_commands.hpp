@@ -37,8 +37,21 @@ enum WorldBucketSplit : unsigned {
     world_split_order=1u<<6, world_split_block=1u<<7
 };
 
+class ReplayParameterSlab;
+struct PreparedWorldRows {
+    std::vector<PairedWorldVertex> vertices;
+    std::uint64_t identity{};
+    std::size_t bytes() const { return vertices.size()*sizeof(PairedWorldVertex); }
+};
+struct PreparedWorldInput {
+    std::shared_ptr<const PreparedWorldRows> rows;
+    ReplayParameterSlab *recording{};
+    std::uint64_t window{};
+    explicit operator bool() const { return bool(rows); }
+};
+
 struct WorldPaint {
-    NativeBufferSlice literal{};
+    PreparedWorldInput literal{};
     At1VkBuffer vertices{};
     At1VkDescriptorSet material{},camera{};
     std::array<std::uint32_t,2> material_offsets{};
@@ -279,11 +292,18 @@ class ReplayParameterSlab {
     WorldVertexPages *vertex_pages_{};
     std::size_t cache_slot_{};
     std::uint64_t generation_{};
+    std::uint64_t recording_{},planned_offset_{},planned_window_{};
     At1VkBuffer destination_{};
     std::byte *mapped_{};
     std::uint64_t alignment_{},capacity_{},next_{},used_{},payload_{},published_{};
     bool cached_{};
     unsigned slices_{};
+
+    static std::uint64_t identity() {
+        static std::uint64_t serial{};
+        if(!++serial)throw std::runtime_error("Prepared vertex recording identity exhausted");
+        return serial;
+    }
 
     std::uint64_t align(std::uint64_t bytes) const {
         return (bytes+alignment_-1)/alignment_*alignment_;
@@ -312,8 +332,7 @@ class ReplayParameterSlab {
             if (mapped_) {
                 destination_=buffer;cache_slot_=slot;
                 if(vertex_pages_) {
-                    static std::uint64_t next_generation{};
-                    if(!(generation_=++next_generation))throw std::runtime_error("Prepared vertex reservation identity exhausted");
+                    generation_=identity();
                     if(slot<cache_.size())vertex_pages_->publications[slot]={generation_,capacity_};
                 }
             }
@@ -338,13 +357,24 @@ class ReplayParameterSlab {
 public:
     ReplayParameterSlab(At1VkDevice device,At1VkEncoder encoder,At1VkBufferUsage usage,
                         std::span<SceneBuffer> cache,const char *label,WorldVertexPages *vertex_pages=nullptr)
-        :device_(device),encoder_(encoder),usage_(usage),cache_(cache),label_(label),vertex_pages_(vertex_pages) {}
+        :device_(device),encoder_(encoder),usage_(usage),cache_(cache),label_(label),vertex_pages_(vertex_pages),
+         recording_(vertex_pages ? identity() : 0) {}
     ReplayParameterSlab(const ReplayParameterSlab &)=delete;
 
     bool fits_page(std::uint64_t bytes) {
         query_limits();
         return bytes<=capacity_;
     }
+    // Keep the original source-stream page boundaries even when an earlier
+    // run reuses resident vertices and consumes no physical upload space.
+    std::uint64_t plan(std::uint64_t bytes) {
+        query_limits();
+        assert(bytes && bytes<=capacity_);
+        if(bytes>capacity_-planned_offset_) {planned_offset_=0;++planned_window_;}
+        planned_offset_+=align(bytes);
+        return planned_window_;
+    }
+    std::uint64_t recording() const { return recording_; }
 
     template<class Write>
     NativeBufferSlice append(std::size_t bytes,std::size_t binding_range,Write write) {
@@ -374,7 +404,6 @@ public:
     NativeBufferSlice reuse(const WorldVertexPages::Receipt &receipt) {
         if(!receipt.generation || receipt.generation!=generation_ || receipt.offset>used_ ||
            receipt.size>used_-receipt.offset)return {};
-        mark_reused();
         return {destination_,receipt.offset,receipt.size};
     }
     void mark_reused() {
