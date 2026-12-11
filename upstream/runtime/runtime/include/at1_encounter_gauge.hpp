@@ -2,6 +2,7 @@
 
 #include "at1_ui_coordinates.hpp"
 #include <array>
+#include <atomic>
 #include <cstdint>
 
 namespace ps2 {
@@ -24,6 +25,10 @@ inline std::uint32_t wide_x(std::uint32_t x) noexcept {
     return static_cast<std::uint32_t>(::at1::ui_coordinates::source::floor_fixed(
         ::at1::camera::project_x(x,2.0*right,::at1::camera::active_x_scale())));
 }
+
+// Optional host-only preparation. No resource hint owns the gameplay or
+// rendering admission, and the callback is empty in standalone fixtures.
+inline std::atomic<void(*)() noexcept> field_resources{};
 
 // Non-yielding spans in the field widget draw. The generated caller still
 // owns calls, delay slots, resumption and return; these replace its data prep.

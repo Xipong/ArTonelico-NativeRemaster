@@ -16,6 +16,7 @@ struct ResourceSource { std::uint32_t root_name, member_row; bool compressed; };
 ResourceSource resolve(std::span<const PackedMember> members, std::uint32_t logical_name);
 // Best effort: prepare the resolved root and repeatedly witnessed successors.
 void warm_source(std::uint32_t root_name) noexcept;
+void warm_battle_resources() noexcept;
 void lookup_packed(Cpu &, std::span<const PackedMember> members, std::uint32_t name, std::uint32_t out);
 void lookup(Cpu &);
 void transfer(Cpu &);

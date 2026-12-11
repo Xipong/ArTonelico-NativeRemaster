@@ -273,6 +273,26 @@ int main(int argc,char **argv) {try {
     source_memory_revision::replace_ram(g_ram);
     check_camp_footer(patch);
 
+    // The authenticated ordinary field is a resource hint even when no
+    // renderer or native HUD can admit its draw. Camp/foreign callers cannot
+    // train that hint, and none of these observations modifies CPU/RAM.
+    {
+        static unsigned hints=0;
+        gauge::field_resources=+[]() noexcept {++hints;};
+        hud::enabled=false;
+        auto input=prepared();
+        st64(stack+80,0);
+        check_admission(patch,input,"field_resource_hint_without_hud",Admission::hud_transport_disabled);
+        check(hints==1,"field did not prepare shared battle resources before transition");
+        st64(stack+80,0x2bf634);
+        check_admission(patch,input,"camp_is_not_field_resource_hint",Admission::hud_transport_disabled);
+        st64(stack+80,0);st64(stack+40,0x199a80);
+        check_admission(patch,input,"foreign_resource_hint",Admission::hud_transport_disabled);
+        check(hints==1,"camp or foreign caller issued battle resource hint");
+        gauge::field_resources=nullptr;
+        hud::enabled=true;
+    }
+
     // Both obsolete signed flags and both source list lengths are irrelevant
     // to readiness. Only the successfully published image and selected palette
     // permit the non-allocating synchronous branch.

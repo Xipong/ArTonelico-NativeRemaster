@@ -1,5 +1,6 @@
 #include "at1_archive_io.hpp"
 #include "at1_archive_lookahead.hpp"
+#include "at1_battle_materials.hpp"
 #include "iop/read_deadline.hpp"
 #include "ps2/system.hpp"
 #include "ps2/cpu.hpp"
@@ -153,6 +154,17 @@ public:
             // A new resolved request supersedes queued predictions. The
             // in-flight read owns its old mount and cannot publish to guest RAM.
             next_.swap(plan);
+        }
+        ready_.notify_one();
+    }
+    // A semantic scene hint never displaces a plan from an actual demand.
+    void offer(std::function<void()> job) {
+        if(!job)return;
+        {
+            const std::lock_guard lock(mutex_);
+            if(!next_.empty())return;
+            if(!thread_.joinable())thread_=std::thread([this]{run();});
+            next_.push_back(std::move(job));
         }
         ready_.notify_one();
     }
@@ -315,6 +327,22 @@ void warm_source(std::uint32_t root_name) noexcept {
         for(auto root:successors)append(root);
         warm_worker.submit(std::move(plan));
     } catch (...) {} // the authoritative loader retains its original error path
+}
+
+// The field encounter owner can prepare the authenticated common battle
+// pack before a particular enemy roster has even been selected.
+void warm_battle_resources() noexcept {
+    try {
+        static std::uint64_t last_mount{};
+        static auto next=std::chrono::steady_clock::time_point{};
+        const auto mount=disc::mount_revision();
+        const auto now=std::chrono::steady_clock::now();
+        if(!mount || (mount==last_mount && now<next))return;
+        last_mount=mount;next=now+std::chrono::seconds(2);
+        const auto root=disc::archive_member(::at1::battle_materials::container);
+        if(root && root->ordinal<archive_count && root->bytes && root->bytes<=(4u<<20))
+            warm_worker.offer(disc::prepare_archive_warm(*root));
+    } catch (...) {}
 }
 
 void lookup_packed(Cpu &cpu, std::span<const PackedMember> members, std::uint32_t name, std::uint32_t out) {

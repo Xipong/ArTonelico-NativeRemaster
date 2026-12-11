@@ -1121,6 +1121,20 @@ Patch::EncounterAdmission Patch::bind_prepared_encounter(const Cpu &c,
     const auto sp=c.r[29].w[0];
     if(!encounter_native_bound_)return EncounterAdmission::encounter_source_unbound;
     if(encounter_movie())return EncounterAdmission::movie;
+    const auto retail_wrapper=[&] {
+        return stack_fits(sp,48) && ld64(sp+40)==0x199a7c &&
+            ld32(0x199a74)==0x0c072b49u && ld32(0x199a78)==0x24a5dd10u &&
+            !ld32(at1_encounter_gauge::kList+3*48);
+    };
+    const auto ctx=c.r[18].w[0]; // original a0 after the retained JAL delay slot
+    const auto field_context=[&] {
+        return c.r[18].d[0]==ctx && ctx>=0x100000 && !(ctx&15u) && ctx<=kRamSize-104 &&
+            ld32(ctx+80)==1;
+    };
+    if(const auto prepare=at1_encounter_gauge::field_resources.load(std::memory_order_acquire);
+       prepare && draw && (draw->count==2 || draw->count==3) &&
+       c.r[5].w[0]==at1_encounter_gauge::kList && retail_wrapper() && field_context() &&
+       !field_menu_encounter(sp))prepare();
     if(!hud::enabled.load(std::memory_order_acquire))return EncounterAdmission::hud_transport_disabled;
     if(!draw || (draw->count!=2 && draw->count!=3))return EncounterAdmission::prepared_draw;
     if(!frame || !stack_fits(sp,16) || sp<encounter_tail_frame_bytes || c.r[5].w[0]!=at1_encounter_gauge::kList)
@@ -1138,16 +1152,12 @@ Patch::EncounterAdmission Patch::bind_prepared_encounter(const Cpu &c,
     if(!synchronous)return EncounterAdmission::call_depth;
     if(!win::available())return EncounterAdmission::window_unavailable;
     if(c.budget<4096)return EncounterAdmission::call_budget;
-    if(!stack_fits(sp,48) || ld64(sp+40)!=0x199a7c ||
-       ld32(0x199a74)!=0x0c072b49u || ld32(0x199a78)!=0x24a5dd10u ||
-       ld32(at1_encounter_gauge::kList+3*48))return EncounterAdmission::retail_wrapper_or_list_end;
+    if(!retail_wrapper())return EncounterAdmission::retail_wrapper_or_list_end;
     if(!at1_texture_manager::image_ready(encounter_texture) || ld16(encounter_texture+16)>1 ||
        ld16(encounter_texture+26)>512 || (ld16(encounter_texture+16) &&
        (!at1_texture_manager::palette_ready(encounter_texture) ||
         ld16(encounter_texture+304)!=ld16(encounter_texture+306))))return EncounterAdmission::texture_not_published;
-    const auto ctx=c.r[18].w[0]; // original a0 after the retained JAL delay slot
-    if(c.r[18].d[0]!=ctx || ctx<0x100000 || (ctx&15u) || ctx>kRamSize-104 ||
-       ld32(ctx+80)!=1)return EncounterAdmission::field_ui_context; // ordinary field UI setup (11399C)
+    if(!field_context())return EncounterAdmission::field_ui_context; // ordinary field UI setup (11399C)
     const auto atlas=at1_encounter_hud::mounted_atlas();
     if(!atlas)return EncounterAdmission::installed_atlas_missing;
     if(!at1_encounter_hud::prepare(*draw,*atlas,win::space(),frame,encounter_input_.epoch,
