@@ -110,6 +110,38 @@ void report(const char *name,const BattleGpuWork &work) {
         static_cast<unsigned long long>(work.attachment_copy_bytes));
 }
 
+void latest_color(bool strict) {
+    initialize(PSMCT24,w,h,PSMZ16S);
+    const auto source=recipe(0),unrelated=recipe(1);
+    const auto shown=output::target(w,h),other=output::target(w,h);
+    const auto expected=output::paint(*source,*shown);
+    (void)output::paint(*unrelated,*other);
+    need(source->reuse_recording(*source,*shown,source->source_time_ns).has_value(),
+         "an unrelated output preserves the exact submitted source color");
+    auto bank=make_gen(w,h,w,h);
+    bank->x_scale=source->projection;
+    auto encoder=at1VkBeginEncoding(g_device);
+    clear(encoder,*bank,poison);submit(encoder);fence();
+    bank->defer_visual(source);
+    encoder=at1VkBeginEncoding(g_device);
+    BattleGpuWork work;
+    {
+        output::Measure measure;
+        // This is only a color consumer. Reading the physical planes below
+        // observes what the recorder touched; it does not demand logical Z.
+        materialize_visual_surface(encoder,*bank,true);
+        work=measure.work;
+    }
+    const auto actual=read_exact_planes(encoder,*bank,w,h);
+    need(actual.color==expected.color,"latest source color must match its submitted visual image");
+    const bool untouched=std::ranges::all_of(actual.exact,[](auto value){return value==0;}) &&
+        std::ranges::all_of(actual.depth,[](auto value){return value==0.f;});
+    report("latest-color-after-unrelated-output",work);
+    std::printf("LATEST_COLOR_CONSUMERS color=1 depth=0 retained_depth_clear=%u\n",unsigned(untouched));
+    if(strict)need(!work.direct_draws && untouched,
+        "a matching color-only reader consumed the latest scene's unrequested depth");
+}
+
 void demand(bool strict) {
     initialize(PSMCT24,w,h,PSMZ16S);
     std::array<std::unique_ptr<Gen>,count> banks;

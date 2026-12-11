@@ -3143,6 +3143,8 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-source-seed-receipt", pc::source_seed_receipt},
     {"native-source-depth-demand", [] { pc::source_depth_test::demand(true); }},
     {"native-source-depth-work", [] { pc::source_depth_test::demand(false); }},
+    {"native-latest-color-demand", [] { pc::source_depth_test::latest_color(true); }},
+    {"native-latest-color-work", [] { pc::source_depth_test::latest_color(false); }},
     {"source-resize-demand", pc::source_resize_test::demand},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
     {"native-qmap-raster-depth", pc::qmap_raster_depth},
