@@ -684,7 +684,7 @@ vec4 ordered_level_zero(uint b, vec2 uv, ivec2 size, bool linear) {
     uvec2 modes=uvec2(setups[b+7u]>>24u,setups[b+7u]>>26u)&3u;
     uvec2 bounds=uvec2(setups[b+18u],setups[b+19u]);
     uvec2 lo=bounds&65535u, hi=bounds>>16u;
-    if (linear) return pc_round_sample(decoded_linear(0u,uv,size,modes,lo,hi,true));
+    if (linear) return pc_round_sample(decoded_exact_linear(0u,uv,size,modes,lo,hi,textureSize(decoded_tex,0)));
     ivec2 p=ivec2(floor(uv));
     return native_decoded_tap(0u,ivec2(wrap_coord(p.x,size.x,modes.x,lo.x,hi.x),
                                       wrap_coord(p.y,size.y,modes.y,lo.y,hi.y)));
