@@ -788,9 +788,20 @@ void alpha_bounds() {
     std::vector<std::uint32_t> expected;
     for (unsigned y = 0; y < bc3->height; ++y) for (unsigned x = 0; x < bc3->width; ++x)
         expected.push_back(at1::hd::decode_texel(*bc3, x, y));
-    const auto exact = f.sample_replacement(bc3, true);
-    require(pixels(f.gpu, exact->texture) == expected && exact->alpha == hw::pc_material::alpha_range(expected),
-            "exact-alpha BC3 upload changed edge pixels or material opacity");
+    const auto exact = f.decoder.prepare_replacement(bc3, true);
+    require(exact->alpha == hw::pc_material::alpha_range(expected) && !exact->texture &&
+            exact->upload && exact->upload->levels[0].words.data() == bc3->blocks.data(),
+            "a culled BC3 material must classify odd edges without allocating expanded pixels");
+    bc3.reset();
+    fail_texture_upload=true;
+    {
+        Encoder commands(at1VkBeginEncoding(f.gpu.device.get()));
+        bool failed=false;
+        try { f.decoder.image(exact,commands.get()); } catch(const std::runtime_error &) { failed=true; }
+        require(failed && !exact->texture,"first BC3 upload must report the injected failure");
+    }
+    require(pixels(f.gpu,f.upload(exact)) == expected,
+            "BC3 retry must reuse exact decoded pixels after the source has retired");
 }
 
 void bc_admission() {

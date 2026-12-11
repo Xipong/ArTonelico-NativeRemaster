@@ -1,4 +1,5 @@
 #include "native_texture_opacity.hpp"
+#include "sprite_texture_bounds.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -121,6 +122,22 @@ static bool same(const std::optional<hw::qmap_alpha_support::AtlasFootprint> &a,
 }
 
 static void atlas() {
+    // The last texel is 1023. A QMap cell ending at UV 1024 still owns
+    // both horizontal edges, even when it touches the bottom of the atlas.
+    std::array<std::uint32_t,60> setup{};
+    setup[0]=2u|16u|16384u;
+    setup[14]=0x13;
+    setup[15]=10u|(10u<<8);
+    std::uint32_t bounds{};
+    require(native_sprite_sampling::atlas_u_bounds(setup.data(),{992,992,1023,1023},bounds),
+            "final atlas cell lost its horizontal clamp");
+    native_sprite_sampling::apply_atlas_u(setup.data(),bounds);
+    std::array<unsigned,4> taps{};
+    require(native_sprite_sampling::atlas_opacity_taps(setup.data(),{992,992,1024,1024},taps) &&
+            taps==std::array{992u,0u,1023u,1023u},"atlas U stays in-cell while V preserves repeat");
+    require(!native_sprite_sampling::atlas_u_bounds(setup.data(),{992,992,1023,1024},bounds),
+            "atlas must reject cells beyond the authored extent");
+
     image::Registry registry;
     program::Cache cache;
     auto support=std::make_shared<hw::TextureSupportCache>();

@@ -277,7 +277,8 @@ ReferenceSample reference_pixel(std::span<const Layer> layers,unsigned format,fl
 }
 
 void oracle(const Pixels &actual,std::span<const Layer> layers,unsigned format,const char *label,
-        unsigned tolerance=1,float shift_x=0) {
+        unsigned tolerance=1,float shift_x=0,bool raw_depth=false) {
+    if(raw_depth)need(actual.exact.size()==width*height,"missing raw depth plane");
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
         const auto expected=reference_pixel(layers,format,x+.5f-shift_x,y+.5f);
         const auto at=y*width+x;
@@ -289,7 +290,9 @@ void oracle(const Pixels &actual,std::span<const Layer> layers,unsigned format,c
         // Only a sloped triangle needs a one-code allowance for interpolated Z.
         const auto z=expected.z*depth_unit;
         correct &= std::abs(actual.depth[at]-z)<=(expected.interpolated ? depth_unit : 0.f);
+        if(raw_depth)correct &= actual.exact[at]==unsigned(expected.z);
         if(!correct) {
+            if(raw_depth)std::cerr<<"R32="<<actual.exact[at]<<" expected="<<unsigned(expected.z)<<' ';
             std::cerr<<label<<" pixel "<<x<<','<<y<<" got="<<std::hex<<actual.color[at]
                 <<" expected="<<expected.color<<std::dec<<" depth="<<actual.depth[at]<<" expected="<<z<<'\n';
             throw std::runtime_error("PC material differs from independent attachment oracle");
@@ -4388,16 +4391,8 @@ void narrow_depth_pixels() {
         auto &target=*SC.target().gen;
         // A real integer consumer requests export after all native draws;
         // it must observe the same ordered depth as the D32 attachment.
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
-        std::array<unsigned,width*height> raw{};
-        const vulkan_test::Readback buffer(g_device,sizeof raw);
-        copy_to_buffer(encoder,target.depth_owner->integer,buffer.get(),{width,height,1},{0,width*4,height});
-        oracle(read(encoder,target.color,target.depth),layers,format,"Z16/Z16S native ordered depth and zero alpha");
-        need(buffer.read(sizeof raw,raw.data(),last_submission),"read demanded narrow integer depth");
-        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-            const auto expected=unsigned(reference_pixel(layers,format,x+.5f,y+.5f).z);
-            need(raw[y*width+x]==expected,"narrow integer export lost zero-alpha occlusion or strict Z ties");
-        }
+        oracle(read_exact_planes(encoder,target),layers,format,
+               "Z16/Z16S native ordered depth, R32 export and zero alpha",1,0,true);
     }
     std::puts("PASS PC Z16/Z16S: CT24/CT32 zero-alpha depth, strict ties and demanded R32 export.");
 }

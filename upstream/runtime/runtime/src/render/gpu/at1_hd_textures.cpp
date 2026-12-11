@@ -763,17 +763,6 @@ std::size_t Consumer::NativeHash::operator()(const NativeSourceKey &key) const n
 }
 namespace {
 namespace owned_image = ps2::renderer::gpu::hw::native_image;
-struct BlockSample { unsigned word, shift, mask; };
-BlockSample replacement_block_sample(unsigned psm,unsigned x,unsigned y) {
-    constexpr unsigned column[2][8]={{0,1,4,5,8,9,12,13},{2,3,6,7,10,11,14,15}};
-    if (psm==0) return {y/2*16+column[y&1][x],0,~0u};
-    const auto row=y&3u;
-    const auto phase=((row>>1)^(y/4&1u)) ? 8u : 0u;
-    const auto word=y/4*16+(column[row&1][x&7u]^phase);
-    if (psm==0x13) return {word,((x>>3)*2+(row>>1))*8,255};
-    if (psm==0x14) return {word,(x&24u)+((row&2u)<<1),15};
-    throw std::logic_error("unsupported replacement filename block format");
-}
 template<class T> bool same_native_owner(const std::weak_ptr<const T> &old,
                                        const std::shared_ptr<const T> &current) {
     return !old.owner_before(current) && !current.owner_before(old);
@@ -811,35 +800,11 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
     auto *found=native_sources_.find(source_key);
     if (!found || !same_native_owner(found->pixels,image.pixels)) {
         XXH3_state_t state; XXH3_64bits_reset(&state);
-        std::array<std::uint32_t,64> words{};
-        struct IncompleteImage {};
-        const auto pixel=[&](unsigned x,unsigned y) {
-            if (x>=image.width || y>=image.height) throw IncompleteImage{};
-            return image.sample(std::size_t(y)*image.width+x);
-        };
-        const auto block=[&](unsigned x,unsigned y) {
-            // Compatibility filenames encode GS block order. Serialize one
-            // local block from owned samples; the fixed origin is a format
-            // codec, never an address lookup or a read of shadow memory.
-            words.fill(0);
-            const auto width=psm==0x13 ? 16u : psm==0x14 ? 32u : 8u;
-            const auto height=psm==0x13 || psm==0x14 ? 16u : 8u;
-            const auto bits=owned_image::bits_per_sample(psm);
-            for (unsigned row=0;row<height;++row) for (unsigned column=0;column<width;++column) {
-                const auto at=replacement_block_sample(psm,column,row);
-                if (at.word>=words.size() || at.shift>32u-bits || at.mask!=(~0u>>(32u-bits)))
-                    throw std::logic_error("native replacement block codec has an invalid layout");
-                words[at.word]|=(pixel(x+column,y+row)&at.mask)<<at.shift;
-            }
-            return std::span<const std::uint8_t,256>(reinterpret_cast<const std::uint8_t *>(words.data()),256);
-        };
-        const auto update=[&](auto bytes) { XXH3_64bits_update(&state,bytes.data(),bytes.size()); };
-        stream::Result result;
-        try {
-            result=count ? stream::stream_indexed_level(psm,tw,th,region,pixel,block,update) :
-                           stream::stream_color32_level(tw,th,region,pixel,block,update);
-        } catch (const IncompleteImage &) { ++stats_.incoherent; return {}; }
-        if (result!=stream::Result::ok) { ++stats_.unsupported; return {}; }
+        const auto width=region.width ? region.width : 1u<<tw;
+        const auto height=region.height ? region.height : 1u<<th;
+        if (region.x+width>1024 || region.y+height>1024) { ++stats_.unsupported; return {}; }
+        const auto update=[&](const void *bytes,std::size_t length) { XXH3_64bits_update(&state,bytes,length); };
+        if (!stream::stream_level(image,width,height,region,update)) { ++stats_.incoherent; return {}; }
         ++stats_.pixel_digest_scans;
         if (!found) found=&native_sources_.get(source_key);
         *found={image.pixels,XXH3_64bits_digest(&state)};
@@ -876,8 +841,18 @@ bool same_source_pixels(const owned_image::Texture &texture,unsigned width,unsig
         if(!texture.palette->valid[logical] || texture.palette->entries[logical]!=u32(clut,stored*4))return false;
     }
     const auto &image=*texture.images[0];
-    for(unsigned i=0;i<width*height;++i)
-        if(image.sample(std::size_t(i/width)*image.width+i%width)!=tim2_pixel(pixels,i,bits))return false;
+    const auto source=image.source_bytes();
+    if (image.width==width) return std::memcmp(source.data(),pixels.data(),pixels.size())==0;
+    if (bits==4 && ((width|image.width)&1u)) {
+        // Cropping can split a packed byte on either side of a row.
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+            if (image.sample(std::size_t(y)*image.width+x)!=tim2_pixel(pixels,y*width+x,bits)) return false;
+        return true;
+    }
+    const auto stride=std::size_t(image.width)*bits/8;
+    const auto row=width*bits/8;
+    for (unsigned y=0;y<height;++y)
+        if (std::memcmp(source.data()+y*stride,pixels.data()+y*row,row)) return false;
     return true;
 }
 }
@@ -955,27 +930,29 @@ Consumer::NativeMemo &Consumer::native_memo(const Request &r,const owned_image::
     const auto &palette=texture.palette;
     const bool expand_palette=palette && (texture.palette_format==2 || texture.palette_format==10);
     const NativeKey key{source[0],source[1],source[2]|(std::uint64_t(r.mipmapped)<<14),source[3],
-        reinterpret_cast<std::uintptr_t>(palette.get()),
+        palette ? palette->revision : 0,
         (std::uint64_t(texture.palette_format)<<32)|texture.palette_first,expand_palette ? native_texa(texture) : 0};
     auto &memo=native_memo_.get(key);
     // Addresses select a bucket; only the same immutable ownership can reuse
     // its answer. Allocator address reuse after retirement is always a miss.
     const auto &pixels=texture.images[0]->pixels;
-    if (!same_native_owner(memo.pixels,pixels) || !same_native_owner(memo.palette,palette)) {
-        memo={}; memo.pixels=pixels; memo.palette=palette;
+    if (!same_native_owner(memo.pixels,pixels)) {
+        memo={}; memo.pixels=pixels;
     }
     return memo;
+}
+void Consumer::resolve_native_source(NativeMemo &memo,const Request &r,const owned_image::Texture &texture) const {
+    if (memo.source_ready) return;
+    memo.match=native_source_match(r,texture);
+    if (memo.match.status==SourceMatch::Status::unique_package_content)
+        memo.source_key="asset-"+memo.match.asset->asset_id.substr(4);
+    memo.source_ready=true;
 }
 SourceMatch Consumer::source_match_native(const Request &r,const owned_image::Texture &texture) {
     if (!source_catalog_ || r.mipmapped || !native_shape(r,texture)) return {};
     try {
         auto &memo=native_memo(r,texture);
-        if (!memo.source_ready) {
-            memo.match=native_source_match(r,texture);
-            if (memo.match.status==SourceMatch::Status::unique_package_content)
-                memo.source_key="asset-"+memo.match.asset->asset_id.substr(4);
-            memo.source_ready=true;
-        }
+        resolve_native_source(memo,r,texture);
         return memo.match;
     } catch (const std::bad_alloc &) { return {}; }
 }
@@ -1000,12 +977,7 @@ std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,c
         if (try_compatible && !memo.compatible_ready) {
             memo.key=native_hash(r,texture); memo.compatible_ready=true;
         }
-        if (try_source && !memo.source_ready) {
-            memo.match=native_source_match(r,texture);
-            if (memo.match.status==SourceMatch::Status::unique_package_content)
-                memo.source_key="asset-"+memo.match.asset->asset_id.substr(4);
-            memo.source_ready=true;
-        }
+        if (try_source) resolve_native_source(memo,r,texture);
         if (computed_key) *computed_key=memo.key;
         if (memo.key.empty() && memo.source_key.empty()) {
             if (try_compatible) ++stats_.reject;

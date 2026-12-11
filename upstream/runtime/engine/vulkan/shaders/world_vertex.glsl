@@ -159,6 +159,15 @@ bool world_uniform_rgba() {
     return QMAP_BILLBOARD && (uint(world_view.xy_kind.z)&16u)!=0u;
 }
 
+// Floor clipping creates new edge vertices. Project their interpolated
+// STQ exactly like the untouched field vertices on the neighboring fan.
+vec3 field_texcoord(vec4 source, float w) {
+    precise vec2 uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
+    if((setups[world_setup_base]&F_FST)!=0u) return vec3(uv*16.0,1.0);
+    precise float inverse=model_reciprocal(trunc(w));
+    return vec3(uv*inverse,source.z*inverse);
+}
+
 WorldVertexResult world_vertex(uint index, uint color_index) {
     WorldVertexResult result;
     if(world_has_model()) {
@@ -173,13 +182,7 @@ WorldVertexResult world_vertex(uint index, uint color_index) {
         result.color=unpack_source_color(color);
         result.fog=uintBitsToFloat(world_local_word(count*17u+index));
         precise vec4 source=world_local_vec4(count*12u+index*4u);
-        precise vec2 uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
-        result.stq=vec3(uv*16.0,1.0);
-        if((setups[world_setup_base]&16u)==0u) {
-            // The field writer takes this reciprocal after truncating W.
-            precise float inverse=model_reciprocal(trunc(result.clip.w));
-            result.stq=vec3(uv*inverse,source.z*inverse);
-        }
+        result.stq=field_texcoord(source,result.clip.w);
     }
     result.color*=world_view.tint;
     result.fog*=world_view.parameters.x;
@@ -371,10 +374,7 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
     VIn pose=empty_input();
     pose.pos=world_xy(clip);pose.z=float(int(world_depth(clip))-int(origin));
     pose.col=vec4(128.0)*world_view.tint;pose.fog=255.0*world_view.parameters.x;
-    precise vec2 uv=stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
-    precise float q=model_reciprocal(trunc(clip.w));
-    pose.st=vec3(uv*q,stq.z*q);
-    if((setups[world_setup_base]&F_FST)!=0u) {pose.st=vec3(uv*16.0,1.0);}
+    pose.st=field_texcoord(stq,clip.w);
     pose.si=((setups[world_setup_base+41u]&1048576u)!=0u?MATERIAL_AF:0u);
     result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result_vertex.world_depth_origin_plus_one=origin+1u;

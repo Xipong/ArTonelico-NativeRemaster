@@ -31,7 +31,9 @@ void native_z_only_snapshot_order() {
         auto text=seed;
         text.prim=0x113; // textured triangle, fixed UV
         text.ctx[0].test=0x50000; // Z32 GEQUAL and depth write
-        text.dthe=control; // CT32 ignores DIMX; this refuses only the optimization's proof
+        // Bit 2 of alpha is clear in both source colors and both backgrounds.
+        // A partial mask still requires the reference destination read.
+        if (control) text.ctx[0].frame|=0x04000000ull<<32;
         unsigned position=0; // isolate plane skipping from adjacent snapshot batching
         const auto emit=[&](State s,unsigned x,unsigned y,unsigned z,unsigned bank) {
             s.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35); // CT32 1x1, DECAL RGBA
@@ -176,6 +178,8 @@ void screen_source_color_dependencies() {
         auto material=state(0,format);
         material.ctx[0].zbuf=seed.ctx[0].zbuf;
         if (packed_target) {
+            material.dthe=1;
+            material.dimx=0x0347034703470347ull;
             material.ctx[0].frame|=0x01070707ull<<32; // bits outside RGBA5551
             material.ctx[0].zbuf|=1ull<<32;
         } else {
@@ -213,6 +217,8 @@ void screen_source_color_dependencies() {
         need(rgba[pixel(2)]==(packed_target ? packed : source|0x80000000u),
             "source-only color preserves packed encoding or CT24 alpha");
         if (packed_target) {
+            for(unsigned y=1;y<11;++y)for(unsigned x=1;x<8;++x)
+                need(rgba[y*width+x]==packed,"source DIMX introduced a checkerboard into native output");
             need(rgba[pixel(11)]==(packed|0x08u) && rgba[pixel(21)]==(packed|0x80000000u),
                 "packed color must retain masked red and failed RGB_ONLY alpha");
         } else {
@@ -299,7 +305,7 @@ void native_live_exact_depth() {
     hw::scene_extent(width,height,width,height);
     auto blend=state(0,PSMCT24);
     blend.prim|=0x40u;
-    blend.dthe=1; // CT24 ignores dither, but DIMX declines the attachment blend.
+    blend.ctx[0].frame|=0x00800000ull<<32; // Blue stays below 128, forcing a neutral partial mask.
     auto &c=blend.ctx[0];
     c.zbuf=0x102000080ull; // Z16, masked.
     c.alpha=0x62u|(25ull<<32); // Cd - ceil(Cs * 25/128).
@@ -355,7 +361,9 @@ void native_alpha_tested_reverse_subtract() {
         auto material=state(0,PSMCT24);
         material.prim=0x15bu; // IIP, texture, blend, fixed UV
         material.texa=1u<<15;
-        material.dthe=serial; // CT24 ignores dither, but DIMX declines the attachment blend
+        // Blue never reaches 128, so preserving this bit forces a
+        // destination read without changing the expected pixels.
+        if (serial) material.ctx[0].frame|=0x00800000ull<<32;
         auto &c=material.ctx[0];
         c.zbuf=0x102000080ull; // Z16, masked
         c.tex0=(1ull<<14)|(1ull<<34); // MODULATE RGBA
@@ -421,7 +429,9 @@ void native_mixed_party_attachment_blend() {
         auto material=state(0,PSMCT24);
         material.prim=0x15bu; // IIP, texture, blend, fixed UV.
         material.texa=1u<<15;
-        material.dthe=serial; // CT24 ignores dither, but DIMX forces exact snapshot blending.
+        // Blue never reaches 128, so preserving this bit forces a
+        // destination read without changing the expected pixels.
+        if (serial) material.ctx[0].frame|=0x00800000ull<<32;
         auto &c=material.ctx[0];
         c.zbuf=0x102000080ull; // Z16, masked.
         c.tex0=(1ull<<14)|(1ull<<34);

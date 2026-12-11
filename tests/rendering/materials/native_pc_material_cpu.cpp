@@ -20,7 +20,7 @@ Raster material(unsigned equation=0x44,unsigned fail=1,unsigned test=5,unsigned 
     result[Raster::draw_flags]=clamp_color|blend_enabled|source_alpha_test|depth_test;
     result[Raster::color_psm]=format;result[Raster::depth_psm]=0x32;
     result[Raster::test_blend_sample_modes]=(equation<<12)|(2u<<8)|(fail<<4)|test;
-    result[Raster::alpha_reference_dither]=128;result[Raster::blend_fixed_alpha_dither]=128;
+    result[Raster::alpha_reference]=128;result[Raster::blend_fixed_alpha]=128;
     return result;
 }
 struct Pixel {Color color;unsigned depth;};
@@ -136,7 +136,7 @@ void all_coverage_comparisons() {
     for (unsigned fail=0;fail<4;++fail)
     for (bool depth_write:{false,true}) for (bool strict:{false,true}) {
         auto setup=material(0x44,fail,comparison,format);
-        setup[Raster::alpha_reference_dither]=reference;
+        setup[Raster::alpha_reference]=reference;
         if (!depth_write) setup[Raster::draw_flags]|=depth_read_only;
         if (strict) setup[Raster::test_blend_sample_modes]|=1u<<8;
         const auto mixed=pc::compile(setup.data(),byte_source({0,128,true},dual));
@@ -211,7 +211,7 @@ void blend_arithmetic() {
                     "source gain was clamped before its authored additive/subtractive effect");
         }
     }
-    setup=material(0x64,0,1);setup[Raster::blend_fixed_alpha_dither]=64; // constant half-opacity
+    setup=material(0x64,0,1);setup[Raster::blend_fixed_alpha]=64; // constant half-opacity
     expect(draw(pc::compile(setup.data(),byte_source()),initial,{200,40,80,255},8),{115,60,120,40},8,
            "fixed opacity was mistaken for a source alpha bound");
     setup=material(0x54,0,1); // Destination-alpha interpolation on an RGB24 target is opaque.
@@ -245,7 +245,7 @@ void extended_source_color() {
                "source 400 at half opacity must contribute 200 before attachment clamp");
     }
     for (unsigned equation:{0x64u,0x21u}) for (unsigned fixed=0;fixed<=128;++fixed) {
-        auto setup=material(equation,0,1,0);setup[Raster::blend_fixed_alpha_dither]=fixed;
+        auto setup=material(equation,0,1,0);setup[Raster::blend_fixed_alpha]=fixed;
         const auto m=pc::compile(setup.data(),{{},false,pc::RgbRange::nonnegative});
         const Color source{400,16,508,255};
         const auto actual=draw(m,initial,source,8);
@@ -293,7 +293,7 @@ void effects_are_explicit() {
             "unknown model alpha was assumed to be ordinary opacity");
     for (unsigned fail:{0u,1u,2u,3u}) {
         setup=material(0x44,fail,3);
-        setup[Raster::alpha_reference_dither]=fail==1 || fail==3 ? 128u : 129u;
+        setup[Raster::alpha_reference]=fail==1 || fail==3 ? 128u : 129u;
         require(!pc::compile(setup.data(),byte_source({0,255,true})).hardware(),
                 "a fragment using extended RGB weight was treated as bounded");
     }
@@ -436,7 +436,7 @@ void mixed_coverage_changes_only_authored_channels() {
         auto setup=material(0x44,2,6,format);
         if (format==0) setup[Raster::color_write_mask]=0xff000000u;
         setup[Raster::test_blend_sample_modes]=(setup[Raster::test_blend_sample_modes]&~0x300u)|(3u<<8); // strictly greater D32
-        setup[Raster::alpha_reference_dither]=reference;
+        setup[Raster::alpha_reference]=reference;
         const auto mixed=pc::compile(setup.data(),byte_source({0,128,true},dual));
         for (unsigned alpha:{0u,reference-1,reference,reference+1,128u}) {
             const Color source{200,40,80,alpha};
@@ -450,7 +450,7 @@ void mixed_coverage_changes_only_authored_channels() {
 
     for (unsigned fail:{0u,2u}) for (unsigned mode:{2u,3u,4u}) {
         auto setup=material(0x44,fail,mode,1);
-        setup[Raster::alpha_reference_dither]=mode==2 ? 129u : 128u;
+        setup[Raster::alpha_reference]=mode==2 ? 129u : 128u;
         const auto mixed=pc::compile(setup.data(),byte_source({0,508,true}));
         for (unsigned alpha:{0u,64u,127u,128u,129u,255u,256u,508u}) {
             const Color source{200,40,80,alpha};
@@ -468,7 +468,7 @@ void mixed_coverage_changes_only_authored_channels() {
     auto setup=material(0x44,3,6,0);
     setup[Raster::draw_flags]|=depth_read_only|Raster::texturing|texture_alpha;
     setup[Raster::test_blend_sample_modes]=(setup[Raster::test_blend_sample_modes]&~0x300u)|(3u<<8);
-    setup[Raster::alpha_reference_dither]=reference;
+    setup[Raster::alpha_reference]=reference;
     constexpr Color passed{200,40,80,reference+1},failed{40,160,24,reference};
     for (bool dual:{false,true}) {
         const auto rgb_only=pc::compile(setup.data(),byte_source({0,128,true},dual));
@@ -495,7 +495,7 @@ void authored_material_pose_requirements() {
     for (unsigned fixed:{0u,64u,255u}) {
         auto setup=material(equation,fail,alpha,format);
         setup[Raster::color_write_mask]=mask;
-        setup[Raster::blend_fixed_alpha_dither]=fixed;
+        setup[Raster::blend_fixed_alpha]=fixed;
         const auto source=pc::decode(setup.data());
         for (auto inputs:{unknown,byte_source(pc::AlphaRange::constant(0),true),
                          byte_source(pc::AlphaRange::constant(128),true),

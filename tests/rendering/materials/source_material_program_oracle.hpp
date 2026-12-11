@@ -1,6 +1,6 @@
 #pragma once
-// Frozen source-to-raster conversion from main ac5eaaa8. Keep this independent
-// of the production compiler so all register bits and rounding stay observable.
+// Independent conversion of source registers to the native raster layout.
+// DTHE and DIMX are source metadata only and never affect native shading.
 namespace material_oracle {
 using namespace ps2::renderer;
 namespace hw=ps2::renderer::gpu::hw;
@@ -49,7 +49,6 @@ std::uint32_t make_setup(const MaterialState &st, std::uint64_t attr, std::uint3
     if ((c.tex0 >> 34) & 1u) flags |= 8192u;
     if ((c.tex1 >> 5) & 1u) flags |= 16384u;
     if ((st.texa >> 15) & 1u) flags |= 32768u;
-    if (st.dthe & 1u) flags |= 65536u;
     const std::uint32_t zpsm = 0x30u | (static_cast<std::uint32_t>(c.zbuf >> 24) & 0xFu);
     using Raster = hw::SceneRasterState;
     w[Raster::draw_flags] = flags;
@@ -63,13 +62,8 @@ std::uint32_t make_setup(const MaterialState &st, std::uint64_t attr, std::uint3
            ((static_cast<std::uint32_t>(c.test >> 17) & 3u) << 8) | ((static_cast<std::uint32_t>(c.alpha) & 0xFFu) << 12) |
            ((static_cast<std::uint32_t>(c.tex0 >> 35) & 3u) << 20) | ((static_cast<std::uint32_t>(c.clamp) & 0xFu) << 24) |
            ((static_cast<std::uint32_t>(st.scanmsk) & 3u) << 28);
-    w[Raster::alpha_reference_dither] = static_cast<std::uint32_t>(c.test >> 4) & 0xFFu;
-    w[Raster::blend_fixed_alpha_dither] = static_cast<std::uint32_t>(c.alpha >> 32) & 0xFFu;
-    // The native material keeps all sixteen signed DIMX cells with the
-    // original AREF/FIX bytes. Each register nibble contributes three bits.
-    if (st.dthe & 1u)
-        for (unsigned cell=0;cell<16;++cell)
-            w[Raster::alpha_reference_dither+cell/8] |= std::uint32_t((st.dimx>>(cell*4))&7u) << (8+(cell%8)*3);
+    w[Raster::alpha_reference] = static_cast<std::uint32_t>(c.test >> 4) & 0xFFu;
+    w[Raster::blend_fixed_alpha] = static_cast<std::uint32_t>(c.alpha >> 32) & 0xFFu;
     w[Raster::scissor_x] = scissor_pair(c.scissor);
     w[Raster::scissor_y] = scissor_pair(c.scissor>>32);
     w[12] = w[13] = 0;

@@ -55,7 +55,7 @@ inline bool atlas_u_bounds(const std::uint32_t *s,const std::array<std::int64_t,
     if((s[0]&required)!=required || s[14]!=0x13u)return false;
     const unsigned tw=s[15]&255u,th=s[15]>>8,mode=(s[7]>>24)&3u;
     if(tw>10 || th>10 || left<0 || top<0 || left>right || top>bottom ||
-       right>1022 || bottom>1022 || right>=(1u<<tw) || bottom>=(1u<<th) ||
+       right>=(1u<<tw) || bottom>=(1u<<th) ||
        mode==3 || (mode==2 && ((s[18]&65535u)>left || (s[18]>>16)<right)))return false;
     bounds=std::uint32_t(left)|(std::uint32_t(right)<<16);return true;
 }

@@ -271,7 +271,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("FieldSignedColor", &[
         shader("fs_field_signed_color", "field_signed_color.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"), (0, 8, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 8, "SAMPLED_IMAGE"),
             (2, 6, "INPUT_ATTACHMENT"),
         ]),
     ]),

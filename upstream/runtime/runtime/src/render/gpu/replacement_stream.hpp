@@ -8,11 +8,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 
 namespace ps2::renderer::gpu::replacement {
-
-enum class Result { ok, unsupported_psm, invalid_dimensions, invalid_region };
 
 struct Region {
     // A zero extent means the full TEX0 axis, not an empty image. Origin is
@@ -48,87 +45,79 @@ inline std::uint32_t palette_entries(std::uint32_t psm) {
     }
 }
 
-// Append ONE level to an already reset streaming XXH3-64 state. Append further
-// applicable game mip levels to the SAME state before digesting; a pack without
-// DDS mips does not imply that the game hash has no mip levels. The caller must
-// supply each owned level and its adjusted region if needed.
-//
-// read_index(x,y) -> native GS index (not palette-expanded RGBA).
-// read_block(x,y) -> span<const uint8_t,256> for the encoded block whose logical origin is (x,y).
-// update(span<const uint8_t>) must consume its input synchronously, e.g. call
-// XXH3_64bits_update; row/palette scratch storage is reused immediately.
-// Unsupported inputs are rejected BEFORE any callback is invoked.
-// Covers the five indexed formats actually present in the user's BC3 pack.
-// Direct colour/depth and TEX0 exponents above the native GS limit are refused.
-template <class ReadIndex, class ReadBlock, class Update>
-Result stream_indexed_level(std::uint32_t psm, std::uint32_t tw, std::uint32_t th,
-                            Region region, ReadIndex read_index, ReadBlock read_block, Update update) {
-    if (!palette_entries(psm)) return Result::unsupported_psm;
-    if (tw > 10 || th > 10) return Result::invalid_dimensions;
-    if ((!region.width && region.x) || (!region.height && region.y) ||
-        region.x > 1023 || region.y > 1023 || region.width > 1024 || region.height > 1024 ||
-        (region.width && region.x + region.width > 1024) ||
-        (region.height && region.y + region.height > 1024)) return Result::invalid_region;
-    const std::uint32_t width = region.width ? region.width : 1u << tw;
-    const std::uint32_t height = region.height ? region.height : 1u << th;
-    const bool masked = psm == 0x1b || psm == 0x24 || psm == 0x2c;
-    const std::uint32_t block_width = psm == 0x13 ? 16 : psm == 0x14 ? 32 : 8;
-    const std::uint32_t block_height = masked ? 8 : 16;
-    // Match the source predicate, including its asymmetry: a Y-only region
-    // starting at zero can still take the raw-block path. X regions cannot.
-    const bool expand = width < block_width || height < block_height || masked || region.width || region.y;
-    if (expand) {
-        std::array<std::uint8_t, 1024> row;
-        for (std::uint32_t y = 0; y < height; ++y) {
-            for (std::uint32_t x = 0; x < width; ++x)
-                row[x] = static_cast<std::uint8_t>(read_index(region.x + x, region.y + y));
-            update(std::span<const std::uint8_t>(row.data(), width));
+// Full replacement keys serialize native 256-byte blocks. Compute the
+// sample positions at compile time, leaving no format dispatch or bounds
+// checks inside the pixel loop. Width and height may include a final block.
+template<unsigned Format, class Image, class Update>
+bool stream_blocks(const Image &image, unsigned width, unsigned height, Update update) {
+    constexpr unsigned bw=Format==0 ? 8 : Format==0x13 ? 16 : 32;
+    constexpr unsigned bh=Format==0 ? 8 : 16;
+    if (image.width<((width+bw-1)&~(bw-1)) || image.height<((height+bh-1)&~(bh-1)))
+        return false;
+    struct Slot { std::uint8_t word, shift; };
+    static constexpr auto slots=[] {
+        std::array<Slot,bw*bh> result{};
+        constexpr unsigned column[2][8]={{0,1,4,5,8,9,12,13},{2,3,6,7,10,11,14,15}};
+        for (unsigned y=0;y<bh;++y) for (unsigned x=0;x<bw;++x) {
+            const unsigned lane=column[y&1][x&7u];
+            const unsigned phase=(((y>>1)^(y>>2))&1u)*8;
+            const auto word=Format==0 ? y/2*16+lane : y/4*16+(lane^phase);
+            const auto shift=Format==0 ? 0u : Format==0x13 ? (x>>3)*16+(y&2u)*4 : (x&24u)+(y&2u)*2;
+            result[y*bw+x]={std::uint8_t(word),std::uint8_t(shift)};
         }
-    } else {
-        // Filename block order follows logical coordinates.
-        // PSMT4's normal-size branch hashes packed raw blocks, not one byte per
-        // index; its small/region branch above deliberately does the opposite.
-        for (std::uint32_t y = 0; y < height; y += block_height)
-            for (std::uint32_t x = 0; x < width; x += block_width)
-                update(std::span<const std::uint8_t, 256>(read_block(x, y)));
+        return result;
+    }();
+    const auto &pixels=*image.pixels;
+    for (unsigned y=0;y<height;y+=bh) for (unsigned x=0;x<width;x+=bw) {
+        std::array<std::uint32_t,64> words{};
+        for (unsigned row=0;row<bh;++row) {
+            const auto start=std::size_t(y+row)*image.width+x;
+            for (unsigned col=0;col<bw;++col) {
+                const auto [word,shift]=slots[row*bw+col];
+                const auto i=start+col;
+                if constexpr (Format==0) words[word]=pixels.samples[i];
+                else if constexpr (Format==0x13) words[word]|=std::uint32_t(pixels.packed[i])<<shift;
+                else words[word]|=std::uint32_t((pixels.packed[i/2]>>(4*(i&1)))&15u)<<shift;
+            }
+        }
+        update(words.data(),sizeof(words));
     }
-    return Result::ok;
+    return true;
 }
 
-// PSMCT32 is also produced by the original TIM/indexed -> RGBA leaf. Full
-// blocks hash raw GS bytes, not linear upload/RGBA order. Small/region textures
-// use rtx32's little-endian output, with the pinned HashTextureLevel byte offset
-// (rect.left - block_rect.left), deliberately NOT multiplied by four. Retain
-// that upstream key contract even for a non-block-aligned current X region.
-// CT24/16/depth are not CT32 aliases: their rtx/TEXA contracts remain unsupported.
-template <class ReadPixel, class ReadBlock, class Update>
-Result stream_color32_level(std::uint32_t tw, std::uint32_t th, Region region,
-                            ReadPixel read_pixel, ReadBlock read_block, Update update) {
-    if (tw > 10 || th > 10) return Result::invalid_dimensions;
-    if ((!region.width && region.x) || (!region.height && region.y) ||
-        region.x > 1023 || region.y > 1023 || region.width > 1024 || region.height > 1024 ||
-        (region.width && region.x + region.width > 1024) ||
-        (region.height && region.y + region.height > 1024)) return Result::invalid_region;
-    const auto width = region.width ? region.width : 1u << tw;
-    const auto height = region.height ? region.height : 1u << th;
-    if (width < 8 || height < 8 || region.width || region.y) {
-        std::array<std::uint8_t, 4096> row;
-        const auto left = region.x & ~7u, byte_offset = region.x - left;
-        for (std::uint32_t y = 0; y < height; ++y) {
-            std::uint32_t previous = ~0u, value = 0;
-            for (std::uint32_t i = 0; i < width * 4; ++i) {
-                const auto at = byte_offset + i, x = left + at / 4;
-                if (x != previous) value = read_pixel(x, region.y + y), previous = x;
-                row[i] = static_cast<std::uint8_t>(value >> ((at & 3u) * 8));
-            }
-            update(std::span<const std::uint8_t>(row.data(), width * 4));
-        }
-    } else {
-        for (std::uint32_t y = 0; y < height; y += 8)
-            for (std::uint32_t x = 0; x < width; x += 8)
-                update(std::span<const std::uint8_t, 256>(read_block(x, y)));
+// The caller has validated the complete image and TEX0. A Y-only region
+// at zero still hashes whole blocks. X regions and masked lanes never do.
+template<class Image, class Update>
+bool stream_level(const Image &image, unsigned width, unsigned height, Region region, Update update) {
+    if (!region.width && !region.y) {
+        if (image.format==0 && width>=8 && height>=8)
+            return stream_blocks<0>(image,width,height,update);
+        if (image.format==0x13 && width>=16 && height>=16)
+            return stream_blocks<0x13>(image,width,height,update);
+        if (image.format==0x14 && width>=32 && height>=16)
+            return stream_blocks<0x14>(image,width,height,update);
     }
-    return Result::ok;
+    if (region.y+height>image.height) return false;
+    const auto bytes=image.source_bytes();
+    if (image.format==0 || palette_entries(image.format)==256) {
+        // The CT32 filename schema adds the sub-block X offset in bytes.
+        const auto scale=image.format==0 ? 4u : 1u;
+        const auto offset=(region.x&~7u)*scale+(region.x&7u);
+        const auto stride=std::size_t(image.width)*scale;
+        if (offset+width*scale>stride) return false;
+        for (unsigned y=region.y;y<region.y+height;++y)
+            update(bytes.data()+y*stride+offset,width*scale);
+    } else {
+        // Small and cropped T4 images use one byte per index.
+        if (region.x+width>image.width) return false;
+        std::array<std::uint8_t,1024> row;
+        for (unsigned y=region.y;y<region.y+height;++y) {
+            auto i=std::size_t(y)*image.width+region.x;
+            for (unsigned x=0;x<width;++x,++i) row[x]=(bytes[i/2]>>(4*(i&1)))&15u;
+            update(row.data(),width);
+        }
+    }
+    return true;
 }
 
 } // namespace ps2::renderer::gpu::replacement

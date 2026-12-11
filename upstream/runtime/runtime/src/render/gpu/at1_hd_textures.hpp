@@ -277,7 +277,6 @@ private:
     };
     struct NativeMemo {
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::ImagePixels> pixels;
-        std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Palette> palette;
         std::string key, source_key;
         SourceMatch match;
         bool compatible_ready{}, source_ready{};
@@ -331,6 +330,7 @@ private:
     Stats stats_;
     static NativeSourceKey native_source_key(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::string native_hash(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
+    void resolve_native_source(NativeMemo &, const Request &, const ps2::renderer::gpu::hw::native_image::Texture &) const;
     SourceMatch native_source_match(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &) const;
     NativeMemo &native_memo(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::shared_ptr<const Image> lookup_native_selected(const Request &,
