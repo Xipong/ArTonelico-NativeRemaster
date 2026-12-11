@@ -513,6 +513,30 @@ void retained_pointer_geometry_pixels() {
     need(first.geometry && first.geometry->identity.source==frame && first.geometry->image==first.generation &&
          first.geometry->count==1 && pixel(first)==fill,"actual accepted sprite owns its visible action map");
     const auto original=first.geometry;
+    // Drive the real input mailbox from the renderer's selected image,
+    // not from a separately generated hit map. Coordinates come from the
+    // authored sprite above (160..240,112..160) and the 16:9 client.
+    desktop_input::PointerBridge input;
+    input.publish_environment({true,true,true,81,int(width),int(height),int(width),int(height)});
+    const desktop_input::ClientViewport viewport{0,0,int(width),int(height)};
+    constexpr int click_x=345,click_y=164;
+    auto accept_click=[&](std::uint64_t tick) {
+        input.click_window(tick,click_x,click_y,viewport,81,false);
+        desktop_input::PointerCommand command{};
+        need(input.take(tick,77,command) && command.action==desktop_input::PointerAction::activate &&
+             command.presented_frame==frame && command.frame==tick,
+             "displayed sprite did not deliver the exact source-owned click");
+        need(!input.take(tick,77,command),"click replayed");
+    };
+    auto reject_click=[&](std::uint64_t tick,int x,int y) {
+        input.click_window(tick,x,y,viewport,81,false);
+        desktop_input::PointerCommand command{};
+        need(!input.take(tick,77,command),"undrawn or superseded sprite admitted a click");
+    };
+    input.shown_scene(0,frame,{},first.geometry);
+    input.publish({desktop_input::SurfaceKind::menu,77,frame,false,true,false},first.geometry);
+    accept_click(frame);
+    reject_click(frame,40,40);
     const auto center_x=at1::camera::project_x(200,640,scale)*65536./640;
     need(original->bounds[0].contains(center_x,136.*65536./448),"receipt projects the rendered source chart");
     for(unsigned tick=1;tick<=6;++tick) {
@@ -525,6 +549,10 @@ void retained_pointer_geometry_pixels() {
         need(held.geometry && held.geometry->identity==original->identity &&
              held.geometry->bounds[0].contains(center_x,136.*65536./448) && pixel(held)==fill,
              "held color retains exact geometry across more than two source boundaries");
+        input.shown_scene(0,frame+tick,{},held.geometry);
+        accept_click(frame+tick);
+        // Later authored geometry is not the selected image.
+        reject_click(frame+tick,650,270);
     }
 
     // A depth-only preserving fork keeps the unchanged color's immutable proof.
@@ -537,11 +565,21 @@ void retained_pointer_geometry_pixels() {
          depth_only.geometry->identity==original->identity && depth_only.geometry->image==depth_only.generation &&
          depth_only.geometry->actions==original->actions && pixel(depth_only)==fill,
          "depth-only write retains the exact input of unchanged color after source eviction");
+    input.shown_scene(0,frame+7,{},depth_only.geometry);
+    accept_click(frame+7);
 
     const auto missing=draw(frame+8,2);
     need(!missing.geometry,"an omitted original sprite cannot inherit a complete action map");
+    input.shown_scene(0,frame+8,{},missing.geometry);
+    reject_click(frame+8,click_x,click_y);
     const auto fresh=draw(frame+9);
     need(bool(fresh.geometry),"fresh complete source restores pointer geometry");
+    input.shown_scene(0,frame+9,{},fresh.geometry);
+    input.publish({desktop_input::SurfaceKind::menu,78,frame+9,false,true,false},fresh.geometry);
+    input.click_window(frame+9,click_x,click_y,viewport,81,false);
+    desktop_input::PointerCommand fresh_command{};
+    need(input.take(frame+9,78,fresh_command) && fresh_command.presented_frame==frame+9,
+         "fresh rendered image failed to restore input");
     constexpr unsigned replacement=0x0088bb22u;
     auto image=std::make_shared<const std::vector<std::uint32_t>>(640*448,replacement);
     scene_position(static_cast<unsigned>(g_commands.size()));
@@ -549,6 +587,9 @@ void retained_pointer_geometry_pixels() {
     const auto replaced=select(frame+10);
     need(!replaced.geometry && pixel(replaced)==replacement && pixel(fresh)==fill,
          "new RGB producer revokes only the new image receipt and keeps the held pixels");
+    input.shown_scene(0,frame+10,{},replaced.geometry);
+    input.click_window(frame+10,click_x,click_y,viewport,81,false);
+    need(!input.take(frame+10,78,fresh_command),"RGB replacement retained stale click authority");
     // Ordinary 4:3 UI has no wide source classification. The selected classic
     // bank still owns its painted rows, except when a movie packet is shown.
     scene_reset();scene_extent(width,height,640,448,false);
