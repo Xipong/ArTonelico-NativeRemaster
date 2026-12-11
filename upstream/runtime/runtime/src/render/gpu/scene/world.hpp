@@ -175,7 +175,7 @@ struct SceneDepth {
         z16_range &= mask<=0xffffu;
         z24_range &= mask<=0xffffffu;
     }
-    bool allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source=0);
+    bool allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source=0,At1VkEncoder encoder=nullptr);
     // Create storage for an attachment without unnecessarily publishing
     // pending D32 changes that this attachment does not read or overwrite.
     // A complete raw read can initialize directly from an authoritative D32
@@ -217,6 +217,37 @@ struct SceneDepth {
     }
     At1VkTexture texture{};
     At1VkTexture integer{}, snapshot{};
+    // A deferred allocation can survive the private recording that first
+    // requested it. Its initial layout belongs to this image, even when that
+    // encoder or upload stream is abandoned before submission.
+    ::at1::vulkan::UploadReceipt integer_initialization;
+    // Until that initialization is submitted, the first clear/export belongs
+    // to its recorder too. Keep the virtual representation so a different
+    // recorder can retry the contents in this same allocation after an abort.
+    struct IntegerMaterialization {
+        std::uint64_t recording;
+        DepthAuthority authority;
+        std::optional<std::uint32_t> deferred_clear;
+        bool sampled;
+        bool exact_float_view,z16_range,z24_range,backdrop_depth_clear;
+        scene_snapshot_batch::Rect dirty;
+        std::vector<scene_snapshot_batch::Rect> independent_writes,export_regions;
+        IntegerMaterialization(const SceneDepth &depth,std::uint64_t id)
+            :recording(id),authority(depth.authority),deferred_clear(depth.deferred_integer_clear),
+             sampled(depth.sampled_integer_),exact_float_view(depth.exact_float_view),
+             z16_range(depth.z16_range),z24_range(depth.z24_range),backdrop_depth_clear(depth.backdrop_depth_clear),
+             dirty(depth.dirty_integer_),
+             independent_writes(depth.independent_writes),export_regions(depth.raster_export_regions) {}
+        static void restore(SceneDepth &depth,IntegerMaterialization saved) noexcept {
+            depth.authority=saved.authority;depth.deferred_integer_clear=saved.deferred_clear;
+            depth.sampled_integer_=saved.sampled;depth.dirty_integer_=saved.dirty;
+            depth.exact_float_view=saved.exact_float_view;depth.z16_range=saved.z16_range;
+            depth.z24_range=saved.z24_range;depth.backdrop_depth_clear=saved.backdrop_depth_clear;
+            depth.independent_writes=std::move(saved.independent_writes);
+            depth.raster_export_regions=std::move(saved.export_regions);
+        }
+    };
+    std::unique_ptr<IntegerMaterialization> integer_materialization;
     At1VkTexture snapshot_destination() {
         if (!snapshot) snapshot=feedback_image(g_gpu.ctx->device,at1VkTextureGetWidth(integer),
             at1VkTextureGetHeight(integer),At1VkTextureFormat_R32Uint);

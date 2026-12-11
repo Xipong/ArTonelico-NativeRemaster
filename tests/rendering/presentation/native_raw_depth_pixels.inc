@@ -64,6 +64,29 @@ void verify_raw(const Pixels &pixels,std::span<const Layer> expected) {
         need(pixels.exact[y*width+x]==unsigned(reference_pixel(expected,PSMCT32,x+.5f,y+.5f).z),
             "materialized raw depth matches the independent attachment oracle");
 }
+void cancel_reader(const output::Target &target,bool seal) {
+    at1::vulkan::UploadStream uploads(g_device);
+    const auto encoder=at1VkBeginEncoding(g_device);
+    need(encoder && at1VkEncoderSealPendingUploads(encoder),"seal before private late raw reader");
+    {
+        auto recording=uploads.record(encoder);
+        depth(target).ensure_integer(encoder,width,height,target.depth());
+        if(seal)recording.seal();
+    }
+    at1VkEncoderRelease(encoder);
+}
+Pixels retry_reader(const output::Target &target,Work &work) {
+    at1::vulkan::UploadStream uploads(g_device);
+    const auto encoder=at1VkBeginEncoding(g_device);
+    need(encoder && at1VkEncoderSealPendingUploads(encoder),"seal before private late raw retry");
+    {
+        auto recording=uploads.record(encoder);
+        Measure measure(work);
+        depth(target).ensure_integer(encoder,width,height,target.depth());
+        recording.seal();
+    }
+    return read(encoder,target.color(),target.depth(),width,height,depth(target).integer);
+}
 void feedback_handoff() {
     // The ordinary World feedback ABI must be selected before a cold output
     // owns an integer image. Exercise both the Field and HiP classifiers.
@@ -229,6 +252,25 @@ void raw_depth_demand_pixels(bool strict) {
             "a repeated exact reader performs no materialization work");
     }
 
+    // Cancel only the first late reader of an already submitted D32 image.
+    // The retry must recover raw contents without rerendering that scene.
+    for(bool sealed:{false,true}) {
+        auto target=output::target(width,height);test::Work paint;
+        const auto before=test::paint(*native,*target,paint);
+        test::cancel_reader(*target,sealed);
+        test::Work retry;
+        const auto pixels=test::retry_reader(*target,retry);
+        test::verify_raw(pixels,layers);
+        need(pixels.color==before.color && pixels.depth==before.depth,
+            "canceled late raw reader preserves the submitted RGBA and D32");
+        if(strict)need(!retry.allocations && retry.commands.dispatches==1,
+            "late raw retry reuses storage and repeats its unsubmitted export");
+        test::Work repeated;
+        test::verify_raw(test::retry_reader(*target,repeated),layers);
+        need(!repeated.allocations && !repeated.commands.passes && !repeated.commands.dispatches,
+            "submitted raw retry needs no repeated clear or export");
+    }
+
     auto mixed=test::scene();mixed->actions=native->actions;
     output::raster(*mixed,33,21,7,5,0x00336699u,739);
     Pixels mixed_pixels;
@@ -379,6 +421,42 @@ void raw_depth_demand_pixels(bool strict) {
         test::Work retry;
         need(test::paint(*mixed,*target,retry,true)==mixed_pixels,"retry after first raw allocation failure restores all planes");
     }
+    // The production display keeps uploads private until its output is
+    // submitted. Retire that stream as well as the abandoned encoder: a retry
+    // on a different stream must still initialize the retained raw allocation.
+    for(bool sealed:{false,true}) {
+        auto target=output::target(width,height);
+        test::Work abandoned_work;
+        {
+            at1::vulkan::UploadStream abandoned(g_device);
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(encoder && at1VkEncoderSealPendingUploads(encoder),"seal before private raw-depth recording");
+            {
+                auto recording=abandoned.record(encoder);
+                test::Measure measure(abandoned_work);
+                need(mixed->record_at(1,encoder,*target),"record raw depth on a private upload stream");
+                if(sealed)recording.seal();
+            }
+            at1VkEncoderRelease(encoder);
+        }
+        need(!mixed->reusable_recording(*target),"retired private recording publishes no output proof");
+        at1::vulkan::UploadStream retry(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(encoder && at1VkEncoderSealPendingUploads(encoder),"seal before raw-depth retry recording");
+        test::Work retry_work;
+        {
+            auto recording=retry.record(encoder);
+            test::Measure measure(retry_work);
+            need(mixed->record_at(1,encoder,*target),"retry retained raw depth on a new upload stream");
+            test::depth(*target).ensure_integer(encoder,width,height,target->depth());
+            recording.seal();
+        }
+        const auto pixels=read(encoder,target->color(),target->depth(),width,height,test::depth(*target).integer);
+        mixed->recording_submitted(*target);
+        need(pixels==mixed_pixels,"private stream cancellation preserves RGBA, R32 and D32 on retry");
+        if(strict)need(abandoned_work.allocations==1 && !retry_work.allocations,
+            "retry consumes the retained initialization without reallocating raw depth");
+    }
     // A uniform exact seed can be independent of fractional D32 while still
     // owning no raw texture. Canceling a physical consumer must not mutate
     // that submitted source into a false materialization receipt.
@@ -430,6 +508,14 @@ void raw_depth_demand_pixels(bool strict) {
             "physical scalar import copies two planes and clears only its own raw image");
         test::report("independent-scalar-source",work);
         output::digest("raw-demand-independent-scalar",pixels);
+        test::cancel_reader(*target,true);
+        test::Work retry;
+        const auto recovered=test::retry_reader(*target,retry);
+        need(recovered.color==source_pixels.color && recovered.depth==source_pixels.depth &&
+            std::ranges::all_of(recovered.exact,[](unsigned value){return value==raw_value;}),
+            "canceled scalar materialization retries the independent raw clear without changing D32");
+        if(strict)need(!retry.allocations && retry.raw.clear_pixels==width*height && !retry.commands.dispatches,
+            "scalar retry reuses storage and repeats only the unsubmitted raw clear");
     }
     const auto owner=output::lease<OwnedScene::TargetPaint>(*native_target);
     native_target.reset();

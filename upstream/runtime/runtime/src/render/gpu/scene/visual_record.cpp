@@ -60,7 +60,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         // independent raw seed overwrites the new allocation completely.
         if(patch.area() || previous_suffix)
             scratch.materialize_integer(encoder,output.layout().width,output.layout().height,output.depth());
-        else if(!scratch.allocate_integer(output.layout().width,output.layout().height))
+        else if(!scratch.allocate_integer(output.layout().width,output.layout().height,0,encoder))
             throw std::runtime_error("Cannot allocate independent output depth");
     }
     if (area.area()) {
@@ -298,6 +298,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         initial=cached_prefix->planes.get();
     }
     auto &target=physical ? *physical : *scratch;
+    if(target.depth_owner->integer)
+        target.depth_owner->materialize_integer(encoder,width,height,output.depth());
     if (!physical) {
         target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
     }
@@ -549,7 +551,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // new image between native World and Screen. No World is sampled here.
         raw_depth|=!initial && !applied && !damage.area() &&
             geometry->raw_screen_end[color_ordered]>folded_draws;
-        if(raw_depth && !replay_depth.integer && !replay_depth.allocate_integer(width,height))
+        if(raw_depth && !replay_depth.integer && !replay_depth.allocate_integer(width,height,0,encoder))
             throw std::runtime_error("Cannot allocate the first raw attachment");
         const auto start=folded_draws;
         const auto *opening=!damage.area() && start<actions.size() ?
@@ -604,7 +606,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // Only the remainder of the disturbed background needs the authored clear.
             // Demand its exact attachment before clearing the complement, so
             // that clear and the copy together initialize the entire raw image.
-            if(initial->exact && !replay_depth.integer && !replay_depth.allocate_integer(width,height))
+            if(initial->exact && !replay_depth.integer && !replay_depth.allocate_integer(width,height,0,encoder))
                 throw std::runtime_error("Cannot allocate clipped output depth");
             const Box dirty=previous_suffix.value_or(Box{0,0,width,height});
             std::array<At1VkRect2D,4> rectangles;
@@ -1289,13 +1291,19 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
 
     if (uses_depth) {
         auto &depth=*paint->planes->depth_owner;
+        // A canceled first reader may have allocated this image without
+        // submitting its contents. Retry that initial representation before
+        // copying it; ordinary resident dirty exports stay deferred below.
+        if(depth.integer)depth.materialize_integer(encoder,width,height,submitted->depth());
+        if(surface.depth_owner->integer)
+            surface.depth_owner->materialize_integer(encoder,width,height,output.depth());
         // A canonical result is complete in D32 even if nobody requested
         // its raw representation. Independent raw history still transfers
         // its own bytes, including values not representable by that D32.
         const bool derive=!depth.integer && depth.raster_supplies_integer();
         const auto uniform=!derive && !depth.integer ? depth.deferred_integer_clear : std::nullopt;
         if(!derive && !uniform && !depth.integer)depth.ensure_integer(encoder,width,height,submitted->depth());
-        if(uniform && !surface.depth_owner->allocate_integer(width,height))
+        if(uniform && !surface.depth_owner->allocate_integer(width,height,0,encoder))
             throw std::runtime_error("Cannot allocate imported uniform depth");
         const bool copy_raw=!derive && !uniform;
         copy_seed_attachments(encoder,{width,height,1},{{{submitted->color(),output.color()},

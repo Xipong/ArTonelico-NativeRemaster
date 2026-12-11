@@ -151,8 +151,11 @@ SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &
     return Barrier::other;
 }
 
-bool SceneDepth::allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source) {
-    if(integer)return true;
+bool SceneDepth::allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source,At1VkEncoder encoder) {
+    if(integer) {
+        if(encoder)integer_initialization.use(encoder);
+        return true;
+    }
     if(!width || !height)return false;
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};desc.format=At1VkTextureFormat_R32Uint;
@@ -161,18 +164,42 @@ bool SceneDepth::allocate_integer(unsigned width,unsigned height,std::uint64_t t
     if(g_gpu.covered_field_pl)desc.usage|=At1VkTextureUsage_InputAttachment;
     const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
         "graphics",trace_source,width,height,std::chrono::microseconds(250));
-    integer=at1VkDeviceCreateTexture(g_gpu.ctx->device,&desc);
+    if(encoder) {
+        ::at1::vulkan::UploadStream initializer(g_gpu.ctx->device);
+        auto capture=initializer.capture();
+        using Image=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+        Image image(at1VkDeviceCreateTexture(g_gpu.ctx->device,&desc),at1VkTextureRelease);
+        if(!image)return false;
+        auto receipt=capture.seal();
+        receipt.use(encoder);
+        integer_initialization=std::move(receipt);
+        integer=image.release();
+    } else integer=at1VkDeviceCreateTexture(g_gpu.ctx->device,&desc);
     return integer!=nullptr;
 }
 
 void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
                                      bool full_raster_read) {
-    if(integer)return;
+    const auto recording=!integer || integer_materialization ? at1VkEncoderGetRecordingId(encoder) : 0;
+    bool retry=false;
+    if(integer) {
+        if(!integer_initialization.pending())integer_materialization.reset();
+        else if(integer_materialization && integer_materialization->recording!=recording) {
+            IntegerMaterialization::restore(*this,*integer_materialization);
+            retry=true;
+        }
+        integer_initialization.use(encoder);
+        if(!retry)return;
+    }
     if(!floating)floating=texture;
     if(!encoder || !floating)throw std::logic_error("Integer depth materialization has no recorder or D32 owner");
     if(!deferred_integer_clear && !raster_supplies_integer())
         throw std::logic_error("Independent integer depth has no retained raw representation");
-    if(!allocate_integer(width,height))throw std::runtime_error("Cannot allocate demanded integer depth");
+    if(!integer) {
+        auto materialization=std::make_unique<IntegerMaterialization>(*this,recording);
+        if(!allocate_integer(width,height,0,encoder))throw std::runtime_error("Cannot allocate demanded integer depth");
+        integer_materialization=std::move(materialization);
+    }
     try {
         if(deferred_integer_clear && !(full_raster_read && authority==DepthAuthority::raster)) {
             auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -196,8 +223,12 @@ void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigne
             // demand so later native writers retain bounded export regions.
             sampled_integer_=true;
         }
+        integer_materialization->recording=recording;
     } catch(...) {
+        IntegerMaterialization::restore(*this,std::move(*integer_materialization));
+        integer_materialization.reset();
         export_binding.reset();
+        integer_initialization={};
         at1VkTextureRelease(std::exchange(integer,nullptr));
         throw;
     }
