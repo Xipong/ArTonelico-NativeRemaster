@@ -826,6 +826,15 @@ class SceneSampler {
         bool used{};
     };
     Samples<const void *,Observation> observations_;
+    // Numerical draw observations are shared by reuse probes and the actual
+    // recording of one output. They are never carried to another observation
+    // (an owner may publish new coefficients at the very same game time).
+    struct DrawObservation {
+        const WorldDraw *placement{};
+        std::int64_t time{};
+        WorldSample value;
+    };
+    std::unordered_map<const WorldDraw *,DrawObservation> draw_observations_;
     Samples<std::shared_ptr<const ActorCurve>,Timed<ActorSegment::Sample>> actors_;
     using Animation=scene_source::WorldAnimation;
     struct SampledAnimation {
@@ -867,14 +876,33 @@ public:
 
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
         history_=scene_history;
+        end_draw_observations();
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
         uvs_.begin();memberships_.begin();observations_.begin();
     }
     void reset() {
         cameras.reset();
+        end_draw_observations();
         actors_.reset();animations_.reset();skins_.reset();
         uvs_.reset();memberships_.reset();observations_.reset();
+    }
+
+    void end_draw_observations() noexcept {draw_observations_.clear();}
+
+    void sample_draw(WorldSample &out,const WorldDraw &author,const WorldDraw *placement,
+                     std::int64_t time,bool retain,const auto &evaluate) {
+        if(!draw_observations_.empty()) {
+            const auto at=draw_observations_.find(&author);
+            if(at!=draw_observations_.end() && at->second.placement==placement && at->second.time==time) {
+                out=at->second.value;
+                return;
+            }
+        }
+        evaluate();
+        // A draw reached only by the actual recorder will not be sampled
+        // again for that output. Do not retain or allocate a second pose.
+        if(retain)draw_observations_.insert_or_assign(&author,DrawObservation{placement,time,out});
     }
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
@@ -944,7 +972,10 @@ public:
         active_scene_sampler->cameras.bind_recording(recording,time);
     }
     ~SceneSampleScope() {
-        if(active_scene_sampler!=previous_)active_scene_sampler->cameras.reset();
+        if(active_scene_sampler!=previous_) {
+            active_scene_sampler->end_draw_observations();
+            active_scene_sampler->cameras.reset();
+        }
         active_scene_sampler=previous_;
     }
     SceneSampleScope(const SceneSampleScope &)=delete;

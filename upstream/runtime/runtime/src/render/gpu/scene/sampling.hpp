@@ -93,7 +93,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
-    const auto sample=OwnedScene::sample_world(pose,world,node,time,physical);
+    const auto sample=OwnedScene::sample_world(pose,world,node,time,physical,true);
     if (samples) {
         auto &saved=samples->emplace_back();
         saved.author=&sample.author;saved.pose=&node.source.object;

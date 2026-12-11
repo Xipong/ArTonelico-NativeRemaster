@@ -5,7 +5,7 @@ namespace ps2::renderer::gpu::hw {
 namespace live {
 
 SampledWorld OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,
-        std::int64_t time,bool physical) {
+        std::int64_t time,bool physical,bool probe) {
     auto &preparation=node.preparation(physical);
     const auto &source=node.source.object;
     if (world.object.get()==&node && !preparation.held_local.has_value() && source.program &&
@@ -32,8 +32,13 @@ SampledWorld OwnedScene::sample_world(WorldPose &sample,const World &world,const
     const auto &author=discrete_part ? source : current;
     const auto *parent=discrete_part ? &current : nullptr;
     auto &pose=sample.sampled;
-    pose=scene_source::WorldSample(author,discrete_part ? current.source.camera : author.source.camera);
-    visual_state::evaluate_into(pose,author,{0,time},parent);
+    const auto evaluate=[&] {
+        pose=scene_source::WorldSample(author,discrete_part ? current.source.camera : author.source.camera);
+        visual_state::evaluate_into(pose,author,{0,time},parent);
+    };
+    if(!physical && visual_state::active_scene_sampler)
+        visual_state::active_scene_sampler->sample_draw(pose,author,parent,time,probe,evaluate);
+    else evaluate();
     SampledWorld result(author,pose,pose.camera,&pose,parent);
     if(bool(result.program)!=bool(source.program) ||
        (result.program && result.program->program!=source.program->program))
@@ -167,7 +172,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             if(!world->visible(time,authored_samples)) { if(painted.node)return {}; continue; }
             const auto &node=world->resource_at(time,authored_samples);
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
-            const auto sample=sample_world(pose,*world,node,time,physical);
+            const auto sample=sample_world(pose,*world,node,time,physical,true);
             if(!paint->worlds.matches(painted,sample))return {};
             if(sample.program) {
                 const auto &before=painted.program==WorldSamples::source
