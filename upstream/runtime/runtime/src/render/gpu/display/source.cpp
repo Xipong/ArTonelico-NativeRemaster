@@ -281,6 +281,11 @@ hw::SceneBatch scene_input(const Batch &b) {
     auto result=b.descriptor;
     result.primitives=b.primitives;
     result.materials=b.materials;
+    // Every recording route borrows the same admitted evidence. In particular
+    // draw_native_unclipped records directly instead of passing flush_all().
+    result.portraits={b.portraits.data(),b.portrait_count};
+    result.pointer_parts={b.pointer_parts.data(),b.pointer_count};
+    result.party={b.party.data(),b.party_count};
     result.frame=render_source_frame();
     return result;
 }
@@ -303,11 +308,7 @@ void flush_all() {
     }
     if (g_pc_scene) {
         plan_hd();
-        auto lb=scene_input(b);
-        lb.portraits={b.portraits.data(),b.portrait_count};
-        lb.pointer_parts={b.pointer_parts.data(),b.pointer_count};
-        lb.party={b.party.data(),b.party_count};
-        record_scene_input(b,lb);
+        record_scene_input(b,scene_input(b));
     }
     // Retain the command frontier used by the ordered native scene and diagnostics.
     g_commands.add(kSceneDraw);
