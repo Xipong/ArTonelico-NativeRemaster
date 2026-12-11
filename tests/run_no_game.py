@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CORE = (
     "tests/rendering/presentation/test_presentation_handoff.py",
     "tests/runtime/test_lzr_rejection.py",
+    "tests/runtime/test_published_lease.py",
     "tests/rendering/presentation/test_visual_clock.py",
     "tests/rendering/presentation/test_ordered_render_journal.py",
     "tests/rendering/geometry/test_native_model_visibility.py::test_sparse_depth_bucket_order",
@@ -45,6 +46,7 @@ RUNTIME = CORE + (
     "tests/runtime/test_native_state_layout.py::test_state_restore_and_rollback_timeline_without_retail_package",
     "tests/runtime/test_native_movie_subtitles.py",
     "tests/rendering/textures/test_native_image_resources.py",
+    "tests/rendering/textures/test_native_image_views.py",
     "tests/rendering/textures/test_native_texture_program.py",
     "tests/runtime/test_native_movie_stream.py::test_unbound_layout_cannot_enable_movie_route",
     "tests/rendering/presentation/test_native_display_control.py::test_source_draws",
