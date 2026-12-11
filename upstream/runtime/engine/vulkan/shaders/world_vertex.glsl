@@ -333,9 +333,15 @@ RasterVertex world_discrete_vertex(uint corner_index,uint flags,uint third_index
     precise vec2 low=floor(min(start,end))-vec2(1.0);
     precise vec2 high=ceil(max(start,end))+vec2(2.0);
     if(point) {low=start;high=start+vec2(1.0);}
-    uvec2 corner=uvec2(corner_index)&uvec2(1u,2u);
+    bvec2 upper=notEqual(uvec2(corner_index)&uvec2(1u,2u),uvec2(0u));
     VIn pose=empty_input();
-    pose.pos=world_aperture(mix(low,high,notEqual(corner,uvec2(0u))));
+    pose.pos=world_aperture(mix(low,high,upper));
+    if(point) {
+        // Cover one raster subpixel beyond each edge so rounding cannot
+        // reject a sample before discrete_fragment tests its exact center.
+        vec2 pixels=vec2(world_view.parameters.y,world_view.rect.z);
+        pose.pos+=mix(vec2(-0.0625),vec2(0.0625),upper)*world_view.rect.xy/pixels;
+    }
     pose.col=a.color;pose.st=a.stq;pose.fog=a.fog;
     RasterVertex result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     uint z=world_depth(a.clip);

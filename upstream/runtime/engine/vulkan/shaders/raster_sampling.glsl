@@ -965,12 +965,12 @@ RasterVertex discrete_fragment(RasterVertex raw) {
     uvec2 pixel=uvec2(raw.pos.xy);
     uvec2 pixels=uvec2(uint(raw.line_info.z),uint(view.z));
     uvec2 size=uvec2(view.xy);
-    uvec2 owned=((pixel*2u+uvec2(1u))*size)/(pixels*2u);
     precise float center=view.x*0.5;
-    // The source cell writer truncates Hor+ edges before mapping them to
-    // native sample centers. Invert that same ownership chart, including
-    // cells collapsed by the authored aperture.
-    precise vec2 cell=vec2(ceil((float(owned.x+1u)-center)/scale+center)-1.0,float(owned.y));
+    // Invert the physical sample center only to locate candidate steps.
+    // The projected cell edges below decide ownership, including exact ties.
+    precise float sample_x=(float(pixel.x)+0.5)*view.x;
+    uint row=((pixel.y*2u+1u)*size.y)/(pixels.y*2u);
+    precise vec2 cell=vec2(floor((sample_x/float(pixels.x)-center)/scale+center),float(row));
     uint b=setup_base(raw.si);
     uvec4 clip=uvec4(setups[b+10u]&65535u,setups[b+11u]&65535u,setups[b+10u]>>16u,setups[b+11u]>>16u);
     result.line_info.x=-1.0;
@@ -989,13 +989,13 @@ RasterVertex discrete_fragment(RasterVertex raw) {
         precise vec2 p=start+delta*t;
         precise vec2 rounded=sign(p)*floor(abs(p)+vec2(0.5));
         if(any(lessThan(rounded,vec2(clip.xy))) || any(greaterThan(rounded,vec2(clip.zw)))) {continue;}
+        if(rounded.y!=float(row)) {continue;}
         precise float lx=fma(rounded.x-center,scale,center);
         precise float rx=fma(rounded.x+1.0-center,scale,center);
-        uvec2 lo=uvec2(clamp(vec2(lx,rounded.y),vec2(0.0),view.xy));
-        uvec2 hi=uvec2(clamp(vec2(rx,rounded.y+1.0),vec2(0.0),view.xy));
-        uvec2 first_pixel=(2u*lo*pixels+size-uvec2(1u))/(2u*size);
-        uvec2 last_pixel=(2u*hi*pixels+size-uvec2(1u))/(2u*size);
-        if(any(lessThan(pixel,first_pixel)) || any(greaterThanEqual(pixel,last_pixel))) {continue;}
+        // Keep fractional Hor+ edges until the half-open pixel test, just
+        // like projected_sample_start on the authored screen path.
+        if(fma(lx,float(pixels.x),-sample_x)>0.0 ||
+           fma(rx,float(pixels.x),-sample_x)<=0.0) {continue;}
         result.line_info.x=raw.line_info.x;
         result.col=trunc(raw.line_color0+(raw.line_color1-raw.line_color0)*t);
         result.st=raw.line_st0.xyz*(1.0-t)+raw.line_st1.xyz*t;

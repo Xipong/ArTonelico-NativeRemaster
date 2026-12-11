@@ -2231,6 +2231,7 @@ int field_regression(std::string_view test) {
         world_qmap_motion_regression(3.f/4,69925,false,false,false,false,0,5); // HiP weighted pose and source normal recurrence
         world_qmap_motion_regression(1.f,69933,false,false,false,false,1,4); // source clip history across descriptors
         world_qmap_motion_regression(3.f/4,69941,false,false,false,false,0,1); // source backface rejection and strip parity
+        world_qmap_motion_regression(3.f/4,69949,false,false,false,false,1); // fractional point edges at pixel centers
         return 0;
     }
     if (test=="actor-cel-motion" || test=="ordinary-actor-cel-motion") { actor_cel_motion_regression(test=="ordinary-actor-cel-motion"); return 0; }
