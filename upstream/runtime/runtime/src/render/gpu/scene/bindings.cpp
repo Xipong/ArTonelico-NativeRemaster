@@ -160,8 +160,13 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
     const auto &mesh=*resident;
-    const auto prefix=program.info[0]==5 ? mesh.skin_at(LV.ctx.device,*object.geometry) : nullptr;
-    const bool uses_prefix=prefix && prefix->storage;
+    const auto prefix=program.info[0]==5 ? mesh.skin_at(*object.geometry) : nullptr;
+    // This value can be observed without any raster draw. Admit its exact
+    // selected normal history, independently of the cached base vertices.
+    WorldGeometryReads geometry_reads(encoder);
+    mesh.admit(LV.ctx.device,encoder,false);
+    if(prefix)prefix->admit(LV.ctx.device,encoder);
+    const bool uses_prefix=prefix && prefix->present();
     WorldUniform state{};state.model=model;state.source_count=mesh.source_count;
     if(uses_prefix)state.floor_info[2]=prefix->first_vec4;
     state.floor_info[3]=mesh.local_words;
@@ -218,6 +223,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         {.buffer=input.uv_left}, {.buffer=input.uv_right}, {.buffer=output.view},
         {.buffer=output.arena,.writable=true}};
     at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
+    geometry_reads.finish();
     auto number=std::make_shared<WorldUvNumber>();number->value=result->value;number->arena=result->arena;
     result->number=number;
     return result;

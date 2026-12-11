@@ -1237,6 +1237,10 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         // A following publication of identical parameters keeps each GPU lease.
         {
             WorldInstance copy=*node;
+            const auto parameter_encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,decltype(&at1VkEncoderRelease)>(
+                at1VkBeginEncoding(g_device),at1VkEncoderRelease);
+            need(bool(parameter_encoder),"record the geometry binding for explicit pose parameters");
+            admit_world_geometry(copy,parameter_encoder.get());
             Gen chart;
             chart.w=chart.logical_w=width;chart.h=chart.logical_h=height;chart.x_scale=1.f;
             const auto sample=[&](bool physical) {
@@ -1246,7 +1250,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                     {copy.source.object,copy.source.object,copy.source.object.source.camera},chart,physical);
                 need(&pose==&preparation.state && pose.parameters[1]==float(chart.w),
                      "World recorder owns the held pose for its actual viewport");
-                return world_source_parameters(preparation).slice;
+                return world_source_parameters(copy,preparation).slice;
             };
             const auto display_pose=sample(false);
             chart.w=2*width;

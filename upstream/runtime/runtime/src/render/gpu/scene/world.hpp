@@ -1,6 +1,7 @@
 #pragma once
 
 #include "raster.hpp"
+#include <at1/vulkan_upload_stream.hpp>
 
 namespace ps2::renderer::gpu::hw {
 
@@ -233,6 +234,14 @@ struct WorldFloorClip;
 
 using SceneBuffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
 
+// Reservations in the same unpublished page suffix share one initialization.
+// The ticket becomes immutable when that suffix is uploaded at record finish.
+struct WorldGeometryUpload {
+    at1::vulkan::UploadReceipt receipt;
+    bool ready{};
+};
+using WorldGeometryTicket=std::shared_ptr<WorldGeometryUpload>;
+
 // Published ranges are immutable. A page may acquire a new suffix while old
 // recordings retain its prefix; rollover releases only the writer's owner.
 // Local words and vertex indices share the same page so a material binding
@@ -241,21 +250,30 @@ class WorldGeometryPages {
     At1VkDevice device_{};
     SceneBuffer page_;
     std::unique_ptr<std::uint32_t[]> words_;
+    std::unique_ptr<at1::vulkan::UploadStream> uploads_;
+    WorldGeometryTicket pending_;
     std::size_t used_{},published_{},capacity_{},cpu_capacity_{};
 public:
     struct Reservation {
         SceneBuffer storage;
+        WorldGeometryTicket initialization;
         std::uint32_t first_word{};
         std::span<std::uint32_t> words;
     };
     void reset() {
         page_.reset();words_.reset();used_=published_=capacity_=cpu_capacity_=0;
+        pending_.reset();uploads_.reset();
         device_=nullptr;
     }
     void flush() {
         if(published_==used_)return;
-        at1VkUploadBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
-            words_.get()+published_,(used_-published_)*sizeof(std::uint32_t));
+        auto capture=uploads_->capture();
+        if(!at1VkUploadBuffer(device_,page_.get(),published_*sizeof(std::uint32_t),
+            words_.get()+published_,(used_-published_)*sizeof(std::uint32_t)))
+            throw std::runtime_error("Cannot initialize resident world geometry page");
+        pending_->receipt=capture.seal();
+        pending_->ready=true;
+        pending_.reset();
         published_=used_;
     }
     static std::uint64_t word_limit(At1VkDevice device) {
@@ -267,6 +285,7 @@ public:
     void make_room(At1VkDevice device,std::size_t count) {
         constexpr auto preferred=1u<<18;
         if(device_!=device) {reset();device_=device;}
+        if(!uploads_)uploads_=std::make_unique<at1::vulkan::UploadStream>(device);
         if(!page_ || count>capacity_-used_) {
             flush();
             const auto maximum=word_limit(device);
@@ -289,12 +308,51 @@ public:
     // reservation, rollover or upload can observe it.
     Reservation reserve(std::size_t count) {
         assert(count<=capacity_-used_);
+        if(!pending_)pending_=std::make_shared<WorldGeometryUpload>();
         const auto first=used_;
         used_+=count;
-        return {page_,static_cast<std::uint32_t>(first),{words_.get()+first,count}};
+        return {page_,pending_,static_cast<std::uint32_t>(first),{words_.get()+first,count}};
     }
 };
 extern WorldGeometryPages world_geometry_pages;
+
+// Preserve batched page uploads while recording only the dependencies this
+// encoder actually reads. A canceled recording leaves the immutable ticket
+// with its meshes, ready for a later source or visual consumer.
+class WorldGeometryReads {
+    At1VkEncoder encoder_;
+    WorldGeometryReads *parent_,*owner_;
+    std::vector<WorldGeometryTicket> pending_;
+    inline static thread_local WorldGeometryReads *current_{};
+public:
+    explicit WorldGeometryReads(At1VkEncoder encoder) : encoder_(encoder),parent_(current_),
+        owner_(parent_ && parent_->encoder_==encoder ? parent_->owner_ : this) { current_=this; }
+    WorldGeometryReads(const WorldGeometryReads &)=delete;
+    WorldGeometryReads &operator=(const WorldGeometryReads &)=delete;
+    ~WorldGeometryReads() { current_=parent_; }
+    static void use(const WorldGeometryTicket &ticket,At1VkEncoder encoder) {
+        if(!ticket)return;
+        if(ticket->ready) { ticket->receipt.use(encoder);return; }
+        if(current_ && current_->encoder_==encoder) {
+            auto &pending=current_->owner_->pending_;
+            if(pending.empty() || pending.back()!=ticket)
+                if(std::ranges::find(pending,ticket)==pending.end())pending.push_back(ticket);
+        } else {
+            world_geometry_pages.flush();
+            ticket->receipt.use(encoder);
+        }
+    }
+    void finish() {
+        if(owner_!=this || pending_.empty())return;
+        world_geometry_pages.flush();
+        for(const auto &ticket:pending_) {
+            if(!ticket->ready)throw std::logic_error("Unpublished World geometry reader");
+            ticket->receipt.use(encoder_);
+        }
+        pending_.clear();
+    }
+};
+
 struct WorldIndexStream {
     SceneBuffer buffer;
     unsigned capacity{};
@@ -326,42 +384,57 @@ struct WorldLineClip {
     }
 };
 struct WorldSkinPrefix {
-    std::weak_ptr<const scene_source::WorldNormalPrefixPlan> plan;
+    std::shared_ptr<const scene_source::WorldNormalPrefixPlan> plan;
     std::size_t group{};
-    unsigned count{};
-    SceneBuffer storage;
-    std::uint32_t first_vec4{};
+    unsigned count{},source_count{};
+    mutable std::optional<WorldSkinPrefixPack> packing;
+    mutable SceneBuffer storage;
+    mutable WorldGeometryTicket initialization;
+    mutable std::uint32_t first_vec4{};
+    const WorldSkinPrefixPack &pack() const {
+        if(!packing)packing.emplace(plan->resolve(group).first(count),source_count);
+        return *packing;
+    }
+    bool present() const { return pack().size()!=0; }
+    void admit(At1VkDevice device,At1VkEncoder encoder) const {
+        if(!present())return;
+        if(!storage) {
+            world_geometry_pages.make_room(device,pack().size());
+            auto reservation=world_geometry_pages.reserve(pack().size());
+            pack().pack(reservation.words);
+            first_vec4=reservation.first_word/4u;
+            initialization=std::move(reservation.initialization);
+            storage=std::move(reservation.storage);
+        }
+        WorldGeometryReads::use(initialization,encoder);
+    }
 };
 struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
     WorldLineClip line_clip;
-    std::vector<std::uint32_t> rigid_ordinals;
-    SceneBuffer storage,indices;
-    std::uint32_t count{},local_words{};
+    std::unique_ptr<WorldMeshPack> packing;
+    mutable SceneBuffer storage,indices;
+    mutable WorldGeometryTicket initialization;
+    std::uint32_t count{};
+    mutable std::uint32_t local_words{};
     mutable std::unique_ptr<WorldFloorClip> floor_clip;
     mutable std::shared_ptr<SceneBindings> uv_bindings;
     mutable std::shared_ptr<const WorldSkinPrefix> skin;
 
     unsigned rigid_ordinal(unsigned index) const noexcept {
         assert(index<rigid_triangles);
-        return remapped_triangles ? rigid_ordinals[index] : index;
+        return remapped_triangles ? packing->rigid_ordinal(index) : index;
     }
 
-    std::shared_ptr<const WorldSkinPrefix> skin_at(At1VkDevice device,
-            const scene_source::WorldGeometry &geometry) const {
+    void admit(At1VkDevice device,At1VkEncoder encoder,bool raster=true) const;
+
+    std::shared_ptr<const WorldSkinPrefix> skin_at(const scene_source::WorldGeometry &geometry) const {
         if(!geometry.normal_plan)return {};
-        if(skin && skin->plan.lock()==geometry.normal_plan && skin->group==geometry.normal_group &&
+        if(skin && skin->plan==geometry.normal_plan && skin->group==geometry.normal_group &&
             skin->count==geometry.count)return skin;
         auto prefix=std::make_shared<WorldSkinPrefix>();
         prefix->plan=geometry.normal_plan;prefix->group=geometry.normal_group;prefix->count=geometry.count;
-        WorldSkinPrefixPack packed(geometry,source_count);
-        if(packed.size()) {
-            world_geometry_pages.make_room(device,packed.size());
-            auto reservation=world_geometry_pages.reserve(packed.size());
-            packed.pack(reservation.words);
-            prefix->storage=std::move(reservation.storage);
-            prefix->first_vec4=reservation.first_word/4u;
-        }
+        prefix->source_count=source_count;
         return skin=std::move(prefix);
     }
 };
@@ -599,7 +672,7 @@ extern NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopyS
 inline void flush_world_parameters() {
     world_materials.flush();
     world_parameters.flush();world_models.flush();world_cameras.flush();world_floor_polygons.flush();
-    world_uv_operations.flush();world_uv_constants.flush();world_geometry_pages.flush();
+    world_uv_operations.flush();world_uv_constants.flush();
 }
 extern std::array<NativeParameterArena<4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc, At1VkMemory_Device>, 2> world_uv_values;
 struct WorldParameters {

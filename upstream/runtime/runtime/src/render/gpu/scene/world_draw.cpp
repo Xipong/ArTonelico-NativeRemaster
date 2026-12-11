@@ -282,8 +282,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
     }
+    admit_world_geometry(node,encoder);
     if(floor) {
-        WorldUniform packed=state;
+        auto packed=bind_world_geometry(state,node);
         packed.floor_info[2]=static_cast<std::uint32_t>(floor_corners->offset/16);
         if(!floor->raster_uniform || floor->raster_state!=packed) {
             floor->raster_uniform=upload_world_parameters(packed);
@@ -295,18 +296,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             constexpr std::array<std::uint32_t,(floor_polygon_capacity-2)*3> vertices{};
             world_floor_indices=resident_buffer(std::span<const std::uint32_t>(vertices),At1VkBufferUsage_Vertex,"world floor fan");
         }
-    } else if(held)uniform=world_source_parameters(preparation,packed_chart,panel,field_chart!=nullptr).slice;
+    } else if(held)uniform=world_source_parameters(node,preparation,packed_chart,panel,field_chart!=nullptr).slice;
     auto program_uniform=world_source_program(node,program);
     const bool dirty_state=!clipped && !held;
     const bool dirty_program=!program_uniform.buffer;
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
         if(dirty_state && packed_chart) {
-            WorldUniform packed=state;
+            WorldUniform packed=bind_world_geometry(state,node);
             packed.billboard=*packed_chart;
             if(field_chart)packed.xy_kind[2]+=float(world_field_chart_bit);
             uniform=uploads.poses.append(packed);
-        } else if(dirty_state)uniform=uploads.poses.append(panel ? *panel : pose());
+        } else if(dirty_state)uniform=uploads.poses.append(bind_world_geometry(panel ? *panel : pose(),node));
         if(dirty_program)program_uniform=uploads.sampled_program(program);
         if(!uniform.buffer || !program_uniform.buffer) throw std::runtime_error("World instance has no pose or program uniform");
     }

@@ -346,6 +346,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
     if (!scene_plan_until(upto,scene_data.rows,deadline))return false;
+    WorldGeometryReads geometry_reads(enc);
     // Immutable native-density/decoded operands live through all writers
     // of the source primitive batch, including command-buffer boundaries.
     auto &frozen_sources=LV.frozen_sources;
@@ -1311,6 +1312,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     canvas_replay_params.flush();
     field_params.flush();
     flush_world_parameters();
+    geometry_reads.finish();
     // The optimization applies only within one command buffer. A later
     // allocator can return the same encoder address for unrelated work.
     if(!finished)LV.applied_raster={};

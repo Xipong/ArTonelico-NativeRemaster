@@ -131,6 +131,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         scene_trace::graphics(scene_trace::Stage::record,{scene_trace::ns(game_time_ns),picture,layout_generation,
             continuity,output.generation(),bool(physical),first,seed ? seed->content_key : 0});
     if (!encoder) throw std::logic_error("Missing recording encoder");
+    WorldGeometryReads geometry_reads(encoder);
     if (game_time_ns<0) throw std::logic_error("Negative visual sample time");
     if (device!=LV.ctx.device) throw std::logic_error("Scene belongs to a different Vulkan device");
     if (layout_generation && output.layout().generation!=layout_generation)
@@ -1146,6 +1147,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         field_params.flush();
         flush_world_parameters();
     }
+    geometry_reads.finish();
     return true;
 } catch (const std::exception &error) {
     char detail[768];

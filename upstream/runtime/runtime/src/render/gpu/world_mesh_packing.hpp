@@ -84,30 +84,71 @@ public:
            topology==Topology::lines || topology==Topology::line_strip) traits.arity=6;
         traits.source_count=std::max(3u,source.count+source.guard_count);
         metadata_words_=traits.source_count*18u;
-        if (traits.arity==3) {
-            // Lists, strips and fans derive every source index from the ordinal.
-            // Keep a map only when coincident rigid XYZ remove a primitive.
-            const unsigned step=topology==Topology::triangles ? 3u : 1u;
-            const auto identical=[&](unsigned a,unsigned b) {
-                const auto first=source.vertex(a).local,second=source.vertex(b).local;
-                return std::memcmp(first.data(),second.data(),3*sizeof(float))==0;
+        // Classify every authored vertex while certifying rigid primitives.
+        // Reusing those reads avoids a second metadata traversal at admission;
+        // GPU planar words are still packed only for an actual consumer.
+        const auto first=geometry.vertex(0);
+        traits.bounds.fill(first.local);
+        const auto classify=[&](const scene_source::WorldVertex &vertex) {
+            traits.unit_w &= vertex.local[3]==1.f;
+            const auto z_bits=std::bit_cast<std::uint32_t>(vertex.local[2]) & 0x7fffffffu;
+            // Identity-model Z may flush a denormal while adding zero.
+            traits.finite_depth_positions &= std::isfinite(vertex.local[0]) && std::isfinite(vertex.local[1]) &&
+                z_bits<0x7f800000u && (z_bits==0 || z_bits>=0x00800000u);
+            traits.byte_fog &= vertex.fog>=0.f && vertex.fog<=255.f;
+            for(unsigned axis=0;axis<3;++axis) {
+                traits.bounds[0][axis]=std::min(traits.bounds[0][axis],vertex.local[axis]);
+                traits.bounds[1][axis]=std::max(traits.bounds[1][axis],vertex.local[axis]);
+            }
+            traits.uniform_rgba &= vertex.rgba==first.rgba;
+            const auto alpha=vertex.rgba>>24;
+            traits.alpha_min=std::min(traits.alpha_min,alpha);
+            traits.alpha_max=std::max(traits.alpha_max,alpha);
+            traits.model_alpha_min=std::min(traits.model_alpha_min,vertex.extra[3]);
+            traits.model_alpha_max=std::max(traits.model_alpha_max,vertex.extra[3]);
+        };
+        if(traits.arity==3) {
+            const auto distinct=[](const scene_source::Vector &a,const scene_source::Vector &b) {
+                return std::memcmp(a.data(),b.data(),3*sizeof(float))!=0;
             };
-            for(unsigned ordinal=0;ordinal<primitive_count_;++ordinal) {
-                const auto base=ordinal*step;
-                const auto a=topology==Topology::fan ? 0u : base;
-                const auto b=base+1,c=base+2;
-                if (identical(a,b) || identical(a,c) || identical(b,c)) continue;
-                if (ordinal!=traits.rigid_triangles) {
-                    if (compact_ordinals_.empty()) {
+            const auto triangle=[&](unsigned ordinal,const scene_source::Vector &a,
+                    const scene_source::Vector &b,const scene_source::Vector &c) {
+                if(!distinct(a,b) || !distinct(a,c) || !distinct(b,c))return;
+                if(ordinal!=traits.rigid_triangles) {
+                    if(compact_ordinals_.empty()) {
                         compact_ordinals_.resize(traits.rigid_triangles);
                         std::iota(compact_ordinals_.begin(),compact_ordinals_.end(),0u);
                     }
                     compact_ordinals_.push_back(ordinal);
                 }
                 ++traits.rigid_triangles;
+            };
+            if(topology==Topology::triangles) {
+                for(unsigned ordinal=0;ordinal<primitive_count_;++ordinal) {
+                    const auto at=ordinal*3;
+                    const auto a=geometry.vertex(at),b=geometry.vertex(at+1),c=geometry.vertex(at+2);
+                    // Degenerate vertices still contribute material ranges
+                    // and bounds. Preserve authored order, including zero ties.
+                    classify(a);classify(b);classify(c);
+                    triangle(ordinal,a.local,b.local,c.local);
+                }
+            } else {
+                const auto second=geometry.vertex(1);
+                classify(first);classify(second);
+                auto a=first.local,b=second.local;
+                for(unsigned ordinal=0;ordinal<primitive_count_;++ordinal) {
+                    const auto c=geometry.vertex(ordinal+2);
+                    classify(c);
+                    triangle(ordinal,a,b,c.local);
+                    if(topology==Topology::strip)a=b;
+                    b=c.local;
+                }
             }
             traits.remapped_triangles=!compact_ordinals_.empty();
+        } else {
+            for(unsigned i=0;i<geometry.count;++i)classify(geometry.vertex(i));
         }
+        traits.rectangle_pair=rectangle_pair();
     }
 
     std::size_t size() const noexcept {
@@ -116,8 +157,9 @@ public:
     }
     unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
 
-    std::vector<std::uint32_t> take_rigid_ordinals() && noexcept {
-        return std::move(compact_ordinals_);
+    unsigned rigid_ordinal(unsigned index) const noexcept {
+        assert(index<traits.rigid_triangles);
+        return traits.remapped_triangles ? compact_ordinals_[index] : index;
     }
 
     bool rectangle_pair() const {
@@ -143,34 +185,16 @@ public:
         return (first|second)==15 && ((first&second)==9 || (first&second)==6);
     }
 
-    void pack(std::span<std::uint32_t> words) {
+    void pack(std::span<std::uint32_t> words) const {
         assert(words.size()==size());
         const auto local_count=traits.source_count;
         const auto count=geometry.count;
-        const auto first=geometry.vertex(0);
-        traits.bounds.fill(first.local);
         const auto write_vector=[&](unsigned at,const scene_source::Vector &value) {
             const auto bits=std::bit_cast<std::array<std::uint32_t,4>>(value);
             std::ranges::copy(bits,words.begin()+at);
         };
         for(unsigned i=0;i<count;++i) {
             const auto &vertex=geometry.vertex(i);
-            traits.unit_w &= vertex.local[3]==1.f;
-            const auto z_bits=std::bit_cast<std::uint32_t>(vertex.local[2]) & 0x7fffffffu;
-            // Identity-model Z may flush a denormal while adding zero.
-            traits.finite_depth_positions &= std::isfinite(vertex.local[0]) && std::isfinite(vertex.local[1]) &&
-                z_bits<0x7f800000u && (z_bits==0 || z_bits>=0x00800000u);
-            traits.byte_fog &= vertex.fog>=0.f && vertex.fog<=255.f;
-            for(unsigned axis=0;axis<3;++axis) {
-                traits.bounds[0][axis]=std::min(traits.bounds[0][axis],vertex.local[axis]);
-                traits.bounds[1][axis]=std::max(traits.bounds[1][axis],vertex.local[axis]);
-            }
-            traits.uniform_rgba &= vertex.rgba==first.rgba;
-            const auto alpha=vertex.rgba>>24;
-            traits.alpha_min=std::min(traits.alpha_min,alpha);
-            traits.alpha_max=std::max(traits.alpha_max,alpha);
-            traits.model_alpha_min=std::min(traits.model_alpha_min,vertex.extra[3]);
-            traits.model_alpha_max=std::max(traits.model_alpha_max,vertex.extra[3]);
             write_vector(i*4,vertex.local);
             write_vector((local_count+i)*4,vertex.normal);
             write_vector((2*local_count+i)*4,vertex.extra);
@@ -178,7 +202,6 @@ public:
             words[local_count*16+i]=vertex.rgba;
             words[local_count*17+i]=std::bit_cast<std::uint32_t>(vertex.fog);
         }
-        traits.rectangle_pair=rectangle_pair();
         for(unsigned i=count;i<local_count;++i) {
             const auto guard=i-count;
             write_vector(i*4,guard<geometry.guard_count ? geometry.guard_position(guard) : scene_source::Vector{});
@@ -208,7 +231,9 @@ class WorldSkinPrefixPack {
     unsigned source_count_,residual_words_;
 public:
     WorldSkinPrefixPack(const scene_source::WorldGeometry &source,unsigned source_count)
-        :rows_(source.normal_rows()),source_count_(source_count),residual_words_((source_count+3u)&~3u) {
+        :WorldSkinPrefixPack(source.normal_rows(),source_count) {}
+    WorldSkinPrefixPack(std::span<const scene_source::WorldNormalPrefix> rows,unsigned source_count)
+        :rows_(rows),source_count_(source_count),residual_words_((source_count+3u)&~3u) {
         if(std::ranges::all_of(rows_,[](const auto &row){return row.identity();}))rows_={};
     }
     std::size_t size() const noexcept {return rows_.empty() ? 0u : residual_words_+4u*source_count_;}

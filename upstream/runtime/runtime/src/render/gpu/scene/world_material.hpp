@@ -17,7 +17,7 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
 
 bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera);
 
-const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation,
+const WorldParameters &world_source_parameters(const WorldInstance &node,WorldDrawPreparation &preparation,
         const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr,bool field_chart=false);
 
 struct WorldCoverage {
@@ -172,9 +172,10 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         return true;
     }
     coverage->apply(paint);
+    admit_world_geometry(node,encoder);
     const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
     if(texture && prepared.key.image==texture->texture)texture->use(encoder);
-    const auto &uniform=world_source_parameters(preparation,chart,panel,field_chart).slice;
+    const auto &uniform=world_source_parameters(node,preparation,chart,panel,field_chart).slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;
     if(paint.indirect || world_pass.audits_draws()) {

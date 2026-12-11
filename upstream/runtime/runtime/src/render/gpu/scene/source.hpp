@@ -418,6 +418,13 @@ std::optional<live::WorldUniform> project_panorama(const live::WorldDrawParamete
 
 live::WorldUniform pack_world_particle_parameters(const live::WorldDrawParameters &state);
 
+void admit_world_geometry(const live::WorldInstance &node,At1VkEncoder encoder);
+live::WorldUniform bind_world_geometry(live::WorldUniform state,const live::WorldInstance &node);
+inline live::WorldUniform bind_world_geometry(const live::WorldDrawParameters &state,const live::WorldInstance &node) {
+    return bind_world_geometry((unsigned(state.xy_kind[2])&4u) ? pack_world_particle_parameters(state) :
+        static_cast<const live::WorldUniform &>(state),node);
+}
+
 inline live::WorldParameters upload_world_parameters(const live::WorldDrawParameters &state) {
     if ((unsigned(state.xy_kind[2])&4u)==0u)return upload_world_parameters(static_cast<const live::WorldUniform &>(state));
     return upload_world_parameters(pack_world_particle_parameters(state));
@@ -438,10 +445,6 @@ live::WorldParameters upload_world_model(const live::WorldModelUniform &state);
 NativeBufferSlice world_source_program(const live::WorldInstance &node,const live::WorldModelUniform &state);
 
 std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDraw &draw);
-
-std::shared_ptr<const live::WorldMesh> retain_world_mesh(
-        const std::shared_ptr<const scene_source::WorldGeometry> &source,WorldMeshPack &&packed,
-        const live::SceneBuffer &storage,std::uint32_t first_word);
 
 std::shared_ptr<const live::WorldMesh> resident_mesh(
         const std::shared_ptr<const scene_source::WorldGeometry> &geometry);
