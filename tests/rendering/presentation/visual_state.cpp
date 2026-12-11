@@ -520,6 +520,8 @@ int main() {
         };
         visual_state::SceneSampler sampler;
         publish(2);
+        draw.visual=local->lease();
+        draw.placement_visual=parent->lease();
         {
             visual_state::SceneSampleScope output(&sampler);
             expect(2);
@@ -533,6 +535,36 @@ int main() {
         {
             visual_state::SceneSampleScope output(&sampler);
             expect(10);
+        }
+        // A lazy execution leaves no ambient sampling scope between a
+        // preflight and its eventual recording. Resume the exact pinned
+        // observations after unrelated work and a same-timestamp edit.
+        sampler.begin({},time.time_ns,visual_state::SceneHistory::visual);
+        {
+            visual_state::SceneSampleScope preflight(sampler);
+            expect(10);
+        }
+        publish(18);
+        {
+            visual_state::SceneSampleScope unrelated;
+            expect(18);
+        }
+        try {
+            visual_state::SceneSampleScope resumed(sampler);
+            expect(10);
+            {
+                visual_state::SceneSampleScope authored(nullptr,false,{}, {},time.time_ns,
+                    visual_state::SceneHistory::authored);
+                expect(2);
+            }
+            expect(10);
+            throw 7; // abandoning a recording restores the surrounding scope
+        } catch(int value) {assert(value==7);}
+        assert(!visual_state::active_scene_sampler);
+        sampler.begin({},time.time_ns,visual_state::SceneHistory::visual);
+        {
+            visual_state::SceneSampleScope next(sampler);
+            expect(18);
         }
     }
 
