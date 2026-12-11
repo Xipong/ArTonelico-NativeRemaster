@@ -1007,7 +1007,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 g.motion.reset();
             } else if(op.clear || (op.clear_color && op.clear_depth))g.discard_deferred();
             else {
-                if(op.run_count && uses_depth(&op))resolve_depth(&g);
+                if(!op.clear_depth && op.run_count && uses_depth(&op))resolve_depth(&g);
                 resolve(&g);
             }
             g.backdrop_pixels={};
