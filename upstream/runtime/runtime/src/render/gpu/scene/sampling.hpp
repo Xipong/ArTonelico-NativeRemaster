@@ -65,26 +65,19 @@ struct PhysicalWorldOperand {
     bool operator==(const PhysicalWorldOperand &) const = default;
 };
 
-// A room's mutable camera channel can publish at the same timestamp. Keep
-// the exact observation used to choose a cached visual background for its
-// subsequent raster and presentation receipt.
-struct PrefixWorldSample {
-    const scene_source::WorldDraw *author{};
-    const scene_source::WorldPose *pose{};
-    const scene_source::WorldModelState *program{};
-    std::unique_ptr<scene_source::WorldSample> evaluated;
-    scene_source::Camera camera;
-    bool camera_driven{};
-    SampledWorld sample() const {
-        SampledWorld result(*author,evaluated ? *evaluated : *pose,camera,evaluated.get());
-        result.program=program;result.camera_driven=camera_driven;
-        return result;
-    }
-};
+// Numerical model constants belong to the same observation as pose/camera.
+// UV expressions remain at their ordered consumer: resolving an earlier
+// compute producer can change the binding within this very output.
+inline const WorldModelUniform &sample_world_program(std::optional<WorldModelUniform> &temporary,
+        const SampledWorld &sample,std::optional<std::int64_t> time={},SampledModelCamera *camera=nullptr) {
+    auto &value=sample.constants && sample.program && !sample.program->uv ? *sample.constants : temporary;
+    if(&value==&temporary || !value)value=world_model_uniform(sample.model(),time,camera);
+    return *value;
+}
 
 std::optional<PhysicalWorldOperand> physical_world_operand(
         OwnedScene::WorldPose &pose,const OwnedScene::World &world,const Gen &target,std::int64_t time,const auto &room_outside,
-        const PhysicalWorldOperand *prior=nullptr,std::vector<PrefixWorldSample> *samples=nullptr,
+        const PhysicalWorldOperand *prior=nullptr,
         bool physical=false,bool authored_samples=false) {
     if (time<0 || !world.object || !world.visible(time,authored_samples)) return {};
     const auto &node=world.resource_at(time,authored_samples);
@@ -93,13 +86,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
-    const auto sample=OwnedScene::sample_world(pose,world,node,time,physical);
-    if (samples) {
-        auto &saved=samples->emplace_back();
-        saved.author=&sample.author;saved.pose=&node.source.object;
-        saved.program=sample.program;saved.camera=sample.camera;saved.camera_driven=sample.camera_driven;
-        if (&sample.pose!=saved.pose) saved.evaluated=std::make_unique<scene_source::WorldSample>(pose.sampled);
-    }
+    const auto sample=OwnedScene::sample_world(pose,world,node,time,physical,true);
     // A culled member contributes no samples to any attachment. The recording
     // shares this exact sampled aperture with the remaining World actions.
     if(room_outside(node.source,sample))return PhysicalWorldOperand{};
@@ -125,7 +112,8 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     std::shared_ptr<const WorldModelUniform> program;
     static const WorldModelUniform field{};
     if (sample.program) {
-        const auto current=world_model_uniform(sample.model());
+        std::optional<WorldModelUniform> temporary;
+        const auto &current=sample_world_program(temporary,sample);
         program=prior && prior->program && *prior->program==current ? prior->program :
             std::make_shared<const WorldModelUniform>(current);
     }
@@ -181,7 +169,6 @@ struct PhysicalPrefixCache {
         Key key;
         Planes restore;
         bool capture{};
-        std::vector<PrefixWorldSample> samples;
     };
     struct Capture {
         Key key;
@@ -216,7 +203,6 @@ struct PhysicalPrefixCache {
         const auto kind=opening->source.object.source.kind;
         const bool room=kind==scene_source::qmap_rectangle || kind==scene_source::qmap_quad;
         if (visual && !room && !opening->source.object.program)return {};
-        std::vector<PrefixWorldSample> samples;
         auto key=std::make_shared<PhysicalPrefixKey>();
         key->base=physical_paint_base(scene);
         const auto raster=std::span(scene.raster_vertices());
@@ -247,9 +233,8 @@ struct PhysicalPrefixCache {
         const bool comparable=same_start(previous);
         const auto opening_size=comparable ? minimum_worlds : full_size;
         const bool authored_samples=!visual || scene.authored_only();
-        // Observation-only probes cannot yield a replay plan. Only retain a
-        // sampled pose when this draw could supply a restored or new capture.
-        auto *capture_samples=room && (cached || (comparable && !previous_probe)) ? &samples : nullptr;
+        // Prefix selection and recording consume the enclosing scene's one
+        // numerical observation. They need no separate copy of every pose.
         if (!cached)key->world.reserve(opening_size);
         OwnedScene::WorldPose pose;
         std::size_t restored=0;
@@ -258,12 +243,12 @@ struct PhysicalPrefixCache {
             const auto &prior=cached ? cached->key : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
             auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,
-                room_outside,value,capture_samples,!visual,authored_samples);
+                room_outside,value,!visual,authored_samples);
             if (!operand)break;
             if(cached && cached->key->world[index]==*operand) {
                 if(++restored==cached->key->world.size()) {
                     ++restores;
-                    return {cached->key,cached->planes,false,std::move(samples)};
+                    return {cached->key,cached->planes,false};
                 }
                 continue;
             }
@@ -304,7 +289,7 @@ struct PhysicalPrefixCache {
             if(matched>=minimum_worlds && std::ranges::count_if(visible,draws)>=minimum_worlds) {
                 key->world.resize(matched);
                 previous=key;
-                return {std::move(key),{},true,std::move(samples)};
+                return {std::move(key),{},true};
             }
         }
         previous=std::move(key);

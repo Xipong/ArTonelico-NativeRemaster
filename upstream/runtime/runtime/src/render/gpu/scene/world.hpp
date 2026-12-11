@@ -638,6 +638,10 @@ struct WorldPanoramaSample {
     scene_source::Matrix view,projection;
     std::optional<WorldUniform> panel;
 };
+struct WorldNumericalObservation {
+    visual_state::WorldObservation pose;
+    std::optional<WorldModelUniform> program;
+};
 struct WorldDrawPreparation {
     // Publication inputs of a pooled instance. Each group resets its readers;
     // an unchanged publication keeps the whole preparation.
@@ -656,6 +660,7 @@ struct WorldDrawPreparation {
     std::optional<pc_material::Proof> source_pc_proof;
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
+    std::unique_ptr<WorldNumericalObservation> observation;
     bool pending_source_pose{true};
     void republish(unsigned changes=all_inputs);
 };
@@ -679,6 +684,7 @@ struct SampledWorld {
     const scene_source::WorldModelState *program;
     const scene_source::Matrix *normal{};
     const scene_source::SkinPalette *skin{};
+    std::optional<WorldModelUniform> *constants{};
     bool camera_driven{};
     SampledWorld(const scene_source::WorldDraw &source,const scene_source::WorldPose &value,
                  const scene_source::Camera &view,const scene_source::WorldSample *evaluated=nullptr,

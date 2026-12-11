@@ -833,14 +833,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 continue;
             }
             const auto &node=world->resource_at(game_time_ns,authored_samples);
-            const auto index=world_prefix.key ? i-world_prefix.key->screen.size() : 0;
-            const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
-                ? &world_prefix.samples[index] : nullptr;
-            const auto sample=saved ? saved->sample() : sample_world(worlds->pose,*world,node,game_time_ns,bool(physical));
+            const auto sample=sample_world(worlds->pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.program && !sample.program->uv && &sample.pose==&node.source.object;
-            if(sample.program && !source_program)computed_program=world_model_uniform(sample.model(),game_time_ns,&worlds->pose.model_camera);
-            const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
+            const auto &program=source_program ? node.program_state : sample.program ?
+                sample_world_program(computed_program,sample,game_time_ns,&worlds->pose.model_camera) : empty_program;
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
                 paint->worlds.append(node,sample,program,source_program);
