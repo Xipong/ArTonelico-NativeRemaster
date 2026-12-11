@@ -152,9 +152,9 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
 
 const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) const {
     ++sampled_work.model_requests;
-    static const WorldModelUniform empty{};
-    if(!value.sample().program)return empty;
-    if(value.source_program)return value.node->program_state();
+    // Held poses and unprogrammed fields use the source's canonical
+    // constants; pointer identity admits the cached material proof.
+    if(!value.sample().program || value.source_program)return value.node->program_state();
     auto &work=workspace();
     if(&value==&work.transient) {
         ++sampled_work.model_evaluations;
