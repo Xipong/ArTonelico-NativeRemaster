@@ -590,7 +590,11 @@ impl UploadBatch {
             return Err("Cannot upload on a lost device".into());
         }
         if self.pending.is_none() {
-            self.pending = Some(new_state(device).map_err(|e| format!("Create upload commands: {e}"))?);
+            // Independent resource receipts retain CPU commands until their
+            // first submitted reader. They share one native upload list at
+            // that boundary instead of allocating a command pool per image.
+            self.pending = Some(new_recording(device, self.append_sealed_pages)
+                .map_err(|e| format!("Create upload commands: {e}"))?);
         }
         Ok(self.pending.as_mut().unwrap())
     }
@@ -670,18 +674,11 @@ pub(super) unsafe fn record_buffer_upload(
         buffer,
         copy_destination());
     state.emit_access_barriers(AccessDomain::Explicit);
-    let timing = state.begin_upload_timing("upload-buffer");
-    device.raw.cmd_copy_buffer(
-        state.command(),
-        source_buffer,
-        buffer.raw,
-        &[vk::BufferCopy {
-            src_offset: source,
-            dst_offset: offset,
-            size: data.len() as u64,
-        }],
-    );
-    state.end_upload_timing(timing);
+    state.emit(Command::UploadBuffer(source_buffer, buffer.raw, vk::BufferCopy {
+        src_offset: source,
+        dst_offset: offset,
+        size: data.len() as u64,
+    }));
     state.end_access();
     Ok(())
 }
@@ -742,15 +739,8 @@ unsafe fn record_image_upload(
         region.range,
         image_destination());
     state.emit_access_barriers(AccessDomain::Explicit);
-    let timing = state.begin_upload_timing("upload-image");
-    device.raw.cmd_copy_buffer_to_image(
-        state.command(),
-        source_buffer,
-        region.texture.raw,
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-        &[region.region],
-    );
-    state.end_upload_timing(timing);
+    state.upload_image(source_buffer, region.texture.raw,
+        std::slice::from_ref(&region.region), "upload-image");
     state.end_access();
     Ok(())
 }
@@ -893,10 +883,7 @@ unsafe fn record_mip_chain(
     let mut first = 0;
     for group in buffers[..mips.len()].chunk_by(|a, b| a == b) {
         let end = first + group.len();
-        let timing = state.begin_upload_timing("upload-mips");
-        device.raw.cmd_copy_buffer_to_image(state.command(), group[0], texture.raw,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions[first..end]);
-        state.end_upload_timing(timing);
+        state.upload_image(group[0], texture.raw, &regions[first..end], "upload-mips");
         first = end;
     }
     state.end_access();

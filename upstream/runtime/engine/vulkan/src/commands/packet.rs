@@ -21,6 +21,7 @@ pub(super) enum Command {
     EndRendering,
     Fill(vk::Buffer, u64, u64),
     CopyBuffer(vk::Buffer, vk::Buffer, vk::BufferCopy),
+    UploadBuffer(vk::Buffer, vk::Buffer, vk::BufferCopy),
     Label(Arc<Device>, String),
 }
 impl Command {
@@ -43,7 +44,7 @@ impl Command {
             Dispatch([x, y, z]) => raw.cmd_dispatch(cb, *x, *y, *z),
             EndRendering => raw.cmd_end_rendering(cb),
             Fill(buffer, offset, size) => raw.cmd_fill_buffer(cb, *buffer, *offset, *size, 0),
-            CopyBuffer(source, dest, region) =>
+            CopyBuffer(source, dest, region) | UploadBuffer(source, dest, region) =>
                 raw.cmd_copy_buffer(cb, *source, *dest, std::slice::from_ref(region)),
             Label(device, name) => device.command_label(cb, name),
         }
@@ -112,6 +113,7 @@ enum Entry {
     BeginClear(usize, Range<usize>),
     Barriers(Range<usize>, Range<usize>),
     Sets(vk::PipelineBindPoint, vk::PipelineLayout, u32, Range<usize>, Range<usize>),
+    UploadImage(vk::Buffer, vk::Image, Range<usize>, &'static str),
 }
 #[derive(Default)]
 pub(super) struct Packet {
@@ -125,6 +127,7 @@ pub(super) struct Packet {
     passes: Vec<PassBegin>,
     clear_rects: Vec<vk::ClearRect>,
     copies: Vec<ImageCopy>,
+    upload_regions: Vec<vk::BufferImageCopy>,
 }
 fn append<T: Copy>(dst: &mut Vec<T>, values: &[T]) -> Range<usize> {
     let first = dst.len();
@@ -169,6 +172,8 @@ impl Packet {
                     .buffer_memory_barriers(&self.buffers[b.clone()]).image_memory_barriers(&self.images[i.clone()])),
                 Entry::Sets(p, l, first, s, o) =>
                     raw.cmd_bind_descriptor_sets(cb, *p, *l, *first, &self.sets[s.clone()], &self.offsets[o.clone()]),
+                Entry::UploadImage(source, target, regions, label) =>
+                    record_upload_image(raw, cb, *source, *target, &self.upload_regions[regions.clone()], label, detail),
             }
         }
         self.clear();
@@ -183,6 +188,7 @@ impl Packet {
         self.passes.clear();
         self.clear_rects.clear();
         self.copies.clear();
+        self.upload_regions.clear();
         self.deferred = false;
     }
 }
@@ -205,6 +211,7 @@ unsafe fn record_command(op: &Command, raw: &ash::Device, cb: vk::CommandBuffer,
         Command::EndRendering => { detail.end_graphics(cb); None }
         Command::Fill(..) => detail.transfer(cb, "fill-buffer", None),
         Command::CopyBuffer(..) => detail.transfer(cb, "copy-buffer", None),
+        Command::UploadBuffer(..) => detail.transfer(cb, "upload-buffer", Some("device-upload")),
         Command::Label(_, label) => { detail.marker(label); None }
         _ => None,
     };
@@ -225,6 +232,13 @@ unsafe fn record_image_copy(op: &ImageCopy, raw: &ash::Device, cb: vk::CommandBu
         ImageCopy::Image(..) => "copy-image",
     }, None));
     op.record(raw, cb);
+    if let Some(detail) = detail.as_mut() { detail.end(cb, slot); }
+}
+unsafe fn record_upload_image(raw: &ash::Device, cb: vk::CommandBuffer,
+    source: vk::Buffer, target: vk::Image, regions: &[vk::BufferImageCopy], label: &str,
+    detail: &mut Option<pass_timing::RecorderTiming>) {
+    let slot = detail.as_mut().and_then(|detail| detail.transfer(cb, label, Some("device-upload")));
+    raw.cmd_copy_buffer_to_image(cb, source, target, vk::ImageLayout::TRANSFER_DST_OPTIMAL, regions);
     if let Some(detail) = detail.as_mut() { detail.end(cb, slot); }
 }
 impl EncoderState {
@@ -252,15 +266,15 @@ impl EncoderState {
             native.packet.copies.push(op);
         } else { record_image_copy(&op, &self.raw, native.command, &mut native.detail); }
     }
-    // Direct native upload copies are not Packet entries. These recorders
-    // are immediate; bracket them without touching their barrier contract.
-    pub(super) unsafe fn begin_upload_timing(&mut self, label: &str) -> Option<usize> {
+    pub(super) unsafe fn upload_image(&mut self, source: vk::Buffer, target: vk::Image,
+        regions: &[vk::BufferImageCopy], label: &'static str) {
         let native = self.native.as_mut().unwrap();
-        native.detail.as_mut().and_then(|detail| detail.transfer(native.command, label, Some("device-upload")))
-    }
-    pub(super) unsafe fn end_upload_timing(&mut self, slot: Option<usize>) {
-        let native = self.native.as_mut().unwrap();
-        if let Some(detail) = native.detail.as_mut() { detail.end(native.command, slot); }
+        if native.packet.deferred {
+            let regions = append(&mut native.packet.upload_regions, regions);
+            native.packet.entries.push(Entry::UploadImage(source, target, regions, label));
+        } else {
+            record_upload_image(&self.raw, native.command, source, target, regions, label, &mut native.detail);
+        }
     }
 }
 

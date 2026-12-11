@@ -263,7 +263,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
     new_recording(device, false)
 }
 
-unsafe fn new_recording(device: &Device, deferred: bool) -> Result<EncoderState, vk::Result> {
+pub(super) unsafe fn new_recording(device: &Device, deferred: bool) -> Result<EncoderState, vk::Result> {
     if device.lost.load(Ordering::Acquire) { return Err(vk::Result::ERROR_DEVICE_LOST); }
     let native = device.encoder_pool.lock().pop().unwrap_or_default();
     let mut state = EncoderState {
