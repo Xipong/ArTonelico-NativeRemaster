@@ -128,7 +128,11 @@ void make_source_snapshot(Gen &g);
 
 SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned height);
 
-Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height);
+// Transient feedback may be shared in queue order. Exact depth belongs to
+// the same output lease as its color/D32 and survives neighboring recordings.
+void prepare_replay_resources(std::uint32_t width,std::uint32_t height);
+Gen *visual_target_planes(const ::at1::vulkan_scene::VisualTarget &) noexcept;
+Gen &ensure_visual_target_planes(const ::at1::vulkan_scene::VisualTarget &);
 
 bool decodable_of(const std::uint32_t *s);
 

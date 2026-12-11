@@ -3521,7 +3521,7 @@ void opaque_screen_depth() {
         if (copied && !readable)
             need(sprite_color_copies==(native ? 2u : 3u),
                  "adjacent strips share a snapshot while the overlapping strip observes their blended RGB");
-        auto result=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
+        auto result=read(encoder,target->color(),planes->depth,width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
         return result;
     };
@@ -3569,7 +3569,7 @@ void opaque_screen_depth() {
             g_gpu.local_color_pl=layout;
             need(recorded,"record Gouraud CT24 source-over triangle");
             auto pixels=read(encoder,target->color(),planes->depth,width,height,
-                             LV.replay_scratch.planes->depth_owner->integer);
+                             visual_target_planes(*target)->depth_owner->integer);
             scene.recording_submitted(*target);
             return pixels;
         };
@@ -3617,7 +3617,7 @@ void opaque_screen_depth() {
         const auto expected=barrier || pull_edge ? 3u : 2u;
         need(world_color_copies==expected && world_depth_copies==(depth_test ? expected : 0u),
              "only matching opposite diagonal halves can share the previous RGB and Z");
-        auto pixels=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
+        auto pixels=read(encoder,target->color(),planes->depth,width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
         return pixels;
     };
@@ -3674,7 +3674,7 @@ void opaque_screen_depth() {
         measure_world=false;
         need((before==world_raster_draws)==(black && !seeded && !control && !middle_color),
              "only a fresh identical black clear removes the raster");
-        auto pixels=read(encoder,target->color(),target->depth(),width,height,LV.replay_scratch.planes->depth_owner->integer);
+        auto pixels=read(encoder,target->color(),target->depth(),width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
         return pixels;
     };
@@ -3744,7 +3744,7 @@ void screen_level_zero_pixels() {
         scene.hold_draw(draw,setup.data(),tri);
         const auto encoder=at1VkBeginEncoding(g_device);
         need(scene.record_at(1,encoder,*target),"record projected raw Screen texture");
-        auto pixels=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
+        auto pixels=read(encoder,target->color(),planes->depth,width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
         return pixels;
     };
@@ -3839,7 +3839,7 @@ void canvas_damage_pixels(DamageFixture fixture) {
         const auto encoder=at1VkBeginEncoding(g_device);
         need(prior ? scene.record_over(*prior,1,encoder,*target) : scene.record_at(1,encoder,*target),
              "record overlapping translucent ink");
-        auto &depth=*LV.replay_scratch.planes->depth_owner;
+        auto &depth=*visual_target_planes(*target)->depth_owner;
         depth.ensure_integer(encoder,w,h,target->depth());
         auto result=read(encoder,target->color(),target->depth(),w,h,depth.integer);
         scene.recording_submitted(*target);
@@ -3969,7 +3969,7 @@ void retained_canvas_backdrop_pixels() {
     const auto target=::at1::vulkan_scene::VisualTarget::retain(
         {select.picture_layout,width,height},window->id,window->color,window->depth,0xffffffu);
     need(target && frame->scene->record_at(*frame->fixed_sample_ns,encoder,*target),"sample discrete Canvas");
-    auto &visual_depth=*LV.replay_scratch.planes->depth_owner;
+    auto &visual_depth=*visual_target_planes(*target)->depth_owner;
     visual_depth.ensure_integer(encoder,width,height,target->depth());
     const auto discrete=read(encoder,target->color(),target->depth(),width,height,visual_depth.integer);
     const auto unpublished=physical(true);

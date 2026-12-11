@@ -364,9 +364,6 @@ struct SceneWork {
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
     std::weak_ptr<const OwnedScene> last_live_visual;
-    // Every recording that borrows the shared integer depth plane invalidates
-    // the preceding proof, including offscreen reads and abandoned encoders.
-    std::uint64_t replay_depth_revision{};
     struct ReplayFeedback {
         std::uint32_t width{},height{};
         SceneShadow color,depth,frozen,qmap_raster;
@@ -389,7 +386,6 @@ struct SceneWork {
     struct ReplayScratch {
         At1VkDevice device{};
         std::uint32_t width{},height{};
-        std::unique_ptr<Gen> planes;
         std::unique_ptr<ReplayFeedback> feedback;
         struct PrefixCache {
             using Entry=OwnedScene::FieldPrefix;

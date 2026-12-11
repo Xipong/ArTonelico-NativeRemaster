@@ -43,8 +43,8 @@ bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvas
 
 bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area,
-        std::optional<scene_snapshot_batch::Rect> previous_suffix,bool same_depth_revision) {
-    const bool retain_exact=same_depth_revision && seed.exact_float_view && seed.z24_range;
+        std::optional<scene_snapshot_batch::Rect> previous_suffix,bool retained_depth) {
+    const bool retain_exact=retained_depth && seed.exact_float_view && seed.z24_range;
     // A clipped Field seed is stored at image origin. A previously painted
     // target needs only the intersection of its disturbed area and that
     // seed; its remaining dirty pixels are restored by the authored clear.
@@ -66,8 +66,8 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
             {copy_exact ? seed.exact : nullptr,copy_exact ? scratch.integer : nullptr},
             {seed.depth,seed.depth ? output.depth() : nullptr}}},source,destination);
     }
-    // R32 is shared by display slots; a saturated/noncanonical history can
-    // also require a full export after a bounded native depth writer.
+    // A saturated/noncanonical history needs all of its independent raw
+    // values unless this output still owns the preceding exact plane.
     if (seed.exact && previous_suffix && !retain_exact) {
         if(patch.area())throw std::logic_error("A clipped prefix repair requires the same exact depth owner");
         copy_seed_plane(encoder,seed.exact,scratch.integer,{output.layout().width,output.layout().height,1});
@@ -76,9 +76,9 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     scratch.z16_range=seed.z16_range;
     scratch.z24_range=seed.z24_range;
     // A full-size D32-only seed defines raw depth by conversion. With
-    // the same shared R32 owner, pixels outside both the old pending range
+    // the same output R32 owner, pixels outside both the old pending range
     // and the restored suffix still contain exactly that conversion.
-    const bool partial_export=previous_suffix && same_depth_revision && !patch.area() &&
+    const bool partial_export=previous_suffix && retained_depth && !patch.area() &&
         !seed.exact && !seed.known_depth && seed.authority==DepthAuthority::raster &&
         (!scratch.integer_pending() || scratch.dirty_integer_.area());
     const auto export_area=partial_export && scratch.integer_pending() ?
@@ -122,7 +122,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (execution)sample_scope.emplace(*execution->sampler);
     const auto *prior_paint=!physical && prior ? prior->paint_for(output) : nullptr;
     const auto prior_room=prior_paint && prior_paint->submitted && prior_paint->reusable ? prior_paint->room : RoomPaint{};
-    const auto old_depth_revision=physical ? 0 : LV.replay_depth_revision;
+    const bool retained_depth=prior_paint && prior_paint->submitted && prior_paint->reusable && prior_paint->planes;
     if (!physical) {
         LV.replay_scratch.prefixes.pending.reset();
         LV.replay_scratch.prefixes.restored_by=nullptr;
@@ -162,7 +162,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     ::at1::VisualContent content;content.add(static_content_key);
     scene_snapshot_batch::DisjointRects damage_regions;
     if (prior_paint && prior_paint->submitted && prior_paint->reusable && !trace && !trace_visual && !seed && !prior->seed &&
-        prior_paint->screen_depth_revision && prior_paint->screen_depth_revision==LV.replay_depth_revision &&
+        retained_depth && prior_paint->screen_depth_current &&
         device==prior->device && chart()==prior->chart() && clear==prior->clear &&
         geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
         damage_regions=screen_damage(*prior,prior_paint->time,game_time_ns);
@@ -187,7 +187,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // Publish the owner only after the complete recording succeeds.
         paint->lifetime.reset();
         paint->room={};paint->bounds.reset();paint->model_capture.reset();
-        paint->submitted=false;paint->reusable=false;paint->seed.reset();
+        paint->submitted=false;paint->reusable=false;paint->screen_depth_current=false;paint->seed.reset();
         paint->canvases.clear();paint->worlds.clear();
     }
     bool can_reuse=!trace && !trace_visual;
@@ -259,13 +259,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     }
     const auto &waves=geometry->fields;
     const Seed *initial=seed.get();
-    // A physical source owns every output attachment. Defer the replay pool
-    // until a Screen snapshot or World draw uses it. Display targets borrow R32.
+    // Both physical and display outputs own their exact-depth history.
+    // Feedback snapshots remain transient and are allocated on first use.
     Gen *scratch=nullptr;
     At1VkTexture color_snapshot{},depth_snapshot{};
     if (!physical) {
-        ++LV.replay_depth_revision;
-        scratch=native_replay_scratch(width,height);
+        prepare_replay_resources(width,height);
+        scratch=&ensure_visual_target_planes(output);
     }
     At1VkTexture frozen_source{}; // populated only by the ordered Copy below
     const auto feedback_planes=[&](bool color,bool depth) {
@@ -317,10 +317,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         source_background ? seed : world_prefix.restore;
     std::optional<Box> previous_suffix,suffix;
     const auto suffix_begin=cache_prefix ? geometry->field_prefix : world_prefix.key ? world_prefix.key->end() : 0;
-    // A clipped Field prefix can preserve R32 outside the repair only
-    // while the matching replay depth revision is live.
+    // A clipped Field prefix preserves the untouched R32 of this completed
+    // output, independently of any intervening output or source recording.
     if (room_background && prior_room.background.lock()==room_background &&
-        (!field_patch.area() || (prior_room.depth_revision==old_depth_revision &&
+        (!field_patch.area() || (retained_depth &&
             initial->exact_float_view && initial->z24_range && !raw_depth_pending(initial->authority))))
         previous_suffix=prior_room.suffix;
     if (source_background) {
@@ -549,13 +549,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // which can already belong to a newer bank.
             copy_seed_plane(encoder,initial->color,output.color(),{width,height,1});
         } else if (initial) {
-            const bool same_depth_revision=prior_room.depth_revision==old_depth_revision;
-            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,same_depth_revision)) throw std::runtime_error("Cannot restore retained motion seed");
+            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retained_depth)) throw std::runtime_error("Cannot restore retained motion seed");
         }
     }
-    // The replay scratch is reused with a different exclusive float plane
-    // on each recording. Its range and integer-equivalence certificates
-    // come independently from that seed or the paired zero clear above.
+    // The current output's certificates come from its seed/clear or its
+    // completed prior paint, never from another slot's D32 or raw Z.
     const bool seed_z16=replay_depth.exact_float_view && replay_depth.z16_range;
     const auto after_draw_depth=[&](const Look &look,const Draw &draw) {
         const auto *setup=setup_for(draw).data();
@@ -1091,7 +1089,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     } else {
         if (suffix && suffix->area()<pixels/2 && room_background) {
             paint->room.background=room_background;
-            paint->room.depth_revision=LV.replay_depth_revision;
             paint->room.suffix=*suffix;
         }
         paint->damage=damage;
@@ -1099,8 +1096,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto changed=suffix->area() ? scene_snapshot_batch::unite(*previous_suffix,*suffix) : *previous_suffix;
             if (changed.area()<pixels/2) paint->damage=changed;
         }
-        paint->depth_revision=LV.replay_depth_revision;
-        paint->screen_depth_revision=!seed && geometry->pixel_local_screen ? LV.replay_depth_revision : 0;
+        paint->screen_depth_current=!seed && geometry->pixel_local_screen;
         if(content_bounds) {
             const auto &box=*content_bounds;
             paint->bounds=std::array{box.x,box.y,box.w,box.h};
@@ -1169,15 +1165,15 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
         output.layout()!=submitted->layout() || output.views().x_scale!=submitted->views().x_scale ||
         submitted->color()==output.color() ||
         !(at1VkTextureGetUsage(submitted->color())&At1VkTextureUsage_CopySrc) ||
-        (uses_depth && (!LV.replay_scratch.planes || submitted->depth()==output.depth() ||
+        (uses_depth && (submitted->depth()==output.depth() ||
             !(at1VkTextureGetUsage(submitted->depth())&At1VkTextureUsage_CopySrc)))) return false;
     const auto *paint=previous->paint_for(*submitted);
-    if (!paint || (uses_depth && paint->depth_revision!=LV.replay_depth_revision)) return false;
+    if (!paint || (uses_depth && !paint->planes)) return false;
     const auto sample=match_paint(*previous,*submitted,source_time_ns,true);
     if (!sample) return false;
 
     if (uses_depth) {
-        const auto &depth=*LV.replay_scratch.planes->depth_owner;
+        const auto &depth=*paint->planes->depth_owner;
         copy_seed_attachments(encoder,{width,height,1},{{{submitted->color(),output.color()},
             {depth.integer,surface.depth_owner->integer},{submitted->depth(),output.depth()}}});
         surface.depth_owner->adopt_copied_depth(depth);

@@ -535,7 +535,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RoomPaint {
         std::weak_ptr<const Seed> background;
         scene_snapshot_batch::Rect suffix;
-        std::uint64_t depth_revision{};
     };
     struct RecordingBindings {
         using Group=std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>;
@@ -548,6 +547,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         void use(const std::shared_ptr<const Geometry> &next);
     };
     struct TargetPaint final : ::at1::vulkan_scene::VisualTarget::Recording {
+        // All three planes describe this exclusive output. A neighboring
+        // display slot must not overwrite its raw Z or invalidate its repair
+        // evidence. Allocate only when this target is actually recorded.
+        std::shared_ptr<Gen> planes;
         RecordingBindings bindings;
         std::weak_ptr<const void> lifetime;
         std::int64_t time{};
@@ -558,9 +561,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<std::atomic_bool> model_capture;
         std::optional<std::array<std::uint32_t,4>> bounds;
         scene_snapshot_batch::Rect damage;
-        std::uint64_t depth_revision{},screen_depth_revision{};
         RoomPaint room;
-        bool reusable{},submitted{};
+        bool reusable{},submitted{},screen_depth_current{};
     };
     // A copied or recycled composition owns new source geometry. Even an
     // identical scene address cannot claim a previous composition's paint.

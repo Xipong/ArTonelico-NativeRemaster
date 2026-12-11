@@ -170,7 +170,7 @@ struct SceneDepth {
         z24_range &= mask<=0xffffffu;
     }
     // The caller must close attachment passes first. Replay supplies its
-    // private D32 output; the reusable scratch owner has no float texture.
+    // private D32 output; its exact-depth owner has no second float texture.
     void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
                         scene_snapshot_batch::Rect requested={});
     // Field writes quantized 16-bit depth to both planes. A deferred 24-bit

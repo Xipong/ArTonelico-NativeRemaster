@@ -478,24 +478,38 @@ SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned
     return *pool;
 }
 
-Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
+void prepare_replay_resources(std::uint32_t width,std::uint32_t height) {
     auto &pool=LV.replay_scratch;
     const auto &ctx=LV.ctx;
-    if (pool.device==ctx.device && pool.width==width && pool.height==height)
-        return pool.planes.get();
-    // One exact-extent slot. The render owner submits or drops the previous
-    // optional encoder before recording another, on this same queue. A
-    // submitted command retains its resources and queue order precedes the
-    // next overwrite. None of these planes is in an output/source lease.
-    if (!width || !height) throw std::logic_error("Cannot allocate empty replay attachments");
+    if (pool.device==ctx.device && pool.width==width && pool.height==height) return;
+    // Only feedback snapshots and prefix-cache admission are transient.
+    // They are consumed within one ordered recording, never as the saved
+    // depth evidence of a completed output.
     pool={};
-    auto planes=std::make_unique<Gen>();
+    pool.device=ctx.device;pool.width=width;pool.height=height;
+}
+
+Gen *visual_target_planes(const ::at1::vulkan_scene::VisualTarget &output) noexcept {
+    const auto *paint=dynamic_cast<const OwnedScene::TargetPaint *>(output.recording.get());
+    return paint ? paint->planes.get() : nullptr;
+}
+
+Gen &ensure_visual_target_planes(const ::at1::vulkan_scene::VisualTarget &output) {
+    auto *paint=dynamic_cast<OwnedScene::TargetPaint *>(output.recording.get());
+    if (!paint) {
+        auto value=std::make_unique<OwnedScene::TargetPaint>();
+        paint=value.get();output.recording=std::move(value);
+    }
+    if (paint->planes) return *paint->planes;
+    const auto width=output.layout().width,height=output.layout().height;
+    if (!width || !height || !output.depth()) throw std::logic_error("Cannot allocate empty output depth");
+    auto planes=std::make_shared<Gen>();
     planes->w=width; planes->h=height;
     make_depth(*planes,false); // the float plane belongs to the exclusive output
     if (!planes->depth_owner->integer)
-        throw std::runtime_error("Cannot allocate replay integer depth");
-    pool={ctx.device,width,height,std::move(planes),{},{}};
-    return pool.planes.get();
+        throw std::runtime_error("Cannot allocate output integer depth");
+    paint->planes=std::move(planes);
+    return *paint->planes;
 }
 } // namespace live
 

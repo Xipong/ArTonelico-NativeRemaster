@@ -133,7 +133,7 @@ void source_seed_receipt() {
                 need(scene->record_at(scene->source_time_ns,encoder,*target),"replay seeded World on an independent visual output");
             });
             need(replay.image_copies>=seed_planes,"independent visual output must restore the immutable seed");
-            auto &depth=*LV.replay_scratch.planes->depth_owner;
+            auto &depth=*visual_target_planes(*target)->depth_owner;
             depth.ensure_integer(encoder,width,height,output->depth);
             const auto visual_pixels=read(encoder,output->color,output->depth,width,height,depth.integer);
             scene->recording_submitted(*target);

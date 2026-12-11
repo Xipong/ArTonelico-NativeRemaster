@@ -866,7 +866,7 @@ void native_depth_owner_fixture() {
         private_bank->color,private_bank->depth,0xffffffu);
     need(target->pending_visual->record_at(0,encoder,*visual),"sample independent output after the peer depth writer");
     observe(13,visual->color());
-    observe(14,LV.replay_scratch.planes->depth_owner->integer);
+    observe(14,visual_target_planes(*visual)->depth_owner->integer);
     observe(15,visual->depth(),true);
     const auto producing=submit(encoder);
     scene_submitted();
@@ -1181,7 +1181,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto encoder=at1VkBeginEncoding(g_device);
             need(prior ? scene.record_over(*prior,time,encoder,*room_window) : scene.record_at(time,encoder,*room_window),
                  "paint Qmap background");
-            const auto pixels=read(encoder,*visual_target,LV.replay_scratch.planes->depth_owner.get());
+            const auto pixels=read(encoder,*visual_target,visual_target_planes(*room_window)->depth_owner.get());
             scene.recording_submitted(*room_window);
             return pixels;
         };
@@ -1225,7 +1225,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         // actor over that input without a Field or World prefix in either tape.
         {
             const auto freeze=at1VkBeginEncoding(g_device);
-            auto &z=*LV.replay_scratch.planes->depth_owner;
+            auto &z=*visual_target_planes(*room_window)->depth_owner;
             auto background=std::make_shared<OwnedScene::Seed>();
             need(background->prepare(g_device,{width,height,1},{{},false}),"allocate frozen input planes");
             z.ensure_integer(freeze,width,height,room_window->depth());
@@ -1930,8 +1930,8 @@ void partial_replay_snapshot_pixels() {
     constexpr unsigned rgba=0x76543210u,raw_z=0xfedcba98u;
     hw::scene_extent(width,height,width,height);
     auto source=make_gen(width,height,width,height);
-    const auto scratch=native_replay_scratch(width,height);
-    need(source && scratch,"allocate the replay fixture");
+    prepare_replay_resources(width,height);
+    need(bool(source),"allocate the replay fixture");
 
     const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureReplayRead);
     auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -2209,7 +2209,7 @@ void split_z16s_seed_fixture() {
     const auto output_depth=texture(At1VkTextureFormat_Depth32Float,
         At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
     const auto output=Target::retain({layout,w,h},991,output_color.get(),output_depth.get(),0xffffff,source->x_scale);
-    const auto scratch=native_replay_scratch(w,h);
+    const auto scratch=&ensure_visual_target_planes(*output);
     need(bool(output) && scratch,"exclusive replay target");
     const auto submit=[&](At1VkEncoder enc,bool handoff=true) {
         const auto producing=submit_replay(enc);
