@@ -438,6 +438,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
         objects = list(pool.map(compile_source, sources))
     checked([cxx, '-pthread', *objects, *libs, '-o', binary])
     assert 'SDL mouse game route PASS' in checked([binary,ramfile,'sdl-mouse'])
+    assert 'SDL field move and cancel PASS' in checked([binary,ramfile,'sdl-field'])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
     assert 'dialogue side ACK PASS' in checked([binary,ramfile,'dialogue-side'])
     assert 'retained menu ACK PASS' in checked([binary,ramfile,'retained-menu'])
