@@ -13,7 +13,7 @@
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
-#include <bitset>
+#include <cassert>
 #include <cstring>
 #include <optional>
 #include <string_view>
@@ -26,35 +26,26 @@ namespace ps2::at1_qmap_atlas {
 using at1_qmap_records::word;
 using at1_qmap_records::Cell;
 using at1_qmap_records::atlas_bounds;
-struct Source {
-    unsigned row;
-    unsigned kind, handle;
-};
-inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=false, unsigned compact_kind=0) {
-    const auto span=[](unsigned p,unsigned n){return p && p<=kRamSize-n;};
-    if (!span(slot,40) || !span(data,sprite?(compact_kind==4?52u:compact_kind==2?39u:45u):(compact_kind==3?59u:80u)) ||
-        ld8(slot+32)!=(sprite?compact_kind:(compact_kind==3?3:1)) || ld32(slot+36)!=data)
-        return {};
+// Only a matching type-50 placement certifies a cell. Use the same exact
+// record extent and handle offset as the room importer and local writer.
+inline std::optional<Cell> source_cell(unsigned slot,unsigned data,unsigned format) {
+    using at1_qmap_records::span;
+    if(format>=at1_qmap_records::layouts.size())return {};
+    const auto &layout=at1_qmap_records::layouts[format];
+    if(!span(slot,40) || !span(data,layout.bytes) ||
+       ld8(slot+32)!=format || ld32(slot+36)!=data)return {};
     const auto descriptor=ld32(slot);
-    if (!span(descriptor,16)) return {};
-    const auto kind=ld32(descriptor+12);
-    if (kind!=50 && kind!=51) return {};
+    if(!span(descriptor,16))return {};
+    const auto type=ld32(descriptor+12);
+    if(type!=50 && type!=51)return {};
     const auto records=ld32(descriptor);
     const auto index=std::int16_t(ld16(descriptor+8));
-    if(!span(records,20) || index<0) return {};
-    const auto record=records+unsigned(index)*20;
-    if (!span(record,20)) return {};
-    const auto handle=ld16(data+(sprite?(compact_kind?20:32):(compact_kind==3?40:64)));
-    if (handle>0x7fffu || handle!=ld16(record)) return {};
-    return Source{record,kind,handle};
-}
-
-// The source descriptor supplies the cell for this placement's material.
-// Type 51 arbitrary UV and mirrored/non-rectangular records do not get
-// inferred atlas limits.
-inline std::optional<Cell> source_cell(const Source &owner) {
-    if(owner.kind!=50)return {};
-    return at1_qmap_records::cell(ram_access_range(owner.row, 14));
+    if(!span(records,20) || index<0)return {};
+    const auto row=records+unsigned(index)*20;
+    if(!span(row,20))return {};
+    const auto handle=ld16(data+layout.handle);
+    if(handle>0x7fffu || handle!=ld16(row) || type!=50)return {};
+    return at1_qmap_records::cell(ram_access_range(row,14));
 }
 
 // The address registry retains its exact source, lifetime and write watch.
@@ -570,8 +561,7 @@ submit: {
         for(unsigned i=0;i<4;++i)color|=(ld32(sp+tint+4*i)&255u)<<(8*i);
         const auto fog=float(ld8(sp+fog_color+3));
 
-        std::optional<Cell> cell;
-        if(const auto owner=source(slot,data,rectangle,Kind==1 ? 0 : Kind))cell=source_cell(*owner);
+        const auto cell=source_cell(slot,data,Kind);
         const auto make_placement=[&](std::uint64_t lifetime) {
             scene_source::WorldDraw draw;
             draw.geometry=geometry;draw.resource=resource;draw.instance=instance;draw.lifetime=lifetime;
@@ -1205,9 +1195,7 @@ struct LocalQmapDrawRun {
         const auto &draw=attachment->value;
         const auto tex0=ld64(texture+32);
         const auto primitive=unsigned((ld64(layout.tag+16*ctx)>>47)&0x7ff);
-        const bool rectangle=kind==0 || kind==2 || kind==4;
-        const auto owner=at1_qmap_atlas::source(slot,data,rectangle,kind==1 ? 0 : kind);
-        const auto cell=owner ? source_cell(*owner) : std::nullopt;
+        const auto cell=source_cell(slot,data,kind);
         const auto color_tint=alpha_from_record && kind==4
             ? (tint&0x00ffffffu)|(unsigned(ld8(data+25))<<24) : tint;
         if(draw->lifetime!=lifetime || draw->instance!=instance || draw->tint!=color_tint ||
@@ -1417,58 +1405,56 @@ inline bool finish_item(Cpu &c) {
 // per field. Unwritten gaps are neither rewritten nor announced. Batch only
 // direct CPU-owned RAM: per-store EE accesses must retain the order of pending
 // RAM completion, and material reads through the slow path have side effects.
-template<unsigned First,unsigned Bytes>
+// Each writer publishes its entire window except, for the compact
+// layouts, one fixed half-open gap relative to the beginning of the window.
+template<unsigned First,unsigned Bytes,unsigned GapBegin=Bytes,unsigned GapEnd=Bytes>
 class RecordStores {
-    static_assert(Bytes>0 && Bytes<=128);
+    static_assert(GapBegin<=GapEnd && GapEnd<=Bytes);
     std::uint32_t base_;
     bool staged_;
-    std::array<std::uint8_t,Bytes> data_{};
-    std::bitset<Bytes> written_{};
-    static bool can_stage(std::uint32_t record,std::optional<std::uint32_t> material) {
-        // Material is read as a halfword at +0 and a byte at +14.
-        constexpr unsigned material_bytes=15;
-        if(record>kRamSize-First-Bytes || (material && *material>kRamSize-material_bytes))return false;
-        if(!deferred_ram::pending.load(std::memory_order_relaxed))return true;
-        // Prove both ranges without materializing any queued bytes. If this
-        // isn't the EE owner, let the original access report the violation.
-        return deferred_ram::active && ram_uncontended_span(record+First,Bytes).size()==Bytes &&
-            (!material || ram_uncontended_span(*material,material_bytes).size()==material_bytes);
-    }
-    bool inside(std::uint32_t address,unsigned bytes) const noexcept {
-        return staged_ && address>=base_ && std::uint64_t(address)+bytes<=std::uint64_t(base_)+Bytes;
-    }
+    std::array<std::uint8_t,Bytes> data_;
     template<class T> void store(std::uint32_t address,T value) {
-        if(inside(address,sizeof value)) {
-            const auto at=address-base_;
-            std::memcpy(data_.data()+at,&value,sizeof value);
-            for(unsigned i=0;i<sizeof value;++i)written_.set(at+i);
-            return;
-        }
-        // Any other store, including an alias of the record, follows the
-        // bytes already authored.
-        publish();
-        if constexpr(sizeof value==1)ps2::st8(address,value);
-        else if constexpr(sizeof value==2)ps2::st16(address,value);
+        const auto offset=address-base_;
+        assert(offset<=Bytes-sizeof(T));
+        assert(offset+sizeof(T)<=GapBegin || offset>=GapEnd);
+        if(staged_)std::memcpy(data_.data()+offset,&value,sizeof value);
+        else if constexpr(sizeof(T)==1)ps2::st8(address,value);
+        else if constexpr(sizeof(T)==2)ps2::st16(address,value);
         else ps2::st32(address,value);
     }
-    template<class T> T load(std::uint32_t address) {
+    template<class T> T load(std::uint32_t address) const {
+        const auto offset=address-base_;
+        if(staged_ && offset<=Bytes-sizeof(T)) {
+            T value;
+            std::memcpy(&value,data_.data()+offset,sizeof value);
+            return value;
+        }
         auto value=[&] {
             if constexpr(sizeof(T)==1)return ps2::ld8(address);
             else if constexpr(sizeof(T)==2)return ps2::ld16(address);
             else return ps2::ld32(address);
         }();
-        if(written_.any() && address<base_+Bytes && base_<address+sizeof(T)) {
+        // A material halfword may straddle either edge of the window.
+        if constexpr(sizeof(T)>1)if(staged_) {
             auto *bytes=reinterpret_cast<std::uint8_t *>(&value);
-            for(unsigned i=0;i<sizeof(T);++i) {
-                const auto at=address+i-base_;
-                if(at<Bytes && written_[at])bytes[i]=data_[at];
-            }
+            for(unsigned i=0;i<sizeof(T);++i)
+                if(offset+i<Bytes)bytes[i]=data_[offset+i];
         }
         return value;
     }
 public:
     explicit RecordStores(std::uint32_t record,std::optional<std::uint32_t> material={})
-        : base_(record+First),staged_(can_stage(record,material)) {}
+        : base_(record+First),staged_(false) {
+        constexpr unsigned material_bytes=15;
+        if(record>kRamSize-First-Bytes || (material && *material>kRamSize-material_bytes))return;
+        if(deferred_ram::pending.load(std::memory_order_relaxed) && !deferred_ram::active)return;
+        const auto initial=ram_uncontended_span(base_,Bytes);
+        if(initial.size()!=Bytes || (material && ram_uncontended_span(*material,material_bytes).size()!=material_bytes))return;
+        // Pending writes and noncanonical addresses stay on the ordered EE
+        // path. Otherwise preserve old flag bits and overlapping materials.
+        std::memcpy(data_.data(),initial.data(),Bytes);
+        staged_=true;
+    }
     RecordStores(const RecordStores &)=delete;
     RecordStores &operator=(const RecordStores &)=delete;
     void st8(std::uint32_t address,std::uint8_t value) {store(address,value);}
@@ -1478,18 +1464,37 @@ public:
     std::uint16_t ld16(std::uint32_t address) {return load<std::uint16_t>(address);}
     std::uint32_t ld32(std::uint32_t address) {return load<std::uint32_t>(address);}
     // Must precede any consumer of the record, including its mesh lookup.
-    void publish() {
-        if(written_.none())return;
-        for(unsigned i=0;i<Bytes;) {
-            if(!written_[i]) {++i;continue;}
-            auto end=i+1;
-            while(end<Bytes && written_[end])++end;
-            copy_to_ram(base_+i,data_.data()+i,end-i);
-            i=end;
-        }
-        written_.reset();
+    void publish() const {
+        if(!staged_)return;
+        copy_to_ram(base_,data_.data(),GapBegin);
+        if constexpr(GapEnd<Bytes)copy_to_ram(base_+GapEnd,data_.data()+GapEnd,Bytes-GapEnd);
     }
 };
+
+inline void write_local_material(Cpu &c,auto &out,unsigned at,unsigned reg) {
+    auto &value=c.r[reg];
+    const auto source=c.r[6].w[0];
+    value.d[0]=out.ld16(source);
+    out.st16(at,std::uint16_t(value.w[0]));
+    value.d[0]=out.ld8(source+14);
+    out.st8(at+2,std::uint8_t(value.w[0]));
+    out.st8(at+3,std::uint8_t(c.r[5].w[0]));
+}
+
+inline void finish_full_record(Cpu &c,auto &out,unsigned at,unsigned reg,unsigned cost) {
+    auto &value=c.r[reg];
+    write_local_material(c,out,at,reg);
+    set32(c.r[13],0u-1);
+    for(unsigned offset:{8u,5u,6u,7u})out.st8(at+offset,255);
+    set32(value,out.ld32(at+4));
+    set32(c.r[12],0u-2);
+    value.d[0]&=c.r[12].d[0];
+    out.st32(at+4,value.w[0]);
+    for(unsigned offset:{12u,9u,10u})out.st8(at+offset,255);
+    c.budget-=cost;
+    out.st8(at+11,255); // original branch delay slot
+    out.publish();
+}
 
 // The full-precision sprite publishes two local corners and atlas bounds.
 // Keep the existing direct 0x161400 entry for the second half.
@@ -1522,17 +1527,7 @@ inline void finish_local_sprite(Cpu &c) { // 0x161400
     upper_uv(28);
     c.f[0]=fp::cvt_w_s(c.f[1]);
     upper_uv(30);
-    r[15].d[0]=out.ld16(r[6].w[0]);out.st16(record+32,std::uint16_t(r[15].w[0]));
-    r[15].d[0]=out.ld8(r[6].w[0]+14);out.st8(record+34,std::uint8_t(r[15].w[0]));
-    out.st8(record+35,std::uint8_t(r[5].w[0]));
-    set32(r[13],0u-1);
-    for(unsigned at:{40u,37u,38u,39u}) out.st8(record+at,255);
-    set32(r[15],out.ld32(record+36));set32(r[12],0u-2);
-    r[15].d[0]&=r[12].d[0];out.st32(record+36,r[15].w[0]);
-    for(unsigned at:{44u,41u,42u}) out.st8(record+at,255);
-    c.budget-=28;
-    out.st8(record+43,255); // original branch delay slot
-    out.publish();
+    finish_full_record(c,out,record+32,15,28);
     (void)world_geometry<0>(record);
 }
 
@@ -1565,17 +1560,7 @@ inline void author_local_quad(Cpu &c) { // 0x161470
     out.st16(record+54,v0);out.st16(record+56,u0);
     const auto v1=uv(14,f[1],true);out.st16(record+58,v1);
     out.st16(record+60,u1);out.st16(record+62,v1);
-    r[14].d[0]=out.ld16(r[6].w[0]);out.st16(record+64,std::uint16_t(r[14].w[0]));
-    r[14].d[0]=out.ld8(r[6].w[0]+14);out.st8(record+66,std::uint8_t(r[14].w[0]));
-    out.st8(record+67,std::uint8_t(r[5].w[0]));
-    set32(r[13],0u-1);
-    for(unsigned at:{72u,69u,70u,71u}) out.st8(record+at,255);
-    set32(r[14],out.ld32(record+68));set32(r[12],0u-2);
-    r[14].d[0]&=r[12].d[0];out.st32(record+68,r[14].w[0]);
-    for(unsigned at:{76u,73u,74u}) out.st8(record+at,255);
-    c.budget-=54;
-    out.st8(record+75,255); // original branch delay slot
-    out.publish();
+    finish_full_record(c,out,record+64,14,54);
     (void)world_geometry<1>(record);
 }
 
@@ -1586,7 +1571,7 @@ inline void author_local_compact_quad(Cpu &c) { // 0x161708
     const auto &f=c.f;
     set32(r[14],ld32(r[4].w[0]+36));
     const auto record=r[14].w[0];
-    RecordStores<0,59> out(record,r[6].w[0]);
+    RecordStores<0,59,49,50> out(record,r[6].w[0]);
     const auto convert=[&](unsigned reg,unsigned scalar) {
         c.f[0]=fp::cvt_w_s(scalar);
         set32(r[reg],c.f[0]);
@@ -1610,9 +1595,7 @@ inline void author_local_compact_quad(Cpu &c) { // 0x161708
     out.st16(record+12,v0);out.st16(record+20,u0);
     const auto v1=uv(15,f[1],true);out.st16(record+22,v1);
     out.st16(record+30,u1);out.st16(record+32,v1);
-    r[15].d[0]=out.ld16(r[6].w[0]);out.st16(record+40,std::uint16_t(r[15].w[0]));
-    r[15].d[0]=out.ld8(r[6].w[0]+14);out.st8(record+42,std::uint8_t(r[15].w[0]));
-    out.st8(record+43,std::uint8_t(r[5].w[0]));
+    write_local_material(c,out,record+40,15);
     out.st16(record+46,0);out.st16(record+44,0);out.st8(record+48,0);
     set32(r[13],0u-1);
     for(unsigned at:{54u,51u,52u,53u}) out.st8(record+at,255);
@@ -1648,15 +1631,13 @@ inline void write_local_compact_pair(Cpu &c,std::uint32_t record,Stores &out) {
         out.st16(record+offset,std::uint16_t(r[15].w[0]));
     };
     uv(0,f[17],false);uv(2,f[18],false);uv(10,f[19],true);uv(12,f[1],true);
-    r[15].d[0]=out.ld16(r[6].w[0]);out.st16(record+20,std::uint16_t(r[15].w[0]));
-    r[15].d[0]=out.ld8(r[6].w[0]+14);out.st8(record+22,std::uint8_t(r[15].w[0]));
-    out.st8(record+23,std::uint8_t(r[5].w[0]));
+    write_local_material(c,out,record+20,15);
 }
 
 inline void author_local_compact_plain_pair(Cpu &c) { // 0x161548
     auto &r=c.r;
     const auto record=local_compact_record<13>(c);
-    RecordStores<0,39> out(record,r[6].w[0]);
+    RecordStores<0,39,29,30> out(record,r[6].w[0]);
     write_local_compact_pair(c,record,out);
     out.st16(record+26,0);out.st16(record+24,0);out.st8(record+28,0);
     set32(r[14],0u-1);
@@ -1681,7 +1662,7 @@ inline void author_local_compact_pair(Cpu &c) { // 0x161628
 inline void finish_local_compact_pair(Cpu &c) { // 0x1616D0
     auto &r=c.r;
     const auto record=r[16].w[0];
-    RecordStores<24,28> out(record);
+    RecordStores<24,28,2,20> out(record);
     out.st8(record+25,0);set32(r[14],0u-1);
     for(unsigned at:{47u,44u,45u,46u}) out.st8(record+at,255);
     r[15].d[0]=out.ld16(record+24)&65534ull;out.st16(record+24,std::uint16_t(r[15].w[0]));

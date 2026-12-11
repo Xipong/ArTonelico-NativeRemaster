@@ -420,7 +420,6 @@ void independent_uv_receipts() {
 void selected_uv_layout() {
     using namespace hip_scene;
     Part part;
-    part.uv=std::make_shared<Part::UvPlans>();
     part.capacity=30;
     auto &mesh=part.meshes.emplace_back();
     auto words=std::make_shared<UvWords>();
@@ -431,7 +430,7 @@ void selected_uv_layout() {
     part.sections.push_back({0,0,2,0,1});
     const auto builds=[&] {
         unsigned count=0;
-        for(const auto &mode:*part.uv)for(const auto &bank:mode)count+=bank.has_value();
+        for(const auto &mode:part.layout->plans)for(const auto &bank:mode)count+=bank.has_value();
         return count;
     };
     unsigned selected=0;
@@ -632,14 +631,23 @@ void check_depth_bucket_quantization() {
         authored->insert(authored->end(),{0u,1u}); // incomplete authored tail
         source->vertices=vertices;source->authored=authored;
         const hip_scene::DepthRow row{word(),word(),word(),word()};
-        hip_scene::OrderedDepthRow projection(source,row);
+        auto from=row;
+        from[3]^=0x80000000u;
+        hip_scene::OrderedDepthRow initial(source,row),pan(source,from,&initial);
+        pan.project();
+        hip_scene::OrderedDepthRow projection(source,row,&pan);
+        require(projection.project()==initial.project(),"camera pan altered exact vertex depths");
         const std::array<std::uint32_t,9> uppers{word(),0u,0x80000000u,1u,0x807fffffu,
             0x7f7fffffu,0xff7fffffu,0x7fffffffu,0xffffffffu};
         for(const auto scale:scales)for(const auto upper:uppers) {
             std::vector<std::pair<unsigned,unsigned>> sorted;
             for(unsigned i=0;i<source->triangles.size();++i) {
                 std::array<std::uint32_t,3> values;
-                for(unsigned j=0;j<3;++j)values[j]=hip_scene::projected_depth(row,(*vertices)[source->triangles[i][j]].local);
+                for(unsigned j=0;j<3;++j) {
+                    const auto v=std::bit_cast<hip_scene::DepthRow>((*vertices)[source->triangles[i][j]].local);
+                    values[j]=fp::mul(row[0],v[0]);
+                    for(unsigned k=1;k<4;++k)values[j]=fp::add(values[j],fp::mul(row[k],v[k]));
+                }
                 const auto minimum=*std::min_element(values.begin(),values.end(),
                     [](auto a,auto b){return fp::key(a)<fp::key(b);});
                 std::uint32_t status=0;
@@ -720,6 +728,22 @@ int main() try {
     at1_scene_lists::model_pass(cpu,entry,0);
     require(cpu.pc==done && cpu.r[29].w[0]==stack,"unloaded range did not return");
     require(draws.empty() && cameras==0,"unloaded range reached model submission");
+
+    // A background/foreground pair enters the sorted pass but has no depth
+    // keys. Preempt the very first skip after the range was normalized.
+    for(unsigned from:{0x1502a0u,0x1502b0u}) {
+        prepare();
+        slice=true;
+        cpu=start(stack,2,0,object(8));
+        auto &pass=at1_model_collection::begin(thread,stack,done,{object(8),2},0);
+        pass.ordinal=from==0x1502a0u ? 1 : 2;
+        at1_scene_lists::model_pass(cpu,from,0);
+        require(cpu.pc==(0x150304|kUnwind) && pass.ordinal==1,"depth scan restarted after its first skip");
+        cpu.budget=0;
+        at1_scene_lists::model_pass(cpu,cpu.pc&~kUnwind,0);
+        require(pass.ordinal==2 && pass.entries.empty() && pass.next_depth==1,
+                "depth scan made no progress across short slices");
+    }
 
     prepare();
     cpu=start(stack,10,38);

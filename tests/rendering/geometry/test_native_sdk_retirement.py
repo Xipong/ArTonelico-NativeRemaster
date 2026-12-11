@@ -1,9 +1,8 @@
 """Execute live HiP source initialization and reject every retired SDK entry."""
 import os
 from pathlib import Path
+from rendering.geometry.geometry_probe import check_sdk
 import re
-import shlex
-import subprocess
 
 import pytest
 
@@ -83,16 +82,4 @@ def test_native_sdk_source_lifecycle(tmp_path):
     raw,elf=os.environ.get('AT1_GENERATED'),os.environ.get('AT1_ELF')
     if not raw or not elf:pytest.skip('requires pinned retail AT1_ELF and raw AT1_GENERATED')
     extract(Path(raw),Path(elf),tmp_path/'native_sdk_oracle.inc')
-    binary=tmp_path/'native-sdk'
-    command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g',
-             '-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-attributes',
-             '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-             '-I'+str(tmp_path),'-I'+str(ROOT/'native'),
-             '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-             str(Path(__file__).with_name('native_sdk_retirement_cpu.cpp')),'-o',str(binary)]
-    build=subprocess.run(command,capture_output=True,text=True,timeout=120)
-    assert build.returncode==0,build.stdout+build.stderr
-    run=subprocess.run([binary,elf],capture_output=True,text=True,timeout=30,
-                       env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-    assert run.returncode==0 and 'PASS native SDK source lifecycle' in run.stdout,run.stdout+run.stderr
-    print(run.stdout,end='')
+    check_sdk(tmp_path, 'native_sdk_retirement', 'PASS native SDK source lifecycle', elf)

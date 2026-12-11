@@ -1,7 +1,7 @@
 // The only old output author in this test is the independently compiled retail
 // oracle. Every candidate draw executes the final production source transform.
 #include "at1_primitive_source.hpp"
-#include <fstream>
+#include "../../fixtures/retail_ee_image.hpp"
 #include <iostream>
 #include <random>
 #include <vector>
@@ -117,10 +117,8 @@ void complete_calls(std::vector<unsigned> expected) {
 }
 }
 int main(int argc,char **argv){try{
-    check(argc==2,"retail ELF required");std::ifstream input(argv[1],std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    auto word=[&](unsigned at){unsigned value{};std::memcpy(&value,elf.data()+at,4);return value;};
-    for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto at=word(28)+32*i;if(word(at)==1)std::copy_n(elf.data()+word(at+4),word(at+16),g_ram+word(at+8));}
+    check(argc==2,"retail ELF required");
+    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
     source_memory_revision::replace_ram(g_ram);
     screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;});
     at1_battle_pointer::primitive_draw_observer=+[](const at1_battle_pointer::PrimitiveDraw &draw){pointers.push_back(draw);};

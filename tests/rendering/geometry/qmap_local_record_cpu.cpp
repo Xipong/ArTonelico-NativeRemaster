@@ -191,6 +191,29 @@ void ordered_callbacks() {
     check(runs>0 && runs<=2,"unrelated device RAM must not prevent coalescing");
 }
 
+void atlas_at_ram_end() {
+    // The full quad ends at its last fog byte. Alignment padding is not
+    // part of the authored record and cannot decide whether UVs are clamped.
+    constexpr auto layout=at1_qmap_records::layouts[1];
+    constexpr unsigned end=kRamSize-layout.bytes,descriptor=asset+64;
+    auto c=seed(end,compact_pose,false);
+    set32(c.r[5],0);
+    st32(slot,descriptor);
+    st8(slot+32,1);
+    st32(descriptor,asset);
+    st16(descriptor+8,0);
+    st32(descriptor+12,50);
+    constexpr std::array<std::uint16_t,7> row{7,8,12,40,44,33,33};
+    copy_to_ram(asset,row.data(),sizeof row);
+    author<1>(c);
+    const auto cell=at1_qmap_atlas::source_cell(slot,end,1);
+    const auto mesh=at1_qmap_atlas::world_geometry<1>(end);
+    check(cell && mesh && at1_qmap_records::atlas_bounds(*mesh,*cell,false)==std::array{8,12,40,44},
+          "exact quad extent lost its atlas clamp");
+    st32(slot+36,end+1);
+    check(!at1_qmap_atlas::source_cell(slot,end+1,1),"truncated quad admitted an atlas cell");
+}
+
 void mirrored_asset() {
     fill(compact_record,0x11);
     auto c=seed(compact_record,compact_pose,false);
@@ -208,6 +231,7 @@ int main() {
     try {
         run<0>();run<1>();run<2>();run<3>();run<4>();
         projected_record();ordered_callbacks();mirrored_asset();
+        atlas_at_ram_end();
     } catch(const std::exception &error) {
         std::fprintf(stderr,"%s\n",error.what());
         return 1;

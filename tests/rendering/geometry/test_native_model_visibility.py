@@ -7,7 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import hashlib
 import os
 import re
-import subprocess
+from rendering.geometry.geometry_probe import ASAN, INCLUDES, RUNTIME, visibility_probe
+from native_fixture_build import NativeProgram, SANITIZERS, WARNINGS, run_native
 
 import pytest
 from native_compilation_fixture import compilation
@@ -101,10 +102,6 @@ def original_model_fixture(tmp_path_factory):
         'original_attachment_forward': span('000B', 0x12eb00, 0x12eb94),
         'original_attachment_angles': span('000B', 0x12eb94, 0x12ec28),
         'original_normalize_vector': span('0090', 0x341d00, 0x341d88),
-        'original_sin_cos': span('0090', 0x341f90, 0x342008),
-        'original_rotate_z': span('0090', 0x342008, 0x3420b0),
-        'original_rotate_x': span('0090', 0x3420b0, 0x342158),
-        'original_rotate_y': span('0090', 0x342158, 0x342200),
         'original_part': span('008E', 0x33b7d0, 0x33b800),
         'original_section': span('008E', 0x33b800, 0x33b888),
         'original_descriptor': span('008E', 0x33b888, 0x33b8d8),
@@ -115,72 +112,60 @@ def original_model_fixture(tmp_path_factory):
     assert clip.endswith(tail)
     parts['original_clip'] = clip[:-len(tail)] + span('008F', 0x33c000, 0x33c018)
     from instrument_authored_effect_units import HIP_REBUILT_SHAPE_UNIT, graph_unit
-    lifecycle = (
+    # Compose each unit once, then cut matched original/native fragments.
+    scopes = (
         ('model_publish', '0013', 0x14f474, 0x14f498, (0x14f498,)),
         ('model_retire', '0013', 0x14fda8, 0x14fdd4, (0x14fdd4, 0x14fdd8, 0x14fe0c)),
         ('field_activation', '0014', 0x153614, 0x153618, (0x153618,)),
         ('battle_activation', '0073', 0x2ce324, 0x2ce328, (0x2ce328,)),
         ('inventory_selection', '0088', 0x3203fc, 0x320434, ()),
         ('model_micro_selection', '008D', 0x3362d4, 0x3362fc, (0x3362fc,)),
+        ('model_bounds', '0014', 0x150698, 0x150948, ()),
+        ('billboard_bounds', '0014', 0x152480, 0x1525b0, ()),
+        ('field_camera_bounds', '0014', 0x153cd8, 0x153d9c, (0x153d9c,)),
+        ('field_fog_bounds', '0015', 0x154180, 0x154250, (0x154250,)),
+        ('model_camera', '0013', 0x14f7c4, 0x14f924, (0x14f924, 0x14fa04)),
+        ('model_appearance', '0013', 0x14fa04, 0x14fb78, (0x14fb78,)),
+        ('field_appearance', '0014', 0x153b24, 0x153c98, (0x153c98,)),
+        ('battle_appearance', '0073', 0x2ceaac, 0x2cec0c, (0x2cec0c,)),
+        ('joint_face', '0013', 0x14f924, 0x14fa04, (0x14fa04,)),
+        ('joint_advance', '0013', 0x14fbf8, 0x14fca4, (0x14fca4,)),
     )
-    for unit in {scope[1] for scope in lifecycle}:
+    for unit in sorted({scope[1] for scope in scopes}):
         filename = f'unit_{unit}.cpp'
         source = transformed[filename].decode() if filename in transformed else raw[unit]
         composed = graph_unit(filename, source)
-        for action, owner, start, end, boundaries in lifecycle:
+        if unit == '0013':
+            generated_joints = composed
+        for action, owner, start, end, boundaries in scopes:
             if owner != unit:
                 continue
             start_label, end_label = f'L_{start:08X}:\n', f'L_{end:08X}:\n'
             stop = ''.join(f'L_{pc:08X}:\n    c.pc={pc:#x}; return;\n' for pc in boundaries)
             for variant, unit_text in (('native', composed), ('original', raw[unit])):
                 parts[f'{variant}_{action}'] = unit_text[unit_text.index(start_label):unit_text.index(end_label)]+stop
-    bounds = (
-        ('model_bounds', '0014', 0x150698, 0x150948),
-        ('billboard_bounds', '0014', 0x152480, 0x1525b0),
-        ('field_camera_bounds', '0014', 0x153cd8, 0x153d9c),
-        ('field_fog_bounds', '0015', 0x154180, 0x154250),
-    )
-    for action, unit, start, end in bounds:
-        filename = f'unit_{unit}.cpp'
-        source = transformed[filename].decode() if filename in transformed else raw[unit]
-        composed = graph_unit(filename, source)
-        start_label, end_label = f'L_{start:08X}:\n', f'L_{end:08X}:\n'
-        stop = f'{end_label}    c.pc={end:#x}; return;\n' if 'field_' in action else ''
-        parts[f'original_{action}'] = span(unit, start, end)+stop
-        parts[f'native_{action}'] = composed[composed.index(start_label):composed.index(end_label)]+stop
     # The source fit routine jumps to its first contributing model outside
     # the reduction's contiguous range. Both paths end at the same camera math.
     parts['original_field_camera_bounds'] += span('0014', 0x153e34, 0x153e64)
-    joint_scopes = (
-        ('face', 0x14f924, 0x14f99c, 0x14fa04),
-        ('advance', 0x14fbf8, 0x14fc78, 0x14fca4),
-    )
-    generated_joints = graph_unit('unit_0013.cpp', transformed['unit_0013.cpp'].decode())
-    for variant,source in (('original',raw['0013']),('native',generated_joints)):
-        first,last='L_0014F7C4:\n','L_0014F924:\n'
-        parts[f'{variant}_model_camera']=source[source.index(first):source.index(last)]+last+(
-            '    c.pc=0x14f924; return;\nL_0014FA04:\n    c.pc=0x14fa04; return;\n')
-    for action,unit,start,end in (
-        ('model_appearance','0013',0x14fa04,0x14fb78),
-        ('field_appearance','0014',0x153b24,0x153c98),
-        ('battle_appearance','0073',0x2ceaac,0x2cec0c),
-    ):
-        filename=f'unit_{unit}.cpp'
-        native=generated_joints if unit=='0013' else graph_unit(
-            filename,transformed[filename].decode() if filename in transformed else raw[unit])
-        first,last=f'L_{start:08X}:\n',f'L_{end:08X}:\n'
-        for variant,source in (('original',raw[unit]),('native',native)):
-            parts[f'{variant}_{action}']=source[source.index(first):source.index(last)]+last+f'    c.pc={end:#x}; return;\n'
-    for action, start, resume, end in joint_scopes:
-        for variant in ('original', 'native'):
-            source = raw['0013'] if variant == 'original' else generated_joints
-            start_label, end_label = f'L_{start:08X}:\n', f'L_{end:08X}:\n'
-            parts[f'{variant}_joint_{action}'] = (source[source.index(start_label):source.index(end_label)] +
-                end_label + f'    c.pc={end:#x}; return;\n')
     generated_attachment = graph_unit('unit_0015.cpp', raw['0015'])
     start = generated_attachment.index('L_001543A8:\n')
     end = generated_attachment.index('L_001546F0:\n', start)
     parts['native_attachment'] = generated_attachment[start:end]
+    blend = (0x33c9d0, 0x33cac0)
+    camera = (0x14f7c4, 0x14f7e0)
+    dispatch = {
+        'original_dynamic_blend': blend,
+        'native_dynamic_blend': blend,
+        'original_animation': (0x3394d8, 0x339810, 0x339880, 0x3398d8, 0x339a50, 0x339bc8, 0x339be8, 0x339db0),
+        'native_attachment': (0x1543a8, 0x154468, 0x1546b4),
+        'native_joint_face': (0x14f924, 0x14f99c),
+        'native_joint_advance': (0x14fbf8, 0x14fc78),
+        'original_model_camera': camera,
+        'native_model_camera': camera,
+        'native_model_bounds': (0x150698, 0x1506e8, 0x15071c),
+    }
+    for pc in dispatch['native_attachment']:
+        assert f'goto L_{pc:08X};' in generated_attachment[:start]
     generated_clip = graph_unit('unit_008F.cpp', raw['008F'])
     for name,start,end in (('native_blend', 0x33cbc0, 0x33cc88),
                            ('native_dynamic_blend', 0x33c9d0, 0x33cbc0)):
@@ -210,41 +195,13 @@ def original_model_fixture(tmp_path_factory):
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         signature = 'Cpu &c'
-        if name in ('original_dynamic_blend','native_dynamic_blend'):
-            signature += ',unsigned entry=0x33c9d0'
-            body = ('switch(entry) {case 0x33c9d0: goto L_0033C9D0; case 0x33cac0: goto L_0033CAC0; '
-                    'default: throw std::runtime_error("unknown dynamic Blend entry"); }\n')+body
-        if name == 'original_animation':
-            signature += ',unsigned entry=0x3394d8'
-            entries = (0x3394d8, 0x339810, 0x339880, 0x3398d8, 0x339a50, 0x339bc8, 0x339be8, 0x339db0)
-            enter = 'switch(entry) { '
-            enter += ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in entries)
-            enter += 'default: throw std::runtime_error("unknown Anime leaf"); }\n'
-            body = enter + body
-        if name == 'native_attachment':
+        if entries := dispatch.get(name):
             signature += ',unsigned entry'
-            entries = (0x1543a8, 0x154468, 0x1546b4)
-            enter = 'switch(entry) { '
-            for pc in entries:
-                assert f'goto L_{pc:08X};' in generated_attachment[:start]
-                enter += f'case {pc:#x}: goto L_{pc:08X}; '
-            body = enter + 'default: throw std::runtime_error("unknown attachment entry"); }\n' + body
-        if name in ('native_joint_face', 'native_joint_advance'):
-            signature += ',unsigned entry'
-            _, start, resume, _ = joint_scopes[name == 'native_joint_advance']
-            body = (f'switch(entry) {{case {start:#x}: goto L_{start:08X}; '
-                    f'case {resume:#x}: goto L_{resume:08X}; '
-                    'default: throw std::runtime_error("unknown joint author entry"); }\n') + body
-        if name in ('original_model_camera','native_model_camera'):
-            signature += ',unsigned entry'
-            body = ('switch(entry) { case 0x14f7c4: goto L_0014F7C4; case 0x14f7e0: goto L_0014F7E0; '
-                    'default: throw std::runtime_error("unknown model camera entry"); }\n')+body
-        if name == 'native_model_bounds':
-            signature += ',unsigned entry'
-            entries = (0x150698, 0x1506e8, 0x15071c)
-            enter = ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in entries)
-            body = ('switch(entry) { '+enter+
-                    'default: throw std::runtime_error("unknown bounds loader entry"); }\n') + body
+            if name.endswith('_dynamic_blend') or name == 'original_animation':
+                signature += f'={entries[0]:#x}'
+            cases = ''.join(f'case {pc:#x}: goto L_{pc:08X}; ' for pc in entries)
+            invalid = f'default: throw std::runtime_error("unknown {name} entry");'
+            body = f'switch(entry) {{ {cases}{invalid} }}\n' + body
         output += f'namespace {name} {{ using namespace ps2; void run({signature}) {{\n{body}}} }}\n'
 
     generated_order = graph_unit(HIP_REBUILT_SHAPE_UNIT, raw['0014'])
@@ -272,111 +229,65 @@ def original_model_fixture(tmp_path_factory):
     sys.path.insert(0, str(ROOT / 'tests'))
     from native_model_shape_extract import write_shape_aot
     write_shape_aot(Path(generated), tmp_path / 'shape_packet_aot.inc')
-    binary = tmp_path / 'model-visibility'
-    compiler = os.environ.get('AT1_VISIBILITY_CXX', 'g++')
-    subprocess.run([compiler, '-std=c++20', '-mavx2', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                    '-Wno-unused-label', '-Wno-deprecated-declarations', '-Wno-misleading-indentation',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    '-I' + str(ROOT / 'upstream/runtime/engine/include'), '-I' + str(tmp_path),
-                    str(ROOT / 'native/at1_widescreen.cpp'),
-                    str(ROOT / 'tests/rendering/geometry/native_model_visibility_cpu.cpp'), '-o', str(binary)], check=True)
-    return binary, elf
+    return visibility_probe(tmp_path, 'model', 'g++'), elf
+
+
+def _run_model(fixture, *args):
+    run_native(*fixture, *args, environment=ASAN, timeout=None)
 
 
 def test_original_model_cull_and_callers(original_model_fixture):
-    binary, elf = original_model_fixture
-    subprocess.run([str(binary), str(elf)], check=True,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    _run_model(original_model_fixture)
+
+
+def _run_assets(fixture, tmp_path, assets, *args):
+    rpk = os.environ.get('AT1_RPK')
+    if not rpk:
+        pytest.skip('set AT1_RPK for retail HiP models')
+    from artonelico_resources import decompress_lzr
+    paths = []
+    with Path(rpk).open('rb') as archive:
+        for name, offset, size, digest in assets:
+            archive.seek(offset)
+            data = archive.read(size)
+            assert hashlib.sha256(data).hexdigest() == digest
+            path = tmp_path / name
+            path.write_bytes(decompress_lzr(data))
+            paths.append(path)
+    _run_model(fixture, *args, *paths)
 
 
 def test_retail_animated_appearance_and_mesh(original_model_fixture, tmp_path):
-    rpk = os.environ.get('AT1_RPK')
-    if not rpk:
-        pytest.skip('set AT1_RPK for the original animated cloud and sky meshes')
-    from artonelico_resources import decompress_lzr
-    binary, elf = original_model_fixture
-    assets = (
+    _run_assets(original_model_fixture, tmp_path, (
         ('holse_cloud_03n_va_uv.bin', 0x4acdd000, 23978, '91cd1b9c1da18b066ebfc4d56f131b68013a1e651ac171efb8493e43a6fd6612'),
         ('nearth_03_uv.bin', 0x4958a000, 36424, 'f1d9c6869f5aa936fc580a2ffe482a54b7b3d542988e7c1c54efcdd92f6d722f'),
-    )
-    paths = []
-    with Path(rpk).open('rb') as archive:
-        for name, offset, size, digest in assets:
-            archive.seek(offset)
-            data = archive.read(size)
-            assert hashlib.sha256(data).hexdigest() == digest
-            path = tmp_path / name
-            path.write_bytes(decompress_lzr(data))
-            paths.append(path)
-    subprocess.run([str(binary), str(elf), '--appearance', *map(str, paths)], check=True,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    ), '--appearance')
 
 
 def test_inventory_grathnode_rebuild(original_model_fixture, tmp_path):
-    rpk = os.environ.get('AT1_RPK')
-    if not rpk:
-        pytest.skip('set AT1_RPK for the four retail Inventory models')
-    from artonelico_resources import decompress_lzr
-    binary, elf = original_model_fixture
-    rows = (
-        ('blue', 1363105792, 3681, '9e2b48c2c8a1a32bf6e3567b827fe5ba12014b7357b6c7f71ec6d172c2c58ac7'),
-        ('green', 1363109888, 3676, 'ceac3a558564f9946c67c7f976a684c075b4d46728dc91cbfaf68e850b3ce526'),
-        ('purple', 1363113984, 3680, 'aabe634a2afe698b48de21f3e415fba8ff6ea6b2b159c748ab721f311cd47d36'),
-        ('red', 1363118080, 3663, 'ef66b377ecd8871ddb3b4f8b66d2fb8abec2cb8c17362b3b7f7a21e11b216f90'),
-    )
-    paths = []
-    with Path(rpk).open('rb') as archive:
-        for color, offset, size, digest in rows:
-            archive.seek(offset)
-            data = archive.read(size)
-            assert hashlib.sha256(data).hexdigest() == digest
-            path = tmp_path / f'{color}.bin'
-            path.write_bytes(decompress_lzr(data))
-            paths.append(path)
-    subprocess.run([str(binary), str(elf), *map(str, paths)], check=True,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-
+    _run_assets(original_model_fixture, tmp_path, (
+        ('blue.bin', 1363105792, 3681, '9e2b48c2c8a1a32bf6e3567b827fe5ba12014b7357b6c7f71ec6d172c2c58ac7'),
+        ('green.bin', 1363109888, 3676, 'ceac3a558564f9946c67c7f976a684c075b4d46728dc91cbfaf68e850b3ce526'),
+        ('purple.bin', 1363113984, 3680, 'aabe634a2afe698b48de21f3e415fba8ff6ea6b2b159c748ab721f311cd47d36'),
+        ('red.bin', 1363118080, 3663, 'ef66b377ecd8871ddb3b4f8b66d2fb8abec2cb8c17362b3b7f7a21e11b216f90'),
+    ))
 
 
 def test_original_auv_material(original_model_fixture, tmp_path):
-    rpk = os.environ.get('AT1_RPK')
-    if not rpk:
-        pytest.skip('set AT1_RPK for the original AUV and HiP model')
-    from artonelico_resources import decompress_lzr
-    binary, elf = original_model_fixture
-    assets = (
+    _run_assets(original_model_fixture, tmp_path, (
         ('uvtest.bin', 0x4d5ef000, 50220, 'ac416ac983c78fc89207fa14a26490bd8e9bc6bc0d61a78c485337400b8e3e5e'),
         ('uvtest.auv', 0x4d5ee800, 35, '75078e38496467cb9683bf3c86813a87cb4d265d445d56c76db98814118d42bc'),
-    )
-    paths = []
-    with Path(rpk).open('rb') as archive:
-        for name, offset, size, digest in assets:
-            archive.seek(offset)
-            data = archive.read(size)
-            assert hashlib.sha256(data).hexdigest() == digest
-            path = tmp_path / name
-            path.write_bytes(decompress_lzr(data))
-            paths.append(path)
-    subprocess.run([str(binary), str(elf), *map(str, paths)], check=True,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-
-def test_native_model_collection_across_resumes(tmp_path):
-    binary = tmp_path / 'native-model-collection'
-    compiler = os.environ.get('AT1_VISIBILITY_CXX', 'g++')
-    subprocess.run([compiler, '-std=c++20', '-mavx2', '-O2', '-Wall', '-Wextra', '-Werror',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    '-I' + str(ROOT / 'upstream/runtime/engine/include'),
-                    str(ROOT / 'tests/rendering/geometry/native_model_collection_cpu.cpp'), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))
+    ))
 
 
-def test_sparse_depth_bucket_order(tmp_path):
-    binary = tmp_path / 'depth-buckets'
-    compiler = os.environ.get('AT1_VISIBILITY_CXX', 'g++')
-    subprocess.run([compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    str(Path(__file__).with_name('depth_buckets_cpu.cpp')), '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+test_native_model_collection_across_resumes = NativeProgram(
+    (Path(__file__).with_name('native_model_collection_cpu.cpp'),), INCLUDES,
+    ('-mavx2', '-O2', *WARNINGS, *SANITIZERS), compiler='g++', compiler_env='AT1_VISIBILITY_CXX',
+    timeout=None,
+).test(environment=ASAN, timeout=None)
+
+
+test_sparse_depth_bucket_order = NativeProgram(
+    (Path(__file__).with_name('depth_buckets_cpu.cpp'),), (RUNTIME,),
+    ('-O2', *WARNINGS, *SANITIZERS), compiler='g++', compiler_env='AT1_VISIBILITY_CXX', timeout=None,
+).test(timeout=None)

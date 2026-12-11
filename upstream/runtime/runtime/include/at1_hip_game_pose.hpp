@@ -99,14 +99,16 @@ template<class T> const T &owner(unsigned at, unsigned bytes) {
 
 // VU's truncation matters on Clip guard planes, where zero is outside.
 // The regular model matrix products can use PC arithmetic.
+inline Word project_lane(const Matrix &m, const Vector &p, unsigned lane, unsigned terms=4) {
+    auto word=fp::mul(bits(m[0][lane]),bits(p[0]));
+    for (unsigned column=1;column<terms;++column)
+        word=fp::add(word,fp::mul(bits(m[column][lane]),bits(p[column])));
+    return word;
+}
 inline Vector project(const Matrix &m, const Vector &p, unsigned terms=4) {
     Vector out{};
-    for (unsigned lane=0;lane<4;++lane) {
-        auto word=fp::mul(bits(m[0][lane]),bits(p[0]));
-        for (unsigned column=1;column<terms;++column)
-            word=fp::add(word,fp::mul(bits(m[column][lane]),bits(p[column])));
-        out[lane]=value(word);
-    }
+    for (unsigned lane=0;lane<4;++lane)
+        out[lane]=value(project_lane(m,p,lane,terms));
     return out;
 }
 inline Matrix clip_product(const Matrix &a, const Matrix &b) {
@@ -1584,18 +1586,23 @@ struct Visibility {
 
     static bool outside(const Bounds &box, const Matrix &matrix, const Vector &min,
                         const Vector &max) {
+        const auto inside=[](Word p,Word low,Word high) {
+            return static_cast<std::int32_t>(fp::sub(p,low))>0 &&
+                   static_cast<std::int32_t>(fp::sub(high,p))>0;
+        };
+        unsigned duplicate=0;
+        for(unsigned axis=0;axis<3;++axis)
+            if(bits(box.high[axis])==bits(box.low[axis]))duplicate|=1u<<axis;
         for (unsigned i=0;i<8;++i) {
-            const auto point=project(matrix,{i&1 ? box.high[0] : box.low[0],
-                i&2 ? box.high[1] : box.low[1], i&4 ? box.high[2] : box.low[2], 1.f});
-            bool inside=true;
-            for (unsigned lane:{0u,1u,3u}) {
-                const auto low=lane==3 ? bits(min[lane]) : fp::mul(bits(min[lane]),bits(point[3]));
-                const auto high=lane==3 ? bits(max[lane]) : fp::mul(bits(max[lane]),bits(point[3]));
-                const auto p=bits(point[lane]);
-                inside&=static_cast<std::int32_t>(fp::sub(p,low))>0 &&
-                    static_cast<std::int32_t>(fp::sub(high,p))>0;
-            }
-            if (inside) return false;
+            if(i&duplicate)continue;
+            const Vector point{i&1 ? box.high[0] : box.low[0], i&2 ? box.high[1] : box.low[1],
+                               i&4 ? box.high[2] : box.low[2], 1.f};
+            const auto w=project_lane(matrix,point,3);
+            if(!inside(w,bits(min[3]),bits(max[3])))continue;
+            const auto visible=[&](unsigned lane) {
+                return inside(project_lane(matrix,point,lane),fp::mul(bits(min[lane]),w),fp::mul(bits(max[lane]),w));
+            };
+            if(visible(0) && visible(1))return false;
         }
         return true;
     }
@@ -1630,7 +1637,11 @@ struct Visibility {
                 result.bounds=next;
             }
             if(recalculate) {
-                const auto model_view=clip_product(camera_matrix,transforms->at(i).world);
+                const auto &world=transforms->at(i).world;
+                Matrix model_view{};
+                for(unsigned column=0;column<4;++column)
+                    for(unsigned lane:{0u,1u,3u})
+                        model_view[column][lane]=value(project_lane(camera_matrix,world[column],lane));
                 result.flag=Word(outside(result.bounds,model_view,lower,upper));
                 result.revision=revision;
             }

@@ -28,11 +28,14 @@ class UvWords {
         std::array<UvWord,2> header;
         std::shared_ptr<const scene_source::WorldGeometry> source;
     };
-    std::vector<Group> groups_;
+    // Ordered sections flush after each group. Keep that common case in the bank.
+    Group first_{};
+    std::vector<Group> rest_;
     unsigned size_{};
     const Group &group_at(unsigned index) const {
         if(index>=size_)throw std::out_of_range("HiP UV input word");
-        return *std::prev(std::upper_bound(groups_.begin(),groups_.end(),index,
+        if(rest_.empty() || index<rest_.front().first)return first_;
+        return *std::prev(std::upper_bound(rest_.begin(),rest_.end(),index,
             [](unsigned at,const Group &entry){return at<entry.first;}));
     }
 public:
@@ -44,7 +47,9 @@ public:
            source->count>(std::numeric_limits<unsigned>::max()-size_-2)/4)
             throw std::logic_error("invalid HiP UV input group");
         const auto next=size_+2+4*source->count;
-        groups_.push_back({size_,{count,attributes},std::move(source)});
+        Group group{size_,{count,attributes},std::move(source)};
+        if(size_)rest_.push_back(std::move(group));
+        else first_=std::move(group);
         size_=next;
     }
     bool ready(unsigned index) const {

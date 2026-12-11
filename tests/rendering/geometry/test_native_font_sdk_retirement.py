@@ -1,9 +1,8 @@
 """Retire closed SDK font/material components and preserve the profiling thread."""
 import os
 from pathlib import Path
+from rendering.geometry.geometry_probe import check_sdk
 import re
-import shlex
-import subprocess
 import sys
 
 import pytest
@@ -63,18 +62,7 @@ def test_native_font_sdk_retirement(tmp_path):
     lines.extend(f'{{{name},0x{pc}u}},' for name,pc in retired)
     lines += ['};','}']
     (tmp_path/'native_font_sdk_oracle.inc').write_text('\n'.join(lines)+'\n')
-    binary=tmp_path/'native-font-sdk'
-    command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g',
-             '-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-attributes',
-             '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-             '-I'+str(tmp_path),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-             str(Path(__file__).with_name('native_font_sdk_retirement_cpu.cpp')),'-o',str(binary)]
-    build=subprocess.run(command,capture_output=True,text=True,timeout=120)
-    assert build.returncode==0,build.stdout+build.stderr
-    run=subprocess.run([binary],capture_output=True,text=True,timeout=45,
-                       env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-    assert run.returncode==0 and 'PASS native font and material SDK retirement' in run.stdout,run.stdout+run.stderr
-    print(run.stdout,end='')
+    check_sdk(tmp_path, 'native_font_sdk_retirement', 'PASS native font and material SDK retirement', timeout=45)
 
 
 @pytest.mark.parametrize('transfer',['call','scheduler'])

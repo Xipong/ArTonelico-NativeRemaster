@@ -2,8 +2,9 @@
 import hashlib
 import os
 from pathlib import Path
+from rendering.geometry.geometry_probe import ASAN, visibility_probe
+from native_fixture_build import run_native
 import re
-import subprocess
 import sys
 
 import pytest
@@ -187,14 +188,5 @@ def test_original_actor_visibility_and_packets(tmp_path):
                    copy_view + '} void run(Cpu &c) {\n' + body + '} }\n')
     (tmp_path / 'actor_visibility_aot.inc').write_text(output)
     assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(generated), elf=elf)
-    binary = tmp_path / 'actor-visibility'
-    compiler = os.environ.get('AT1_VISIBILITY_CXX', os.environ.get('CXX','clang++'))
-    subprocess.run([compiler, '-std=c++20', '-mavx2', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                    '-Wno-unused-label', '-Wno-deprecated-declarations', '-Wno-misleading-indentation',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-                    '-I' + str(ROOT / 'upstream/runtime/engine/include'),
-                    '-I' + str(tmp_path), str(ROOT / 'native/at1_widescreen.cpp'),
-                    str(ROOT / 'tests/rendering/geometry/native_actor_visibility_cpu.cpp'), '-o', str(binary)], check=True)
-    subprocess.run([str(binary), str(elf)], check=True,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    binary = visibility_probe(tmp_path, 'actor', os.environ.get('CXX', 'clang++'))
+    run_native(binary, elf, environment=ASAN, timeout=None)

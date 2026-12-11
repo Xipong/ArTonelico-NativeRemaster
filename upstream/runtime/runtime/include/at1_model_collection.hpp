@@ -82,14 +82,21 @@ class Registry {
         return CollectionPhase::ordered;
     }
 
+    // The map owns stable nodes. All secondary indices are rebuilt on
+    // restore and lose their references before the corresponding erase.
+    using Index=std::map<unsigned,Model *>;
     std::map<unsigned,Model> models;
-    std::map<unsigned,unsigned> common_owners;
-    std::array<std::set<unsigned>,3> indices;
+    Index common_owners;
+    std::array<Index,3> indices;
     std::uint64_t last_lifetime{};
 
-    std::set<unsigned> &index(DrawClass type) { return indices[unsigned(phase(type))]; }
+    Index &index(DrawClass type) { return indices[unsigned(phase(type))]; }
 
 public:
+    Registry()=default;
+    Registry(Registry &&)=default;
+    Registry &operator=(Registry &&)=default;
+
     Model *find(unsigned address) {
         const auto it=models.find(ram_address::offset(address));
         return it==models.end() ? nullptr : &it->second;
@@ -102,14 +109,14 @@ public:
         const auto [it,inserted]=models.try_emplace(address,Model{address,type,program,ready,ready,false,0,0,
             {},0,CameraFacing::scene,0,{},{}});
         if(inserted) {
-            try { index(type).insert(address); }
+            try { index(type).emplace(address,&it->second); }
             catch(...) { models.erase(it); throw; }
             it->second.lifetime=++last_lifetime;
         }
         else {
             auto &model=it->second;
             if(phase(model.type)!=phase(type)) {
-                index(type).insert(address);
+                index(type).emplace(address,&model);
                 index(model.type).erase(address);
             }
             model.type=type;
@@ -134,8 +141,8 @@ public:
         common=ram_address::offset(common);
         if(!model || common<16 || (common&15) || common>kRamSize-832)
             throw std::runtime_error("invalid native model appearance binding");
-        const auto [owner,inserted]=common_owners.try_emplace(common,model->address);
-        if(!inserted && owner->second!=model->address)
+        const auto [owner,inserted]=common_owners.try_emplace(common,model);
+        if(!inserted && owner->second!=model)
             throw std::runtime_error("HiP Common has multiple model owners");
         if(model->common && model->common!=common)common_owners.erase(model->common);
         model->common=common;
@@ -144,8 +151,7 @@ public:
 
     Model *model_for_common(unsigned common) {
         const auto owner=common_owners.find(ram_address::offset(common));
-        if(owner==common_owners.end())return nullptr;
-        return find(owner->second);
+        return owner==common_owners.end() ? nullptr : owner->second;
     }
 
     ModelAppearance *appearance_for(unsigned common) {
@@ -153,14 +159,17 @@ public:
         return nullptr;
     }
 
-    unsigned next(ModelRange range,unsigned ordinal,CollectionPhase phase) const {
+    unsigned next(ModelRange range,unsigned ordinal,CollectionPhase phase,Model **selected=nullptr) const {
         const auto begin=ram_address::offset(range.first);
         const auto &members=indices[unsigned(phase)];
         auto candidate=members.lower_bound(begin+model_stride*ordinal);
         const auto end=begin+model_stride*range.count;
-        while(candidate!=members.end() && *candidate<end) {
-            const auto displacement=*candidate-begin;
-            if(displacement%model_stride==0)return displacement/model_stride;
+        while(candidate!=members.end() && candidate->first<end) {
+            const auto displacement=candidate->first-begin;
+            if(displacement%model_stride==0) {
+                if(selected)*selected=candidate->second;
+                return displacement/model_stride;
+            }
             ++candidate;
         }
         return range.count;
@@ -213,8 +222,12 @@ inline void publish(unsigned address,unsigned type,unsigned program,bool ready=t
 }
 inline bool retire(unsigned address) { return registry.retire(address); }
 inline void prepare_bounds(unsigned address,const Bounds &bounds) {
-    if(!registry.find(address))publish(address,unsigned(DrawClass::foreground),1,false);
-    registry.find(address)->bounds=bounds;
+    auto *model=registry.find(address);
+    if(!model) {
+        publish(address,unsigned(DrawClass::foreground),1,false);
+        model=registry.find(address);
+    }
+    model->bounds=bounds;
 }
 inline const Bounds &bounds_at(unsigned address) {
     if(const auto *model=registry.find(address))return model->bounds;

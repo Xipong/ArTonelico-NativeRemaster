@@ -57,18 +57,14 @@ bool yield_model_camera_setup=false;
 #include "model_visibility_aot.inc"
 namespace ps2 {
 void model_call(Cpu &c, unsigned address) {
-    if (address == 0x151898) return original_matrix::run(c);
-    if (address == 0x14f4bc) return original_cull::run(c);
-    if (address == 0x12e070) return original_angles::run(c);
-    if (address == 0x341ec0) return original_translate::run(c);
-    if (address == 0x341f90) return original_sin_cos::run(c);
-    if (address == 0x342008) return original_rotate_z::run(c);
-    if (address == 0x3420b0) return original_rotate_x::run(c);
-    if (address == 0x342158) return original_rotate_y::run(c);
-    if (address == 0x12ec28) return original_sort::run(c);
-    if (address == 0x341c70) return original_clip_matrix::run(c);
-    if (address == 0x342898) return original_clip_bounds::run(c);
     switch (address) {
+    case 0x151898: return original_matrix::run(c);
+    case 0x14f4bc: return original_cull::run(c);
+    case 0x12e070: return original_angles::run(c);
+    case 0x341ec0: return original_translate::run(c);
+    case 0x12ec28: return original_sort::run(c);
+    case 0x341c70: return original_clip_matrix::run(c);
+    case 0x342898: return original_clip_bounds::run(c);
     case 0x33b9d8: return original_joint_row::run(c);
     case 0x33b9e8: return original_pivot_row::run(c);
     case 0x33b998: return original_clip_row::run(c);

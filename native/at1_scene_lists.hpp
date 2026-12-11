@@ -205,8 +205,8 @@ inline bool advance_depth_clock(Cpu &c,at1_model_collection::Pass &pass,unsigned
 }
 
 inline bool seek_model_phase(Cpu &c,at1_model_collection::Pass &pass,at1_model_collection::CollectionPhase phase,
-                             unsigned cost,unsigned continuation) {
-    const auto target=at1_model_collection::registry.next(pass.models,pass.ordinal,phase);
+                             unsigned cost,unsigned continuation,at1_model_collection::Model **selected=nullptr) {
+    const auto target=at1_model_collection::registry.next(pass.models,pass.ordinal,phase,selected);
     while(pass.ordinal<target) {
         const auto steps=clock_steps(c,target-pass.ordinal,cost);
         pass.ordinal+=steps;
@@ -284,8 +284,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
     case 0x14fea8:
         if(!detail::seek_model_phase(c,*pass,CollectionPhase::background,9,pc))return;
         if(pass->ordinal==pass->models.count) { pc=0x14ff28; continue; }
-        c.budget-=5;
-        c.budget-=2;
+        c.budget-=7;
         if(pass->drew) { pc=0x14feec; continue; }
         detail::model_camera_args(c);
         c.f[14]=fp::ee::mul(c.fcr31,c.f[14],pass->background_factor);
@@ -341,8 +340,7 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
     case 0x14ffe0:
         if(!detail::seek_model_phase(c,*pass,CollectionPhase::foreground,10,pc))return;
         if(pass->ordinal==pass->models.count) { pc=0x150030; continue; }
-        c.budget-=5;
-        c.budget-=5;
+        c.budget-=10;
         if(!detail::draw_unsorted_model(c,*pass,0x150018,depth))return;
         pc=0x150018; continue;
     case 0x150018:
@@ -379,10 +377,11 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         pass->ordinal=0;
         pc=0x150170; continue;
     case 0x150170: {
-        if(!detail::seek_model_phase(c,*pass,CollectionPhase::ordered,11,pc))return;
-        if(pass->ordinal==pass->models.count) { pc=0x1502b0; continue; }
+        Model *selected=nullptr;
+        if(!detail::seek_model_phase(c,*pass,CollectionPhase::ordered,11,pc,&selected))return;
+        if(!selected) { pc=0x1502b0; continue; }
         const auto address=pass->models.address(pass->ordinal);
-        auto &object=*registry.find(address);
+        auto &object=*selected;
         c.budget-=7;
         const auto projection=detail::model_projection(c,address,object.bounds,true);
         object.visible=projection.visible;
@@ -426,13 +425,17 @@ inline void model_pass(Cpu &c,unsigned pc,unsigned depth) {
         }
         pass->ordinal=0;
         c.budget-=4;
-        [[fallthrough]];
+        // The first phase seek can yield before any sorted model. Resume
+        // the key scan itself, never the preceding cursor reset.
+        pc=0x150304;
+        continue;
     }
     case 0x150304:
         while(pass->ordinal<pass->models.count) {
-            if(!detail::seek_model_phase(c,*pass,CollectionPhase::ordered,17,pc))return;
-            if(pass->ordinal==pass->models.count)break;
-            const auto &object=*registry.find(pass->models.address(pass->ordinal));
+            Model *selected=nullptr;
+            if(!detail::seek_model_phase(c,*pass,CollectionPhase::ordered,17,pc,&selected))return;
+            if(!selected)break;
+            const auto &object=*selected;
             c.budget-=13;
             if(object.visible && object.enabled) {
                 const auto offset=fp::ee::sub(c.fcr31,object.depth,pass->far_depth);
