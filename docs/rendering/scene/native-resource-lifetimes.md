@@ -159,8 +159,8 @@ readback требует идентификатор поверхности.
 
 ## Checkpoint
 
-Формат machine state задаёт [`ps2::state::current_version`](../../../upstream/runtime/runtime/include/ps2/state.hpp),
-сейчас v61. Он сохраняет image contents, source keys,
+Версию machine state задаёт [`ps2::state::current_version`](../../../upstream/runtime/runtime/include/ps2/state.hpp).
+Checkpoint сохраняет image contents, source keys,
 палитру, ColorId/DepthId и значения нативных плоскостей. Восстановление
 проверяет размеры, форматы и согласованность общей глубины. Обработчик
 не восстанавливает GS placement или графический массив.
