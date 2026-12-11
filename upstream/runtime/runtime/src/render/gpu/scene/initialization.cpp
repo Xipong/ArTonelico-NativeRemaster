@@ -233,10 +233,13 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
     color.type=local ? At1VkDescriptor_InputAttachment : At1VkDescriptor_StorageImage;
     auto depth=color;
     depth.binding=1;
+    auto raster=depth;
+    raster.binding=2;raster.type=At1VkDescriptor_SampledImage;
     // Ordered and roster pipelines bind the very same live color/raw descriptor.
     // Transfer this handle from roster initialization when local reads are active.
     const auto target=local && g_gpu.paired_roster_inputs ?
-        std::exchange(g_gpu.paired_roster_inputs,nullptr) : make_layout(ctx,{color,depth});
+        std::exchange(g_gpu.paired_roster_inputs,nullptr) :
+        local ? make_layout(ctx,{color,depth}) : make_layout(ctx,{color,depth,raster});
     if (!target) return;
 
     inputs.map_layout=make_raster_layout(ctx,{g_gpu.world_layout,g_gpu.world_camera_layout,target});
@@ -249,6 +252,32 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
     g_gpu.map_ordered_local=local;
     if (g_gpu.covered_field_pl)
         inputs.signed_color=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor);
+}
+
+void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs) {
+    if (!g_native_color_state || !inputs.ordered) return;
+    // CT24 Screen spans only need their live color; they neither sample nor
+    // publish integer depth and do not inherit the World target layout.
+    auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    color.binding=6; color.visibility=At1VkShaderStage_Fragment;
+    color.type=At1VkDescriptor_StorageImage;
+    const auto target=make_layout(ctx,{color});
+    if (!target) return;
+    inputs.sprite_layout=make_raster_layout(ctx,{g_gpu.render_layout,target});
+    if (!inputs.sprite_layout) {
+        at1VkDescriptorSetLayoutRelease(target);
+        return;
+    }
+    g_gpu.sprite_ordered_layout=target;
+}
+
+void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use) {
+    if (!inputs.sprite_layout) return;
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    fragment.module=inputs.ordered;fragment.entryPoint=sv("fs_ct24_ordered");
+    auto desc=raster_descriptor(inputs.sprite_layout,"vs_ct24_sprite",{&screen_stream,1},fragment,nullptr);
+    desc.label=sv("native CT24 ordered sprite span");
+    g_gpu.sprite_ordered_pipeline=raster_material(desc,{},use);
 }
 
 void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
@@ -304,8 +333,8 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
         fragment.entryPoint=sv(local ? "fs_map_local_stock" : "fs_map_ordered_stock");
         auto &stock=field ? g_gpu.field_feedback_stock : unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
         stock=raster_material(desc,parameters,use);
-        if (local && unlit) {
-            fragment.entryPoint=sv("fs_map_local_repeat_over");
+        if (unlit) {
+            fragment.entryPoint=sv(local ? "fs_map_local_repeat_over" : "fs_map_ordered_repeat_over");
             g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,use);
         }
         if(!local && field) {

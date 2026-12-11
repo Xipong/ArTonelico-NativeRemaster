@@ -70,8 +70,10 @@ def prepare(root: Path, archives: Path) -> None:
     (archives / 'partial').mkdir(parents=True, exist_ok=True)
     # Reinstall downloads the explicitly requested runtime even when the runner
     # already has it. Missing dependency packages are downloaded by APT as usual.
+    # A runner can contain newer packages than its archive. Permit those older
+    # downloads for this isolated extraction without downgrading the host.
     apt_install(['-o', f'Dir::Cache::archives={archives}',
-                 '--no-install-recommends', '--download-only', '--reinstall', '-y',
+                 '--no-install-recommends', '--download-only', '--allow-downgrades', '--reinstall', '-y',
                  'install', *PACKAGES])
     packages = sorted(archives.glob('*.deb'))
     if not packages:

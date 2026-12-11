@@ -112,7 +112,7 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         material.source==pc_material::Factor::one && material.destination==pc_material::Factor::inverse_source_alpha;
     const WorldMaterialPlan &plan=plan_for();
     if (repeat && material.operation==Operation::add && can_share_paired_roster(depth)) {
-        if (const auto targets=target.bind_ordered_feedback(color)) {
+        if (const auto targets=target.bind_ordered_feedback(color,floating)) {
             prepare_vertices();
             if (!prepare_local_roster(paint,node,pose,bindings,plan,PairedMaterial::coverage)) return false;
             pass.audit_object(node,depth,material,&paint,paint.count,instances,"ordered_coverage_paired");

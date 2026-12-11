@@ -115,8 +115,10 @@ public:
     // Publish the final depth once when that run hands off to another owner.
     // The caller certifies an exact Z16 pair before starting the run, so an
     // unchanged raw sample also restores the original floating-point value.
-    void sync_raster_depth(At1VkEncoder encoder,At1VkTexture raw,At1VkTexture floating,
-                           scene_snapshot_batch::Rect box,CachedGroup &cache) {
+    void sync_raster_depth_regions(At1VkEncoder encoder,At1VkTexture raw,At1VkTexture floating,
+                                   std::span<const scene_snapshot_batch::Rect> regions,CachedGroup &cache) {
+        scene_snapshot_batch::Rect box{};
+        for(const auto region:regions)box=scene_snapshot_batch::unite(box,region);
         if(!box.area())return;
         if(!device_ || !build_depth_import())throw std::runtime_error("Native interlock depth publication unavailable");
         if(!cache.group || cache.layout!=depth_import_layout_ || cache.source!=raw) {
@@ -137,9 +139,21 @@ public:
         At1VkRenderDrawState state{};
         state.pipeline=depth_import_pipeline_;state.setPipeline=true;
         state.setMask=1;state.sets[0].set=cache.group;
-        state.setScissor=true;state.scissor[0]=box.x;state.scissor[1]=box.y;state.scissor[2]=box.w;state.scissor[3]=box.h;
-        at1VkRenderPassDrawWithState(pass,&state,3,1,0,0);
+        state.setScissor=true;
+        // The attachment scope covers the run, but only admitted write
+        // regions fetch R32 and export D32. Gaps retain their original bits.
+        for(const auto region:regions) {
+            if(!region.area())continue;
+            state.scissor[0]=region.x;state.scissor[1]=region.y;
+            state.scissor[2]=region.w;state.scissor[3]=region.h;
+            at1VkRenderPassDrawWithState(pass,&state,3,1,0,0);
+            state.setPipeline=false;state.setMask=0;
+        }
         at1VkRenderPassEnd(pass);
+    }
+    void sync_raster_depth(At1VkEncoder encoder,At1VkTexture raw,At1VkTexture floating,
+                           scene_snapshot_batch::Rect box,CachedGroup &cache) {
+        sync_raster_depth_regions(encoder,raw,floating,{&box,1},cache);
     }
     // Authored HSE/model depth is separate from the exact-Z owner. Each
     // invocation alone owns its exact destination cell; in-place loads never

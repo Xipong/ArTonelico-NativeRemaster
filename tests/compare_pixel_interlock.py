@@ -28,6 +28,8 @@ PIXEL_CASES = (
     'native-pc-field-local-feedback', 'native-pc-rectangle-feedback',
     'native-pc-depth-domain', 'native-pc-transitions',
     'native-interlock-depth-publication',
+    'native-ct24-sprite-interlock',
+    'native-source-seed-receipt',
 )
 CAP_KEYS = {'device_type', 'vendor_id', 'device_id', 'api_version', 'interlock',
             'local_read', 'map_pipeline', 'field_pipeline', 'screen_pipeline'}

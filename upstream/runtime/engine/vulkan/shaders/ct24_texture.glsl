@@ -40,10 +40,16 @@ ivec4 ct24_sprite_rgba() {
     else texel=decoded_tap(point_cell(a),0u,textureSize(decoded_tex,0));
     return clamp((ivec4(texel)*tint)>>7,ivec4(0),ivec4(255));
 }
-vec4 ct24_over(ivec4 rgba,vec3 destination) {
+vec3 ct24_blend_rgb(ivec3 source_term,int destination_factor,vec3 destination) {
     ivec3 previous=ivec3(roundEven(destination*255.0));
-    ivec3 rgb=(((rgba.rgb-previous)*rgba.a)>>7)+previous;
-    return vec4(vec3(clamp(rgb,ivec3(0),ivec3(255))),float(rgba.a))/255.0;
+    ivec3 rgb=(source_term+previous*destination_factor)>>7;
+    return vec3(clamp(rgb,ivec3(0),ivec3(255)))/255.0;
+}
+vec4 ct24_over(ivec4 rgba,vec3 destination) {
+    // Folding the integer destination addend into the numerator preserves
+    // the signed floor while allowing ordered sprites to prepare source work
+    // before acquiring the pixel interlock.
+    return vec4(ct24_blend_rgb(rgba.rgb*rgba.a,128-rgba.a,destination),float(rgba.a)/255.0);
 }
 vec4 ct24_source(ivec4 rgba,uint mode) {
     if(mode==5u&&rgba.a==0) discard;

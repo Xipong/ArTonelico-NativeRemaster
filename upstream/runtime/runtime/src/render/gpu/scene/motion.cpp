@@ -199,6 +199,9 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {
     seed->content_key=owner && owner==g.source_paint.scene.lock() ? g.source_paint.content : 0;
     replay.source_depth_initialized=role==SeedRole::color_continuation;
     replay.seed=std::move(seed);
+    LV.applied_raster={enc,g,&replay,0};
+    LV.applied_raster.captured_seed=replay.seed.get();
+    LV.applied_raster.seed_revision=replay.seed->revision;
     return true;
 }
 

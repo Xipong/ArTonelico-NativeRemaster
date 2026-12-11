@@ -27,6 +27,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     using Box=scene_snapshot_batch::Rect;
     const auto &clip=node.scissor;
     const Box full{clip[0],clip[1],clip[2],clip[3]};
+    std::optional<Box> rigid_footprint;
     const scene_source::Matrix *triangle_chart=nullptr;
     if (rigid_unlit && !particle && !state.parameters[2] && !state.floor_info[0] &&
         (state.xy_kind[3]==0.f || state.xy_kind[3]==2.f)) {
@@ -44,7 +45,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
             triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
             if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
-                const auto bounds=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
+                rigid_footprint=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
+                const auto &bounds=*rigid_footprint;
                 if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
                         *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";
             }
@@ -229,7 +231,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto feedback_pipeline=field_feedback_material ? g_gpu.field_feedback_ordered :
         !map_feedback_material ? nullptr : unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
     const bool interlock_color_only=field_color_feedback && !g_gpu.field_ordered_read_only;
-    const auto ordered_targets=((feedback_pipeline && ordered_depth) || interlock_color_only) ? target.bind_ordered_feedback(color) : nullptr;
+    const auto ordered_targets=((feedback_pipeline && ordered_depth) || interlock_color_only) ? target.bind_ordered_feedback(color,depth_view) : nullptr;
     const auto field_input=field_color_feedback && !interlock_color_only ? target.bind_field_color(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets && !field_input;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
@@ -351,7 +353,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
                 : pc.premultiply==pc_material::Premultiply::none) &&
             repeat_modulate_material(*node.material,pc) &&
-            (attachments.local_inputs=target.bind_ordered_feedback(color));
+            (attachments.local_inputs=target.bind_ordered_feedback(color,depth_view));
         if (paired_depth) attachments.exact=z.integer;
         if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
         using Factor=pc_material::Factor;
@@ -483,6 +485,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
     if (ordered_targets || field_input) {
+        // The visibility proof already projected rigid HiP bounds. Reuse it
+        // for R32 publication; other paths use their conservative write chart.
+        // The authored scissor and fragment derivatives stay unchanged.
+        if(ordered_targets && !g_gpu.map_ordered_local && !interlock_color_only)
+            paint.bounds=rigid_footprint ? *rigid_footprint : write_bounds();
         bool hit=false;
         paint.material=transient_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         world_pass.binding_audit.record(hit);
@@ -511,10 +518,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const auto stock_pipeline=field_feedback_material ? g_gpu.field_feedback_stock :
             unlit_model ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
         const bool stock=stock_pipeline && routes.stock_level_zero;
-        const bool repeat_over=g_gpu.map_ordered_local && stock && routes.repeat_over && unlit_model && !node.sampled_surface &&
+        const bool repeat_over=g_gpu.unlit_ordered_repeat_over && stock && routes.repeat_over && unlit_model && !node.sampled_surface &&
             node.sampled_texture()==node.material->texture;
         acquire_raw_depth();
-        const bool roster=repeat_over && routes.repeat_roster && can_share_paired_roster(depth);
+        const bool roster=g_gpu.map_ordered_local && repeat_over && routes.repeat_roster && can_share_paired_roster(depth);
         if (roster) {
             prepare_vertices();
             if (!prepare_local_roster(paint,node,uniform,uploads.materials,pc_plan,PairedMaterial::signed_over))
@@ -526,7 +533,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,paint.count,1,
-            field_feedback_material ? "field_ordered_feedback" : roster ? "map_ordered_paired" : repeat_over ? "map_ordered_local_repeat_over" : stock ?
+            field_feedback_material ? "field_ordered_feedback" : roster ? "map_ordered_paired" : repeat_over ?
+                (g_gpu.map_ordered_local ? "map_ordered_local_repeat_over" : "map_ordered_interlock_repeat_over") : stock ?
                 "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
         if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint,roster)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);

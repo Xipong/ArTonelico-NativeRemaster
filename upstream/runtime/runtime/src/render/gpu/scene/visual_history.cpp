@@ -41,8 +41,8 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         bool transient,bool ordered) {
     // Interlock never allocates per-shape samples or loops over a fold stack.
     // One contiguous run can share its read-only D32 and publish depth once.
-    // Keep the density proof below so a sparse union does not inflate that
-    // publication. Intervening scene commands still end the run.
+    // Keep a bounded set of publication regions instead of a fold rectangle.
+    // Intervening scene commands still end the run.
     const unsigned max_stack=ordered ? std::numeric_limits<unsigned>::max() : transient ? field_batch_max : 128;
     const auto max_samples=ordered ? std::numeric_limits<std::uint64_t>::max() : field_sample_bytes/8;
     std::vector<HeldFieldWave> waves;
@@ -55,6 +55,7 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         }
         run.clear();
         HeldFieldWave::Box bounds{}, accepted{};
+        scene_snapshot_batch::DisjointRects publication;
         std::uint64_t pixels=0, accepted_pixels=0;
         unsigned members=0;
         for (unsigned j=0;j<max_stack && i+j<actions.size();++j) {
@@ -62,17 +63,23 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
             if (!next) break;
             const auto box=sampled[n+j];
             if (!box.area() || box.area()>max_samples-pixels || !admitted[n+j]) break;
+            if (ordered) {
+                auto next=publication;
+                next.include(box);
+                // Including a ninth separate cluster can collapse the bounded
+                // region set. Split before that collapse expands depth work
+                // beyond the admitted raster area. Every accepted prefix is
+                // usable, including a single draw, so no suffix is rescanned.
+                if (next.area()>pixels+box.area()) break;
+                publication=next;
+            }
             run.push_back(box);
             pixels+=box.area(); bounds=scene_snapshot_batch::unite(bounds,box);
             // Do not make a large resolve pass for a sparse union or scan
             // substantially more shape entries than the gather rasterizes.
-            if (j>=3 && bounds.area()<=pixels && bounds.area()*(j+1)<=pixels*8) {
+            if (ordered || (j>=3 && bounds.area()<=pixels && bounds.area()*(j+1)<=pixels*8)) {
                 members=j+1; accepted_pixels=pixels; accepted=bounds;
             }
-            // A sparse suffix may never satisfy the publication-density proof.
-            // Bound rejected lookahead so advancing one draw cannot repeatedly
-            // rescan the entire tape; accepted dense runs remain unlimited.
-            if(ordered && j+1-members>=128)break;
         }
         if (!members) { ++i; ++n; continue; }
         auto &dest=ordered || transient || waves.empty() || accepted_pixels>max_samples-waves.back().pixels
@@ -499,7 +506,7 @@ void OwnedScene::prepare_source() const {
     }
     auto candidate=source_raster ? source_raster->plan : std::make_shared<Geometry>();
     if (source_raster) {
-        candidate->bounds.clear();candidate->local_sprite_spans.clear();
+        candidate->bounds.clear();candidate->local_sprite_spans.clear();candidate->ordered_sprite_spans.clear();
         candidate->screen_writes={};candidate->bounded_writers=true;
         candidate->metadata.reset();candidate->metadata_words.reset();
     }
@@ -642,24 +649,40 @@ void OwnedScene::prepare_source() const {
         });
         candidate->zero_depth_sprite_end=std::size_t(first_other-actions.begin());
         // A mixed scene can have a complete HUD sprite stack after World.
-        // Opaque and cutout sprites in the span use the same input-attachment
-        // program as its fractional readers and preserve their ordering.
-        for (std::size_t i=0,n=0;i<actions.size();) {
-            const auto first=i;
-            scene_snapshot_batch::Rect area{};
-            bool reads=false;
-            for (;i<actions.size();++i,++n) {
-                const auto *draw=std::get_if<Draw>(&actions[i]);
-                if (!draw || !(draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) || draw->self_source || !draw->texture ||
-                    (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
-                if (const auto box=candidate->bounds[n];box.area()) {
-                    area=scene_snapshot_batch::unite(area,box);
-                    reads|=draw->destination;
+        // Opaque, cutout and additive sprites keep their place among the
+        // fractional readers. Both in-place routes use the same source and
+        // per-draw destination admission; storage owns only RGB, never Z.
+        const auto plan_sprites=[&](auto &spans,bool storage) {
+            for (std::size_t i=0,n=0;i<actions.size();) {
+                const auto first=i;
+                scene_snapshot_batch::Rect area{};
+                bool reads=false;
+                for (;i<actions.size();++i,++n) {
+                    const auto *draw=std::get_if<Draw>(&actions[i]);
+                    if (!draw || !(draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) || draw->self_source || !draw->texture ||
+                        (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
+                    if (storage) {
+                        const auto &look=draw->run.look;
+                        const auto mode=setup_for(*draw)[51];
+                        if (!look.ct24_sprite || look.ct24_depth_sprite || look.zwrite || look.ztest || look.two_pass ||
+                            look.sloped_depth || look.hardware_z || look.live_exact_depth || look.reads_fork_alpha ||
+                            !look.native_compose || look.mask!=7) break;
+                        if (mode==3) {
+                            if (!look.blend || look.src!=kOne || look.dst!=kOne || look.op) break;
+                        } else if ((mode!=0 && mode!=2 && mode!=5) ||
+                                   (look.blend && (look.src!=kOne || look.dst!=kZero || look.op))) break;
+                    }
+                    if (const auto box=candidate->bounds[n];box.area()) {
+                        area=scene_snapshot_batch::unite(area,box);
+                        reads|=draw->destination;
+                    }
                 }
+                if (reads)spans.push_back({first,i,area});
+                if (i<actions.size()) { n+=std::holds_alternative<Draw>(actions[i]);++i; }
             }
-            if (reads)candidate->local_sprite_spans.push_back({first,i,area});
-            if (i<actions.size()) { n+=std::holds_alternative<Draw>(actions[i]);++i; }
-        }
+        };
+        plan_sprites(candidate->local_sprite_spans,false);
+        plan_sprites(candidate->ordered_sprite_spans,true);
         if(!source_raster && !candidate->fields.empty()) {
             // Only a frozen Screen prefix can precede a later pose. A field
             // wave spanning that frontier still needs its gathered fragments

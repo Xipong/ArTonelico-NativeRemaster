@@ -13,7 +13,9 @@ struct RasterCommand {
     At1VkDescriptorSet material{};
     std::uint32_t vertices{};
     const RasterPipelines *prepared{};
-    At1VkDescriptorSet local_color{};
+    // The prepared pipeline may use storage feedback instead of a local
+    // input attachment. Both contracts bind the pass's color view in set 1.
+    At1VkDescriptorSet color_input{};
     std::span<const scene_snapshot_batch::Rect> regions{};
     bool clipped{};
 };
@@ -50,7 +52,7 @@ public:
     RasterRecorded record(const RasterCommand &command) {
         RasterRecorded result;
         commands_.binding(0,command.material);
-        if (command.local_color) commands_.binding(1,command.local_color);
+        if (command.color_input) commands_.binding(1,command.color_input);
         if (!command.clipped) commands_.scissor(command.run.scissor);
         const auto emit=[&](At1VkRenderPipeline pipeline,const Look &look,bool depth_only,
                             std::uint32_t first,std::uint32_t count) {
@@ -74,7 +76,7 @@ public:
                                 WorldPath::none,command.prepared);
         } else {
             const auto pipeline=command.prepared ? command.prepared->color :
-                pipeline_for(command.look,false,WorldPath::none,command.local_color!=nullptr);
+                pipeline_for(command.look,false,WorldPath::none,command.color_input!=nullptr);
             emit(pipeline,command.look,false,command.run.first_vertex,command.vertices);
         }
         return result;

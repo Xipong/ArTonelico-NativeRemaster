@@ -24,7 +24,11 @@ impl DepthAttachment<'_> {
         let stage = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
         let read = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ;
         if readonly {
-            image_access(stage, read, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
+            let sampled = self.view.usage & At1VkTextureUsage_TextureBinding != 0;
+            image_access(stage | if sampled { vk::PipelineStageFlags2::FRAGMENT_SHADER }
+                         else { vk::PipelineStageFlags2::empty() },
+                         read | if sampled { vk::AccessFlags2::SHADER_SAMPLED_READ }
+                         else { vk::AccessFlags2::empty() }, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
         } else {
             image_access(stage, read | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
                 vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
@@ -187,18 +191,31 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     });
     let views = colors.iter().flatten().map(|color| (color.view, At1VkTextureUsage_ColorAttachment))
         .chain(depth.iter().map(|attachment| (attachment.view, At1VkTextureUsage_DepthStencilAttachment)));
+    let field_samples = (!desc.fieldSamples.is_null()).then(|| ref_handle::<Buffer, _>(desc.fieldSamples));
+    let ordered_images = [desc.orderedColor, desc.orderedDepth]
+        .map(|h| (!h.is_null()).then(|| ref_handle::<Texture, _>(h)));
     let mut extent = if let Some((view, _)) = views.clone().next() {
         vk::Extent2D { width: view.size.width, height: view.size.height }
     } else {
-        // Storage-only field capture rasterizes in scene coordinates. No
-        // attachment contributes an extent or needs an image dependency.
-        let [x, y, width, height] = desc.renderArea;
+        // A color-only ordered shader owns its storage image directly. Use
+        // that full chart for the viewport even when renderArea is bounded;
+        // no otherwise-unused D32 attachment needs to enter its dependency.
+        let (width, height) = if let Some(color) = ordered_images[0] {
+            (color.size.width, color.size.height)
+        } else {
+            // Buffer-only Field capture supplies its full scene extent.
+            let [x, y, width, height] = desc.renderArea;
+            if field_samples.is_none() || x != 0 || y != 0 {
+                render_error(&encoder.device, locked, "Missing attachmentless raster extent");
+                return ptr::null_mut();
+            }
+            (width, height)
+        };
         let limits = &encoder.device.adapter.properties.limits;
-        if desc.fieldSamples.is_null() || desc.colorAttachmentCount != 0
-            || x != 0 || y != 0 || width == 0 || height == 0
+        if desc.colorAttachmentCount != 0 || width == 0 || height == 0
             || width > limits.max_framebuffer_width || height > limits.max_framebuffer_height
         {
-            render_error(&encoder.device, locked, "Invalid attachmentless field raster extent");
+            render_error(&encoder.device, locked, "Invalid attachmentless raster extent");
             return ptr::null_mut();
         }
         vk::Extent2D { width, height }
@@ -225,13 +242,12 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
         render_error(&encoder.device, locked, "Invalid native render area");
         return ptr::null_mut();
     };
-    let field_samples = (!desc.fieldSamples.is_null()).then(|| ref_handle::<Buffer, _>(desc.fieldSamples));
-    let ordered_images = [desc.orderedColor, desc.orderedDepth]
-        .map(|h| (!h.is_null()).then(|| ref_handle::<Texture, _>(h)));
     if field_samples.as_ref().is_some_and(|b| !same_device(&encoder.device, &b.device)
         || b.usage & At1VkBufferUsage_Storage == 0)
         || ordered_images.iter().flatten().any(|i| !same_device(&encoder.device, &i.device)
-            || i.usage & At1VkTextureUsage_StorageBinding == 0 || views.clone().any(|(v, _)| ptr::eq(*i, v)))
+            || i.usage & At1VkTextureUsage_StorageBinding == 0 || i.mip_count != 1 || i.layers() != 1
+            || i.size.width < extent.width || i.size.height < extent.height
+            || views.clone().any(|(v, _)| ptr::eq(*i, v)))
         || ordered_images[0].zip(ordered_images[1]).is_some_and(|(a,b)| ptr::eq(a,b))
     {
         render_error(&encoder.device, locked, "Invalid field or ordered map output");

@@ -86,7 +86,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::optional<std::array<std::uint8_t,3>> opening_rgb;
         std::size_t black_clear_prefix{};
         struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
-        std::vector<SpriteSpan> local_sprite_spans;
+        std::vector<SpriteSpan> local_sprite_spans,ordered_sprite_spans;
         bool bounded_writers{true},pixel_local_screen{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
@@ -623,7 +623,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     scene_snapshot_batch::DisjointRects screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr,SourcePaint *source_paint=nullptr,
-        RasterStats *stats=nullptr) const;
+        RasterStats *stats=nullptr,bool source_seed_current=false) const;
 
 };
 

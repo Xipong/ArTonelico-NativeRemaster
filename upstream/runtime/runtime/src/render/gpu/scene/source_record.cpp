@@ -485,8 +485,15 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 op.g->depth_owner->backdrop_depth_clear=false;
         }
         if (LV.applied_raster.surface && op.kind!=LOp::VisualResolve && op.kind!=LOp::Absorbed) {
+            // These operations only append/publish retained work or upload
+            // UV operands. They do not disturb a captured physical seed.
+            const bool seeded=LV.applied_raster.captured_seed;
+            const bool seed_marker=seeded && (op.kind==LOp::WorldUv || op.kind==LOp::SceneSeal);
+            const bool seed_world=seeded && op.g==LV.applied_raster.surface &&
+                op.kind==LOp::World && owns_motion_prefix(op);
             const bool logical_clear=op.kind==LOp::Draw && op.motion_clear && !LV.applied_raster.scene;
-            if (op.g!=LV.applied_raster.surface || (!logical_clear && !retains_raster_draw(op)))
+            if (!seed_marker && !seed_world &&
+                (op.g!=LV.applied_raster.surface || (!logical_clear && !retains_raster_draw(op))))
                 LV.applied_raster={};
         }
         const auto resolve=[&](Gen *surface) {
@@ -567,6 +574,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if (!share) close_world();
             if (op.motion_marked) motion_prefix_before_draw(enc,op,true,close_world);
             check_world();
+            // Prefix capture above can establish a receipt after the op's
+            // entry check. This authored call now writes the actual planes.
+            LV.applied_raster={};
             LV.encoded_work=true;
             depth.before(enc);
             const auto shared=share ? world_pass.open_effects(enc,op.g->color,owner.integer,op.g->depth,authored_depth) : nullptr;
@@ -721,6 +731,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // or appending retained ink leaves the backdrop and shared Z
                 // intact until an actual reader materializes the composition.
                 resolve(&surface);
+                LV.applied_raster={};
                 surface.backdrop_pixels={};
             }
 
@@ -1042,6 +1053,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     resolve_depth(&g);
             }
             if (op.motion_marked) motion_prefix_before_draw(enc,op,true);
+            // A newly captured seed is about to be consumed by this physical
+            // draw, rather than left untouched for deferred materialization.
+            LV.applied_raster={};
             if (!run_count && (op.clear || op.clear_color || op.clear_depth || op.initialize_replaced_color)) {
                 std::array<At1VkRenderPassColorAttachment,2> colors{
                     AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};

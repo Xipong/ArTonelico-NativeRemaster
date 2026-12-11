@@ -192,7 +192,8 @@ const char *stock_fragment(std::string_view entry) {
 
 bool optional_interlock_program(std::string_view fragment) {
     return fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
-        fragment=="fs_map_ordered_read_only" || fragment=="fs_field_ordered";
+        fragment=="fs_map_ordered_repeat_over" || fragment=="fs_map_ordered_read_only" ||
+        fragment=="fs_field_ordered" || fragment=="fs_ct24_ordered";
 }
 
 At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,

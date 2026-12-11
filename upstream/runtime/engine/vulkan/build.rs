@@ -291,22 +291,30 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("raster_covered_field.frag", STOCK),
     ]),
     ("RasterMapOrdered", &[
+        shader("fs_ct24_ordered", "ct24_ordered.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (1, 6, "STORAGE_IMAGE"),
+        ]),
         shader("fs_field_ordered", "raster_field_ordered.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (2, 9, "STORAGE_IMAGE"),
-            (2, 10, "STORAGE_IMAGE"),
+            (2, 10, "STORAGE_IMAGE"), (2, 11, "SAMPLED_IMAGE"),
         ]),
         shader("fs_map_ordered", "raster_map_ordered.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
         ]),
         shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
         ]).from_source("raster_map_ordered.frag", STOCK),
+        shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
+        ]).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),
         shader("fs_map_ordered_read_only", "raster_map_ordered_read_only.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
         ]).from_source("raster_map_ordered.frag", &[STOCK_LOD, "AT1_MAP_READ_ONLY_DEPTH"]),
     ]),
     ("RasterMapLocal", &[
@@ -494,7 +502,7 @@ fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
         i += count;
     }
     assert_eq!(entry_points, 1, "expected exactly one entry point: {}", entry.file);
-    if matches!(entry.source, "raster_map_ordered.frag" | "raster_field_ordered.frag") {
+    if matches!(entry.source, "raster_map_ordered.frag" | "raster_field_ordered.frag" | "ct24_ordered.frag") {
         // Keep this compiler contract independent of inlining/DCE choices.
         // No late depth export or invocation termination may reintroduce the
         // historical mixed storage-interlock/depth-export program shape.

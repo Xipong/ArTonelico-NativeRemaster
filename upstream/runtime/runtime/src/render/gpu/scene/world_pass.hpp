@@ -394,7 +394,9 @@ class SceneRenderPass {
     WorldFieldScratch field_scratch_;
     std::array<At1VkTexture,3> views_{};
     scene_snapshot_batch::Rect render_area_{};
-    scene_snapshot_batch::Rect interlock_depth_bounds_{};
+    scene_snapshot_batch::DisjointRects interlock_depth_regions_;
+    At1VkEncoder interlock_depth_encoder_{};
+    std::array<At1VkTexture,2> interlock_depth_views_{};
     NativeDepthSync::CachedGroup interlock_depth_input_;
     bool contains_world_{},contains_effects_{},traced_visible_on_cpu_{};
     scene_snapshot_batch::AttachmentSnapshot<At1VkEncoder,At1VkTexture> color_snapshot_,exact_snapshot_;
@@ -451,15 +453,22 @@ class SceneRenderPass {
         return indirect_upload_->append(bytes,sizeof(WorldIndirectBlock),write);
     }
 
-    void end_pass(unsigned reasons=world_split_order) {
-        if (!pass_) return;
-        if (draw_audit_) draw_audit_->frontier(reasons);
-        at1VkRenderPassEnd(std::exchange(pass_,nullptr));
-        if(interlock_depth_bounds_.area()) {
-            native_depth_sync.sync_raster_depth(pass_encoder_,views_[1],views_[2],interlock_depth_bounds_,interlock_depth_input_);
-            interlock_depth_bounds_={};
-            ++pass_count;++draw_count;
+    void publish_interlock_depth() {
+        const auto regions=interlock_depth_regions_.parts();
+        if(regions.empty())return;
+        native_depth_sync.sync_raster_depth_regions(interlock_depth_encoder_,interlock_depth_views_[0],
+            interlock_depth_views_[1],regions,interlock_depth_input_);
+        ++pass_count;draw_count+=static_cast<unsigned>(regions.size());
+        interlock_depth_regions_={};interlock_depth_encoder_=nullptr;interlock_depth_views_={};
+    }
+    void end_pass(unsigned reasons=world_split_order,bool publish_depth=true) {
+        if(pass_) {
+            if (draw_audit_) draw_audit_->frontier(reasons);
+            at1VkRenderPassEnd(std::exchange(pass_,nullptr));
         }
+        // Independent inputs can split Vulkan rendering without consuming
+        // depth. Keep the R32 writes until the next attachment consumer.
+        if(publish_depth)publish_interlock_depth();
         commands_.reset();
         pass_encoder_=nullptr;
         ordered_targets_=nullptr;
@@ -827,7 +836,7 @@ public:
         // UV compute and first-use parameter reservation do not touch the
         // attachments. End the native scope without invalidating snapshots
         // or draining the pending visibility/raster section.
-        end_pass();
+        end_pass(world_split_order,false);
     }
     bool close(unsigned reasons=world_split_order) {
         const bool ok=flush_pending();
@@ -916,12 +925,16 @@ public:
         if (g_gpu.map_ordered_local) {
             if (!flush_pending() || !begin(encoder,{color,exact,depth_view,nullptr,nullptr,targets})) return false;
             if (!contains_world_) { contains_world_=true; ++pass_count; }
-        } else if (ordered_targets_!=targets || pass_encoder_!=encoder || views_[2]!=depth_view ||
+        } else if (ordered_targets_!=targets || pass_encoder_!=encoder || views_!=std::array{color,exact,depth_view} ||
                    !pending_.empty()) {
             // Adjacent feedback draws share both live images. Close before
             // an ordinary attachment user or a different owner so the
             // Vulkan recorder can publish the required access transitions.
-            if (!close(world_split_order | world_split_depth)) return false;
+            if (!flush_pending()) return false;
+            const bool resumes_depth=interlock_depth_encoder_==encoder &&
+                interlock_depth_views_==std::array{exact,depth_view};
+            end_pass(world_split_order | world_split_depth,!resumes_depth);
+            color_snapshot_.invalidate();exact_snapshot_.invalidate();
             auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
             depth.view=depth_view;
             depth.depthLoadOp=At1VkLoadOp_Load;
@@ -943,7 +956,11 @@ public:
         }
         if(!g_gpu.map_ordered_local && writes_depth) {
             const auto &s=run.scissor;
-            interlock_depth_bounds_=scene_snapshot_batch::unite(interlock_depth_bounds_,{s[0],s[1],s[2],s[3]});
+            const auto writes=scene_snapshot_batch::intersection(run.bounds,{s[0],s[1],s[2],s[3]});
+            if(writes.area()) {
+                interlock_depth_regions_.include(writes);
+                interlock_depth_encoder_=encoder;interlock_depth_views_={exact,depth_view};
+            }
         }
         commands_.pipeline(run.pipelines[0]);
         commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());

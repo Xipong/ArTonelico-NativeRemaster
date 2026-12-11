@@ -11,16 +11,19 @@ bool scene_init(Context &ctx) {
     const bool interlock=at1VkDeviceHasOrderedFragmentInterlock(ctx.device) && live::native_depth_sync.prepare_interlock();
     if (!prepare_field_inputs(fixed,interlock)) return false;
     prepare_map_inputs(ctx,fixed);
+    prepare_sprite_inputs(ctx,fixed);
     // Field and ordered-map programs used to occupy a serial tail after
     // the compiler lanes had joined. Submit their signatures to those same
     // bounded lanes, then publish only cheap immutable material instances.
     field_materials(fixed,PipelineUse::Collect);
     map_materials(fixed,PipelineUse::Collect);
+    sprite_materials(fixed,PipelineUse::Collect);
     prepare_scene_pipelines();
     prepare_native_scene_pipelines();
     compile_raster_programs();
     field_materials(fixed,PipelineUse::Draw);
     map_materials(fixed,PipelineUse::Draw);
+    sprite_materials(fixed,PipelineUse::Draw);
     return true;
 }
 
@@ -560,6 +563,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.field_feedback_stock,at1VkRenderPipelineRelease);
     release(g_gpu.field_color_interlock,at1VkRenderPipelineRelease);
     release(g_gpu.field_ordered_read_only,at1VkRenderPipelineRelease);
+    release(g_gpu.sprite_ordered_pipeline,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_repeat_over,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_stock,at1VkRenderPipelineRelease);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
@@ -572,7 +576,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                       &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.world_feedback_pl,&g_gpu.field_fold_pl})
         release(*layout,at1VkPipelineLayoutRelease);
     for (auto *layout:{&g_gpu.render_layout,&g_gpu.fork_alpha_layout,&g_gpu.world_layout,&g_gpu.world_camera_layout,
-                      &g_gpu.map_ordered_target_layout,&g_gpu.paired_roster_inputs,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
+                      &g_gpu.map_ordered_target_layout,&g_gpu.sprite_ordered_layout,&g_gpu.paired_roster_inputs,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_inputs_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
