@@ -50,6 +50,70 @@ struct WorldVertexPages {
     std::uint64_t resident_bytes{},run_bytes{},promotions{},reused_bytes{};
 };
 
+// Optional lookup never owns a scene or its GPU storage. A source backlog
+// can retain many different Screen tapes; admission compares only candidates
+// with the same immutable operands instead of revisiting every live tape.
+class SceneGeometryHistory {
+    static constexpr unsigned capacity=1024,buckets=256,absent=capacity;
+    struct Entry {
+        std::weak_ptr<const OwnedScene::Geometry> geometry;
+        std::uint64_t key{};
+        unsigned previous=absent,next=absent;
+    };
+    std::array<Entry,capacity> entries_;
+    std::array<unsigned,buckets> heads_;
+    unsigned cursor_{},written_{},size_{};
+
+    void erase(unsigned index) {
+        auto &entry=entries_[index];
+        if(!entry.key)return;
+        if(entry.previous==absent)heads_[entry.key&(buckets-1)]=entry.next;
+        else entries_[entry.previous].next=entry.next;
+        if(entry.next!=absent)entries_[entry.next].previous=entry.previous;
+        entry={};
+        --size_;
+    }
+public:
+    SceneGeometryHistory() {heads_.fill(absent);}
+    void clear() {
+        entries_={};heads_.fill(absent);cursor_=written_=size_=0;
+    }
+    std::size_t size() const {return size_;}
+    auto latest() const {
+        return written_ ? entries_[(cursor_+capacity-1)%capacity].geometry.lock() :
+            std::shared_ptr<const OwnedScene::Geometry>{};
+    }
+    auto recent() const {
+        return std::views::iota(0u,std::min(written_,4u)) |
+            std::views::transform([this](unsigned offset)->const auto & {
+                return entries_[(cursor_+capacity-1-offset)%capacity].geometry;
+            });
+    }
+    std::shared_ptr<const OwnedScene::Geometry> find(std::uint64_t key,const auto &matches) {
+        for(auto index=heads_[key&(buckets-1)];index!=absent;) {
+            const auto &entry=entries_[index];
+            const auto next=entry.next;
+            if(auto geometry=entry.geometry.lock()) {
+                // Hashes only select candidates. Exact operands remain the
+                // authority, including endpoints, setup words and topology.
+                if(entry.key==key && matches(*geometry))return geometry;
+            } else erase(index);
+            index=next;
+        }
+        return {};
+    }
+    void remember(std::uint64_t key,const std::shared_ptr<const OwnedScene::Geometry> &geometry) {
+        erase(cursor_);
+        auto &head=heads_[key&(buckets-1)];
+        entries_[cursor_]={geometry,key,absent,head};
+        if(head!=absent)entries_[head].previous=cursor_;
+        head=cursor_;
+        cursor_=(cursor_+1)%capacity;
+        written_=std::min(written_+1,capacity);
+        ++size_;
+    }
+};
+
 struct Gen {
     std::uint64_t color_resource{};
     std::shared_ptr<const SceneSurfaceValue> saved_color;
@@ -384,7 +448,7 @@ struct SceneWork {
     // Composition admission and geometry storage outlive submit-local commands.
     // Epoch changes retire a replaced world or device, never an output frame.
     std::vector<std::shared_ptr<OwnedScene>> visual_compositions;
-    std::vector<std::weak_ptr<const OwnedScene::Geometry>> visual_geometry;
+    SceneGeometryHistory visual_geometry;
     struct VisualRosterEntry {
         OwnedScene::World world;
         std::size_t ordinal{};

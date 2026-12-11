@@ -167,6 +167,46 @@ void changing_attributes_and_static_buffers() {
     need(middle.pixels==render(admit(reference,false),0).pixels,"stationary fading effect preserves exact geometry and samples its color");
 }
 
+void retained_screen_geometry() {
+    // Keep distinct publications alive, as a delayed output/source reader
+    // does. All have the same topology and setup but different vertex bytes.
+    const auto make=[](unsigned i) {
+        auto draw=source(1,8,0xcac4);
+        for(auto &vertex:draw.vertices)vertex.rgba=0x80000000u|((i+1)*0x10201u&0xffffffu);
+        return draw;
+    };
+    std::vector<std::shared_ptr<OwnedScene>> retained;
+    retained.reserve(1056);
+    for(unsigned i=0;i<1056;++i) {
+        auto scene=admit(make(i),false,i!=0,true);
+        scene->prepare_source();
+        retained.push_back(std::move(scene));
+    }
+    need(LV.visual_geometry.size()<=1024,"optional geometry lookup is bounded independently of live source readers");
+    const auto oldest=render(retained.front(),0).pixels;
+    const auto recent=render(retained.back(),0).pixels;
+    need(oldest!=recent,"retained Screen publications have distinct visible operands");
+    auto returning=admit(make(128),false,true,true);
+    returning->prepare_source();
+    need(returning->geometry==retained[128]->geometry,"a returning nonrecent Screen tape reuses its exact immutable storage");
+    need(render(returning,0).pixels==render(retained[128],0).pixels,
+        "indexed Screen admission preserves old and new RGBA/D32");
+
+    auto changed=make(128);
+    ++changed.vertices[0].rgba;
+    auto replacement=admit(changed,false,true,true);
+    replacement->prepare_source();
+    need(replacement->geometry!=returning->geometry,"one changed vertex cannot alias the retained geometry");
+    // Expiration and lookup eviction release only weak entries. Readers
+    // still own their original ranges after history reset and new admission.
+    scene_reset(true);
+    auto cold=admit(make(128),false,true,true);cold->prepare_source();
+    need(cold->geometry!=returning->geometry,"a new history does not inherit stale admission entries");
+    need(render(retained.front(),0).pixels==oldest && render(retained.back(),0).pixels==recent &&
+         render(cold,0).pixels==render(returning,0).pixels,
+         "history eviction and reset preserve every delayed Screen reader");
+}
+
 void unchanged_effect_upload() {
     const auto first=source(1,8,0x901),last=source(2,8,0x901);
     const auto scene=admit(first,true,false,true);
@@ -632,7 +672,7 @@ void exercise() {
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
     camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_retains_local_vertices();gpu_camera_retains_moving_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
-    shared_effect_observation();
+    shared_effect_observation();retained_screen_geometry();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace
