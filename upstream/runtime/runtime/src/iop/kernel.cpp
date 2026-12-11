@@ -79,10 +79,15 @@ public:
         return heap.empty() ? nullptr : &heap.front();
     }
 
+    bool resume_needs_poll(std::uint64_t now) const {
+        return software_first(true) && software_.front().at < now + kSlice;
+    }
+
     template<class F>
-    void consume_through(const std::uint64_t &now, bool software_enabled, F consume) {
+    void consume_through(const std::uint64_t &now, F consume) {
         for (;;) {
-            auto &heap = software_first(software_enabled) ? software_ : hardware_;
+            // A callback can change the interrupt mask before the next job.
+            auto &heap = software_first(preemption_allowed()) ? software_ : hardware_;
             if (heap.empty() || heap.front().at > now) return;
             std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
             Event due = std::move(heap.back());
@@ -181,9 +186,11 @@ void do_switch() {
     Thread *cur = current();
     Thread *next = best_ready();
     if (next == cur && cur && cur->status == kRun) return;
-    g_current_thread = nullptr;
+    g_current_thread = next;
     if (cur && cur->status != kDormant) {
-        cur->context = g_cpu;
+        // A completion can wake the blocked thread before this switch.
+        // Its saved context already contains the authoritative return value.
+        if (cur->status != kReady) cur->context = g_cpu;
         cur->suspended = g_suspended;
         if (cur->status == kRun) cur->status = kReady;
     }
@@ -379,7 +386,7 @@ void schedule(std::uint64_t at, const Job &job) {
 }
 
 Thread *current() {
-    if (!g_current_thread) {
+    if (!g_current_thread && g_current) {
         const auto it = g_threads.find(g_current);
         if (it != g_threads.end()) g_current_thread = &it->second;
     }
@@ -599,12 +606,23 @@ void release_interrupt(unsigned line) { g_interrupts.erase(line); }
 
 void enable_interrupt(unsigned line, bool enabled) { hw::set_interrupt_mask(line, enabled); }
 
-void interrupt_state(bool suspended) { g_suspended = suspended; }
+bool preemption_allowed() {
+    if (!g_suspended) return true;
+    const auto *running = current();
+    return !running || running->status != kRun;
+}
+
+void interrupt_state(bool suspended) {
+    // The masked slice was budgeted against hardware alone. If a hidden
+    // software deadline can precede its end, return at CpuResumeIntr.
+    if (g_suspended && !suspended && g_events.resume_needs_poll(g_now)) g_switch = true;
+    g_suspended = suspended;
+}
 bool interrupts_suspended() { return g_suspended; }
 
 void deliver_interrupts() {
-    if (g_suspended || g_nesting) return;
-    for (unsigned guard = 0; guard < 64; ++guard) {
+    if (g_nesting) return;
+    for (unsigned guard = 0; guard < 64 && !g_suspended; ++guard) {
         const int line = hw::next_pending_interrupt();
         if (line < 0) return;
         hw::acknowledge_interrupt(static_cast<unsigned>(line));
@@ -706,29 +724,28 @@ void run(std::uint64_t ee_cycles) {
     g_target += g_ee_remainder / kClockDivider;
     g_ee_remainder %= kClockDivider;
     while (g_now < g_target) {
-        const Thread *running = current();
         // A thread inside CpuSuspendIntr cannot be preempted: interrupt delivery and thread
         // switching wait for CpuResumeIntr. The SPU2 and the DMA controller, however, keep
         // running: a game that enters a critical section to wait for a voice transfer or a
         // DMA to finish (Dynasty Warriors 4 does, polling a voice's NAX) must not deadlock.
-        const bool deliverable = !g_suspended || !running || running->status != kRun;
-        g_events.consume_through(g_now, deliverable, [](Event &&due) {
+        g_events.consume_through(g_now, [](Event &&due) {
             const cost::Timer job_time(cost::kIopJobs);
             if (due.job.kind) g_jobs[due.job.kind](due.job);
             else due.action();
         });
-        if (deliverable) {
-            deliver_interrupts();
-            if (g_switch) do_switch();
-        }
-        const auto *scheduled = g_events.next();
+        deliver_interrupts();
+        if (g_switch && preemption_allowed()) do_switch();
+        // A software job held by CpuSuspendIntr must not hide an earlier
+        // eligible DMA/SPU boundary. Switching can change the mask again.
+        const auto *scheduled = g_events.next(preemption_allowed());
+        if (scheduled && scheduled->at <= g_now) continue;
         if (!current()) {
             const std::uint64_t next = scheduled ? std::min(g_target, scheduled->at) : g_target;
             g_now = std::max(g_now, next);
             continue;
         }
         std::int64_t budget = static_cast<std::int64_t>(std::min<std::uint64_t>(kSlice, g_target - g_now));
-        if (scheduled && scheduled->at > g_now)
+        if (scheduled)
             budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(scheduled->at - g_now));
         if (budget <= 0) budget = 1;
         const std::int64_t given = budget;

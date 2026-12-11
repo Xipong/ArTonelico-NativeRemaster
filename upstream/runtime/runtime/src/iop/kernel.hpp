@@ -51,8 +51,12 @@ void set_status(Cpu &c, std::uint32_t value);
 extern bool g_switch;
 extern int g_nesting;
 extern bool g_nested_done;
-// asked after every IOP instruction, so inline
-inline bool switch_pending() { return g_switch || (g_nesting && g_nested_done); }
+bool preemption_allowed();
+// A masked request stays pending, but must not end every instruction
+// until the running thread resumes interrupts, blocks or exits.
+inline bool switch_pending() {
+    return g_nesting ? (g_switch || g_nested_done) : (g_switch && preemption_allowed());
+}
 
 std::uint64_t now();
 std::uint64_t usec_to_cycles(std::uint64_t usec);

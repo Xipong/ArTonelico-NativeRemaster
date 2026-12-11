@@ -80,6 +80,47 @@ void running_thread_lifetime() {
     assert(current() == thread(original) && current()->id == original);
 }
 
+void masked_deadlines() {
+    // An overdue software completion cannot hide the next hardware deadline.
+    const auto at = now();
+    events.clear();
+    interrupt_state(true);
+    schedule(at, Job{kJobFsvComplete, 1});
+    schedule(at + 17, Job{kJobDmaDone, 2});
+    schedule(at + 33, Job{kJobSpuTick, 3});
+    advance(18);
+    assert((events == std::vector<unsigned>{2}));
+    advance(16);
+    assert((events == std::vector<unsigned>{2, 3}));
+    interrupt_state(false);
+    advance(1);
+    assert((events == std::vector<unsigned>{2, 3, 1}));
+    events.clear();
+
+    // Changing the mask in the first callback also holds its due sibling.
+    schedule(now(), [] { interrupt_state(true); });
+    schedule(now(), Job{kJobFsvComplete, 4});
+    schedule(now(), Job{kJobDmaDone, 5});
+    advance(1);
+    assert((events == std::vector<unsigned>{5}));
+    interrupt_state(false);
+    advance(1);
+    assert((events == std::vector<unsigned>{5, 4}));
+    events.clear();
+}
+
+void immediate_wakeup() {
+    // A due completion may wake the blocking thread before the first
+    // scheduler switch. Its result belongs to the resumed CPU context.
+    auto *waiting = current();
+    g_cpu.r[2] = 0;
+    block(g_cpu, kWaitSema, 7);
+    constexpr auto deleted = static_cast<std::uint32_t>(-425);
+    schedule(now(), [waiting] { wake(*waiting, deleted); });
+    advance(1);
+    assert(current() == waiting && g_cpu.r[2] == deleted);
+}
+
 void exercise(bool masked) {
     const auto at = now();
     events.clear();
@@ -117,6 +158,8 @@ int main(int argc, char **) {
     advance(1);
     running_thread_lifetime();
     checkpoint();
+    masked_deadlines();
+    immediate_wakeup();
     const unsigned samples = argc > 1 ? 12000 : 8;
     for (bool masked : {false, true}) {
         std::vector<double> elapsed;
