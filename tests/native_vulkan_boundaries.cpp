@@ -2,6 +2,7 @@
 #include "ps2/native_pointer.hpp"
 #include "at1_hud_source.hpp"
 #include <stdexcept>
+#include <functional>
 namespace fixture {
 std::uint64_t source_frame = 0;
 std::uint64_t input_source = 1;
