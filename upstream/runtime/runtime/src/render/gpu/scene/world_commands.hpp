@@ -37,8 +37,21 @@ enum WorldBucketSplit : unsigned {
     world_split_order=1u<<6, world_split_block=1u<<7
 };
 
+class ReplayParameterSlab;
+struct PreparedWorldRows {
+    std::vector<PairedWorldVertex> vertices;
+    std::uint64_t identity{};
+    std::size_t bytes() const { return vertices.size()*sizeof(PairedWorldVertex); }
+};
+struct PreparedWorldInput {
+    std::shared_ptr<const PreparedWorldRows> rows;
+    ReplayParameterSlab *recording{};
+    std::uint64_t window{};
+    explicit operator bool() const { return bool(rows); }
+};
+
 struct WorldPaint {
-    NativeBufferSlice literal{};
+    PreparedWorldInput literal{};
     At1VkBuffer vertices{};
     At1VkDescriptorSet material{},camera{};
     std::array<std::uint32_t,2> material_offsets{};
@@ -276,11 +289,21 @@ class ReplayParameterSlab {
     At1VkBufferUsage usage_;
     std::span<SceneBuffer> cache_;
     const char *label_;
+    WorldVertexPages *vertex_pages_{};
+    std::size_t cache_slot_{};
+    std::uint64_t generation_{};
+    std::uint64_t recording_{},planned_offset_{},planned_window_{};
     At1VkBuffer destination_{};
     std::byte *mapped_{};
     std::uint64_t alignment_{},capacity_{},next_{},used_{},payload_{},published_{};
     bool cached_{};
     unsigned slices_{};
+
+    static std::uint64_t identity() {
+        static std::uint64_t serial{};
+        if(!++serial)throw std::runtime_error("Prepared vertex recording identity exhausted");
+        return serial;
+    }
 
     std::uint64_t align(std::uint64_t bytes) const {
         return (bytes+alignment_-1)/alignment_*alignment_;
@@ -304,36 +327,54 @@ class ReplayParameterSlab {
         query_limits();
         if (binding_range>capacity_)
             throw std::runtime_error("Replay parameter binding exceeds the upload page capacity");
-        const auto reserve=[&](At1VkBuffer buffer) {
+        const auto reserve=[&](At1VkBuffer buffer,std::size_t slot) {
             mapped_=static_cast<std::byte *>(at1VkEncoderReserveUpload(encoder_,buffer,capacity_));
-            if (mapped_) destination_=buffer;
+            if (mapped_) {
+                destination_=buffer;cache_slot_=slot;
+                if(vertex_pages_) {
+                    generation_=identity();
+                    if(slot<cache_.size())vertex_pages_->publications[slot]={generation_,capacity_};
+                }
+            }
             return mapped_!=nullptr;
         };
         cached_=true;
-        for (auto &page:cache_)
-            if (page && reserve(page.get())) return;
+        for (std::size_t i=0;i<cache_.size();++i)
+            if (cache_[i] && reserve(cache_[i].get(),i)) return;
 
         auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         desc.label=sv(label_);desc.size=capacity_;desc.usage=usage_;desc.memory=At1VkMemory_Upload;
         SceneBuffer page(at1VkDeviceCreateBuffer(device_,&desc),at1VkBufferRelease);
-        if (!page || !reserve(page.get()))
+        const auto empty=std::ranges::find(cache_,nullptr);
+        const auto slot=std::size_t(empty-cache_.begin());
+        if (!page || !reserve(page.get(),slot))
             throw std::runtime_error("Cannot reserve a new Vulkan replay upload page");
         // The native reservation already owns this buffer. Retain only the
         // ordinary working set on the CPU after its last queued consumer.
-        const auto empty=std::ranges::find(cache_,nullptr);
         cached_=empty!=cache_.end();
         if (cached_) *empty=std::move(page);
     }
 public:
     ReplayParameterSlab(At1VkDevice device,At1VkEncoder encoder,At1VkBufferUsage usage,
-                        std::span<SceneBuffer> cache,const char *label)
-        :device_(device),encoder_(encoder),usage_(usage),cache_(cache),label_(label) {}
+                        std::span<SceneBuffer> cache,const char *label,WorldVertexPages *vertex_pages=nullptr)
+        :device_(device),encoder_(encoder),usage_(usage),cache_(cache),label_(label),vertex_pages_(vertex_pages),
+         recording_(vertex_pages ? at1VkEncoderGetRecordingId(encoder) : 0) {}
     ReplayParameterSlab(const ReplayParameterSlab &)=delete;
 
     bool fits_page(std::uint64_t bytes) {
         query_limits();
         return bytes<=capacity_;
     }
+    // Keep the original source-stream page boundaries even when an earlier
+    // run reuses resident vertices and consumes no physical upload space.
+    std::uint64_t plan(std::uint64_t bytes) {
+        query_limits();
+        assert(bytes && bytes<=capacity_);
+        if(bytes>capacity_-planned_offset_) {planned_offset_=0;++planned_window_;}
+        planned_offset_+=align(bytes);
+        return planned_window_;
+    }
+    std::uint64_t recording() const { return recording_; }
 
     template<class Write>
     NativeBufferSlice append(std::size_t bytes,std::size_t binding_range,Write write) {
@@ -356,9 +397,25 @@ public:
         static_assert(sizeof(T)%4==0);
         return append(sizeof(T),sizeof(T),[&](auto out){std::memcpy(out,&value,sizeof(T));});
     }
+    WorldVertexPages::Receipt receipt(const NativeBufferSlice &slice) const {
+        assert(vertex_pages_ && slice.buffer==destination_);
+        return {generation_,slice.offset,slice.size};
+    }
+    NativeBufferSlice reuse(const WorldVertexPages::Receipt &receipt) {
+        if(!receipt.generation || receipt.generation!=generation_ || receipt.offset>used_ ||
+           receipt.size>used_-receipt.offset)return {};
+        return {destination_,receipt.offset,receipt.size};
+    }
+    void mark_reused() {
+        if(vertex_pages_ && cache_slot_<cache_.size())vertex_pages_->publications[cache_slot_].reused=true;
+    }
     bool finish() {
         if (destination_ && !at1VkEncoderSealUpload(encoder_,destination_,used_)) return false;
-        published_+=used_;destination_=nullptr;mapped_=nullptr;next_=used_=0;
+        if(destination_ && vertex_pages_ && cache_slot_<cache_.size()) {
+            auto &publication=vertex_pages_->publications[cache_slot_];
+            if(publication.generation==generation_)publication.bytes=used_;
+        }
+        published_+=used_;destination_=nullptr;mapped_=nullptr;next_=used_=generation_=0;
         return true;
     }
     bool cached() const { return cached_; }

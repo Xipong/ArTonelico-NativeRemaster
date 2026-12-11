@@ -10,6 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
+from aot_slices import text_hooks
 from native_ui_text_build import ui_text_sources
 UNITS = ('0003', '0005', '0006', '000C', '000F', '0021', '0088',
          '00B4', '00B5', '00B6', '00B7')
@@ -37,16 +38,16 @@ def test_reward_and_rest_reach_the_glyph_writer(tmp_path, monkeypatch):
 
     sources = {unit: (generated / f'unit_{unit}.cpp').read_text() for unit in UNITS}
     for pc in (0x13233c, 0x1324fc, 0x132af0, 0x132e34, 0x1321d4, 0x132cd8, 0x132c0c):
-        source = 'at1_text' if pc in (0x1321d4, 0x132cd8) else 'at1_ui_text'
-        sources['000C'] = insert(sources['000C'], pc, f'if (ps2::{source}::observe(c, 0x{pc:x})) return;')
+        hooks = (text_hooks(pc) if pc in (0x1321d4, 0x132cd8) else
+                 [f'if (ps2::at1_ui_text::observe(c, 0x{pc:x})) return;'])
+        sources['000C'] = insert(sources['000C'], pc, ' '.join(hooks))
     sources['000C'] = insert(sources['000C'], 0x1321d4, 'record_glyph(c);')
     # Leave chrome and item effects outside the reward text test. Run the
     # unmodified Type 15 producer and return through its stock list epilogue.
     sources['0005'] = insert(sources['0005'], 0x116588,
                              'if (c.r[5].w[0] != 0x4a4788) { c.pc = c.r[31].w[0]; return; }')
     sources['0088'] = insert(sources['0088'], 0x323e8c, 'c.pc = 0x323e8c; return;')
-    sources['000F'] = insert(sources['000F'], 0x13f2e8,
-                             'if (ps2::at1_text::observe(c, 0x13f2e8)) return;')
+    sources['000F'] = insert(sources['000F'], 0x13f2e8, ' '.join(text_hooks(0x13f2e8)))
     sources['000F'] = insert(sources['000F'], 0x13f2f4, 'c.pc = 0x13f2f4; return;')
     written = []
     for unit, source in sources.items():

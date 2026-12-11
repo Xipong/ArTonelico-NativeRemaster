@@ -140,8 +140,8 @@ Shaded shade(RasterVertex frag) {
     return shade_screen(frag,false,vec4(0.0));
 }
 
-float pc_world_depth(RasterVertex frag) {
-    return sample_depth(world_triangle_depth(frag,setups[setup_base(frag.si)+23u]));
+float pc_world_depth(RasterVertex frag, uint b) {
+    return sample_depth(world_triangle_depth(frag,setups[b+23u]));
 }
 
 struct PcSource { vec4 color; float weight; };
@@ -167,15 +167,19 @@ PcSource pc_source_blend(ivec4 source, uint b) {
     return PcSource(vec4(rgb,float(stored)/255.0),weight);
 }
 
-PcSource pc_material_source(RasterVertex frag) {
-    uint b=setup_base(frag.si);
+PcSource pc_material_source(RasterVertex frag, uint b) {
     precise vec3 dsx=dFdxFine(frag.st);
     precise vec3 dsy=dFdyFine(frag.st);
     if (frag.line_info.x<0.0) { discard; }
     ivec4 source=shade_source(frag,b,dsx,dsy);
-    bool accepted=alpha_passes(uint(source.a),b);
-    if ((raster.pc_coverage==1u && !accepted) || (raster.pc_coverage==2u && accepted)) { discard; }
-    if (raster.pc_coverage==3u && !accepted) { return PcSource(vec4(0.0),0.0); }
+    // The host has already classified unconditional native material passes.
+    // Avoid reading and evaluating the source alpha gate for every pixel
+    // when the pass has no coverage-dependent output.
+    if (raster.pc_coverage!=0u) {
+        bool accepted=alpha_passes(uint(source.a),b);
+        if ((raster.pc_coverage==1u && !accepted) || (raster.pc_coverage==2u && accepted)) { discard; }
+        if (raster.pc_coverage==3u && !accepted) { return PcSource(vec4(0.0),0.0); }
+    }
     return pc_source_blend(source,b);
 }
 

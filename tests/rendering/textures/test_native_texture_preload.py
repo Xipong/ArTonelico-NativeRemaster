@@ -45,7 +45,8 @@ def preload(tmp_path_factory):
     binary=out/'texture-preload'
     subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),
         '-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
-        '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(out),
+        '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'native'),
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(out),
         str(Path(__file__).with_name('native_texture_preload_cpu.cpp')),'-o',str(binary)],
         check=True,timeout=120)
     return binary,elf

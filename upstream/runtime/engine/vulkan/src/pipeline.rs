@@ -969,13 +969,29 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
     device: At1VkDevice,
     descriptor: *const At1VkRenderPipelineDescriptor,
 ) -> At1VkRenderPipeline {
+    create_render_pipeline(device, descriptor, false)
+}
+
+/// Optional material programs can recover from a returned creation error.
+/// Device loss still follows the ordinary notification and error paths.
+#[no_mangle]
+pub unsafe extern "C" fn at1VkDeviceTryCreateRenderPipeline(
+    device: At1VkDevice,
+    descriptor: *const At1VkRenderPipelineDescriptor,
+) -> At1VkRenderPipeline {
+    create_render_pipeline(device, descriptor, true)
+}
+
+unsafe fn create_render_pipeline(
+    device: At1VkDevice,
+    descriptor: *const At1VkRenderPipelineDescriptor,
+    optional: bool,
+) -> At1VkRenderPipeline {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
-    created(
-        &device,
-        (|| {
+    let result = (|| {
             let desc = descriptor
                 .as_ref()
                 .ok_or("null graphics pipeline descriptor")?;
@@ -1346,8 +1362,21 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     used_sets,
                 }),
             }))
-        })(),
-    )
+        })();
+    if optional && !device.lost.load(Ordering::Acquire) {
+        match result {
+            Ok(pipeline) => arc_handle(pipeline),
+            Err(error) => {
+                // Production's uncaptured-error callback terminates the
+                // process. An optional caller must receive control back to
+                // select its already available material fallback.
+                eprintln!("[at1-vulkan] optional graphics pipeline unavailable: {error}");
+                ptr::null_mut()
+            }
+        }
+    } else {
+        created(&device, result)
+    }
 }
 
 #[no_mangle]

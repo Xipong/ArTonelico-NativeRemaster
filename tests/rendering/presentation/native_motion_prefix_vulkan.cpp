@@ -19,11 +19,32 @@
 #endif
 #undef __wrap_at1VkEncoderBeginRenderPass
 #include "render/gpu/scene/internal.hpp"
+#include "render/gpu/rigid-projection.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 #include "../materials/world_pso_warmup_vulkan.inc"
 
 namespace {
 bool measure_world{};
+// The same harness also builds against the baseline before Field acquired
+// these pipelines. Keep the optional production fields in a dependent context.
+auto field_feedback_pipelines(auto &gpu) {
+    if constexpr (requires { gpu.field_feedback_ordered; gpu.field_feedback_stock; })
+        return std::array{&gpu.field_feedback_ordered,&gpu.field_feedback_stock};
+    else return std::array<At1VkRenderPipeline *,2>{};
+}
+auto field_color_interlock_pipeline(auto &gpu) {
+    if constexpr (requires { gpu.field_color_interlock; })return &gpu.field_color_interlock;
+    else return static_cast<At1VkRenderPipeline *>(nullptr);
+}
+auto sprite_interlock_pipeline(auto &gpu) {
+    if constexpr (requires { gpu.sprite_ordered_pipeline; })return &gpu.sprite_ordered_pipeline;
+    else return static_cast<At1VkRenderPipeline *>(nullptr);
+}
+bool drew_field_full_feedback{};
+std::uint64_t interlock_storage_draws{};
+std::uint64_t sprite_interlock_draws{};
+At1VkTexture observed_sprite_storage_target{};
+unsigned sprite_storage_passes{},sprite_storage_attachment_passes{};
 bool pc_track_materials{};
 bool check_unlit_triangles{},reference_unlit_triangles{};
 std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
@@ -41,7 +62,7 @@ std::array<unsigned,3> paired_repeat_draws{},prepared_vertex_draws{};
 std::vector<unsigned> *captured_prepared_sizes{};
 std::unordered_set<At1VkRenderPipeline> prepared_vertex_programs,prepared_vertex_materials;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
-unsigned world_feedback_gathers{},world_stock_feedback_draws{};
+unsigned world_feedback_gathers{},world_stock_feedback_gathers{},world_stock_feedback_draws{};
 std::uint64_t world_fold_pixels{};
 unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{},covered_field_draws{};
 At1VkRenderPass covered_field_pass{};
@@ -383,7 +404,21 @@ static unsigned world_local_feedback_passes{},world_repeat_over_draws{};
 // against itself. Observe a real draw, without prescribing a draw/pass count.
 static bool drew_general_map_feedback{},drew_local_field_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
-    if (!measure_world || !state || !state->pipeline) return;
+    if (!state || !state->pipeline) return;
+    const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+    const auto color_interlock=field_color_interlock_pipeline(gpu);
+    const bool field_color=color_interlock && *color_interlock && state->pipeline==*color_interlock;
+    const auto sprite_interlock=sprite_interlock_pipeline(gpu);
+    const bool sprite=sprite_interlock && *sprite_interlock && state->pipeline==*sprite_interlock;
+    sprite_interlock_draws+=sprite;
+    bool field_feedback=false;
+    for (const auto pipeline:field_feedback_pipelines(gpu))
+        field_feedback|=pipeline && *pipeline && state->pipeline==*pipeline;
+    interlock_storage_draws+=sprite || state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
+        (field_feedback || state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.map_ordered_stock ||
+         state->pipeline==gpu.unlit_ordered_pipeline || state->pipeline==gpu.unlit_ordered_stock));
+    if (!measure_world)return;
+    drew_field_full_feedback|=field_feedback;
     stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
     covered_repeat_draws+=covered_repeat_pipelines.contains(state->pipeline);
     repeat_modulate_draws+=repeat_modulate_pipelines.contains(state->pipeline);
@@ -405,8 +440,8 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     }
     if (const auto opaque=opaque_repeat_attachment_masks.find(state->pipeline);opaque!=opaque_repeat_attachment_masks.end())
         ++opaque_repeat_attachment_draws.at(opaque->second);
-    const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
-    drew_local_field_feedback|=state->pipeline==gpu.field_ordered_read_only;
+    world_stock_feedback_gathers+=state->pipeline==gpu.world_feedback_gather_stock;
+    drew_local_field_feedback|=state->pipeline==gpu.field_ordered_read_only || field_color;
     drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
     world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock ||
         state->pipeline==gpu.unlit_ordered_repeat_over;
@@ -442,6 +477,10 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
+    if(desc && observed_sprite_storage_target && desc->orderedColor==observed_sprite_storage_target) {
+        ++sprite_storage_passes;
+        sprite_storage_attachment_passes+=bool(desc->colorAttachmentCount || desc->depthStencilAttachment || desc->orderedDepth);
+    }
 #ifndef AT1_NATIVE_PC_ONLY
     if (retained_drawable && desc && desc->colorAttachmentCount && desc->colorAttachments[0].view==retained_drawable)
         retained_pass_pixels.push_back(desc->renderArea[2] ? desc->renderArea[2]*desc->renderArea[3] :
@@ -452,7 +491,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
     if (measure_world && desc && desc->label.data) {
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
-        world_passes+=name=="native resident world";
+        world_passes+=name=="native resident world" || name=="native HiP ordered feedback" ||
+            name=="native World ordered feedback" || name=="native interlock depth publication";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve" ||
             name=="native ordered field fold" || name=="native ordered field";
         world_feedback_gathers+=name=="native World feedback gather";
@@ -532,12 +572,12 @@ extern "C" At1VkRenderPipeline __wrap_at1VkDeviceCreateRenderPipeline(At1VkDevic
         static std::mutex pipeline_tracker;
         const std::lock_guard lock(pipeline_tracker);
         const bool prepared_vertex=entry_name(desc->vertex.entryPoint)=="vs_paired_world" &&
-            desc->vertex.bufferCount==1 && desc->vertex.buffers[0].attributeCount==6 &&
-            std::ranges::all_of(std::span(desc->vertex.buffers[0].attributes,6),[](const auto &attribute){
+            desc->vertex.bufferCount==1 &&
+            desc->vertex.buffers[0].arrayStride==sizeof(ps2::renderer::gpu::hw::PairedWorldVertex) &&
+            desc->vertex.buffers[0].attributeCount==sizeof(ps2::renderer::gpu::hw::PairedWorldVertex)/16 &&
+            std::ranges::all_of(std::span(desc->vertex.buffers[0].attributes,desc->vertex.buffers[0].attributeCount),[](const auto &attribute){
                 return attribute.format==At1VkTextureFormat_RGBA32Uint;
-            }) && desc->vertex.buffers[0].attributes[5].shaderLocation==5 &&
-            desc->vertex.buffers[0].attributes[5].format==At1VkTextureFormat_RGBA32Uint &&
-            desc->vertex.buffers[0].attributes[3].format==At1VkTextureFormat_RGBA32Uint;
+            });
         if (prepared_vertex) prepared_vertex_programs.insert(pipeline);
         else prepared_vertex_programs.erase(pipeline);
         if ((name=="fs_pc_repeat_paired" || name=="fs_pc_repeat_attachment") &&
@@ -1890,7 +1930,8 @@ void partial_replay_snapshot_pixels() {
     constexpr unsigned rgba=0x76543210u,raw_z=0xfedcba98u;
     hw::scene_extent(width,height,width,height);
     auto source=make_gen(width,height,width,height);
-    const auto scratch=native_replay_scratch(width,height);
+    const auto initialize=at1VkBeginEncoding(g_device);
+    const auto scratch=native_replay_scratch(initialize,width,height);
     need(source && scratch,"allocate the replay fixture");
 
     const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureReplayRead);
@@ -1910,8 +1951,8 @@ void partial_replay_snapshot_pixels() {
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
     auto &feedback=replay_feedback(false,width,height);
-    const std::array snapshots{feedback.image(feedback.color,At1VkTextureFormat_RGBA8Unorm),
-                               feedback.image(feedback.depth,At1VkTextureFormat_R32Uint)};
+    const std::array snapshots{feedback.image(initialize,feedback.color,At1VkTextureFormat_RGBA8Unorm),
+                               feedback.image(initialize,feedback.depth,At1VkTextureFormat_R32Uint)};
     entries[0].textureView=snapshots[0];
     entries[1].textureView=snapshots[1];
     entries[2].buffer=result;entries[2].size=sizeof(Readback);
@@ -1919,6 +1960,7 @@ void partial_replay_snapshot_pixels() {
     binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
     const auto group=at1VkDeviceCreateDescriptorSet(g_device,&binds);
     need(group,"bind the real private replay snapshots");
+    submit_replay(initialize,"initialize private replay fixture allocations");
 
     const Pixel copied{rgba,raw_z},untouched{0xa1b2c3d4u,0x13579bdfu};
     auto layout_bytes=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -1982,6 +2024,57 @@ void partial_replay_snapshot_pixels() {
     at1VkDescriptorSetRelease(group);at1VkBufferRelease(result);
     at1VkComputePipelineRelease(pipeline);at1VkShaderModuleRelease(module);
     std::puts("PASS 3200x1800 private replay snapshots: partial RGBA/R32Uint copies preserve nonzero untouched sentinels across submissions.");
+}
+
+void viewport_gradient_pixels() {
+    constexpr unsigned logical_w=640,logical_h=448;
+    constexpr unsigned background=0xff203870;
+    const auto render=[=](unsigned width,unsigned height,float scale,bool viewport) {
+        gpu::wait_idle();scene_reset(true);
+        scene_extent(width,height,logical_w,logical_h,scale!=1.f,scale);
+        auto state=gpu::state(0,PSMCT24,logical_w,logical_h);
+        const auto clear=gpu::make_sprite({0,0,logical_w,logical_h},background);
+        gpu::queue_state(state,clear,0);
+        state.prim=3u|8u|64u; // Gouraud triangles, source-over
+        state.ctx[0].alpha=0x44;
+        std::array<Vertex,4> corners{};
+        constexpr std::array rgba{0x28c89696u,0x1ec86464u,0u,0u};
+        for(unsigned i=0;i<4;++i) {
+            auto &v=corners[i];
+            v.x=(i&1u)*logical_w*16;v.y=(i>>1)*logical_h*16;
+            v.r=rgba[i];v.g=rgba[i]>>8;v.b=rgba[i]>>16;v.a=rgba[i]>>24;v.q=1.f;
+        }
+        ++g_setup_generation;
+        for(unsigned i=0;i<2;++i)gpu::draw(state,corners.data()+i,3,{},0,nullptr,viewport);
+        auto &batch=gpu::detail::g_batch;
+        gpu::detail::record_scene_input(batch,gpu::detail::scene_input(batch));
+        gpu::detail::reset_batch();
+        scene_prepare();
+        const vulkan_test::Readback output(g_device,std::uint64_t(width)*height*4);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        gpu::copy_scene_color(encoder,output.get(),width*4);
+        const auto producing=submit_replay(encoder,"submit display-space map gradient");
+        scene_submitted();
+        std::vector<unsigned> pixels(std::size_t(width)*height);
+        need(output.read(pixels.size()*4,pixels.data(),producing),"read authored gradient");
+        return pixels;
+    };
+    for(const auto &[width,height,scale]:{std::tuple{640u,360u,.75f},std::tuple{560u,360u,6.f/7.f}}) {
+        const auto unprojected=render(width,height,1.f,false);
+        need(render(width,height,1.f,true)==unprojected,"classic rendering must not change");
+        const auto wide=render(width,height,scale,true);
+        const auto ordinary=render(width,height,scale,false);
+        if (wide!=unprojected) {
+            const auto [a,b]=std::mismatch(wide.begin(),wide.end(),unprojected.begin());
+            std::fprintf(stderr,"gradient %ux%u scale=%g first difference pixel=%zu actual=%08x expected=%08x control=%08x first=[%08x,%08x,%08x]\n",
+                width,height,scale,std::size_t(a-wide.begin()),*a,*b,ordinary[a-wide.begin()],wide.front(),unprojected.front(),ordinary.front());
+        }
+        need(wide==unprojected,"viewport gradient must cover the same colors on the whole drawable");
+        need((ordinary[0]&0xffffffu)==(background&0xffffffu) &&
+             (wide[0]&0xffffffu)!=(background&0xffffffu) && wide[width-1]!=ordinary[width-1],
+             "both side bands must receive the gradient only for a viewport author");
+    }
+    std::puts("PASS authored display gradient at 16:9 and 14:9, with camera-space control.");
 }
 
 void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snapshots) {
@@ -2118,8 +2211,10 @@ void split_z16s_seed_fixture() {
     const auto output_depth=texture(At1VkTextureFormat_Depth32Float,
         At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
     const auto output=Target::retain({layout,w,h},991,output_color.get(),output_depth.get(),0xffffff,source->x_scale);
-    const auto scratch=native_replay_scratch(w,h);
+    const auto initialize=at1VkBeginEncoding(g_device);
+    const auto scratch=native_replay_scratch(initialize,w,h);
     need(bool(output) && scratch,"exclusive replay target");
+    submit_replay(initialize,"initialize split-depth replay fixture allocations");
     const auto submit=[&](At1VkEncoder enc,bool handoff=true) {
         const auto producing=submit_replay(enc);
         if(handoff) scene_submitted();
@@ -2859,6 +2954,8 @@ void scene_fork_recycled_color_fixture() {
 #include "native_surface_capture_pixels.inc"
 #endif // AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_materials_pixels.inc"
+#include "../materials/native_ct24_sprite_pixels.inc"
+#include "../materials/native_source_seed_pixels.inc"
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
@@ -2895,6 +2992,8 @@ constexpr PixelFixture pixel_fixtures[]{
     }},
     {"native-map-interlock", [] { pc::map_ordered_feedback(false); }},
     {"native-map-feedback-bench", [] { pc::map_ordered_feedback(true); }},
+    {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
+    {"native-source-seed-receipt", pc::source_seed_receipt},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
     {"native-qmap-raster-depth", pc::qmap_raster_depth},
     {"native-pc-point-masks", pc::point_mask_pixels},
@@ -2902,8 +3001,10 @@ constexpr PixelFixture pixel_fixtures[]{
         for (auto fixture : {pc::DamageFixture::Canvas, pc::DamageFixture::Screen, pc::DamageFixture::DistantScreen})
             pc::canvas_damage_pixels(fixture);
     }},
+    {"native-field-chart", pc::precomposed_field_planes},
     {"native-pc-materials", [] {
         pc::pixels();
+        pc::precomposed_field_planes();
         pc::overbright();
         pc::texture_motion();
         pc::atlas_framebuffer_only_coverage();
@@ -2919,6 +3020,8 @@ constexpr PixelFixture pixel_fixtures[]{
     {"field-coverage-moving", [] { pc::field_coverage_bench(true, false); }},
     {"field-coverage-masks", [] { pc::field_coverage_bench(false, true); }},
     {"native-pc-field-local-feedback", pc::field_local_feedback_pixels},
+    {"native-field-extrapolated-feedback", pc::field_feedback_extrapolated_pixels},
+    {"native-interlock-depth-publication", pc::interlock_depth_publication_pixels},
     {"native-pc-rectangle-feedback", pc::rectangle_feedback_pixels},
 #ifndef AT1_NATIVE_PC_ONLY
     {"native-pc-batching", hw::pc_batching_test::pixels},
@@ -2985,6 +3088,7 @@ constexpr PixelFixture pixel_fixtures[]{
         world_uv_endpoint_parity(g_device);
         std::fputs("[uv-endpoints] fixture resources released, shutting down\n", stderr);
     }},
+    {"native-viewport-gradient", hw::viewport_gradient_pixels},
     {"native-source-sprites", [] {
         staged_source_during_visual_submit();
         hw::native_source_sprite_pixels();
@@ -3012,6 +3116,10 @@ int main(int argc,char **argv) try {
     struct RendererLifetime {
         ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
     } renderer_lifetime;
+    struct InterlockWitness {
+        ~InterlockWitness() { std::printf("INTERLOCK_DRAW_WITNESS storage_draws=%llu\n",
+            static_cast<unsigned long long>(interlock_storage_draws)); }
+    } interlock_witness;
     using namespace ps2::renderer::gpu;
     namespace pc = hw::pc_material_test;
     const std::string_view mode = argc > 1 ? argv[1] : "";
@@ -3034,6 +3142,16 @@ int main(int argc,char **argv) try {
         if(mode=="native-program-init-failure")return pso::required_failure();
     }
     need(init(nullptr) && g_pc_scene,"headless renderer initialization");
+    if (mode=="native-interlock-capabilities") {
+        auto info=AT1_VK_DEVICE_INFO_INIT;
+        need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"query benchmark device identity");
+        const auto field=field_feedback_pipelines(hw::g_gpu);
+        std::printf("INTERLOCK_CAPS device_type=%u vendor_id=%u device_id=%u api_version=%u interlock=%u local_read=%u map_pipeline=%u field_pipeline=%u screen_pipeline=%u\n",
+            unsigned(info.deviceType),info.vendorID,info.deviceID,info.apiVersion,
+            unsigned(at1VkDeviceHasOrderedFragmentInterlock(g_device)),unsigned(hw::g_gpu.map_ordered_local),
+            unsigned(bool(hw::g_gpu.map_ordered_pipeline)),unsigned(field[0] && *field[0]),unsigned(bool(hw::g_gpu.field_ordered)));
+        return 0;
+    }
     if (check_unlit_triangles) {
         pc::unlit_triangle_planes();
         return 0;

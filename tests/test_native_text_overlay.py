@@ -15,7 +15,7 @@ import tempfile
 import unittest
 import zlib
 from retail_test_inputs import private_path
-from aot_slices import dispatch_source, external_stubs, unit_source
+from aot_slices import dispatch_source, external_stubs, text_hooks, unit_source
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -77,7 +77,7 @@ def native_slices(folder, elf, output, *, instrumented=False):
     receipt = {}
     for unit, spans in ranges.items():
         text = sources[unit]
-        if not instrumented and 'at1_text::observe' in text:
+        if not instrumented and 'ps2::at1_text::metric_advance(' in text:
             raise ValueError('text slice fixture needs raw AOT, not an already hooked player unit')
         body = ''
         for lo, hi in spans:
@@ -88,7 +88,7 @@ def native_slices(folder, elf, output, *, instrumented=False):
                 label = f'L_{pc:08X}:\n'
                 if label in part:
                     if not instrumented:
-                        part = part.replace(label,label+f'    if(ps2::at1_text::observe(c,0x{pc:x})) return;\n')
+                        part = part.replace(label,label+''.join(f'    {hook}\n' for hook in text_hooks(pc)))
             body += part
         units[unit] = unit_source(text, unit, body)
     parts.extend(units.values())

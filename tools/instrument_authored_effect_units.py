@@ -290,15 +290,10 @@ def hip_pose_unit(name,text):
              '\nL_0014FC78:\n    ps2::hip_pose::advance_joint(c); goto L_0014FCA4;\n'),
         )
     elif name=='unit_008F.cpp':
-        def inverse_inputs(lo,hi,first):
-            loads=''.join(f'    ld128((c.r[16].w[0]{offset}) & ~15u, c.vu0.vf[{first+i}]);\n'
-                          for i,offset in enumerate(('', ' + 16u', ' + 32u', ' + 48u')))
-            return exact(body(text,lo,hi),loads,f'    ps2::hip_pose::bind_blend_reference(c,{first});\n')
-
-        reference=body(text,0x33c580,0x33c5c0)
-        reference=exact(reference,'L_0033C580:\n','L_0033C580:\n    c.r[7].d[0]=c.r[4].d[0];\n')
-        reference=exact(reference,'set32(c.r[2], c.r[4].w[0] + 16u);  c.pc = t;',
-                        'c.r[2].d[0]=c.r[3].d[0];  c.pc = t;')
+        dynamic_begin=exact(body(text,0x33ca9c,0x33cac0),'L_0033CA9C:\n',
+                            'L_0033CA9C:\n    ps2::dynamic_blend::begin(c);\n')
+        dynamic_finish=exact(body(text,0x33cb84,0x33cbc0),'L_0033CB84:\n',
+                             'L_0033CB84:\n    ps2::dynamic_blend::finish(c);\n')
         changes=(
             (0x33c000,0x33c018,'bd1fbc4ca00136f5b28fae7113e65dd94725c3b10acff1cc2501d24bde0221ff',''),
             (0x33c244,0x33c260,'a759c6ea97a4624812d922d24ac347ac948bea763fdac5f1e60f79da10f2ec4f',
@@ -307,11 +302,15 @@ def hip_pose_unit(name,text):
              '    if (!c.r[16].w[0]) goto L_0033C26C;\n'
              '    ps2::hip_pose::update_visibility(ps2::hip_pose::address(c.r[16].w[0]),c.fcr31);\n'
              '    ps2::hip_pose::store(c.r[17].w[0]+28,0u); goto L_0033C290;\n'),
-            (0x33c31c,0x33c398,'a28a9aa6a8fe6824384793eb439786e528d21c142126d4bcb6a48098e5791c70',
-             inverse_inputs(0x33c31c,0x33c398,6)),
-            (0x33c3b4,0x33c478,'4e1a357182bf42cb8bdde2a16779a3a53d5b5de08d793868dcb775ec45a1b6a3',
-             inverse_inputs(0x33c3b4,0x33c478,1)),
-            (0x33c580,0x33c5c0,'9c18be1105b4c43620b38c9a774b22e6ba14ca7669c97db5a633176f1da46db5',reference),
+            (0x33c300,0x33c4f0,'5b9279902be8369f13b6d9012fcb42a2ac8d7b3d8ba3423e8d03a590588113bf',''),
+            (0x33c580,0x33c9d0,'961ae2b37110b252688b6a4abb58cdbfddf96491aeca021374bc6d81a731b334',''),
+            (0x33ca90,0x33ca9c,'c317f4dc780956a15013bfd1e42248b7af3fd7726d97787a91be0fbb1ee976b4',
+             '\nL_0033CA90:\n    c.r[30].d[0]=c.r[2].d[0]; c.r[19].d[0]=0;\n'
+             '    c.r[2].d[0]=0; c.budget-=20; goto L_0033CA9C;\n'),
+            (0x33ca9c,0x33cac0,'4cd5ffc9da4622614d70fc7c066a4c8232aba0ba940a180cba0208951bcdd0ec',dynamic_begin),
+            (0x33cac0,0x33cb5c,'0b7ef7e377527ad3c540583000f83a9aefdeca75e3daf9f7fa6e264b73716bdb',
+             '\nL_0033CAC0:\n    ps2::dynamic_blend::row(c); goto L_0033CB5C;\n'),
+            (0x33cb84,0x33cbc0,'fa05031e05109e2ac353a47df43ba25f55c015c29f5bda4129fe0bdb93b6df9b',dynamic_finish),
             (0x33cc08,0x33cc34,'a2b78b1d6e768bc324a9ced6b8d71cd850701ef7145d56386866394e56dd629f',
              '\nL_0033CC08:\n'
              '    ps2::hip_pose::update_blend_matrix(ld32(c.r[29].w[0]+4),ld32(c.r[17].w[0]+16),\n'
@@ -335,9 +334,9 @@ def hip_pose_unit(name,text):
     for lo,hi,pin,code in changes:
         # Clip and joint lookups return sequentially. The Blend loop also
         # enters sequentially on its first row and through dispatch after a yield.
-        live_fallthrough=lo in (0x14f7e0,0x14f99c,0x14fc78,0x154468,0x1546b4,0x33cc08)
+        live_fallthrough=lo in (0x14f7e0,0x14f99c,0x14fc78,0x154468,0x1546b4,0x33cc08,0x33ca9c,0x33cac0,0x33cb84)
         text=replace_hip_source_scope(text,lo,hi,pin,code,owner="HiP pose",fallthrough=live_fallthrough)
-    return '#include "at1_hip_game_pose.hpp"\n'+text
+    return '#include "at1_hip_game_pose.hpp"\n#include "at1_dynamic_blend.hpp"\n'+text
 
 
 def hip_source_unit(name,text):

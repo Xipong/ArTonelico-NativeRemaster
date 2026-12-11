@@ -8,18 +8,22 @@ bool scene_init(Context &ctx) {
     if (!init_scene(ctx)) return false;
     live::surface_resampler.prepare(ctx.device);
     FixedRasterInputs fixed;
-    if (!prepare_field_inputs(fixed)) return false;
+    const bool interlock=at1VkDeviceHasOrderedFragmentInterlock(ctx.device) && live::native_depth_sync.prepare_interlock();
+    if (!prepare_field_inputs(fixed,interlock)) return false;
     prepare_map_inputs(ctx,fixed);
+    prepare_sprite_inputs(ctx,fixed);
     // Field and ordered-map programs used to occupy a serial tail after
     // the compiler lanes had joined. Submit their signatures to those same
     // bounded lanes, then publish only cheap immutable material instances.
     field_materials(fixed,PipelineUse::Collect);
     map_materials(fixed,PipelineUse::Collect);
+    sprite_materials(fixed,PipelineUse::Collect);
     prepare_scene_pipelines();
     prepare_native_scene_pipelines();
     compile_raster_programs();
     field_materials(fixed,PipelineUse::Draw);
     map_materials(fixed,PipelineUse::Draw);
+    sprite_materials(fixed,PipelineUse::Draw);
     return true;
 }
 
@@ -47,7 +51,7 @@ void scene_reset(bool source_replaced) {
         live::LV.world_images.clear();live::LV.world_image_cursor={};live::LV.hse_morph_atlases.clear();
         live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
         live::world_materials.reset();
-        live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};live::LV.world_vertex_pages={};
+        live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};live::LV.world_vertex_pages={};live::LV.effect_camera_pages={};
         live::world_parameters.reset();
         live::world_floor_polygons.reset();live::world_floor_indices.reset();live::world_identity_roster.reset();live::world_single_pose_roster.reset();
         live::world_camera_leases={};live::next_world_camera=live::last_world_camera=0;live::world_cameras.reset();
@@ -516,7 +520,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear(); LV.hse_morph_atlases.clear();
-    LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};LV.world_vertex_pages={};
+    LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};LV.world_vertex_pages={};LV.effect_camera_pages={};
     reset_physical_prefix();
     LV.capture_receipt.reset();
     LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={}; LV.source_replay.reset();
@@ -555,7 +559,11 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.map_ordered_pipeline,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_pipeline,at1VkRenderPipelineRelease);
     release(g_gpu.map_ordered_stock,at1VkRenderPipelineRelease);
+    release(g_gpu.field_feedback_ordered,at1VkRenderPipelineRelease);
+    release(g_gpu.field_feedback_stock,at1VkRenderPipelineRelease);
+    release(g_gpu.field_color_interlock,at1VkRenderPipelineRelease);
     release(g_gpu.field_ordered_read_only,at1VkRenderPipelineRelease);
+    release(g_gpu.sprite_ordered_pipeline,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_repeat_over,at1VkRenderPipelineRelease);
     release(g_gpu.unlit_ordered_stock,at1VkRenderPipelineRelease);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
@@ -568,7 +576,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                       &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.world_feedback_pl,&g_gpu.field_fold_pl})
         release(*layout,at1VkPipelineLayoutRelease);
     for (auto *layout:{&g_gpu.render_layout,&g_gpu.fork_alpha_layout,&g_gpu.world_layout,&g_gpu.world_camera_layout,
-                      &g_gpu.map_ordered_target_layout,&g_gpu.paired_roster_inputs,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
+                      &g_gpu.map_ordered_target_layout,&g_gpu.sprite_ordered_layout,&g_gpu.paired_roster_inputs,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_inputs_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
@@ -579,6 +587,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);
     release(g_gpu.local_screen_module,at1VkShaderModuleRelease);
+    release(g_gpu.effect_projection_module,at1VkShaderModuleRelease);
     release(g_gpu.raster_utility_module,at1VkShaderModuleRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);
     g_gpu.ctx=nullptr;

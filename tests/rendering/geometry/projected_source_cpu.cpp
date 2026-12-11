@@ -18,11 +18,13 @@ std::vector<Call> calls;
 int thread_id=1;
 bool late_event{},stop_stq{};
 bool native_mode{},accept=true,preempt_once{},suspend_once{};
+std::uint64_t clock_cycles=100;
 void check(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
 }
 namespace ps2::kernel {int current_thread(){return thread_id;}bool in_handler(){return false;}}
 namespace ps2 {
+std::uint64_t now(){return clock_cycles;}
 bool preempt(Cpu &c) {
     if(stop_stq && c.r[13].w[0]>=output && c.r[13].w[0]<output+224) {
         stop_stq=false;return true;
@@ -54,7 +56,7 @@ void unit_0015(Cpu &c,unsigned entry,unsigned depth) {
 }
 void unit_0016(Cpu &c,unsigned entry,unsigned depth) {
     const auto pc=pc_0016(entry);
-    if(pc>=0x15873c && pc<0x15884c)oracle::projector(c,pc,depth);
+    if(pc>=0x15873c && pc<0x15884c)(native_mode?oracle::native_projector:oracle::projector)(c,pc,depth);
     else (native_mode?oracle::native0016:oracle::raw0016)(c,pc,depth);
 }
 }
@@ -113,7 +115,7 @@ Cpu registers() {
 void invoke(Cpu &c,unsigned pc,bool native) {
     native_mode=native;
     if(native && (pc==0x156b64 || pc==0x1571b4))native_image_fixture::seed(descriptor);
-    if(pc>=0x15873c && pc<0x15884c)oracle::projector(c,pc);
+    if(pc>=0x15873c && pc<0x15884c)(native?oracle::native_projector:oracle::projector)(c,pc,0);
     else if(pc<0x158000)(native?oracle::native0015:oracle::raw0015)(c,pc,0);
     else (native?oracle::native0016:oracle::raw0016)(c,pc,0);
 }
@@ -168,6 +170,9 @@ void shapes() {
         for(unsigned i=0;i<2048;++i)check(g_ram[output+i]==0xa5,"native projected author generated old output");
         check(draws.size()==unsigned(has_draw),"source projection admission changed");
         if(has_draw)same(expected,draws.front());
+        check(!std::memcmp(&before.vu0,&c.vu0,sizeof c.vu0),"native projected author still mutates VU0 state");
+        if(has_draw)check(draws.front().effect_geometry && draws.front().effect_geometry->count==count(owner),
+                          "native source geometry was lost before publication");
         ++samples;
     }
     check(samples==168,"projected source coverage");
@@ -236,10 +241,12 @@ void stq_continuation() {
             check(c.pc==(resume|kUnwind) && c.r[12].w[0]==pause && draws.empty(),"incorrect STQ suspension");
             if(!native)suspended=c;
             else {
-                for(auto reg:{8,12,13,14,15})check(c.r[reg].d[0]==suspended.r[reg].d[0] &&
+                for(auto reg:{12,13,14,15})check(c.r[reg].d[0]==suspended.r[reg].d[0] &&
                     c.r[reg].d[1]==suspended.r[reg].d[1],"STQ suspended register mismatch");
-                check(!std::memcmp(&c.vu0,&suspended.vu0,sizeof c.vu0) && c.f[0]==suspended.f[0] &&
-                      c.budget==suspended.budget,"STQ VU/FPU or event timing mismatch");
+                // Native value owners intentionally do not reproduce dead
+                // VU/FPU temporaries. Compare the source-visible continuation
+                // and final geometry instead.
+                check(c.budget==suspended.budget,"STQ event timing mismatch");
                 state::Writer out;projected_strip::state(out);
                 projected_strip::parked.clear();
                 state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);in.require_end();
@@ -305,6 +312,155 @@ void stq_continuation() {
     projected_strip::state(roundtrip);roundtrip.require_end();
     check(projected_strip::parked.empty(),"empty checkpoint restored a strip");
 }
+void native_values() {
+    std::mt19937 rng(0x15873c);
+    for(unsigned iteration=0;iteration<40000;++iteration) {
+        effect_math::Mat matrix;effect_math::Vec point;
+        for(auto &column:matrix)for(auto &value:column)
+            value=iteration&1?std::bit_cast<unsigned>(float(int(rng()%65536)-32768)/256.f):rng();
+        for(auto &value:point)value=iteration&1?std::bit_cast<unsigned>(float(int(rng()%65536)-32768)/256.f):rng();
+        Vu0Regs reference{};reference.vf[0].w[3]=0x3f800000;
+        std::memcpy(reference.vf+20,matrix.data(),64);std::memcpy(&reference.vf[4],point.data(),16);
+        vu::mulabc4<0>(reference,15,20,reference.vf[4].w[0]);
+        vu::maddabc4<0>(reference,15,21,reference.vf[4].w[1]);
+        vu::maddabc4<0>(reference,15,22,reference.vf[4].w[2]);
+        vu::maddbc4<0>(reference,15,5,23,reference.vf[4].w[3]);
+        const auto actual=effect_math::project(matrix,point);
+        check(!std::memcmp(actual.clip.data(),&reference.vf[5],16),"native projection changed finite/exceptional arithmetic");
+        vu::div(reference,0x3f800000,reference.vf[5].w[3]);
+        vu::mulbc4<1>(reference,14,5,5,reference.q);
+        vu::ftoi4(reference,15,6,5,4);vu::ftoi4(reference,3,6,5,0);
+        check(!std::memcmp(actual.integer.data(),&reference.vf[6],16),"native projected fixed-point endpoint changed");
+    }
+}
+void camera_sampling() {
+    constexpr unsigned context=0x1a00000,camera_source=0x1a10000,camera_world=0x1a20000;
+    using scene_source::Matrix;using scene_source::Vector;
+    const Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    Matrix model=identity;model[3]={10,20,0,1};
+    const Matrix projection{{{256,0,0,0},{0,256,0,0},{1728,1824,1,1},{0,0,0,0}}};
+    setup(0x156b64);
+    std::memset(g_ram+context,0,1200);std::memset(g_ram+camera_source,0,272);
+    std::memcpy(g_ram+context+16,model.data(),64);
+    std::memcpy(g_ram+context+80,identity.data(),64);
+    std::memcpy(g_ram+context+144,projection.data(),64);
+    std::memcpy(g_ram+camera_world,identity.data(),64);
+    st32(camera_source+232,0x3f800000);st32(context,env);
+    for(unsigned i=0;i<4;++i) {
+        const Vector local{float(12+43*i),float(6+31*i),float(200+37*i),1};
+        std::memcpy(g_ram+record+80+16*i,local.data(),16);
+    }
+    auto c=registers();c.r[4].d[0]=context;c.r[31].d[0]=0x1c2410;
+    const auto combined=effect_math::multiply(std::bit_cast<effect_math::Mat>(projection),std::bit_cast<effect_math::Mat>(model));
+    std::memcpy(c.vu0.vf+20,combined.data(),64);
+    clock_cycles=0;scene_source::world_epoch.store(11);
+    field_camera::publish(c,context,camera_source,camera_world);
+    check(field_camera::find(context),"camera fixture did not publish the source pose");
+    auto raw=c;invoke(raw,0x156b64,false);const auto expected=emitted(0x156b64);
+    std::memcpy(g_ram+context+208,combined.data(),64);c.r[17].d[0]=context;
+    oracle::loaded_camera(c,0x1c2398);
+    invoke(c,0x156b64,true);
+    check(draws.size()==1 && draws.front().effect_geometry && draws.front().effect_geometry->camera,
+          "authenticated projected author did not retain camera ownership");
+    same(expected,draws.front());
+    const auto &geometry=*draws.front().effect_geometry;
+    check(geometry.model==model && geometry.positions[0]==Vector{12,6,200,1},"projected source lost local geometry/model");
+    const auto original=screen_source::sample_effect(geometry,0);
+    check(original.vertices==draws.front().vertices,"source endpoint camera sampling changed vertices");
+    auto next_view=identity;next_view[3][2]=-80;
+    auto next_world=identity;next_world[3][2]=80;
+    std::memcpy(g_ram+context+80,next_view.data(),64);
+    std::memcpy(g_ram+camera_world,next_world.data(),64);
+    clock_cycles=kEeClock/60;
+    field_camera::publish(c,context,camera_source,camera_world);
+    const auto time=scene_source::source_time_ns(clock_cycles,kEeClock);
+    const auto middle=screen_source::sample_effect(geometry,time/2);
+    const auto end=screen_source::sample_effect(geometry,time);
+    const auto expected_x=unsigned(std::trunc((1728.+256.*22./160.)*16.));
+    check(std::abs(std::int64_t(middle.vertices[0].x)-expected_x)<=1,"display sample ignored camera or local-to-world transform");
+    check(std::abs(std::int64_t(middle.vertices[0].x)-(std::int64_t(original.vertices[0].x)+end.vertices[0].x)/2)>8,
+          "projected effect interpolated screen XY instead of perspective camera");
+    // An opaque writer of identical bytes cannot borrow the previous camera.
+    c=registers();c.r[4].d[0]=context;std::memcpy(c.vu0.vf+20,combined.data(),64);
+    effect_camera::invalidate(c);
+    invoke(c,0x156b64,true);
+    check(draws.back().effect_geometry && !draws.back().effect_geometry->camera,"private matrix acquired an inferred camera");
+    for(const auto author:authors) {
+        setup(author);
+        for(unsigned i=0;i<count(author);++i) {
+            const auto at=record+input_offset(author)+(author==0x157fc8?32:16)*i;
+            const unsigned local[]{12+43*i,6+31*i,200+37*i,1};
+            for(unsigned lane=0;lane<4;++lane)st32(at+lane*4,
+                author==0x157fc8 || author==0x15811c ? local[lane] : std::bit_cast<unsigned>(float(local[lane])));
+        }
+        c=registers();c.r[4].d[0]=context;c.r[17].d[0]=context;
+        oracle::native_camera(c,0x1c22a0);
+        invoke(c,author,true);
+        check(draws.size()==1 && draws.front().effect_geometry && draws.front().effect_geometry->camera,
+              "projected family lost its authenticated inherited camera");
+        check(draws.front().effect_geometry->positions[0]==Vector{12,6,200,1},"camera-aware family lost source coordinates");
+    }
+    c=registers();c.r[4].d[0]=context;c.r[17].d[0]=context;
+    auto flat=projection;flat[0]={0,0,0,0};
+    std::memcpy(g_ram+context+144,flat.data(),64);
+    oracle::native_camera(c,0x1c22a0);
+    const auto exact=c.vu0.vf[20];
+    oracle::foreign_camera(c,0x338000);
+    check(!std::memcmp(&exact,&c.vu0.vf[20],16) && !effect_camera::current().context,
+          "same-value masked write retained stale camera authority");
+    oracle::loaded_camera(c,0x1c2398);
+    check(effect_camera::current().context==context,"source load did not renew camera authority");
+    state::Writer out;projected_strip::state(out);
+    state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);
+    check(!effect_camera::current().context,"checkpoint restored transient camera authority");
+    oracle::loaded_camera(c,0x1c2398);++scene_source::visual_epoch;
+    check(!effect_camera::current().context,"visual epoch retained transient camera authority");
+    oracle::loaded_camera(c,0x1c2398);scene_source::world_epoch.fetch_add(1,std::memory_order_relaxed);
+    check(!effect_camera::current().context,"world epoch retained transient camera authority");
+}
+void camera_producer() {
+    constexpr unsigned context=0x1a00000;
+    std::mt19937 rng(0x1c2210);
+    for(unsigned iteration=0;iteration<4000;++iteration) {
+        for(unsigned offset=16;offset<208;offset+=4)
+            st32(context+offset,iteration&1?std::bit_cast<unsigned>(float(int(rng()%65536)-32768)/256.f):rng());
+        auto raw=registers(),c=raw;c.r[17].d[0]=raw.r[17].d[0]=context;
+        oracle::raw_camera(raw,0x1c22a0);
+        const auto world=effect_camera::load_matrix(context+960),combined=effect_camera::load_matrix(context+208);
+        auto expected=c.vu0;std::memcpy(expected.vf+20,raw.vu0.vf+20,64);
+        oracle::native_camera(c,0x1c22a0);
+        check(world==effect_camera::load_matrix(context+960) && combined==effect_camera::load_matrix(context+208),
+              "native producer changed observable world/object matrices");
+        check(!std::memcmp(&expected,&c.vu0,sizeof expected),"native producer retained temporary vector/flag traffic");
+        for(unsigned reg:{12u,13u,14u,15u})check(c.r[reg].d[0]==raw.r[reg].d[0],"producer changed live source operand");
+        check(c.budget==raw.budget,"producer changed source timing");
+    }
+}
+void projection_state() {
+    for(const auto author:authors) {
+        setup(author);projected_strip::reset();
+        auto c=registers();c.budget=-100;preempt_once=true;invoke(c,author,true);
+        check((c.pc&kUnwind) && projected_strip::projections.size()==1,"source projection did not park");
+        auto &p=projected_strip::projections.begin()->second;
+        check(projected_strip::valid_continuation(p,c.pc,c.r),"valid source projection failed continuation proof");
+        auto changed=c;changed.r[29].w[0]+=16;
+        check(!projected_strip::valid_continuation(p,c.pc,changed.r),"orphan projection accepted another stack");
+        changed=c;changed.r[author==0x15811c?19:17].w[0]+=16;
+        check(!projected_strip::valid_continuation(p,c.pc,changed.r),"projection accepted another source record");
+        const auto mask=p.mask;p.mask^=1;
+        check(!projected_strip::valid_continuation(p,c.pc,c.r),"projection accepted another vertex prefix");p.mask=mask;
+        state::Writer out;projected_strip::state(out);
+        state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);in.require_end();
+        check(projected_strip::projections.size()==1 && projected_strip::valid_continuation(
+              projected_strip::projections.begin()->second,c.pc,c.r),"projection checkpoint lost native progress");
+        for(unsigned n=0;c.pc!=returned && n<20;++n) {
+            c.budget=100000;invoke(c,c.pc&~kUnwind,true);
+            if(!projected_strip::projections.empty())check(projected_strip::valid_continuation(
+                projected_strip::projections.begin()->second,c.pc,c.r),"completed projector lost its source return continuation");
+        }
+        check(draws.size()==1 && projected_strip::projections.empty(),"restored projection did not publish and retire");
+    }
+}
 template<class F> void rejects(F action) {bool failed{};try{action();}catch(const std::runtime_error&){failed=true;}check(failed,"unowned projected work accepted");}
 void guards() {
     setup(0x157fc8);at1_surface_source::clear();auto c=registers();rejects([&]{invoke(c,0x157fc8,true);});check(draws.empty(),"missing surface submitted");
@@ -324,7 +480,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"arguments");
         ee_fixture::load_retail_payload(argv[1], ps2::g_ram, 9974324);
-        const std::string action=argv[2];if(action=="stq")stq_continuation();else if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else check(false,"unknown case");
+        const std::string action=argv[2];if(action=="stq")stq_continuation();else if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else if(action=="math")native_values();else if(action=="camera")camera_sampling();else if(action=="producer")camera_producer();else if(action=="state")projection_state();else check(false,"unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}
 }

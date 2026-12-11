@@ -13,12 +13,15 @@ layout(depth_less) out float gl_FragDepth;
 void main() {
     RasterVertex frag=raster_fragment();
     uint z=world_triangle_depth(frag,65535u);
+    uint previous=subpassLoad(live_depth).r;
+    // Paired admission keeps R32 and D32 at the same exact Z16. A source
+    // behind it fails either alpha outcome, before texture or blend work.
+    if(z<previous) discard;
     ivec4 rgba=repeat_modulate_source(frag);
     bool update_depth=uint(rgba.a)>=(setups[setup_base(frag.si)+8u]&255u);
     if(!update_depth && rgba.a==0) discard;
-    // A passing read-only fragment preserves both depth planes. A source
-    // behind the stored depth fails the D32 comparison before any write.
-    result_depth=update_depth ? z : min(z,subpassLoad(live_depth).r);
+    // A passing read-only fragment preserves both depth planes.
+    result_depth=update_depth ? z : min(z,previous);
     gl_FragDepth=float(result_depth)*(1.0/16777216.0);
     if(raster.paired_blend==2u) {
         ivec3 old=ivec3(roundEven(subpassLoad(live_color).rgb*255.0));

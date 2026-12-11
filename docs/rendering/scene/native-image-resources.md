@@ -43,6 +43,10 @@ samples; запись между callback и flush входит в публик�
 Старые продолжения и диапазон `10D804..10DD30` не исполняются.
 Descriptors `2/3/4` выбирают [display/capture SurfaceId](../presentation/native-display-resources.md).
 Для обычного image readiness placement `+0/+4` не читается.
+Слоты 2/3/4 проверяют текущий binding нативной поверхности, а не публикацию
+TIM2. Для этих direct-color ресурсов CLUT не требуется; `+96/+100` не
+читаются и не используются для повторного upload. Без живого binding
+операция отвергается на границе native owner, а не переходит к чтению RAM.
 
 ## Материал, кэш и текстуры
 

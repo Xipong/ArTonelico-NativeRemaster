@@ -62,6 +62,7 @@ unsigned load_source(Cpu &cpu, unsigned entry, std::span<const at1_archive_io::P
                      Allocate allocate, PackedLzr packed_lzr, Packed packed, RootLzr root_lzr, Root root) {
     if (entry == 0x102298 && begin_source(cpu)) return allocate() ? 0x10243c : 0;
     const auto source = at1_archive_io::resolve(members, cpu.r[17].w[0]);
+    at1_archive_io::warm_source(source.root_name);
     cpu.r[4].sd[0] = static_cast<std::int32_t>(source.root_name);
     cpu.r[5].d[0] = cpu.r[18].d[0];
     cpu.r[6].d[0] = 0;

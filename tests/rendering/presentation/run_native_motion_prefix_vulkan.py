@@ -4,6 +4,8 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
+import re
+from statistics import median
 import subprocess
 import sys
 
@@ -144,6 +146,54 @@ def verify_draw_frame(stdout, stderr):
         raise RuntimeError('GPU bucket counts must agree with the independent executed Vulkan arguments')
 
 
+def map_feedback_queue_summary(output, journal):
+    timestamps = {}
+    for submit, elapsed in re.findall(r'^\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)$', journal, re.M):
+        if submit in timestamps:
+            raise RuntimeError(f'duplicate GPU timestamp for submission {submit}')
+        timestamps[submit] = int(elapsed)
+    devices = [line for line in output.splitlines() if line.startswith('MAP_FEEDBACK_DEVICE ')]
+    if len(devices) != 1:
+        raise RuntimeError('map feedback benchmark needs one device capability receipt')
+    device = dict(word.split('=', 1) for word in devices[0].split()[1:])
+    timing = 'physical-gpu' if int(device['device_type']) in (1, 2) else 'software-or-unknown'
+    samples = {}
+    seen = set()
+    for line in output.splitlines():
+        if not line.startswith('MAP_FEEDBACK '):
+            continue
+        row = dict(word.split('=', 1) for word in line.split()[1:])
+        submit, incoming = row['submit'], int(row['initial_z'])
+        mode, route = row['mode'], row['route']
+        storage, local, gathers = (int(row[key]) for key in ('storage_draws', 'local_passes', 'gathers'))
+        witnessed = ('pixel-interlock' if storage else 'ordered-local-read' if local else
+                     'gather-fold' if gathers else 'snapshot')
+        if (incoming not in (0, 450, 451) or submit in seen or submit not in timestamps or
+                route != witnessed or mode not in ('reference', 'tiled', 'ordered') or
+                (mode == 'ordered') != bool(storage or local) or
+                (mode == 'tiled') != bool(gathers) or
+                (storage and device['interlock'] != '1') or (local and device['local_read'] != '1')):
+            raise RuntimeError(f'invalid route witness or missing GPU timestamp: {line}')
+        seen.add(submit)
+        samples.setdefault((mode, route, incoming), []).append(timestamps[submit])
+    modes = {key[0] for key in samples}
+    for mode in ('reference', 'tiled', 'ordered'):
+        if mode not in modes and (mode == 'reference' or f'SKIP {mode} map benchmark:' not in output):
+            raise RuntimeError(f'map benchmark omitted {mode} without a capability skip')
+    for mode in modes:
+        if len([key for key in samples if key[0] == mode]) != 3:
+            raise RuntimeError(f'map benchmark needs all visibility cohorts and one stable route for {mode}')
+    for (mode, route, incoming), times in samples.items():
+        if len(times) != 6:
+            raise RuntimeError(f'expected one initial and five warm samples for {mode}/{route} at Z={incoming}, got {len(times)}')
+    return ''.join(
+        f'MAP_FEEDBACK_QUEUE mode={mode} route={route} timing={timing} initial_z={incoming} '
+        f'first_ns={times[0]} warm_p50_ns={median(times[1:])} '
+        f'warm_min_ns={min(times[1:])} warm_max_ns={max(times[1:])}\n'
+        for (mode, route, incoming), times in sorted(samples.items())
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--optimize', action='store_true', help='compile the production renderer with -O2')
@@ -182,6 +232,8 @@ def main():
         env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
     if os.environ.get('AT1_VK_VALIDATION') == '1':
         env['AT1_VK_VALIDATION'] = '1'
+    if 'AT1_VK_PIXEL_INTERLOCK' in os.environ:
+        env['AT1_VK_PIXEL_INTERLOCK'] = os.environ['AT1_VK_PIXEL_INTERLOCK']
     def execute(command, environment):
         return subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120)
 
@@ -207,15 +259,16 @@ def main():
                 or '[gpu] graphics API: Vulkan' not in log):
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
-        if fixture == 'native-pc-materials' and 'RIGID_ROWS route=ordinary draws=0' in run.stdout.splitlines():
-            # The interlock device uses ordinary rigid vertices. Start a new device
-            # to exercise the local-read layouts and their two real Vulkan draws.
-            local = execute(args, selected | {'AT1_VK_PIXEL_INTERLOCK': '0'})
-            local_log = local.stdout + local.stderr
-            if (local.returncode or validation_error(local_log) or
-                    'RIGID_ROWS route=local draws=2' not in local.stdout.splitlines()):
-                raise RuntimeError(f'local-read rigid rows exit {local.returncode}\n{local_log}')
-            output.append('RIGID_ROWS route=local draws=2 (interlock disabled)\n')
+        if fixture == 'native-map-interlock':
+            fallback = run
+            if 'QHD sparse World feedback:' not in run.stdout:
+                # Field interlock omits the portable gather/fold pipelines even
+                # when World uses local reads. Exercise that fallback separately.
+                fallback = execute(args, selected | {'AT1_VK_PIXEL_INTERLOCK': '0'})
+                output.append(fallback.stdout)
+            if (fallback.returncode or validation_error(fallback.stdout + fallback.stderr)
+                    or 'QHD sparse World feedback:' not in fallback.stdout):
+                raise RuntimeError(f'portable map feedback was not verified\n{fallback.stdout}{fallback.stderr}')
         if trace_draw:
             verify_draw_frame(run.stdout, run.stderr)
         if fixture == 'native-unlit-triangles':
@@ -227,6 +280,7 @@ def main():
                     len(observed) not in (12, 24) or observed != planes(reference)):
                 raise RuntimeError(f'rigid and general Model shaders differ\n{log}\n{reference.stdout}{reference.stderr}')
         if fixture == 'native-map-feedback-bench':
+            output.append(map_feedback_queue_summary(run.stdout, run.stderr))
             output.extend(line + '\n' for line in run.stderr.splitlines()
                           if line.startswith(('[gpu] Vulkan:', '[at1-gpu-queue]')))
         if fixture and fixture.startswith('retained-feedback-qhd'):

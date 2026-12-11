@@ -190,6 +190,22 @@ const char *stock_fragment(std::string_view entry) {
     throw std::logic_error("unregistered stock raster fragment");
 }
 
+bool optional_interlock_program(std::string_view fragment) {
+    return fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
+        fragment=="fs_map_ordered_repeat_over" || fragment=="fs_map_ordered_read_only" ||
+        fragment=="fs_field_ordered" || fragment=="fs_ct24_ordered";
+}
+
+// Effect vertex specializations are optional. A driver that cannot compile
+// one must keep the original sampled Screen pipeline available.
+bool optional_raster_program(const RasterProgramKey &key) {
+    return optional_interlock_program(key.fragment_entry) ||
+        key.vertex_entry=="vs_translated" || key.vertex_entry=="vs_depth_translated" ||
+        key.vertex_entry=="vs_morphed" || key.vertex_entry=="vs_depth_morphed" ||
+        key.vertex_entry=="vs_perspective" || key.vertex_entry=="vs_depth_perspective" ||
+        key.vertex_entry=="vs_effect_camera";
+}
+
 At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         const RasterParameters &parameters,PipelineUse use) {
     desc.nativeRaster=true;
@@ -208,10 +224,14 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
             raster_programs.push_back({key,nullptr,std::make_unique<RasterProgramSource>(desc)});
             return nullptr;
         }
+        if(optional_raster_program(key))return nullptr;
         throw std::logic_error("native material has an unprepared program signature");
     }
     if(use==PipelineUse::Collect)return nullptr;
-    if(!found->pipeline)throw std::logic_error("native material program was not completed before publication");
+    if(!found->pipeline) {
+        if(optional_raster_program(key))return nullptr;
+        throw std::logic_error("native material program was not completed before publication");
+    }
     At1VkRasterMaterialState state{};
     std::ranges::copy(parameters,state.parameters);
     if(desc.depthStencil) {
@@ -221,7 +241,8 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
     } else state.depthCompare=At1VkCompareFunction_Always;
     state.colorCount=desc.fragment->targetCount;state.colors=desc.fragment->targets;
     const auto material=at1VkCreateRasterMaterial(found->pipeline,&state);
-    if(!material)throw std::runtime_error("Cannot create required native raster material");
+    if(!material && !optional_raster_program(key))
+        throw std::runtime_error("Cannot create required native raster material");
     return material;
 }
 
@@ -277,7 +298,9 @@ void compile_raster_programs() {
             index=next.fetch_add(1,std::memory_order_relaxed)) {
             auto &job=*jobs[index];
             const auto begin=Clock::now();
-            job.pipeline=at1VkDeviceCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor);
+            job.pipeline=optional_raster_program(job.key) ?
+                at1VkDeviceTryCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor) :
+                at1VkDeviceCreateRenderPipeline(g_gpu.ctx->device,&job.source->descriptor);
             durations[index]=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
         }
     };
@@ -294,7 +317,12 @@ void compile_raster_programs() {
         compile();
     }
     for(auto *job:jobs) {
-        if(!job->pipeline)throw std::runtime_error("Cannot create required native raster program");
+        if(!job->pipeline) {
+            if(!optional_raster_program(job->key))
+                throw std::runtime_error("Cannot create required native raster program");
+            std::fprintf(stderr,"[native-programs] optional raster program %.*s unavailable; using ordinary material passes\n",
+                int(job->key.fragment_entry.size()),job->key.fragment_entry.data());
+        }
         job->source.reset();
     }
     const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
@@ -368,7 +396,9 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     else if (local_color) {
         const bool sprite=l.ct24_sprite || l.ct24_depth_sprite;
         fs.module=sprite ? g_gpu.local_color_module : g_gpu.local_screen_module;
-        fragment=sprite ? "fs_ct24_local" : "fs_screen_local";
+        // The color-only sprite keeps the paired depth attachment for the pass,
+        // but need not fetch or export a value for its masked integer lane.
+        fragment=sprite ? (write_integer_depth ? "fs_ct24_local_depth" : "fs_ct24_local") : "fs_screen_local";
     } else if (l.surface_rgb) fragment="fs_surface_rgb";
     else if (l.ct24_depth_sprite) fragment="fs_ct24_depth_sprite";
     else if (l.ct24_sprite) fragment=l.ct24_pair ? "fs_ct24_pair" : "fs_ct24_sprite";
@@ -382,10 +412,15 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
     const auto vertex=world ? "vs_world" :
         l.ct24_sprite || l.ct24_depth_sprite || l.surface_rgb ? "vs_ct24_sprite" :
         solid_screen ? "vs_solid_screen" : l.reads_fork_alpha ? "vs_ct24_fork" :
+        l.camera_effect ? "vs_effect_camera" :
+        l.perspective_effect ? (fragment_depth ? "vs_depth_perspective" : "vs_perspective") :
+        l.morphed_effect ? (fragment_depth ? "vs_depth_morphed" : "vs_morphed") :
+        l.translated_effect ? (fragment_depth ? "vs_depth_translated" : "vs_translated") :
         fragment_depth ? "vs_depth" : "vs";
     const auto layout=local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
-    auto d=raster_descriptor(layout,vertex,{world ? &world_stream : &screen_stream,1},fs,&ds);
+    auto d=raster_descriptor(layout,vertex,{world ? &world_stream : l.camera_effect ? &effect_camera_stream : l.perspective_effect ? &effect_perspective_stream : l.morphed_effect ? &effect_morph_stream : &screen_stream,1},fs,&ds);
+    if(l.camera_effect)d.vertex.module=g_gpu.effect_projection_module;
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
     if (stock) fs.entryPoint=sv(stock_fragment(fragment));
@@ -405,18 +440,19 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
 }
 
 At1VkRenderPipeline build_field_pipeline(FieldPipeline field,PipelineUse use,At1VkShaderModule shader) {
-    const bool world=field==FieldPipeline::gather_world;
+    const bool stock=field==FieldPipeline::gather_world_stock;
+    const bool world=stock || field==FieldPipeline::gather_world;
     const bool gather=world || field==FieldPipeline::gather || field==FieldPipeline::gather_d32;
     const bool ordered=field==FieldPipeline::ordered;
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-    fragment.entryPoint=sv(world ? "fs_world_feedback_capture" : ordered ? "fs_field_ordered" :
+    fragment.entryPoint=sv(stock ? "fs_world_feedback_capture_stock" : world ? "fs_world_feedback_capture" : ordered ? "fs_field_ordered" :
                            gather ? "fs_field_capture" : "fs_field_fold");
     fragment.module=ordered ? shader : g_gpu.raster_utility_module;
     auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
     depth.format=At1VkTextureFormat_Depth32Float;
-    depth.depthWriteEnabled=AT1_VK_TRUE;
-    depth.depthCompare=At1VkCompareFunction_Always;
-    const auto vertex=world ? "vs_world_feedback_capture" : ordered ? "vs_depth" :
+    depth.depthWriteEnabled=ordered ? AT1_VK_FALSE : AT1_VK_TRUE;
+    depth.depthCompare=ordered ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Always;
+    const auto vertex=world ? "vs_world_feedback_capture" : ordered ? "vs_field_interlock" :
         gather ? "vs_field" : "vs_field_write";
     const auto layout=world ? g_gpu.world_feedback_pl : gather || ordered ? g_gpu.field_pl : g_gpu.field_fold_pl;
     const auto streams=gather || ordered ? std::span{world ? &world_stream : &screen_stream,1} :
@@ -480,7 +516,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
         (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35)|
         (std::uint64_t(repeat_modulate)<<36)|(std::uint64_t(covered_repeat)<<37)|(std::uint64_t(paired)<<38)|(std::uint64_t(literal)<<40);
-    if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
+    if(const auto found=g_gpu.pc_pipelines.find(key))return found;
 
     // An unused secondary blend source leaves the first output untouched.
     // Keep a single fragment interface per device; the actual blend factors
@@ -578,7 +614,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect"};
     const auto vertex=covered_field && path==WorldPath::field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)];
-    std::array<At1VkVertexAttribute,6> literal_attributes;
+    std::array<At1VkVertexAttribute,4> literal_attributes;
     auto literal_stream=AT1_VK_VERTEX_BUFFER_LAYOUT_INIT;
     if (literal) {
         for (unsigned i=0;i<literal_attributes.size();++i)
@@ -617,7 +653,7 @@ At1VkPipelineLayout make_raster_layout(Context &c, std::initializer_list<At1VkDe
     return at1VkDeviceCreatePipelineLayout(c.device,&desc);
 }
 
-bool prepare_field_inputs(FixedRasterInputs &inputs) {
+bool prepare_field_inputs(FixedRasterInputs &inputs,bool interlock) {
     auto &g=g_gpu;
     auto &c=*g.ctx;
     auto l=AT1_VK_LIMITS_INIT;
@@ -641,9 +677,9 @@ bool prepare_field_inputs(FixedRasterInputs &inputs) {
     if (!g.field_layout || !g.field_inputs_layout)return false;
     g.field_pl=make_raster_layout(c,{g.render_layout,g.field_layout,g.field_inputs_layout});
     if (!g.field_pl)return false;
-    if (at1VkDeviceHasOrderedFragmentInterlock(c.device)) {
+    if (interlock) {
         inputs.ordered=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapOrdered);
-        return inputs.ordered!=nullptr;
+        if(inputs.ordered)return true;
     }
     g.field_fold_pl=make_raster_layout(c,{g.field_inputs_layout,g.field_layout});
     g.world_feedback_pl=make_raster_layout(c,{g.world_layout,g.world_camera_layout,g.field_layout});
@@ -663,6 +699,7 @@ void field_materials(const FixedRasterInputs &inputs,PipelineUse use) {
     g.field_fold=build_field_pipeline(FieldPipeline::fold,use);
     g.field_fold_d32=build_field_pipeline(FieldPipeline::fold_d32,use);
     g.world_feedback_gather=build_field_pipeline(FieldPipeline::gather_world,use);
+    g.world_feedback_gather_stock=build_field_pipeline(FieldPipeline::gather_world_stock,use);
 }
 
 At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1VkTexture raster) {
@@ -771,6 +808,10 @@ bool build_layouts(Context &c) {
     if (!G.render_module) return false;
     G.raster_utility_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterUtility);
     if(!G.raster_utility_module) return false;
+    if(const auto *disable=std::getenv("AT1_GPU_EFFECT_CAMERA");
+       (!disable || std::string_view(disable)!="0") && g_native_color_state &&
+       at1VkDeviceHasFeature(c.device,At1VkFeatureName_ExactEffectProjection))
+        G.effect_projection_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_EffectProjection);
     if (G.local_color_pl) {
         G.local_color_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_Ct24Local);
         G.local_screen_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterScreenLocal);

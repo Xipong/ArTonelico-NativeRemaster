@@ -8,6 +8,7 @@
 #include <span>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace ps2::scene_source {
@@ -30,14 +31,22 @@ public:
         virtual Weight weight(std::size_t i) const=0;
         virtual bool ready() const noexcept {return true;}
         virtual bool identical(const WeightView &) const noexcept=0;
+        virtual const Weight *uniform_weights() const noexcept {return nullptr;}
     };
 private:
     using Rows=std::vector<WorldNormalPrefix>;
     struct Group {
         std::size_t count{};
-        std::vector<Weight> owned;
-        std::shared_ptr<const WeightView> view;
-        Weight weight(std::size_t i) const {return view ? view->weight(i) : owned[i];}
+        std::variant<Weight,std::vector<Weight>,std::shared_ptr<const WeightView>> source;
+        const WeightView *view() const noexcept {
+            const auto *v=std::get_if<std::shared_ptr<const WeightView>>(&source);
+            return v ? v->get() : nullptr;
+        }
+        Weight weight(std::size_t i) const {
+            if(const auto *v=view())return v->weight(i);
+            if(const auto *uniform=std::get_if<Weight>(&source))return *uniform;
+            return std::get<std::vector<Weight>>(source)[i];
+        }
     };
     std::vector<Group> groups_;
     std::unique_ptr<std::atomic<const Rows*>[]> rows_;
@@ -62,14 +71,17 @@ public:
     }
     template<class Generate> std::size_t append(unsigned count,Generate generate) {
         if(sealed_ || !count)throw std::logic_error("Invalid HiP normal prefix group");
-        Group group;group.count=count;group.owned.reserve(count);
-        for(unsigned i=0;i<count;++i)group.owned.push_back(generate(i));
-        groups_.push_back(std::move(group));
+        std::vector<Weight> weights;weights.reserve(count);
+        for(unsigned i=0;i<count;++i)weights.push_back(generate(i));
+        groups_.push_back({count,std::move(weights)});
         return groups_.size()-1;
     }
     std::size_t append_view(std::shared_ptr<const WeightView> view) {
         if(sealed_ || !view || !view->size())throw std::logic_error("Invalid HiP normal prefix view");
-        groups_.push_back({view->size(),{},std::move(view)});
+        // A constant group owns its four words, so retaining a normal prefix
+        // cannot pin an obsolete vertex order or geometry table.
+        if(const auto *uniform=view->uniform_weights())groups_.push_back({view->size(),*uniform});
+        else groups_.push_back({view->size(),std::move(view)});
         return groups_.size()-1;
     }
     void seal() {
@@ -85,11 +97,15 @@ public:
         const auto count=group_size(group);
         if(explicit_ || other.explicit_ || !count || count!=other.group_size(group))return false;
         const auto &a=groups_[group],&b=other.groups_[group];
-        if(a.view && b.view && a.view->identical(*b.view))return true;
-        if(!a.view && !b.view)return !std::memcmp(a.owned.data(),b.owned.data(),count*sizeof(Weight));
+        const auto *av=a.view(),*bv=b.view();
+        if(av && bv && av->identical(*bv))return true;
+        const auto *au=std::get_if<Weight>(&a.source),*bu=std::get_if<Weight>(&b.source);
+        if(au && bu)return !std::memcmp(au,bu,sizeof(Weight));
+        const auto *ao=std::get_if<std::vector<Weight>>(&a.source),*bo=std::get_if<std::vector<Weight>>(&b.source);
+        if(ao && bo)return !std::memcmp(ao->data(),bo->data(),count*sizeof(Weight));
         // A producer compares only already available values. It cannot
         // force sorting merely to prove a previous revision is reusable.
-        if((a.view && !a.view->ready()) || (b.view && !b.view->ready()))return false;
+        if((av && !av->ready()) || (bv && !bv->ready()))return false;
         // A dirty descriptor may change positions without changing weights.
         // Retain downstream prefix ownership in that case, as before.
         for(std::size_t i=0;i<count;++i) {
@@ -129,7 +145,7 @@ public:
     static std::shared_ptr<const WorldNormalPrefixPlan> explicit_rows(Rows rows) {
         if(rows.empty())throw std::logic_error("Empty explicit normal prefix group");
         auto plan=std::make_shared<WorldNormalPrefixPlan>();
-        plan->groups_.push_back({rows.size(),{}, {}});
+        plan->groups_.push_back({rows.size(),Weight{}});
         plan->explicit_=true;
         plan->seal();
         plan->rows_[0].store(new Rows(std::move(rows)),std::memory_order_release);

@@ -1,6 +1,7 @@
 // Exact formatter and resolver AOT; controlled RAM, no game/GS.
 #include "units.hpp"
 #include "../native/at1_text_overlay.cpp"
+#include "fixtures/native_text_events.hpp"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -91,7 +92,7 @@ void post_copy(Cpu &c) {
     const auto source=ld32(0x70f088+(id-119)*64);
     if(drift==Drift::operand_byte)st8(source,ld8(source)^1);
     const auto before=c;
-    if(drift!=Drift::skip_copy)check(!text::observe(c,0x13f2e8),"normal post-copy hook must fall through");
+    if(drift!=Drift::skip_copy)check(!ps2::text_fixture::text_event(c,0x13f2e8),"normal post-copy hook must fall through");
     if(c.r[16].w[0]!=before.r[16].w[0]) {
         publication=c.r[16].w[0];
         check(bounded(popup+244,234)==stock_copy,"derive, never rewrite stock copy");

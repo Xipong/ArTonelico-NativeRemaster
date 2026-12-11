@@ -557,7 +557,7 @@ class NativeUIConsumerTests(unittest.TestCase):
         # These consumers now share decoded events; there is no mutable
         # predecessor with a separately ordered UI patch pass.
         copy = product.stages['text']['hooks']['0013F2E8']
-        self.assertEqual(copy['callee'], 'ps2::at1_text::observe')
+        self.assertEqual(copy['callee'], 'ps2::at1_text::publish_dialogue')
         self.assertEqual(copy['result'], 'return_true')
         with self.assertRaisesRegex(ValueError,'existing output'):product.write(staged)
         command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged/'unit_000C.cpp'])

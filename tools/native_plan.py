@@ -19,6 +19,23 @@ TEXT_WORDS = {
     0x132cd8: 0x01af6821, 0x13f2e8: 0xae300040, 0x13f444: 0x27bdffe0,
     0x131440: 0x27bdffe0, 0x18bdd0: 0x27bdffb0, 0x1401e0: 0x02c0202d,
 }
+# Each decoded instruction names its owners directly, in execution order, so no
+# shared PC dispatch runs on the per-glyph metric or leaf paths. Every callee
+# returns true only after completing its source instruction (131440 alone).
+TEXT_CORE, TEXT_UI = 'at1_text_overlay.hpp', 'at1_ui_text.hpp'
+TEXT_CALLEES = {
+    0x195d74: ((TEXT_CORE, 'ps2::at1_text::parser_entry'),),
+    0x196014: ((TEXT_CORE, 'ps2::at1_text::parser_complete'),),
+    0x1321d4: ((TEXT_UI, 'ps2::at1_ui_text::metric', 'pc'), (TEXT_CORE, 'ps2::at1_text::metric_advance', 'pc')),
+    0x132cd8: ((TEXT_UI, 'ps2::at1_ui_text::metric', 'pc'), (TEXT_CORE, 'ps2::at1_text::metric_advance', 'pc')),
+    0x13f2e8: ((TEXT_CORE, 'ps2::at1_text::retire_dialogue_slot'), (TEXT_UI, 'ps2::at1_ui_text::copied_dialogue'),
+               (TEXT_CORE, 'ps2::at1_text::publish_dialogue')),
+    0x13f444: ((TEXT_CORE, 'ps2::at1_text::select_dialogue'),),
+    0x131440: ((TEXT_CORE, 'ps2::at1_text::glyph_leaf'),),
+    0x18bdd0: ((TEXT_CORE, 'ps2::at1_text::translate_choices'),),
+    0x1401e0: ((TEXT_CORE, 'ps2::at1_text::fit_dialogue_balloon'),),
+}
+assert TEXT_CALLEES.keys() == TEXT_WORDS.keys()
 FASTBOOT_WORDS = {
     0x14c8bc: 0x27bdfff0, 0x14cfe4: 0x27bdfe30, 0x14d05c: 0xdfb001b0,
     0x2d37d4: 0x0c05322f, 0x2d37d8: 0x24040023,
@@ -126,9 +143,10 @@ def fastboot(plan, image):
 
 
 def text(plan, image):
+    # return_true keeps the decoder's cycle flush before every owner call.
     for pc, word in TEXT_WORDS.items():
-        plan.before(pc, word, 'at1_text_overlay.hpp', 'ps2::at1_text::observe',
-                    'cpu', 'pc', result='return_true')
+        for header, callee, *arguments in TEXT_CALLEES[pc]:
+            plan.before(pc, word, header, callee, 'cpu', *arguments, result='return_true')
     plan.before(0x119f54, 0x01b56823, 'at1_font_source.hpp',
                 'ps2::at1_font_source::split_hymmnos', 'cpu')
     return {'elf': retail_elf_binding(image, {**TEXT_WORDS, 0x119f54: 0x01b56823})}

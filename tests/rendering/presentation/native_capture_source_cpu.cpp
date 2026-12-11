@@ -250,9 +250,22 @@ void surface_case(unsigned width,unsigned bank){
  check(at1_surface_source::selection().offscreen==lease,"capture did not select its own completed texture");
  check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto x){return x==0xa5;}),"native capture wrote packet storage");
  check(ld32(display)==kScratchpadBase && ld32(display+48)==0,"native capture retained packet accounting");
+ // Slot 4 is a selected capture lease; its former image/CLUT
+ // pointers must not be interpreted as guest pixel storage.
+ const auto slot=at1_texture_manager::indexed_descriptor(4);
+ st32(slot+96,~0u);st32(slot+100,~0u);
+ check(at1_texture_manager::image_ready(slot) && at1_texture_manager::palette_ready(slot),
+       "capture slot was treated as an unpublished RAM texture");
+ at1_texture_manager::ensure(c,slot,false,0);
+ at1_texture_manager::ensure(c,slot,true,0);
+ check(!at1_tim2_transfer::published({slot,0,0}) &&
+       !at1_tim2_transfer::published({slot,1,0}),
+       "capture slot published a fake TIM resource");
  screen_source::Draw sampled;at1_capture_source::texture(sampled);
  check(sampled.texture.surface==lease->color.value && ((sampled.texture.tex0>>26)&15u)==unsigned(std::countr_zero(width)),"capture sampling ignored source extent");
  run_surface(c,0x182e10,true);check(!at1_capture_source::allocated(owner) && !at1_surface_source::selected.surface,"capture retirement retained owner selection");
+ bool refused=false;try{(void)at1_texture_manager::image_ready(slot);}catch(const std::runtime_error&){refused=true;}
+ check(refused,"retired capture slot would fall back to a RAM image upload");
  check(turn.resources==lease && sampled.surface_lease && lease->spec.width==width,"queued capture lost its immutable lifetime");
  run_surface(c,0x182ce8,true);check(at1_capture_source::detail::existing(owner)->color!=lease->color,"capture reallocation reused a queued identity");
 }

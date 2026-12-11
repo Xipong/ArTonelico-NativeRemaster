@@ -148,17 +148,34 @@ public:
         slot.recording=recording.scene->reusable_recording(*slot.target) ? recording.scene : nullptr;
     }
 
-    // Preparation reserves writable capacity before drawable acquisition;
-    // sampling chooses the image only after the presentation clock is read.
-    struct Reservation { Slot *target{}; };
-    std::optional<Reservation> reserve(Fence completed,auto &&make_group) {
+    // Live sampling chooses its image only after the presentation clock is
+    // read. A fixed authored sample can prove a read-only route beforehand.
+    struct Reservation {
+        Slot *target{};
+        Fence completed{};
+        std::optional<std::int64_t> checked_time{};
+        std::optional<Reuse> source_sample{};
+        std::optional<Cached> cached{};
+    };
+    std::optional<Reservation> reserve(Fence completed,auto &&make_group,bool allow_fixed_reuse=false) {
         if (!scene_ && !has_source())return {};
-        Reservation reservation{};
+        Reservation reservation{nullptr,completed};
         if (needs_sample()) {
-            reservation.target=prepare(completed,make_group);
-            if (!reservation.target)return {};
+            if (allow_fixed_reuse && fixed_time_) {
+                // Authored-only sampling excludes live owner observations.
+                // Reuse reads immutable pixels in FIFO queue order, so it
+                // needs neither a writable image nor a completed paint fence.
+                reservation.checked_time=fixed_time_;
+                if (source_.recording)
+                    reservation.source_sample=scene_->reuse_recording(*scene_,*source_.recording,*fixed_time_);
+                if (!reservation.source_sample)
+                    reservation.cached=reuse(completed,*fixed_time_);
+            }
+            if (!reservation.source_sample && !reservation.cached) {
+                reservation.target=prepare(completed,make_group);
+                if (!reservation.target)return {};
+            }
         }
-        // Only a visual turn with writable capacity reaches this point.
         // Repeated samples of the same physical bank reuse the descriptor.
         if (has_source() && !source_.group) {
             source_.group.reset(make_group(source_.image.color));
@@ -178,8 +195,16 @@ public:
     };
     SampledImage sample(Reservation reservation,Fence completed,std::int64_t time,bool allow_reuse,
                         At1VkEncoder encoder,std::uint64_t paint_serial) {
+        // Reservation may have observed the native timeline without retiring
+        // the queue ledger. Preserve that proof for incremental recording;
+        // never carry it across a device/queue epoch.
+        if (reservation.completed.epoch==completed.epoch && reservation.completed.index>completed.index)
+            completed=reservation.completed;
+        const bool fixed_checked=allow_reuse && reservation.checked_time==std::optional{time} &&
+            reservation.completed.epoch==completed.epoch;
         std::optional<Reuse> source_sample;
-        if (allow_reuse && scene_ && source_.recording)
+        if (fixed_checked) source_sample=std::move(reservation.source_sample);
+        else if (allow_reuse && scene_ && source_.recording)
             source_sample=scene_->reuse_recording(*scene_,*source_.recording,time);
         if (has_source() && (!source_.recording || source_sample)) {
             if (!source_.group)throw std::logic_error("source sampled without a reserved descriptor");
@@ -197,10 +222,11 @@ public:
             return image;
         }
         auto *slot=reservation.target;
-        if (!slot)throw std::logic_error("visual presentation has no reserved output image");
-        const auto previous=allow_reuse ? reuse(completed,time) : std::nullopt;
+        const auto previous=fixed_checked ? std::move(reservation.cached) :
+            allow_reuse ? reuse(completed,time) : std::nullopt;
         if (previous)slot=previous->slot;
         else {
+            if (!slot)throw std::logic_error("visual presentation has no reserved output image");
             record(*slot,completed,time,encoder,allow_reuse);
             slot->base_paint_serial=slot->paint_serial;
             slot->paint_serial=paint_serial;

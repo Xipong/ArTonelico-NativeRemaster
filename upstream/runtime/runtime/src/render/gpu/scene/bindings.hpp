@@ -140,6 +140,10 @@ extern std::unique_ptr<SceneBindings> world_uv_output_bindings;
 
 SourceSceneBindings &source_scene_bindings();
 SourceSceneBindings &world_scene_bindings();
+// Prepared paired vertices bind one group per pose page, material page and
+// image. Its own index keeps the World material sets from evicting them.
+using WorldVertexBindings=DescriptorBindings<4,32>;
+WorldVertexBindings &world_vertex_bindings();
 // A cached descriptor is a lookup aid. Once the source retires and no
 // recorded scene owns this decoded value, drop just its cached descriptors.
 // Encoded and in-flight Vulkan work still retains its own sets and image.

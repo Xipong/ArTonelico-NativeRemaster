@@ -31,6 +31,34 @@ journal per log. `AT1_VK_PASS_QUERIES` (8192 default, 65536 max) bounds one list
 `AT1_VK_PASS_MAX_SCOPES` (500000 default, 2000000 max) bounds retained scopes.
 `AT1_VK_PASS_FROM_SUBMIT`/`AT1_VK_PASS_TO_SUBMIT` select retained submissions.
 
+## Ordinary Field chart comparison
+
+`AT1_VK_FIELD_CHART=0` keeps GPU matrix composition for ordinary Field
+draws. The default admits larger meshes (at least 12 emitted vertices) or
+already changing poses with at least six vertices. Certified binary32
+matrix products occupy the existing billboard slot; authored pose data,
+material bindings and the 224-byte uniform ABI do not grow. Tiny held quads,
+special panorama/floor/particle programs and uncertain matrix products keep
+the general shader. A moving camera may still refresh a larger held pose's
+packed slice, so compare CPU recording/upload traffic as well as GPU timing.
+
+The shared camera chart is independently controlled by
+`AT1_VK_CAMERA_CHART=0`. It keeps the 224-byte object pose and shares
+a 256-byte camera block (128 bytes of raw view/projection plus certified
+projection columns and flags). An identity World model consumes the entire
+camera chart; a translation-only model or a billboard with canonical/camera
+axes consumes its first three columns and evaluates the remaining anchor
+products in the original order. Camera changes do not rewrite small held
+object poses. At most two common billboard bases are retained per numeric
+camera; other axes use the original path. Disable both switches to compare
+against entirely GPU-composed matrices.
+
+For a matched A/B, use the same PLAYER and driver, route and settings with
+the flag set to 0 and 1. Compare ordinary World graphics scopes and indirect
+culling, then total GPU work per present. Run the
+`native-field-chart` Vulkan fixture (also in `native-pc-materials`) for
+RGBA8, R32 and D32 equivalence independently of timing.
+
 ## Radeon and cache comparisons
 
 Build the PLAYER from the revision under test. On native Linux with the
@@ -88,6 +116,9 @@ Tile processing can continue in pass finalization.
 
 ## Fixtures
 
+For ordered materials, see the [Pixel Interlock ownership contract](../scene/pixel-interlock.md)
+and the [main/candidate comparison runner](pixel-interlock-comparison.md).
+
 ```sh
 python -m pytest -q tests/rendering/presentation/test_gpu_pass_timing.py tests/rendering/presentation/test_diagnose_present_stall.py
 cargo test --locked --manifest-path upstream/runtime/engine/vulkan/Cargo.toml pass_timing::tests
@@ -97,7 +128,31 @@ AT1_VK_PASS_TIMING=1 cargo test --locked --manifest-path upstream/runtime/engine
 
 Use `native-map-feedback-bench` in the
 [motion prefix runner](../../../tests/rendering/presentation/run_native_motion_prefix_vulkan.py)
-for the six-triangle 3200×1800 signed feedback fixture. Compare complete
-RGBA8/R32/D32 planes across builds. The fixture measures warm repeats after
-first use and reads the planes on a separate submission.
+for the six-triangle 3200×1800 signed feedback fixture. Use `--optimize
+--hardware` to measure a physical Vulkan adapter; check the device line.
+Compare the same fixture source on both production revisions (apply the
+test-only benchmark commit to the baseline), with the SDK built from the
+corresponding production revision and separate object directories.
+
+The original mixed workload is `initial_z=0`. The two controls fix every
+triangle at Z=450: `initial_z=450` admits them all at equal depth, while
+`initial_z=451` rejects them all. For each input compare all three plane
+hashes and the five warmed, per-submission GPU timestamps in
+`MAP_FEEDBACK_QUEUE`. The benchmark runs the per-draw reference, portable
+gather/fold and the selected ordered route, rotating route and input order.
+Every repeat must match the reference RGBA8/R32/D32. A missing route reports
+an explicit capability skip; when Interlock initialization omits the gather
+pipeline, run `AT1_VK_PIXEL_INTERLOCK=0` for that control and `1` for the
+ordered case. The runner preserves this flag. Ordered local read remains
+preferred when supported and is reported as its own route.
+
+Each `MAP_FEEDBACK` row reports actual passes, draws, copies, fold pixels,
+storage Interlock draws and local-read passes for its submission. The runner
+rejects an ordered timing without an executed ordered witness. Match both
+`route` and `initial_z` across revisions; different visibility inputs are
+separate controls. The first sample is reported separately from the five
+warm samples. Reference drawing and plane readbacks are separate submissions.
+Queue time includes the normal clear; `record_ms` and `complete_ms` are host
+spans. `timing=software-or-unknown` never establishes physical GPU performance.
+Use llvmpipe to verify pixels, not to infer the Radeon speedup.
 [Original captures and fixture measurements](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/c2959a9cdb2577360f754fb937be908ee842001c/docs/rendering/presentation/gpu-pass-timing.md).

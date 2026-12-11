@@ -99,6 +99,10 @@ bool has_illustrated_help_plan(std::uint32_t source);
 // glyph leaf itself, so this implementation always returns false. Fatal drift of
 // published/scoped buffers throws and must terminate the session.
 bool observe(Cpu &, std::uint32_t pc);
+// Native plan callees at the core text instructions (tools/native_plan.py).
+// Both always return false; the source instruction and the core owner continue.
+bool metric(Cpu &, std::uint32_t pc); // 1321d4/132cd8, before at1_text::metric_advance
+bool copied_dialogue(Cpu &);          // 13f2e8, between the core slot retirement and publication
 // Authenticated 2b9850 continuation before the retail plate/label anchor setup.
 void size_attack_caption(Cpu &);
 struct Counters {

@@ -49,7 +49,7 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
         if save_frame:
             with checkpoint.open("rb") as stream:
                 layout = read_layout(stream)
-                assert layout.version == 61 and layout.frame == save_frame
+                assert layout.version == 62 and layout.frame == save_frame
                 # Real retail CRI owns the active descriptor and the decoder
                 # ring at each save, including a state loaded twice already.
                 stream.seek(layout.ram_offset + 0x8E8418)

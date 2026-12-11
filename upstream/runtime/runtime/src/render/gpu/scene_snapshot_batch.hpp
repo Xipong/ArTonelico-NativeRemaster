@@ -167,15 +167,17 @@ struct Footprint {
     Triangle xy; // actual projected vertices in physical pixel coordinates
     bool inside; // every vertex strictly inside the viewport, beyond rounding allowance
     double error=raster_pad; // maximum position error on either physical pixel axis
+    bool hull{}; // XY/error also bound clipped raster; no shared-edge ownership proof
 };
 
 // Raster fragments of a certified triangle lie within its projected convex
 // hull padded by the vertex error on each axis. Intersect the hull with the
 // tile's padded Y interval, then pad the resulting X interval. A clipped or
-// uncertain primitive keeps its full conservative rectangle.
+// uncertain projection keeps its full conservative rectangle. Viewport clipping
+// only removes pixels from a certified hull; it need not disable this bound.
 inline Rect horizontal_slice(const Footprint &shape, Rect tile) {
     const auto box=intersection(shape.bounds,tile);
-    if (!box.area() || !shape.inside || box.h==shape.bounds.h) return box;
+    if (!box.area() || !(shape.inside || shape.hull) || box.h==shape.bounds.h) return box;
     const double pad=shape.error+1.0;
     const double top=double(box.y)-pad, bottom=double(box.y+box.h)+pad;
     double left=double(box.x+box.w)+pad, right=double(box.x)-pad;
@@ -195,6 +197,36 @@ inline Rect horizontal_slice(const Footprint &shape, Rect tile) {
     const auto x=limit(std::floor(left-pad)), end=limit(std::ceil(right+pad));
     return {x,box.y,end-x,box.h};
 }
+
+// One scratch rectangle per authored primitive, followed by one pixel-local
+// fold over their bounding rectangle. Joining exact, disjoint tiles does not
+// admit new pixels or allocate more scratch than the separate tiles did.
+template<std::size_t MaxShapes>
+struct FieldTile {
+    std::array<Rect,MaxShapes> shapes{};
+    Rect covered{};
+    std::uint64_t samples{};
+
+    void include(unsigned shape,Rect box) {
+        shapes[shape]=box;
+        covered=unite(covered,box);
+        samples+=box.area();
+    }
+
+    bool join(const FieldTile &next,unsigned shape_count,std::uint64_t available) {
+        if (samples+next.samples>available || intersection(covered,next.covered).area()) return false;
+        const auto bounds=unite(covered,next.covered);
+        if (bounds.area()!=covered.area()+next.covered.area()) return false;
+        for (unsigned i=0;i<shape_count;++i) {
+            if (unite(shapes[i],next.shapes[i]).area()!=shapes[i].area()+next.shapes[i].area())
+                return false;
+        }
+        for (unsigned i=0;i<shape_count;++i) shapes[i]=unite(shapes[i],next.shapes[i]);
+        samples+=next.samples;
+        covered=bounds;
+        return true;
+    }
+};
 
 inline Point delta(Point a, Point b) { return {b.x-a.x,b.y-a.y}; }
 inline double norm1(Point a) { return std::abs(a.x)+std::abs(a.y); }

@@ -150,7 +150,7 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     for pc in (*POINTER_SITES,*POINTER_MENU_SITES):
         unittext=(out/unit_file(pc)).read_text();at=unittext.index(f'L_{pc:08X}:\n')
         fragment=''.join(unittext[at:].splitlines(True)[:3])
-        fragment=re.sub(r'^    if \(ps2::at1_text::observe[^\n]+\n','',fragment,flags=re.M)
+        fragment=re.sub(r'^    if \(ps2::at1_text::[a-z_]+\([^\n]+\n','',fragment,flags=re.M)
         source+=f'void hook_{pc:08X}(Cpu&c){{{fragment}}}\n'
     source+='void common_draw(Cpu&c){'+part((out/'unit_006F.cpp').read_text(),0x2bee10,0x2bee40)+'}\n'
     for name,pcs in KEYBOARD_SITES.items():

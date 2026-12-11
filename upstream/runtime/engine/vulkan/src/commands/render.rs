@@ -24,7 +24,11 @@ impl DepthAttachment<'_> {
         let stage = vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS;
         let read = vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ;
         if readonly {
-            image_access(stage, read, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
+            let sampled = self.view.usage & At1VkTextureUsage_TextureBinding != 0;
+            image_access(stage | if sampled { vk::PipelineStageFlags2::FRAGMENT_SHADER }
+                         else { vk::PipelineStageFlags2::empty() },
+                         read | if sampled { vk::AccessFlags2::SHADER_SAMPLED_READ }
+                         else { vk::AccessFlags2::empty() }, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
         } else {
             image_access(stage, read | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
                 vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
@@ -34,11 +38,14 @@ impl DepthAttachment<'_> {
     fn attachments(&self, layout: vk::ImageLayout) -> [Option<vk::RenderingAttachmentInfo<'static>>; 2] {
         let aspects = self.view.range().aspect_mask;
         [
-            (vk::ImageAspectFlags::DEPTH, self.depth_load, self.depth_store),
-            (vk::ImageAspectFlags::STENCIL, self.stencil_load, self.stencil_store),
-        ].map(|(aspect, load, store)| aspects.contains(aspect).then(|| {
+            (vk::ImageAspectFlags::DEPTH, self.depth_load, self.depth_store, self.depth_readonly),
+            (vk::ImageAspectFlags::STENCIL, self.stencil_load, self.stencil_store, self.stencil_readonly),
+        ].map(|(aspect, load, store, readonly)| aspects.contains(aspect).then(|| {
             vk::RenderingAttachmentInfo::default().image_view(self.view.image_view()).image_layout(layout)
-                .load_op(load_op(load)).store_op(store_op(store))
+                // STORE may write even a read-only attachment and would need
+                // a late-test WRITE dependency. NONE preserves its existing
+                // contents without writeback, matching access()'s read scope.
+                .load_op(load_op(load)).store_op(if readonly { vk::AttachmentStoreOp::NONE } else { store_op(store) })
                 .clear_value(vk::ClearValue { depth_stencil: self.clear })
         }))
     }
@@ -184,18 +191,31 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     });
     let views = colors.iter().flatten().map(|color| (color.view, At1VkTextureUsage_ColorAttachment))
         .chain(depth.iter().map(|attachment| (attachment.view, At1VkTextureUsage_DepthStencilAttachment)));
+    let field_samples = (!desc.fieldSamples.is_null()).then(|| ref_handle::<Buffer, _>(desc.fieldSamples));
+    let ordered_images = [desc.orderedColor, desc.orderedDepth]
+        .map(|h| (!h.is_null()).then(|| ref_handle::<Texture, _>(h)));
     let mut extent = if let Some((view, _)) = views.clone().next() {
         vk::Extent2D { width: view.size.width, height: view.size.height }
     } else {
-        // Storage-only field capture rasterizes in scene coordinates. No
-        // attachment contributes an extent or needs an image dependency.
-        let [x, y, width, height] = desc.renderArea;
+        // A color-only ordered shader owns its storage image directly. Use
+        // that full chart for the viewport even when renderArea is bounded;
+        // no otherwise-unused D32 attachment needs to enter its dependency.
+        let (width, height) = if let Some(color) = ordered_images[0] {
+            (color.size.width, color.size.height)
+        } else {
+            // Buffer-only Field capture supplies its full scene extent.
+            let [x, y, width, height] = desc.renderArea;
+            if field_samples.is_none() || x != 0 || y != 0 {
+                render_error(&encoder.device, locked, "Missing attachmentless raster extent");
+                return ptr::null_mut();
+            }
+            (width, height)
+        };
         let limits = &encoder.device.adapter.properties.limits;
-        if desc.fieldSamples.is_null() || desc.colorAttachmentCount != 0
-            || x != 0 || y != 0 || width == 0 || height == 0
+        if desc.colorAttachmentCount != 0 || width == 0 || height == 0
             || width > limits.max_framebuffer_width || height > limits.max_framebuffer_height
         {
-            render_error(&encoder.device, locked, "Invalid attachmentless field raster extent");
+            render_error(&encoder.device, locked, "Invalid attachmentless raster extent");
             return ptr::null_mut();
         }
         vk::Extent2D { width, height }
@@ -222,13 +242,12 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
         render_error(&encoder.device, locked, "Invalid native render area");
         return ptr::null_mut();
     };
-    let field_samples = (!desc.fieldSamples.is_null()).then(|| ref_handle::<Buffer, _>(desc.fieldSamples));
-    let ordered_images = [desc.orderedColor, desc.orderedDepth]
-        .map(|h| (!h.is_null()).then(|| ref_handle::<Texture, _>(h)));
     if field_samples.as_ref().is_some_and(|b| !same_device(&encoder.device, &b.device)
         || b.usage & At1VkBufferUsage_Storage == 0)
         || ordered_images.iter().flatten().any(|i| !same_device(&encoder.device, &i.device)
-            || i.usage & At1VkTextureUsage_StorageBinding == 0 || views.clone().any(|(v, _)| ptr::eq(*i, v)))
+            || i.usage & At1VkTextureUsage_StorageBinding == 0 || i.mip_count != 1 || i.layers() != 1
+            || i.size.width < extent.width || i.size.height < extent.height
+            || views.clone().any(|(v, _)| ptr::eq(*i, v)))
         || ordered_images[0].zip(ordered_images[1]).is_some_and(|(a,b)| ptr::eq(a,b))
     {
         render_error(&encoder.device, locked, "Invalid field or ordered map output");
@@ -342,10 +361,10 @@ pub unsafe extern "C" fn at1VkEncoderClearRenderRectangles(
         offset: vk::Offset2D { x: x as i32, y: y as i32 },
         extent: vk::Extent2D { width: x2 - x, height: y2 - y },
     };
-    targets.begin(encoder, pass.color_count, bounds, false, &clears, AccessDomain::Images,
+    targets.begin(encoder, pass.color_count, bounds, false, &clears, AccessDomain::Explicit,
         pass.profile_label.clone());
     encoder.emit(Command::EndRendering);
-    encoder.end_access(AccessDomain::Images);
+    encoder.end_access();
     1
 }
 unsafe fn with_render(
@@ -689,12 +708,12 @@ impl RenderTargets<'_> {
     }
 }
 impl RenderState {
-    unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) -> AccessDomain {
-        // With no draw there are no implicit descriptor/vertex consumers.
-        // Still honor an explicitly declared field buffer, if any.
-        let domain = if drawing || self.targets.field_samples.is_some() {
+    unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) {
+        // A no-draw pass has only the explicit attachments/field operands
+        // recorded by begin(), so unrelated resource uses remain pending.
+        let domain = if drawing {
             AccessDomain::Both
-        } else { AccessDomain::Images };
+        } else { AccessDomain::Explicit };
         self.targets.begin(encoder, self.color_count, self.render_area,
             device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE, &[], domain,
             self.profile_label.clone());
@@ -705,7 +724,6 @@ impl RenderState {
             encoder.emit(Command::Stencil(self.stencil_ref));
         }
         self.opened = true;
-        domain
     }
 
     unsafe fn ready(&mut self, device: &Device, encoder: &mut EncoderState) -> bool {
@@ -983,13 +1001,12 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
     let scope = &mut *owner.pass.get();
     if let Some(mut pass) = scope.take() {
         let encoder = owner.state_mut();
-        let domain = if pass.opened {
-            AccessDomain::Both
-        } else if !encoder.failed && pass.targets.has_attachment_side_effects() {
-            pass.open(&owner.device, encoder, false)
-        } else { return };
+        if !pass.opened {
+            if encoder.failed || !pass.targets.has_attachment_side_effects() { return; }
+            pass.open(&owner.device, encoder, false);
+        }
         encoder.emit(Command::EndRendering);
-        encoder.end_access(domain);
+        encoder.end_access();
     }
 }
 

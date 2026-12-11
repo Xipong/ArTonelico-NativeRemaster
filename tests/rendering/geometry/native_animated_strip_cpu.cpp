@@ -18,12 +18,14 @@ std::vector<Call> calls;
 std::vector<screen_source::Draw> draws,retail_draws;
 bool native_mode{},accept=true,yield_all{};unsigned pause_at{},yield_count{},flushes{},active_count{};
 unsigned active_variation{},active_kind{};
+std::uint64_t clock_cycles{},source_frame{};
 void check(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
 void callee(Cpu&,unsigned,unsigned,unsigned);
 void parse_direct();
 }
 namespace ps2 {
+std::uint64_t now() {return clock_cycles;}
 bool preempt(Cpu&) {if(yield_all){++yield_count;return true;}return false;}
 void breakpoint(Cpu&,unsigned pc) {std::fprintf(stderr,"breakpoint %x\n",pc);throw std::runtime_error("strip source breakpoint");}
 }
@@ -31,24 +33,32 @@ void breakpoint(Cpu&,unsigned pc) {std::fprintf(stderr,"breakpoint %x\n",pc);thr
 namespace {
 #include "animated_strip_oracle.inc"
 void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
+    if(unit==0x1a) {
+        unsigned pc{};switch(entry){case 110:pc=0x168e94;break;case 137:pc=0x169470;break;
+            case 184:pc=0x16b9f4;break;case 185:pc=0x16badc;break;case 186:pc=0x16bc38;break;}
+        check(pc!=0,"unexpected animated lifecycle helper");(native_mode?native:raw)(c,pc,depth);return;
+    }
     if(unit==0xb) {
         unsigned pc{};switch(entry){case 41:pc=0x12cb38;break;case 135:pc=0x12dfec;break;
             case 140:pc=0x12e070;break;case 205:pc=0x12ec9c;break;}
-        check(pc!=0,"unexpected source math helper");helpers(c,pc,depth);return;
+        check(pc!=0,"unexpected source math helper");
+        check(!native_mode || (pc!=0x12cb38 && pc!=0x12dfec),"native strip re-entered VU matrix helper");
+        helpers(c,pc,depth);return;
     }
     if(unit==0x90) {
-        unsigned pc{};switch(entry){case 166:pc=0x341f90;break;case 167:pc=0x342008;break;
+        unsigned pc{};switch(entry){case 165:pc=0x341f68;break;case 166:pc=0x341f90;break;case 167:pc=0x342008;break;
             case 170:pc=0x3420b0;break;case 173:pc=0x342158;break;}
-        check(pc!=0,"unexpected rotation helper");rotations(c,pc,depth);return;
+        check(pc!=0,"unexpected rotation helper");
+        check(!native_mode,"native strip re-entered VU rotation helper");rotations(c,pc,depth);return;
     }
     if(unit==1 && entry==259) {
         check(!native_mode,"native strip retained a drain");parse_direct();++flushes;
         st32(env,output);st32(env+48,0);set32(c.r[2],0);c.pc=c.r[31].w[0];return;
     }
     check(unit==3,"unexpected strip callback unit");unsigned pc{};
-    switch(entry){case 249:pc=0x10ecdc;break;case 175:pc=0x10d954;break;case 92:pc=0x10cbd4;break;case 108:pc=0x10cd80;break;}
+    switch(entry){case 86:pc=0x10cb58;break;case 249:pc=0x10ecdc;break;case 175:pc=0x10d954;break;case 92:pc=0x10cbd4;break;case 108:pc=0x10cd80;break;}
     check(pc!=0,"unexpected strip resource callback");
-    calls.push_back({pc,c.r[4].w[0],c.r[5].w[0],pc==0x10ecdc?c.r[6].w[0]:0});
+    calls.push_back({pc,c.r[4].w[0],pc==0x10cb58?0:c.r[5].w[0],pc==0x10ecdc?c.r[6].w[0]:0});
     if(native_mode)native_image_fixture::complete(pc,descriptor);
     if(pc==0x10ecdc){st32(0xc2654c,c.r[5].w[0]);st32(0xc26550,c.r[6].w[0]);}
     if(pc==0x10cd80)st16(descriptor+306,ld16(descriptor+304));
@@ -57,6 +67,8 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 void putf(unsigned at,float value) {st32(at,std::bit_cast<unsigned>(value));}
 void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f);}
 Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_execution,unsigned resource=0) {
+    ++scene_source::visual_epoch;clock_cycles=kEeClock/60;source_frame=1;
+    at1::hud_source::frame_provider.store(+[]()->std::uint64_t{return source_frame;});
     native_mode=native_execution;calls.clear();draws.clear();retail_draws.clear();
     accept=true;pause_at=yield_count=flushes=0;yield_all=false;active_count=count;active_variation=variation;active_kind=retained_mode;
     std::memset(PS2_RAM+state,0,0x10000);std::memset(PS2_RAM+objects,0,384*96);
@@ -100,7 +112,7 @@ Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_ex
 void invoke(Cpu &c,unsigned pc) {
     pc&=~kUnwind;
     if(native_mode && (pc==0x169470 || pc==0x16bd04))native_image_fixture::seed(descriptor);
-    if(pc>=0x169470 && pc<0x16bf54)(native_mode?native:raw)(c,pc,0);
+    if(pc>=0x168de8 && pc<0x16bf54)(native_mode?native:raw)(c,pc,0);
     else if(pc>=0x341f90 && pc<0x342200)rotations(c,pc,0);
     else helpers(c,pc,0);
 }
@@ -161,8 +173,181 @@ void compare(unsigned count,unsigned variation,unsigned kind,unsigned resource=0
     for(unsigned i=16;i<24;++i)check(old.r[i].d[0]==next.r[i].d[0],"animated callee register changed");
     check(!flushes && ld32(env)==output && !ld32(env+48),"native animated strip advanced retired cursor");
 }
+void rotations_case() {
+    constexpr unsigned source_matrix=0x16d0000,destination=source_matrix+64;
+    for(unsigned axis=0;axis<3;++axis)for(int sample=-128;sample<=128;++sample) {
+        auto c=seed(2,0,0,false);
+        for(unsigned i=0;i<16;++i)putf(source_matrix+4*i,float(int(i)-7)*.1275f);
+        set32(c.r[4],destination);set32(c.r[5],source_matrix);
+        c.f[12]=std::bit_cast<unsigned>(float(sample)*.02453125f);
+        const auto initial_budget=c.budget;
+        rotations(c,axis==0?0x3420b0u:axis==1?0x342158u:0x342008u,0);
+        const auto expected_budget=c.budget;
+        const auto expected=strip_math::matrix(destination);
+        set32(c.r[4],destination);set32(c.r[5],source_matrix);
+        c.f[12]=std::bit_cast<unsigned>(float(sample)*.02453125f);
+        c.budget=initial_budget;
+        const auto vector_state=c.vu0;
+        animated_strip_source::rotate(c,axis);
+        check(strip_math::matrix(destination)==expected,"native authored rotation changed");
+        check(c.budget==expected_budget,"native authored rotation changed source timing");
+        check(!std::memcmp(&vector_state,&c.vu0,sizeof vector_state),"native rotation touched VU0");
+    }
+}
+void update_case() {
+    constexpr std::array<unsigned,12> edge{0u,0x80000000u,1u,0x80000001u,0x7fffffffu,0xffffffffu,
+        0x00800000u,0x80800000u,0x3f800001u,0xbf800001u,0x7f800000u,0xff800000u};
+    constexpr std::array<unsigned,6> angles{0u,1u,3599u,3600u,32767u,32768u};
+    constexpr std::array<unsigned,4> durations{0u,1u,2u,65535u};
+    for(unsigned variation=0;variation<512;++variation) {
+        auto c=seed(1,variation,0,false);set32(c.r[4],objects);c.budget=1000;
+        st32(objects+356,settings);st16(objects+26,durations[variation%4]);st16(settings+80,7);
+        st16(objects+332,angles[variation%angles.size()]);st16(settings+4,std::uint16_t(int(variation%11)*701-3500));
+        for(unsigned base:{128u,160u,176u,192u,240u})for(unsigned i=0;i<4;++i)
+            st32(objects+base+4*i,variation<128?edge[(variation+base/16+i)%edge.size()]:std::bit_cast<unsigned>(float(int(variation+i*137)-300)*.75f));
+        for(unsigned base:{16u,48u,112u,144u})for(unsigned i=0;i<4;++i)
+            st32(settings+base+4*i,variation<128?edge[(variation+base/16+i*3)%edge.size()]:std::bit_cast<unsigned>(float(int(variation+i*7)-300)*.125f));
+        putf(settings+76,float(int(variation%17)-8)*.25f);
+        const auto initial=c;std::array<unsigned char,368> source,expected;
+        std::memcpy(source.data(),PS2_RAM+objects,source.size());raw(c,0x16badc,0);
+        std::memcpy(expected.data(),PS2_RAM+objects,expected.size());const auto original=c;
+        c=initial;std::memcpy(PS2_RAM+objects,source.data(),source.size());native(c,0x16badc,0);
+        check(!std::memcmp(expected.data(),PS2_RAM+objects,expected.size()),"native particle update changed source state");
+        check(c.pc==returned && c.budget==original.budget,"native particle update changed timing or return");
+        check(c.fcr31==original.fcr31 && !std::memcmp(c.f,original.f,sizeof c.f),"native particle update changed FPU state");
+        check(!std::memcmp(&c.vu0,&initial.vu0,sizeof c.vu0),"native particle update touched VU0");
+        for(unsigned i=16;i<24;++i)check(c.r[i].d[0]==initial.r[i].d[0],"particle update changed preserved registers");
+    }
+}
+Cpu seed_spawn(unsigned variation,bool native_execution) {
+    auto c=seed(0,0,0,native_execution);constexpr unsigned emitter=state+16;
+    set32(c.r[4],emitter);finish(c,0x168de8);
+    st32(state,8);st32(state+57360,objects);st32(state+57368,0);
+    st32(emitter,settings);st32(emitter+4,0xffffffffu);st16(emitter+8,100);st32(emitter+12,0);
+    st16(emitter+40,variation*137%3600);st16(emitter+42,variation&4?100:0);
+    for(unsigned base:{48u,64u,80u,96u,192u}) {
+        for(unsigned i=0;i<4;++i)putf(emitter+base+4*i,i==3?1.f:base==192?float(47+i*17):float(variation%7+i)*.1f);
+    }
+    for(unsigned i=0;i<3;++i)putf(emitter+112+4*i,.75f+float(i)*.125f);
+    st16(settings,12);st16(settings+4,17);putf(settings+76,.9375f);
+    st16(settings+372,variation&8?600:137);st16(settings+374,variation&4?100:0);
+    st32(settings+376,variation%4);st32(settings+388,variation&1?10:0);st32(settings+396,20);
+    putf(settings+420,2.f);putf(settings+424,.25f);st32(settings+428,variation&2?1:0);
+    st32(settings+432,0);st32(settings+436,5);st32(settings+440,0);
+    for(unsigned base:{16u,32u,48u,64u,240u,256u,320u,336u})for(unsigned i=0;i<4;++i)
+        putf(settings+base+4*i,i==3?base==256?1.f:0.f:float(int(base/16+i)%7-3)*.125f);
+    for(unsigned record:{0x438310u,0x438530u}) {
+        st16(record,12);st16(record+2,0);st16(record+4,0);st16(record+10,32);st16(record+12,32);
+    }
+    st16(descriptor+22,64);st16(descriptor+24,64);
+    for(unsigned i=0;i<8;++i) {
+        set32(c.r[4],objects+368*i);set32(c.r[31],returned);finish(c,0x168e94);
+    }
+    set32(c.r[4],0);set32(c.r[5],state);set32(c.r[31],returned);c.budget=10000000;
+    return c;
+}
+void spawn_case() {
+    for(unsigned variation=0;variation<32;++variation) {
+        const auto run=[&](Cpu &cpu) {
+            for(unsigned tick=0;tick<(variation&16?4u:1u);++tick) {
+                if(tick==1)st16(objects+8,1);
+                set32(cpu.r[4],0);set32(cpu.r[5],state);set32(cpu.r[31],returned);finish(cpu,0x16a658);
+            }
+        };
+        auto c=seed_spawn(variation,false);run(c);
+        const auto expected_calls=calls;const auto expected_cpu=c;
+        std::vector<std::uint8_t> expected_state(PS2_RAM+state,PS2_RAM+state+60988);
+        std::vector<std::uint8_t> expected_points(PS2_RAM+objects,PS2_RAM+objects+8*368);
+        const auto expected_pointers=std::vector<std::uint8_t>(PS2_RAM+pointers,PS2_RAM+pointers+32);
+        check(ld16(state+16+24)>=2,"animated spawn fixture created no particles");
+        c=seed_spawn(variation,true);const auto vector_state=c.vu0;run(c);
+        check(calls==expected_calls,"native emitter reordered resource callbacks");
+        check(!std::memcmp(expected_state.data(),PS2_RAM+state,expected_state.size()),"native emitter changed source counters/links");
+        check(!std::memcmp(expected_points.data(),PS2_RAM+objects,expected_points.size()),"native emitter changed particle construction/update");
+        check(!std::memcmp(expected_pointers.data(),PS2_RAM+pointers,expected_pointers.size()),"native emitter changed particle traversal order");
+        check(!std::memcmp(&vector_state,&c.vu0,sizeof c.vu0),"native emitter re-entered VU0");
+        check(c.pc==returned && c.r[29].w[0]==stack,"native emitter changed return ABI");
+        check(c.budget==expected_cpu.budget,"native emitter changed source scheduling cost");
+        for(unsigned i=16;i<24;++i)check(c.r[i].d[0]==expected_cpu.r[i].d[0],"native emitter changed preserved register");
+        check(c.fcr31==expected_cpu.fcr31 && !std::memcmp(c.f,expected_cpu.f,sizeof c.f),"native emitter changed FPU operations");
+    }
+    auto c=seed_spawn(31,true);finish(c,0x16a658);const auto expected_calls=calls;
+    const auto expected_state=std::vector<std::uint8_t>(PS2_RAM+state,PS2_RAM+state+60988);
+    const auto expected_points=std::vector<std::uint8_t>(PS2_RAM+objects,PS2_RAM+objects+8*368);
+    for(unsigned pause=1;pause<=expected_calls.size();++pause) {
+        c=seed_spawn(31,true);pause_at=pause;finish(c,0x16a658);check(c.pc==paused,"emitter resource callback did not suspend");
+        const auto saved=c;std::vector<std::uint8_t> ram(PS2_RAM,PS2_RAM+kRamSize);
+        std::memset(PS2_RAM,0,kRamSize);std::memcpy(PS2_RAM,ram.data(),ram.size());source_memory_revision::replace_ram(PS2_RAM);c=saved;
+        pause_at=0;finish(c,c.r[31].w[0]);
+        check(calls==expected_calls && !std::memcmp(expected_state.data(),PS2_RAM+state,expected_state.size()) &&
+              !std::memcmp(expected_points.data(),PS2_RAM+objects,expected_points.size()),"emitter callback checkpoint changed particle state/order");
+    }
+    c=seed_spawn(31,true);yield_all=true;c.budget=-1;invoke(c,0x16a658);
+    check(c.pc&kUnwind,"emitter authored loop did not yield");const auto saved=c;const auto prefix=calls;
+    std::vector<std::uint8_t> ram(PS2_RAM,PS2_RAM+kRamSize);yield_all=false;finish(c,c.pc);
+    const auto budget=c.budget;
+    std::memcpy(PS2_RAM,ram.data(),ram.size());source_memory_revision::replace_ram(PS2_RAM);c=saved;calls=prefix;
+    finish(c,c.pc);
+    check(c.budget==budget && calls==expected_calls && !std::memcmp(expected_state.data(),PS2_RAM+state,expected_state.size()) &&
+          !std::memcmp(expected_points.data(),PS2_RAM+objects,expected_points.size()),"emitter loop checkpoint changed particle state/order");
+}
 void geometry_case() {
     for(unsigned count:{1u,2u,5u,84u,85u,90u})for(unsigned variation:{0u,1u,2u,4u,8u,16u,32u,64u,128u})compare(count,variation,0);
+}
+void temporal_case() {
+    for(unsigned retained_mode:{0u,1u}) {
+        auto c=seed(5,0,retained_mode,true);
+        for(unsigned i=0;i<5;++i)animated_strip_source::born(objects+object_bytes*i);
+        const auto author=[&] {
+            set32(c.r[4],env);set32(c.r[5],order);set32(c.r[6],state);set32(c.r[31],returned);
+            c.budget=10000000;fill_ram(order,0,32768);finish(c,0x169470);
+            if(retained_mode)for(unsigned i=0;i<4;++i) {
+                set32(c.r[4],env);set32(c.r[5],objects+object_bytes*i);set32(c.r[31],returned);finish(c,0x16bd04);
+            }
+        };
+        author();check(draws.size()==8,"animated temporal fixture lost visible triangles");
+        const auto first=draws;check(first[0].effect_geometry!=nullptr,"animated source points were not retained");
+        const auto t0=first[0].effect_geometry->time.time_ns;
+        const auto advance=[&] {
+            draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+            for(unsigned i=0;i<5;++i)putf(objects+object_bytes*i+128,std::bit_cast<float>(ld32(objects+object_bytes*i+128))+32.f);
+            author();
+        };
+        advance();check(draws.size()==first.size(),"animated temporal topology changed");
+        const auto second=draws;const auto t1=second[0].effect_geometry->time.time_ns;
+        const auto before=c;const auto calls_before=calls;
+        std::vector<std::uint8_t> animation(PS2_RAM+objects,PS2_RAM+objects+5*object_bytes);
+        bool moved{};
+        for(unsigned d=0;d<draws.size();++d) {
+            const auto &a=first[d],&b=second[d];check(b.effect_geometry && b.effect_geometry->camera,"animated source lost explicit camera");
+            const auto start=screen_source::sample_effect(*a.effect_geometry,t0);
+            const auto end=screen_source::sample_effect(*a.effect_geometry,t1);
+            const auto middle=screen_source::sample_effect(*a.effect_geometry,(t0+t1)/2);
+            check(start.vertices==a.vertices && end.vertices==b.vertices,"animated sampling changed authored endpoints");
+            for(unsigned i=0;i<3;++i) {
+                check(std::abs(double(middle.vertices[i].x)-(double(a.vertices[i].x)+b.vertices[i].x)*.5)<=2,
+                      "animated object motion remained pinned to source ticks");
+                moved|=middle.vertices[i].x!=a.vertices[i].x && middle.vertices[i].x!=b.vertices[i].x;
+            }
+        }
+        check(moved && !std::memcmp(animation.data(),PS2_RAM+objects,animation.size()) &&
+              !std::memcmp(&before,&c,sizeof c) && calls==calls_before,"animated presentation advanced simulation");
+        // The current triangle can outlive a neighboring pool slot. Its
+        // signature includes every contributing particle's birth generation.
+        animated_strip_source::born(objects+object_bytes);advance();
+        check(draws[0].effect_geometry && screen_source::sample_effect(*draws[0].effect_geometry,t1+1).vertices==draws[0].vertices,
+              "animated triangle blended across a neighboring slot reuse");
+        check(screen_source::sample_effect(*first[0].effect_geometry,t1).vertices==second[0].vertices,
+              "retired animated publication lost its immutable geometry");
+        if(retained_mode) {
+            draws.clear();st32(objects+32+32,ld32(objects+32+32)+1);
+            set32(c.r[4],env);set32(c.r[5],objects);set32(c.r[31],returned);finish(c,0x16bd04);
+            check(!draws[0].effect_geometry,"sorted strip accepted metadata after an endpoint record changed");
+            draws.clear();source_memory_revision::replace_ram(PS2_RAM);
+            set32(c.r[4],env);set32(c.r[5],objects);set32(c.r[31],returned);finish(c,0x16bd04);
+            for(const auto &draw:draws)check(!draw.effect_geometry,"restored strip used presentation metadata from the old RAM image");
+        }
+    }
 }
 void retained_case() {
     for(unsigned kind:{1u,2u})for(unsigned variation:{0u,1u,2u,4u,16u,64u,128u})compare(5,variation,kind);
@@ -267,7 +452,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string action=argv[2];
-        if(action=="geometry")geometry_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
+        if(action=="rotations")rotations_case();else if(action=="update")update_case();else if(action=="spawn")spawn_case();else if(action=="geometry")geometry_case();else if(action=="temporal")temporal_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
         else if(action=="suspend")suspend_case();else if(action=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s (count=%u variation=%u kind=%u native=%u)\n",error.what(),active_count,active_variation,active_kind,unsigned(native_mode));return 1;}

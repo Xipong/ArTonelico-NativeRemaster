@@ -4,9 +4,11 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_scene_source.hpp"
 #include "at1_glyph_cache.hpp"
+#include "at1_surface_source.hpp"
 #include "ps2/generated.hpp"
 #include "source_memory_revision.hpp"
 #include <stdexcept>
+#include <string>
 
 namespace ps2::at1_texture_manager {
 inline constexpr unsigned descriptors=0xadeae0,stride=320,count=4181;
@@ -62,14 +64,28 @@ inline scene_source::ImageSource image_source(unsigned address) noexcept {
     return address==at1_glyph_cache::descriptor ? at1_glyph_cache::image_source() :
         scene_source::ImageSource{address,0,0};
 }
+// Only slots 2..4 are GPU-owned display/capture textures. Their former
+// placement and payload fields are not a RAM source, even on a cache miss.
+inline constexpr unsigned surface_index(unsigned address) noexcept {
+    const auto delta=address-(descriptors+2u*stride);
+    return delta<=2u*stride && delta%stride==0 ? 2u+delta/stride : 0u;
+}
+inline bool surface_ready(unsigned address) {
+    return at1_surface_source::texture_ready(surface_index(address));
+}
 inline bool image_ready(unsigned address) {
-    const auto source=image_source(ram_address::offset(address));
+    address=ram_address::offset(address);
+    if(surface_ready(address))return true;
+    const auto source=image_source(address);
     return at1_tim2_transfer::published({source.object,source.part,source.bank});
 }
 inline void resume_image_author(Cpu &c,std::uint64_t source) {c.r[4].d[0]=source;}
 inline void resume_image_from_stack(Cpu &c) {set32(c.r[4],ld32(c.r[29].w[0]+240u));}
 inline bool palette_ready(unsigned address) {
     address=ram_address::offset(address);
+    // Display and capture colors are direct-color surfaces, with no CLUT
+    // publication to wait for. Never enter the retired placement/upload path.
+    if(surface_ready(address))return true;
     if(!span(address,stride))throw std::runtime_error("Invalid source palette descriptor");
     return at1_tim2_transfer::published({address==at1_glyph_cache::descriptor ?
         at1_glyph_cache::object : address,1,ld16(address+304)});
@@ -103,8 +119,11 @@ inline scene_source::PaletteSource palette_source(unsigned address,std::uint64_t
     return source;
 }
 
-inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,unsigned bank) {
+inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,unsigned bank,
+                                                unsigned source_pc=0,unsigned return_pc=0) {
     using namespace at1_tim2_transfer;
+    if(surface_index(ram_address::offset(address)))
+        throw std::runtime_error("Native surface texture has no RAM payload");
     if(address==at1_glyph_cache::descriptor) {
         if(bank)throw std::runtime_error("Invalid glyph palette bank");
         return {at1_glyph_cache::image(palette)};
@@ -112,7 +131,9 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     Upload upload;
     upload.source={address,unsigned(palette),palette ? bank : 0u};
     upload.format=ld16(address+(palette ? 10 : 8));
-    auto pixels=std::uint64_t(ram_address::offset(ld32(address+(palette ? 100 : 96))));
+    const auto source_pointer=ld32(address+(palette ? 100 : 96));
+    const auto base=ram_address::offset(source_pointer);
+    auto pixels=std::uint64_t(base);
     if(palette) {
         const auto indexed=ld16(address+8);
         const bool eight=indexed==0x13 || indexed==0x1b;
@@ -134,8 +155,16 @@ inline at1_tim2_transfer::RamUpload image_payload(unsigned address,bool palette,
     // The pinned source SDK truncates incomplete quadwords. Such a partial
     // upload is not an immutable whole image and cannot acquire this owner.
     if(bytes&15u)throw std::runtime_error("Incomplete source texture-manager image");
-    if(pixels>kRamSize || !span(unsigned(pixels),bytes))
-        throw std::runtime_error("Source texture-manager payload exceeds RAM");
+    // Validate the allocation base before a palette bank can turn a null
+    // pointer into a superficially valid address in low EE RAM.
+    if(!base || base>=kRamSize || pixels>kRamSize || !span(unsigned(pixels),bytes))
+        throw std::runtime_error("Source texture-manager payload exceeds RAM: descriptor="+
+            std::to_string(address)+" pointer="+std::to_string(source_pointer)+
+            " offset="+std::to_string(pixels)+" part="+std::to_string(unsigned(palette))+
+            " bank="+std::to_string(bank)+" format="+std::to_string(upload.format)+
+            " width="+std::to_string(upload.width)+" height="+std::to_string(upload.height)+
+            " bytes="+std::to_string(bytes)+" source_pc="+std::to_string(source_pc)+
+            " return_pc="+std::to_string(return_pc));
     if(!upload.valid(bytes))throw std::runtime_error("Invalid source texture-manager image");
     return {upload,unsigned(pixels),std::size_t(bytes)};
 }
@@ -146,11 +175,13 @@ inline at1_tim2_transfer::Upload image(unsigned address,bool palette) {
     return image(address,palette,palette ? unsigned(ld16(address+304)) : 0u);
 }
 
-inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned display=0) {
+inline void ensure(Cpu &c,unsigned address,bool palette,unsigned bank,unsigned display=0,
+                   unsigned source_pc=0) {
+    if(surface_ready(ram_address::offset(address)))return;
     const auto owner=image_source(address);
     const at1_tim2_transfer::SourceIdentity identity{owner.object,unsigned(palette),palette?bank:0u};
     if(!at1_tim2_transfer::published(identity)) {
-        auto payload=image_payload(address,palette,bank);
+        auto payload=image_payload(address,palette,bank,source_pc,c.r[31].w[0]);
         const auto paint=address==battle_turn_descriptor && !palette ?
             battle_turn_paint.load(std::memory_order_acquire) : nullptr;
         if(paint) {
@@ -174,8 +205,8 @@ inline void preload(Cpu &c,const UploadBinding &binding) {
     require_upload_source(binding);
     const auto address=indexed_descriptor(c.r[4].w[0]),flags=c.r[5].w[0];
     if(ld16(address+82)!=1)throw std::runtime_error("Unloaded source texture preload");
-    if(!(flags&2u) && ld16(address+16))ensure(c,address,true,0);
-    if(!(flags&1u))ensure(c,address,false,0);
+    if(!(flags&2u) && ld16(address+16))ensure(c,address,true,0,0,0x10a534);
+    if(!(flags&1u))ensure(c,address,false,0,0,0x10a534);
     if((flags&3u)!=3u)set32(c.r[2],1);
     c.budget-=22;
 }
@@ -208,7 +239,7 @@ inline void upload(Cpu &c,bool palette) {
     const auto display=ram_address::offset(c.r[palette ? 17 : 18].w[0]);
     if(!span(display,52))throw std::runtime_error("Invalid source texture-manager display");
     const auto bank=palette?unsigned(ld16(address+304)):0u;
-    ensure(c,address,palette,bank,display);
+    ensure(c,address,palette,bank,display,palette ? 0x10cdc0 : 0x10cc28);
     if(palette)st16(address+306,std::uint16_t(bank));
     c.budget-=palette?27:16;
     set32(c.r[2],1);

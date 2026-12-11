@@ -499,7 +499,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
     preflight(s.layout,255,target.grammar,s.d);return s;
 }
-bool metric_advance(Cpu &c,std::uint32_t pc) {
+bool slot_metric_advance(Cpu &c,std::uint32_t pc) {
     auto text=pc==0x1321d4?c.r[17].w[0]:c.r[16].w[0];
     if(text<0xc3fbd8||text>=0xc40538||(text-0xc3fbd8)%480)return false;
     auto index=(text-0xc3fbd8)/480;if(index>=slots.size()||!slots[index].metric)return false;
@@ -533,7 +533,7 @@ bool balloon_current() {
     const auto index=(balloon_draw.slot-0xc3fb98)/480;
     return source && source()==balloon_draw.source && slots[index].generation==balloon_draw.generation;
 }
-void observe_actor_anchor(const Cpu &c,unsigned pc) {
+void anchor_actor(const Cpu &c,unsigned pc) {
     if (pc==0x13f9e4) {
         if(c.r[31].w[0]!=0x13e864)return;
         actor_source.revoke();balloon_draw={};
@@ -582,7 +582,7 @@ dialogue::PortraitLink linked_portrait(std::uint32_t state,const anchor::Invocat
 // Final common-balloon presentation owner, AFTER native anchor/smoothing,
 // name minimum-height and tail placement, BEFORE list draw/pointer capture.
 // Move the complete native composition, never a text-only overlay or viewport.
-bool fit_dialogue_balloon(Cpu &c) {
+bool fit_balloon(Cpu &c) {
     if(config.mode!=Mode::present||!config.proportional)return false;
     const auto state=c.r[17].w[0],sp=c.r[29].w[0];
     if(state<0xc3fba8||state>=0xc40508||(state-0xc3fba8)%480)return false;
@@ -988,116 +988,122 @@ void observe_screen(const Cpu &c,screen_source::Draw &draw) {
     pair.second.original=pair.second.actual=std::uint64_t(b.x)|(std::uint64_t(b.y)<<16)|(std::uint64_t(b.z)<<32);
     draw.hud=pair;
 }
-bool observe(Cpu &c,std::uint32_t pc) {
-    if(pc==0x13f2e8){const auto slot=c.r[17].w[0];
-        if(slot>=0xc3fb98&&slot<0xc404f8&&(slot-0xc3fb98)%480==0)slots[(slot-0xc3fb98)/480]={};}
-    if(at1_ui_text::observe(c,pc))return true;
+// Native plan callees (tools/native_plan.py TEXT_CALLEES), one per decoded
+// retail instruction. Configured targets gate every source owner except the
+// 13f2e8 slot retirement, which precedes the UI copy and the core publication.
+bool retire_dialogue_slot(Cpu &c) {
+    const auto slot=c.r[17].w[0];
+    if(slot>=0xc3fb98&&slot<0xc404f8&&(slot-0xc3fb98)%480==0)slots[(slot-0xc3fb98)/480]={};
+    return false;
+}
+bool fit_dialogue_balloon(Cpu &c){return !config.targets.empty()&&fit_balloon(c);}
+void observe_actor_anchor(const Cpu &c,std::uint32_t pc){if(!config.targets.empty())anchor_actor(c,pc);}
+bool metric_advance(Cpu &c,std::uint32_t pc){return !config.targets.empty()&&slot_metric_advance(c,pc);}
+bool parser_entry(Cpu &c) {
     if(config.targets.empty())return false;
-    if(pc==0x1401e0)return fit_dialogue_balloon(c);
-    if(pc==0x13f9e4 || pc==0x13fcc0) {
-        observe_actor_anchor(c,pc);
-        return false;
-    }
-    if(pc==0x1321d4||pc==0x132cd8)return metric_advance(c,pc);
-    if(pc==0x195d74){
-        ++stats.parser_entries;auto desc=c.r[5].w[0],raw=c.r[6].w[0];selected={};
-        auto it=config.events.find(c.r[4].w[0]);
-        // A parser entry is a new generation even if ALL bytes/addresses match.
-        // Unknown resource size: conservatively expire all source associations
-        // (published slot pointers remain owned/immutable). Known resources use
-        // FULL spans, including cross-aliases; start-address equality is not enough.
-        const bool unknown=it==config.events.end();
-        const auto raw_size=unknown?std::size_t(0):it->second.evd.size();
-        auto incoming=[&](std::uint32_t p,std::size_t n){return unknown||overlap(desc,0x332,p,n)||overlap(raw,raw_size,p,n);};
-        for(auto &a:active)if(a.used){const auto &t=config.events.at(a.event);
-            if(incoming(a.desc,0x332)||incoming(a.raw,t.evd.size())||incoming(a.records,t.records.size()*24))retire(a);}
-        for(auto &p:pending)if(p.used){const auto &t=config.events.at(p.event);
-            if(incoming(p.desc,0x332)||incoming(p.raw,t.evd.size()))p={};}
-        if(unknown)return false;
-        if(!guest_binding(c)||!span(desc,0x332)||!span(raw,it->second.evd.size())||c.r[29].w[0]<304){++stats.refusals;return false;}
-        for(auto &p:pending)if(!p.used){p={true,it->first,desc,raw,c.r[29].w[0],++generation};return false;}
+    ++stats.parser_entries;auto desc=c.r[5].w[0],raw=c.r[6].w[0];selected={};
+    auto it=config.events.find(c.r[4].w[0]);
+    // A parser entry is a new generation even if ALL bytes/addresses match.
+    // Unknown resource size: conservatively expire all source associations
+    // (published slot pointers remain owned/immutable). Known resources use
+    // FULL spans, including cross-aliases; start-address equality is not enough.
+    const bool unknown=it==config.events.end();
+    const auto raw_size=unknown?std::size_t(0):it->second.evd.size();
+    auto incoming=[&](std::uint32_t p,std::size_t n){return unknown||overlap(desc,0x332,p,n)||overlap(raw,raw_size,p,n);};
+    for(auto &a:active)if(a.used){const auto &t=config.events.at(a.event);
+        if(incoming(a.desc,0x332)||incoming(a.raw,t.evd.size())||incoming(a.records,t.records.size()*24))retire(a);}
+    for(auto &p:pending)if(p.used){const auto &t=config.events.at(p.event);
+        if(incoming(p.desc,0x332)||incoming(p.raw,t.evd.size()))p={};}
+    if(unknown)return false;
+    if(!guest_binding(c)||!span(desc,0x332)||!span(raw,it->second.evd.size())||c.r[29].w[0]<304){++stats.refusals;return false;}
+    for(auto &p:pending)if(!p.used){p={true,it->first,desc,raw,c.r[29].w[0],++generation};return false;}
+    ++stats.refusals;return false;
+}
+bool parser_complete(Cpu &c) {
+    if(config.targets.empty())return false;
+    for(auto &p:pending)if(p.used&&p.desc==c.r[18].w[0]&&p.raw==c.r[16].w[0]&&std::uint64_t(c.r[29].w[0])+304==p.sp){
+        auto witness=p;p={};const auto &t=config.events.at(witness.event);
+        Active a{true,witness.event,witness.desc,witness.raw,span(witness.desc,8)?ld32(witness.desc+4):0,witness.generation};
+        for(auto &old:active)if(old.used){const auto &bound=config.events.at(old.event);
+            if(overlap(a.records,t.records.size()*24,old.desc,0x332)||overlap(a.records,t.records.size()*24,old.raw,bound.evd.size())||overlap(a.records,t.records.size()*24,old.records,bound.records.size()*24))retire(old);}
+        if(!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||!descriptor(a,t)){++stats.refusals;return false;}
+        for(auto &v:active)if(!v.used){v=a;++stats.source_matches;return false;}
         ++stats.refusals;return false;
     }
-    if(pc==0x196014){
-        for(auto &p:pending)if(p.used&&p.desc==c.r[18].w[0]&&p.raw==c.r[16].w[0]&&std::uint64_t(c.r[29].w[0])+304==p.sp){
-            auto witness=p;p={};const auto &t=config.events.at(witness.event);
-            Active a{true,witness.event,witness.desc,witness.raw,span(witness.desc,8)?ld32(witness.desc+4):0,witness.generation};
-            for(auto &old:active)if(old.used){const auto &bound=config.events.at(old.event);
-                if(overlap(a.records,t.records.size()*24,old.desc,0x332)||overlap(a.records,t.records.size()*24,old.raw,bound.evd.size())||overlap(a.records,t.records.size()*24,old.records,bound.records.size()*24))retire(old);}
-            if(!guest_binding(c)||!equal_owned(config.font_proof,0x644ef0,config.font)||!descriptor(a,t)){++stats.refusals;return false;}
-            for(auto &v:active)if(!v.used){v=a;++stats.source_matches;return false;}
-            ++stats.refusals;return false;
+    return false;
+}
+bool translate_choices(Cpu &c) {
+    if(config.targets.empty())return false;
+    if(config.mode!=Mode::present)return false;
+    const auto group=c.r[5].w[0];
+    if(!guest_binding(c)||group>=20||ld32(0x18bdd0)!=0x27bdffb0)return false;
+    for(auto &a:active)if(a.used&&a.desc==c.r[4].w[0]){
+        const auto &source=config.events.at(a.event);
+        if(group>=source.choice_counts.size())return false;
+        if(!descriptor(a,source)){retire(a);++stats.refusals;return false;}
+        if(a.translated_choices||!span(a.desc,1111)||ld8(a.desc+1110)!=0||source.choice_targets.empty())return false;
+        std::string error;if(!ensure_external_text_blob(c,0x18bdd0,error)){++stats.refusals;return false;}
+        require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable choice text blob drift; cold process restart required");
+        if(at1_ui_text::state_requires_cold_boot())for(auto index:source.choice_targets){
+            const auto &t=config.targets[index];
+            require(at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,config.guest_blob+t.blob_offset,t.replacement,error),error.c_str());
         }
+        for(auto index:source.choice_targets){const auto &t=config.targets[index];
+            st32(a.desc+16+t.group()*40+t.option()*4,config.guest_blob+t.blob_offset);}
+        a.translated_choices=true;stats.substitutions+=source.choice_targets.size();
+        require(descriptor(a,source),"published source-bound choice pointer drift");
         return false;
     }
-    if(pc==0x18bdd0){
-        if(config.mode!=Mode::present)return false;
-        const auto group=c.r[5].w[0];
-        if(!guest_binding(c)||group>=20||ld32(pc)!=0x27bdffb0)return false;
-        for(auto &a:active)if(a.used&&a.desc==c.r[4].w[0]){
-            const auto &source=config.events.at(a.event);
-            if(group>=source.choice_counts.size())return false;
-            if(!descriptor(a,source)){retire(a);++stats.refusals;return false;}
-            if(a.translated_choices||!span(a.desc,1111)||ld8(a.desc+1110)!=0||source.choice_targets.empty())return false;
-            std::string error;if(!ensure_external_text_blob(c,pc,error)){++stats.refusals;return false;}
-            require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable choice text blob drift; cold process restart required");
-            if(at1_ui_text::state_requires_cold_boot())for(auto index:source.choice_targets){
-                const auto &t=config.targets[index];
-                require(at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,config.guest_blob+t.blob_offset,t.replacement,error),error.c_str());
-            }
-            for(auto index:source.choice_targets){const auto &t=config.targets[index];
-                st32(a.desc+16+t.group()*40+t.option()*4,config.guest_blob+t.blob_offset);}
-            a.translated_choices=true;stats.substitutions+=source.choice_targets.size();
-            require(descriptor(a,source),"published source-bound choice pointer drift");
-            return false;
-        }
-        return false;
+    return false;
+}
+bool select_dialogue(Cpu &c) {
+    if(config.targets.empty())return false;
+    selected={};
+    const auto record=c.r[4].w[0];
+    for(auto &a:active)if(a.used&&record>=a.records){
+        const auto delta=record-a.records;
+        const auto &source=config.events.at(a.event);
+        if(delta%24||delta/24>=source.records.size())continue;
+        const auto index=source.records[delta/24].target;
+        if(index==kNoTarget)continue;
+        if(guest_binding(c)&&descriptor(a,source)){selected={true,index,a,c.r[29].w[0]};++stats.dialogues;}
+        else{retire(a);++stats.refusals;}return false;
     }
-    if(pc==0x13f444){
-        selected={};
-        const auto record=c.r[4].w[0];
-        for(auto &a:active)if(a.used&&record>=a.records){
-            const auto delta=record-a.records;
-            const auto &source=config.events.at(a.event);
-            if(delta%24||delta/24>=source.records.size())continue;
-            const auto index=source.records[delta/24].target;
-            if(index==kNoTarget)continue;
-            if(guest_binding(c)&&descriptor(a,source)){selected={true,index,a,c.r[29].w[0]};++stats.dialogues;}
-            else{retire(a);++stats.refusals;}return false;
-        }
-        return false;
-    }
-    if(pc==0x13f2e8){
-        auto slot=c.r[17].w[0];
-        auto selection=selected;selected={};if(!selection.used||config.mode!=Mode::present)return false;
-        auto &t=config.targets[selection.target];
-        auto live=std::find_if(active.begin(),active.end(),[&](auto &v){return v.used&&v.desc==selection.source.desc&&v.generation==selection.source.generation;});
-        // 13f444 frame32 + setup frame112 (verified generated prologues).
-        if(live==active.end()||!guest_binding(c)||!descriptor(*live,config.events.at(t.event))||c.r[30].w[0]!=selection.source.raw+t.offset||
-           slot<0xc3fb98||slot>=0xc404f8||(slot-0xc3fb98)%480||c.r[16].w[0]!=slot+244||
-           !span(c.r[29].w[0],112)||std::uint64_t(c.r[29].w[0])+144!=selection.sp||
-           !equal_guest(slot+244,t.original)){++stats.refusals;return false;}
-        Slot planned;
-        try{if(config.proportional)planned=plan_layout(t,slot+64);else preflight(t.replacement,ld8(slot+0x5e),t.grammar,ld16(slot+86));}catch(const std::exception &e){++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),e.what());return false;}
-        if(config.heap_declined)return false;
-        if(!config.guest_blob){std::string error;if(!ensure_external_text_blob(c,0x13f2e8,error)){
-            ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}
-        require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
-        auto index=(slot-0xc3fb98)/480;auto pointer=config.guest_blob+t.blob_offset;
-        if(config.proportional){
-            pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
-            require(span(pointer,kLayoutStride),"derived slot slice bound");
-            for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
-            planned.generation=selection.source.generation;planned.pointer=pointer;slots[index]=std::move(planned);
-            st8(slot+0x5e,255); // admitted <=254 pairs per hard-break run; no native autowrap
-        }else{slots[index].generation=selection.source.generation;slots[index].pointer=pointer;}
-        // Fixed mode changes only s0; proportional also publishes this T+30=255.
-        // Native next instruction stores the owned pointer, then
-        // the original measure/preload/typewriter/draw/count consume this pointer.
-        c.r[16].sd[0]=pointer;++stats.substitutions;
-        return false;
-    }
-    if(pc!=0x131440||config.mode!=Mode::present||!config.guest_blob)return false;
+    return false;
+}
+bool publish_dialogue(Cpu &c) {
+    if(config.targets.empty())return false;
+    auto slot=c.r[17].w[0];
+    auto selection=selected;selected={};if(!selection.used||config.mode!=Mode::present)return false;
+    auto &t=config.targets[selection.target];
+    auto live=std::find_if(active.begin(),active.end(),[&](auto &v){return v.used&&v.desc==selection.source.desc&&v.generation==selection.source.generation;});
+    // 13f444 frame32 + setup frame112 (verified generated prologues).
+    if(live==active.end()||!guest_binding(c)||!descriptor(*live,config.events.at(t.event))||c.r[30].w[0]!=selection.source.raw+t.offset||
+       slot<0xc3fb98||slot>=0xc404f8||(slot-0xc3fb98)%480||c.r[16].w[0]!=slot+244||
+       !span(c.r[29].w[0],112)||std::uint64_t(c.r[29].w[0])+144!=selection.sp||
+       !equal_guest(slot+244,t.original)){++stats.refusals;return false;}
+    Slot planned;
+    try{if(config.proportional)planned=plan_layout(t,slot+64);else preflight(t.replacement,ld8(slot+0x5e),t.grammar,ld16(slot+86));}catch(const std::exception &e){++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),e.what());return false;}
+    if(config.heap_declined)return false;
+    if(!config.guest_blob){std::string error;if(!ensure_external_text_blob(c,0x13f2e8,error)){
+        ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}
+    require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
+    auto index=(slot-0xc3fb98)/480;auto pointer=config.guest_blob+t.blob_offset;
+    if(config.proportional){
+        pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
+        require(span(pointer,kLayoutStride),"derived slot slice bound");
+        for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
+        planned.generation=selection.source.generation;planned.pointer=pointer;slots[index]=std::move(planned);
+        st8(slot+0x5e,255); // admitted <=254 pairs per hard-break run; no native autowrap
+    }else{slots[index].generation=selection.source.generation;slots[index].pointer=pointer;}
+    // Fixed mode changes only s0; proportional also publishes this T+30=255.
+    // Native next instruction stores the owned pointer, then
+    // the original measure/preload/typewriter/draw/count consume this pointer.
+    c.r[16].sd[0]=pointer;++stats.substitutions;
+    return false;
+}
+bool glyph_leaf(Cpu &c) {
+    if(config.targets.empty()||config.mode!=Mode::present||!config.guest_blob)return false;
     if(!span(c.r[4].w[0],2)||c.r[6].w[0]!=0)return false;
     auto pair=std::uint16_t(ld8(c.r[4].w[0])*256+ld8(c.r[4].w[0]+1));
     auto owned=glyph_index(pair);if(owned<0||(owned>=kRussianCount&&!config.virtual_ascii))return false;

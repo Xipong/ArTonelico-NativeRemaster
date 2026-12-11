@@ -168,6 +168,10 @@ struct PageBinding {
 };
 using ChromeSubmit = void (*)(Cpu &, std::span<const ::at1::pc_settings::ChromeSprite>);
 inline std::atomic<ChromeSubmit> chrome_submitter{};
+// Returns the registered descriptor that still needs its named source loader,
+// or zero for an already constructed image / independently owned resource.
+using ChromeColdDescriptor = unsigned (*)(unsigned texture);
+inline std::atomic<ChromeColdDescriptor> chrome_cold_descriptor{};
 
 // EE-owned immutable native PC control geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.
@@ -209,6 +213,9 @@ void release_page(Cpu &, const PageBinding &); // after original stack restorati
 // transform. Two completes the native page slot; zero leaves a foreign list.
 // A renderer refusal after ownership is fatal.
 int draw_native_list(Cpu &, const PageBinding &);
+// Before the native draw, request at most one cold atlas from the original
+// named resource owner. The AOT continuation re-enters this same source seam.
+bool prepare_native_list_texture(Cpu &, const PageBinding &);
 std::uint32_t mouse_level(Cpu &,const PageBinding &,std::uint32_t,unsigned);
 // Select one complete glyph provider per page: the authenticated caption atlas
 // or the bundled Windows GDI family.

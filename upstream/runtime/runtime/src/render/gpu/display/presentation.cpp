@@ -291,13 +291,14 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         return PictureAdmission::pending;
     }
     if (!can_record(SubmissionTurns::Work::visual)) return PictureAdmission::pending;
-    auto reservation=output.reserve(visual::completed(),make_blit_group);
+    const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
+    auto reservation=output.reserve(visual::completed(),make_blit_group,allow_reuse);
     if (!reservation) {
         const auto submitted=post::try_idle() ? g_live_submissions.last :
             post::g_state->previous_fence.load(std::memory_order_acquire);
         const auto complete=at1VkDeviceObserveCompletedPrefix(g_device,submitted);
         require_live_device();
-        reservation=output.reserve({g_live_submissions.epoch,complete},make_blit_group);
+        reservation=output.reserve({g_live_submissions.epoch,complete},make_blit_group,allow_reuse);
         if (!reservation)return PictureAdmission::pending;
     }
     const auto acquisition=surface_worker->take_image();
@@ -338,7 +339,6 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         !exact_time && !output.fixed_time() && visual_state::animation_transitions_enabled());
     const auto encode_begin=PresentationClock::now();
     const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
-    const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;
     Encoder image_encoder(at1VkBeginDeferredEncoding(g_device),draw_trace::release);
     if (!image_encoder || !at1VkEncoderSealPendingUploads(image_encoder.get()))

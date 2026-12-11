@@ -103,6 +103,53 @@ void draw_root_meters(Fixture &f) {
 
 int main() {
     {
+        // Cold atlas at the real descriptor/index from the reported crash.
+        // Control only the named loader completion; run the actual page
+        // admission, visible recipe, stack continuation and submission.
+        CoordinatedPage h;
+        using namespace ps2;
+        constexpr unsigned descriptor=0xadeae0+107*320;
+        for(unsigned i=0;i<9;++i)h.f.binding.pc_skin[i].texture=107;
+        const char path[]="res/TIM/config/AT_CONFIG_MOJI.tm2";
+        std::memset(g_ram+descriptor,0,320);
+        copy_to_ram(descriptor+40,path,sizeof path);
+        page::chrome_cold_descriptor=+[](unsigned index)->unsigned {
+            return index==107 && ld16(0xadeae0+107*320+82)!=1 ? 0xadeae0+107*320 : 0;
+        };
+        auto &c=h.f.cpu;const auto &b=h.f.binding;
+        c.r[31].d[0]=b.native_list_caller;c.r[4].d[0]=0x1234;
+        c.r[8].d[0]=0x5678;c.f[4]=0x3f800000;c.hi.d[0]=0x9abc;
+        const auto before=c;
+        assert(page::prepare_native_list_texture(c,b));
+        assert(c.r[4].w[0]==descriptor && c.r[29].w[0]<before.r[29].w[0]);
+        assert(calls==0 && !page::pointer_pending_draw);
+        // A yield does not rely on a live C++ call frame. Reconstitute the
+        // CPU as the scheduler would, with the original EE RAM stack intact.
+        Cpu resumed=c; c={}; c=resumed;
+        c.r[31].d[0]=page::chrome_load_resume;c.pc=page::chrome_load_resume;
+        c.r[4].d[0]=0;c.r[8].d[0]=~0ull;c.hi.d[0]=0;c.f[4]=0;c.budget-=25;
+        st16(descriptor+82,1);
+        assert(!page::prepare_native_list_texture(c,b));
+        assert(!std::memcmp(c.r,before.r,sizeof c.r) && !std::memcmp(c.f,before.f,sizeof c.f));
+        assert(c.hi.d[0]==before.hi.d[0] && c.budget==before.budget-25);
+        assert(calls==0);
+        h.f.draw();
+        assert(calls==1 && !page::prepare_native_list_texture(c,b)); // warm path
+        // Retirement makes the same resource cold again. Failed ingress is
+        // not an infinite retry, does not submit a partial page, and restores ABI.
+        st16(descriptor+82,0);
+        assert(page::prepare_native_list_texture(c,b));
+        c.r[31].d[0]=page::chrome_load_resume;c.pc=page::chrome_load_resume;
+        bool refused=false;
+        try{(void)page::prepare_native_list_texture(c,b);}catch(const std::runtime_error &error){
+            refused=std::string(error.what()).find("did not load")!=std::string::npos;
+        }
+        assert(refused && c.r[29].w[0]==before.r[29].w[0] && calls==1);
+        c.r[16].d[0]=h.f.list+48; // foreign list must not request cold resources
+        assert(!page::prepare_native_list_texture(c,b) && calls==1);
+        page::chrome_cold_descriptor=nullptr;
+    }
+    {
         CoordinatedPage h;
         using namespace ps2;
         const auto ram=guest_source_ram();

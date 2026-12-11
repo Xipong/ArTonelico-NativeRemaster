@@ -35,6 +35,13 @@ RasterVertex vertex_in_rect(VIn v,float clip_z,vec2 size) {
     result.col=v.col;result.st=v.st;result.fog=v.fog;result.si=v.si;result.depth_delta=v.z;
     return result;
 }
+#ifdef AT1_INTERLOCK_DEPTH
+float interlock_depth_bound(uint maximum) {
+    // The ordered fragment clamps every source code to Z16. Keep the
+    // existing 32-code raster margin; the exact comparison stays in storage.
+    return (float(min(maximum,65535u))+32.0)*(1.0/16777216.0);
+}
+#endif
 vec4 unpack_source_color(uint c) {
     return vec4(uvec4(c&255u,(c>>8u)&255u,(c>>16u)&255u,c>>24u));
 }
@@ -67,11 +74,6 @@ bool world_is_particle() {
 #endif
 }
 
-mat4 world_billboard_chart() {
-    precise vec4 camera_anchor=model_product(world_camera.view,world_view.billboard[3]);
-    precise mat4 basis=mat4(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
-    return model_compose(world_camera.projection,basis);
-}
 mat4 qmap_chart;
 
 // All corners of a primitive use one sampled pose. Preserve the shader's
@@ -80,9 +82,7 @@ mat4 world_field_chart;
 bool separate_field_model;
 void prepare_field_chart() {
     separate_field_model=(uint(world_view.xy_kind.z)&1u)==0u || world_view.floor_info.y!=0u;
-    if ((uint(world_view.xy_kind.z)&1u)==0u) world_field_chart=world_billboard_chart();
-    else if (world_view.floor_info.y!=0u) world_field_chart=model_compose(world_camera.projection,world_camera.view);
-    else world_field_chart=model_compose(world_camera.projection,model_compose(world_camera.view,world_view.model));
+    world_field_chart=world_field_projection();
 }
 vec4 world_clip(vec4 local) {
     if(world_is_particle()) {return particle_clip(local);}
@@ -98,6 +98,25 @@ vec4 world_unskinned_clip(uint index) {
         return model_product(world_rigid_chart,vec4(local.xyz,1.0));
     }
     return world_clip(local);
+}
+
+// Non-model triangle neighbors only contribute clip Z/W (near-plane test,
+// native depth origin and flat-depth proof). Keep the exact multiply/add
+// grouping of model_product while omitting its unused final X/Y rows.
+vec2 world_product_zw(mat4 matrix, vec4 value) {
+    precise vec2 sum=matrix[0].zw*value.x;
+    sum=sum+matrix[1].zw*value.y;
+    sum=sum+matrix[2].zw*value.z;
+    sum=sum+matrix[3].zw*value.w;
+    return sum;
+}
+vec4 world_field_neighbor_depth(uint index) {
+    precise vec4 local=world_local_vec4(index*4u);
+    if(QMAP_BILLBOARD)
+        return vec4(0.0,0.0,world_product_zw(qmap_chart,model_product(world_view.model,local)));
+    precise vec4 source=local;
+    if(separate_field_model) source=model_product(world_view.model,local);
+    return vec4(0.0,0.0,world_product_zw(world_field_chart,source));
 }
 
 // The covered field only consumes the neighbors' Z/W. The identity model
@@ -185,8 +204,8 @@ float world_vertex_alpha(uint index) {
     return alpha*world_view.tint.a;
 }
 
-uint world_depth(vec4 clip) {
-    precise float z=clip.z*model_reciprocal(clip.w);
+uint world_depth(float clip_z, float inverse_w) {
+    precise float z=clip_z*inverse_w;
     bool modeled=world_has_model();
     if(modeled || world_is_particle()) {
         // The HiP background guard can extend past the depth projection.
@@ -196,6 +215,8 @@ uint world_depth(vec4 clip) {
     }
     return uint(clamp(z,0.0,16777215.0));
 }
+
+uint world_depth(vec4 clip) { return world_depth(clip.z,model_reciprocal(clip.w)); }
 
 bool world_model_inside(vec2 screen, float w) {
     precise vec3 test=vec3((screen-vec2(2048.0))*world_model.clip.xy,world_model.clip.z-w);
@@ -256,8 +277,8 @@ bool world_model_visible(uint flags,uint third_index,vec4 first, vec4 second, ve
     return projected_model_visible(flags,program,vec3(a.w,b.w,third.w),p,q,r);
 }
 
-vec2 world_logical_xy(vec4 clip) {
-    precise vec2 gs=clip.xy*model_reciprocal(clip.w);
+vec2 world_logical_xy(vec2 clip_xy, float inverse_w) {
+    precise vec2 gs=clip_xy*inverse_w;
     precise vec2 fixed_xy=trunc(gs*16.0);
     if(world_has_model() || world_is_particle()) {
         uvec2 integer=uvec2(model_fixed(gs.x,4u),model_fixed(gs.y,4u));
@@ -265,6 +286,8 @@ vec2 world_logical_xy(vec4 clip) {
     }
     return (fixed_xy-world_view.xy_kind.xy)/16.0;
 }
+
+vec2 world_logical_xy(vec4 clip) { return world_logical_xy(clip.xy,model_reciprocal(clip.w)); }
 
 vec2 world_xy(vec4 clip) {return world_aperture(world_logical_xy(clip));}
 
@@ -416,8 +439,14 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
         precise float cv=world_vertex_alpha(indices.z);
         if(av!=bv || av!=cv) pose.si|=TRUNCATE_TEST_ALPHA;
     }
-    float clip_z=1.0;
     vec4 repeat_bounds=vec4(0.0);
+#ifdef AT1_INTERLOCK_DEPTH
+    // Equal authored codes make the interpolated delta identically zero.
+    // Sloped triangles retain the full Z16 bound, including raster-edge
+    // extrapolation where a corner-only maximum would not prove coverage.
+    float clip_z=interlock_depth_bound(all(equal(codes,uvec3(origin))) ? origin : 65535u);
+#else
+    float clip_z=1.0;
     if (raster.pc_material==2u || repeat_material) {
         // An ordinary D32 material always writes min(interpolated GS Z,
         // setup limit, Z24). Float and raw feedback can retain an unrelated
@@ -440,6 +469,7 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
         // Use the same conservative margin as the field triangle raster.
         clip_z=min(1.0,(float(maximum)+32.0)*(1.0/16777216.0));
     }
+#endif
     RasterVertex result=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result.world_uv_bounds=repeat_bounds;
     result.world_depth_origin_plus_one=origin+1u;
@@ -474,7 +504,11 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // The full-range bound is also valid for clipped/sloped/discrete geometry.
     // Keep Z proportional to W across homogeneous clipping; rejected
     // primitives retain their original out-of-volume sentinel.
+#ifdef AT1_INTERLOCK_DEPTH
+    precise float default_z=interlock_depth_bound(65535u);
+#else
     precise float default_z=(conservative_depth?1.0:0.5);
+#endif
 #ifndef MODEL_VERTEX
     if(!PARTICLE_VERTEX && !AT1_MODEL_TRIANGLES && world_view.parameters.z<0.0) {
         return panorama_vertex(v.source,instance,conservative_depth);
@@ -518,17 +552,20 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     bool modeled=world_has_model();
     bool particle=world_is_particle();
     bool model_clip=modeled && world_model.info.x!=0u && world_model.info.x!=5u;
-    precise vec2 xy=world_xy(source.clip);
+    // XY and Z use the same untruncated W. ST/Q still takes its own
+    // reciprocal of truncated W in world_vertex.
+    precise float inverse_w=model_reciprocal(source.clip.w);
+    precise vec2 xy=world_aperture(world_logical_xy(source.clip.xy,inverse_w));
     precise vec4 uv_bounds=vec4(0.0);
     // Sprites use the second corner's integer depth for all six vertices.
     // Compute it once instead of projecting the same depth twice.
-    uint vertex_z=world_depth(source.clip);
+    uint vertex_z=world_depth(source.clip.z,inverse_w);
     uint z_origin=vertex_z;
     if(rectangle) {
         WorldVertexResult a=other;
         first=a.clip;
         uvec2 corner=uvec2(v.source)&uvec2(1u,2u);
-        xy=mix(world_xy(first),world_xy(second),notEqual(corner,uvec2(0u)));
+        xy=mix(world_xy(first),xy,notEqual(corner,uvec2(0u)));
         if((setups[world_setup_base]&16u)!=0u) {
             precise vec2 ua=a.stq.xy/16.0;precise vec2 ub=source.stq.xy/16.0;
             precise vec2 low=floor(min(ua,ub));
@@ -540,16 +577,20 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
             if(source_index!=first_index) {first=qmap_neighbor_depth(first_index);}
             if(source_index!=second_index) {second=qmap_neighbor_depth(second_index);}
             if(source_index!=third_index) {third=qmap_neighbor_depth(third_index);}
+        } else if(!modeled && !particle) {
+            if(source_index!=first_index) {first=world_field_neighbor_depth(first_index);}
+            if(source_index!=second_index) {second=world_field_neighbor_depth(second_index);}
+            if(source_index!=third_index) {third=world_field_neighbor_depth(third_index);}
         } else {
             if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
-            if((!modeled && !particle) || model_clip) {
+            if(model_clip) {
                 if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
                 if(source_index!=third_index) {third=lit_provoking ? other.clip : world_unskinned_clip(third_index);}
             }
         }
         if(lit_provoking) {source.color=other.color;}
-        // Particles retain their vertex depth origin.
-        z_origin=world_depth((particle?source.clip:first));
+        // Particles and the first corner already have the origin code.
+        if(!particle && source_index!=first_index) {z_origin=world_depth(first);}
     }
     VIn pose=empty_input();
     pose.pos=xy;
@@ -570,12 +611,21 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // clipping. Equal Z and W prove a zero depth delta over the entire
     // triangle. Reuse that depth to reject hidden layers before shading.
     bool flat_field=!modeled && !particle && all(equal(first.zw,second.zw)) && all(equal(first.zw,third.zw));
+#ifdef AT1_INTERLOCK_DEPTH
+    // Clipped rigid models already fetched these three source projections.
+    // The skinned/unknown paths do not prove all corner depths here.
+    bool flat_model=model_clip && all(equal(first.zw,second.zw)) && all(equal(first.zw,third.zw));
+    if(conservative_depth && in_front && (rectangle || flat_field || flat_model)) {
+        clip_z=interlock_depth_bound(z_origin);
+    }
+#else
     if(conservative_depth && in_front && (rectangle || flat_field)) {
         // Leave 32 native codes of headroom for raster interpolation.
         // The fragment still applies its exact material depth mask, so
         // using the unmasked origin here needs no extra storage read.
         clip_z=min(1.0,(float(z_origin)+32.0)*(1.0/16777216.0));
     }
+#endif
     RasterVertex result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     result_vertex.pos*=(in_front?1.0:source.clip.w);
     result_vertex.world_depth_origin_plus_one=z_origin+1u;

@@ -144,14 +144,18 @@ const RASTER_FIELD_INPUT: Bindings = &[
     (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
 ];
 const RASTER_PAIRED_INPUT: Bindings = &[
-    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 0, "INPUT_ATTACHMENT"),
-    (2, 1, "INPUT_ATTACHMENT"),
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (2, 0, "INPUT_ATTACHMENT"), (2, 1, "INPUT_ATTACHMENT"),
 ];
 const SCREEN_TRANSFORM: Bindings = &[(0, 2, "UNIFORM_BUFFER")];
 const SOLID_SCREEN_TRANSFORM: Bindings = &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")];
 const CT24_SPRITE: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
     (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"),
+];
+const CT24_LOCAL: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+    (0, 5, "SAMPLER"), (1, 6, "INPUT_ATTACHMENT"),
 ];
 
 include!("shader_fixtures.rs");
@@ -164,6 +168,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ])]),
     ("DepthExport", &[shader("main", "depth_export.comp", DEPTH_TRANSFER)]),
     ("DepthPreserve", &[shader("main", "depth_preserve.comp", DEPTH_TRANSFER).from_source("depth_export.comp", &["AT1_PRESERVE_RAW_Z"])]),
+    ("DepthImport", &[
+        shader("vs_depth_import", "fullscreen.vert", &[]),
+        shader("fs_depth_import", "depth_import.frag", &[(0, 0, "SAMPLED_IMAGE")]),
+    ]),
     ("SurfaceResize", &[
         FULLSCREEN,
         shader("fragment", "surface_resize.frag", &[
@@ -217,10 +225,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("material_nonzero.frag", &["AT1_LOCAL_COLOR"]),
     ]),
     ("Ct24Local", &[
-        shader("fs_ct24_local", "ct24_local.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (1, 6, "INPUT_ATTACHMENT"),
-        ]).from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
+        shader("fs_ct24_local", "ct24_local.frag", CT24_LOCAL)
+            .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL"]),
+        shader("fs_ct24_local_depth", "ct24_local_depth.frag", CT24_LOCAL)
+            .from_source("ct24_sprite.frag", &["AT1_CT24_LOCAL", "AT1_CT24_DEPTH"]),
     ]),
     ("RasterMaterial", &[
         raster("fs", "raster_rgba_depth.frag", RASTER_MATERIAL, &[INTEGER_Z]),
@@ -270,7 +278,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("RasterCoveredField", &[
         shader("fs_covered_field", "raster_covered_field.frag", RASTER_FIELD_INPUT),
         shader("fs_covered_unlit_repeat", "raster_covered_unlit_repeat.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 6, "INPUT_ATTACHMENT"),
         ])
             .from_source("raster_covered_field.frag", &["AT1_COVERED_REPEAT"]),
         shader("fs_covered_unlit_stock", "raster_covered_unlit_stock.frag", &[
@@ -282,15 +291,31 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("raster_covered_field.frag", STOCK),
     ]),
     ("RasterMapOrdered", &[
+        shader("fs_ct24_ordered", "ct24_ordered.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (1, 6, "STORAGE_IMAGE"),
+        ]),
         shader("fs_field_ordered", "raster_field_ordered.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (2, 9, "STORAGE_IMAGE"),
-            (2, 10, "STORAGE_IMAGE"),
+            (2, 10, "STORAGE_IMAGE"), (2, 11, "SAMPLED_IMAGE"),
         ]),
         shader("fs_map_ordered", "raster_map_ordered.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
         ]),
+        shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
+        ]).from_source("raster_map_ordered.frag", STOCK),
+        shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
+        ]).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),
+        shader("fs_map_ordered_read_only", "raster_map_ordered_read_only.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
+        ]).from_source("raster_map_ordered.frag", &[STOCK_LOD, "AT1_MAP_READ_ONLY_DEPTH"]),
     ]),
     ("RasterMapLocal", &[
         shader("fs_pc_repeat_paired", "raster_pc_repeat_paired.frag", RASTER_PAIRED_INPUT),
@@ -302,6 +327,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("raster_map_local.frag", STOCK),
         shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", RASTER_PAIRED_INPUT),
     ]),
+    ("EffectProjection", &[
+        shader("vs_effect_camera", "effect_camera.vert", &[(0, 1, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")]),
+    ]),
     ("RasterUtility", &[
         shader("fs_field_capture", "field_capture.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
@@ -310,8 +338,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ]),
         shader("fs_world_feedback_capture", "raster_world_feedback_capture.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_BUFFER"), (2, 1, "STORAGE_BUFFER"),
+            (0, 8, "SAMPLED_IMAGE"), (2, 0, "STORAGE_BUFFER"), (2, 1, "STORAGE_BUFFER"),
         ]),
+        shader("fs_world_feedback_capture_stock", "raster_world_feedback_capture_stock.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 8, "SAMPLED_IMAGE"),
+            (2, 0, "STORAGE_BUFFER"), (2, 1, "STORAGE_BUFFER"),
+        ]).from_source("raster_world_feedback_capture.frag", STOCK),
         shader("vs_world", "world.vert", WORLD_DIRECT),
         shader("vs_world_model", "world_model.vert", WORLD_DIRECT)
             .from_source("world.vert", &["MODEL_VERTEX=true"]),
@@ -319,15 +351,22 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             .from_source("world.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true"]),
         shader("vs_world_map_model", "world_map_model.vert", WORLD_MAP)
             .from_source("world.vert", &["AT1_MODEL_TRIANGLES=true", "MODEL_VERTEX=true"]),
+        shader("vs_world_map_interlock", "world_map_interlock.vert", WORLD_MAP)
+            .from_source("world.vert", &["AT1_MODEL_TRIANGLES=true", "MODEL_VERTEX=true", "AT1_INTERLOCK_DEPTH"]),
+        shader("vs_world_unlit_interlock", "world_unlit_interlock.vert", WORLD_DIRECT)
+            .from_source("world.vert", &["AT1_UNLIT_TRIANGLE_ENTRY", "MODEL_VERTEX=true", "UNLIT_MODEL=true", "AT1_INTERLOCK_DEPTH"]),
         shader("vs_world_feedback_capture", "world_feedback_capture.vert", WORLD_MAP),
         shader("vs_world_field", "world_field.vert", WORLD_DIRECT)
             .from_source("world.vert", &["FIELD_VERTEX=true"]),
+        shader("vs_world_field_interlock", "world_field_interlock.vert", WORLD_DIRECT)
+            .from_source("world.vert", &["FIELD_VERTEX=true", "AT1_INTERLOCK_DEPTH"]),
         shader("vs_world_particle", "world_particle.vert", WORLD_DIRECT)
             .from_source("world.vert", &["PARTICLE_VERTEX=true"]),
         shader("vs_world_indirect", "world_indirect.vert", WORLD_INDIRECT),
         shader("vs_world_indirect_model", "world_indirect_model.vert", WORLD_INDIRECT)
             .from_source("world_indirect.vert", &["MODEL_VERTEX=true"]),
         shader("vs_paired_world", "paired_world.vert", &[
+            (0, 1, "STORAGE_BUFFER"),
             (0, 2, "UNIFORM_BUFFER"), (0, 9, "UNIFORM_BUFFER"), (0, 10, "STORAGE_BUFFER"),
         ]),
         shader("vs_world_indirect_unlit_model", "world_indirect_unlit_model.vert", WORLD_INDIRECT)
@@ -349,8 +388,22 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         ]),
         shader("compact_world_indirect", "world_indirect_compact.comp", &[(0, 12, "STORAGE_BUFFER"), (1, 3, "STORAGE_BUFFER")]),
         shader("vs", "screen.vert", SCREEN_TRANSFORM),
+        shader("vs_field_interlock", "screen_field_interlock.vert", &[(0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")])
+            .from_source("screen.vert", &["AT1_INTERLOCK_DEPTH"]),
         shader("vs_depth", "screen_depth.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_DEPTH"]),
+        shader("vs_translated", "screen_translated.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_TRANSLATED"]),
+        shader("vs_depth_translated", "screen_depth_translated.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_TRANSLATED"]),
+        shader("vs_morphed", "screen_morphed.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_MORPHED"]),
+        shader("vs_depth_morphed", "screen_depth_morphed.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_MORPHED"]),
+        shader("vs_perspective", "screen_perspective.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_PERSPECTIVE"]),
+        shader("vs_depth_perspective", "screen_depth_perspective.vert", SCREEN_TRANSFORM)
+            .from_source("screen.vert", &["AT1_SCREEN_DEPTH", "AT1_SCREEN_PERSPECTIVE"]),
         shader("vs_field", "screen_field.vert", SCREEN_TRANSFORM)
             .from_source("screen.vert", &["AT1_SCREEN_FIELD"]),
         shader("vs_ct24_sprite", "ct24_sprite.vert", SCREEN_TRANSFORM),
@@ -427,6 +480,8 @@ fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
         (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let (mut block, mut buffer_block) = (BTreeSet::new(), BTreeSet::new());
     let mut entry_points = 0;
+    let mut modes = BTreeSet::new();
+    let (mut begin_interlock, mut end_interlock, mut terminates) = (0, 0, false);
     let execution_model = entry.stage() as u32;
     let mut i = 5;
     while i < words.len() {
@@ -441,6 +496,7 @@ fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
                     && inst[3] == u32::from_le_bytes(*b"main") && inst[4] == 0,
                     "entry-point ABI mismatch: {}", entry.file);
             }
+            16 => { modes.insert(inst[2]); } // OpExecutionMode
             25 => { types.insert(inst[1], Type::Image { dim: inst[3], sampled: inst[7] }); }
             26 => { types.insert(inst[1], Type::Sampler); }
             30 => { types.insert(inst[1], Type::Struct); }
@@ -453,11 +509,22 @@ fn reflect_shader(words: &[u32], entry: &Entry) -> ShaderInterface {
                 34 => { sets.insert(inst[1], inst[3]); }
                 _ => {}
             },
+            5364 => { begin_interlock += 1; }
+            5365 => { end_interlock += 1; }
+            252 | 4416 | 5380 => { terminates = true; } // Kill / TerminateInvocation / DemoteToHelper
             _ => {}
         }
         i += count;
     }
     assert_eq!(entry_points, 1, "expected exactly one entry point: {}", entry.file);
+    if matches!(entry.source, "raster_map_ordered.frag" | "raster_field_ordered.frag" | "ct24_ordered.frag") {
+        // Keep this compiler contract independent of inlining/DCE choices.
+        // No late depth export or invocation termination may reintroduce the
+        // historical mixed storage-interlock/depth-export program shape.
+        assert!(modes.contains(&9) && modes.contains(&5366) && !modes.contains(&12)
+            && begin_interlock == 1 && end_interlock == 1 && !terminates,
+            "ordered shader must use early tests, one pixel interlock and no kill/depth export: {}", entry.file);
+    }
     assert_eq!(sets.len(), bindings.len(), "incomplete descriptor decorations: {}", entry.file);
     let mut actual = BTreeMap::new();
     for (id, binding) in bindings {
@@ -494,7 +561,8 @@ fn verify_shader_bindings(actual: &ShaderInterface, entry: &Entry) {
     {
         if entry.name == "vs_world_indirect_unlit_model" {
             &[(0, 0), (0, 1), (0, 9), (1, 3), (1, 4)]
-        } else if matches!(entry.name, "vs_world_unlit_model" | "vs_world_feedback_capture" | "vs_world_map_model") {
+        } else if matches!(entry.name, "vs_world_unlit_model" | "vs_world_feedback_capture" | "vs_world_map_model"
+            | "vs_world_map_interlock" | "vs_world_unlit_interlock") {
             &[(0, 0), (0, 1), (0, 2), (0, 9)]
         } else if entry.name.starts_with("vs_world_indirect") {
             &[(0, 0), (0, 1), (1, 3), (1, 4), (1, 5)]

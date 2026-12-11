@@ -1,4 +1,5 @@
 #include "at1_archive_residency.hpp"
+#include "at1_archive_lookahead.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -17,6 +18,70 @@ template<class Fn> void rejects(Fn fn) {
 }
 
 int main() try {
+    {
+        using namespace ps2::at1::archive_lookahead;
+        History history;
+        constexpr Root a{1,8},b{2,8},c{3,8},d{4,8},other{7,8};
+        for(unsigned pass=0;pass<2;++pass) {
+            history.interrupt();
+            check(!history.observe(1,a)[0] && !history.observe(1,b)[0],
+                  "unconfirmed transition must not speculate");
+            history.observe(1,c);history.observe(1,d);
+        }
+        history.interrupt();
+        history.observe(1,a);
+        const auto predicted=history.observe(1,b);
+        check(predicted[0]==c && predicted[1]==d,
+              "repeated route did not prepare the next two resources");
+        check(history.observe(1,b)==predicted,"same packed root changed the pending plan");
+        history.observe(1,other); // contradict the old route
+        history.interrupt();
+        history.observe(1,a);
+        check(!history.observe(1,b)[0],"contradicted route still predicts");
+        history.interrupt();
+        history.observe(2,a);
+        check(!history.observe(2,b)[0],"prediction crossed installation identity");
+    }
+    // A prepared resource is the same resident payload, not a second cache.
+    // Preparation cannot evict demand bytes, and demand still validates.
+    {
+        Cache prepared(3, 16);
+        unsigned reads = 0, checks = 0;
+        const auto validate = [&] { ++checks; };
+        const auto read = [&](auto *out) { ++reads; std::fill_n(out, 8, 0x3d); };
+        check(prepared.can_warm(0, 8), "cold member not eligible");
+        auto early = prepared.acquire(0, 8, validate, read, true);
+        check(early && !prepared.can_warm(0, 8), "warm did not retain the payload");
+        check(!prepared.acquire(0, 8, validate, read, true), "warm repeated resident work");
+        auto demand = prepared.acquire(0, 8, validate, read);
+        check(early == demand && reads == 1 && checks == 3, "demand missed warm lease or skipped validation");
+        prepared.acquire(1, 8, validate, read);
+        check(!prepared.can_warm(2, 8) &&
+              !prepared.acquire(2, 8, validate, read, true) &&
+              prepared.stats().evictions == 0 && reads == 2,
+              "speculation displaced demand data");
+    }
+    // A speculative load that began with spare capacity cannot evict a
+    // real demand arriving before it completes.
+    {
+        Cache concurrent(2,8);
+        std::promise<void> entered,release;
+        auto gate=release.get_future();
+        auto speculative=std::async(std::launch::async,[&]{
+            return concurrent.acquire(0,8,[]{},[&](auto *out) {
+                entered.set_value();gate.wait();std::fill_n(out,8,0x07);
+            },true);
+        });
+        entered.get_future().get();
+        auto required=concurrent.acquire(1,8,[]{},[](auto *out){std::fill_n(out,8,0x08);});
+        release.set_value();
+        check(speculative.get() && required && concurrent.stats().evictions==0 &&
+              concurrent.resident_bytes()==8 && !concurrent.can_warm(0,8),
+              "warm completion displaced concurrent demand");
+        check(concurrent.acquire(1,8,[]{},[](auto *) {
+            throw std::runtime_error("demand resource was evicted");
+        })==required,"concurrent demand lost its resident lease");
+    }
     Cache cache(5, 16);
     unsigned reads = 0, checks = 0;
     const auto validate = [&] { ++checks; };

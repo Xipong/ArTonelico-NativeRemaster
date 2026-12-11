@@ -420,6 +420,11 @@ public:
         const std::array<double,2> extent{state.parameters[1],state.rect[2]};
         const std::array density{extent[0]/state.rect[0],extent[1]/state.rect[1]};
         result.footprint.inside=true;
+        // Every source corner has a bounded, positive-W projection and passed
+        // the program's clip/winding tests. The raster VS emits screen XY with
+        // W=1, so clipping to the viewport can only remove part of this hull.
+        // A shared-edge proof still requires all original vertices inside.
+        result.footprint.hull=true;
         for (unsigned i=0;i<3;++i) {
             const auto &corner=*corners_[i];
             std::array<double,2> pixel{};

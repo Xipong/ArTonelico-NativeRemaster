@@ -27,17 +27,10 @@ fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-// fs_map_ordered crashes inside vkCreateGraphicsPipelines on Windows AMD
-// with both inline SPIR-V and VkShaderModule. The ordinary native material
-// path does not require the optional interlock optimization. Keep it
-// available for explicit driver verification, never on an unsupported ICD.
-fn select_pixel_interlock(
-    supported: bool,
-    driver_id: vk::DriverId,
-    windows: bool,
-    requested: Option<bool>,
-) -> bool {
-    supported && requested.unwrap_or(!windows || driver_id != vk::DriverId::AMD_PROPRIETARY)
+// Enable the current GLSL interlock path on every capable adapter.
+// Keep an explicit opt-out for driver diagnostics.
+fn select_pixel_interlock(supported: bool, requested: Option<bool>) -> bool {
+    supported && requested.unwrap_or(true)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -547,9 +540,11 @@ unsafe fn inspect_adapter(
     require_api_version(properties.api_version, "device")?;
     let mut driver = vk::PhysicalDeviceDriverProperties::default();
     let mut v13props = vk::PhysicalDeviceVulkan13Properties::default();
+    let mut float_controls = vk::PhysicalDeviceFloatControlsProperties::default();
     let mut properties2 = vk::PhysicalDeviceProperties2::default()
         .push(&mut driver)
-        .push(&mut v13props);
+        .push(&mut v13props)
+        .push(&mut float_controls);
     instance
         .raw
         .get_physical_device_properties2(physical, &mut properties2);
@@ -719,6 +714,8 @@ unsafe fn inspect_adapter(
     let mut features = Vec::new();
     for (supported, name) in [
         (dynamic_color_state, At1VkFeatureName_DynamicColorState),
+        (base.shader_int64 != 0 && float_controls.shader_rounding_mode_rte_float32 != 0,
+            At1VkFeatureName_ExactEffectProjection),
         (base.independent_blend != 0, At1VkFeatureName_IndependentBlend),
         (color_local_read.is_some(), At1VkFeatureName_OrderedColorAttachmentRead),
         (
@@ -827,14 +824,12 @@ unsafe fn select_adapter(
     {
         // No other owner has been handed this candidate yet.
         let capabilities = Arc::get_mut(&mut a).unwrap();
-        let interlock = select_pixel_interlock(
-            capabilities.ordered_fragment_interlock,
-            capabilities.driver_id,
-            cfg!(windows),
-            optional_feature_override("AT1_VK_PIXEL_INTERLOCK"),
-        );
-        if capabilities.ordered_fragment_interlock && !interlock {
-            eprintln!("[at1-vulkan] ordered pixel interlock disabled by driver/diagnostic policy; using ordinary native material passes");
+        let requested = optional_feature_override("AT1_VK_PIXEL_INTERLOCK");
+        let interlock = select_pixel_interlock(capabilities.ordered_fragment_interlock, requested);
+        if requested == Some(true) && !capabilities.ordered_fragment_interlock {
+            eprintln!("[at1-vulkan] AT1_VK_PIXEL_INTERLOCK=1 requested, but fragmentShaderPixelInterlock is unavailable; using portable native material passes");
+        } else if capabilities.ordered_fragment_interlock && !interlock {
+            eprintln!("[at1-vulkan] ordered pixel interlock disabled by diagnostic override; using ordinary native material passes");
         }
         capabilities.ordered_fragment_interlock = interlock;
         // The hardware A/B isolated interlock, not maintenance5.
@@ -916,6 +911,7 @@ unsafe fn open_device(
         .pipeline_statistics_query(supported.pipeline_statistics_query != 0 &&
             crate::pass_timing::requested().is_some() &&
             std::env::var_os("AT1_VK_PASS_INVOCATIONS").is_some_and(|v| v == "1"))
+        .shader_int64(adapter.has_feature(At1VkFeatureName_ExactEffectProjection))
         .independent_blend(supported.independent_blend != 0)
         .geometry_shader(supported.geometry_shader != 0)
         .dual_src_blend(supported.dual_src_blend != 0)
@@ -1073,7 +1069,7 @@ unsafe fn open_device(
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),
         description: format!(
-            "{} {} (Vulkan {}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={})",
+            "{} {} (Vulkan {}.{}; maintenance5={}; swapchainMaintenance1={}; pixelInterlock={}; orderedColorAttachmentRead={})",
             adapter.driver_name,
             adapter.driver_info,
             vk::api_version_major(
@@ -1091,6 +1087,7 @@ unsafe fn open_device(
             adapter.maintenance5,
             adapter.swapchain_maintenance1,
             adapter.ordered_fragment_interlock,
+            ordered_color,
         ),
         vk_features,
         dynamic_color,
@@ -1335,16 +1332,13 @@ mod tests {
     }
 
     #[test]
-    fn pixel_interlock_policy_respects_platform_capability_and_override() {
-        let amd = vk::DriverId::AMD_PROPRIETARY;
-        let mesa = vk::DriverId::MESA_LLVMPIPE;
-        assert!(!select_pixel_interlock(true, amd, true, None));
-        assert!(select_pixel_interlock(true, amd, true, Some(true)));
-        assert!(select_pixel_interlock(true, amd, false, None));
-        assert!(select_pixel_interlock(true, mesa, true, None));
-        assert!(!select_pixel_interlock(true, mesa, false, Some(false)));
-        assert!(!select_pixel_interlock(false, amd, true, Some(true)));
-        assert!(!select_pixel_interlock(false, mesa, false, None));
+    fn pixel_interlock_policy_respects_capability_and_override() {
+        assert!(select_pixel_interlock(true, None));
+        assert!(select_pixel_interlock(true, Some(true)));
+        assert!(!select_pixel_interlock(true, Some(false)));
+        assert!(!select_pixel_interlock(false, None));
+        assert!(!select_pixel_interlock(false, Some(true)));
+        assert!(!select_pixel_interlock(false, Some(false)));
     }
 
     unsafe extern "C" fn count_expected_capability_error(
@@ -1540,7 +1534,9 @@ mod tests {
             fragment: &fragment,
             ..Default::default()
         };
-        let graphics = at1VkDeviceCreateRenderPipeline(device, &graphics_desc);
+        // The optional entry must share the same real pipeline, resource
+        // ownership and readback behavior as ordinary creation.
+        let graphics = at1VkDeviceTryCreateRenderPipeline(device, &graphics_desc);
         assert!(!graphics.is_null());
         let mut targets = [color, color];
         let mrt_fragment = At1VkFragmentState {
@@ -1566,6 +1562,9 @@ mod tests {
             fragment: &different_fragment,
             ..graphics_desc
         };
+        // The first rejection returns control without the production fatal
+        // callback. Ordinary creation still reports the one expected error.
+        assert!(at1VkDeviceTryCreateRenderPipeline(device, &different_desc).is_null());
         assert!(at1VkDeviceCreateRenderPipeline(device, &different_desc).is_null());
         // A real native raster material must retain its compiled color mask
         // when this device does not enable dynamic color state.

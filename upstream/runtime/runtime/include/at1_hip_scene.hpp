@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <variant>
@@ -464,6 +465,25 @@ struct OrderBuckets {
     struct Parameters {std::uint32_t upper,scale;};
     scene_source::DeferredResult<Parameters> parameters;
     explicit OrderBuckets(const OrderBounds &source):input(source) {}
+    bool known_flat(const Parameters *known) const {
+        if(known)return !fp::exponent(known->scale);
+        if(const auto *ends=std::get_if<OrderBounds::Endpoints>(&input.limits))
+            return fp::key((*ends)[0])==fp::key((*ends)[1]);
+        // The spatial terms flush to zero. A constant homogeneous term
+        // then gives the same depth key for every corner and the center.
+        const auto &row=input.row;
+        if(fp::exponent(row[0]|row[1]|row[2]))return false;
+        const auto &bounds=std::get<at1_model_collection::Bounds>(input.limits);
+        return !fp::exponent(row[3]) || (bounds.lower[3]==bounds.upper[3] && bounds.lower[3]==bounds.center[3]);
+    }
+    bool same_order(const OrderBuckets &other) const {
+        if(this==&other || input==other.input)return true;
+        // Publication must not project new bounds or divide the range.
+        // Reuse only what the inputs prove or a reader already resolved.
+        const auto *a=parameters.ready(),*b=other.parameters.ready();
+        if(known_flat(a) && other.known_flat(b))return true;
+        return a && b && input.row==other.input.row && a->upper==b->upper && a->scale==b->scale;
+    }
     const Parameters &get() const {
         return parameters.get([&] {
             const auto range=input.projected();
@@ -487,6 +507,7 @@ struct OrderedSource {
     using VertexView=scene_source::WorldGeometry::VertexView;
     std::shared_ptr<const VertexView::Table> vertices;
     std::shared_ptr<const VertexView::Order> authored;
+    std::shared_ptr<const scene_source::WorldNormalPrefixPlan::Weight> uniform_weights;
     std::vector<Triangle> triangles;
     struct DepthLayout {
         std::vector<VertexIndex> positions;
@@ -541,24 +562,52 @@ struct OrderedDepthRow {
         });
     }
     OrderedSource::VertexView::Order order(std::uint32_t upper,std::uint32_t scale) const {
+        const auto &authored=*source->authored;
+        if(source->triangles.size()*3>authored.size())
+            throw std::logic_error("HiP ordered triangles exceed the authored extent");
+        OrderedSource::VertexView::Order result;
+        result.reserve(authored.size());
+        auto target=std::back_inserter(result);
+        // Sorted triangles replace the authored prefix; incomplete authored
+        // tails follow them unchanged.
+        const auto finish=[&] {
+            result.insert(result.end(),authored.begin()+std::ptrdiff_t(result.size()),authored.end());
+            return std::move(result);
+        };
+        if(!fp::exponent(scale)) {
+            // Every product flushes to zero. The source prepends all triangles
+            // to bucket zero; no projected position can affect that order.
+            for(auto triangle=source->triangles.rbegin();triangle!=source->triangles.rend();++triangle)
+                target=std::ranges::copy(*triangle,target).out;
+            return finish();
+        }
         const auto &layout=source->depth_layout();
         const auto &values=project();
         const auto &keys=layout.positions.empty() ? source->triangles : layout.triangles;
-        auto result=*source->authored; // preserves incomplete authored tails
         std::vector<VertexIndex> links(source->triangles.size());
+        // Adjacent triangles often choose the same minimum vertex. Quantize
+        // that exact depth once per source position, keeping original ties
+        // and EE arithmetic. Sparse/disjoint lists use the direct calculation.
+        std::vector<std::uint16_t> buckets(values.size()<keys.size() ? values.size() : 0,UINT16_MAX);
         std::uint32_t status=0;
-        auto target=result.begin();
-        depth_buckets::prepend_order(links,[&](auto i) {
-            const auto &triangle=keys[i];
-            const auto minimum=std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
-                [](auto a,auto b){return fp::key(a)<fp::key(b);});
+        const auto quantize=[&](auto minimum) {
             const auto delta=fp::ee::sub(status,minimum,upper);
             const auto scalar=fp::ee::mul(status,delta,scale);
-            return std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095);
+            return std::uint16_t(std::clamp(std::bit_cast<std::int32_t>(fp::cvt_w_s(scalar)),0,4095));
+        };
+        depth_buckets::prepend_order(links,[&](auto i) {
+            const auto &triangle=keys[i];
+            if(buckets.empty())return quantize(std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
+                [](auto a,auto b){return fp::key(a)<fp::key(b);}));
+            const auto vertex=*std::min_element(triangle.begin(),triangle.end(),
+                [&](auto a,auto b){return fp::key(values[a])<fp::key(values[b]);});
+            auto &bucket=buckets[vertex];
+            if(bucket==UINT16_MAX)bucket=quantize(values[vertex]);
+            return bucket;
         },[&](auto i) {
             target=std::ranges::copy(source->triangles[i],target).out;
         });
-        return result;
+        return finish();
     }
 };
 struct OrderedSection {
@@ -577,10 +626,21 @@ struct OrderedSection {
     std::size_t logical_count() const noexcept {return frozen ? frozen->authored->size() : authored_order.size();}
     void freeze_vertices(bool validated) {
         auto source=std::make_shared<OrderedSource>();
+        // A rigid section's weights are independent of triangle depth order.
+        // Certify this once while admitting its immutable source table.
+        using Weight=scene_source::WorldNormalPrefixPlan::Weight;
+        const auto weight=[](const auto &v) {return Weight{v.local[3],v.normal[3],v.q,v.uv_w};};
+        if(!vertices.empty()) {
+            const auto first=weight(vertices.front());
+            if(std::ranges::all_of(vertices,[&](const auto &v) {
+                const auto next=weight(v);return !std::memcmp(&first,&next,sizeof(first));
+            }))source->uniform_weights=std::make_shared<const Weight>(first);
+        }
         source->vertices=std::make_shared<const VertexView::Table>(std::move(vertices));
         source->authored=std::make_shared<const VertexView::Order>(std::move(authored_order));
         source->triangles=std::move(triangles);
         frozen=std::move(source);source_vertices_valid=validated;
+        depth.reset();frozen_order.reset();
     }
     const VertexView::Order &order_indices() const {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
@@ -589,7 +649,8 @@ struct OrderedSection {
     std::shared_ptr<const VertexView> vertex_window(unsigned first,unsigned count,bool carry) const {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,
-            frozen_order ? nullptr : frozen->authored,ordered_appearance ? nullptr : frozen->authored,frozen_order);
+            frozen_order ? nullptr : frozen->authored,ordered_appearance ? nullptr : frozen->authored,
+            frozen_order,frozen->uniform_weights);
     }
     scene_source::WorldVertex vertex(unsigned slot) const {
         const auto &table=vertex_table();
@@ -603,8 +664,9 @@ struct OrderedSection {
     bool project(const std::shared_ptr<const OrderBuckets> &buckets) {
         if(!frozen)throw std::logic_error("HiP ordered source table not frozen");
         if(frozen->triangles.empty())return false;
-        if(!depth || depth->row!=buckets->input.row)
-            depth=std::make_shared<const OrderedDepthRow>(frozen,buckets->input.row);
+        const auto &row=buckets->input.row;
+        if(!depth || depth->source!=frozen || depth->row!=row)
+            depth=std::make_shared<const OrderedDepthRow>(frozen,row);
         frozen_order=std::make_shared<const scene_source::DeferredIndexOrder>(logical_count(),
             [depth=depth,buckets] {
                 const auto [upper,scale]=buckets->get();
@@ -624,9 +686,11 @@ struct OrderedPart {
     std::shared_ptr<const OrderBuckets> applied_projection;
 
     void resolve(const std::shared_ptr<const OrderBuckets> &buckets) {
-        bool changed=false;
-        for(auto &section:sections)changed=section.project(buckets)||changed;
-        revision+=unsigned(changed);
+        if(!applied_projection || !applied_projection->same_order(*buckets)) {
+            bool changed=false;
+            for(auto &section:sections)changed=section.project(buckets)||changed;
+            revision+=unsigned(changed);
+        }
         applied_projection=buckets;
     }
 };

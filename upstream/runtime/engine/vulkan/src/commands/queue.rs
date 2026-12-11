@@ -74,11 +74,13 @@ unsafe fn submit_with(
             let record = recorded
                 .as_ref()
                 .ok_or("Command list was already submitted")?;
+            let native = record.native.as_ref().unwrap();
             if let UploadSource::Sealed { source, recording } = &command.uploads {
                 source.validate(&mut resources, &mut seen)?;
                 if let Some(cut) = recording { cut.validate(&mut resources, &mut seen)?; }
             }
-            resources(record.native.as_ref().unwrap())?;
+            for cut in &native.upload_receipts { cut.validate(&mut resources, &mut seen)?; }
+            resources(native)?;
         }
         if let Some(batch) = &staged {
             batch.cut.validate(&mut resources, &mut seen)?;
@@ -130,10 +132,14 @@ unsafe fn submit_with(
             let command = ref_handle::<CommandBuffer, _>(handle);
             match &command.uploads {
                 UploadSource::Device => finish_live(&mut lists)?,
-                UploadSource::Sealed { source, recording } => {
-                    source.finish_into(device, &mut lists)?;
-                    if let Some(cut) = recording { cut.finish_into(device, &mut lists)?; }
-                }
+                UploadSource::Sealed { source, .. } => source.finish_into(device, &mut lists)?,
+            }
+            let record = (&*command.recorded.get()).as_ref().unwrap();
+            for cut in &record.native.as_ref().unwrap().upload_receipts {
+                cut.finish_into(device, &mut lists)?;
+            }
+            if let UploadSource::Sealed { recording: Some(cut), .. } = &command.uploads {
+                cut.finish_into(device, &mut lists)?;
             }
             lists.push((&mut *command.recorded.get()).take().unwrap());
         }

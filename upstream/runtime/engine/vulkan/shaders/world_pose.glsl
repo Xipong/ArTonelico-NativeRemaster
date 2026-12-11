@@ -13,9 +13,35 @@ struct WorldView {
     uint source_count;
     uvec4 floor_info;
 };
-struct WorldCamera { mat4 view; mat4 projection; };
+struct WorldCamera {
+    mat4 view;
+    mat4 projection;
+    mat4 identity_chart;
+    mat3x4 projected_axes;
+    uvec4 chart_flags;
+};
 WorldView world_view;
 WorldCamera world_camera;
+const uint WORLD_FIELD_CHART_BIT=512u;
+const uint WORLD_MODEL_AXES_BIT=1024u;
+const uint WORLD_MODEL_IDENTITY_BIT=2048u;
+const uint WORLD_BILLBOARD_AXES_BIT=4096u;
+const uint CAMERA_WORLD_CHART_BIT=1u;
+const uint CAMERA_BILLBOARD_CHART_BIT=2u;
+const uint CAMERA_ALTERNATE_AXES_BIT=4u;
+bool world_has_field_chart() { return (uint(world_view.xy_kind.z)&WORLD_FIELD_CHART_BIT)!=0u; }
+bool world_shared_model_axes() {
+    return (world_camera.chart_flags.x&CAMERA_WORLD_CHART_BIT)!=0u &&
+        (uint(world_view.xy_kind.z)&WORLD_MODEL_AXES_BIT)!=0u && world_view.floor_info.y==0u;
+}
+bool world_shared_identity() {
+    return world_shared_model_axes() && (uint(world_view.xy_kind.z)&WORLD_MODEL_IDENTITY_BIT)!=0u;
+}
+bool world_shared_billboard_axes() {
+    return (world_camera.chart_flags.x&CAMERA_BILLBOARD_CHART_BIT)!=0u &&
+        ((world_camera.chart_flags.x&CAMERA_ALTERNATE_AXES_BIT)!=0u ||
+         (uint(world_view.xy_kind.z)&WORLD_BILLBOARD_AXES_BIT)!=0u);
+}
 
 float model_number(uint raw) {
     uint magnitude=min(raw&0x7fffffffu,0x7f7fffffu);
@@ -42,6 +68,30 @@ vec3 model_product3(mat3 matrix, vec3 value) {
 mat4 model_compose(mat4 a, mat4 b) {
     return mat4(model_product(a,b[0]),model_product(a,b[1]),
                   model_product(a,b[2]),model_product(a,b[3]));
+}
+
+// Both the direct/indirect vertices and indirect culler consume the same
+// rounded coefficients. Partial charts retain the exact two anchor products.
+mat4 world_billboard_chart() {
+    if(world_has_field_chart()) return world_view.billboard;
+    precise vec4 camera_anchor=model_product(world_camera.view,world_view.billboard[3]);
+    if(world_shared_billboard_axes())
+        return mat4(world_camera.projected_axes[0],world_camera.projected_axes[1],world_camera.projected_axes[2],
+                    model_product(world_camera.projection,camera_anchor));
+    precise mat4 basis=mat4(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
+    return model_compose(world_camera.projection,basis);
+}
+mat4 world_field_projection() {
+    if(world_has_field_chart()) return world_view.billboard;
+    if((uint(world_view.xy_kind.z)&1u)==0u) return world_billboard_chart();
+    if(world_view.floor_info.y!=0u) return model_compose(world_camera.projection,world_camera.view);
+    if(world_shared_model_axes()) {
+        if(world_shared_identity()) return world_camera.identity_chart;
+        precise vec4 anchor=model_product(world_camera.view,world_view.model[3]);
+        return mat4(world_camera.identity_chart[0],world_camera.identity_chart[1],world_camera.identity_chart[2],
+                    model_product(world_camera.projection,anchor));
+    }
+    return model_compose(world_camera.projection,model_compose(world_camera.view,world_view.model));
 }
 
 float model_reciprocal(float value) {

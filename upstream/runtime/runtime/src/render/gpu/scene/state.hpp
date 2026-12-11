@@ -7,18 +7,49 @@ namespace live {
 
 struct SceneShadow {
     At1VkTexture texture{};
+    ::at1::vulkan::UploadReceipt initialization;
     std::uint64_t bytes{};
     std::uint64_t recording{};
     SceneShadow() = default;
     SceneShadow(const SceneShadow &) = delete;
     void reset() {
         if (texture) at1VkTextureRelease(std::exchange(texture,nullptr));
+        initialization={};
         g_scene_shadow_bytes-=std::exchange(bytes,0);
     }
     ~SceneShadow() { reset(); }
 };
 
 using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
+
+// A replay page can become immutable after its prepared rows recur. Moving
+// its owner out of writable makes later upload reservations unable to replace
+// those bytes. Receipts name a reservation, not a recycled buffer address.
+struct WorldVertexPages {
+    struct Receipt {
+        std::uint64_t generation{},offset{},size{};
+    };
+    struct Publication {
+        std::uint64_t generation{},capacity{},bytes{};
+        bool reused{};
+    };
+    struct Resident {
+        SceneBuffer storage;
+        std::uint64_t generation{},capacity{},used{};
+    };
+    struct Run {
+        std::vector<std::uint64_t> rows;
+        Receipt upload;
+        std::uint64_t used{},recording{};
+    };
+    static constexpr unsigned run_ways=4,run_sets=64;
+    std::array<SceneBuffer,3> writable;
+    std::array<Publication,3> publications;
+    std::vector<Resident> resident;
+    std::array<Run,run_ways*run_sets> runs;
+    std::uint64_t resident_bytes{},run_bytes{},promotions{},reused_bytes{};
+};
+
 struct Gen {
     std::uint64_t color_resource{};
     std::shared_ptr<const SceneSurfaceValue> saved_color;
@@ -114,7 +145,7 @@ struct Gen {
     std::array<float,4> raster_view{};
     std::uint64_t raster_view_offset{}; // byte offset in the current prepared scene upload
     At1VkDescriptorSet ordered_feedback{};
-    std::array<At1VkTexture,2> ordered_feedback_views{};
+    std::array<At1VkTexture,3> ordered_feedback_views{};
     At1VkDescriptorSet field_color_input{};
     At1VkTexture field_input_view{};
     At1VkDescriptorSet bind_field_color(At1VkTexture output) {
@@ -127,19 +158,26 @@ struct Gen {
         field_input_view=output;field_color_input=next;
         return next;
     }
-    At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output) {
+    At1VkDescriptorSet bind_ordered_feedback(At1VkTexture output,At1VkTexture floating) {
         const auto &z=*depth_owner;
-        const std::array views{output,z.integer};
+        // A visual picture may own a different D32 view from the source bank.
+        // The pre-shading lower bound must be the attachment of this exact pass.
+        const std::array views{output,z.integer,g_gpu.map_ordered_local ? nullptr : floating};
         if (ordered_feedback && ordered_feedback_views==views) return ordered_feedback;
         if (ordered_feedback) at1VkDescriptorSetRelease(std::exchange(ordered_feedback,nullptr));
         const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
         if (at1VkTextureGetFormat(output)!=At1VkTextureFormat_RGBA8Unorm ||
             at1VkTextureGetFormat(z.integer)!=At1VkTextureFormat_R32Uint ||
             !(at1VkTextureGetUsage(output)&usage) || !(at1VkTextureGetUsage(z.integer)&usage)) return nullptr;
-        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        if (!g_gpu.map_ordered_local &&
+            (at1VkTextureGetFormat(floating)!=At1VkTextureFormat_Depth32Float ||
+             !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))) return nullptr;
+        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=views[0];
         entries[1].binding=1; entries[1].textureView=views[1];
-        ordered_feedback=make_group(g_gpu.ctx->device,g_gpu.map_ordered_target_layout,entries);
+        entries[2].binding=2; entries[2].textureView=views[2];
+        ordered_feedback=make_group(g_gpu.ctx->device,g_gpu.map_ordered_target_layout,
+            std::span(entries).first(g_gpu.map_ordered_local ? 2 : 3));
         ordered_feedback_views=views;
         return ordered_feedback;
     }
@@ -338,7 +376,8 @@ struct SceneWork {
         std::array<std::array<unsigned,2>,3> origin{};
     };
     std::vector<HseMorphEntry> hse_morph_atlases;
-    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,world_vertex_pages;
+    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,effect_camera_pages;
+    WorldVertexPages world_vertex_pages;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;
         RecordSceneWork record;
@@ -378,25 +417,40 @@ struct SceneWork {
         std::uint32_t width{},height{};
         SceneShadow color,depth,frozen,qmap_raster;
         At1VkDescriptorSet qmap_input{};
+        std::unique_ptr<::at1::vulkan::UploadStream> initializer;
         ~ReplayFeedback() {if(qmap_input)at1VkDescriptorSetRelease(qmap_input);}
-        At1VkTexture raster_input() {
-            if (!qmap_raster.texture) {
+        template<class Allocate>
+        At1VkTexture admit(At1VkEncoder encoder,SceneShadow &plane,Allocate allocate) {
+            if(!plane.texture) {
+                if(!initializer)initializer=std::make_unique<::at1::vulkan::UploadStream>(g_gpu.ctx->device);
+                auto capture=initializer->capture();
+                using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+                Texture texture(allocate(),at1VkTextureRelease);
+                if(!texture)throw std::runtime_error("Cannot allocate replay feedback image");
+                auto receipt=capture.seal();
+                plane.initialization=std::move(receipt);
+                plane.texture=texture.release();
+            }
+            plane.initialization.use(encoder);
+            return plane.texture;
+        }
+        At1VkTexture raster_input(At1VkEncoder encoder) {
+            return admit(encoder,qmap_raster,[&] {
                 auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
                 d.size={width,height,1};d.format=At1VkTextureFormat_R32Uint;
                 d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|At1VkTextureUsage_StorageBinding;
-                qmap_raster.texture=at1VkDeviceCreateTexture(g_gpu.ctx->device,&d);
-            }
-            return qmap_raster.texture;
+                return at1VkDeviceCreateTexture(g_gpu.ctx->device,&d);
+            });
         }
-        At1VkTexture image(SceneShadow &plane,At1VkTextureFormat format,bool snapshot=true) {
-            if (!plane.texture) plane.texture=feedback_image(g_gpu.ctx->device,width,height,format,snapshot);
-            return plane.texture;
+        At1VkTexture image(At1VkEncoder encoder,SceneShadow &plane,At1VkTextureFormat format,bool snapshot=true) {
+            return admit(encoder,plane,[&] {return feedback_image(g_gpu.ctx->device,width,height,format,snapshot);});
         }
     };
     struct ReplayScratch {
         At1VkDevice device{};
         std::uint32_t width{},height{};
         std::unique_ptr<Gen> planes;
+        ::at1::vulkan::UploadReceipt initialization;
         std::unique_ptr<ReplayFeedback> feedback;
         struct PrefixCache {
             using Entry=OwnedScene::FieldPrefix;
@@ -478,20 +532,27 @@ struct SceneWork {
         } prefixes;
     } replay_scratch;
     std::unique_ptr<ReplayFeedback> source_replay;
-    // Consecutive Screen reads in one source encoder can extend the three
-    // actual output planes. Any intervening physical write ends the proof.
+    // Consecutive source reads can extend the actual attachment frontier.
+    // A just-captured seed still occupies these planes before its first draw.
+    // Any intervening physical writer or encoder handoff ends the proof.
     struct AppliedRaster {
         At1VkEncoder encoder{};
         Gen *surface{};
         const OwnedScene *scene{}; // null for a fresh three-plane zero clear
         std::size_t draws{};
         std::array<At1VkTexture,3> planes{};
+        const OwnedScene::Seed *captured_seed{};
+        std::uint64_t seed_revision{};
 
         AppliedRaster()=default;
         AppliedRaster(At1VkEncoder enc,Gen &g,const OwnedScene *recorded,std::size_t count)
             : encoder(enc),surface(&g),scene(recorded),draws(count),planes{g.color,g.depth_owner->integer,g.depth} {}
         bool matches(At1VkEncoder enc,Gen &g) const {
             return encoder==enc && surface==&g && planes==std::array{g.color,g.depth_owner->integer,g.depth};
+        }
+        bool contains_seed(const OwnedScene &recorded) const {
+            return captured_seed && scene==&recorded && recorded.seed.get()==captured_seed &&
+                recorded.seed->revision==seed_revision;
         }
     } applied_raster;
     struct FeedbackResources {

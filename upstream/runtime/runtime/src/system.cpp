@@ -9,6 +9,7 @@
 #include "at1_actor_projection.hpp"
 #include "at1_game_cadence.hpp"
 #include "at1_projected_strip.hpp"
+#include "at1_dynamic_blend.hpp"
 #include "at1_hse_timeline.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_field_rooms.hpp"
@@ -17,6 +18,7 @@
 #include "at1_room_objects_source.hpp"
 #include "at1_model_collection.hpp"
 #include "at1_archive_io.hpp"
+#include "at1_encounter_gauge.hpp"
 #include "at1_event_vm.hpp"
 #include "at1_mono_audio.hpp"
 #include "at1_sequence_source.hpp"
@@ -677,7 +679,8 @@ void retire_native_timeline(bool replacing_elf) {
     at1_movie_read_source::reset();
     at1_movie_file::reset();
     at1_game_cadence::reset();
-    projected_strip::parked.clear();
+    projected_strip::reset();
+    dynamic_blend::active.clear();
     ::at1::field_grid::collision_owner().reset();
     at1_field_rooms::rooms.clear();
     at1_room_objects_source::retire_timeline();
@@ -758,7 +761,9 @@ void machine_state(state::Stream &s) {
     hip_textures::source_state(s);
     ipu::state(s);
     projected_strip::state(s);
+    dynamic_blend::state(s);
     kernel::validate_projected_strips();
+    kernel::validate_dynamic_blends();
     renderer::state(s,&at1_tim2_transfer::publications());
     graphics_sync::state(s);
     iop::state(s); // Restore the device clock before archive and movie deadlines.
@@ -945,6 +950,7 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     }
     reset_native_input();
     retire_native_timeline(true);
+    at1_encounter_gauge::field_resources.store(at1_archive_io::warm_battle_resources,std::memory_order_release);
     boot_started = true;
     at1_native_resources::session().reset();
     hw::reset();

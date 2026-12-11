@@ -1445,17 +1445,22 @@ bind_static_placements(std::span<const Placement> placements,Role role,unsigned 
 
 inline auto place_stage_assets(const at1_geometry::WorldPlacementRoster &assets,
         const FrameState &state,const scene_source::Camera &camera) {
-    auto placements=std::make_shared<at1_geometry::WorldPlacementRoster>();
-    placements->reserve(assets.size());
+    // A moving camera re-places the whole run. One immutable block owns every
+    // draw of this frame state; each roster entry keeps its own address and
+    // value while sharing that block's lifetime.
+    auto storage=std::make_shared<std::vector<scene_source::WorldDraw>>();
+    storage->reserve(assets.size());
     for(const auto &asset:assets) {
-        auto draw=std::make_shared<scene_source::WorldDraw>(*asset);
-        if(!draw->tint)draw->tint=state.tint;
-        state.pose.apply(*draw);
-        draw->floor_planes=state.planes;
-        draw->floor_plane_count=state.plane_count;
-        if(!scene_source::valid(*draw,&camera))throw std::runtime_error("Invalid stage placement");
-        placements->push_back(std::move(draw));
+        auto &draw=storage->emplace_back(*asset);
+        if(!draw.tint)draw.tint=state.tint;
+        state.pose.apply(draw);
+        draw.floor_planes=state.planes;
+        draw.floor_plane_count=state.plane_count;
+        if(!scene_source::valid(draw,&camera))throw std::runtime_error("Invalid stage placement");
     }
+    auto placements=std::make_shared<at1_geometry::WorldPlacementRoster>();
+    placements->reserve(storage->size());
+    for(const auto &draw:*storage)placements->emplace_back(storage,&draw);
     return placements;
 }
 
@@ -1540,9 +1545,9 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
         st32(sp,r[4].w[0]);
         r[flow.data_reg].d[0]=r[5].d[0];
         set32(r[flow.display_reg],ld32(r[4].w[0]));
+        // The mesh is resolved once, at submit, where its placement witness
+        // also admits a resumed continuation after RAM replacement.
         const auto record=r[flow.data_reg].w[0];
-        if(!detail::direct_geometry(record,flow.fixed))
-            throw std::runtime_error("Invalid authored environment mesh");
         const auto edge=flow.entry==decor_fan.entry ? stage_environment::edge(record) :
             scene_source::PanoramaEdge::none;
         st32(sp+4,unsigned(edge));

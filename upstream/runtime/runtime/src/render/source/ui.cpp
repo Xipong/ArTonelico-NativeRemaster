@@ -183,6 +183,7 @@ void print_ui_storage_stats() {
 }
 
 void install_ui_consumers() {
+    at1_system_menu::chrome_cold_descriptor.store(at1_system_menu::cold_chrome_descriptor,std::memory_order_release);
     at1_system_menu::chrome_submitter.store(at1_system_menu::submit_chrome,std::memory_order_release);
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
     at1::dialogue_scene::source_now.store(+[]()->std::uint64_t {

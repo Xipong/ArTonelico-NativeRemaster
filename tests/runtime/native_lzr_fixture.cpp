@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -241,6 +242,85 @@ static void compare_wrapper(const Stream &stream, int budget, unsigned depth) {
     require(release.frees == 1 && !release.allocations, "original free count");
     require(ld32(0x8fb808) == 0xe00008 && ld32(0xe0000c) == 0x100001, "original free restored heap");
     ++cases;
+}
+static void literal_batches() {
+    for (unsigned length : {65531u, 65532u, 65533u, 131073u}) {
+        Stream stream;
+        for (unsigned i = 0; i < length; ++i) stream.literal(i * 83);
+        context = "large literal resource=" + std::to_string(length);
+        compare_leaf(stream, 10000000);
+    }
+    for (unsigned phase = 0; phase < 4; ++phase) {
+        Stream stream;
+        stream.run(64);
+        while ((stream.modes.size() & 3) != phase) stream.literal(0x9d);
+        for (unsigned i = 0; i < 519; ++i) stream.literal(i * 31);
+        stream.run(0); stream.fill(7); stream.reference(1, 15);
+        for (int budget : {117, 118, 119, 235, 236, 237, 20000}) {
+            context = "literal resource phase=" + std::to_string(phase) + " budget=" + std::to_string(budget);
+            compare_leaf(stream, budget);
+        }
+    }
+    Stream stream;
+    for (unsigned i = 0; i < 64; ++i) stream.literal(i);
+    for (bool short_payload : {false, true}) {
+        auto c = leaf(stream, 100000, true);
+        if (short_payload) {
+            st32(kSource + 8, 63); st32(kFrame + 20, 63);
+        } else {
+            st32(kSource + 12, 63); c.r[18].d[0] = 63;
+        }
+        const auto before = c;
+        std::copy_n(g_ram, kRamSize, before_ram.begin());
+        require(!at1_native_lzr::decode_tokens(c), "short literal resource accepted");
+        equal_cpu(before, c);
+        require(!std::memcmp(before_ram.data(), g_ram, kRamSize), "short literal resource partially published");
+        ++guard_cases;
+    }
+}
+
+// Reuse the production decoder and exact guest ABI above. Initialization and
+// output checks are outside the timed interval. No game/frame-speed claim is
+// inferred from these independently authored resource-loading workloads.
+static void benchmark_literals() {
+    std::cout << "[";
+    for (unsigned workload = 0; workload < 3; ++workload) {
+        Stream stream;
+        for (unsigned block = 0; block < 1024; ++block) {
+            if (workload == 2) {
+                stream.run(255, block); stream.fill(255, block); stream.reference(17, 15);
+            } else {
+                for (unsigned i = 0; i < 512; ++i) stream.literal(i + block);
+                if (workload) { stream.run(31); stream.fill(64); stream.reference(17, 15); }
+            }
+        }
+        constexpr unsigned iterations = 48;
+        const auto initial = leaf(stream, 20000, true);
+        Cpu c;
+        calls = {}; accesses.clear(); accesses.reserve(65536);
+        const auto start = std::chrono::steady_clock::now();
+        for (unsigned iteration = 0; iteration < iterations; ++iteration) {
+            c = initial; running = &c;
+            auto from = at1_native_lzr::Continuation::Token;
+            for (;;) {
+                const auto result = at1_native_lzr::decode(c, from);
+                if (result == at1_native_lzr::Result::Complete) break;
+                require(result == at1_native_lzr::Result::Suspended, "benchmark decoder diagnostic");
+                from = static_cast<at1_native_lzr::Continuation>(c.pc & ~kUnwind);
+                c.budget = 20000;
+            }
+        }
+        const auto elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        require(std::equal(stream.expected.begin(), stream.expected.end(), g_ram + kDestination),
+                "benchmark output differs from authored resource");
+        if (workload) std::cout << ',';
+        std::cout << "{\"workload\":\"" << (workload == 0 ? "literal" : workload == 1 ? "mixed" : "runs")
+                  << "\",\"output_bytes\":" << stream.expected.size() << ",\"iterations\":" << iterations
+                  << ",\"elapsed_ms\":" << elapsed << ",\"suspensions\":" << calls.preempts
+                  << ",\"final_budget\":" << c.budget << "}";
+    }
+    std::cout << "]\n";
 }
 static void refuse_failed_allocation() {
     Stream stream;
@@ -513,7 +593,7 @@ static void general_engine() {
 }
 
 int main(int argc, char **argv) { try {
-    require(argc == 2, "ELF argument");
+    require(argc == 2 || (argc == 3 && std::string(argv[2]) == "--benchmark"), "ELF argument [--benchmark]");
     std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
     require(bool(file) && file.tellg() == 9974324, "ELF size");
     file.seekg(0x1000); file.read(reinterpret_cast<char*>(g_ram + 0x100000), 9938616);
@@ -525,6 +605,7 @@ int main(int argc, char **argv) { try {
     st32(0xe0000c, 0x100001); st64(0x8fbc08, 0xfffffff0ull);
     st32(0x8fbc58, 0); st32(0x8fbc5c, 0);
     std::copy_n(g_ram, kRamSize, baseline.begin());
+    if (argc == 3) { benchmark_literals(); return 0; }
     // Literal-only streams must leave the original unrelated r12/r13 values
     // intact, including their noncanonical low halves and poisoned high lanes.
     for (unsigned length : {1u, 2u, 3u, 4u, 5u, 15u, 16u, 17u, 256u, 1025u}) {
@@ -590,6 +671,7 @@ int main(int argc, char **argv) { try {
         compare_leaf(zero, 1000000); compare_wrapper(zero, 20000, kMaxDepth);
     }
     context = "transactional guards"; guards();
+    literal_batches();
     context = "batched resource publication"; batch_publication();
     deferred_batch_operands();
     refuse_failed_allocation();

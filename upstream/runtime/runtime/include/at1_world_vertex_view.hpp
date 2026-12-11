@@ -20,6 +20,7 @@ private:
     const std::shared_ptr<const Table> table_;
     const std::shared_ptr<const Order> position_,appearance_;
     const std::shared_ptr<const DeferredIndexOrder> deferred_;
+    const std::shared_ptr<const WorldNormalPrefixPlan::Weight> uniform_weights_;
     const std::size_t first_,count_;
     const bool carry_,validated_;
 
@@ -42,9 +43,11 @@ public:
     WorldVertexView(std::shared_ptr<const Table> table,bool validated,std::size_t first,
                     std::size_t count,bool carry=false,std::shared_ptr<const Order> position={},
                     std::shared_ptr<const Order> appearance={},
-                    std::shared_ptr<const DeferredIndexOrder> deferred={})
+                    std::shared_ptr<const DeferredIndexOrder> deferred={},
+                    std::shared_ptr<const WorldNormalPrefixPlan::Weight> uniform_weights={})
         :table_(std::move(table)),position_(std::move(position)),appearance_(std::move(appearance)),
-         deferred_(std::move(deferred)),first_(first),count_(count),carry_(carry),validated_(validated) {
+         deferred_(std::move(deferred)),uniform_weights_(std::move(uniform_weights)),
+         first_(first),count_(count),carry_(carry),validated_(validated) {
         const auto extent=deferred_ ? deferred_->size() : position_ ? position_->size() : table_ ? table_->size() : 0;
         if((position_ && deferred_) || !table_ || !count_ || (carry_ && (!first_ || count_<2)) || first_>extent ||
            count_-std::size_t(carry_)>extent-first_ ||
@@ -65,6 +68,8 @@ public:
         return value;
     }
     WorldNormalPrefixPlan::Weight weight(std::size_t i) const override {
+        assert(i<count_);
+        if(uniform_weights_)return *uniform_weights_;
         const auto at=slot(i);
         const auto &p=position(at);
         const auto &a=appearance_ ? source(appearance_,at) : p;
@@ -75,6 +80,7 @@ public:
         return v && table_==v->table_ && position_==v->position_ && appearance_==v->appearance_ && deferred_==v->deferred_ &&
             first_==v->first_ && count_==v->count_ && carry_==v->carry_;
     }
+    const WorldNormalPrefixPlan::Weight *uniform_weights() const noexcept override {return uniform_weights_.get();}
 };
 
 } // namespace ps2::scene_source

@@ -49,7 +49,7 @@ extern "C" At1VkBool __wrap_at1VkUploadBuffer(At1VkDevice queue,At1VkBuffer buff
     if(kind==ParameterPage::world || (kind==ParameterPage::immediate && bytes==ps2::renderer::gpu::hw::kWorldUniformBytes)) {
         ++world_parameter_writes;world_parameter_bytes+=bytes;
     }
-    if(kind==ParameterPage::camera || (kind==ParameterPage::immediate && bytes==128))
+    if(kind==ParameterPage::camera || (kind==ParameterPage::immediate && bytes==ps2::renderer::gpu::hw::kWorldCameraUniformBytes))
         ++world_camera_writes;
     if(kind==ParameterPage::model || (kind==ParameterPage::immediate && bytes==640))
         ++world_model_writes;

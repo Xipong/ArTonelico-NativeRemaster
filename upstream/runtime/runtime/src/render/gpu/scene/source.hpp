@@ -128,7 +128,7 @@ void make_source_snapshot(Gen &g);
 
 SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned height);
 
-Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height);
+Gen *native_replay_scratch(At1VkEncoder encoder,std::uint32_t width,std::uint32_t height);
 
 bool decodable_of(const std::uint32_t *s);
 
@@ -255,6 +255,10 @@ bool init_scene(Context &ctx);
 void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs);
 
 void map_materials(const FixedRasterInputs &inputs, PipelineUse use);
+
+void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs);
+
+void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use);
 
 bool scene_init(Context &ctx);
 
@@ -421,7 +425,8 @@ inline live::WorldParameters upload_world_parameters(const live::WorldDrawParame
 
 // Both encoders hold immutable slices. The bounded render-owner cache also
 // reuses small sets of interleaved cameras across successive submissions.
-const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera);
+const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera,
+        const live::WorldUniform &pose,bool share_charts);
 
 live::WorldModelUniform world_model_uniform(const scene_source::WorldModelSample &source,
         std::optional<std::int64_t> raster_time={},live::SampledModelCamera *camera=nullptr);

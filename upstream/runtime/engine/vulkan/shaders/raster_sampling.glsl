@@ -1,5 +1,8 @@
 #ifndef AT1_RASTER_SAMPLING_GLSL
 #define AT1_RASTER_SAMPLING_GLSL
+#if defined(AT1_MAP_FEEDBACK) || defined(AT1_FIELD_INTERLOCK)
+#define AT1_DECODED_FEEDBACK
+#endif
 #include "screen_setup.glsl"
 #include "raster_parameters.glsl"
 #include "raster_varyings.glsl"
@@ -250,6 +253,11 @@ vec4 pc_hd_material(uint b, vec2 uv, vec2 dx, vec2 dy, bool exact) {
 #undef AT1_DECODED_PRECISION
 
 uint native_mip_level(uint level) {
+#ifdef AT1_STOCK_LEVEL_ZERO
+    // Level zero exists in every sampled view; the stock callers already
+    // select it. Don't query the image's level count to clamp zero to zero.
+    if(level==0u) return 0u;
+#endif
     return min(level,uint(textureQueryLevels(decoded_tex))-1u);
 }
 
@@ -613,13 +621,28 @@ vec4 decoded_level_zero_bilinear(ivec2 a, ivec2 b1, vec2 f) {
 ivec4 repeat_modulate_source(RasterVertex frag) {
     // Repeat on both axes of the complete level-zero view. Keep GS
     // interpolation in byte space so fractional coverage uses the same AREF.
-    ivec2 size=textureSize(decoded_tex,0);
-    float q=frag.st.z==0.0 ? 1.0 : frag.st.z;
-    precise vec2 center=frag.st.xy/q*vec2(size)-0.5;
-    ivec2 cell=ivec2(floor(center)), mask=size-1;
-    precise vec2 f=center-vec2(cell);
-    ivec2 a=cell&mask,b=(a+1)&mask;
-    ivec4 texel=ivec4(decoded_level_zero_bilinear(a,b,f));
+    uint setup=setup_base(frag.si),uniform_texel=setups[setup+53u];
+    ivec4 texel;
+    if(uniform_texel!=0u) {
+        uint rgba=setups[setup+54u];
+        texel=ivec4((uvec4(rgba)>>uvec4(0,8,16,24))&uvec4(255));
+    }
+    if(uniform_texel!=3u) {
+        ivec2 size=textureSize(decoded_tex,0);
+        float q=frag.st.z==0.0 ? 1.0 : frag.st.z;
+        precise vec2 center=frag.st.xy/q*vec2(size)-0.5;
+        ivec2 cell=ivec2(floor(center)), mask=size-1;
+        precise vec2 f=center-vec2(cell);
+        ivec2 a=cell&mask,b=(a+1)&mask;
+        if(uniform_texel==1u) {
+            // The immutable decoded view has one RGB value. Gather only its
+            // varying alpha at the exact intersection of the wrapped POT taps;
+            // original ST/Q and GS interpolation weights never reach a sampler.
+            precise vec2 intersection=vec2(a+1)/vec2(size);
+            precise float alpha=gather_linear(textureGather(sampler2D(decoded_tex,decoded_sampler),intersection,3),f);
+            texel.a=int(floor(clamp(alpha+0.5,0.0,255.0)));
+        } else texel=ivec4(decoded_level_zero_bilinear(a,b,f));
+    }
     float bias=(frag.si&TRUNCATE_TEST_ALPHA)!=0u ? 0.0 : 0.001;
     precise vec4 color=frag.col+vec4(0.001,0.001,0.001,bias);
     return clamp((texel*ivec4(color))>>7,ivec4(0),ivec4(255));
@@ -645,8 +668,8 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
         ivec2 p=stock_triangle_cell(ivec2(floor(uv)),mask,bits,low,high,extent-1);
         return roundEven(texelFetch(decoded_tex,p,0)*255.0);
     }
-    bool exact=source_texture_has_alpha_test(b) && (flags&F_TCC)!=0u &&
-        (raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u);
+    bool exact=(raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u) &&
+        (flags&F_TCC)!=0u && source_texture_has_alpha_test(b);
     if (!exact && (address&1u)!=0u && all(equal(extent,size))) {
         bvec2 region=notEqual(uvec2(address)&uvec2(2u,4u),uvec2(0));
         precise vec2 position=clamp(uv,mix(vec2(-1e30),vec2(low)+0.5,region),
@@ -670,7 +693,7 @@ vec4 stock_triangle_sample(uint b, vec2 uv, ivec2 size, uint flags) {
 }
 #endif
 
-#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO)
+#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH)
 // The stock feedback shader always compares alpha after exact GS filtering.
 // Both filters fetch the same left texel. The linear filter walks the two
 // rows in order, with the same upper/lower interpolation as native_decoded_linear.
@@ -729,7 +752,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             vv = frag.st.y / q * float(1u << th);
         }
 #endif
-#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO)
+#if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH)
         precise vec4 t=ordered_level_zero(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),(flags&F_BILINEAR)!=0u);
 #elif defined(AT1_STOCK_MODEL_TRIANGLES)
         precise vec4 t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
@@ -743,9 +766,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         int sw = int(1u << tw);
         int sh = int(1u << th);
         Tex tex = load_tex(b);
-#ifdef AT1_MAP_FEEDBACK
-        // The ordered HiP material admits only decoded texels and the AF
-        // marker. The vertex carries that marker independently in frag.si.
+#ifdef AT1_DECODED_FEEDBACK
+        // Ordered World/Field feedback admits decoded texels only. World
+        // carries its optional AF marker independently in frag.si.
         const uint source_flags=0u;
 #else
         uint source_flags=field ? 0u : setups[b+41u];
@@ -779,24 +802,35 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
-#ifdef AT1_MAP_FEEDBACK
+#if defined(AT1_MAP_READ_ONLY_DEPTH)
+        // This stock color-only material has no alpha coverage gate. Match
+        // ordinary native filtering, including any PABE exact-alpha need.
+        bool exact_texel_filter=source_texture_has_alpha_test(b);
+#elif defined(AT1_DECODED_FEEDBACK)
         // GEQUAL alpha coverage always needs the exact GS bilinear taps.
         const bool exact_texel_filter=true;
 #else
-        bool exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
-            (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
+        // Check the uniform native-pass contract before fetching the alpha
+        // test operands. Unconditional RGB-only passes need no exact taps.
+        bool exact_texel_filter=field || ((raster.pc_material==0u ||
+            ((raster.pc_coverage!=0u || raster.pc_exact_texel_filter!=0u) && (flags&F_TCC)!=0u)) &&
+            source_texture_has_alpha_test(b));
 #endif
 #ifndef AT1_STOCK_LEVEL_ZERO
         // The admitted native level-zero program needs only decoded point or
         // bilinear samples. Exclude alternate resource paths from its SPIR-V.
-#ifdef AT1_MAP_FEEDBACK
+#ifdef AT1_DECODED_FEEDBACK
         const bool replacement=false;
 #else
         bool replacement=!field && raster.pc_scene_rgba8!=0u;
 #endif
         bool direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
+#ifdef AT1_FIELD_INTERLOCK
+        const bool material=false;
+#else
         bool material = !field && (frag.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
+#endif
         precise vec2 dx = vec2(0.0);
         precise vec2 dy = vec2(0.0);
         if (material) {
@@ -814,7 +848,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             }
         }
         NativeMip mip=native_mip_pick(b,(((flags&F_FST)!=0u)?(1.0):(frag.st.z)),linear);
-#ifndef AT1_MAP_FEEDBACK
+#ifndef AT1_DECODED_FEEDBACK
         if (captured_band_only) {
             t=captured_backdrop_band(tex,b,frag.st.xy/16.0,linear);
         } else if ((source & 4194304u) != 0u) {
@@ -833,7 +867,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 t=pc_round_sample(t+(next-t)*mip.fraction);
             }
         }
-#ifndef AT1_MAP_FEEDBACK
+#ifndef AT1_DECODED_FEEDBACK
         else if ((source & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),uvec2(minu,minv),uvec2(maxu,maxv),mip.linear);
         } else if ((source & 8u) != 0u) {
@@ -874,12 +908,17 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             Footprint footprint = Footprint(1u, vec2(0.0));
             if (material) { footprint = pc_material_footprint(dx, dy); }
 #endif
+#if !defined(AT1_MAP_FEEDBACK) && !defined(AT1_FIELD_INTERLOCK)
+            // Ordered storage programs always pass covered=false. Exclude
+            // this discard-bearing branch before optimization: some glslang
+            // versions retain its OpKill even after inlining the constant.
             if (covered && stock_level_zero && exact_texel_filter && uint(textureQueryLevels(decoded_tex))==1u &&
                 (flags&(F_TCC|F_ATE))==(F_TCC|F_ATE) && (modes&0x330007u)==5u && (setups[b+8u]&255u)>0u && raster.pc_premultiply==1u) {
                 // MODULATE/TCC maps zero texture alpha to zero source weight.
                 // GEQUAL with a positive AREF rejects it and retains both Z views.
                 t = pc_round_sample(covered_linear(uv,size,mode,mn,mx));
             } else
+#endif
 #ifndef AT1_STOCK_LEVEL_ZERO
             if (footprint.count!=1u) {
                 precise vec4 sum = vec4(0.0);

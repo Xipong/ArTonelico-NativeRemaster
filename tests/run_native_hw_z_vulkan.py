@@ -29,6 +29,10 @@ def main():
                            compile_timeout=150, link_timeout=90)
     env = linux_run_env(obj, obj / 'cache', drop_prefixes=('PS2_', 'AT1_'), software=True)
     if field:
+        planner = subprocess.run([binary, 'planner'], env=env, capture_output=True, text=True, timeout=30)
+        if planner.returncode:
+            raise RuntimeError(f'Field planner exit {planner.returncode}\n{planner.stdout}{planner.stderr}')
+        print(planner.stdout, end='', flush=True)
         regional = subprocess.run([binary, 'regional-depth'], env=env | {'AT1_RENDER_TAIL_TRACE': '1:1'},
                                   capture_output=True, text=True, timeout=120)
         if regional.returncode or 'Validation Error' in regional.stdout + regional.stderr:

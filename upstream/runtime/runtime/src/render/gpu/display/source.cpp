@@ -703,7 +703,9 @@ bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
 bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image,
                       std::uint32_t sample_u,
                       const ::at1::display_resources::RasterBand &band={},
-                      const screen_source::CaptionPaint *caption=nullptr) {
+                      const screen_source::CaptionPaint *caption=nullptr,bool viewport_space=false,
+                      const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
+                      std::array<std::uint8_t,3> effect_vertices={0,1,2}) {
     if (draw_original_hud(st,v,count,image,caption))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -753,7 +755,16 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         // the corners, the edge rule and the box as vectors (setup.hpp; tests/draw_setup.cpp checks it against the scalar arithmetic)
         int box[4];
         if (!prim_setup::triangle(rec, box, v, ofx, ofy, samples, setup[10], setup[11], fst, iip)) {
-            return false;
+            if(!effect)return false;
+            // A retained effect can have zero area at this authored instant
+            // and acquire area between two keys. Keep its exact endpoint;
+            // the hardware rasterizer still produces no source pixels.
+            auto &shape=rec.geometry.emplace<hw::ScenePrimitive::Triangle>();
+            for(unsigned i=0;i<3;++i)shape.points[i]={sx(v[i]),sy(v[i])};
+            prim_setup::corner_attrs3(rec,v,fst,iip);rec.depth=v[0].z;
+            rec.depth_delta[0]=float(std::int64_t(v[1].z)-v[0].z);
+            rec.depth_delta[1]=float(std::int64_t(v[2].z)-v[0].z);
+            box[0]=scax0;box[1]=scay0;box[2]=scax1;box[3]=scay1;
         }
         minx = box[0];
         miny = box[1];
@@ -791,7 +802,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         const int x = static_cast<int>(sx(v[0])), y = static_cast<int>(sy(v[0]));
         minx = maxx = x;
         miny = maxy = y;
-        if (x < scax0 || x > scax1 || y < scay0 || y > scay1) return false;
+        if (!effect && (x < scax0 || x > scax1 || y < scay0 || y > scay1)) return false;
         rec.geometry=hw::ScenePrimitive::Point{{x,y}};
         prim_setup::corner_attrs(rec, 0, v[0], fst, nullptr);
         rec.depth = v[0].z;
@@ -801,10 +812,19 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         return false;
     }
 
+    rec.effect=effect;rec.effect_vertices=effect_vertices;rec.effect_origin={ofx,ofy};
+    if(viewport_space)rec.provenance|=hw::kSceneViewportSpace;
     minx = std::max(minx, 0);
     miny = std::max(miny, 0);
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
+    if(effect && (minx>maxx || miny>maxy)) {
+        // Source admission owns membership. Scissor rejection at one camera
+        // sample cannot retire its later visible geometry. Preserve ordered
+        // resource hazards and let the original scissor reject this endpoint.
+        minx=std::max(scax0,0);miny=std::max(scay0,0);
+        maxx=std::min(scax1,2047);maxy=std::min(scay1,2047);
+    }
     if (minx > maxx || miny > maxy) {
         const bool admitted=draw_native_unclipped(st,attr,cache,rec,setup,v,count,source_image);
         return admitted;
@@ -864,8 +884,9 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
 }
 
 void draw(const State &st,const Vertex *v,int count,const at1::hud_source::TextureSource &image,std::uint32_t sample_u,
-          const screen_source::CaptionPaint *caption) {
-    draw_impl(st,v,count,image,sample_u,{},caption);
+          const screen_source::CaptionPaint *caption,bool viewport_space,
+          const std::shared_ptr<const screen_source::EffectGeometry> &effect,std::array<std::uint8_t,3> effect_vertices) {
+    draw_impl(st,v,count,image,sample_u,{},caption,viewport_space,effect,effect_vertices);
 }
 
 void publish_band_image(const ::at1::display_resources::BandImage &image) {

@@ -1603,32 +1603,41 @@ inline void advance_joint(Cpu &c) {
 // this provenance on writes from another source or retirement.
 struct BlendTransform {
     mutable Watch output;
+    mutable Watch inverse_input;
+    mutable unsigned clips{},joint{};
+    mutable std::uint64_t joint_revision{};
     mutable scene_source::WorldAnimationBinding binding;
 };
+struct BlendInverseInput {};
 inline scene_source::WorldAnimationBinding blend_animation(unsigned at) {
     const auto value=at1_geometry::world_resources.get_attachment<BlendTransform>(address(at),0).first;
     return value && value->output.revision && !value->output.changed() ? value->binding :
         scene_source::WorldAnimationBinding{};
 }
 inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joint,unsigned inverse_bind) {
-    const auto pose=clip_transforms(address(clips));
-    const auto inverse=read<Matrix>(address(inverse_bind));
-    destination=address(destination);
-    store(destination,clip_product(pose->at(joint).world,inverse));
+    clips=address(clips);destination=address(destination);inverse_bind=address(inverse_bind);
+    const auto pose=clip_transforms(clips);
     const auto &entry=owner<BlendTransform>(destination,sizeof(Matrix));
+    const auto inverse_changed=entry.inverse_input.bind<BlendInverseInput>(inverse_bind,sizeof(Matrix)) ||
+                               entry.inverse_input.changed();
+    const auto revision=pose->exact->joint_revision(joint);
+    if(!inverse_changed && entry.output.revision && !entry.output.changed() &&
+       entry.clips==clips && entry.joint==joint && entry.joint_revision==revision) {
+        // A new visual interval can retain the same exact endpoint. Keep its
+        // animation binding current without repeating matrix work or writes.
+        entry.binding.animation=pose->animation;
+        entry.binding.time=pose->animation_time;
+        return;
+    }
+    const auto inverse=read<Matrix>(inverse_bind);
+    entry.inverse_input.sample();
+    store(destination,clip_product(pose->at(joint).world,inverse));
     entry.output.bind<BlendTransform>(destination,sizeof(Matrix));
     entry.binding={pose->animation,joint,inverse,pose->animation_time};
+    entry.clips=clips;entry.joint=joint;entry.joint_revision=revision;
     entry.output.sample();
 }
 
-inline void bind_blend_reference(Cpu &c,unsigned first) {
-    // The optional dynamic Blend mode still consumes the inverse basis in VU0.
-    // Its source lookup supplies the Clip block and a one-based joint ordinal.
-    const auto pose=clip_transforms(address(c.r[7].w[0]));
-    const auto &matrix=pose->at(c.r[16].w[0]-1).world;
-    for(unsigned column=0;column<matrix.size();++column)
-        c.vu0.vf[first+column]=std::bit_cast<Reg128>(matrix[column]);
-}
 inline bool update_hierarchy_node(unsigned node) {
     const auto state=ptr(node+24);
     if (!state) return false;

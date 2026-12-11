@@ -1,0 +1,216 @@
+// Authored local Qmap records: staged RAM publication is byte- and register-
+// exact against the ordinary EE stores to a scratchpad record, announces only
+// the bytes it writes, at most twice per author, and still refreshes the
+// resident mesh. Contended and noncanonical addresses retain EE access order.
+#include "at1_qmap_atlas.hpp"
+#include "hw.hpp"
+#include "ipu/ipu.hpp"
+#include "vu_micro.hpp"
+#include <bit>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ps2 {
+Cpu g_cpu{};
+std::uint64_t frame_count() {return 0;}
+bool preempt(Cpu &) {std::abort();}
+void breakpoint(Cpu &,std::uint32_t) {std::abort();}
+void dispatch(Cpu &,unsigned,unsigned) {std::abort();}
+namespace vu {void code_changed() {std::abort();}}
+namespace ipu {
+std::uint32_t read32(std::uint32_t) {std::abort();}
+void write32(std::uint32_t,std::uint32_t) {std::abort();}
+}
+namespace hw {
+std::uint64_t g_slow_seq{};
+std::uint32_t read_intc_stat() {std::abort();}
+std::uint32_t read32(std::uint32_t) {std::abort();}
+void write32(std::uint32_t,std::uint32_t) {std::abort();}
+}
+}
+using namespace ps2;
+
+namespace {
+constexpr unsigned slot=0x1830000,asset=0x1840000,ram_base=0x1850000;
+constexpr unsigned spr_record=kScratchpadBase+0x100,window=96;
+std::vector<std::pair<unsigned,unsigned>> notices;
+void observe(std::uint32_t at,unsigned bytes) {
+    notices.emplace_back(at,bytes);
+    at1_geometry::world_resource_written(at,bytes);
+}
+void check(bool value,const std::string &what) {if(!value)throw std::runtime_error(what);}
+struct Pose {float x0,y0,z,x1,y1,u0,v0,u1,v1;};
+
+void fill(unsigned record,std::uint8_t salt) {
+    std::array<std::uint8_t,window> bytes;
+    for(unsigned i=0;i<window;++i)bytes[i]=std::uint8_t(i*37+salt);
+    if(record<kRamSize)copy_to_ram(record,bytes.data(),window);
+    else for(unsigned i=0;i<window;++i)st8(record+i,bytes[i]);
+}
+std::array<std::uint8_t,window> bytes(unsigned record) {
+    std::array<std::uint8_t,window> out;
+    for(unsigned i=0;i<window;++i)out[i]=ld8(record+i);
+    return out;
+}
+Cpu seed(unsigned record,const Pose &p,bool aliased) {
+    Cpu c{};
+    st32(slot+36,record);
+    if(!aliased)for(unsigned i=0;i<16;++i)st8(asset+i,std::uint8_t(0xa0+i));
+    set32(c.r[4],slot);set32(c.r[5],0x5a);set32(c.r[6],aliased ? record : asset);
+    const auto bits=[](float v){return std::bit_cast<std::uint32_t>(v);};
+    c.f[12]=bits(p.x0);c.f[13]=bits(p.y0);c.f[14]=bits(p.z);c.f[15]=bits(p.x1);c.f[16]=bits(p.y1);
+    c.f[17]=bits(p.u0);c.f[18]=bits(p.v0);c.f[19]=bits(p.u1);c.f[1]=bits(p.v1);
+    return c;
+}
+template<unsigned Kind> void author(Cpu &c) {
+    using namespace at1_qmap_atlas;
+    if constexpr(Kind==0){author_local_sprite(c);finish_local_sprite(c);}
+    else if constexpr(Kind==1)author_local_quad(c);
+    else if constexpr(Kind==2)author_local_compact_plain_pair(c);
+    else if constexpr(Kind==3)author_local_compact_quad(c);
+    else {author_local_compact_pair(c);finish_local_compact_pair(c);}
+}
+void same_cpu(const Cpu &a,const Cpu &b,unsigned record_a,unsigned record_b,const std::string &what) {
+    for(unsigned i=0;i<32;++i) {
+        Reg128 x=a.r[i],y=b.r[i];
+        if(x.w[0]==record_a && y.w[0]==record_b)x.w[0]=y.w[0];
+        check(!std::memcmp(&x,&y,sizeof x),what+" GPR "+std::to_string(i));
+    }
+    check(!std::memcmp(a.f,b.f,sizeof a.f),what+" FPR");
+    check(a.budget==b.budget && a.fcr31==b.fcr31,what+" budget/fcr31");
+}
+
+template<unsigned Kind> void run() {
+    const auto name="kind "+std::to_string(Kind);
+    const unsigned record=ram_base+0x1000*Kind;
+    // One RecordStores window per author function: 0,4 have two.
+    constexpr unsigned authors=(Kind==0 || Kind==4) ? 2u : 1u;
+    const std::array<Pose,3> poses{{
+        {12,16,2,96,80,8,12,40,44},{-30,7,5,41,90,3,9,61,33},{12,16,2,96,80,8,12,40,44}}};
+    // Warm-up admits the mesh owner, which installs the RAM write observer.
+    {fill(record,0x11);auto c=seed(record,poses[0],false);author<Kind>(c);}
+    for(const bool aliased:{false,true})
+    for(unsigned n=0;n<poses.size();++n) for(const std::uint8_t salt:{std::uint8_t(0x11),std::uint8_t(0xee)}) {
+        const auto what=name+(aliased ? " aliased" : "")+" pose "+std::to_string(n)+" salt "+std::to_string(salt);
+        fill(record,salt);fill(spr_record,salt);
+        const auto before=bytes(record);
+        scene_source::world_write_observer.store(observe);
+        notices.clear();
+        auto staged=seed(record,poses[n],aliased);author<Kind>(staged);
+        const auto announced_by_author=notices;
+        auto direct=seed(spr_record,poses[n],aliased);author<Kind>(direct);
+        const auto after=bytes(record);
+        check(after==bytes(spr_record),what+" record bytes");
+        same_cpu(staged,direct,record,spr_record,what);
+        // Each announced byte lies in the record; every changed byte is
+        // announced, and an authored run is announced once, not per field.
+        std::array<bool,window> announced{};
+        for(const auto &[at,size]:announced_by_author) {
+            check(at>=record && at+size<=record+window,what+" notice outside record");
+            for(unsigned i=0;i<size;++i)announced[at-record+i]=true;
+        }
+        for(unsigned i=0;i<window;++i)
+            check(after[i]==before[i] || announced[i],what+" unannounced byte "+std::to_string(i));
+        check(!announced_by_author.empty() && announced_by_author.size()<=2*authors,what+" per-field notices");
+        const auto mesh=at1_qmap_atlas::world_geometry<Kind>(record);
+        check(mesh && mesh->vertices[0].local[0]==poses[n].x0 &&
+              mesh->vertices[0].uv[0]==poses[n].u0,what+" resident mesh");
+    }
+    // Gap bytes are never part of any authored publication.
+    fill(record,0x11);const auto gaps=bytes(record);
+    notices.clear();
+    {auto c=seed(record,poses[1],false);author<Kind>(c);}
+    std::array<bool,window> announced{};
+    for(const auto &[at,size]:notices)for(unsigned i=0;i<size;++i)announced[at-record+i]=true;
+    const auto unwritten=[&](unsigned i){check(!announced[i] && ld8(record+i)==gaps[i],name+" gap "+std::to_string(i));};
+    if constexpr(Kind==2)unwritten(29);
+    if constexpr(Kind==3)unwritten(49);
+    if constexpr(Kind==4)for(unsigned i=26;i<44;++i)unwritten(i);
+    for(unsigned i=(std::array{45u,77u,39u,59u,52u}[Kind]);i<window;++i)unwritten(i);
+}
+
+constexpr Pose compact_pose{12,16,2,96,80,8,12,40,44};
+constexpr unsigned compact_record=ram_base+0x2000,unrelated=0x1870000;
+
+struct CaptureBytes final : DeviceRamBytes {
+    mutable std::size_t copied{};
+    bool readable() const override {return true;}
+    void copy(std::size_t,std::size_t,std::span<std::uint8_t> out) const override {
+        copied+=out.size();
+        std::fill(out.begin(),out.end(),0x73);
+    }
+};
+
+void projected_record() {
+    fill(compact_record,0x11);
+    auto c=seed(compact_record,compact_pose,false);
+    set32(c.r[6],compact_record-1);
+    auto pixels=std::make_shared<CaptureBytes>();
+    publish_device_ram(compact_record-1,21,pixels);
+    author<2>(c);
+    // The material halfword straddles the record. The guest stores all 20
+    // overlapping bytes before this load, so only the leading byte is copied.
+    check(ld16(compact_record+20)==0x8073,"projected material halfword");
+    check(pixels->copied==1,"material read copied already overwritten device bytes");
+}
+
+void ordered_callbacks() {
+    fill(compact_record,0x11);
+    auto c=seed(compact_record,compact_pose,false);
+    std::vector<unsigned> completed;
+    defer_ram_write(asset,2,[&](std::uint8_t *out) {
+        completed.push_back(ld16(compact_record+4));
+        out[0]=0xbc;out[1]=0x9a;
+    });
+    defer_ram_write(compact_record+6,2,[&](std::uint8_t *out) {
+        completed.push_back(ld16(compact_record+4)+100);
+        out[0]=0xef;out[1]=0xbe;
+    });
+    const auto tail=defer_ram_write(unrelated,1,[&](std::uint8_t *out) {
+        completed.push_back(300);*out=0x12;
+    });
+    author<2>(c);
+    const auto ordered=completed;
+    ram_observe_through(tail);
+    check(ordered==std::vector<unsigned>{12,112},"EE stores did not precede the ordered callback prefix");
+    check(ld16(compact_record+6)==16 && ld16(compact_record+20)==0x9abc,"callback store/load values");
+
+    auto next=seed(compact_record,compact_pose,false);
+    auto pixels=std::make_shared<CaptureBytes>();
+    publish_device_ram(unrelated,1,pixels);
+    notices.clear();
+    author<2>(next);
+    const auto runs=notices.size();
+    const auto copied=pixels->copied;
+    ram_observe(unrelated,1);
+    check(copied==0 && pixels->copied==1,"an unrelated projection must remain pending");
+    check(runs>0 && runs<=2,"unrelated device RAM must not prevent coalescing");
+}
+
+void mirrored_asset() {
+    fill(compact_record,0x11);
+    auto c=seed(compact_record,compact_pose,false);
+    st8(compact_record-1,0x73);
+    set32(c.r[6],0x20000000u | (compact_record-1));
+    const auto before=hw::g_slow_seq;
+    author<2>(c);
+    check(ld16(compact_record+20)==0x8073 && ld8(compact_record+22)==ld8(compact_record+13),
+          "mirrored material values");
+    check(hw::g_slow_seq-before==2,"mirrored asset did not execute both EE slow-path reads");
+}
+}
+
+int main() {
+    try {
+        run<0>();run<1>();run<2>();run<3>();run<4>();
+        projected_record();ordered_callbacks();mirrored_asset();
+    } catch(const std::exception &error) {
+        std::fprintf(stderr,"%s\n",error.what());
+        return 1;
+    }
+    std::puts("qmap local records: exact");
+}

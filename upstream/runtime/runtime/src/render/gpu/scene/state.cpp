@@ -41,7 +41,7 @@ At1VkDevice world_material_device{};
 NativeParameterArena<sizeof(WorldUniform)/sizeof(std::uint32_t),At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage>
     world_parameters{"world pose parameters"};
 
-NativeParameterArena<sizeof(WorldCameraUniform)/sizeof(std::uint32_t),At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage>
+NativeParameterArena<sizeof(WorldRasterCameraUniform)/sizeof(std::uint32_t),At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage>
     world_cameras{"world camera parameters"};
 
 std::array<WorldCameraLease,8> world_camera_leases;

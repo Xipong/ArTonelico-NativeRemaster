@@ -148,11 +148,19 @@ bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
 bool same_raster_state(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {
     const auto &a=left.run, &b=right.run;
     const auto &l=a.look, &r=b.look;
-    return left.texture==right.texture &&
+    return left.texture==right.texture && left.source==right.source && left.material==right.material &&
         left.self_source==right.self_source && left.destination==right.destination &&
         a.vertices==b.vertices && a.shapes==b.shapes &&
         a.snapshot_afail==b.snapshot_afail && a.flat_z_compare_mask==b.flat_z_compare_mask &&
         a.flat_zero_depth==b.flat_zero_depth && a.counts==b.counts && equal_raster_bytes(a.scissor,b.scissor) &&
+        bool(a.effect)==bool(b.effect) && (!a.effect || (a.effect->indices==b.effect->indices &&
+            a.effect->origin==b.effect->origin && a.effect->kind==b.effect->kind &&
+            a.effect->depth_origin==b.effect->depth_origin && a.effect->raw_depth==b.effect->raw_depth &&
+            a.effect->smooth==b.effect->smooth && a.effect->fixed_uv==b.effect->fixed_uv &&
+            a.effect->source_scissor==b.effect->source_scissor && a.effect->width==b.effect->width &&
+            a.effect->height==b.effect->height && a.effect->logical_w==b.effect->logical_w &&
+            a.effect->logical_h==b.effect->logical_h && a.effect->x_scale==b.effect->x_scale &&
+            a.effect->cell_centers==b.effect->cell_centers && a.effect->feedback_edges==b.effect->feedback_edges)) &&
         l==r && l.fused_afail==r.fused_afail &&
         l.hardware_z==r.hardware_z && l.live_exact_depth==r.live_exact_depth &&
         l.reads_fork_alpha==r.reads_fork_alpha;
@@ -201,7 +209,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             (!vertices.empty() && std::memcmp(vertices.data(),previous.data(),vertices.size()*sizeof(Vtx))))return {};
     }
     SampledCamera camera;
-    std::size_t canvas_index=0,world_index=0;
+    std::size_t canvas_index=0,world_index=0,effect_index=0,raster_index=0;
     WorldPose pose;
     for(std::size_t i=0;i<actions.size();++i) {
         const auto &action=actions[i], &prior=old->actions[i];
@@ -231,6 +239,23 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
                 canvas->owner!=std::get<Canvas>(prior).owner ||
                 !equal_raster_bytes(now.bounds,before.bounds))))return {};
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
+            if(draw->run.effect) {
+                if(effect_index>=paint->effects.size())return {};
+                const auto &before=paint->effects[effect_index++];
+                if(before.camera) {
+                    if(authored_samples || !draw->run.effect->camera_recipe())return {};
+                    auto selected=screen_source::select_effect_camera(*draw->run.effect->geometry,time);
+                    if(!selected)return {};
+                    const auto now=EffectUpload::Entry::select_camera(i,raster_index,*draw,std::move(*selected));
+                    if(!now.matches(before))return {};
+                    camera.observe(now.camera->camera,projection);
+                } else {
+                    const auto sample=screen_source::sample_effect_for_output(draw->run.effect->geometry,time,authored_samples);
+                    if(!EffectUpload::Entry::select(i,raster_index,*draw,sample.geometry).matches(before))return {};
+                    if(sample.camera)camera.observe(*sample.camera,projection);
+                }
+            }
+            ++raster_index;
             if(this==old)continue;
             if (!same_raster_draw(*draw,std::get<Draw>(prior)))return {};
         } else if(const auto *copy=std::get_if<Copy>(&action)) {
@@ -309,22 +334,45 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
 
 void reset_physical_prefix() noexcept {physical_prefix.reset();visual_model_prefix.reset();}
 
-scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const {
+scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &prior,const TargetPaint &paint,
+        std::span<const scene_snapshot_batch::Rect> selected_bounds,std::span<const EffectUpload::Entry> effects,
+        std::int64_t time) const {
     using scene_snapshot_batch::Rect;
     scene_snapshot_batch::DisjointRects damage;
-    const auto matches=[&](const Draw &a,const Draw &b) {
+    // The old displayed time is not a receipt: a live channel may have
+    // published a covering interval since that image was actually recorded.
+    // Compare the values and bounds that reached that particular target.
+    const auto effect_at=[](std::span<const EffectUpload::Entry> inputs,std::size_t raster) -> const EffectUpload::Entry * {
+        const auto at=std::lower_bound(inputs.begin(),inputs.end(),raster,
+            [](const EffectUpload::Entry &input,std::size_t n){return input.raster<n;});
+        return at!=inputs.end() && at->raster==raster ? &*at : nullptr;
+    };
+    if(effects.size()!=effect_actions || paint.effects.size()!=prior.effect_actions ||
+       paint.canvases.size()!=prior.geometry->canvas_actions.size()) {
+        damage.include({0,0,width,height});
+        return damage;
+    }
+    const auto prior_bounds=[&](std::size_t n) {
+        if(const auto *effect=effect_at(paint.effects,n))return effect->bounds;
+        return prior.geometry->bounds[n];
+    };
+    const auto matches=[&](const Draw &a,const Draw &b,std::size_t n,std::size_t m) {
         if (!same_raster_state(a,b) || !std::ranges::equal(setup_for(a),prior.setup_for(b))) return false;
+        if (a.run.effect || b.run.effect) {
+            const auto *left=effect_at(effects,n),*right=effect_at(paint.effects,m);
+            return left && right && left->matches(*right);
+        }
         const auto left=std::span(raster_vertices()).subspan(a.run.first_vertex,a.run.vertices);
         const auto right=std::span(prior.raster_vertices()).subspan(b.run.first_vertex,b.run.vertices);
         return std::ranges::equal(left,right,[](const Vtx &x,const Vtx &y) {
             return !std::memcmp(&x,&y,offsetof(Vtx,si)) && !((x.si^y.si)&0xc0000000u);
         });
     };
-    auto end=geometry->bounds.size(),old_end=prior.geometry->bounds.size();
+    auto end=selected_bounds.size(),old_end=prior.geometry->bounds.size();
     // If neither frame interleaves a canvas, a proven identical tail did not
     // change just because a glyph shifted its position in the draw list.
     if (actions.size()==end && prior.actions.size()==old_end && end!=old_end)
-        while (end && old_end && matches(std::get<Draw>(actions[end-1]),std::get<Draw>(prior.actions[old_end-1]))) {
+        while (end && old_end && matches(std::get<Draw>(actions[end-1]),std::get<Draw>(prior.actions[old_end-1]),end-1,old_end-1)) {
             --end;--old_end;
         }
     const auto next_draw=[](std::span<const Action> &remaining) -> const Draw * {
@@ -339,30 +387,32 @@ scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &
     const auto shared=std::min(end,old_end);
     for(std::size_t n=0;n<shared;++n) {
         const auto &a=*next_draw(now), &b=*next_draw(old);
-        if (matches(a,b))continue;
-        damage.include(geometry->bounds[n]);damage.include(prior.geometry->bounds[n]);
+        if (matches(a,b,n,n))continue;
+        damage.include(selected_bounds[n]);damage.include(prior_bounds(n));
     }
-    for (const auto box:std::span(geometry->bounds).subspan(shared,end-shared))damage.include(box);
-    for (const auto box:std::span(prior.geometry->bounds).subspan(shared,old_end-shared))damage.include(box);
+    for (const auto box:selected_bounds.subspan(shared,end-shared))damage.include(box);
+    for (auto n=shared;n<old_end;++n)damage.include(prior_bounds(n));
     const auto &canvases=geometry->canvas_actions, &old_canvases=prior.geometry->canvas_actions;
     if (canvases.empty() && old_canvases.empty())return damage;
-    const auto event_at=[](const OwnedScene &scene,std::size_t i,std::int64_t t) {
-        return std::get<Canvas>(scene.actions[i]).sample(t,scene.authored_only());
+    const auto event_at=[&](std::size_t i) {
+        return std::get<Canvas>(actions[i]).sample(time,authored_only());
     };
     // An insertion or removal can move identical ink across a Draw. If its
     // ordering changed, restore every old and new visible canvas footprint.
     if (canvases==old_canvases) {
-        for (auto i:canvases) {
-            const auto a=event_at(*this,i,time),b=event_at(prior,i,prior_time);
+        for (std::size_t n=0;n<canvases.size();++n) {
+            const auto a=event_at(canvases[n]);
+            const auto &b=paint.canvases[n];
             if (a && b && a.ink==b.ink && a.bounds==b.bounds)continue;
             if (a)damage.include(a.bounds);
             if (b)damage.include(b.bounds);
         }
     } else {
-        for (auto i:old_canvases)if (auto event=event_at(prior,i,prior_time))damage.include(event.bounds);
-        for (auto i:canvases)if (auto event=event_at(*this,i,time))damage.include(event.bounds);
+        for (const auto &event:paint.canvases)if(event)damage.include(event.bounds);
+        for (auto i:canvases)if (auto event=event_at(i))damage.include(event.bounds);
     }
     return damage;
 }
+
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

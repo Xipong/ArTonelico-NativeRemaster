@@ -73,9 +73,9 @@ pub unsafe extern "C" fn at1VkEncoderClearBuffer(
             vk::PipelineStageFlags2::CLEAR,
             vk::AccessFlags2::TRANSFER_WRITE,
         ));
-    state.emit_access_barriers(AccessDomain::Buffers);
+    state.emit_access_barriers(AccessDomain::Explicit);
     state.emit(Command::Fill(buffer.raw, offset, size));
-    state.end_access(AccessDomain::Buffers);
+    state.end_access();
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
@@ -115,10 +115,10 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
     }
     state.use_buffer(source, copy_source());
     state.use_buffer(destination, copy_destination());
-    state.emit_access_barriers(AccessDomain::Buffers);
+    state.emit_access_barriers(AccessDomain::Explicit);
     state.emit(Command::CopyBuffer(source.raw, destination.raw,
         vk::BufferCopy { src_offset, dst_offset, size: bytes }));
-    state.end_access(AccessDomain::Buffers);
+    state.end_access();
 }
 struct ImageRegion {
     texture: Arc<Texture>,
@@ -302,9 +302,9 @@ impl BufferImageDirection {
         };
         state.use_buffer(buffer, buffer_access);
         state.use_texture(&image.texture, image.range, image_access);
-        state.emit_access_barriers(AccessDomain::Both);
+        state.emit_access_barriers(AccessDomain::Explicit);
         state.copy_image(copy);
-        state.end_access(AccessDomain::Both);
+        state.end_access();
     }
 }
 
@@ -484,10 +484,10 @@ unsafe fn copy_textures<const N: usize>(
             }
         }
         for copy in copies.iter().flatten() { copy.acquire(state); }
-        state.emit_access_barriers(AccessDomain::Images);
+        state.emit_access_barriers(AccessDomain::Explicit);
         for copy in copies.iter().flatten() { copy.record(state); }
         state.copied_planes = tuple;
-        state.end_access(AccessDomain::Images);
+        state.end_access();
         Ok(())
     })();
     if let Err(message) = result {
@@ -576,7 +576,7 @@ pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Text
         let state = queue.recording(device)?;
         let native = state.native.as_mut().unwrap();
         // An exact first upload takes this transition directly from UNDEFINED.
-        native.pending_images.push(image_barrier(
+        native.pending_images.entry(texture.raw).or_default().push(image_barrier(
             texture, texture.range(), TextureState::NEW, texture.boundary(),
         ));
         native.keep.push(Keep::Image(texture.clone()));
@@ -621,19 +621,27 @@ impl UploadBatch {
             }
         }
 
-        // A page from an earlier list can only be reclaimed after its last
-        // recording/submission lease is gone. Active pages already have one.
+        // Reclaim from the beginning only after every older packet retires.
+        // An immutable capture stream can supply an untouched tail to a later
+        // cut. Keep those owners in separate noncoherent atoms, so flushing
+        // new bytes never overlaps an older packet's GPU reads.
         let idle = self.pages[self.active_pages..].iter_mut().position(|page|
             bytes <= page.buffer.size && Arc::get_mut(&mut page.buffer).is_some());
-        let index = match idle {
-            Some(relative) => self.active_pages + relative,
+        let sealed_alignment = alignment.max(device.adapter.properties.limits.non_coherent_atom_size.max(1));
+        let tail = || self.append_sealed_pages.then(|| self.pages[self.active_pages..].iter().enumerate().find_map(|(relative, page)| {
+            let offset = page.cursor.div_ceil(sealed_alignment) * sealed_alignment;
+            offset.checked_add(bytes).filter(|&end| end <= page.buffer.size)
+                .map(|_| (self.active_pages + relative, offset))
+        })).flatten();
+        let (index, offset) = match idle.map(|relative| (self.active_pages + relative, 0)).or_else(tail) {
+            Some(found) => found,
             None => {
                 let capacity = bytes.max(1024 * 1024).checked_next_power_of_two()
                     .ok_or("Upload page size overflow")?;
                 let buffer = resources::create_buffer_named(device.clone(), capacity,
                     At1VkBufferUsage_CopySrc, At1VkMemory_Upload, "native transfer upload")?;
                 self.pages.push(UploadPage { buffer, cursor: 0 });
-                self.pages.len() - 1
+                (self.pages.len() - 1, 0)
             }
         };
         self.recording(device)?;
@@ -641,8 +649,8 @@ impl UploadBatch {
         let page = &mut self.pages[self.active_pages];
         self.pending.as_mut().unwrap().keep(Keep::Upload(page.buffer.clone()));
         self.active_pages += 1;
-        page.cursor = bytes;
-        Ok((&page.buffer, 0))
+        page.cursor = offset + bytes;
+        Ok((&page.buffer, offset))
     }
 }
 pub(super) unsafe fn record_buffer_upload(
@@ -661,7 +669,7 @@ pub(super) unsafe fn record_buffer_upload(
     state.use_buffer(
         buffer,
         copy_destination());
-    state.emit_access_barriers(AccessDomain::Buffers);
+    state.emit_access_barriers(AccessDomain::Explicit);
     let timing = state.begin_upload_timing("upload-buffer");
     device.raw.cmd_copy_buffer(
         state.command(),
@@ -674,7 +682,7 @@ pub(super) unsafe fn record_buffer_upload(
         }],
     );
     state.end_upload_timing(timing);
-    state.end_access(AccessDomain::Buffers);
+    state.end_access();
     Ok(())
 }
 #[no_mangle]
@@ -733,7 +741,7 @@ unsafe fn record_image_upload(
         &region.texture,
         region.range,
         image_destination());
-    state.emit_access_barriers(AccessDomain::Images);
+    state.emit_access_barriers(AccessDomain::Explicit);
     let timing = state.begin_upload_timing("upload-image");
     device.raw.cmd_copy_buffer_to_image(
         state.command(),
@@ -743,7 +751,7 @@ unsafe fn record_image_upload(
         &[region.region],
     );
     state.end_upload_timing(timing);
-    state.end_access(AccessDomain::Images);
+    state.end_access();
     Ok(())
 }
 #[no_mangle]
@@ -881,7 +889,7 @@ unsafe fn record_mip_chain(
 
     let state = queue.pending.as_mut().unwrap();
     state.use_texture(texture, texture.range(), image_destination());
-    state.emit_access_barriers(AccessDomain::Images);
+    state.emit_access_barriers(AccessDomain::Explicit);
     let mut first = 0;
     for group in buffers[..mips.len()].chunk_by(|a, b| a == b) {
         let end = first + group.len();
@@ -891,7 +899,7 @@ unsafe fn record_mip_chain(
         state.end_upload_timing(timing);
         first = end;
     }
-    state.end_access(AccessDomain::Images);
+    state.end_access();
     Ok(())
 }
 

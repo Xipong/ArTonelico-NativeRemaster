@@ -77,6 +77,27 @@ void prepare_scene_pipelines() {
             }
         }
     }
+    // A selected effect program changes the vertex input signature. Register
+    // these signatures before raster compilation, not at the first visual
+    // sample. Only direct color-only Screen draws can select them.
+    if(g_native_color_state) for(unsigned mode:{1u,2u,3u,4u})
+    for(bool sloped:{false,true}) {
+        if(mode==4 && (sloped || !g_gpu.effect_projection_module))continue;
+        Look effect;effect.ok=true;effect.native_compose=true;
+        effect.sloped_depth=sloped;
+        effect.translated_effect=mode==1;
+        effect.morphed_effect=mode==2;
+        effect.perspective_effect=mode==3;
+        effect.camera_effect=mode==4;
+        build_pipeline(effect,false,PipelineUse::Collect);
+        effect.stock_level_zero=true;
+        build_pipeline(effect,false,PipelineUse::Collect);
+        effect.stock_level_zero=false;
+        for(auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
+            effect.surface_sampling=sampling;
+            build_pipeline(effect,false,PipelineUse::Collect);
+        }
+    }
     if (g_native_color_state) for (const bool write:{false,true}) {
         Look solid;
         solid.solid_screen=true;
@@ -99,6 +120,7 @@ void prepare_scene_pipelines() {
         build_pipeline(pair,false,PipelineUse::Collect);
         if (g_gpu.local_color_pl) {
             build_pipeline(sprite,false,PipelineUse::Collect,WorldPath::none,true);
+            build_pipeline(depth_sprite,false,PipelineUse::Collect,WorldPath::none,true);
             Look screen;screen.native_compose=true;
             build_pipeline(screen,false,PipelineUse::Collect,WorldPath::none,true);
             screen.stock_level_zero=true;
@@ -160,7 +182,7 @@ bool init_scene(Context &ctx) {
     LV.shadows.clear();
     release_idle_source_snapshots();
     LV.replay_scratch={}; LV.source_replay.reset();
-    LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};LV.world_vertex_pages={};
+    LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};LV.world_vertex_pages={};LV.effect_camera_pages={};
     LV.world_images.clear();LV.world_image_cursor={};LV.hse_morph_atlases.clear();
     LV.ctx = ctx;
     g_gpu.ctx = &LV.ctx;
@@ -222,17 +244,23 @@ bool init_scene(Context &ctx) {
 }
 
 void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
-    const bool local=!inputs.ordered;
-    if (local && !g_gpu.covered_field_pl) return;
+    // Field interlock and World attachment reads are independent. Prefer the
+    // live color/raw attachments whenever that backend is available; loading
+    // the Field program must not hide the local and paired World pipelines.
+    const bool local=g_gpu.covered_field_pl && g_gpu.map_local_module;
+    if (!local && !inputs.ordered) return;
     auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.visibility=At1VkShaderStage_Fragment;
     color.type=local ? At1VkDescriptor_InputAttachment : At1VkDescriptor_StorageImage;
     auto depth=color;
     depth.binding=1;
+    auto raster=depth;
+    raster.binding=2;raster.type=At1VkDescriptor_SampledImage;
     // Ordered and roster pipelines bind the very same live color/raw descriptor.
     // Transfer this handle from roster initialization when local reads are active.
     const auto target=local && g_gpu.paired_roster_inputs ?
-        std::exchange(g_gpu.paired_roster_inputs,nullptr) : make_layout(ctx,{color,depth});
+        std::exchange(g_gpu.paired_roster_inputs,nullptr) :
+        local ? make_layout(ctx,{color,depth}) : make_layout(ctx,{color,depth,raster});
     if (!target) return;
 
     inputs.map_layout=make_raster_layout(ctx,{g_gpu.world_layout,g_gpu.world_camera_layout,target});
@@ -247,10 +275,36 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
         inputs.signed_color=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor);
 }
 
+void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs) {
+    if (!g_native_color_state || !inputs.ordered) return;
+    // CT24 Screen spans only need their live color; they neither sample nor
+    // publish integer depth and do not inherit the World target layout.
+    auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    color.binding=6; color.visibility=At1VkShaderStage_Fragment;
+    color.type=At1VkDescriptor_StorageImage;
+    const auto target=make_layout(ctx,{color});
+    if (!target) return;
+    inputs.sprite_layout=make_raster_layout(ctx,{g_gpu.render_layout,target});
+    if (!inputs.sprite_layout) {
+        at1VkDescriptorSetLayoutRelease(target);
+        return;
+    }
+    g_gpu.sprite_ordered_layout=target;
+}
+
+void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use) {
+    if (!inputs.sprite_layout) return;
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    fragment.module=inputs.ordered;fragment.entryPoint=sv("fs_ct24_ordered");
+    auto desc=raster_descriptor(inputs.sprite_layout,"vs_ct24_sprite",{&screen_stream,1},fragment,nullptr);
+    desc.label=sv("native CT24 ordered sprite span");
+    g_gpu.sprite_ordered_pipeline=raster_material(desc,{},use);
+}
+
 void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     if (!g_gpu.map_ordered_target_layout) return;
     const bool local=g_gpu.map_ordered_local;
-    const auto label=sv("native HiP ordered feedback");
+    const auto label=sv("native World ordered feedback");
     const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
     auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
     attribute.format=At1VkTextureFormat_R32Uint;
@@ -272,8 +326,8 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     }
     auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
     z.format=At1VkTextureFormat_Depth32Float;
-    z.depthWriteEnabled=AT1_VK_TRUE;
-    z.depthCompare=At1VkCompareFunction_Always;
+    z.depthWriteEnabled=local ? AT1_VK_TRUE : AT1_VK_FALSE;
+    z.depthCompare=local ? At1VkCompareFunction_Always : At1VkCompareFunction_GreaterEqual;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.label=label;
     desc.layout=inputs.map_layout;
@@ -285,22 +339,28 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     desc.primitive.frontFace=At1VkFrontFace_CCW;
     desc.depthStencil=&z;
     desc.fragment=&fragment;
-    RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
-    for (unsigned unlit=0;unlit<2;++unlit) {
-        // Ordered map admission requires an ordinary three-vertex mesh
-        // and one instance. Both entries retain the source HiP program.
-        desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_map_model");
+    RasterParameters parameters{};parameters[3]=5;
+    for (const auto path:{WorldPath::model,WorldPath::unlit_model,WorldPath::field}) {
+        // All three routes use the same byte blend and Z16 comparison. Keep
+        // each geometry owner's projection, interpolants and source program.
+        const bool unlit=path==WorldPath::unlit_model,field=path==WorldPath::field;
+        parameters[15]=unsigned(field ? WorldPath::field : WorldPath::model);
+        desc.vertex.entryPoint=sv(local ?
+            (field ? "vs_world_field" : unlit ? "vs_world_unlit_model" : "vs_world_map_model") :
+            (field ? "vs_world_field_interlock" : unlit ? "vs_world_unlit_interlock" : "vs_world_map_interlock"));
         fragment.entryPoint=entry;
-        auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
+        auto &pipeline=field ? g_gpu.field_feedback_ordered : unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
         pipeline=raster_material(desc,parameters,use);
-        if (local) {
-            fragment.entryPoint=sv("fs_map_local_stock");
-            auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
-            stock=raster_material(desc,parameters,use);
-            if (unlit) {
-                fragment.entryPoint=sv("fs_map_local_repeat_over");
-                g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,use);
-            }
+        fragment.entryPoint=sv(local ? "fs_map_local_stock" : "fs_map_ordered_stock");
+        auto &stock=field ? g_gpu.field_feedback_stock : unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
+        stock=raster_material(desc,parameters,use);
+        if (unlit) {
+            fragment.entryPoint=sv(local ? "fs_map_local_repeat_over" : "fs_map_ordered_repeat_over");
+            g_gpu.unlit_ordered_repeat_over=raster_material(desc,parameters,use);
+        }
+        if(!local && field) {
+            fragment.entryPoint=sv("fs_map_ordered_read_only");
+            g_gpu.field_color_interlock=raster_material(desc,parameters,use);
         }
     }
     if (inputs.signed_color) {

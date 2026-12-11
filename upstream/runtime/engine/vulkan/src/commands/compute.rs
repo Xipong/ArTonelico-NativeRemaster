@@ -116,7 +116,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
             bindings.record(&encoder.device, state, dispatch);
             if state.failed { break; }
         }
-        state.end_access(domain);
+        state.end_access();
     }
     state.native.as_mut().unwrap().compute = bindings;
 }

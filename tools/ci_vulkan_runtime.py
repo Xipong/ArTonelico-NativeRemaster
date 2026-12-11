@@ -6,9 +6,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import re
-import shutil
 import subprocess
+import tempfile
 
 
 PACKAGES = ('libvulkan1', 'mesa-vulkan-drivers', 'vulkan-tools',
@@ -16,19 +17,64 @@ PACKAGES = ('libvulkan1', 'mesa-vulkan-drivers', 'vulkan-tools',
 RECEIPT = 'at1-vulkan-packages.json'
 
 
+def install_from_ubuntu_archive(arguments: list[str]) -> None:
+    """Recover from missing runner APT indexes using the signed Ubuntu archive."""
+    release = platform.freedesktop_os_release()
+    codename = release.get('VERSION_CODENAME', '')
+    if release.get('ID') != 'ubuntu' or not re.fullmatch(r'[a-z][a-z0-9-]*', codename):
+        raise RuntimeError('Cannot select the official Ubuntu archive for this runner')
+    architecture = subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip()
+    if not re.fullmatch(r'[a-z0-9-]+', architecture):
+        raise RuntimeError(f'Invalid APT architecture: {architecture}')
+    archive = 'https://archive.ubuntu.com/ubuntu'
+    security = 'https://security.ubuntu.com/ubuntu'
+    if architecture not in ('amd64', 'i386'):
+        archive = security = 'https://ports.ubuntu.com/ubuntu-ports'
+    # Do not depend on add-apt-repository editing the runner's deb822 sources.
+    # Keep signature verification and use only the installed release's pockets.
+    with tempfile.TemporaryDirectory(prefix='at1-ubuntu-apt-') as temporary:
+        sources = Path(temporary) / 'ubuntu.list'
+        options = f'arch={architecture} signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg'
+        sources.write_text(
+            f'deb [{options}] {archive} {codename} main universe\n'
+            f'deb [{options}] {archive} {codename}-updates main universe\n'
+            f'deb [{options}] {security} {codename}-security main universe\n',
+            encoding='utf-8')
+        apt = ['sudo', 'apt-get', '-o', f'Dir::Etc::sourcelist={sources}',
+               '-o', 'Dir::Etc::sourceparts=-',
+               '-o', 'APT::Get::List-Cleanup=false',
+               '-o', 'Acquire::IndexTargets::deb::Packages::DefaultEnabled=true',
+               '-o', 'Acquire::Retries=3']
+        subprocess.run([*apt, 'update', '-qq', '-o', 'APT::Update::Error-Mode=any'], check=True)
+        subprocess.run([*apt, *arguments], check=True)
+
+
+def apt_install(arguments: list[str], *, refresh_first: bool = False) -> None:
+    """Use the runner's configured sources, then recover with official sources."""
+    apt = ['sudo', 'apt-get']
+    if not refresh_first:
+        try:
+            subprocess.run([*apt, *arguments], check=True)
+            return
+        except subprocess.CalledProcessError:
+            pass
+    try:
+        subprocess.run([*apt, 'update', '-qq', '-o', 'APT::Update::Error-Mode=any'], check=True)
+        subprocess.run([*apt, *arguments], check=True)
+    except subprocess.CalledProcessError:
+        install_from_ubuntu_archive(arguments)
+
+
 def prepare(root: Path, archives: Path) -> None:
     """Use APT's authenticated repositories, preserving a relocatable package cache."""
     (archives / 'partial').mkdir(parents=True, exist_ok=True)
     # Reinstall downloads the explicitly requested runtime even when the runner
     # already has it. Missing dependency packages are downloaded by APT as usual.
-    command = ['sudo', 'apt-get', '-o', f'Dir::Cache::archives={archives}',
-               '--no-install-recommends', '--download-only', '--reinstall', '-y',
-               'install', *PACKAGES]
-    try:
-        subprocess.run(command, check=True)
-    except subprocess.CalledProcessError:
-        subprocess.run(['sudo', 'apt-get', 'update', '-qq'], check=True)
-        subprocess.run(command, check=True)
+    # A runner can contain newer packages than its archive. Permit those older
+    # downloads for this isolated extraction without downgrading the host.
+    apt_install(['-o', f'Dir::Cache::archives={archives}',
+                 '--no-install-recommends', '--download-only', '--allow-downgrades', '--reinstall', '-y',
+                 'install', *PACKAGES])
     packages = sorted(archives.glob('*.deb'))
     if not packages:
         raise RuntimeError('APT did not provide the requested Vulkan runtime packages')
@@ -48,19 +94,8 @@ def prepare(root: Path, archives: Path) -> None:
 
 def install_shader_tools() -> None:
     """Provision the shader compiler and validator from Ubuntu's own archive."""
-    packages = ('glslang-tools', 'spirv-tools')
-    refresh = ['sudo', 'apt-get', 'update', '-qq']
-    install = ['sudo', 'apt-get', 'install', '-y', '--no-install-recommends']
-    subprocess.run(refresh, check=True)
-    if any(subprocess.run(['apt-cache', 'show', package], stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL).returncode for package in packages):
-        # Both packages are in Ubuntu Universe. Some hosted images do not expose
-        # that component even though the relocated Vulkan runtime cache restores.
-        if shutil.which('add-apt-repository') is None:
-            subprocess.run([*install, 'software-properties-common'], check=True)
-        subprocess.run(['sudo', 'add-apt-repository', '--no-update', '--yes', '--component', 'universe'], check=True)
-        subprocess.run([*refresh, '-o', 'APT::Update::Error-Mode=any'], check=True)
-    subprocess.run([*install, *packages], check=True)
+    apt_install(['install', '-y', '--no-install-recommends', 'glslang-tools', 'spirv-tools'],
+                refresh_first=True)
     for executable in ('glslangValidator', 'spirv-val'):
         subprocess.run([executable, '--version'], check=True)
 
