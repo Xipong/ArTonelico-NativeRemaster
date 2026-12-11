@@ -460,7 +460,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     auto &bindings=source_paint ? source_paint->bindings : paint ? paint->bindings : transient;
     if (!source_raster) bindings.use(geometry);
     const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth,At1VkTexture under=nullptr) -> At1VkDescriptorSet {
-        if (draw.material) return draw.material;
+        if (draw.material) {
+            if(draw.texture)draw.texture->use(encoder);
+            return draw.material;
+        }
         SceneBindingKey key{sb,LV.dummy_buf,view,
             draw.texture ? native_texture_decoder.image(draw.texture,encoder) : LV.dummy_tex,
             native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
