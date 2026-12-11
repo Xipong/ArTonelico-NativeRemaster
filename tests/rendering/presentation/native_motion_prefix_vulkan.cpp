@@ -82,6 +82,9 @@ At1VkDevice retiring_fixture_device{};
 At1VkResourceCounts retired_fixture_resources{};
 unsigned observed_device_releases{};
 bool measure_sampled_images{};
+// The Qmap attachment has no sampled view. Observe it through a diagnostic
+// copy without changing the strict sampling-only snapshot image contract.
+bool readable_feedback_attachment{};
 std::uint64_t sampled_image_allocations{},sampled_image_upload_bytes{};
 
 // Measure actual Vulkan admission, including host-visible parameter suffixes.
@@ -188,7 +191,10 @@ extern "C" At1VkDescriptorSet __wrap_at1VkDeviceCreateDescriptorSet(At1VkDevice 
 
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
-    auto texture=__real_at1VkDeviceCreateTexture(device,desc);
+    auto readable=*desc;
+    if(readable_feedback_attachment && (desc->usage&At1VkTextureUsage_InputAttachment))
+        readable.usage|=At1VkTextureUsage_CopySrc;
+    auto texture=__real_at1VkDeviceCreateTexture(device,&readable);
     if (measure_sampled_images && texture &&
         desc->usage==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst))
         ++sampled_image_allocations;
@@ -3102,6 +3108,7 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_pc_depth_domain_pixels.inc"
 #include "../materials/native_pc_transition_pixels.inc"
 #include "../materials/native_world_program_admission.inc"
+#include "../materials/native_world_coverage_admission.inc"
 #include "../materials/native_world_geometry_admission.inc"
 #if defined(CLOCK_THREAD_CPUTIME_ID)
 #include "visual_roster_bench.inc"
@@ -3177,6 +3184,7 @@ constexpr PixelFixture pixel_fixtures[]{
     }},
     {"native-pc-transitions", hw::pc_transition_test::coverage_motion},
     {"native-world-program-admission", hw::pc_program_admission_test::pixels},
+    {"native-world-coverage-admission", hw::pc_coverage_admission_test::pixels},
     {"native-world-geometry-admission", hw::pc_geometry_admission_test::pixels},
     {"native-pc-translation", [] {
         hw::pc_translation_test::instance_motion();
