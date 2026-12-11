@@ -112,13 +112,14 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
 
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
-        const OwnedScene *prior,SourcePaint *source_paint,RasterStats *stats,bool source_seed_current) const try {
+        const OwnedScene *prior,SourcePaint *source_paint,RasterStats *stats,bool source_seed_current,
+        const Execution *execution) const try {
     const bool authored_samples=physical || authored_only();
     const bool preserve_source_depth=physical && !uses_shared_source_depth();
-    const auto scene_history=authored_samples ?
-        visual_state::SceneHistory::authored : visual_state::SceneHistory::visual;
+    std::optional<Execution> standalone;
+    if(!execution && !source_raster)execution=&standalone.emplace(*this,game_time_ns,bool(physical));
     std::optional<ps2::visual_state::SceneSampleScope> sample_scope;
-    if (!source_raster) sample_scope.emplace(nullptr,!physical,std::span<const visual_state::CameraBinding>{},camera_sources,game_time_ns,scene_history);
+    if (execution)sample_scope.emplace(*execution->sampler);
     const auto *prior_paint=!physical && prior ? prior->paint_for(output) : nullptr;
     const auto prior_room=prior_paint && prior_paint->submitted && prior_paint->reusable ? prior_paint->room : RoomPaint{};
     const auto old_depth_revision=physical ? 0 : LV.replay_depth_revision;
@@ -237,7 +238,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         return membership(*sample);
     };
     struct WorldRecording {
-        WorldPose pose;
         VisualWorldUploads uploads;
         SceneRenderPass pass;
         WorldRecording(At1VkDevice device,At1VkEncoder encoder,std::int64_t time)
@@ -245,7 +245,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     std::optional<WorldRecording> worlds;
     if (!source_raster) worlds.emplace(device,encoder,game_time_ns);
-    const WorldModelUniform empty_program{};
     auto source_copies=std::span(geometry->sampled_source_copies);
     auto sampled=std::span(geometry->bounds);
     std::vector<Box> clipped;
@@ -294,10 +293,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto room_outside=[&](const SceneWorldDraw &source,const SampledWorld &sample) {
         return room_member(source,sample)==RoomMember::outside;
     };
-    const auto world_prefix=!preserve_source_depth && !cache_prefix && !applied && !trace && !trace_visual && waves.empty() &&
+    const auto world_prefix=!source_raster && !preserve_source_depth && !cache_prefix && !applied && !trace && !trace_visual && waves.empty() &&
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
-        world_cache.select(*this,target,game_time_ns,room_outside,!physical,physical ? visual_model_prefix : physical_prefix) : PhysicalPrefixCache::Selection{};
+        world_cache.select(*this,target,*execution,room_outside,!physical,physical ? visual_model_prefix : physical_prefix) : PhysicalPrefixCache::Selection{};
     if (world_prefix.restore) {
         // Screen receipts are structural. World still samples its ordinary
         // visibility, camera and content below, skipping only the raster work.
@@ -827,23 +826,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             authored_depth_deferred+=depth.write==SceneAuthoredDepth::Write::deferred;
             continue;
         }
-        if (const auto world=std::get_if<World>(&action)) {
-            if(!world->visible(game_time_ns,authored_samples)) {
+        if (std::holds_alternative<World>(action)) {
+            const auto &observed=execution->world(i,true,false);
+            if(!observed.node) {
                 if(paint && can_reuse)paint->worlds.entries.emplace_back();
                 continue;
             }
-            const auto &node=world->resource_at(game_time_ns,authored_samples);
-            const auto index=world_prefix.key ? i-world_prefix.key->screen.size() : 0;
-            const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
-                ? &world_prefix.samples[index] : nullptr;
-            const auto sample=saved ? saved->sample() : sample_world(worlds->pose,*world,node,game_time_ns,bool(physical));
-            std::optional<WorldModelUniform> computed_program;
-            const bool source_program=sample.program && !sample.program->uv && &sample.pose==&node.source.object;
-            if(sample.program && !source_program)computed_program=world_model_uniform(sample.model(),game_time_ns,&worlds->pose.model_camera);
-            const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
+            const auto &node=*observed.node;
+            const auto sample=observed.sample();
+            const auto &program=execution->model(observed);
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
-                paint->worlds.append(node,sample,program,source_program);
+                paint->worlds.append(node,sample,program,observed.source_program);
             }
             if(content_known) {
                 content.add(action.index());
