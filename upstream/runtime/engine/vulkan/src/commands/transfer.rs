@@ -621,19 +621,27 @@ impl UploadBatch {
             }
         }
 
-        // A page from an earlier list can only be reclaimed after its last
-        // recording/submission lease is gone. Active pages already have one.
+        // Reclaim from the beginning only after every older packet retires.
+        // An immutable capture stream can supply an untouched tail to a later
+        // cut. Keep those owners in separate noncoherent atoms, so flushing
+        // new bytes never overlaps an older packet's GPU reads.
         let idle = self.pages[self.active_pages..].iter_mut().position(|page|
             bytes <= page.buffer.size && Arc::get_mut(&mut page.buffer).is_some());
-        let index = match idle {
-            Some(relative) => self.active_pages + relative,
+        let sealed_alignment = alignment.max(device.adapter.properties.limits.non_coherent_atom_size.max(1));
+        let tail = || self.append_sealed_pages.then(|| self.pages[self.active_pages..].iter().enumerate().find_map(|(relative, page)| {
+            let offset = page.cursor.div_ceil(sealed_alignment) * sealed_alignment;
+            offset.checked_add(bytes).filter(|&end| end <= page.buffer.size)
+                .map(|_| (self.active_pages + relative, offset))
+        })).flatten();
+        let (index, offset) = match idle.map(|relative| (self.active_pages + relative, 0)).or_else(tail) {
+            Some(found) => found,
             None => {
                 let capacity = bytes.max(1024 * 1024).checked_next_power_of_two()
                     .ok_or("Upload page size overflow")?;
                 let buffer = resources::create_buffer_named(device.clone(), capacity,
                     At1VkBufferUsage_CopySrc, At1VkMemory_Upload, "native transfer upload")?;
                 self.pages.push(UploadPage { buffer, cursor: 0 });
-                self.pages.len() - 1
+                (self.pages.len() - 1, 0)
             }
         };
         self.recording(device)?;
@@ -641,8 +649,8 @@ impl UploadBatch {
         let page = &mut self.pages[self.active_pages];
         self.pending.as_mut().unwrap().keep(Keep::Upload(page.buffer.clone()));
         self.active_pages += 1;
-        page.cursor = bytes;
-        Ok((&page.buffer, 0))
+        page.cursor = offset + bytes;
+        Ok((&page.buffer, offset))
     }
 }
 pub(super) unsafe fn record_buffer_upload(

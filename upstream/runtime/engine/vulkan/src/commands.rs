@@ -159,6 +159,8 @@ pub(crate) struct PooledEncoder {
     display_writes: Vec<usize>,
     keep: Vec<Keep>,
     uploads: Vec<UploadLease>,
+    upload_receipts: Vec<UploadCut>,
+    upload_receipt_keys: FastMap<usize, ()>,
     compute: compute::ComputeBindings,
     bind_offsets: Vec<u32>,
     packet: packet::Packet,
@@ -212,6 +214,8 @@ impl Drop for Recorded {
             native.acquired_images.clear();
             native.keep.clear();
             native.uploads.clear();
+            native.upload_receipts.clear();
+            native.upload_receipt_keys.clear();
             native.compute.reset();
             native.buffer_barriers.clear();
             native.image_barriers.clear();
@@ -344,6 +348,9 @@ pub(crate) struct UploadBatch {
     pending: Option<EncoderState>,
     cut: UploadCut,
     pages: Vec<UploadPage>,
+    // Immutable captures seal many small resource packets before one submit.
+    // Their stream may append into unused tails of its still-retained pages.
+    append_sealed_pages: bool,
     // Only the prefix belongs to pending. Each page is retained once by its
     // command list, through cancellation or GPU retirement.
     active_pages: usize,
