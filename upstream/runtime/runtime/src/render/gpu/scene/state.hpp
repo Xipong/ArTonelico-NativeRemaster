@@ -195,6 +195,7 @@ struct Gen {
         float x_scale{};
         bool surround{};
         std::array<std::uint8_t,4> clear{};
+        std::shared_ptr<std::atomic_bool> submitted;
     } backdrop_pixels;
     std::weak_ptr<const void> sealed_color;
     std::uint64_t sealed_color_serial{};

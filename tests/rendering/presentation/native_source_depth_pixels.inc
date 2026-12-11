@@ -151,6 +151,13 @@ void rgb24_color(bool strict) {
                      "RGB-only import lost the clear's alpha or pixels outside its projected chart");
             }
         };
+        if(mode==0) {
+            // Complete the recording but discard the encoder before submission.
+            // The identical retry must replace the original poison pixels.
+            defer();queue();hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
+            need(hw::scene_encode(encoder,~0u),"record RGB24 import before cancellation");
+            at1VkEncoderRelease(encoder);hw::scene_submitted();
+        }
         defer();BattleGpuWork first;
         const auto imported=observe(first);check_color(imported);
         if(strict)need(first.passes==1 && first.direct_draws==1 &&
@@ -198,6 +205,20 @@ void rgb24_color(bool strict) {
         report(sibling ? "late-depth-after-rgb24" : "empty-depth-after-rgb24",late);
 
         if(!captured) {
+            auto &z=push_op(LOp::Draw,bank.get());
+            z.clear_depth=z.surface_layout.depth=true;
+            z.surface_layout.color=false;
+            hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
+            need(hw::scene_encode(encoder,~0u),"clear only Z after RGB24 import");submit(encoder);fence();
+            defer();BattleGpuWork after_z;
+            const auto reused=observe(after_z);check_color(reused);
+            need(std::ranges::all_of(reused.exact,[](auto value){return value==0;}) &&
+                 std::ranges::all_of(reused.depth,[](auto value){return value==0.f;}),
+                 "RGB24 reuse changed the cleared depth");
+            if(strict)need(!after_z.passes && !after_z.direct_draws,
+                "a depth-only clear invalidated submitted RGB24 pixels");
+            report("rgb24-after-depth-only-clear",after_z);
+
             // An actual color writer invalidates the reuse receipt, even if
             // the next logical clear and RGB publication are equal again.
             auto &write=push_op(LOp::Draw,bank.get());

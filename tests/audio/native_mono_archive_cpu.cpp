@@ -494,7 +494,17 @@ int main(int argc, char **argv) {
             else if (transition == "reset") mono::initialize();
             else check(transition == "replace", "unknown music cancellation transition");
             start(0, prefix ? 120 : 77);
+            // The only worker is still blocked. Seven missed mixer ticks
+            // must leave the bus untouched and the first PCM frame unconsumed.
+            bool silent = provider != nullptr;
+            for (unsigned tick = 0; tick < 7; ++tick) {
+                std::int32_t bus[music_tick][2]{};
+                if (provider && provider(bus, music_tick)) silent = false;
+                for (const auto &frame : bus)
+                    if (frame[0] || frame[1]) silent = false;
+            }
             cancelled_music.release_header.release();
+            check(silent, "unready replacement contributed audio before its first block");
             if (prefix) {
                 // The cancelled stream cannot strand a shared prefix in its
                 // reading state or discard it before its next real consumer.

@@ -488,7 +488,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         if (op.g && (op.kind==LOp::World ||
             op.kind==LOp::Authored || op.kind==LOp::SurfaceResize ||
             op.kind==LOp::SurfaceRestore)) {
-            op.g->backdrop_pixels={};
+            if((op.kind!=LOp::SurfaceResize || op.src) &&
+               (op.kind!=LOp::SurfaceRestore || op.surface_layout.color))
+                op.g->backdrop_pixels={};
             if(op.g->depth_owner && (op.kind!=LOp::SurfaceResize || op.resize_depth) &&
                (op.kind!=LOp::SurfaceRestore || op.surface_layout.depth))
                 op.g->depth_owner->backdrop_depth_clear=false;
@@ -822,8 +824,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 g.motion_clean_color={};
                 g.motion_refusal="native-rgb24-write";
             };
+            // A recorded import is visible to later commands in its own prefix.
+            // Another prefix can only reuse pixels actually handed to the queue.
             if (words && clear && prior.words.lock()==words && prior.x_scale==g.x_scale &&
-                prior.surround==op.rgb24_surround && prior.clear==*clear) {
+                prior.surround==op.rgb24_surround && prior.clear==*clear && prior.submitted &&
+                (prior.submitted==LV.capture_receipt || prior.submitted->load(std::memory_order_acquire))) {
                 replace_owner();
                 break;
             }
@@ -852,7 +857,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
                     {width,height,source->rgb_words,source->texture,source->rgb_binding},op.rgb24_surround,color_clear);
             }
-            if(words && clear)prior={words,g.x_scale,op.rgb24_surround,*clear};
+            if(words && clear)prior={words,g.x_scale,op.rgb24_surround,*clear,LV.pending_capture()};
             replace_owner();
             break;
         }
@@ -1028,10 +1033,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if(!replaces_depth && op.run_count && uses_depth(&op))resolve_depth(&g);
                 if(!replaces_deferred)resolve(&g);
             }
-            g.backdrop_pixels={};
-            // A physical resource writer replaces the previous publication.
-            // Only a newly owned composition may be selected after this write.
+            // Only a physical color writer replaces the previous publication
+            // and invalidates the pixels of a submitted RGB24 import.
             if(!depth_only_clear) {
+                g.backdrop_pixels={};
                 g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
             }
             LV.encoded_work=true;
