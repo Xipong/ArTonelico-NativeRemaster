@@ -34,7 +34,7 @@ def test_native_font_sdk_retirement(tmp_path):
     assert altered != source['unit_00A7.cpp']
     mutations = [('unit_00A7.cpp', altered.encode())]
     material=part(source['unit_008F.cpp'],0x33d6e0,0x33d9d0)
-    altered=material.replace('0u + 76u','0u + 77u',1)
+    altered=material.replace('set32(c.r[3], 76u)','set32(c.r[3], 77u)',1)
     assert altered!=material
     mutations.append(('unit_008F.cpp', source['unit_008F.cpp'].replace(material,altered,1).encode()))
     assert_raw_mutations_rejected(tmp_path, mutations, raw=raw, elf=elf)

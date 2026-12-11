@@ -7,13 +7,13 @@ from aot_stage import replace_once as exact
 PRIVATE_PRODUCERS = {
     'unit_000B.cpp': (0x12f99c, 0x12fac4, 0x12f9c4, 0x12faac,
                      '06e9fca7685a5bd208612c4f3564baaf7fb46eb34bdc9afe3e6b745668b3a930',
-                     'attached_actor', '    set32(c.r[15], 0u + 1u);'),
+                     'attached_actor', '    set32(c.r[15], 1u);'),
     'unit_0020.cpp': (0x180658, 0x1808ac, 0x1806f8, 0x180878,
                      'c2e6e54ff7b8757ac7820e8e5b1abd92b2f977a9a3e9755f34a3be8b9f344d7b',
-                     'animation_effect', '    set32(c.r[15], 0u + 1u);'),
+                     'animation_effect', '    set32(c.r[15], 1u);'),
 }
 FIELD_SETUP = '    set32(c.r[13], c.r[18].w[0] + 208u);'
-FIELD_END = '    set32(c.r[15], 0u + 1u);'
+FIELD_END = '    set32(c.r[15], 1u);'
 FIELD_HASH = '17609bdfe19693b7ad6ef2d78d59e98d32d40dd0e2418e6932a2476655fc16da'
 FIELD_ARGS = 'c.r[18].w[0],c.r[18].w[0]+144u,c.r[18].w[0]+336u'
 SHARED_PRODUCERS = {
@@ -58,14 +58,14 @@ def field_sprite(text):
     begin=text.index('L_001B5034:\n')
     end=text.index('L_001B52C0:\n',begin)
     original=text[begin:end]
-    branch=('    { const bool t = c.r[15].d[0] == 0ull; c.r[19].d[0] = c.r[5].d[0] + 0ull;'
+    branch=('    { const bool t = c.r[15].d[0] == 0ull; c.r[19].d[0] = c.r[5].d[0];'
             '  if (t) { goto L_001B52A0; } }\n')
     changed=exact(original,branch,branch+
                   '    if (ps2::at1_actor_projection::begin_field_turn(c)) {\n'
                   '        c.budget -= 49;\n'
                   '        goto at1_field_sprite_material;\n'
                   '    }\n')
-    material='    set32(c.r[15], 0u + 1u);\n    st32((c.r[18].w[0] + 1156u), c.r[15].w[0]);'
+    material='    set32(c.r[15], 1u);\n    st32((c.r[18].w[0] + 1156u), c.r[15].w[0]);'
     changed=exact(changed,material,'at1_field_sprite_material:\n'+material)
     changed=exact(changed,'L_001B5294:\n','L_001B5294:\n'
                   '    if (ps2::at1_actor_projection::finish_field_turn(c)) {\n'
