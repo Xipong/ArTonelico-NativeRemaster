@@ -24,7 +24,7 @@ def main():
     source = args.source_root.resolve()
     import numpy as np
     binary = build_native_renderer(source, work, 'native_hud_window_vulkan.cpp', sdk_root(),
-                                   ['-Wl,--wrap=at1VkCreateDevice'])
+                                   ['-Wl,--wrap=at1VkCreateDevice', '-Wl,--wrap=at1VkUploadBuffer'])
     width, height = 2560, 1440
     fits = [('wide', (0, 0, width, height), 11, 11),
                 ('classic', (320, 0, 1920, 1440), 12, 12),
@@ -42,6 +42,7 @@ def main():
                'XDG_RUNTIME_DIR': str(frames)}
         subprocess.run([binary, frames], input=requests, text=True, env=env, check=True, timeout=150)
         subprocess.run([binary, "--battle-numbers"], env=env, check=True, timeout=90)
+        subprocess.run([binary, "--hud-upload-demand"], env=env, check=True, timeout=90)
         for boundary in ('--loss-on-idle', '--loss-on-resize'):
             lost = subprocess.run([binary, boundary], text=True, capture_output=True, env=env, timeout=60)
             if lost.returncode != 1 or 'fixture driver loss' not in lost.stderr or 'terminal device loss' not in lost.stderr:

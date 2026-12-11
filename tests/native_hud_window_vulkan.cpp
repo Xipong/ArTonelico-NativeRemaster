@@ -17,6 +17,14 @@ extern "C" At1VkDevice __wrap_at1VkCreateDevice(At1VkInstance instance, const At
     return __real_at1VkCreateDevice(instance,descriptor);
 }
 
+static std::uint64_t measured_upload_bytes{};
+extern "C" At1VkBool __real_at1VkUploadBuffer(At1VkDevice,At1VkBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" At1VkBool __wrap_at1VkUploadBuffer(At1VkDevice device,At1VkBuffer buffer,std::uint64_t offset,
+                                             const void *data,std::size_t bytes) {
+    measured_upload_bytes+=bytes;
+    return __real_at1VkUploadBuffer(device,buffer,offset,data,bytes);
+}
+
 namespace {
 using namespace ps2::renderer::gpu;
 constexpr unsigned width=2560,height=1440;
@@ -271,7 +279,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
             fixture::check(!visual::changed_window_layers(tag,visual::blit_tag(slot,params,plan),fitted,
                 slot.paint_serial,region),"a different visual base requires a full repaint");
         }
-        plan.record(pass,{x,y,w,h},clip);
+        plan.record(encoder.get(),pass,{x,y,w,h},clip);
         const auto receipts=plan.receipts;
         at1VkRenderPassEnd(pass);
         const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
@@ -370,6 +378,67 @@ void verify_changed_quads() {
     check(200,125);
 }
 
+void verify_upload_demand() {
+    using namespace at1::window_ui;
+    g_window_pictures.reset();
+    g_window_payload_pool.clear();
+    const at1::ui_coordinates::DisplayMetrics display{64,64,64,64,41};
+    publish_display(display);
+    Canvas canvas;
+    canvas.owner_epoch=7;canvas.layer=Layer::hud;canvas.space=space();
+    canvas.images={{{0,0,canvas.space.width,canvas.space.height},1,1,{0xff112233u}}};
+    const auto stage=[&](unsigned frame,std::uint32_t color) {
+        canvas.frame=frame;canvas.images[0].pixels=Pixels{color};
+        Packet packet;
+        fixture::check(encode(canvas,packet) && stage_window_packet(std::move(packet)),"stage demand-owned HUD");
+        g_window_pictures.seal(frame);
+    };
+    measured_upload_bytes=0;
+    // Every source is published in order. Only the last one has a drawable
+    // consumer; the earlier packets must not initialize superseded pixels.
+    for(unsigned frame=1;frame<=32;++frame)stage(frame,0xff000000u|frame);
+    const auto discarded_bytes=measured_upload_bytes;
+    fixture::check(!discarded_bytes,"superseded HUD packets still upload pixels without a consumer");
+    bool replaced=true;
+    const auto pixels=[&](unsigned frame,std::uint32_t color) {
+        const auto result=render(frame,0,0,64,64,replaced);
+        fixture::check(result.frame==frame && result.pixels.size()==64*64*4,"HUD demand readback shape");
+        for(std::size_t i=0;i<result.pixels.size();++i)
+            fixture::check(result.pixels[i]==std::uint8_t(color>>((i%4)*8)),"HUD demand pixels changed");
+    };
+    pixels(32,0xff000020u);
+    const auto first_bytes=measured_upload_bytes;
+    fixture::check(first_bytes==4*sizeof(float)+sizeof(Draw)+sizeof(std::uint32_t),
+                   "selected HUD should initialize only its final packet");
+    stage(33,0xff000020u);
+    pixels(33,0xff000020u);
+    fixture::check(measured_upload_bytes==first_bytes,"identical HUD lost its completed initialization");
+    // Recycled storage must forget the prior packet's initialization, while
+    // byte-identical retained layers keep theirs across new source tickets.
+    stage(34,0xffaabbccu);pixels(34,0xffaabbccu);
+    stage(35,0xff443322u);pixels(35,0xff443322u);
+    fixture::check(measured_upload_bytes==3*first_bytes,"pooled HUD reused stale initialization");
+    stage(36,0xff9a7856u);
+    const auto selected=g_window_pictures.shown(display)[0];
+    {
+        auto cancelled=own<at1VkEncoderRelease>(at1VkBeginDeferredEncoding(g_device));
+        fixture::check(cancelled && at1VkEncoderSealPendingUploads(cancelled.get()),"cancelled HUD encoder");
+        selected->use(cancelled.get());
+    }
+    const auto prepared_bytes=measured_upload_bytes;
+    fixture::check(prepared_bytes==4*first_bytes && selected->gpu->initialization.pending(),
+                   "cancelled recorder lost the unsubmitted HUD initialization");
+    const auto unrelated=at1VkSubmit(g_device,0,nullptr);
+    fixture::check(unrelated && at1VkDevicePoll(g_device,true,&unrelated) && selected->gpu->initialization.pending(),
+                   "unrelated submission consumed cancelled HUD initialization");
+    pixels(36,0xff9a7856u);
+    fixture::check(measured_upload_bytes==prepared_bytes && !selected->gpu->initialization.pending(),
+                   "retry uploaded the completed HUD packet again");
+    std::cout<<"PASS HUD upload demand: 32 ordered sources, discarded_upload_bytes="<<discarded_bytes
+             <<", selected_packet_bytes="<<first_bytes
+             <<", exact RGBA, unchanged tickets, pooled replacement and cancelled-recorder retry.\n";
+}
+
 struct OffscreenRenderer {
     ~OffscreenRenderer() {
         // The sentinel acknowledges window input only. All rendering uses real Vulkan handles.
@@ -387,6 +456,12 @@ int main(int argc,char **argv) {
         const std::string_view mode=argv[1];
         if (mode=="--battle-numbers") {number_pixels::verify();return 0;}
         g_surface=reinterpret_cast<At1VkSurface>(1);
+        if (mode=="--hud-upload-demand") {
+            g_surface_width=g_surface_height=64;
+            g_surface_format=At1VkTextureFormat_RGBA8Unorm;
+            fixture::check(select_surface_programs(),"prepare demand HUD compositor");
+            verify_upload_demand();return 0;
+        }
         if (mode=="--loss-on-idle" || mode=="--loss-on-resize") {
             fixture::check(lost_callback.callback,"renderer omitted its device loss callback");
             std::thread driver([] {
