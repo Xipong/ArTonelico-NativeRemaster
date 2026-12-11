@@ -228,7 +228,15 @@ static void hse_chart_events() {
         left.actions.emplace_back(OwnedScene::World(a));left.publish_events(start,true);
         OwnedScene right;right.continuity=1;
         right.actions.emplace_back(OwnedScene::World(b));right.publish_events(start+1000,true);
-        return std::get<OwnedScene::World>(right.actions.front());
+        // Publishing retains recently retired actors at their original draw
+        // ordinals. Select the live owner; the first action can belong to a
+        // previous transition and legitimately have no generated cells.
+        const auto found=std::ranges::find_if(right.actions,[&](const auto &action) {
+            const auto *world=std::get_if<OwnedScene::World>(&action);
+            return world && world->authored && world->object->source.object.instance==instance;
+        });
+        need(found!=right.actions.end(),"published HSE transition retains its authored owner");
+        return std::get<OwnedScene::World>(*found);
     };
     const auto reconstructed=morph_pair(101,3000);
     need(reconstructed.resources && reconstructed.resources->morph,"adjacent art prepared three texture phases");
