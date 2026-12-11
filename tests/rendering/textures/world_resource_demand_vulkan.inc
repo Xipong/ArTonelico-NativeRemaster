@@ -1,10 +1,9 @@
 // Source admission, prefix observation and sampled raster share one immutable
-// resource. Run this same workload against main with strict=false to measure
-// eliminated work; the independent pixel oracle is mandatory in both modes.
+// resource. Verify the Vulkan work and the resulting pixels in the same run.
 namespace pc_material_test {
 enum class DemandSource { rgba,indexed,replacement };
 
-void world_resource_demand(bool strict) {
+void world_resource_demand() {
     using Work=world_resource_probe::Work;
     constexpr auto first_image=at1_tim2_transfer::kNativeSourceBit|0x44454d4100ull;
     unsigned serial=0;
@@ -13,8 +12,8 @@ void world_resource_demand(bool strict) {
             family,phase,static_cast<unsigned long long>(work.images),
             static_cast<unsigned long long>(work.uploads),static_cast<unsigned long long>(work.bytes));
     };
-    const auto require_idle=[&](Work work,const char *message) {
-        if(strict)need(work==Work{},message);
+    const auto require_idle=[](Work work,const char *message) {
+        need(work==Work{},message);
     };
     const auto build=[&](DemandSource kind,Layer layer,unsigned id) {
         auto item=recipe(layer,PSMCT24,id,PSMZ16);
@@ -122,7 +121,7 @@ void world_resource_demand(bool strict) {
         auto changed=build(kind,second,serial+1000);
         const auto newer=admit(changed,kind);
         observe(newer,*target);
-        if(strict)need(probe.work==uploaded,"republication cannot upload a new revision before its reader");
+        need(probe.work==uploaded,"republication cannot upload a new revision before its reader");
         const auto second_pixels=painted(*newer,*target,second,"changed pixels use the new immutable revision");
         need(second_pixels!=first_pixels,"republication must actually change sampled color");
         need(probe.work.uploads==2 && probe.work.bytes==32,"a changed revision uploads exactly once");
@@ -148,7 +147,7 @@ void world_resource_demand(bool strict) {
         at1VkEncoderRelease(encoder);
         need(refused && !world_resource_probe::refuse_upload && probe.work.uploads==0,
              "first use must observe the injected upload failure");
-        if(strict)need(node->material->texture && !node->material->texture->texture && node->material->texture->upload,
+        need(node->material->texture && !node->material->texture->texture && node->material->texture->upload,
                        "failed materialization retains its immutable recipe for retry");
         painted(*node,*target,retry,"retry the same immutable texture after upload refusal");
         need(probe.work.uploads==1 && probe.work.bytes==16,"retry publishes exactly one complete sampled image");

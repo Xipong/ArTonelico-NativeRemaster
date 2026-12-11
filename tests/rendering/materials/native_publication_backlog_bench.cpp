@@ -17,7 +17,7 @@ int main(int argc,char **argv) try {
     const unsigned samples=argc>2 ? std::stoul(argv[2]) : 2000;
     need(backlog && backlog<=4096 && samples && samples<=100000,
          "publication-backlog [retained publications [measured sources]]");
-    need(init(nullptr) && g_pc_scene,"headless source publication initialization");
+    need(init(nullptr),"headless source publication initialization");
     initialize(PSMCT24);
     Layer leaf;leaf.x=8;leaf.w=24;leaf.z=180;
     auto item=recipe(leaf,PSMCT24,0x4241434b);

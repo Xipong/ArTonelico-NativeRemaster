@@ -300,7 +300,7 @@ AT1_LINUX_VULKAN_ROOT=/absolute/path/to/current-sdk \
 AGENT_OBJ_DIR=/absolute/path/to/outside-git-build \
 AT1_VK_VALIDATION=1 LP_NUM_THREADS=4 \
 python3 tests/rendering/presentation/run_native_motion_prefix_vulkan.py \
-  native-source-depth-demand native-source-depth-work source-resize-demand \
+  native-source-depth-demand source-resize-demand \
   native-latest-color-demand native-source-depth-lifetime \
   visual-scene-reuse native-source-sprites native-depth-owner \
   native-source-seed-receipt retained-feedback-prefix world-persistent-source \

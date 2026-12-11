@@ -36,7 +36,7 @@ static void canvas_overwrite_planning() {
     LV.runs.resize(first_run);LV.vertices.resize(first_vertex);LV.setups.resize(first_setup);
 }
 
-void native_canvas_overwrite_pixels(bool strict) {
+void native_canvas_overwrite_pixels() {
     using namespace live;
     constexpr unsigned width=64,height=16,plane=width*height;
     constexpr unsigned background=0x5d17395bu,replaced=0x00315779u,cleared=0x00234567u;
@@ -104,8 +104,8 @@ void native_canvas_overwrite_pixels(bool strict) {
         const bool required=mode!=Case::full;
         std::printf("CANVAS_PHYSICAL_OVERWRITE mode=%u remaining_ink=%u next_physical_clear=%u passes=%u pixels=exact\n",
             unsigned(mode),unsigned(remaining_ink),unsigned(physical_clear),passes);
-        need(!strict || (physical_clear==required && passes==unsigned(required)),
+        need((physical_clear==required && passes==unsigned(required)),
              "only surviving or newly painted Canvas ink requires the following physical clear");
     }
-    if(strict)canvas_overwrite_planning();
+    canvas_overwrite_planning();
 }

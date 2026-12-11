@@ -10,11 +10,11 @@
 #include <time.h>
 
 namespace {
-std::set<At1VkComputePipeline> export_pipelines,legacy_field_resolvers;
+std::set<At1VkComputePipeline> export_pipelines;
 struct Counts {
     unsigned depth{},world_color_copies{};
-    unsigned gathers{},raster_folds{},ordered_passes{},compute_folds{},depth_commits{};
-    unsigned resolved_batches() const {return raster_folds+ordered_passes+compute_folds;}
+    unsigned gathers{},raster_folds{},ordered_passes{};
+    unsigned resolved_batches() const {return raster_folds+ordered_passes;}
 };
 Counts *counting{};
 struct FrameGpuWork {
@@ -32,11 +32,6 @@ bool visible_outlier() { return outlier==Outlier::feedback_floor_visible || outl
 extern "C" At1VkComputePipeline __real_at1VkDeviceCreateComputePipeline(At1VkDevice,const At1VkComputePipelineDescriptor *);
 extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDevice dev,const At1VkComputePipelineDescriptor *desc) {
     auto pipeline=__real_at1VkDeviceCreateComputePipeline(dev,desc);
-    if(pipeline && desc && desc->compute.entryPoint.data) {
-        auto entry=desc->compute.entryPoint;
-        std::string_view name(entry.data,entry.length==AT1_VK_STRLEN ? std::strlen(entry.data) : entry.length);
-        if(name.starts_with("cs_field_resolve"))legacy_field_resolvers.insert(pipeline);
-    }
     if(pipeline && desc && desc->label.data) {
         const auto label=desc->label;
         const std::string_view name(label.data,label.length==AT1_VK_STRLEN ? std::strlen(label.data) : label.length);
@@ -48,16 +43,11 @@ extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDev
 extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkRenderDrawState *,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
 extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
-    // The same harness also builds against the earlier compute-only renderer.
     if(counting && state->setPipeline && state->pipeline) {
-        [&](const auto &gpu) {
-            if constexpr(requires {gpu.field_gather;})counting->gathers+=state->pipeline==gpu.field_gather;
-            if constexpr(requires {gpu.field_gather_d32;})counting->gathers+=state->pipeline==gpu.field_gather_d32;
-            if constexpr(requires {gpu.field_fold;})counting->raster_folds+=state->pipeline==gpu.field_fold;
-            if constexpr(requires {gpu.field_fold_d32;})counting->raster_folds+=state->pipeline==gpu.field_fold_d32;
-            if constexpr(requires {gpu.field_ordered;})counting->ordered_passes+=state->pipeline==gpu.field_ordered;
-            if constexpr(requires {gpu.field_write;})counting->depth_commits+=state->pipeline==gpu.field_write;
-        }(ps2::renderer::gpu::hw::g_gpu);
+        const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+        counting->gathers+=state->pipeline==gpu.field_gather || state->pipeline==gpu.field_gather_d32;
+        counting->raster_folds+=state->pipeline==gpu.field_fold || state->pipeline==gpu.field_fold_d32;
+        counting->ordered_passes+=state->pipeline==gpu.field_ordered;
     }
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,instance);
 }
@@ -70,7 +60,6 @@ extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder enc,const At1VkComputeD
     }
     if(counting)for(std::size_t i=0;i<count;++i) {
         counting->depth+=export_pipelines.contains(work[i].pipeline);
-        counting->compute_folds+=legacy_field_resolvers.contains(work[i].pipeline);
     }
     __real_at1VkEncoderDispatch(enc,work,count,uses,n);
 }
@@ -94,13 +83,11 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder enc,const At1VkT
     observe_copy(dst[0].texture,*size);observe_copy(dst[1].texture,*size);
     __real_at1VkEncoderCopyTexturePair(enc,src,dst,size);
 }
-#ifdef AT1_VK_HAS_TEXTURE_COPY_TRIPLE
 extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
     for(unsigned i=0;i<3;++i)observe_copy(dst[i].texture,*size);
     __real_at1VkEncoderCopyTextureTriple(enc,src,dst,size);
 }
-#endif
 
 namespace ps2::renderer::gpu {
 namespace {
@@ -121,35 +108,6 @@ At1VkSubmissionIndex finish(At1VkEncoder encoder) {
     at1VkEncoderRelease(encoder);
     hw::scene_submitted();
     return submitted;
-}
-
-// Compile the identical scene and readback against both renderer interfaces.
-At1VkEncoder begin_visual_recording(auto device) {
-    if constexpr (requires { at1VkBeginDeferredEncoding(device); })
-        return at1VkBeginDeferredEncoding(device);
-    else
-        return at1VkBeginEncoding(device);
-}
-
-void prepare_publication(auto &scene,At1VkEncoder encoder) {
-    // The same workload is compiled against both sides of the comparison.
-    if constexpr (requires {scene.prepare_source();})scene.prepare_source();
-    else need(scene.prepare_source(encoder),"prepare mixed scene resources");
-}
-
-template<class Paint,class Work>
-SceneDepth &recorded_depth(const scene_api::VisualTarget &target,Work &work) {
-    // Both builds run the same scene and sample order. Only the location of
-    // the exact depth owner differs: it follows the output in the new model.
-    if constexpr(requires(const Paint &paint) { paint.planes; }) {
-        const auto *paint=dynamic_cast<const Paint *>(target.recording.get());
-        need(paint && paint->planes && paint->planes->depth_owner,
-             "sampled image retains its exact depth owner");
-        return *paint->planes->depth_owner;
-    } else {
-        need(bool(work.replay_scratch.planes),"shared replay depth is available");
-        return *work.replay_scratch.planes->depth_owner;
-    }
 }
 
 State field_state() {
@@ -175,7 +133,7 @@ void queue_field(unsigned terrain_x_offset) {
     publish_image({{image_id,0,0},2,2,PSMT8H,indices});
     publish_image({{palette_id,0,0},256,1,PSMCT32,{reinterpret_cast<const std::uint8_t *>(colors.data()),sizeof colors}});
     const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
-    std::array<unsigned,kSetupWords> setup{};make_setup(draw,draw.prim,setup.data());
+    auto setup=compiled_material(draw,draw.prim).setup;
     const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
     need(bool(image),"immutable indexed field image");
     for(unsigned i=0;i<layers;++i) {
@@ -248,10 +206,7 @@ void queue_actors() {
                 for (unsigned j=0;j<effect->count;++j)effect->vertices[j].extra={128,48,92,128};
             } else {
                 source.space=scene_source::WorldSpace::particle;
-                [&]<class Draw>(Draw &draw) {
-                    if constexpr(requires {draw.anchor;})draw.anchor={0,0,200,1};
-                    else draw.source.anchor={0,0,200,1};
-                }(source);
+                source.anchor={0,0,200,1};
                 source.particle.extent_rotation={11,9,.8f,.6f};
                 for (unsigned j=0;j<effect->count;++j)
                     effect->vertices[j].local={corners[j][0] ? 1.f : -1.f,corners[j][1] ? 1.f : -1.f,0,1};
@@ -339,7 +294,7 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
     hw::scene_prepare();
     encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);
     scene->geometry_current=false;
-    prepare_publication(*scene,encoder);
+    scene->prepare_source();
     auto submitted=finish(encoder);
     need(at1VkDevicePoll(g_device,true,&submitted),"complete mixed publication");
     need(std::ranges::count_if(scene->actions,[](const auto &action) {
@@ -395,22 +350,11 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     out.write(pixels.data(),pixels.size());
 }
 
-// The paired benchmark builds this same workload against both renderer revisions.
-template<class Surface>
-bool start_headless(bool (*start)(const Surface *)) {
-    return start(nullptr);
-}
-
-template<class Mode, class... Surface> requires std::is_enum_v<Mode>
-bool start_headless(bool (*start)(Mode, Surface...)) {
-    return start(Mode::primary, Surface{}...);
-}
-
 int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
           unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental,bool captured_field) {
     if (outlier!=Outlier::none && (w!=logical_w || h!=logical_h))
         throw std::runtime_error("outlier requires a 640x448 scene");
-    need(start_headless(init),"initialize native renderer");
+    need(init(nullptr),"initialize native renderer");
     const auto scene=make_scene(w,h,0,captured_field);
     // Successive EE publications can hold the same resource-backed field while
     // World samples move between them. Alternate two such owners at each tick.
@@ -419,10 +363,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     if(alternate_backdrop) {
         next->clear={83,39,121,128};
         next->geometry_current=false;
-        const auto encoder=at1VkBeginEncoding(g_device);
-        prepare_publication(*next,encoder);
-        const auto submitted=finish(encoder);
-        need(at1VkDevicePoll(g_device,true,&submitted),"complete second backdrop publication");
+        next->prepare_source();
     }
     using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
     Texture drawable(nullptr,at1VkTextureRelease);
@@ -441,16 +382,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         drawable.reset(at1VkDeviceCreateTexture(g_device,&desc));
         need(bool(drawable),"create offscreen presentation target");
         const auto fit=native_video::fit(int(drawable_w),int(drawable_h),at1::camera::AspectRatio{int(w),int(h)});
-        // This benchmark is also compiled against historical renderer checkouts.
-        // Adapt only its input ABI, never the production sampling algorithm.
-        [&]<class Params>(Params &p) {
-            const auto flags=native_video::presentation_options(look,true);
-            if constexpr(requires {p.source_width;p.target_width;})
-                p={w,h,unsigned(fit.width),unsigned(fit.height),flags};
-            else {
-                p[0]=w;p[1]=h;p[5]=unsigned(fit.width);p[6]=unsigned(fit.height);p[7]=flags;
-            }
-        }(params);
+        params={w,h,unsigned(fit.width),unsigned(fit.height),native_video::presentation_options(look,true)};
         std::printf("DISPLAY scene=%ux%u viewport=%ux%u drawable=%ux%u format=BGRA8Unorm\n",
                     w,h,unsigned(fit.width),unsigned(fit.height),drawable_w,drawable_h);
     }
@@ -523,66 +455,27 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
             }
         }
         const auto &current=moving_field || changing_roster ? published : ((frame/4)%2 ? next : scene);
-        if(!phase || changing_roster)[&]<class Output>(Output &output) {
-            if constexpr(requires { typename Output::Publication; }) {
-                const typename Output::Publication publication{.target=source,.scene=current};
-                // The benchmark also builds against older revisions.
-                if constexpr(requires { output.publish({},publication); }) output.publish({},publication);
-                else output.publish({},publication,group);
-            } else output.publish(current,source);
-        }(display);
+        if(!phase || changing_roster)
+            display.publish({},VisualSceneOutput::Publication{.target=source,.scene=current});
         Counts counts;counting=&counts;
         const auto start=std::chrono::steady_clock::now();
-        At1VkEncoder encoder{};
-        const auto image=[&]<class Output>(Output &output) {
-            if constexpr(requires { typename Output::SampledImage; }) {
-                const auto reservation=output.reserve({1,completed},group);
-                need(bool(reservation),"reserve moving World output");
-                encoder=begin_visual_recording(g_device);
-                auto image=output.sample(*reservation,{1,completed},time,incremental,encoder,frame+1);
-                need(image.recording.slot && !image.reused,"moving World requires a new raster");
-                return image;
-            } else {
-                const auto reuse=incremental ? output.reuse({1,completed},time) : std::nullopt;
-                auto *slot=reuse ? reuse->slot : output.prepare({1,completed},group);
-                need(slot && !reuse,"moving World requires a new raster");
-                encoder=begin_visual_recording(g_device);
-                if (incremental) output.record(*slot,{1,completed},time,encoder,true);
-                else need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
-                const auto content=[&](const auto &owner) {
-                    if constexpr(requires{owner.recorded_sample(*slot->target,time);})
-                        return owner.recorded_sample(*slot->target,time).content;
-                    else return owner.content_key();
-                }(*current);
-                std::optional<PixelBounds> bounds;
-                if constexpr(requires { output.black_content_bounds(*slot,false,w,h); })
-                    bounds=output.black_content_bounds(*slot,false,w,h);
-                struct LegacyImage {
-                    At1VkDescriptorSet group;
-                    typename Output::Reuse sample;
-                    typename Output::Submission recording;
-                    std::optional<PixelBounds> black_bounds;
-                };
-                return LegacyImage{slot->group,{content,{}},output.submission(*slot,false),bounds};
-            }
-        }(display);
+        const auto reservation=display.reserve({1,completed},group);
+        need(bool(reservation),"reserve moving World output");
+        const auto encoder=at1VkBeginDeferredEncoding(g_device);
+        need(encoder,"allocate mixed scene encoder");
+        const auto image=display.sample(*reservation,{1,completed},time,incremental,encoder,frame+1);
         auto *slot=image.recording.slot;
-        auto &depth=recorded_depth<OwnedScene::TargetPaint>(*slot->target,LV);
+        need(slot && !image.reused,"moving World requires a new raster");
+        auto *planes=visual_target_planes(*slot->target);
+        need(planes && planes->depth_owner,"sampled image retains its exact depth owner");
+        auto &depth=*planes->depth_owner;
         const bool needed_depth_export=depth.integer_pending();
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
         std::optional<PixelBounds> bounds;
         if (drawable) {
             post::write_picture_uniform(params);
             auto content=image.sample.content;
-            // Build this same fixture against revisions before and after the
-            // recorded scene could certify its untouched black background.
-            [&](const auto &image) {
-                if constexpr(requires { encode_picture(encoder,drawable.get(),picture,params,image,content); }) {
-                    encode_picture(encoder,drawable.get(),picture,params,image,content);
-                } else if constexpr(requires { encode_picture(encoder,drawable.get(),picture,params,image.group,content,image.black_bounds); })
-                    encode_picture(encoder,drawable.get(),picture,params,image.group,content,image.black_bounds);
-                else encode_picture(encoder,drawable.get(),picture,params,image.group,content);
-            }(image);
+            encode_picture(encoder,drawable.get(),picture,params,image,content);
             bounds=image.black_bounds;
         }
         const auto recorded=std::chrono::steady_clock::now();
@@ -600,9 +493,9 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         if ((moving_field || changing_roster) && frame>=warmup && frame<warmup+samples)
             std::printf("FULL %u %.6f\n",phase,total);
         if(frame>=warmup && frame<warmup+samples) {
-            std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u gathers=%u raster_folds=%u ordered_passes=%u compute_folds=%u depth_commits=%u\n",
+            std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u gathers=%u raster_folds=%u ordered_passes=%u\n",
                         phase,elapsed,counts.depth,counts.resolved_batches(),counts.world_color_copies,
-                        counts.gathers,counts.raster_folds,counts.ordered_passes,counts.compute_folds,counts.depth_commits);
+                        counts.gathers,counts.raster_folds,counts.ordered_passes);
             std::printf("WORK %u copied_texels=%llu compute_groups=%llu\n",phase,
                         static_cast<unsigned long long>(whole_frame.copied_texels),
                         static_cast<unsigned long long>(whole_frame.compute_groups));

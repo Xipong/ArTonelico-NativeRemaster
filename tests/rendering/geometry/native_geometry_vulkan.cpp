@@ -400,7 +400,6 @@ int run(const char *folder) {
     g_options.widescreen=true;need(init(nullptr),"headless Vulkan init");
     auto info=AT1_VK_DEVICE_INFO_INIT;need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" Vulkan"<<'\n';
-    need(g_pc_scene,"production native HW init");
     const ::at1::camera::AspectRatio aspects[]={{4,3},{16,10},{16,9},{21,9},{4,3}};
     unsigned index=0;
     for(const auto aspect:aspects) {

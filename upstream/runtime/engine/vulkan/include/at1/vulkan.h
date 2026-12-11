@@ -1046,7 +1046,6 @@ void at1VkEncoderCopyTextureToTexture(At1VkEncoder commandEncoder, At1VkTexelCop
 /* Two independent scene planes from the same raster frontier, with one copy extent. */
 void at1VkEncoderCopyTexturePair(At1VkEncoder encoder, At1VkTexelCopyTextureInfo const sources[2], At1VkTexelCopyTextureInfo const destinations[2], At1VkExtent3D const * size);
 /* Three independent scene attachments at a single capture or restore frontier. */
-#define AT1_VK_HAS_TEXTURE_COPY_TRIPLE 1
 void at1VkEncoderCopyTextureTriple(At1VkEncoder encoder, At1VkTexelCopyTextureInfo const sources[3], At1VkTexelCopyTextureInfo const destinations[3], At1VkExtent3D const * size);
 /* Take ownership of queued device uploads before transferring this encoder to
  * a submit worker. The captured prefix precedes this command list. Later
