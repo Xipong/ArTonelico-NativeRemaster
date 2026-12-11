@@ -110,7 +110,135 @@ void report(const char *name,const BattleGpuWork &work) {
         static_cast<unsigned long long>(work.attachment_copy_bytes));
 }
 
+void rgb24_color(bool strict) {
+    initialize(PSMCT24,w,h,PSMZ16S);
+    constexpr unsigned rgb=0x00125476u,prior_z=17;
+    for(unsigned mode=0;mode<3;++mode) {
+        const bool captured=mode==1,sibling=mode==2;
+        auto bank=make_gen(w,h,w,h),other=make_gen(w,h,w,h,false);
+        bank->x_scale=.5f;other->depth_owner=bank->depth_owner;other->depth=bank->depth;
+        auto empty=output::scene(w,h);empty->projection=.5f;
+        auto producer=recipe(2);
+        auto words=std::make_shared<const std::vector<unsigned>>(pixels,rgb);
+        const auto image=output::ink(w,h,rgb);
+        SceneColorRead held;
+        held.color=image->texture;held.owner=image;held.resource=1;held.generation=1;
+        held.width=held.logical_w=w;held.height=held.logical_h=h;held.scale=1;
+        const auto raster=std::make_shared<CapturedSceneColor>(held);
+        auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,*bank,poison,prior_z);submit(encoder);fence();
+        const auto defer=[&] {
+            bank->defer_visual(empty);
+            if(sibling)other->defer_visual(producer);
+        };
+        const auto queue=[&] {
+            auto &op=push_op(LOp::SurfaceRgb24,bank.get());
+            op.surface_layout.logical_w=w;op.surface_layout.logical_h=h;
+            op.surface_layout.color=true;op.surface_layout.depth=false;
+            if(captured)op.rgb24_raster=raster;
+            else op.rgb24=words;
+        };
+        const auto observe=[&](BattleGpuWork &work) {
+            queue();hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
+            {output::Measure measure;need(hw::scene_encode(encoder,~0u),"encode RGB-only source import");work=measure.work;}
+            return read_exact_planes(encoder,*bank,w,h);
+        };
+        const auto check_color=[&](const Pixels &actual,unsigned imported=0x00125476u) {
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                const bool inside=captured || (x>=w/4 && x<3*w/4);
+                need(actual.color[y*w+x]==(inside ? 0x5d000000u|imported : 0x5d392715u),
+                     "RGB-only import lost the clear's alpha or pixels outside its projected chart");
+            }
+        };
+        defer();BattleGpuWork first;
+        const auto imported=observe(first);check_color(imported);
+        if(strict)need(first.passes==1 && first.direct_draws==1 &&
+            std::ranges::all_of(imported.exact,[](auto value){return value==prior_z;}) &&
+            std::ranges::all_of(imported.depth,[](auto value){return value==prior_z*depth_unit;}),
+            "RGB24 import executed an unread clear recipe or changed shared Z");
+        report(captured ? "captured-rgb-with-pending-depth" : sibling ?
+            "rgb24-with-sibling-pending-depth" : "rgb24-with-empty-pending-depth",first);
+
+        // A new logical clear can leave exactly the same physical RGB image.
+        // Its independently pending Z is neither a color invalidation nor a read.
+        if(!captured) {
+            defer();BattleGpuWork repeated;
+            const auto reused=observe(repeated);check_color(reused);
+            if(strict)need(!repeated.passes && !repeated.direct_draws && reused.exact==imported.exact &&
+                reused.depth==imported.depth,"equal RGB24 pixels acquired a false dependency on pending Z");
+            report("rgb24-repeat-with-pending-depth",repeated);
+        }
+        if(mode==0) {
+            encoder=at1VkBeginEncoding(g_device);rejected_source_clear=encoder;
+            rejected_source_clear_integer=bank->depth_owner->integer;
+            const auto attempts=rejected_source_clear_count;
+            bool refused=false;
+            try {materialize_shared_depth(encoder,*bank->depth_owner);}
+            catch(const std::runtime_error &error) {
+                refused=std::string_view(error.what())=="Cannot clear pending source depth";
+            }
+            rejected_source_clear=nullptr;rejected_source_clear_integer=nullptr;
+            at1VkEncoderRelease(encoder);hw::scene_submitted();
+            need(refused && rejected_source_clear_count==attempts+1,"refuse exactly the pending depth-only clear");
+        }
+        encoder=at1VkBeginEncoding(g_device);
+        At1VkResourceCounts before{},after{};BattleGpuWork late;
+        at1VkGetResourceCounts(g_device,&before);
+        {output::Measure measure;materialize_shared_depth(encoder,*bank->depth_owner);late=measure.work;}
+        at1VkGetResourceCounts(g_device,&after);
+        const auto depth=read_exact_planes(encoder,*bank,w,h);check_color(depth);
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            const auto at=y*w+x,z=sibling ? raw(2,x,y) : 0;
+            need(depth.exact[at]==z && depth.depth[at]==z*depth_unit,
+                 "RGB24 replacement lost the still-unread depth recipe");
+        }
+        if(strict && !sibling)need(before.textures==after.textures && late.passes==1 && !late.direct_draws,
+            "an empty depth consumer allocated a private color image or drew color-dependent geometry");
+        report(sibling ? "late-depth-after-rgb24" : "empty-depth-after-rgb24",late);
+
+        if(!captured) {
+            // An actual color writer invalidates the reuse receipt, even if
+            // the next logical clear and RGB publication are equal again.
+            auto &write=push_op(LOp::Draw,bank.get());
+            write.clear_color=write.surface_layout.color=true;write.clear_rgba=poison;
+            hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
+            need(hw::scene_encode(encoder,~0u),"overwrite the physical RGB24 destination");submit(encoder);fence();
+            defer();BattleGpuWork rewritten;
+            const auto updated=observe(rewritten);check_color(updated);
+            if(strict)need(rewritten.passes==1 && rewritten.direct_draws==1,
+                "an actual color write retained an obsolete RGB24 reuse receipt");
+            report("rgb24-after-physical-color-write",rewritten);
+        }
+        if(mode==0) {
+            constexpr unsigned changed=0x00614325u;
+            words=std::make_shared<const std::vector<unsigned>>(pixels,changed);
+            defer();queue();hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
+            rejected_source_rgb=encoder;rejected_source_rgb_attachment=bank->color;
+            const auto attempts=rejected_source_rgb_count;
+            bool refused=false;
+            try {hw::scene_encode(encoder,~0u);}
+            catch(const std::runtime_error &error) {
+                refused=std::string_view(error.what())=="Cannot begin native RGB surface update";
+            }
+            rejected_source_rgb=nullptr;rejected_source_rgb_attachment=nullptr;
+            at1VkEncoderRelease(encoder);hw::scene_submitted();
+            need(refused && rejected_source_rgb_count==attempts+1,"refuse exactly the RGB-only source pass");
+            BattleGpuWork retried;
+            const auto recovered=observe(retried);check_color(recovered,changed);
+            if(strict)need(retried.passes==1 && retried.direct_draws==1,
+                "a refused RGB24 pass published a reuse receipt before writing its pixels");
+            encoder=at1VkBeginEncoding(g_device);materialize_shared_depth(encoder,*bank->depth_owner);
+            const auto final=read_exact_planes(encoder,*bank,w,h);check_color(final,changed);
+            need(std::ranges::all_of(final.exact,[](auto value){return value==0;}) &&
+                 std::ranges::all_of(final.depth,[](auto value){return value==0.f;}),
+                 "a refused RGB24 pass lost the pending empty depth recipe");
+        }
+    }
+    std::puts("PASS RGB24 source demand: independent color clear, exact reuse, physical invalidation and refused-pass retry");
+}
+
 void latest_color(bool strict) {
+    rgb24_color(strict);
     initialize(PSMCT24,w,h,PSMZ16S);
     const auto source=recipe(0),unrelated=recipe(1);
     const auto shown=output::target(w,h),other=output::target(w,h);

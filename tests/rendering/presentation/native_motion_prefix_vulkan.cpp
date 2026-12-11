@@ -49,6 +49,9 @@ At1VkEncoder rejected_source_clear{};
 At1VkTexture rejected_source_clear_attachment{};
 At1VkTexture rejected_source_clear_integer{};
 unsigned rejected_source_clear_count{};
+At1VkEncoder rejected_source_rgb{};
+At1VkTexture rejected_source_rgb_attachment{};
+unsigned rejected_source_rgb_count{};
 bool pc_track_materials{};
 bool check_unlit_triangles{},reference_unlit_triangles{};
 std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
@@ -529,6 +532,12 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
+    if (encoder==rejected_source_rgb && desc && desc->colorAttachmentCount==1 &&
+        desc->colorAttachments[0].view==rejected_source_rgb_attachment && !desc->depthStencilAttachment) {
+        rejected_source_rgb=nullptr;
+        ++rejected_source_rgb_count;
+        return nullptr;
+    }
     if (encoder==rejected_source_clear && desc && desc->colorAttachmentCount &&
         (desc->colorAttachments[0].view==rejected_source_clear_attachment ||
          (desc->colorAttachmentCount==1 && desc->colorAttachments[0].view==rejected_source_clear_integer)) &&
