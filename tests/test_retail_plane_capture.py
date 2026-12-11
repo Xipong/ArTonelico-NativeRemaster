@@ -1,5 +1,6 @@
 """Guard the opt-in QA hooks and require a physical integer depth payload."""
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import struct
@@ -10,8 +11,46 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from build import PLANE_OWNERS, PLANE_PATCH, install_qa_patch
+from build import PLANE_OWNERS, PLANE_PATCH, install_qa_patch, renderer_archive
 from plane_hashes import inspect
+
+
+class RetailRendererArchive(unittest.TestCase):
+    def test_static_only_and_supplied_sdk(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / 'tools').mkdir()
+            for name in ('build_vulkan.py', 'build_workspace.py'):
+                shutil.copyfile(ROOT / 'tools' / name, tree / 'tools' / name)
+            crate = tree / 'upstream/runtime/engine/vulkan'
+            crate.mkdir(parents=True)
+            lock = crate / 'Cargo.lock'
+            lock.write_bytes(b'lock')
+            cache = tree / 'cache'
+            archive = cache / 'release/libat1_vulkan.a'
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(b'production')
+            with patch.object(subprocess, 'run') as cargo:
+                static, receipt = renderer_archive(tree, None, cache, 2)
+                command = cargo.call_args.args[0]
+                self.assertEqual(command[1:5], ['rustc', '--lib', '--crate-type', 'staticlib'])
+                self.assertNotIn('shader-fixtures', command)
+                self.assertEqual(static.read_bytes(), b'production')
+                sdk = tree / 'sdk'
+                (sdk / 'lib').mkdir(parents=True)
+                supplied = sdk / 'lib' / archive.name
+                shutil.copyfile(static, supplied)
+                (sdk / 'build-receipt.json').write_text(json.dumps(receipt))
+                self.assertEqual(renderer_archive(tree, sdk, cache, 2), (supplied, receipt))
+                supplied.write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'library differs'):
+                    renderer_archive(tree, sdk, cache, 2)
+                lock.write_bytes(b'new inputs')
+                with self.assertRaisesRegex(ValueError, 'selected revision'):
+                    renderer_archive(tree, sdk, cache, 2)
+                cargo.assert_called_once()
 
 
 class RetailPlaneCapture(unittest.TestCase):
@@ -31,7 +70,7 @@ class RetailPlaneCapture(unittest.TestCase):
             self.assertEqual((tree / PLANE_OWNERS[0]).read_bytes(), (ROOT / PLANE_OWNERS[0]).read_bytes())
             encoder.write_text(original)
             install_qa_patch(tree, PLANE_PATCH)
-            self.assertIn('source.omit_raw=!read_physical_planes', encoder.read_text())
+            self.assertIn('if(read_physical_planes) sources[index].omit_raw=false;', encoder.read_text())
             self.assertIn('gpu::surface_state(s,true);', (tree / PLANE_OWNERS[1]).read_text())
 
     def test_physical_depth_must_be_present_once_per_shared_allocation(self):
