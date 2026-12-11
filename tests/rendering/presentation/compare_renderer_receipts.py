@@ -37,8 +37,14 @@ def main():
     p.add_argument('--dense-batches', type=int, default=8)
     p.add_argument('--dense-warmup', type=int, default=2)
     p.add_argument('--dense-instances', type=int, default=128)
+    p.add_argument('--cpu-affinity', help='comma-separated CPUs inherited by every measured process')
     p.add_argument('--case', choices=('rigid-cycle', 'rigid-stream', 'dense'), action='append')
     args = p.parse_args()
+    if args.cpu_affinity:
+        selected = {int(cpu) for cpu in args.cpu_affinity.split(',')}
+        if not selected or not selected <= os.sched_getaffinity(0):
+            p.error('cpu-affinity must select available CPUs')
+        os.sched_setaffinity(0, selected)
     binaries = json.loads(args.binaries.read_text())
     sides = list(binaries)
     assert 2 <= len(sides) <= 3
@@ -48,6 +54,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AT1_', 'PS2_'))}
     env.update(AT1_TEST_SOFTWARE_ADAPTER='1', LP_NUM_THREADS='4', PS2_TILE_THREAD='0')
     report = dict(scope='Source publication through Vulkan completion on llvmpipe; no game simulation or WSI.',
+                  cpu_affinity=sorted(os.sched_getaffinity(0)), lp_num_threads=4,
                   clocks=dict(rigid_process_cpu='CLOCK_PROCESS_CPUTIME_ID through fence; includes driver workers; excludes initialization, pixel checks and warmup',
                               whole_child_cpu='RUSAGE_CHILDREN user+system delta, serial isolated child; includes initialization, pixel checks, warmup and teardown',
                               dense_completion='four-frame source publication/submit batch through completion fence'),
