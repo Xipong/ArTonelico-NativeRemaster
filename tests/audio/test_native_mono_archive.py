@@ -46,7 +46,7 @@ def test_stalled_archive_preserves_music_refills(tmp_path, native_mono_fixture):
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
-def test_released_music_chunk_refills_without_another_mixer_poll(tmp_path, native_mono_fixture):
+def windowed_music(tmp_path):
     # Put two 4096-frame chunks on opposite sides of the reader's 64 KiB
     # window. Looping back makes the third refill observable at the file.
     frames = 8192
@@ -59,7 +59,17 @@ def test_released_music_chunk_refills_without_another_mixer_poll(tmp_path, nativ
     struct.pack_into('>IIIII', track, 36, 1, 0, first, frames, len(track))
     track[first - 6:first] = b'(c)CRI'
     (tmp_path / 'music.adx').write_bytes(track)
+
+
+def test_released_music_chunk_refills_without_another_mixer_poll(tmp_path, native_mono_fixture):
+    windowed_music(tmp_path)
     subprocess.run([native_mono_fixture, '--music-refill', tmp_path], check=True, timeout=30,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_replaced_music_does_not_finish_abandoned_refills(tmp_path, native_mono_fixture):
+    windowed_music(tmp_path)
+    subprocess.run([native_mono_fixture, '--replace-music-read', tmp_path], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
