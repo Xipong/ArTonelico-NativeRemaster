@@ -40,14 +40,15 @@ public:
         }
         if(!mount || !current) {interrupt();return {};}
         // Consecutive consumers of one packed root are not scene transitions.
-        if(current==last_)return {};
-        if(older_ && last_) {
-            auto &edge=edges_[slot(older_,last_)];
-            if(edge.first!=older_ || edge.second!=last_ || edge.next!=current)
-                edge={older_,last_,current,1};
-            else if(edge.confidence<2)++edge.confidence;
+        if(current!=last_) {
+            if(older_ && last_) {
+                auto &edge=edges_[slot(older_,last_)];
+                if(edge.first!=older_ || edge.second!=last_ || edge.next!=current)
+                    edge={older_,last_,current,1};
+                else if(edge.confidence<2)++edge.confidence;
+            }
+            older_=last_;last_=current;
         }
-        older_=last_;last_=current;
         const auto next=predict(older_,last_);
         if(!next || next==current || next==older_)return {};
         const auto after=predict(current,next);

@@ -33,7 +33,7 @@ int main() try {
         const auto predicted=history.observe(1,b);
         check(predicted[0]==c && predicted[1]==d,
               "repeated route did not prepare the next two resources");
-        check(!history.observe(1,b)[0],"same packed root trained a false transition");
+        check(history.observe(1,b)==predicted,"same packed root changed the pending plan");
         history.observe(1,other); // contradict the old route
         history.interrupt();
         history.observe(1,a);

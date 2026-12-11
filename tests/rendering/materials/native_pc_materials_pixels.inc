@@ -447,6 +447,37 @@ void indirect_pixels(bool counted) {
     run(false);
     run(true);
     run(false,true);
+
+    // Independent visibility classes share one ordered output. A fixed
+    // homogeneous mesh must not enter compute just because an adjacent
+    // affine mesh needs visibility. Overlap makes any reordering observable.
+    initialize(PSMCT24);
+    g_gpu.world_indirect_count=counted;
+    Layer layer;layer.x=4;layer.y=4;layer.w=24;layer.h=24;layer.z=100;
+    layer.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5103ull;
+    layer.texels.fill(0x40735129u);layer.blend=Blend::over;
+    auto dynamic=recipe(layer,PSMCT24,11);
+    auto fixed=recipe(layer,PSMCT24,12);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*fixed.source.geometry);
+    for(auto &vertex:mesh->vertices | std::views::take(mesh->count))
+        for(float &value:vertex.local)value*=2.0f;
+    fixed.source.geometry=std::move(mesh);
+    std::vector<Layer> mixed;
+    for(unsigned i=0;i<6;++i) {
+        auto item=i%2 ? fixed : dynamic;
+        item.source.instance=20+i;
+        item.source.model[3]={i==2 ? offscreen_x : float(i*2),0,float(i*5),1};
+        mixed.push_back(translated(item.layer,item.source.model[3]));
+        queue(item);
+    }
+    world_compute_dispatches=world_compact_dispatches=0;
+    measure_world=true;
+    const auto encoder=encode();
+    measure_world=false;
+    need(world_compute_dispatches==1 && world_compact_dispatches==0,
+         "only the dynamic visibility block dispatches compute");
+    oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),mixed,PSMCT24,
+         "mixed fixed and dynamic rosters preserve ordered pixels and depth",3);
     std::printf("PASS World %s indirect preserves ordered color/depth and the surviving instances.\n",
         counted ? "counted" : "fixed-length");
 }
