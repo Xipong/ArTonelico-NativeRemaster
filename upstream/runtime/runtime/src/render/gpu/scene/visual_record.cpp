@@ -301,7 +301,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (world_prefix.restore) {
         // Screen receipts are structural. World still samples its ordinary
         // visibility, camera and content below, skipping only the raster work.
-        first=world_prefix.key->screen.size();
+        first=world_prefix.key->leading_screen;
         initial=world_prefix.restore.get();
         // Restored pixels extend beyond the bounds of remaining writers.
         content_bounds.reset();
@@ -330,7 +330,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         suffix=geometry->screen_writes;
     } else if (!physical && (cache_prefix || world_prefix.key)) {
         suffix=Box{};
-        auto n=cache_prefix ? geometry->prefix_draws : world_prefix.key->screen.size();
+        auto n=cache_prefix ? geometry->prefix_draws : world_prefix.key->screen_count;
         for (const auto &action:actions.subspan(suffix_begin)) {
             if (std::holds_alternative<Authored>(action)) { suffix.reset();break; }
             if (std::holds_alternative<Draw>(action)) {
@@ -719,6 +719,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             room_background=captured->planes;
         }
     };
+    std::size_t prefix_world_index=0;
     first+=folded_draws;n+=folded_draws;
     for (std::size_t i=first;i<actions.size();++i) try {
         while (!sprite_spans.empty() && sprite_spans.front().end<=i) sprite_spans=sprite_spans.subspan(1);
@@ -833,7 +834,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 continue;
             }
             const auto &node=world->resource_at(game_time_ns,authored_samples);
-            const auto index=world_prefix.key ? i-world_prefix.key->screen.size() : 0;
+            const auto index=prefix_world_index++;
             const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
                 ? &world_prefix.samples[index] : nullptr;
             const auto sample=saved ? saved->sample() : sample_world(worlds->pose,*world,node,game_time_ns,bool(physical));
@@ -873,6 +874,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     field_samples_in_use)) throw std::runtime_error("Cannot record World instance");
             continue;
         }
+        // Screen operands in the restored ordered prefix contribute no new
+        // raster work. Advance their geometry ordinal for the live suffix.
+        if(world_prefix.restore && i<world_prefix.key->end()) {++n;continue;}
         // When one opaque sprite supplies every destination sample of the next
         // layer, both colors can be read directly from their immutable images.
         // Limit fusion to complete matching patches without any intervening capture.

@@ -167,10 +167,19 @@ struct PhysicalPrefixKey {
         }
     };
     PhysicalPaintBase base;
-    std::vector<Screen> screen;
-    std::vector<PhysicalWorldOperand> world;
-    bool operator==(const PhysicalPrefixKey &) const =default;
-    std::size_t end() const {return screen.size()+world.size();}
+    // The dependency frontier is an ordered stream, not a World-only batch.
+    // Immutable Screen draws may lie between World runs; no command is moved.
+    using Operand=std::variant<Screen,PhysicalWorldOperand>;
+    std::vector<Operand> actions;
+    std::size_t leading_screen{},screen_count{};
+    std::size_t end() const {return actions.size();}
+    void finish() {
+        // Only capture after World. Screen batching may consume multiple
+        // adjacent Draws in one iteration and cannot cross this boundary.
+        while(actions.size()>leading_screen && std::holds_alternative<Screen>(actions.back()))
+            actions.pop_back();
+        screen_count=std::ranges::count_if(actions,[](const Operand &op){return std::holds_alternative<Screen>(op);});
+    }
 };
 
 struct PhysicalPrefixCache {
@@ -206,106 +215,127 @@ struct PhysicalPrefixCache {
         constexpr unsigned minimum_worlds=8;
         if (scene.actions.size()<minimum_worlds || std::uint64_t(scene.width)*scene.height*12>(128ull<<20))
             return {};
-        auto it=scene.actions.begin();
-        while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::Draw>(*it))++it;
-        const auto first_world=it;
-        while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::World>(*it))++it;
-        if (it-first_world<minimum_worlds || first_world-scene.actions.begin()>16)return {};
-        const auto &opening=std::get<OwnedScene::World>(*first_world);
-        if (!opening.object)return {};
-        const auto kind=opening->source.object.source.kind;
+        const auto actions=std::span(scene.actions);
+        std::size_t first_world=0;
+        while(first_world<actions.size() && std::holds_alternative<OwnedScene::Draw>(actions[first_world]))++first_world;
+        if(first_world==actions.size() || first_world>16)return {};
+        const auto *opening=std::get_if<OwnedScene::World>(&actions[first_world]);
+        if(!opening || !opening->object)return {};
+        const auto kind=(*opening)->source.object.source.kind;
         const bool room=kind==scene_source::qmap_rectangle || kind==scene_source::qmap_quad;
-        if (visual && !room && !opening->source.object.program)return {};
+        if (visual && !room && !(*opening)->source.object.program)return {};
+
+        // Stop at any external/dynamic dependency. A prefix may include
+        // separated World runs, but bound the retained Screen operands.
+        std::size_t last_world=first_world,world_count=0,screen_count=first_world;
+        for(std::size_t i=first_world;i<actions.size();++i) {
+            if(std::holds_alternative<OwnedScene::World>(actions[i])) {
+                ++world_count;last_world=i+1;
+            } else if(std::holds_alternative<OwnedScene::Draw>(actions[i])) {
+                if(++screen_count>64)break;
+            } else break;
+        }
+        if(world_count<minimum_worlds)return {};
         std::vector<PrefixWorldSample> samples;
         auto key=std::make_shared<PhysicalPrefixKey>();
-        key->base=physical_paint_base(scene);
+        key->base=physical_paint_base(scene);key->leading_screen=first_world;
         const auto raster=std::span(scene.raster_vertices());
-        for (auto action=scene.actions.begin();action!=first_world;++action) {
-            const auto &draw=std::get<OwnedScene::Draw>(*action);
+        using Operand=PhysicalPrefixKey::Operand;
+        using Screen=PhysicalPrefixKey::Screen;
+        const auto screen=[&](const OwnedScene::Draw &draw)->std::optional<Operand> {
             const auto &setup=scene.setup_for(draw);
-            if (draw.self_source || draw.run.look.reads_fork_alpha || ((setup[0]&2u) && !draw.texture))return {};
+            // Live source-bank reads are not immutable texture leases.
+            if(draw.self_source || draw.source || draw.run.look.reads_fork_alpha ||
+                ((setup[0]&2u) && !draw.texture))return {};
             const auto vertices=raster.subspan(draw.run.first_vertex,draw.run.vertices);
             OwnedScene::RasterSetup words;
             std::ranges::copy(setup,words.begin());
-            key->screen.push_back({draw,words,{vertices.begin(),vertices.end()}});
+            return Operand{Screen{draw,words,{vertices.begin(),vertices.end()}}};
+        };
+        for(std::size_t i=0;i<first_world;++i) {
+            auto operand=screen(std::get<OwnedScene::Draw>(actions[i]));
+            if(!operand)return {};
+            key->actions.push_back(std::move(*operand));
         }
         const auto same_start=[&](const Key &old) {
-            return old && key->base==old->base && key->screen==old->screen;
+            return old && key->base==old->base && old->leading_screen==first_world &&
+                std::ranges::equal(std::span(key->actions).first(first_world),
+                                   std::span(old->actions).first(first_world));
         };
-        // Both recorders run the same tape into RGBA8, R32Uint and D32. The
-        // authored surface formats belong to each draw's material. Only a
-        // submitted three-plane capture can be consumed by the other recorder.
+        // Both recorders run the same tape into RGBA8, R32Uint and D32. Only
+        // a submitted capture can be consumed by the other recorder.
         const auto ready=[&](const PhysicalPrefixCache &cache) -> CaptureLease {
             auto captured=std::atomic_load_explicit(&cache.published,std::memory_order_acquire);
-            if (captured && captured->submitted->load(std::memory_order_acquire) && same_start(captured->key))
+            if(captured && captured->submitted->load(std::memory_order_acquire) && same_start(captured->key))
                 return captured;
             return {};
         };
         auto cached=ready(*this);
-        if (!cached)cached=ready(other);
-        const auto full_size=std::size_t(it-first_world);
+        if(!cached)cached=ready(other);
         const bool comparable=same_start(previous);
-        const auto opening_size=comparable ? minimum_worlds : full_size;
         const bool authored_samples=!visual || scene.authored_only();
-        // Observation-only probes cannot yield a replay plan. Only retain a
-        // sampled pose when this draw could supply a restored or new capture.
         auto *capture_samples=room && (cached || (comparable && !previous_probe)) ? &samples : nullptr;
-        if (!cached)key->world.reserve(opening_size);
+        if(!cached)key->actions.reserve(comparable ? first_world+minimum_worlds : last_world);
         OwnedScene::WorldPose pose;
-        std::size_t restored=0;
-        for (auto action=first_world;action!=it;++action) {
-            const auto index=std::size_t(action-first_world);
+        std::size_t restored=first_world,seen_worlds=0;
+        const auto leave_cached=[&] {
+            key->actions.insert(key->actions.end(),cached->key->actions.begin()+first_world,
+                                cached->key->actions.begin()+restored);
+            cached.reset();
+        };
+        for(std::size_t i=first_world;i<last_world;++i) {
+            std::optional<Operand> operand;
             const auto &prior=cached ? cached->key : previous;
-            const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
-            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,
-                room_outside,value,capture_samples,!visual,authored_samples);
-            if (!operand)break;
-            if(cached && cached->key->world[index]==*operand) {
-                if(++restored==cached->key->world.size()) {
+            const bool world=std::holds_alternative<OwnedScene::World>(actions[i]);
+            if(world) {
+                ++seen_worlds;
+                const auto *value=prior && i<prior->end() ? std::get_if<PhysicalWorldOperand>(&prior->actions[i]) : nullptr;
+                if(auto sampled=physical_world_operand(pose,std::get<OwnedScene::World>(actions[i]),target,time,
+                    room_outside,value,capture_samples,!visual,authored_samples))
+                    operand=Operand{std::move(*sampled)};
+            } else operand=screen(std::get<OwnedScene::Draw>(actions[i]));
+            if(!operand)break;
+            if(cached && cached->key->actions[i]==*operand) {
+                restored=i+1;
+                if(restored==cached->key->end()) {
                     ++restores;
                     return {cached->key,cached->planes,false,std::move(samples)};
                 }
                 continue;
             }
-            if(cached) {
-                key->world.reserve(index<minimum_worlds ? opening_size : full_size);
-                key->world.assign(cached->key->world.begin(),cached->key->world.begin()+index);
-                cached=nullptr;
-            }
-            key->world.push_back(std::move(*operand));
-            // When the opening itself moves, no suffix could form a useful
-            // prefix. Recheck only the minimum opening on the next frame.
-            if (key->world.size()==minimum_worlds && comparable) {
-                if (!std::ranges::equal(key->world,std::span(previous->world).first(minimum_worlds))) {
-                    previous=std::move(key);
-                    previous_probe=true;
-                    return {};
+            if(cached)leave_cached();
+            key->actions.push_back(std::move(*operand));
+            // The first eight World draws are still a bounded opening probe.
+            // If that opening moves, don't inspect the remaining suffix.
+            if(world && seen_worlds==minimum_worlds && comparable) {
+                if(previous->end()<key->end() ||
+                   !std::ranges::equal(key->actions,std::span(previous->actions).first(key->end()))) {
+                    key->finish();previous=std::move(key);previous_probe=true;return {};
                 }
-                key->world.reserve(full_size);
+                key->actions.reserve(last_world);
             }
         }
-        if(cached) {
-            // The new tape ended before the cached prefix did. Only the
-            // comparable leading operands can become a shorter capture.
-            key->world.assign(cached->key->world.begin(),cached->key->world.begin()+restored);
-        }
-        if(key->world.size()<minimum_worlds)return {};
-        // A stable opening after a moving spell gets one complete observation
-        // before capture, so recovery can retain the entire room.
+        if(cached)leave_cached();
+        key->finish();
+        const auto worlds=key->end()-key->screen_count;
+        if(worlds<minimum_worlds)return {};
         if(comparable && !previous_probe) {
-            const auto common=std::ranges::mismatch(previous->world,key->world);
-            const auto matched=std::size_t(common.in2-key->world.begin());
-            const auto visible=std::span(key->world).first(matched);
-            // Clipped members and fully faded native materials submit no
-            // raster work. Restoring whole attachments would only add copies.
-            const auto draws=[](const auto &op) {
-                return op.mesh && (!op.recipe.hardware() || op.recipe.pass_count!=0);
+            const auto common=std::ranges::mismatch(previous->actions,key->actions);
+            key->actions.resize(std::size_t(common.in2-key->actions.begin()));
+            key->finish();
+            // Count real World draws, not culled entries or Screen gaps.
+            const auto draws=[](const Operand &operand) {
+                const auto *op=std::get_if<PhysicalWorldOperand>(&operand);
+                return op && op->mesh && (!op->recipe.hardware() || op->recipe.pass_count!=0);
             };
-            if(matched>=minimum_worlds && std::ranges::count_if(visible,draws)>=minimum_worlds) {
-                key->world.resize(matched);
+            if(std::ranges::count_if(key->actions,draws)>=minimum_worlds) {
                 previous=key;
                 return {std::move(key),{},true,std::move(samples)};
             }
+            // A short common prefix is not a useful candidate. Keep the
+            // complete observation for recovery on the next stable frame.
+            // Reconstructing it would repeat sampling, so probe afresh.
+            previous.reset();previous_probe=false;return {};
         }
         previous=std::move(key);
         previous_probe=false;
