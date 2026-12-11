@@ -939,7 +939,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 motion_mark_written(op);
                 motion_begin_native(g,op);
                 if (op.overwrite_canvas_bank) {
-                    g.depth_owner->pending_writer=nullptr;
                     // The CT24 writer covers the physical bank and both depth planes.
                     // A discrete scanout can retain that bank after the tape is replaced.
                     const auto &rgba=*op.motion_clear;
@@ -956,6 +955,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (!pass) throw std::runtime_error("Cannot store uniform masked source clear");
                     at1VkRenderPassEnd(pass);
                     g.depth_owner->native_clear();
+                    g.depth_owner->pending_writer=nullptr;
                     g.motion->native->source_depth_initialized=true;
                     g.backdrop_pixels={};
                     g.depth_owner->backdrop_depth_clear=true;
@@ -1047,9 +1047,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // A drawless color clear has no depth consumer. Binding either
             // depth plane would add a load/store and synchronize unrelated Z.
             const bool color_only_clear=!run_count && op.clear_color && !op.clear && !op.clear_depth;
+            const bool replaces_depth=op.clear || op.clear_depth;
             if (g.depth_owner && !color_only_clear)g.depth_owner->backdrop_depth_clear=false;
-            if (g.depth_owner && (op.clear || op.clear_depth))g.depth_owner->pending_writer=nullptr;
-            if (g.depth_owner && g.depth_owner->pending_writer) {
+            if (g.depth_owner && !replaces_depth && g.depth_owner->pending_writer) {
                 const auto uses_depth=[&](const LOp *draw) {
                     if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
                     const auto runs=std::span(LV.runs).subspan(draw->run_first,draw->run_count);
@@ -1181,6 +1181,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     }
                 }
             }
+            // Replacement has no dependency on the old Z, but a failed
+            // recorder has not replaced it. Keep another bank's producer
+            // available until the clear and its draw program both succeed.
+            if (g.depth_owner && replaces_depth)g.depth_owner->pending_writer=nullptr;
             fork_alpha_group.reset();
             if (trace_copies) batched_ops+=op_count;
             if (op_count==1 && !run_count && op.clear_color && op.clear_depth)
