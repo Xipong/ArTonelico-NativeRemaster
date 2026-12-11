@@ -41,7 +41,10 @@ void scene_visual_reset() noexcept {
     const auto reset=[](Gen &g) {
         g.uniform_alpha.reset();g.masked_canvas_ink=false;g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
         g.checkpoint_color={};g.source_paint={};
-        if(g.depth_owner)g.depth_owner->checkpoint_z={};
+        if(g.depth_owner) {
+            g.depth_owner->clear_pending();
+            g.depth_owner->checkpoint_z={};
+        }
     };
     for (auto &bank:std::views::values(native_targets)) if (bank.gen) reset(*bank.gen);
     for (auto &old:LV.retired) reset(*old);

@@ -300,6 +300,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w , std::uint3
         g->backdrop_pixels=std::move(spare->backdrop_pixels);
         if (depth && spare->depth_owner && spare->depth_owner.use_count() == 1) {
             g->depth_owner = std::move(spare->depth_owner);
+            g->depth_owner->clear_pending();
             g->depth_owner->checkpoint_z={};
             g->depth = g->depth_owner->texture;
         }

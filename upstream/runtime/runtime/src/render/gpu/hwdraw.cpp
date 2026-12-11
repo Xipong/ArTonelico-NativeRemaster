@@ -434,6 +434,7 @@ void scene_submitted() {
     // backing budget. The Z owner retains its own recipe independently;
     // actual queued/display readers own their independent leases.
     const auto release_history=[](Gen &g) {
+        if(g.depth_owner && g.depth_owner.use_count()==1)g.depth_owner->clear_pending();
         g.motion.reset();
         g.published_scene.reset();
         g.pending_visual.reset();
@@ -455,8 +456,10 @@ void scene_submitted() {
         retired->discard_deferred();
         if (retired.get()!=SC.selection) release_history(*retired);
         retired->checkpoint_color={};
-        if(retired->depth_owner && retired->depth_owner.use_count()==1)
+        if(retired->depth_owner && retired->depth_owner.use_count()==1) {
+            retired->depth_owner->clear_pending();
             retired->depth_owner->checkpoint_z={};
+        }
         // Ordered feedback groups pin both images. Commands retain their own
         // references after handoff; spare backing must not retain old groups.
         if (retired->ordered_feedback) at1VkDescriptorSetRelease(std::exchange(retired->ordered_feedback,nullptr));
