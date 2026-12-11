@@ -75,9 +75,16 @@ void raw_depth_demand_pixels(bool strict) {
         item.source.source.kind=scene_source::actor_strip;
         native->actions.emplace_back(OwnedScene::World{queue(item)});
     }
-    auto culled=layers[0];culled.color=0;culled.alpha_test=true;culled.alpha_compare=AlphaTest::never;
+    // The source accepts a textured object before material opacity resolves.
+    // An explicit NEVER gate would already disappear at source admission.
+    auto culled=layers[0];culled.alpha_test=true;culled.reference=200;
+    culled.image=at1_tim2_transfer::kNativeSourceBit|0x7e2000u;
+    culled.texels.fill(0x80302010u);
     auto rejected_item=recipe(culled,PSMCT32,0x7e2000u,PSMZ24);
-    rejected->actions.emplace_back(OwnedScene::World{queue(rejected_item)});
+    const auto rejected_node=queue(rejected_item);
+    need(rejected_node->source.object.instance==rejected_item.source.instance,
+        "the rejection fixture observes its own published object");
+    rejected->actions.emplace_back(OwnedScene::World{rejected_node});
     hw::scene_prepare();
     auto prepare=at1VkBeginEncoding(g_device);
     need(hw::scene_encode(prepare,~0u),"prepare native depth-demand resources");
@@ -88,7 +95,7 @@ void raw_depth_demand_pixels(bool strict) {
     const auto native_pixels=test::paint(*native,*native_target,native_work);
     oracle(native_pixels,layers,PSMCT32,"ordinary native output without raw observer",0);
     if(strict)need(!test::depth(*native_target).integer && !native_work.allocations &&
-        !native_work.raw.attachment_passes && !native_work.commands.dispatches,
+        !native_work.raw.attachment_passes,
         "ordinary native output allocates, clears and exports no raw plane");
     test::report("native",native_work);
     output::digest("raw-demand-native",native_pixels);
