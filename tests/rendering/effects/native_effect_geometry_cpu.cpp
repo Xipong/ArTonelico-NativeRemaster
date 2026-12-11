@@ -328,11 +328,13 @@ static void exact_effect_ratio_codes() {
         }
     std::uint32_t random=0x9e3779b9u;
     const auto next=[&] {random^=random<<13;random^=random>>17;random^=random<<5;return random;};
-    for(unsigned i=0;i<100000;++i) {
-        const auto w=std::bit_cast<float>(0x3f800000u|(next()&0x7fffffu));
-        const auto x=std::ldexp(std::bit_cast<float>(0x3f800000u|(next()&0x7fffffu)),int(next()%28)-10);
-        for(unsigned shift:{0u,4u})
-            assert(effect_ratio_code(x,w,shift)==std::uint32_t(std::trunc(double(x)*(1.0/double(w))*(1u<<shift))));
+    for(unsigned i=0;i<200000;++i) {
+        const auto w=std::ldexp(std::bit_cast<float>(0x3f800000u|(next()&0x7fffffu)),int(next()%61)-30);
+        const auto x=std::ldexp(std::bit_cast<float>(0x3f800000u|(next()&0x7fffffu)),int(next()%80)-50+std::ilogb(w));
+        for(unsigned shift:{0u,4u}) {
+            const auto code=std::trunc(double(x)*(1.0/double(w))*(1u<<shift));
+            if(code<=INT32_MAX)assert(effect_ratio_code(x,w,shift)==std::uint32_t(code));
+        }
     }
 }
 

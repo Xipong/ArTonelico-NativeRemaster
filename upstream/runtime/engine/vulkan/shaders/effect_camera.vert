@@ -16,23 +16,40 @@ layout(location=4) in float fog;
 layout(location=5) in uint setup_index;
 layout(location=6) in uint depth_mode;
 
-// Reproduce trunc(double(x) * (1.0/double(w)) * (1<<fraction)).
-// The positive magnitude is certified to fit a signed 32-bit code.
-uint ratio_code(float x,float w,uint fraction) {
-    uint a=floatBitsToUint(abs(x)),b=floatBitsToUint(w);
-    if(a==0u)return 0u;
-    int shift=int(a>>23u)-int(b>>23u)+int(fraction);
-    if(shift<0)return 0u;
-    uint mx=(a&0x7fffffu)|0x800000u,mw=(b&0x7fffffu)|0x800000u;
-    uint64_t numerator=uint64_t(mx)<<uint(shift);
-    uint q=uint(numerator/uint64_t(mw));
-    if(q!=0u && numerator%uint64_t(mw)==uint64_t(0)) {
-        uint64_t rem=(((uint64_t(1)<<52u)%uint64_t(mw))<<24u)%uint64_t(mw);
-        uint exponent=uint(findMSB(q));
-        uint64_t halfway=uint64_t(1)<<(exponent+((q&(q-1u))!=0u ? 23u : 22u));
-        if(rem*uint64_t(2)<uint64_t(mw) && uint64_t(q)*rem>halfway)--q;
-    }
+// Reconstruct the exact legacy binary64 reciprocal without using FP64.
+// Split 2^76 into two integer divisions and round its 53-bit significand.
+uint64_t reciprocal_significand(uint mantissa) {
+    uint64_t denominator=uint64_t(mantissa),numerator=uint64_t(1)<<52u;
+    uint64_t tail=(numerator%denominator)<<24u;
+    uint64_t q=((numerator/denominator)<<24u)+tail/denominator;
+    uint64_t rem=tail%denominator;
+    if(rem*uint64_t(2)>denominator ||
+       (rem*uint64_t(2)==denominator && (q&uint64_t(1))!=uint64_t(0)))++q;
     return q;
+}
+
+// Multiply the 24-bit input by the shared reciprocal. Emulate the
+// binary64 product rounding in two limbs before truncating to GS codes.
+uint ratio_code(float x,uint w_bits,uint64_t reciprocal,uint fraction) {
+    uint a=floatBitsToUint(abs(x));
+    if(a==0u)return 0u;
+    uint mx=(a&0x7fffffu)|0x800000u,mw=(w_bits&0x7fffffu)|0x800000u;
+    int scale=int(a>>23u)-int(w_bits>>23u)+int(fraction);
+    if(mw==0x800000u) {
+        int shift=scale-23;
+        if(shift<=-32)return 0u;
+        return shift<0 ? mx>>uint(-shift) : mx<<uint(shift);
+    }
+    uint64_t bottom=(reciprocal&uint64_t(0xffffffffu))*uint64_t(mx);
+    uint64_t top=(reciprocal>>32u)*uint64_t(mx);
+    uint64_t low=bottom+(top<<32u),high=(top>>32u)+uint64_t(low<bottom ? 1u : 0u);
+    uint drop=high>=uint64_t(4096) ? 24u : 23u;
+    uint64_t sig=(low>>drop)|(high<<(64u-drop));
+    uint64_t rem=low&((uint64_t(1)<<drop)-uint64_t(1)),halfway=uint64_t(1)<<(drop-1u);
+    if(rem>halfway || (rem==halfway && (sig&uint64_t(1))!=uint64_t(0)))++sig;
+    int shift=scale-76+int(drop);
+    if(shift<=-64)return 0u;
+    return uint(shift<0 ? sig>>uint(-shift) : sig<<uint(shift));
 }
 
 void main() {
@@ -41,8 +58,10 @@ void main() {
     clip=clip+m[1]*local_point.y;
     clip=clip+m[2]*local_point.z;
     clip=clip+m[3]*local_point.w;
-    uvec2 xy=uvec2(ratio_code(clip.x,clip.w,4u),ratio_code(clip.y,clip.w,4u));
-    uint z=ratio_code(clip.z,clip.w,depth_mode==2u ? 4u : 0u);
+    uint w_bits=floatBitsToUint(clip.w),mantissa=(w_bits&0x7fffffu)|0x800000u;
+    uint64_t reciprocal=mantissa==0x800000u ? uint64_t(0) : reciprocal_significand(mantissa);
+    uvec2 xy=uvec2(ratio_code(clip.x,w_bits,reciprocal,4u),ratio_code(clip.y,w_bits,reciprocal,4u));
+    uint z=ratio_code(clip.z,w_bits,reciprocal,depth_mode==2u ? 4u : 0u);
     if(clip.z<0.0)z=0u-z;
     if(depth_mode==2u)z>>=4u;
     if(depth_mode!=0u)z&=0xffffffu;

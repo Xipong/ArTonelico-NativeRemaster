@@ -95,28 +95,44 @@ struct EffectLocalBounds {
     }
 };
 
-// Exact truncation of the original binary64 reciprocal/product of two
-// normal binary32 operands. A nonintegral rational cannot cross an integer
-// boundary at these output magnitudes. At an integral rational the rounded
-// reciprocal can put the product one binary64 ULP below that integer.
-// Recover that case from the reciprocal remainder and halfway threshold.
-// This is also the portable reference for the integer shader implementation.
+// Reconstruct the binary64 reciprocal of a positive normal binary32
+// denominator. The 77-bit numerator 2^76 is divided in two 64-bit steps.
+// Each projected coordinate then shares this exact 53-bit significand.
+inline std::uint64_t effect_reciprocal_significand(std::uint32_t mantissa) noexcept {
+    constexpr auto numerator=1ull<<52;
+    const auto tail=(numerator%mantissa)<<24;
+    auto q=((numerator/mantissa)<<24)+tail/mantissa;
+    const auto rem=tail%mantissa;
+    if(rem*2>mantissa || (rem*2==mantissa && (q&1)))++q;
+    return q;
+}
+
+// Exact truncation of the original rounded binary64 reciprocal/product of
+// two normal binary32 operands, including nonintegral values adjacent to
+// a large integer. Multiplication forms a 77-bit product in two limbs,
+// rounds its significand ties-to-even, and applies the binary exponent.
+// The caller certifies the positive result fits the signed integer domain.
 inline std::uint32_t effect_ratio_code(float x,float w,unsigned fraction) noexcept {
     const auto a=std::bit_cast<std::uint32_t>(std::abs(x));
     const auto b=std::bit_cast<std::uint32_t>(w);
     if(!a)return 0;
-    const auto shift=int(a>>23)-int(b>>23)+int(fraction);
-    if(shift<0)return 0;
     const auto mx=(a&0x7fffffu)|0x800000u,mw=(b&0x7fffffu)|0x800000u;
-    const auto numerator=std::uint64_t(mx)<<shift;
-    auto q=std::uint32_t(numerator/mw);
-    if(q && numerator%mw==0) {
-        const auto rem=(((1ull<<52)%mw)<<24)%mw;
-        const auto exponent=31u-std::countl_zero(q);
-        const auto halfway=1ull<<(exponent+((q&(q-1)) ? 23u : 22u));
-        if(rem*2<mw && std::uint64_t(q)*rem>halfway)--q;
+    const auto scale=int(a>>23)-int(b>>23)+int(fraction);
+    if(mw==0x800000u) {
+        const auto shift=scale-23;
+        if(shift<=-32)return 0;
+        return shift<0 ? mx>>(-shift) : mx<<shift;
     }
-    return q;
+    const auto r=effect_reciprocal_significand(mw);
+    const auto bottom=(r&0xffffffffull)*mx,top=(r>>32)*mx;
+    const auto low=bottom+(top<<32),high=(top>>32)+std::uint64_t(low<bottom);
+    const unsigned drop=high>=4096 ? 24u : 23u;
+    auto sig=(low>>drop)|(high<<(64-drop));
+    const auto rem=low&((1ull<<drop)-1),half=1ull<<(drop-1);
+    if(rem>half || (rem==half && (sig&1)))++sig;
+    const auto shift=scale-76+int(drop);
+    if(shift<=-64)return 0;
+    return std::uint32_t(shift<0 ? sig>>(-shift) : sig<<shift);
 }
 
 // A rational GPU key pair uses a common positive homogeneous weight for
