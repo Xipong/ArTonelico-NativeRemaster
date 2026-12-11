@@ -143,9 +143,9 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
 
 const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) const {
     ++sampled_work.model_requests;
-    static const WorldModelUniform empty{};
-    if(!value.sample().program)return empty;
-    if(value.source_program)return value.node->program_state();
+    // Field instances already share the canonical empty WorldProgram.
+    // Preserve its identity so held-pose material proofs can be retained.
+    if(!value.sample().program || value.source_program)return value.node->program_state();
     auto &work=workspace();
     if(&value==&work.transient) {
         ++sampled_work.model_evaluations;

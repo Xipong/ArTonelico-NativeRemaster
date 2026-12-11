@@ -160,13 +160,14 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     // A pose can change the compiled coverage/depth recipe even when it
     // keeps the same material. Snapshot the chosen recipe by value.
     std::shared_ptr<const WorldModelUniform> program;
-    static const WorldModelUniform field{};
+    const auto &current=execution.model(observed);
     if (sample.program) {
-        const auto &current=execution.model(observed);
         program=prior && prior->program && *prior->program==current ? prior->program :
             std::make_shared<const WorldModelUniform>(current);
     }
-    const auto &plan=world_pc_material(node,sample,parameters,program ? *program : field,execution.physical);
+    // The key's detached constants are a comparison snapshot, not the
+    // canonical program used by the source-pose proof cache.
+    const auto &plan=world_pc_material(node,sample,parameters,current,execution.physical);
     return PhysicalWorldOperand{node.mesh,node.material,texture,parameters,
         {camera.view,camera.projection},plan.material,node.scissor,std::move(program)};
 }
