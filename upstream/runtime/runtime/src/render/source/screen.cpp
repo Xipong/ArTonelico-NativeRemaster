@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_effect_depth.hpp"
+#include "at1_effect_geometry.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -246,6 +247,11 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
             vertices[i].v-=8;
         }
     }
+    // Unknown-camera projectors still retain their source geometry, but an
+    // immutable endpoint needs no sampled vertices or temporal GPU admission.
+    const auto effect=!draw.paint && draw.effect_geometry &&
+        (draw.effect_geometry->camera || draw.effect_geometry->curve || draw.effect_geometry->updates)
+        ? draw.effect_geometry : nullptr;
     const auto emit=[&](const Vertex *v,unsigned count,std::array<std::uint8_t,3> effect_vertices=std::array<std::uint8_t,3>{0,1,2}) {
         const auto [first_u,past_u]=draw.sample_u;
         if(draw.raster_band.pending) {
@@ -260,7 +266,7 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
         } else if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
         else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
                        std::uint32_t(first_u)|(std::uint32_t(past_u)<<16),draw.caption ? &*draw.caption : nullptr,
-                       draw.viewport_space,draw.paint ? nullptr : draw.effect_geometry,effect_vertices);
+                       draw.viewport_space,effect,effect_vertices);
         ++g_primitives;
     };
     if(draw.paint) {
