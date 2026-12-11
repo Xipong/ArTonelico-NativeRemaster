@@ -23,5 +23,6 @@ std::optional<ArchiveMember> archive_member(std::string_view name) {
     return {};
 }
 ArchiveRead prepare_archive_read(ArchiveMember) { return {}; }
+std::function<void()> prepare_archive_warm(ArchiveMember) { return {}; }
 bool native_read_current(std::uint64_t) { return false; }
 }

@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <future>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -132,6 +133,60 @@ private:
     bool stopping_{};
 };
 
+// A single optional job owns only mounted data, never guest RAM or GPU state.
+// Demand IO has its own lane: unrelated requests never wait behind a hint.
+class WarmWorker {
+public:
+    ~WarmWorker() {
+        {
+            const std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        ready_.notify_one();
+        if (thread_.joinable()) thread_.join();
+    }
+    void submit(std::function<void()> job) {
+        if (!job) return;
+        {
+            const std::lock_guard lock(mutex_);
+            if (active_ || next_) return;
+            if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+            next_ = std::move(job);
+        }
+        ready_.notify_one();
+    }
+    void cancel_queued() {
+        std::function<void()> retired;
+        const std::lock_guard lock(mutex_);
+        next_.swap(retired);
+    }
+private:
+    void run() {
+        for (;;) {
+            std::function<void()> job;
+            {
+                std::unique_lock lock(mutex_);
+                ready_.wait(lock, [&] { return stopping_ || next_; });
+                if (stopping_) return;
+                next_.swap(job);
+                active_ = true;
+            }
+            try { job(); } catch (...) {} // demand reports any actual read failure
+            job = {};
+            {
+                const std::lock_guard lock(mutex_);
+                active_ = false;
+            }
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::function<void()> next_;
+    std::thread thread_;
+    bool active_{}, stopping_{};
+};
+WarmWorker warm_worker;
+
 std::uint32_t sectors(std::uint32_t bytes) {
     return bytes / disc::kSector + (bytes % disc::kSector != 0);
 }
@@ -246,6 +301,15 @@ ResourceSource resolve(std::span<const PackedMember> members, std::uint32_t logi
     return {logical_name, 0, false};
 }
 
+void warm_source(std::uint32_t root_name) noexcept {
+    try {
+        const auto member = disc::archive_member(guest_name(root_name));
+        // Do not spend the IO lane on large packs or unauthenticated names.
+        if (member && member->ordinal < archive_count && member->bytes && member->bytes <= (4u << 20))
+            warm_worker.submit(disc::prepare_archive_warm(*member));
+    } catch (...) {} // the authoritative loader retains its original error path
+}
+
 void lookup_packed(Cpu &cpu, std::span<const PackedMember> members, std::uint32_t name, std::uint32_t out) {
     const auto *member = find_packed(members, guest_name(name));
     if (member) st32(out, member->pack);
@@ -304,6 +368,7 @@ void wait() { finish(true); }
 void reset() {
     pending.reset();
     worker.cancel_queued();
+    warm_worker.cancel_queued();
 }
 
 void source_state(state::Stream &stream) {

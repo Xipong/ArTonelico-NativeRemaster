@@ -17,6 +17,25 @@ template<class Fn> void rejects(Fn fn) {
 }
 
 int main() try {
+    // A prepared resource is the same resident payload, not a second cache.
+    // Preparation cannot evict demand bytes, and demand still validates.
+    {
+        Cache prepared(3, 16);
+        unsigned reads = 0, checks = 0;
+        const auto validate = [&] { ++checks; };
+        const auto read = [&](auto *out) { ++reads; std::fill_n(out, 8, 0x3d); };
+        check(prepared.can_warm(0, 8), "cold member not eligible");
+        auto early = prepared.acquire(0, 8, validate, read, true);
+        check(early && !prepared.can_warm(0, 8), "warm did not retain the payload");
+        check(!prepared.acquire(0, 8, validate, read, true), "warm repeated resident work");
+        auto demand = prepared.acquire(0, 8, validate, read);
+        check(early == demand && reads == 1 && checks == 3, "demand missed warm lease or skipped validation");
+        prepared.acquire(1, 8, validate, read);
+        check(!prepared.can_warm(2, 8) &&
+              !prepared.acquire(2, 8, validate, read, true) &&
+              prepared.stats().evictions == 0 && reads == 2,
+              "speculation displaced demand data");
+    }
     Cache cache(5, 16);
     unsigned reads = 0, checks = 0;
     const auto validate = [&] { ++checks; };

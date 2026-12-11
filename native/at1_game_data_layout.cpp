@@ -512,14 +512,14 @@ struct Layout::State {
     mutable archive_residency::Cache archive{installed_rpk::member_count};
     std::unique_ptr<installed_stream::Bank<Handle>> stream_bank;
 
-    Layout::ArchiveLease archive_resource(Layout::ArchiveMember member) const {
+    Layout::ArchiveLease archive_resource(Layout::ArchiveMember member, bool speculative = false) const {
         if (!named_bank) fail("RPK bank unavailable");
         // Read through the verified handle. The cache reopens the path after a
         // cold read to detect changed data or a replaced ancestor before admission.
         Handle source(invalid_handle);
         return archive.acquire(member.ordinal, member.bytes,
             [&] { source = named_bank->open_member(member.ordinal, member.bytes); },
-            [&](auto *out) { read_file(source, 0, reinterpret_cast<char *>(out), member.bytes); });
+            [&](auto *out) { read_file(source, 0, reinterpret_cast<char *>(out), member.bytes); }, speculative);
     }
 #endif
 };
@@ -791,6 +791,18 @@ Layout::ArchiveLease Layout::archive_resource(ArchiveMember member) const {
     (void)member;
 #endif
     throw std::runtime_error("named RPK member requires the pinned mounted layout");
+}
+
+std::function<void()> Layout::prepare_archive_warm(ArchiveMember member) const {
+#if defined(_WIN32) || defined(__linux__)
+    const auto mount = snapshot();
+    if (mount && mount->named_bank && mount->archive.can_warm(member.ordinal, member.bytes)) {
+        return [mount, member] { (void)mount->archive_resource(member, true); };
+    }
+#else
+    (void)member;
+#endif
+    return {};
 }
 
 void Layout::report_archive_stats() const {
