@@ -8,6 +8,8 @@ const LIMIT: Duration = Duration::from_secs(10);
 thread_local! {
     static FILL: Cell<Option<vk::PFN_vkCmdFillBuffer>> = const { Cell::new(None) };
     static GATE: Cell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = const { Cell::new(None) };
+    static BARRIERS: Cell<Option<vk::PFN_vkCmdPipelineBarrier2>> = const { Cell::new(None) };
+    static BARRIER_WORK: Cell<(u32, u32, u32)> = const { Cell::new((0, 0, 0)) };
 }
 
 // Replace one driver entry in this test device only. The non-paused lane
@@ -21,6 +23,13 @@ unsafe extern "system" fn gated_fill(command: vk::CommandBuffer, buffer: vk::Buf
         let _ = resume.recv_timeout(LIMIT);
     }
     FILL.get().unwrap()(command, buffer, offset, size, value);
+}
+
+unsafe extern "system" fn counted_barriers(command: vk::CommandBuffer, info: *const vk::DependencyInfo<'_>) {
+    let (images, buffers, calls) = BARRIER_WORK.get();
+    BARRIER_WORK.set((images + (*info).image_memory_barrier_count,
+        buffers + (*info).buffer_memory_barrier_count, calls + 1));
+    BARRIERS.get().unwrap()(command, info);
 }
 
 unsafe fn finish_and_read(device: &Arc<Device>, encoder: At1VkEncoder, buffer: &Buffer) {
@@ -219,5 +228,129 @@ fn detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct() {
         assert_eq!(samples, indices.into_iter().map(|index| (index, "transfer", true)).collect::<Vec<_>>());
         drop((buffer, device));
         at1VkDeviceRelease(handle);
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan 1.3+ device"]
+fn interleaved_transfers_preserve_pixels_subresources_and_cancelled_recorders() {
+    unsafe {
+        let handle = test_api::device(ptr::null());
+        let mut device = Arc::from_raw(handle.cast::<Device>());
+        let raw = Arc::make_mut(&mut Arc::get_mut(&mut device).unwrap().raw);
+        let mut sync = raw.fp_v1_3().clone();
+        BARRIERS.set(Some(sync.cmd_pipeline_barrier2));
+        sync.cmd_pipeline_barrier2 = counted_barriers;
+        *raw = ash::Device::from_parts_1_3(raw.handle(), raw.fp_v1_0().clone(),
+            raw.fp_v1_1().clone(), raw.fp_v1_2().clone(), sync, raw.fp_v1_4().clone());
+        let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
+        let make_image = |layers| {
+            let result = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
+                size: At1VkExtent3D { depthOrArrayLayers: layers, ..extent },
+                mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
+                usage: At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst
+                    | At1VkTextureUsage_TextureBinding,
+                ..Default::default()
+            });
+            assert!(!result.is_null());
+            result
+        };
+        let source = make_image(1);
+        let first = make_image(1);
+        let independent = make_image(1);
+        let array = make_image(2);
+        let region = |texture, layer| At1VkTexelCopyTextureInfo {
+            texture, origin: At1VkOrigin3D { z: layer, ..Default::default() },
+            ..Default::default()
+        };
+        let pixels = [0xff112233u32, 0x7f445566, 0x00010203, 0xfeabcdef];
+        let prior = [0xaabbccddu32; 4];
+        let upload = |texture, values: &[u32; 4]| {
+            assert_ne!(transfer::at1VkUploadTexture(handle, &region(texture, 0),
+                values.as_ptr().cast(), 16, &At1VkTexelCopyBufferLayout::default(), &extent), 0);
+        };
+        upload(source, &pixels);
+        let input = resources::create_buffer_named(device.clone(), 16,
+            At1VkBufferUsage_CopySrc, At1VkMemory_Upload, "transfer source").unwrap();
+        ptr::copy_nonoverlapping(pixels.as_ptr(), input.mapped_ptr().unwrap().as_ptr().cast(), 4);
+        input.flush(0, 16).unwrap();
+        let buffer = |name| resources::create_buffer_named(device.clone(), 16,
+            At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst,
+            At1VkMemory_Device, name).unwrap();
+        let a = buffer("pending transfer A");
+        let b = buffer("independent transfer B");
+        let output = resources::create_buffer_named(device.clone(), 128,
+            At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "ordered transfer observations").unwrap();
+        let output_handle = Arc::as_ptr(&output).cast_mut().cast();
+        let read = |encoder, texture, layer, layers, offset| {
+            transfer::at1VkEncoderCopyTextureToBuffer(encoder, &region(texture, layer),
+                &At1VkTexelCopyBufferInfo {
+                    buffer: output_handle,
+                    layout: At1VkTexelCopyBufferLayout { offset, bytesPerRow: 8, rowsPerImage: 2 },
+                }, &At1VkExtent3D { depthOrArrayLayers: layers, ..extent });
+        };
+        let copy = |encoder, src, dst, layer| {
+            transfer::at1VkEncoderCopyTextureToTexture(encoder,
+                &region(src, 0), &region(dst, layer), &extent);
+        };
+        for deferred in [false, true] {
+            upload(first, &prior);
+            let init = queue::submit(&device, &[]);
+            assert_ne!(init, 0);
+            assert!(queue::poll(&device, true, Some(init)));
+            BARRIER_WORK.set((0, 0, 0));
+            // Neither cancellation nor another encoder's recording can change
+            // the allocation's actual boundary or the pixels already submitted.
+            let cancelled = at1VkBeginDeferredEncoding(handle);
+            copy(cancelled, source, first, 0);
+            let encoder = if deferred { at1VkBeginDeferredEncoding(handle) }
+                else { at1VkBeginEncoding(handle) };
+            read(encoder, first, 0, 1, 0);
+            at1VkEncoderRelease(cancelled);
+            copy(encoder, source, first, 0);
+            copy(encoder, source, independent, 0);
+            read(encoder, first, 0, 1, 16);
+            read(encoder, independent, 0, 1, 32);
+            // Disjoint layer writes survive independent buffer work. The
+            // following whole-array read overlaps both earlier image ranges.
+            copy(encoder, source, array, 0);
+            transfer::at1VkEncoderCopyBufferToBuffer(encoder,
+                Arc::as_ptr(&input).cast_mut().cast(), 0, Arc::as_ptr(&a).cast_mut().cast(), 0, 16);
+            copy(encoder, source, array, 1);
+            transfer::at1VkEncoderClearBuffer(encoder, Arc::as_ptr(&b).cast_mut().cast(), 0, 16);
+            read(encoder, array, 0, 2, 48);
+            transfer::at1VkEncoderCopyBufferToBuffer(encoder,
+                Arc::as_ptr(&a).cast_mut().cast(), 0, output_handle, 80, 16);
+            transfer::at1VkEncoderCopyBufferToBuffer(encoder,
+                Arc::as_ptr(&b).cast_mut().cast(), 0, output_handle, 96, 16);
+            let commands = at1VkEncoderFinish(encoder);
+            assert!(!commands.is_null());
+            if deferred {
+                // Observe actual driver commands, including Finish/replay,
+                // separately from the independent byte oracle below.
+                let (images, buffers, calls) = BARRIER_WORK.get();
+                println!("TRANSFER_WORK image_barriers={} buffer_barriers={} barrier_calls={}",
+                    images, buffers, calls);
+            }
+            // A second independent list consumes the first list's final image
+            // state without inheriting its private pending-access bookkeeping.
+            let next = at1VkBeginEncoding(handle);
+            read(next, array, 1, 1, 112);
+            let after = at1VkEncoderFinish(next);
+            assert!(!after.is_null());
+            let fence = queue::submit(&device, &[commands, after]);
+            assert_ne!(fence, 0);
+            assert!(queue::poll(&device, true, Some(fence)));
+            output.invalidate(0, 128).unwrap();
+            let actual = &*output.mapped_ptr().unwrap().as_ptr().cast::<[[u32; 4]; 8]>();
+            assert_eq!(actual, &[prior, pixels, pixels, pixels, pixels, pixels, [0; 4], pixels]);
+            at1VkCommandBufferRelease(commands);
+            at1VkCommandBufferRelease(after);
+            at1VkEncoderRelease(encoder);
+            at1VkEncoderRelease(next);
+        }
+        for image in [source, first, independent, array] { at1VkTextureRelease(image); }
+        drop((input, a, b, output));
+        at1VkDeviceRelease(arc_handle(device));
     }
 }
