@@ -469,8 +469,8 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     const bool finished=!card_work || hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache,g_param_records},deadline);
     if (trace) trace->scene_end=EncodeFrontierTrace::Clock::now();
     if(finished) {
-        g_dispatches[kSceneDraw]+=g_commands.draws;
-        g_dispatches[kNativeUi]+=g_commands.canvases;
+        source_recording_stats.draws+=g_commands.draws;
+        source_recording_stats.canvases+=g_commands.canvases;
         if(trace) trace->records=g_commands;
         if(source_work)stage_visual_publication();
     }

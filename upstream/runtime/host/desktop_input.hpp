@@ -41,7 +41,7 @@ public:
     }
     bool focused() const { return focused_; }
     bool mouse_held(Uint8 button) const { return slots_[mouse_input(button)].held(); }
-    int wheel_steps(const SDL_MouseWheelEvent &e) {
+    int wheel_steps(const SDL_MouseWheelEvent &e, std::uint64_t owner = 0) {
         // SDL reports both the precise delta and a rounded/accumulated y.
         // Count one stream only, scoped to the current mouse and UI owner.
         if (!e.preciseY) {
@@ -50,7 +50,6 @@ public:
             return std::clamp(wheel_vertical(e), -16, 16);
         }
         if (!std::isfinite(e.preciseY)) return 0;
-        const auto owner = pointer_bridge().surface_epoch();
         const double delta = e.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.preciseY : e.preciseY;
         if (owner != wheel_owner_ || e.which != wheel_mouse_ || wheel_remainder_ * delta < 0)
             wheel_remainder_ = 0;
@@ -162,8 +161,12 @@ public:
                 pointer_bridge().hover_window(frame,m.x,m.y,scene_,viewport_revision_);
             else pointer_bridge().cancel_drag();
         } else if (e.type == SDL_MOUSEWHEEL && game_allowed) {
-            const int direction = wheel_steps(e.wheel);
-            if (!direction || pointer_bridge().wheel_window(frame,e.wheel.mouseX,e.wheel.mouseY,scene_,viewport_revision_,direction).owned)
+            int direction = 0;
+            const auto resolve = [&](std::uint64_t owner) {
+                direction = wheel_steps(e.wheel, owner);
+                return direction;
+            };
+            if (pointer_bridge().wheel_window(frame,e.wheel.mouseX,e.wheel.mouseY,scene_,viewport_revision_,resolve).owned)
                 return;
             // Keep each detent as a distinct press/release in the ordered
             // action stream. Bound pathological synthetic events to the same

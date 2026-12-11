@@ -46,7 +46,9 @@ void wait_for_deadline_fallback(std::uint64_t target, std::uint64_t frequency,
         const auto now = counter();
         if (now >= target) return;
         const double left_ms = static_cast<double>(target - now) * 1000.0 / frequency;
-        if (left_ms > 2.0) delay(static_cast<std::uint32_t>(left_ms - 1.5));
+        // Between 2 and 2.5 ms, truncating the reserve used to call
+        // SDL_Delay(0) repeatedly. Keep at least 1 ms for the final yield.
+        if (left_ms > 2.0) delay(static_cast<std::uint32_t>(std::clamp(left_ms - 1.5, 1.0, 1000.0)));
         else yield();
     }
 }

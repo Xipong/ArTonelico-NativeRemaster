@@ -49,11 +49,14 @@ static void verify_deadline_wait() {
     now = 0;
     assert(!host_simulation::try_wait_for_deadline(period, frequency, counter,
         [](std::int64_t) { return false; }, [] { assert(false); }));
-    bool slept=false;
-    host_simulation::wait_for_deadline_fallback(period, frequency, counter,
-        [&](std::uint32_t ms) { slept=true;assert(ms>0);now += ms * 10'000; },
-        [&] { now += 100; });
-    assert(slept && now >= period && now < period + 10'000);
+    for (const auto remaining : {period, std::uint64_t{22'500}}) {
+        now = period - remaining;
+        bool slept=false;
+        host_simulation::wait_for_deadline_fallback(period, frequency, counter,
+            [&](std::uint32_t ms) { slept=true;assert(ms>0);now += ms * 10'000; },
+            [&] { now += 100; });
+        assert(slept && now >= period && now < period + 10'000);
+    }
 }
 
 static void verify_independent_visual_clock() {

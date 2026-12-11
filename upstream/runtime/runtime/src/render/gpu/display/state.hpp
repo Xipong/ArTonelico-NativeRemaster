@@ -140,15 +140,14 @@ using WindowReceipts=std::array<at1::window_ui::PresentTicket,2>;
 
 void fail_lost_presentation();
 
-enum Pipeline { kSceneDraw, kNativeUi, kPipelines };
-
 inline constexpr const std::uint32_t kParamStride = 256;
 
 [[noreturn]] void initialization_failure(const char *message);
 
-extern std::uint64_t g_dispatches[kPipelines];
 extern std::uint64_t g_submits;
 struct SourceRecordingStats {
+    std::uint64_t draws{}, canvases{};
+    std::uint64_t mip_setups{}, mip_shapes{}, filter_setups{}, filter_shapes{};
     std::uint64_t logical_turns{}, device_turns{}, empty_encoders{}, canvas_upload_bytes{};
 };
 extern SourceRecordingStats source_recording_stats; // graphics owner only
@@ -312,10 +311,6 @@ struct SourceCommands {
     std::uint32_t draws{},canvases{};
     std::uint32_t size() const noexcept { return draws+canvases; }
     bool empty() const noexcept { return draws==0 && canvases==0; }
-    void add(Pipeline pipeline) {
-        if (pipeline==kSceneDraw) ++draws;
-        else ++canvases;
-    }
 };
 
 extern SourceCommands g_commands;
