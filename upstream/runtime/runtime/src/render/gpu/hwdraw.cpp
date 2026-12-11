@@ -552,6 +552,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
     release(g_gpu.field_gather,at1VkRenderPipelineRelease);
     release(g_gpu.world_feedback_gather,at1VkRenderPipelineRelease);
+    release(g_gpu.world_feedback_gather_stock,at1VkRenderPipelineRelease);
     release(g_gpu.field_gather_d32,at1VkRenderPipelineRelease);
     release(g_gpu.field_fold_d32,at1VkRenderPipelineRelease);
     release(g_gpu.field_fold,at1VkRenderPipelineRelease);
