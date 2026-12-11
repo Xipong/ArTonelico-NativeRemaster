@@ -72,8 +72,11 @@ def instrument_unit(name,text,elf):
     require_retail_elf(elf)
     old=block(text)
     changed=old.replace('L_002F2944:\n','L_002F2944:\n    ps2::ribbon_source::enter(c);\n',1)
-    changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 960u',1)
-    changed=changed.replace('c.r[29].w[0] + 672u','c.r[29].w[0] + 960u',1)
+    changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 1024u',1)
+    changed=changed.replace('c.r[29].w[0] + 672u','c.r[29].w[0] + 1024u',1)
+    expired='    { const bool t = 0ull == 0ull; st32((c.r[5].w[0]), 0u);  if (t) { goto L_002F380C; } }'
+    if changed.count(expired)!=1:raise ValueError('ribbon expiration author changed')
+    changed=changed.replace(expired,'    ps2::ribbon_source::retired(c.r[5].w[0]);\n'+expired,1)
     anchor='    c.r[4].d[0] = c.r[18].d[0] + 0ull;\n'
     changed=changed.replace(anchor,'    if(c.r[21].w[0]>=2u && c.r[21].w[0]<=4u)goto L_002F2ED4;\n'+anchor,1)
     start=changed.index('L_002F2ED4:\n')
@@ -110,4 +113,9 @@ def instrument_unit(name,text,elf):
     before=re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M)
     after=re.findall(r'^(L_[0-9A-F]{8}):$',changed,re.M)
     if sorted(before)!=sorted(after):raise ValueError('ribbon continuation set changed')
-    return '#include "at1_ribbon_source.hpp"\n'+text.replace(old,changed,1)
+    text=text.replace(old,changed,1)
+    for label,call in (('L_002F2754','retired'),('L_002F2784','born')):
+        anchor=label+':\n'
+        if text.count(anchor)!=1:raise ValueError('ribbon lifetime author changed')
+        text=text.replace(anchor,anchor+f'    ps2::ribbon_source::{call}(c.r[4].w[0]);\n',1)
+    return '#include "at1_ribbon_source.hpp"\n'+text

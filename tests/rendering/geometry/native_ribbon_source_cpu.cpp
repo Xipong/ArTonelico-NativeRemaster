@@ -17,11 +17,13 @@ std::vector<Call> calls;
 std::vector<screen_source::Draw> draws;
 unsigned suspend_at{},random_state{},flushes{},checks{},cases{},yield_count{};
 bool native_mode{},accept=true,yield_all{};
+std::uint64_t clock_cycles{},source_frame{};
 void check(bool value,const char *why) {++checks;if(!value)throw std::runtime_error(why);}
 bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
 void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
+std::uint64_t now() {return clock_cycles;}
 bool preempt(Cpu&) {if(yield_all){++yield_count;return true;}return false;}
 void breakpoint(Cpu&,unsigned pc) {std::fprintf(stderr,"breakpoint %x\n",pc);throw std::runtime_error("ribbon source breakpoint");}
 std::uint32_t cfc2(Cpu &c,std::uint32_t reg) {check(reg==22,"unexpected VU control register");return c.vu0.q;}
@@ -66,6 +68,8 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned) {
 void putf(unsigned at,float value){st32(at,std::bit_cast<unsigned>(value));}
 void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f);}
 Cpu seed(unsigned variation,bool native_execution,unsigned resource=0) {
+    ++scene_source::visual_epoch;clock_cycles=kEeClock/60;source_frame=1;
+    at1::hud_source::frame_provider.store(+[]()->std::uint64_t{return source_frame;});
     calls.clear();draws.clear();accept=true;suspend_at=0;random_state=0x12345678;flushes=0;yield_all=false;
     native_mode=native_execution;
     std::memset(PS2_RAM+object,0,8192);std::memset(PS2_RAM+context,0,2048);
@@ -170,6 +174,43 @@ void compare(unsigned variation,unsigned resource=0) {
     same(expected);unchanged_output(variation);
 }
 void geometry_case(){for(unsigned i=0;i<54;++i)compare(i);}
+void temporal_case() {
+    auto c=seed(13,true);ribbon_source::born(object);native(c,0x2f2944);
+    check(!draws.empty() && draws[0].effect_geometry,"ribbon did not retain source geometry");
+    const auto first=draws;const auto first_time=draws[0].effect_geometry->time.time_ns;
+    const auto advance=[&] {
+        draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+        putf(context+16+48,std::bit_cast<float>(ld32(context+16+48))+32.f);
+        set32(c.r[4],context);set32(c.r[5],object);set32(c.r[29],stack);set32(c.r[31],returned);
+        c.budget=100000000;native(c,0x2f2944);
+    };
+    advance();check(draws.size()==first.size(),"ribbon continuity fixture changed topology");
+    const auto second_time=draws[0].effect_geometry->time.time_ns;
+    const auto before=c;const auto random_before=random_state;const auto calls_before=calls;
+    std::array<unsigned char,2084> animation;std::memcpy(animation.data(),PS2_RAM+object,animation.size());
+    bool moved{};
+    for(unsigned d=0;d<draws.size();++d) {
+        const auto &a=first[d],&b=draws[d];check(b.effect_geometry && b.effect_geometry->camera,"ribbon lost explicit camera binding");
+        const auto start=screen_source::sample_effect(*a.effect_geometry,first_time);
+        const auto end=screen_source::sample_effect(*a.effect_geometry,second_time);
+        const auto middle=screen_source::sample_effect(*a.effect_geometry,(first_time+second_time)/2);
+        check(start.vertices==a.vertices && end.vertices==b.vertices,"ribbon sampler changed authored endpoints");
+        for(unsigned i=0;i<4;++i) {
+            const auto ideal=(double(a.vertices[i].x)+b.vertices[i].x)*.5;
+            check(std::abs(double(middle.vertices[i].x)-ideal)<=2,"ribbon did not sample source motion between ticks");
+            moved|=middle.vertices[i].x!=a.vertices[i].x && middle.vertices[i].x!=b.vertices[i].x;
+        }
+    }
+    check(moved && !std::memcmp(animation.data(),PS2_RAM+object,animation.size()) &&
+          !std::memcmp(&before,&c,sizeof c) && random_state==random_before && calls==calls_before,
+          "ribbon presentation changed game simulation");
+    const auto second_endpoint=draws[0].vertices;
+    ribbon_source::born(object);advance();
+    const auto &fresh=*draws[0].effect_geometry;
+    check(screen_source::sample_effect(fresh,second_time+1).vertices==draws[0].vertices,"reused ribbon blended into prior lifetime");
+    check(screen_source::sample_effect(*first[0].effect_geometry,second_time).vertices==second_endpoint,
+          "retired ribbon lost its immutable publication");
+}
 void resources_case(){
     for(unsigned i=0;i<16;++i)compare(13,i);
     for(unsigned alias:{2u,3u,4u}) {
@@ -231,7 +272,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string test=argv[2];
-        if(test=="geometry")geometry_case();else if(test=="resources")resources_case();
+        if(test=="geometry")geometry_case();else if(test=="temporal")temporal_case();else if(test=="resources")resources_case();
         else if(test=="suspend")suspend_case();else if(test=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s: %u scenarios, %u checks, %u loop checkpoints\n",test.c_str(),cases,checks,yield_count);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}

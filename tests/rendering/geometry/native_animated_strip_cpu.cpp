@@ -18,12 +18,14 @@ std::vector<Call> calls;
 std::vector<screen_source::Draw> draws,retail_draws;
 bool native_mode{},accept=true,yield_all{};unsigned pause_at{},yield_count{},flushes{},active_count{};
 unsigned active_variation{},active_kind{};
+std::uint64_t clock_cycles{},source_frame{};
 void check(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
 void callee(Cpu&,unsigned,unsigned,unsigned);
 void parse_direct();
 }
 namespace ps2 {
+std::uint64_t now() {return clock_cycles;}
 bool preempt(Cpu&) {if(yield_all){++yield_count;return true;}return false;}
 void breakpoint(Cpu&,unsigned pc) {std::fprintf(stderr,"breakpoint %x\n",pc);throw std::runtime_error("strip source breakpoint");}
 }
@@ -60,6 +62,8 @@ void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
 void putf(unsigned at,float value) {st32(at,std::bit_cast<unsigned>(value));}
 void identity(unsigned at) {for(unsigned i=0;i<16;++i)putf(at+4*i,i%5==0?1.f:0.f);}
 Cpu seed(unsigned count,unsigned variation,unsigned retained_mode,bool native_execution,unsigned resource=0) {
+    ++scene_source::visual_epoch;clock_cycles=kEeClock/60;source_frame=1;
+    at1::hud_source::frame_provider.store(+[]()->std::uint64_t{return source_frame;});
     native_mode=native_execution;calls.clear();draws.clear();retail_draws.clear();
     accept=true;pause_at=yield_count=flushes=0;yield_all=false;active_count=count;active_variation=variation;active_kind=retained_mode;
     std::memset(PS2_RAM+state,0,0x10000);std::memset(PS2_RAM+objects,0,384*96);
@@ -184,6 +188,61 @@ void rotations_case() {
 void geometry_case() {
     for(unsigned count:{1u,2u,5u,84u,85u,90u})for(unsigned variation:{0u,1u,2u,4u,8u,16u,32u,64u,128u})compare(count,variation,0);
 }
+void temporal_case() {
+    for(unsigned retained_mode:{0u,1u}) {
+        auto c=seed(5,0,retained_mode,true);
+        for(unsigned i=0;i<5;++i)animated_strip_source::born(objects+object_bytes*i);
+        const auto author=[&] {
+            set32(c.r[4],env);set32(c.r[5],order);set32(c.r[6],state);set32(c.r[31],returned);
+            c.budget=10000000;fill_ram(order,0,32768);finish(c,0x169470);
+            if(retained_mode)for(unsigned i=0;i<4;++i) {
+                set32(c.r[4],env);set32(c.r[5],objects+object_bytes*i);set32(c.r[31],returned);finish(c,0x16bd04);
+            }
+        };
+        author();check(draws.size()==8,"animated temporal fixture lost visible triangles");
+        const auto first=draws;check(first[0].effect_geometry!=nullptr,"animated source points were not retained");
+        const auto t0=first[0].effect_geometry->time.time_ns;
+        const auto advance=[&] {
+            draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
+            for(unsigned i=0;i<5;++i)putf(objects+object_bytes*i+128,std::bit_cast<float>(ld32(objects+object_bytes*i+128))+32.f);
+            author();
+        };
+        advance();check(draws.size()==first.size(),"animated temporal topology changed");
+        const auto second=draws;const auto t1=second[0].effect_geometry->time.time_ns;
+        const auto before=c;const auto calls_before=calls;
+        std::vector<std::uint8_t> animation(PS2_RAM+objects,PS2_RAM+objects+5*object_bytes);
+        bool moved{};
+        for(unsigned d=0;d<draws.size();++d) {
+            const auto &a=first[d],&b=second[d];check(b.effect_geometry && b.effect_geometry->camera,"animated source lost explicit camera");
+            const auto start=screen_source::sample_effect(*a.effect_geometry,t0);
+            const auto end=screen_source::sample_effect(*a.effect_geometry,t1);
+            const auto middle=screen_source::sample_effect(*a.effect_geometry,(t0+t1)/2);
+            check(start.vertices==a.vertices && end.vertices==b.vertices,"animated sampling changed authored endpoints");
+            for(unsigned i=0;i<3;++i) {
+                check(std::abs(double(middle.vertices[i].x)-(double(a.vertices[i].x)+b.vertices[i].x)*.5)<=2,
+                      "animated object motion remained pinned to source ticks");
+                moved|=middle.vertices[i].x!=a.vertices[i].x && middle.vertices[i].x!=b.vertices[i].x;
+            }
+        }
+        check(moved && !std::memcmp(animation.data(),PS2_RAM+objects,animation.size()) &&
+              !std::memcmp(&before,&c,sizeof c) && calls==calls_before,"animated presentation advanced simulation");
+        // The current triangle can outlive a neighboring pool slot. Its
+        // signature includes every contributing particle's birth generation.
+        animated_strip_source::born(objects+object_bytes);advance();
+        check(draws[0].effect_geometry && screen_source::sample_effect(*draws[0].effect_geometry,t1+1).vertices==draws[0].vertices,
+              "animated triangle blended across a neighboring slot reuse");
+        check(screen_source::sample_effect(*first[0].effect_geometry,t1).vertices==second[0].vertices,
+              "retired animated publication lost its immutable geometry");
+        if(retained_mode) {
+            draws.clear();st32(objects+32+32,ld32(objects+32+32)+1);
+            set32(c.r[4],env);set32(c.r[5],objects);set32(c.r[31],returned);finish(c,0x16bd04);
+            check(!draws[0].effect_geometry,"sorted strip accepted metadata after an endpoint record changed");
+            draws.clear();source_memory_revision::replace_ram(PS2_RAM);
+            set32(c.r[4],env);set32(c.r[5],objects);set32(c.r[31],returned);finish(c,0x16bd04);
+            for(const auto &draw:draws)check(!draw.effect_geometry,"restored strip used presentation metadata from the old RAM image");
+        }
+    }
+}
 void retained_case() {
     for(unsigned kind:{1u,2u})for(unsigned variation:{0u,1u,2u,4u,16u,64u,128u})compare(5,variation,kind);
     for(unsigned mask=0;mask<16;++mask) {
@@ -287,7 +346,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string action=argv[2];
-        if(action=="rotations")rotations_case();else if(action=="geometry")geometry_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
+        if(action=="rotations")rotations_case();else if(action=="geometry")geometry_case();else if(action=="temporal")temporal_case();else if(action=="retained")retained_case();else if(action=="resources")resources_case();
         else if(action=="suspend")suspend_case();else if(action=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s (count=%u variation=%u kind=%u native=%u)\n",error.what(),active_count,active_variation,active_kind,unsigned(native_mode));return 1;}

@@ -3,6 +3,8 @@
 
 #include "at1_projected_source.hpp"
 #include "at1_strip_math.hpp"
+#include "at1_effect_geometry.hpp"
+#include "at1_effect_camera.hpp"
 
 namespace ps2::ribbon_source {
 // The retail ribbon retains its animation and random offsets. Native geometry
@@ -10,13 +12,16 @@ namespace ps2::ribbon_source {
 // Two completed source pairs live in its EE stack frame, so ordinary CPU/RAM
 // checkpoints own every value across resource callbacks and loop preemption.
 // These are native Vertex fields, with no tag, register list or output cursor.
-inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=960;
-inline constexpr unsigned projector_at=832,positions_at=896;
+inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=1024;
+inline constexpr unsigned projector_at=832,positions_at=896,model_at=960;
 
 inline void authenticate() {
     if (!source_witness::matches<source_witness::Proof::ribbon_source>())
         throw std::runtime_error("Ribbon source author changed");
 }
+inline std::uint64_t owner(unsigned object) {return (std::uint64_t(0x2f2944u)<<32)|object;}
+inline void born(unsigned object) {authenticate();screen_source::effect_lifetime::begin(owner(object));}
+inline void retired(unsigned object) {authenticate();screen_source::effect_lifetime::retire(owner(object));}
 inline unsigned address(unsigned at,unsigned bytes) {
     const auto offset=ram_address::offset(at);
     if(!offset || offset>kRamSize-bytes || (offset&3))
@@ -62,6 +67,8 @@ inline void attributes(Cpu &c) {
 }
 inline void capture_projection(Cpu &c,unsigned source) {
     strip_math::store(c.r[29].w[0]+projector_at,strip_math::matrix(source));
+    const auto context=ld32(c.r[29].w[0]+544);
+    strip_math::store(c.r[29].w[0]+model_at,strip_math::matrix(context+16));
 }
 inline effect_math::Projected project(const Cpu &c,unsigned source) {
     return effect_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),strip_math::vector(source));
@@ -88,6 +95,24 @@ inline void complete_pair(Cpu &c) {
         for(unsigned i=0;i<4;++i)draw.vertices[i]=read(c,i);
         const auto record=address(ld32(c.r[29].w[0]+552),20);
         screen_source::bind_texture(draw,unsigned(std::int32_t(std::int16_t(ld16(record)))));
+        screen_source::EffectGeometry geometry;
+        const auto projector=strip_math::matrix(c.r[29].w[0]+projector_at);
+        const auto model=strip_math::matrix(c.r[29].w[0]+model_at);
+        geometry.projector=std::bit_cast<scene_source::Matrix>(projector);
+        for(unsigned i=0;i<4;++i)
+            geometry.positions[i]=effect_math::to_float(strip_math::vector(c.r[29].w[0]+positions_at+16*i));
+        if(const auto camera=effect_camera::capture(ld32(c.r[29].w[0]+544),projector,model)) {
+            geometry.source_camera=camera->source;geometry.camera=camera->visual;
+            geometry.projector=std::bit_cast<scene_source::Matrix>(strip_math::compose(
+                std::bit_cast<effect_math::Mat>(camera->source.projection),std::bit_cast<effect_math::Mat>(camera->source.view)));
+            for(unsigned i=0;i<4;++i)
+                geometry.positions[i]=effect_math::to_float(effect_math::transform(model,effect_math::from_float(geometry.positions[i])));
+        }
+        geometry.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+        geometry.owner=owner(c.r[17].w[0]);geometry.lifetime=screen_source::effect_lifetime::current(geometry.owner);
+        geometry.part=(std::uint64_t(ld32(c.r[29].w[0]+548))<<32)|c.r[16].w[0];
+        geometry.depth=screen_source::EffectKey::Depth::integer24;
+        screen_source::publish_effect_geometry(draw,std::move(geometry));
         const auto submit=screen_source::submit.load(std::memory_order_acquire);
         if(!submit || !submit(c,draw))throw std::runtime_error("Ribbon draw was not accepted");
     }

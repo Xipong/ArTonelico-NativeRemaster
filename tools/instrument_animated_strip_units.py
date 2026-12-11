@@ -70,8 +70,8 @@ def native_geometry(text):
 
 def direct(old):
     changed=once(old,'L_00169470:\n','L_00169470:\n    ps2::animated_strip_source::enter(c);\n')
-    changed=once(changed,'c.r[29].w[0] - 352u','c.r[29].w[0] - 624u')
-    changed=once(changed,'c.r[29].w[0] + 352u','c.r[29].w[0] + 624u')
+    changed=once(changed,'c.r[29].w[0] - 352u','c.r[29].w[0] - 928u')
+    changed=once(changed,'c.r[29].w[0] + 352u','c.r[29].w[0] + 928u')
     changed=once(changed,'    st32((c.r[29].w[0] + 248u), 0u);\n','')
     anchor='    set32(c.r[5], ld32((c.r[29].w[0] + 252u)));\n'
     changed=changed.replace(anchor,'    if(ld32(c.r[29].w[0]+252u)>=2u && ld32(c.r[29].w[0]+252u)<=4u) {c.r[15].d[0]=32768;goto L_00169584;}\n'+anchor,1)
@@ -125,4 +125,7 @@ def instrument_unit(name,text,elf):
         if sorted(re.findall(r'^(L_[0-9A-F]{8}):$',changed,re.M))!=sorted(re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M)):
             raise ValueError('animated strip continuation set changed')
         text=once(text,old,changed)
+    for label,call in (('L_00168E94','retire(c.r[4].w[0])'),('L_0016A900','born(c.r[18].w[0])')):
+        text=once(text,label+':\n',label+':\n    ps2::animated_strip_source::'+call+';\n')
+    text=once(text,'L_0016BCA0:\n','L_0016BCA0:\n    if(!c.r[15].d[0])ps2::animated_strip_source::retire(c.r[4].w[0]);\n')
     return '#include "at1_animated_strip_source.hpp"\n'+text
