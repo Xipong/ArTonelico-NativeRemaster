@@ -1263,6 +1263,87 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
              "first visual sample takes the submitted physical room");
         reset_physical_prefix();
 
+        // The visual recorder keeps the trailing Screen writer live while
+        // restoring an interleaved World/Screen prefix. Its damage receipt
+        // must include both positions when that trailing writer moves.
+        {
+            constexpr Quad middle{34,4,8,6},left{46,16,6,5},right{52,20,6,5};
+            constexpr unsigned middle_color=0x00826e5au,tail_color=0x002f97c3u;
+            const auto tile=[&](OwnedScene &scene,Quad box,unsigned color,unsigned z) {
+                OwnedScene::RasterSetup setup{};
+                setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
+                setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=z;
+                OwnedScene::Draw draw{};
+                draw.run.look.zwrite=true;draw.run.look.mask=7;
+                draw.run.shapes=1;draw.run.vertices=6;
+                draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+                const auto vertex=[&](float x,float y) {
+                    return Vtx{x,y,float(z)/16777216.f,float(color&255u),float((color>>8)&255u),
+                        float((color>>16)&255u),128,0,0,1,0,0};
+                };
+                const float x=box.x,y=box.y,r=x+box.w,b=y+box.h;
+                const std::array corners{vertex(x,y),vertex(r,y),vertex(x,b),
+                    vertex(r,y),vertex(r,b),vertex(x,b)};
+                scene.hold_draw(draw,setup.data(),corners);
+            };
+            const auto mixed_scene=[&](Quad tail,unsigned color) {
+                auto scene=make_scene();
+                scene->actions.assign(4,room->actions.front());
+                tile(*scene,middle,color,91);
+                for(unsigned i=0;i<4;++i)scene->actions.push_back(room->actions.front());
+                tile(*scene,tail,tail_color,123);
+                return scene;
+            };
+            const auto expected=[&](Quad tail,unsigned color) {
+                auto result=room_planes;
+                // Both rectangles lie outside the authored World triangle.
+                // Calculate their RGBA, integer Z and D32 independently of
+                // the recorder's capture/restore and geometry-ordinal paths.
+                const auto fill=[&](Quad box,unsigned rgb,unsigned z) {
+                    for(unsigned y=box.y;y<box.y+box.h;++y)
+                        for(unsigned x=box.x;x<box.x+box.w;++x) {
+                            const auto at=y*width+x;
+                            result[at]=(result[at]&0xff000000u)|rgb;
+                            result[at+plane]=z;
+                            result[at+2*plane]=std::bit_cast<unsigned>(float(z)/16777216.f);
+                        }
+                };
+                fill(middle,color,91);fill(tail,tail_color,123);
+                return result;
+            };
+            const auto first=mixed_scene(left,middle_color),moved=mixed_scene(right,middle_color);
+            const auto first_pixels=expected(left,middle_color),moved_pixels=expected(right,middle_color);
+            expect_pixels(room_paint(*first),first_pixels,"cold visual mixed prefix and live suffix");
+            const auto discarded=at1VkBeginEncoding(g_device);
+            need(first->record_at(100,discarded,*room_window),"record unsubmitted visual mixed prefix");
+            const auto abandoned=visual_model_prefix.published.load();
+            need(abandoned && visual_model_prefix.captures==1 && !abandoned->submitted->load(),
+                 "unsubmitted visual mixed capture has no publication receipt");
+            at1VkEncoderRelease(discarded);hw::scene_submitted();
+            expect_pixels(room_paint(*first),first_pixels,"replace abandoned visual mixed capture");
+            need(visual_model_prefix.captures==2 && !visual_model_prefix.restores &&
+                 visual_model_prefix.published.load()!=abandoned && !abandoned->submitted->load(),
+                 "abandoned visual mixed prefix cannot supply attachment pixels");
+            expect_pixels(room_paint(*first),first_pixels,"restore visual mixed prefix and live suffix");
+            need(visual_model_prefix.restores==1,"visual mixed prefix reaches its submitted restore path");
+            expect_pixels(room_paint(*moved,first.get()),moved_pixels,"move Screen suffix after restored visual prefix");
+            need(visual_model_prefix.restores==2,"moving trailing Screen preserves the mixed prefix");
+            const auto changed=moved->changed_bounds(*room_window);
+            need(changed && (*changed)[2]*(*changed)[3]<plane/2,
+                 "mixed prefix publishes bounded trailing Screen damage");
+            const auto [x,y,w,h]=*changed;
+            for(unsigned i=0;i<plane;++i)if(i%width<x || i%width>=x+w || i/width<y || i/width>=y+h)
+                for(unsigned p=0;p<3;++p)need(first_pixels[i+p*plane]==moved_pixels[i+p*plane],
+                    "mixed-prefix damage encloses changed RGBA and both depth planes");
+            const auto edited=mixed_scene(right,0x00826e1fu);
+            expect_pixels(room_paint(*edited,moved.get()),expected(right,0x00826e1fu),
+                          "changed intermediate Screen invalidates visual mixed prefix");
+            need(visual_model_prefix.restores==2,"changed visual prefix cannot restore stale Screen pixels");
+            reset_physical_prefix();
+            expect_pixels(room_paint(*room),room_planes,"return from mixed visual prefix to ordinary room");
+            reset_physical_prefix();
+        }
+
         // Freeze the actual Qmap as source feedback, then move one World
         // actor over that input without a Field or World prefix in either tape.
         {
