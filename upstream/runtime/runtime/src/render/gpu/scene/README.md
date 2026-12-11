@@ -33,3 +33,16 @@ scope's descriptor cache and preparation workspace. A retained scene owns its
 immutable operands and history key. Destination snapshots, Field planning,
 depth comparison, material binding and draw joining have one executor; source
 resource events and visual-time sampling retain their distinct ordering rules.
+
+Deferred color belongs to its Gen; shared depth owns its latest immutable
+pending recipe independently. A matching color image can be restored while Z
+remains pending. A superseded color consumes its own clear/seed using private
+Z; a late depth reader after color replacement uses private RGBA. A dirty color
+hint lets a real tuple consumer complete both planes in one replay. Retaining
+a surface lease does not request its rasterization. Full clears and resize
+transfers consume only the planes whose previous contents they actually read.
+
+OwnedScene::Execution owns one numerical observation across paint probes,
+prefix selection and final recording. It retains only the World prefix already
+observed by a probe, then consumes the remaining actions through one temporary
+value. A new output decision always observes live channels again.
