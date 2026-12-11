@@ -122,6 +122,7 @@ void ct24_sprite_interlock_pixels() {
         } else need(storage_draws==0,"control route must not execute a storage sprite draw");
         if(std::string_view(route)=="local")need(work.image_copies==0,"local CT24 stack has no destination snapshot");
         if(std::string_view(route)=="portable")need(work.image_copies>0,"portable oracle actually captures destination color");
+        if(!physical)visual_target_planes(*target)->depth_owner->ensure_integer(encoder,w,h,target->depth());
         const auto exact=physical ? bank->depth_owner->integer : visual_target_planes(*target)->depth_owner->integer;
         const auto result=read(encoder,bank->color,bank->depth,w,h,exact);
         scene->recording_submitted(*target);

@@ -3521,6 +3521,7 @@ void opaque_screen_depth() {
         if (copied && !readable)
             need(sprite_color_copies==(native ? 2u : 3u),
                  "adjacent strips share a snapshot while the overlapping strip observes their blended RGB");
+        visual_target_planes(*target)->depth_owner->ensure_integer(encoder,width,height,target->depth());
         auto result=read(encoder,target->color(),planes->depth,width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
         return result;
@@ -3568,6 +3569,7 @@ void opaque_screen_depth() {
             const bool recorded=scene.record_at(1,encoder,*target);
             g_gpu.local_color_pl=layout;
             need(recorded,"record Gouraud CT24 source-over triangle");
+            visual_target_planes(*target)->depth_owner->ensure_integer(encoder,width,height,target->depth());
             auto pixels=read(encoder,target->color(),planes->depth,width,height,
                              visual_target_planes(*target)->depth_owner->integer);
             scene.recording_submitted(*target);
@@ -3617,6 +3619,7 @@ void opaque_screen_depth() {
         const auto expected=barrier || pull_edge ? 3u : 2u;
         need(world_color_copies==expected && world_depth_copies==(depth_test ? expected : 0u),
              "only matching opposite diagonal halves can share the previous RGB and Z");
+        visual_target_planes(*target)->depth_owner->ensure_integer(encoder,width,height,target->depth());
         auto pixels=read(encoder,target->color(),planes->depth,width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
         return pixels;
@@ -3674,6 +3677,7 @@ void opaque_screen_depth() {
         measure_world=false;
         need((before==world_raster_draws)==(black && !seeded && !control && !middle_color),
              "only a fresh identical black clear removes the raster");
+        visual_target_planes(*target)->depth_owner->ensure_integer(encoder,width,height,target->depth());
         auto pixels=read(encoder,target->color(),target->depth(),width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
         return pixels;
@@ -3744,6 +3748,7 @@ void screen_level_zero_pixels() {
         scene.hold_draw(draw,setup.data(),tri);
         const auto encoder=at1VkBeginEncoding(g_device);
         need(scene.record_at(1,encoder,*target),"record projected raw Screen texture");
+        visual_target_planes(*target)->depth_owner->ensure_integer(encoder,width,height,target->depth());
         auto pixels=read(encoder,target->color(),planes->depth,width,height,visual_target_planes(*target)->depth_owner->integer);
         scene.recording_submitted(*target);
         return pixels;

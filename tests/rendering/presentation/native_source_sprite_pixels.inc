@@ -311,6 +311,7 @@ static void retained_sprite_damage_pixels() {
             need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,true)),
                  "retained sprite stack selects the ordered attachment pipeline");
         }
+        visual_target_planes(*target)->depth_owner->ensure_integer(enc,width,height,target->depth());
         const auto buffer=read_planes(enc,target->color(),visual_target_planes(*target)->depth_owner->integer,target->depth());
         const auto commands=at1VkEncoderFinish(enc);
         const auto producing=commands ? at1VkSubmit(g_device,1,&commands) : 0;
@@ -470,6 +471,7 @@ static void retained_sprite_damage_pixels() {
         ::at1::vulkan::UploadStream stream(g_device);
         auto recording=stream.record(scene_a);
         need(first->record_at(1,scene_a,*target),"plan the first image with its own recording uploads");
+        visual_target_planes(*target)->depth_owner->ensure_integer(scene_a,width,height,target->depth());
         const auto buffer_a=read_planes(scene_a,target->color(),visual_target_planes(*target)->depth_owner->integer,target->depth());
         recording.seal();
 
