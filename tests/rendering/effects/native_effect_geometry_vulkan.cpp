@@ -418,6 +418,65 @@ void gpu_camera_retains_moving_keys() {
     }
 }
 
+void gpu_camera_retains_mixed_keys() {
+    constexpr std::int64_t duration=4000000;
+    const auto a=camera(0,1,0),b=camera(duration,2,6);
+    auto state=std::make_shared<scene_source::VisualWorldState>();
+    state->time=b.time;state->camera=std::make_shared<const visual_state::CameraCurve>(a,b,false);
+    for(bool paired_first:{false,true}) {
+        std::vector<Draw> first;
+        const auto append=[&](unsigned i,bool moving,std::int64_t key_duration) {
+            const auto owner=0x1600u+unsigned(paired_first)*4u+i;
+            const auto x=20.f+float(i);
+            auto from=source(1,x,0,8,0,0x40506070u,0,key_duration,1.f,true);
+            auto to=source(2,x+(moving ? 6.f : 0.f),0,moving ? 12.f : 8.f,
+                moving ? 4.f : 0.f,moving ? 0x90a0b0c0u : 0x40506070u,0,key_duration,moving ? 2.f : 1.f,true);
+            auto before=*from.effect_geometry,after=*to.effect_geometry;
+            before.owner=after.owner=owner;
+            before.camera=after.camera=state;before.source_camera=after.source_camera=a;
+            publish_effect_geometry(from,std::move(before));publish_effect_geometry(to,std::move(after));
+            first.push_back(std::move(from));
+        };
+        for(unsigned i=0;i<2;++i)append(i,(i==0)==paired_first,duration);
+        const auto scene=admit_many(first,true,false,false,6);
+        std::shared_ptr<const OwnedScene::EffectUpload::Page> page;
+        for(std::int64_t time:{0,1234567,2345678,4000000}) {
+            OwnedScene::RasterStats stats{};
+            const auto actual=render(scene,time,&stats);
+            if(g_gpu.effect_projection_module && time) {
+                need(stats.effect_camera_shapes==first.size() && stats.effect_camera_groups==1 &&
+                     stats.effect_camera_bytes==sizeof(EffectCameraUniform) && stats.draws==1,
+                    "stationary and moving keys share one resident camera group in either order");
+                if(page)need(scene->effect_upload->pages.front()==page && !stats.effect_upload_bytes,
+                    "mixed camera group keeps both local keys through the closing endpoint");
+                else {
+                    page=scene->effect_upload->pages.front();
+                    need(stats.effect_upload_bytes==first.size()*3*sizeof(EffectCameraVertex),
+                        "mixed camera group uploads its resident keys once");
+                }
+            } else need(stats.effect_camera_shapes==0,"mixed keys preserve authored or portable projection");
+            need(scene->reuse_recording(*scene,*actual.target,time).has_value(),
+                "mixed camera group reuses the exact selected output");
+            auto expected=first;
+            for(auto &draw:expected)draw.vertices=sample_effect(*draw.effect_geometry,time).vertices;
+            need(actual.pixels==render(admit_many(expected,false,false,false,6),0).pixels,
+                "mixed resident camera keys match independently host-projected RGBA/D32");
+        }
+        // Two moving intervals with different phases still need distinct
+        // parameters. Preserve the whole-run fallback for that case.
+        append(2,true,2*duration);
+        const auto different=admit_many(first,true,false,false,6);
+        OwnedScene::RasterStats fallback{};
+        constexpr std::int64_t time=1234567;
+        const auto actual=render(different,time,&fallback);
+        need(fallback.effect_camera_shapes==0,"different moving phases reject one shared camera parameter");
+        auto expected=first;
+        for(auto &draw:expected)draw.vertices=sample_effect(*draw.effect_geometry,time).vertices;
+        need(actual.pixels==render(admit_many(expected,false,false,false,6),0).pixels,
+            "different moving phases retain exact host-projected RGBA/D32");
+    }
+}
+
 void segmented_effect_upload() {
     // All but the last effect keep the same selected vertices at the next
     // source publication. The last effect moves outside the first page.
@@ -672,7 +731,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_retains_local_vertices();gpu_camera_retains_moving_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_retains_local_vertices();gpu_camera_retains_moving_keys();gpu_camera_retains_mixed_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     shared_effect_observation();retained_screen_geometry();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }

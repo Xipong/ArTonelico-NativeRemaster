@@ -231,15 +231,22 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if(!input) {admitted=false;break;}
                 const auto &key=input->key(*effect.geometry);
                 if(key.count!=effect.geometry->count) {admitted=false;break;}
-                if(j==first) {projector=input->projector;local_bounds=input->bounds(*effect.geometry);phase=input->phase;}
+                if(j==first) {projector=input->projector;local_bounds=input->bounds(*effect.geometry);}
                 else {
-                    if(std::bit_cast<MatrixBits>(projector)!=std::bit_cast<MatrixBits>(input->projector) ||
-                       std::bit_cast<std::uint32_t>(phase)!=std::bit_cast<std::uint32_t>(input->phase)) {
+                    if(std::bit_cast<MatrixBits>(projector)!=std::bit_cast<MatrixBits>(input->projector)) {
                         admitted=false;break;
                     }
                     local_bounds.include(input->bounds(*effect.geometry));
                 }
-                moving|=input->paired;
+                // A stationary entry uploads identical keys, so its result
+                // is independent of the shared phase. Only moving pairs
+                // constrain the group parameter, in either source order.
+                if(input->paired) {
+                    if(moving && std::bit_cast<std::uint32_t>(phase)!=std::bit_cast<std::uint32_t>(input->phase)) {
+                        admitted=false;break;
+                    }
+                    phase=input->phase;moving=true;
+                }
                 fixed4|=key.depth==screen_source::EffectKey::Depth::fixed4_24;
                 camera_entries.push_back(EffectUpload::Entry::select_camera(i,raster,draw,std::move(*input)));
             }
