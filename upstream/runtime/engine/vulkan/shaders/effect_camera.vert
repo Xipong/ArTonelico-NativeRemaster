@@ -4,7 +4,7 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 // Correctly rounded FP32 adds/products, with no contraction. The host
 // interval certificate excludes nonnormal nonzero arithmetic operands.
-spirv_execution_mode(capabilities=[4467], 4462, 32);
+spirv_execution_mode(extensions=["SPV_KHR_float_controls"], capabilities=[4467], 4462, 32);
 #include "raster_vertex_output.glsl"
 struct EffectCameraUniform { mat4 projector; vec4 sample_time; };
 layout(std430,set=0,binding=1) readonly buffer EffectProjectors { EffectCameraUniform projectors[]; };
