@@ -21,7 +21,7 @@ impl MaterialChanges {
         let old = previous.and_then(|pipeline| pipeline.raster.as_ref());
         let mut changes = Self::default();
         changes.set(Self::PARAMETERS, previous.is_none_or(|pipeline|
-            pipeline.layout.push_constant_bytes != next.layout.push_constant_bytes)
+            !pipeline.layout.push_constants_compatible(&next.layout))
             || old.is_none_or(|state| state.parameters != material.parameters));
         changes.set(Self::DEPTH_TEST, old.is_none_or(|state| state.depth_test != material.depth_test));
         changes.set(Self::DEPTH_WRITE, old.is_none_or(|state| state.depth_write != material.depth_write));

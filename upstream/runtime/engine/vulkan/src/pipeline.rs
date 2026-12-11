@@ -6,6 +6,8 @@ use ash::vk::{self, TaggedStructure};
 use std::{collections::BTreeMap, ptr, sync::OnceLock};
 
 mod declarations;
+mod bindings;
+pub(crate) use bindings::{at1VkDeviceCreateDescriptorSet, at1VkDescriptorSetLayoutGetWorkCounts};
 pub(crate) use declarations::Declarations;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +154,7 @@ pub(crate) struct DescriptorSetLayout {
     pub raw: vk::DescriptorSetLayout,
     pub entries: Vec<At1VkDescriptorSetLayoutEntry>,
     pools: Mutex<DescriptorPools>,
+    binding_plan: bindings::BindingPlan,
 }
 pub(crate) struct PipelineLayout {
     pub device: Arc<Device>,
@@ -162,8 +165,13 @@ pub(crate) struct PipelineLayout {
     library_layout: OnceLock<Result<Arc<PipelineLayout>, String>>,
 }
 impl PipelineLayout {
+    pub(crate) fn push_constants_compatible(&self, other: &Self) -> bool {
+        // make_layout is the only constructor: one offset-zero range visible
+        // to VERTEX|FRAGMENT, or no range. The public API varies only its size.
+        self.push_constant_bytes == other.push_constant_bytes
+    }
     pub(crate) fn compatible_for_set(&self, other: &Self, index: usize) -> bool {
-        self.push_constant_bytes == other.push_constant_bytes && self.flags == other.flags
+        self.push_constants_compatible(other) && self.flags == other.flags
             && self.sets.get(..=index).zip(other.sets.get(..=index)).is_some_and(|(a, b)|
                 a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b)))
     }
@@ -314,6 +322,7 @@ impl Drop for ShaderModule {
 impl Drop for DescriptorSetLayout {
     fn drop(&mut self) {
         unsafe {
+            self.binding_plan.destroy(&self.device);
             for pool in self.pools.get_mut().pages.drain(..) {
                 self.device.raw.destroy_descriptor_pool(pool, None);
             }
@@ -490,6 +499,7 @@ unsafe fn make_bgl(
     }
     let key = entries.iter().map(|e| (e.binding, e.visibility, e.type_)).collect();
     device.declarations.sets.get_or_create(key, || {
+    let schema = bindings::compile_bindings(&device, &entries)?;
     let bindings = entries
         .iter()
         .map(|e| {
@@ -508,6 +518,10 @@ unsafe fn make_bgl(
     }
     let raw = device.raw.create_descriptor_set_layout(&info, None)
         .map_err(|e| format!("Vulkan descriptor layout: {e}"))?;
+    let binding_plan = match bindings::BindingPlan::new(&device, raw, &entries, schema) {
+        Ok(plan) => plan,
+        Err(error) => { device.raw.destroy_descriptor_set_layout(raw, None); return Err(error); }
+    };
     device
         .counters
         .descriptor_set_layouts
@@ -517,6 +531,7 @@ unsafe fn make_bgl(
         raw,
         entries,
         pools: Mutex::new(DescriptorPools::default()),
+        binding_plan,
     }))
     })
 }
@@ -623,165 +638,6 @@ pub unsafe extern "C" fn at1VkDeviceCreatePipelineLayout(
     )
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
-    device: At1VkDevice,
-    descriptor: *const At1VkDescriptorSetDescriptor,
-) -> At1VkDescriptorSet {
-    if device.is_null() {
-        return ptr::null_mut();
-    }
-    let device = clone_handle::<Device, _>(device);
-    created(
-        &device,
-        (|| {
-            let desc = descriptor.as_ref().ok_or("null bind group descriptor")?;
-            if desc.layout.is_null() {
-                return Err("descriptor layout is required".into());
-            }
-            let layout = clone_handle::<DescriptorSetLayout, _>(desc.layout);
-            same_device(&device, &layout.device)?;
-            let mut source: Vec<_> = slice(desc.entries, desc.entryCount).iter().collect();
-            source.sort_unstable_by_key(|e| e.binding);
-            if source.len() != layout.entries.len() {
-                return Err("descriptor count differs from layout".into());
-            }
-            let mut resources = Vec::with_capacity(source.len());
-            let mut dynamic = Vec::new();
-            enum Info {
-                Buffer(vk::DescriptorBufferInfo),
-                Image(vk::DescriptorImageInfo),
-            }
-            // Keep descriptor values immobile while Vulkan borrows them.
-            let mut infos = Vec::with_capacity(source.len());
-            for (input, binding) in source.iter().zip(&layout.entries) {
-                if input.binding != binding.binding {
-                    return Err("descriptor binding numbers differ from layout".into());
-                }
-                let ty = vk::DescriptorType::from_raw(binding.type_ as i32);
-                let info = match ty {
-                    vk::DescriptorType::UNIFORM_BUFFER
-                    | vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC
-                    | vk::DescriptorType::STORAGE_BUFFER
-                    | vk::DescriptorType::STORAGE_BUFFER_DYNAMIC => {
-                        if input.buffer.is_null() {
-                            return Err("buffer descriptor is null".into());
-                        }
-                        let buffer = clone_handle::<Buffer, _>(input.buffer);
-                        same_device(&device, &buffer.device)?;
-                        let size = if input.size == u64::MAX {
-                            buffer
-                                .size
-                                .checked_sub(input.offset)
-                                .ok_or("buffer offset exceeds size")?
-                        } else {
-                            input.size
-                        };
-                        if size == 0
-                            || input
-                                .offset
-                                .checked_add(size)
-                                .filter(|&end| end <= buffer.size)
-                                .is_none()
-                        {
-                            return Err("buffer descriptor exceeds its resource".into());
-                        }
-                        let uniform = matches!(
-                            ty,
-                            vk::DescriptorType::UNIFORM_BUFFER
-                                | vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC
-                        );
-                        let required = if uniform {
-                            At1VkBufferUsage_Uniform
-                        } else {
-                            At1VkBufferUsage_Storage
-                        };
-                        let alignment = (if uniform {
-                            device.adapter.properties.limits.min_uniform_buffer_offset_alignment
-                        } else {
-                            device.adapter.properties.limits.min_storage_buffer_offset_alignment
-                        })
-                        .max(1);
-                        let limit = u64::from(if uniform {
-                            device.adapter.properties.limits.max_uniform_buffer_range
-                        } else {
-                            device.adapter.properties.limits.max_storage_buffer_range
-                        });
-                        if buffer.usage & required == 0
-                            || input.offset % alignment != 0
-                            || size > limit
-                        {
-                            return Err(
-                                "buffer descriptor usage, alignment or range limit mismatch".into(),
-                            );
-                        }
-                        if matches!(ty, vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC | vk::DescriptorType::STORAGE_BUFFER_DYNAMIC) {
-                            dynamic.push((input.offset, size, buffer.size, alignment));
-                        }
-                        let info = vk::DescriptorBufferInfo::default()
-                            .buffer(buffer.raw).offset(input.offset).range(size);
-                        resources.push(BindingResource::Buffer(buffer));
-                        Info::Buffer(info)
-                    }
-                    vk::DescriptorType::SAMPLER => {
-                        if input.sampler.is_null() {
-                            return Err("sampler descriptor is null".into());
-                        }
-                        let sampler = clone_handle::<Sampler, _>(input.sampler);
-                        same_device(&device, &sampler.device)?;
-                        let info = vk::DescriptorImageInfo::default().sampler(sampler.raw);
-                        resources.push(BindingResource::Sampler(sampler));
-                        Info::Image(info)
-                    }
-                    vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::STORAGE_IMAGE | vk::DescriptorType::INPUT_ATTACHMENT => {
-                        if input.textureView.is_null() {
-                            return Err("image descriptor is null".into());
-                        }
-                        let view = clone_handle::<Texture, _>(input.textureView);
-                        same_device(&device, &view.device)?;
-                        let required = if ty == vk::DescriptorType::INPUT_ATTACHMENT {
-                            At1VkTextureUsage_InputAttachment
-                        } else if ty == vk::DescriptorType::STORAGE_IMAGE {
-                            At1VkTextureUsage_StorageBinding
-                        } else {
-                            At1VkTextureUsage_TextureBinding
-                        };
-                        if view.usage & required == 0 {
-                            return Err("image usage does not permit the requested descriptor".into());
-                        }
-                        let image_layout = if ty == vk::DescriptorType::INPUT_ATTACHMENT {
-                            vk::ImageLayout::RENDERING_LOCAL_READ_KHR
-                        } else { view.boundary().layout };
-                        let info = vk::DescriptorImageInfo::default()
-                            .image_view(view.image_view()).image_layout(image_layout);
-                        resources.push(BindingResource::Texture(view));
-                        Info::Image(info)
-                    }
-                    _ => return Err("unsupported native descriptor type".into()),
-                };
-                infos.push(info);
-            }
-            let raw = layout.allocate()?;
-            let writes: Vec<_> = layout.entries.iter().zip(&infos).map(|(binding, info)| {
-                let write = vk::WriteDescriptorSet::default().dst_set(raw).dst_binding(binding.binding)
-                    .descriptor_type(vk::DescriptorType::from_raw(binding.type_ as i32));
-                match info {
-                    Info::Buffer(value) => write.buffer_info(std::slice::from_ref(value)),
-                    Info::Image(value) => write.image_info(std::slice::from_ref(value)),
-                }
-            }).collect();
-            device.raw.update_descriptor_sets(&writes, &[]);
-            device.counters.descriptor_sets.fetch_add(1, Ordering::Relaxed);
-            Ok(Arc::new(DescriptorSet {
-                device: device.clone(),
-                raw,
-                layout,
-                resources,
-                dynamic,
-            }))
-        })(),
-    )
-}
 fn entry_point(
     shader: &ShaderModule,
     requested: &str,

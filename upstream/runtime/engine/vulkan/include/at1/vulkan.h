@@ -719,6 +719,7 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_FixtureSharedLayout = 1021,
     At1VkShaderProgram_FixtureTextureSampler = 1022,
     At1VkShaderProgram_FixtureRetainedState = 1023,
+    At1VkShaderProgram_FixtureDescriptorAdmission = 1024,
 } At1VkShaderProgram;
 
 typedef enum At1VkNativeSurfaceKind {
@@ -931,6 +932,14 @@ typedef struct At1VkEncodingWorkCounts {
 } At1VkEncodingWorkCounts;
 /* Query from the encoder's single host owner, before Finish. No GPU wait. */
 At1VkBool at1VkEncoderGetWorkCounts(At1VkEncoder encoder, At1VkEncodingWorkCounts *counts);
+
+/* Immutable binding admission work. Malformed input shape is
+ * rejected before admission. Reused bindings never allocate or update a native
+ * descriptor set; expired bindings are materialized and validated anew. */
+typedef struct At1VkDescriptorWorkCounts {
+    uint64_t requests, reused, materializations, failures, nativeUpdates;
+} At1VkDescriptorWorkCounts;
+At1VkBool at1VkDescriptorSetLayoutGetWorkCounts(At1VkDescriptorSetLayout layout, At1VkDescriptorWorkCounts *counts);
 
 typedef struct At1VkRenderDrawBinding {
     At1VkDescriptorSet set;
