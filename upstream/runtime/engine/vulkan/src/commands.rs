@@ -263,24 +263,37 @@ impl Drop for EncoderState {
 // Each cut names a prefix of the device's authored uploads. The device keeps
 // the latest cut even if the encoder that requested it is cancelled.
 #[derive(Default, Clone)]
-struct UploadCut(Option<Arc<Mutex<Option<UploadPrefix>>>>);
+struct UploadCut(Option<Arc<UploadNode>>);
+struct UploadNode {
+    prefix: Mutex<Option<UploadPrefix>>,
+    pending: AtomicBool,
+}
+impl UploadNode {
+    fn take(&self) -> Option<UploadPrefix> {
+        if !self.pending.load(Ordering::Acquire) { return None; }
+        let prefix = self.prefix.lock().take();
+        self.pending.store(false, Ordering::Release);
+        prefix
+    }
+}
 struct UploadPrefix {
     earlier: UploadCut,
     commands: EncoderState,
 }
 impl UploadCut {
     fn pending(&self) -> bool {
-        self.0.as_ref().is_some_and(|node| node.lock().is_some())
+        self.0.as_ref().is_some_and(|node| node.pending.load(Ordering::Acquire))
     }
 
     fn validate(&self, resources: &mut impl FnMut(&PooledEncoder) -> Result<(), &'static str>,
         seen: &mut Option<FastMap<usize, ()>>) -> Result<(), &'static str> {
         let mut cut = self.clone();
         while let Some(node) = cut.0 {
+            if !node.pending.load(Ordering::Acquire) { break; }
             if let Some(seen) = seen {
                 if seen.insert(Arc::as_ptr(&node) as usize, ()).is_some() { break; }
             }
-            let guard = node.lock();
+            let guard = node.prefix.lock();
             let Some(prefix) = guard.as_ref() else { break; };
             resources(prefix.commands.native.as_ref().unwrap())?;
             cut = prefix.earlier.clone();
@@ -295,7 +308,7 @@ impl UploadCut {
         let mut pending = smallvec::SmallVec::<[EncoderState; 1]>::new();
         let mut cut = self.clone();
         while let Some(node) = cut.0 {
-            let Some(prefix) = node.lock().take() else { break; };
+            let Some(prefix) = node.take() else { break; };
             pending.push(prefix.commands);
             cut = prefix.earlier;
         }
@@ -306,7 +319,7 @@ impl UploadCut {
     fn discard_lost(self) {
         let mut cut = self;
         while let Some(node) = cut.0 {
-            let Some(prefix) = node.lock().take() else { break; };
+            let Some(prefix) = node.take() else { break; };
             cut = prefix.earlier;
         }
     }
@@ -408,13 +421,15 @@ impl UploadBatch {
         // consumer. Once a submit has taken that prefix, however, new turns
         // need neither its lease nor its empty validation/finish traversals.
         // Never block a recording thread on the submit owner's preflight.
-        if self.cut.0.as_ref().is_some_and(|node|
-            node.try_lock().is_some_and(|prefix| prefix.is_none())) {
+        if !self.cut.pending() {
             self.cut = UploadCut::default();
         }
         if let Some(commands) = self.take_pending() {
             let earlier = std::mem::take(&mut self.cut);
-            self.cut = UploadCut(Some(Arc::new(Mutex::new(Some(UploadPrefix { earlier, commands })))));
+            self.cut = UploadCut(Some(Arc::new(UploadNode {
+                prefix: Mutex::new(Some(UploadPrefix { earlier, commands })),
+                pending: AtomicBool::new(true),
+            })));
         }
         self.cut.clone()
     }

@@ -1,29 +1,37 @@
 #pragma once
 
 #include "at1/vulkan.h"
-#include <memory>
 #include <stdexcept>
-#include <type_traits>
+#include <utility>
 
 namespace at1::vulkan {
 
 // The logical resource keeps its immutable initialization until a consumer
 // submits it. Cancellation of one recording does not transfer that ownership.
 class UploadReceipt {
-    using Native=std::remove_pointer_t<At1VkUploadReceipt>;
-    mutable std::shared_ptr<Native> receipt_;
+    // The native receipt already has shared ownership. Keep that owner
+    // directly instead of allocating a second control block per resource.
+    mutable At1VkUploadReceipt receipt_{};
 public:
     UploadReceipt()=default;
-    explicit UploadReceipt(At1VkUploadReceipt receipt) : receipt_(receipt,at1VkUploadReceiptRelease) {}
-    explicit operator bool() const noexcept { return bool(receipt_); }
+    explicit UploadReceipt(At1VkUploadReceipt receipt) noexcept : receipt_(receipt) {}
+    UploadReceipt(const UploadReceipt &other) noexcept : receipt_(other.receipt_) {
+        if(receipt_)at1VkUploadReceiptAddRef(receipt_);
+    }
+    UploadReceipt(UploadReceipt &&other) noexcept : receipt_(std::exchange(other.receipt_,nullptr)) {}
+    UploadReceipt &operator=(UploadReceipt other) noexcept {
+        std::swap(receipt_,other.receipt_);return *this;
+    }
+    ~UploadReceipt() {if(receipt_)at1VkUploadReceiptRelease(receipt_);}
+    explicit operator bool() const noexcept { return receipt_!=nullptr; }
     bool pending() const {
         if (!receipt_) return false;
-        if (at1VkUploadReceiptPending(receipt_.get())) return true;
-        receipt_.reset();
+        if (at1VkUploadReceiptPending(receipt_)) return true;
+        at1VkUploadReceiptRelease(std::exchange(receipt_,nullptr));
         return false;
     }
     void use(At1VkEncoder encoder) const {
-        if (pending() && !at1VkEncoderUseUploadReceipt(encoder,receipt_.get()))
+        if (pending() && !at1VkEncoderUseUploadReceipt(encoder,receipt_))
             throw std::runtime_error("cannot attach Vulkan resource initialization");
     }
 };
