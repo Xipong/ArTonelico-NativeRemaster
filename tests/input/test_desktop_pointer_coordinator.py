@@ -98,6 +98,11 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     # replacement is an explicit fixture boundary, not the subject of this
     # coordinator test; allow only its one exercised draw-site observer.
     source=source.replace('using namespace ps2;', 'using namespace ps2;\nnamespace ps2::at1_text { bool observe(Cpu&,std::uint32_t pc){if(pc!=0x1401e0)throw std::runtime_error("unexpected text observer");return false;} }', 1)
+    # The fixture has no external text catalog, so the real fit hook would
+    # decline the translated-balloon path. Keep that boundary explicit in the
+    # extracted slices rather than dropping the production call.
+    source = '#include "at1_text_overlay.hpp"\n' + source
+    source += '\nnamespace ps2::at1_text { bool fit_dialogue_balloon(Cpu &) { return false; } }\n'
     source+='''
 namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected vector MMIO");} }
 '''
