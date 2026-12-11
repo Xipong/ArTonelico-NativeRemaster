@@ -460,6 +460,7 @@ void OwnedScene::prepare_source() const {
     const auto publish=[&](std::shared_ptr<const Geometry> prepared) {
         if (prepared->raster_content) content.add(prepared->raster_content);
         static_content_key=content.key();
+        if(!source_raster)LV.visual_geometry.touch(prepared);
         geometry=std::move(prepared);
         geometry_current=true;
     };

@@ -62,6 +62,7 @@ class SceneGeometryHistory {
     };
     std::array<Entry,capacity> entries_;
     std::array<unsigned,buckets> heads_;
+    std::weak_ptr<const OwnedScene::Geometry> latest_;
     unsigned cursor_{},written_{},size_{};
 
     void erase(unsigned index) {
@@ -76,13 +77,11 @@ class SceneGeometryHistory {
 public:
     SceneGeometryHistory() {heads_.fill(absent);}
     void clear() {
-        entries_={};heads_.fill(absent);cursor_=written_=size_=0;
+        entries_={};heads_.fill(absent);latest_.reset();cursor_=written_=size_=0;
     }
     std::size_t size() const {return size_;}
-    auto latest() const {
-        return written_ ? entries_[(cursor_+capacity-1)%capacity].geometry.lock() :
-            std::shared_ptr<const OwnedScene::Geometry>{};
-    }
+    auto latest() const {return latest_.lock();}
+    void touch(const std::shared_ptr<const OwnedScene::Geometry> &geometry) {latest_=geometry;}
     auto recent() const {
         return std::views::iota(0u,std::min(written_,4u)) |
             std::views::transform([this](unsigned offset)->const auto & {
