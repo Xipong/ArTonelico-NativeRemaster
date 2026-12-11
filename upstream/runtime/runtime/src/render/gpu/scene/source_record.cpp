@@ -758,14 +758,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const bool retained=op.src && op.src->color==op.g->color;
             auto *color=replaced.color || retained ? nullptr : op.src;
             auto *source=replaced.depth ? nullptr : op.resize_depth;
-            // Keep a deferred producer if either remaining transfer needs it
-            // or an independent immutable color/shared-depth reader owns it.
-            const auto consume=[&](Gen *old,bool required) {
-                if(old && (required || !old->sealed_color.expired() || old->depth_owner.use_count()>1))
-                    resolve(old);
-            };
-            consume(op.src,color || (retained && !replaced.color) || (source && source==op.src));
-            if(op.resize_depth!=op.src)consume(op.resize_depth,source!=nullptr);
+            // Owning a lease is not a physical read. Preserve the recipes
+            // for those readers; execute only the planes this transfer uses.
+            if(color || (retained && !replaced.color))resolve(op.src);
             resolve_depth(source);
             if(!color && !source)break;
             LV.encoded_work=true;
@@ -783,6 +778,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 auto &z=*op.g->depth_owner;
                 const auto &from=*source->depth_owner;
                 z.adopt_copied_depth(from);
+                z.pending_writer=nullptr;
                 z.reset_dirty_integer(); // The resampled extent has different coordinates.
             }
             break;
@@ -844,6 +840,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         case LOp::SurfaceRestore:
             restore_saved_planes(enc,*op.g,op.surface_layout.color,op.surface_layout.depth);
+            if(op.surface_layout.depth)op.g->depth_owner->pending_writer=nullptr;
             break;
         case LOp::SceneFork: {
 
@@ -934,13 +931,15 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         case LOp::Draw: {
             Gen &g = *op.g;
+            const bool depth_only_clear=op.clear_depth && !op.clear && !op.clear_color &&
+                !op.initialize_replaced_color && !op.run_count && !op.surface_layout.color;
             if (op.motion_clear) {
                 g.discard_deferred();g.pending_visual.reset();
                 if(!motion_write(op,op.surface_layout.depth))throw std::runtime_error("Stale visual clear");
                 motion_mark_written(op);
                 motion_begin_native(g,op);
                 if (op.overwrite_canvas_bank) {
-                    resolve_depth(&g);
+                    g.depth_owner->pending_writer=nullptr;
                     // The CT24 writer covers the physical bank and both depth planes.
                     // A discrete scanout can retain that bank after the tape is replaced.
                     const auto &rgba=*op.motion_clear;
@@ -988,11 +987,19 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 }
                 g.defer_visual(g.motion->native);
                 break;
-            } else resolve(&g);
+            } else if(depth_only_clear) {
+                // This writes no color. A later color reader can still replay
+                // its old recipe against private Z; the next writer needs a
+                // fresh seed with this newly cleared shared depth.
+                g.motion.reset();
+            } else if(op.clear || (op.clear_color && op.clear_depth))g.discard_deferred();
+            else resolve(&g);
             g.backdrop_pixels={};
             // A physical resource writer replaces the previous publication.
             // Only a newly owned composition may be selected after this write.
-            g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
+            if(!depth_only_clear) {
+                g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
+            }
             LV.encoded_work=true;
             prepare_raster();
             // Plan a bounded group of adjacent draws before beginning the
@@ -1041,6 +1048,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // depth plane would add a load/store and synchronize unrelated Z.
             const bool color_only_clear=!run_count && op.clear_color && !op.clear && !op.clear_depth;
             if (g.depth_owner && !color_only_clear)g.depth_owner->backdrop_depth_clear=false;
+            if (g.depth_owner && (op.clear || op.clear_depth))g.depth_owner->pending_writer=nullptr;
             if (g.depth_owner && g.depth_owner->pending_writer) {
                 const auto uses_depth=[&](const LOp *draw) {
                     if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
@@ -1068,6 +1076,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     double((op.clear_rgba>>16)&255u)/255.,double(op.clear_rgba>>24)/255.};
                 depth.depthClearValue=0;
                 if (color_only_clear) { pass.colorAttachmentCount=1;pass.depthStencilAttachment=nullptr; }
+                if (depth_only_clear) { pass.colorAttachmentCount=1;pass.colorAttachments=&colors[1]; }
                 const auto clear=memlog::begin_render(enc,&pass);
                 if (!clear) throw std::runtime_error("Cannot begin source clear");
                 at1VkRenderPassEnd(clear);
