@@ -248,8 +248,8 @@ jobs:
       - *python
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2'
-      - name: Install SDL2 for host timing and settings
-        if: matrix.name == 'runtime-a'
+      - name: Install SDL2 for host timing, settings and mouse routes
+        if: matrix.name == 'runtime-a' || matrix.name == 'owners-2'
         run: |
           if ! pkg-config --exists sdl2; then
             sudo apt-get update -qq
