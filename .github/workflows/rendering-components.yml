@@ -533,7 +533,7 @@ jobs:
             $MOTION_MATERIAL_CASES native-pc-transitions native-pc-translation $MOTION_INDIRECT_CASES \
             $MOTION_PROGRAM_CASES world-floor-clip split-z16s-seed native-depth-owner \
             partial-replay-snapshots authored-depth recycled-motion-history recycled-color-scratch \
-            resident-materials projected-dialogue-ink
+            resident-materials projected-dialogue-ink retained-pointer-geometry
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
       - name: Verify Qmap, HD aliasing and native blit
