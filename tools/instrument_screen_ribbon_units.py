@@ -6,6 +6,7 @@ import re
 from aot_stage import require_retail_elf, source_block
 
 FIRST,LAST=0x2f2944,0x2f3844
+LIFETIME=(0x2f26dc,0x2f2944)
 
 
 def block(text):
@@ -18,6 +19,11 @@ UNITS = ('unit_007C.cpp',)
 def native_geometry(text):
     # These are complete mathematical regions, not rewritten instruction
     # helpers. No architectural vector values escape the source author.
+    pattern=(r'    \{ c.r\[31\].sd\[0\] = static_cast<std::int32_t>\((0x[0-9A-F]+u)\); (.*?) '
+             r'if \(depth < kMaxDepth\) unit_0090\(c, 165u, depth \+ 1u\); else \{.*?\} '
+             r'if \(c.pc != \1\) \[\[unlikely\]\] return; \}')
+    text,count=re.subn(pattern,lambda m:f'    {{ c.r[31].sd[0]=static_cast<std::int32_t>({m[1]}); {m[2]} ps2::strip_math::identity(c.r[4].w[0]);c.budget-=10; }}',text)
+    if count!=1:raise ValueError('ribbon native identity binding changed')
     pattern=(r'    ld128\(\(c.r\[14\].w\[0\]\) & ~15u, c.vu0.vf\[4\]\);\n'
              r'.*?    st128\(\(c.r\[12\].w\[0\] \+ 48u\) & ~15u, c.vu0.vf\[9\]\);\n')
     text,count=re.subn(pattern,'    ps2::strip_math::compose(c.r[12].w[0],c.r[14].w[0],c.r[15].w[0]);\n',text,flags=re.S)
@@ -114,6 +120,12 @@ def instrument_unit(name,text,elf):
     after=re.findall(r'^(L_[0-9A-F]{8}):$',changed,re.M)
     if sorted(before)!=sorted(after):raise ValueError('ribbon continuation set changed')
     text=text.replace(old,changed,1)
+    old_lifetime=source_block(text,*LIFETIME)
+    lifetime,count=re.subn(r'    st128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[0\]\);\n',
+        lambda m:f'    ps2::strip_math::identity_column({m[1]},3);\n',old_lifetime)
+    if count!=3:raise ValueError('ribbon lifetime geometry changed')
+    lifetime=lifetime.replace('L_002F26DC:\n','L_002F26DC:\n    ps2::ribbon_source::authenticate();\n',1)
+    text=text.replace(old_lifetime,lifetime,1)
     for label,call in (('L_002F2754','retired'),('L_002F2784','born')):
         anchor=label+':\n'
         if text.count(anchor)!=1:raise ValueError('ribbon lifetime author changed')

@@ -34,15 +34,22 @@ void native(Cpu &c,unsigned pc,unsigned depth=0) {
     if(pc==0x2f2944)native_image_fixture::seed(descriptor);
     native_aot(c,pc,depth);
 }
-void callee(Cpu &c,unsigned unit,unsigned entry,unsigned) {
+void callee(Cpu &c,unsigned unit,unsigned entry,unsigned depth) {
+    if(unit==0x90 && entry==165) {
+        check(!native_mode,"native ribbon retained VU identity execution");identity_helper(c,0x341f68,depth);return;
+    }
+    if(unit==0x7c) {
+        const auto pc=entry==238?0x2f26dcu:entry==243?0x2f2784u:0u;
+        check(pc!=0,"unexpected ribbon lifecycle helper");(native_mode?native_aot:raw)(c,pc,depth);return;
+    }
     unsigned pc{};
     if(unit==3)switch(entry){case 225:pc=0x10e490;break;case 229:pc=0x10e6b8;break;
         case 227:pc=0x10e5ec;break;case 175:pc=0x10d954;break;case 92:pc=0x10cbd4;break;
-        case 108:pc=0x10cd80;break;}
+        case 108:pc=0x10cd80;break;case 86:pc=0x10cb58;break;}
     else if(unit==0xb5 && entry==181)pc=0x3d5f00;
-    else if(unit==0x90 && entry==165)pc=0x341f68;
     else if(unit==0x20 && entry==207)pc=0x182c10;
     else if(unit==0x0e && entry==19)pc=0x138374;
+    else if(unit==0x0e && entry==18)pc=0x138348;
     else if(unit==4 && entry==131)pc=0x111b00;
     else if(unit==1 && entry==259) {
         check(!native_mode,"native ribbon retained source drain");++flushes;c.pc=c.r[31].w[0];return;
@@ -174,13 +181,31 @@ void compare(unsigned variation,unsigned resource=0) {
     same(expected);unchanged_output(variation);
 }
 void geometry_case(){for(unsigned i=0;i<54;++i)compare(i);}
+void lifetime_case() {
+    for(unsigned pc:{0x2f2754u,0x2f2784u}) {
+        auto a=seed(13,false);set32(a.r[4],object);raw(a,pc);
+        std::array<unsigned char,2084> expected;std::memcpy(expected.data(),PS2_RAM+object,expected.size());
+        const auto expected_calls=calls;
+        auto b=seed(13,true);set32(b.r[4],object);const auto vector_state=b.vu0;
+        const auto old_lifetime=screen_source::effect_lifetime::current(ribbon_source::owner(object));
+        native(b,pc);
+        check(b.pc==returned && b.budget==a.budget && b.r[29].w[0]==stack,"ribbon lifecycle timing/ABI changed");
+        check(calls==expected_calls && !std::memcmp(expected.data(),PS2_RAM+object,expected.size()),"ribbon lifecycle changed game state");
+        check(a.fcr31==b.fcr31 && !std::memcmp(a.f,b.f,sizeof a.f),"ribbon lifecycle changed FPU state");
+        check(!std::memcmp(&vector_state,&b.vu0,sizeof vector_state),"ribbon lifecycle re-entered VU0");
+        const auto &objects=screen_source::effect_lifetime::registry().objects;
+        if(pc==0x2f2754)check(!objects.contains(ribbon_source::owner(object)),"ribbon reset retained its old lifetime");
+        else check(objects.at(ribbon_source::owner(object))!=old_lifetime,"ribbon rebind reused its previous lifetime");
+    }
+}
 void temporal_case() {
     auto c=seed(13,true);ribbon_source::born(object);native(c,0x2f2944);
     check(!draws.empty() && draws[0].effect_geometry,"ribbon did not retain source geometry");
     const auto first=draws;const auto first_time=draws[0].effect_geometry->time.time_ns;
     const auto advance=[&] {
         draws.clear();calls.clear();clock_cycles+=kEeClock/60;++source_frame;
-        putf(context+16+48,std::bit_cast<float>(ld32(context+16+48))+32.f);
+        for(unsigned i=0;i<60;++i)putf(object+48+16*i,std::bit_cast<float>(ld32(object+48+16*i))+32.f);
+        putf(object+1984,std::bit_cast<float>(ld32(object+1984))+32.f);
         set32(c.r[4],context);set32(c.r[5],object);set32(c.r[29],stack);set32(c.r[31],returned);
         c.budget=100000000;native(c,0x2f2944);
     };
@@ -272,7 +297,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"requires retail ELF and case");ee_fixture::load_retail_payload(argv[1], PS2_RAM);
         source_memory_revision::replace_ram(PS2_RAM);const std::string test=argv[2];
-        if(test=="geometry")geometry_case();else if(test=="temporal")temporal_case();else if(test=="resources")resources_case();
+        if(test=="geometry")geometry_case();else if(test=="lifetime")lifetime_case();else if(test=="temporal")temporal_case();else if(test=="resources")resources_case();
         else if(test=="suspend")suspend_case();else if(test=="guards")guards_case();else throw std::runtime_error("unknown case");
         std::printf("PASS %s: %u scenarios, %u checks, %u loop checkpoints\n",test.c_str(),cases,checks,yield_count);return 0;
     }catch(const std::exception &error){std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}

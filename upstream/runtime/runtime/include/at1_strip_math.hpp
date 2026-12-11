@@ -6,9 +6,8 @@ namespace ps2::strip_math {
 // Source-author kernels operate on values, never architectural vector state.
 // Load complete inputs first so in-place composition has the same result.
 inline effect_math::Vec vector(unsigned at) {
-    effect_math::Vec out;
-    std::memcpy(out.data(),ram_access_range(at&~15u,16),16);
-    return out;
+    Reg128 value;ld128(at&~15u,value);
+    return std::bit_cast<effect_math::Vec>(value);
 }
 inline effect_math::Mat matrix(unsigned at) {
     effect_math::Mat out;
@@ -28,6 +27,9 @@ inline effect_math::Mat compose(const effect_math::Mat &left,const effect_math::
 }
 inline void compose(unsigned destination,unsigned left,unsigned right) {
     store(destination,compose(matrix(left),matrix(right)));
+}
+inline void transform(unsigned destination,unsigned matrix_at,unsigned point_at) {
+    store(destination,effect_math::transform(matrix(matrix_at),vector(point_at)));
 }
 inline void identity_column(unsigned at,unsigned column) {
     effect_math::Vec value{};value[column]=fp::kOne;store(at,value);

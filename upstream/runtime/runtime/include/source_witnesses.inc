@@ -5,13 +5,13 @@
 
 AT1_SOURCE_HASH(CODE, animated_strip, 0x169470, 0x11e8, 0xcf8b34f1)
 AT1_SOURCE_HASH(CODE, animated_strip, 0x16bd04, 0x250, 0xaaf781ce)
-AT1_SOURCE_HASH(CODE, animated_strip, 0x168e94, 0x5dc, 0x7ac01249)
+AT1_SOURCE_HASH(CODE, animated_strip, 0x168de8, 0x688, 0xe2fa6c2e)
 AT1_SOURCE_HASH(CODE, animated_strip, 0x16a658, 0x139c, 0xf8a565ea)
 AT1_SOURCE_HASH(CODE, animated_strip, 0x16bc38, 0xcc, 0x1349dece)
 AT1_SOURCE_HASH(CODE, animated_strip, 0x16badc, 0x15c, 0xbd4c1fd1)
 AT1_SOURCE_HASH(CODE, animated_strip, 0x12cb38, 0x100, 0x23ca02c6)
 AT1_SOURCE_HASH(CODE, animated_strip, 0x12dfec, 0x84, 0x8608cdff)
-AT1_SOURCE_HASH(CODE, animated_strip, 0x341f90, 0x270, 0xd3804842)
+AT1_SOURCE_HASH(CODE, animated_strip, 0x341f68, 0x298, 0x439b2b61)
 AT1_SOURCE_HASH(DATA, animated_strip, 0x8c8940, 0x10, 0xcddc65b1)
 AT1_SOURCE_HASH(DATA, animated_strip, 0xa77ff0, 0x10, 0xcf1ec393)
 
@@ -179,7 +179,8 @@ AT1_SOURCE_HASH(DATA, geometry_record, 0xa770d8, 0x38, 0xbf6d9a15)
 AT1_SOURCE_HASH(DATA, geometry_record, 0x9927a8, 0x20, 0x5a7f5bf5)
 
 AT1_SOURCE_HASH(CODE, ribbon_source, 0x2f2944, 0xf00, 0x7c3d1c44)
-AT1_SOURCE_HASH(CODE, ribbon_source, 0x2f2754, 0x1f0, 0x6a7ddb3a)
+AT1_SOURCE_HASH(CODE, ribbon_source, 0x2f26dc, 0x268, 0x2136a1bd)
+AT1_SOURCE_HASH(CODE, ribbon_source, 0x341f68, 0x28, 0xe0db60b6)
 
 AT1_SOURCE_HASH(CODE, screen_record, 0x1104e8, 0x264, 0x442d403b)
 AT1_SOURCE_HASH(CODE, screen_record, 0x111b00, 0x22c, 0xa507ed4a)

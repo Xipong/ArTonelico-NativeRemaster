@@ -118,17 +118,20 @@ inline void rotate(Cpu &c,unsigned axis) {
     const auto destination=c.r[4].w[0],source=c.r[5].w[0];
     strip_math::store(destination,strip_math::compose(rotation(c,axis),strip_math::matrix(source)));
     set32(c.r[4],destination+64);set32(c.r[5],source+64);set32(c.r[7],0);
+    c.budget-=axis==2?96:97;
 }
+inline void identity(Cpu &c) {strip_math::identity(c.r[4].w[0]);c.budget-=10;}
 inline void rotate_xyz(Cpu &c) {
     const auto destination=c.r[4].w[0],source=c.r[5].w[0],angles=c.r[6].w[0];
     // Match the source's Z, X, Y order, including tests of zero angles.
-    bool first=true;
+    c.budget-=22;
     for(unsigned axis:{2u,0u,1u}) {
         c.f[12]=ld32(angles+4*axis);c.f[0]=0;
         fpu_compare(c,fp::key(c.f[12])==fp::key(c.f[0]));
         if(c.fcr31&kFpuCondition)continue;
-        set32(c.r[4],destination);set32(c.r[5],first?source:destination);
-        rotate(c,axis);first=false;
+        c.budget-=axis==2?2:axis==0?5:4;
+        set32(c.r[4],destination);set32(c.r[5],axis==2?source:destination);
+        rotate(c,axis);
     }
 }
 inline void bind_camera(Cpu &c) {
@@ -137,6 +140,7 @@ inline void bind_camera(Cpu &c) {
     strip_math::store(frame(c,parent_at,64),parent);
     strip_math::store(frame(c,view_at,64),view);strip_math::store(frame(c,projection_at,64),projection);
     strip_math::store(0xc26930u,strip_math::compose(projection,strip_math::compose(view,parent)));
+    c.budget-=64;
 }
 inline void capture_projection(Cpu &c,unsigned left,unsigned right) {
     strip_math::store(frame(c,projector_at,64),strip_math::compose(strip_math::matrix(left),strip_math::matrix(right)));

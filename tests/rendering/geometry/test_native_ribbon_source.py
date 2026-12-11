@@ -18,13 +18,15 @@ def ribbon(tmp_path_factory):
     assert 'vu::' not in stage.block(native) and 'c.vu0' not in stage.block(native)
     lines=[]
     for kind,text in (('raw',source),('native',native)):
-        body=stage.block(text)
+        body=stage.source_block(text,*stage.LIFETIME)+stage.block(text)
         lines += dispatch_body(kind if kind!="native" else "native_aot", body, 'ribbon')
+    helper=(Path(raw)/'unit_0090.cpp').read_text()
+    lines += dispatch_body('identity_helper',stage.source_block(helper,0x341f68,0x341f90),'ribbon identity')
     (folder/'ribbon_oracle.inc').write_text('\n'.join(lines)+'\n')
     binary=folder/'native-ribbon'
     return build_probe(binary, elf, Path(__file__).with_name('native_ribbon_source_cpu.cpp'), timeout=180)
 
 
-@pytest.mark.parametrize('case',['geometry','resources','suspend','guards','temporal'])
+@pytest.mark.parametrize('case',['geometry','resources','suspend','guards','temporal','lifetime'])
 def test_native_ribbon_source(ribbon,case):
     check_case(ribbon, case, timeout=60)
