@@ -65,13 +65,14 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
     visual_state::SceneSampler *sampler{};
     struct Storage {
         std::vector<std::size_t> world_indices;
+        std::size_t world_count{};
         std::vector<WorldValue> worlds;
         std::vector<WorldModelUniform> models;
         SampledModelCamera model_camera;
         WorldValue transient;
         WorldModelUniform transient_model;
         void clear() noexcept {
-            world_indices.clear();worlds.clear();models.clear();
+            world_indices.clear();world_count=0;worlds.clear();models.clear();
             model_camera={};transient.clear();
         }
         std::size_t capacity_bytes() const noexcept {

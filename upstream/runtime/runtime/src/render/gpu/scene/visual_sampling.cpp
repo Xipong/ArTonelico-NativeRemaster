@@ -119,7 +119,13 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
             if(work.world_indices.empty()) {
                 work.world_indices.assign(scene.actions.size(),absent);
                 // Stable addresses until this one decision is complete.
-                work.worlds.reserve(scene.actions.size());
+                // The merged publication plan already counts World actions;
+                // Screen/effect entries must not reserve full WorldSample slots.
+                work.world_count=scene.geometry_current && !scene.source_raster ? scene.world_actions :
+                    std::ranges::count_if(scene.actions,[](const auto &entry) {
+                        return std::holds_alternative<World>(entry);
+                    });
+                work.worlds.reserve(work.world_count);
             }
             work.world_indices[action]=work.worlds.size();
             selected=&work.worlds.emplace_back();
@@ -154,7 +160,7 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
     }
     if(value.model==absent) {
         ++sampled_work.model_evaluations;
-        if(work.models.empty())work.models.reserve(scene.actions.size());
+        if(work.models.empty())work.models.reserve(work.world_count);
         value.model=work.models.size();
         work.models.push_back(world_model_uniform(value.sample().model(),time_ns,&work.model_camera));
     }
@@ -265,9 +271,6 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const OwnedScene &previous,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time,bool physical,const Execution *execution) const {
     const bool authored_samples=physical || authored_only();
-    std::optional<Execution> standalone;
-    if(!execution)execution=&standalone.emplace(*this,time,physical);
-    ps2::visual_state::SceneSampleScope sample_scope(*execution->sampler);
     const auto *old=&previous;
     const auto *paint=old->paint_for(target);
     if(!paint || !paint->submitted || !paint->reusable || time<0 || trace || seed!=paint->seed || device!=old->device ||
@@ -298,6 +301,9 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
         if (raster_setups()!=old->raster_setups() || vertices.size()!=previous.size() ||
             (!vertices.empty() && std::memcmp(vertices.data(),previous.data(),vertices.size()*sizeof(Vtx))))return {};
     }
+    std::optional<Execution> standalone;
+    if(!execution)execution=&standalone.emplace(*this,time,physical);
+    ps2::visual_state::SceneSampleScope sample_scope(*execution->sampler);
     SampledCamera camera;
     std::size_t canvas_index=0,world_index=0,effect_index=0;
     // A paint lease proves the same owner's immutable tape. Check only
