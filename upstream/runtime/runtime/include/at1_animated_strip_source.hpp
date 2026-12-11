@@ -2,13 +2,15 @@
 #include "at1_source_witness.hpp"
 
 #include "at1_projected_source.hpp"
+#include "at1_strip_math.hpp"
 
 namespace ps2::animated_strip_source {
-// Original animation, VU0 projection, clipping and ordering remain in the
-// source author. Its expanded EE frame owns the two preceding native vertices
-// and the current one across game callbacks, preemption and RAM checkpoints.
-inline constexpr unsigned frame_bytes=512,vertices_at=352,vertex_words=10;
+// Animation and event order remain in the source author. Native value kernels
+// own geometry, projection and clipping. The EE frame retains the projector
+// and source points across callbacks, preemption and RAM checkpoints.
+inline constexpr unsigned frame_bytes=624,vertices_at=352,vertex_words=10;
 inline constexpr unsigned depth_at=472,emit_at=476,count_at=480;
+inline constexpr unsigned projector_at=512,positions_at=576;
 inline void authenticate() {
     if (!source_witness::matches<source_witness::Proof::animated_strip>())
         throw std::runtime_error("Animated source strip changed");
@@ -42,16 +44,45 @@ inline void texture_coordinates(Cpu &c) {
 inline void texture_s(Cpu &c) {
     st32(retained(c)?address(c.r[22].w[0],4):slot(c,2)+24,c.f[0]);
 }
-inline void color(Cpu &c) {
-    if(retained(c)) {st128((c.r[22].w[0]+16)&~15u,c.vu0.vf[5]);return;}
-    unsigned rgba{};for(unsigned i=0;i<4;++i)rgba|=(c.vu0.vf[5].w[i]&255u)<<(8*i);
-    st32(slot(c,2)+12,rgba);
+inline void capture_projection(Cpu &c,unsigned left,unsigned right) {
+    strip_math::store(frame(c,projector_at,64),strip_math::compose(strip_math::matrix(left),strip_math::matrix(right)));
 }
-inline void projected(Cpu &c) {
-    if(retained(c)) {st128((c.r[22].w[0]+32)&~15u,c.vu0.vf[6]);return;}
-    const auto at=slot(c,2);
-    st32(at,c.vu0.vf[6].w[0]&65535u);st32(at+4,c.vu0.vf[6].w[1]&65535u);
-    st32(at+8,(c.vu0.vf[6].w[2]>>4)&0xffffffu);st32(frame(c,depth_at),c.vu0.vf[6].w[3]);
+inline void color(Cpu &c,unsigned source) {
+    const auto value=strip_math::vector(source);
+    effect_math::Vec converted;
+    unsigned rgba{};
+    for(unsigned i=0;i<4;++i) {
+        converted[i]=fp::to_fixed(value[i],0);
+        rgba|=(converted[i]&255u)<<(8*i);
+    }
+    if(retained(c))strip_math::store(c.r[22].w[0]+16,converted);
+    else st32(slot(c,2)+12,rgba);
+}
+inline unsigned projected(Cpu &c,unsigned source) {
+    const auto point=strip_math::vector(source);
+    const auto value=effect_math::project(strip_math::matrix(frame(c,projector_at,64)),point);
+    auto converted=value.integer;
+    converted[2]=fp::to_fixed(value.divided[2],4);
+    if(retained(c))strip_math::store(c.r[22].w[0]+32,converted);
+    else {
+        const auto at=slot(c,2);
+        st32(at,converted[0]&65535u);st32(at+4,converted[1]&65535u);
+        st32(at+8,(converted[2]>>4)&0xffffffu);st32(frame(c,depth_at),converted[3]);
+        strip_math::store(frame(c,positions_at+32,16),point);
+    }
+    // The source tests sticky zero/sign after: perspective xyz, x/y/w-1,
+    // and 4096-x/y. Evaluate precisely those numerical results; no MAC/status
+    // register or unrelated vector lane participates in clipping.
+    unsigned flags{};
+    const auto include=[&](unsigned v) {
+        if(!(v&0x7f800000u))flags|=0x40u;
+        if(v&0x80000000u)flags|=0x80u;
+    };
+    for(unsigned i=0;i<3;++i)include(value.divided[i]);
+    include(fp::sub(value.divided[0],0));include(fp::sub(value.divided[1],0));
+    include(fp::sub(value.divided[3],fp::kOne));
+    include(fp::sub(0x45800000u,value.divided[0]));include(fp::sub(0x45800000u,value.divided[1]));
+    return flags;
 }
 inline unsigned depth_key(const Cpu &c) {
     return ld32(retained(c)?address(c.r[22].w[0]+44,4):frame(c,depth_at));

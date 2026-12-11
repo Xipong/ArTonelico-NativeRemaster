@@ -1,4 +1,4 @@
-"""Keep the animated strip's source projection/sort and publish native vertices."""
+"""Native animated-strip geometry and projection retain the source event order."""
 from __future__ import annotations
 
 from aot_stage import replace_once as once, require_retail_elf, retired_labels, source_block as block
@@ -14,10 +14,53 @@ def retired(old,keep=()):
     return retired_labels(old, keep, 'ps2::animated_strip_source::retired_continuation();', always=True)
 
 
+def native_geometry(text):
+    start=text.index('    set32(c.r[15], c.r[17].w[0] + 192u);',text.index('L_0016A290:\n'))
+    stop=text.index('    c.r[15].d[0] = c.r[8].d[0] & 192ull;',start)
+    text=(text[:start]+'    set32(c.r[15], c.r[17].w[0] + 192u);\n'
+          '    ps2::animated_strip_source::color(c,c.r[15].w[0]);\n'
+          '    set32(c.r[15], c.r[22].w[0] + 32u);\n'
+          '    set32(c.r[14], c.r[29].w[0] + 160u);\n'
+          '    set32(c.r[8],ps2::animated_strip_source::projected(c,c.r[14].w[0]));\n'+text[stop:])
+    # Translation adds only the final column. The six identity column copies
+    # surrounding it were self-copies and no longer create reads/writes.
+    pattern=(r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n'
+             r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[5\]\);\n'
+             r'(?:    ld128\([^\n]+\n){3}'
+             r'    vu::add4<1>\(c.vu0, 14u, 5u, 5u, 4u\);\n'
+             r'(?:    st128\([^\n]+\n){3}'
+             r'    st128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[5\]\);\n')
+    text,count=re.subn(pattern,lambda m:f'    ps2::strip_math::add3({m[3]},{m[2]},{m[1]});\n',text)
+    if count!=2:raise ValueError('animated strip translation changed')
+    # Each region binds two complete matrices then computes the four columns.
+    pattern=(r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n'
+             r'(?:    ld128\([^\n]+\n){3}'
+             r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[8\]\);\n'
+             r'    vu::mulabc4<0>.*?'
+             r'(?:    st128\(\(([^\n]+) \+ 48u\) & ~15u, c.vu0.vf\[9\]\);\n|'
+             r'    vu::maddbc4<1>\(c.vu0, 15u, 19u, 7u, c.vu0.vf\[8\].w\[3\]\);\n)')
+    def matrix(m):
+        if m[3] is not None:return f'    ps2::strip_math::compose({m[3]},{m[1]},{m[2]});\n'
+        return f'    ps2::animated_strip_source::capture_projection(c,{m[1]},{m[2]});\n'
+    text,count=re.subn(pattern,matrix,text,flags=re.S)
+    if count!=5:raise ValueError(f'animated strip matrix composition changed: {count}')
+    before=('    vu::move4(c.vu0, 15u, 4u, 0u);\n'
+            '    vu::mr32_4(c.vu0, 15u, 5u, 4u);\n'
+            '    vu::mr32_4(c.vu0, 15u, 6u, 5u);\n'
+            '    vu::mr32_4(c.vu0, 15u, 7u, 6u);\n')
+    if text.count(before)!=3:raise ValueError('animated strip identity count changed')
+    text=text.replace(before,'')
+    pattern=r'    st128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[([04567])\]\);\n'
+    text,count=re.subn(pattern,lambda m:f'    ps2::strip_math::identity_column({m[1]},{3 if m[2]=="0" else 7-int(m[2])});\n',text)
+    if count!=14:raise ValueError(f'animated strip constant points changed: {count}')
+    if re.search(r'\bvu::|c\.vu0|\bcfc2\(|\bctc2\(',text):raise ValueError('animated strip retains architectural vector work')
+    return text
+
+
 def direct(old):
     changed=once(old,'L_00169470:\n','L_00169470:\n    ps2::animated_strip_source::enter(c);\n')
-    changed=once(changed,'c.r[29].w[0] - 352u','c.r[29].w[0] - 512u')
-    changed=once(changed,'c.r[29].w[0] + 352u','c.r[29].w[0] + 512u')
+    changed=once(changed,'c.r[29].w[0] - 352u','c.r[29].w[0] - 624u')
+    changed=once(changed,'c.r[29].w[0] + 352u','c.r[29].w[0] + 624u')
     changed=once(changed,'    st32((c.r[29].w[0] + 248u), 0u);\n','')
     anchor='    set32(c.r[5], ld32((c.r[29].w[0] + 252u)));\n'
     changed=changed.replace(anchor,'    if(ld32(c.r[29].w[0]+252u)>=2u && ld32(c.r[29].w[0]+252u)<=4u) {c.r[15].d[0]=32768;goto L_00169584;}\n'+anchor,1)
@@ -43,7 +86,7 @@ def direct(old):
     changed=changed[:start]+'    c.budget -= 7;\n    goto L_0016A4C8;\n'+changed[stop:]
     before=block(changed,0x16a4cc,0x16a4f4)
     changed=once(changed,before,'L_0016A4CC:\n    set32(c.r[15], ld32((c.r[17].w[0] + 20u)));\n    c.budget -= 10;\n')
-    return changed
+    return native_geometry(changed)
 
 
 def retained_source(old):
