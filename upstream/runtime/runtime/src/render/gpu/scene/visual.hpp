@@ -69,10 +69,47 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
     };
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
+    // Divide the dynamic tape into bounded immutable vertex pages. A source
+    // tick can replace every EffectRaster object without invalidating pages
+    // whose compiler inputs and selected vertices remain identical.
+    struct EffectUpload {
+        static constexpr std::size_t page_shapes=32;
+        using Box=scene_snapshot_batch::Rect;
+        struct Entry {
+            std::size_t action{},raster{};
+            std::shared_ptr<const internal::EffectRaster> source;
+            std::uint32_t setup{};
+            screen_source::EffectSample sample;
+            Box scissor{};
+            bool endpoint{};
+            unsigned first{},vertices{};
+            Box bounds{};
+
+            bool matches(const Entry &other) const noexcept {
+                if(action!=other.action || raster!=other.raster || setup!=other.setup ||
+                   scissor!=other.scissor || endpoint!=other.endpoint ||
+                   !screen_source::same_effect_upload(sample,other.sample))return false;
+                if(source==other.source)return true;
+                if(source->recipe()!=other.source->recipe())return false;
+                // Interior compilation is completely determined by recipe
+                // and sample. The exact endpoint may instead have additional
+                // authored raster rounding. Check its actual upload operands.
+                return !endpoint || std::ranges::equal(source->authored_vertices,other.source->authored_vertices,
+                    [](const Vtx &a,const Vtx &b){return !std::memcmp(&a,&b,offsetof(Vtx,si));});
+            }
+        };
+        struct Page {
+            std::vector<Entry> inputs;
+            Buffer buffer;
+        };
+        std::vector<std::shared_ptr<const Page>> pages;
+    };
     // UI raster is held at its source pose. Persistent world
     // meshes and authored effect states never enter this vertex allocation.
     struct Geometry {
         Buffer vertices,setups,view,metadata;
+        // Renderer-owned weak lookup: the retained scene pins the pages.
+        mutable std::weak_ptr<const EffectUpload> sampled_effects;
         // These immutable upload operands have their own identity, independent
         // of the World/Canvas action roster and the indices of its consumers.
         std::array<float,4> view_words{};
@@ -153,26 +190,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable std::size_t effect_actions{};
     struct EffectOrdinal {std::size_t action,raster;};
     mutable std::vector<EffectOrdinal> effect_ordinals;
-    // One immutable, compact upload for the last selected effect roster.
-    // Key by actual sampled values and the owned compiler, not by time or
-    // a content hash. Other scene animation need not invalidate these bytes.
-    struct EffectUpload {
-        struct Entry {
-            std::size_t action{},raster{};
-            std::shared_ptr<const internal::EffectRaster> source;
-            std::uint32_t setup{};
-            screen_source::EffectSample sample;
-            unsigned first{},vertices{};
-            scene_snapshot_batch::Rect bounds{};
-            bool matches(const Entry &other) const noexcept {
-                return action==other.action && raster==other.raster && source==other.source && setup==other.setup &&
-                    screen_source::same_effect_upload(sample,other.sample);
-            }
-        };
-        std::vector<Entry> inputs;
-        Buffer buffer;
-    };
-    mutable std::optional<EffectUpload> effect_upload;
+    mutable std::shared_ptr<const EffectUpload> effect_upload;
     mutable std::vector<std::uint32_t> topology;
     mutable std::uint64_t static_content_key{};
     // Geometry/material resources are prepared at publication. Visual time
@@ -401,6 +419,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RasterStats {
         std::uint64_t passes{},draws{},joined{},snapshot_groups{},snapshot_shapes{},field_groups{},field_shapes{},field_bytes{};
         std::uint64_t binding_creates{},binding_hits{};
+        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{};
         std::array<std::uint64_t,3> copies{},copy_bytes{};
         std::function<void(std::size_t,unsigned,unsigned)> snapshot;
     };

@@ -30,7 +30,7 @@ Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77) {
     publish_effect_geometry(draw,std::move(geometry));return draw;
 }
 
-std::shared_ptr<OwnedScene> admit(const Draw &draw,bool motion,bool keep_scene=false,bool background=false,
+std::shared_ptr<OwnedScene> admit_many(std::span<const Draw> draws,bool motion,bool keep_scene=false,bool background=false,
                                  unsigned material=0,unsigned origin_x=0) {
     if(!keep_scene)scene_reset(true);
     scene_extent(w,h,w,h);
@@ -47,15 +47,18 @@ std::shared_ptr<OwnedScene> admit(const Draw &draw,bool motion,bool keep_scene=f
     SceneBatch target{};target.width=w;target.height=h;target.depth_format=0x31;
     target.color_resource=c.native_color;target.depth_resource=c.native_depth;target.initialize_surfaces=true;
     scene_display_target(target);
-    std::array<renderer::Vertex,3> vertices{};
-    for(unsigned i=0;i<3;++i) {
-        const auto &v=draw.vertices[i];auto &out=vertices[i];
-        out.x=v.x;out.y=v.y;out.z=v.z;out.r=v.rgba;out.g=v.rgba>>8;out.b=v.rgba>>16;out.a=v.rgba>>24;
-        out.s=v.s;out.t=v.t;out.q=v.q;out.u=v.u;out.v=v.v;out.f=v.fog;
-    }
+    const auto convert=[](const Draw &draw) {
+        std::array<renderer::Vertex,3> vertices{};
+        for(unsigned i=0;i<3;++i) {
+            const auto &v=draw.vertices[i];auto &out=vertices[i];
+            out.x=v.x;out.y=v.y;out.z=v.z;out.r=v.rgba;out.g=v.rgba>>8;out.b=v.rgba>>16;out.a=v.rgba>>24;
+            out.s=v.s;out.t=v.t;out.q=v.q;out.u=v.u;out.v=v.v;out.f=v.fog;
+        }
+        return vertices;
+    };
     ++renderer::g_setup_generation;
     if(background) {
-        auto fixed=vertices;
+        auto fixed=convert(draws.front());
         for(unsigned i=0;i<3;++i) {
             fixed[i].x=16*(45+(i==1 ? 12 : 0));fixed[i].y=16*(28+(i==2 ? 12 : 0));
             fixed[i].r=30;fixed[i].g=180;fixed[i].b=60;fixed[i].a=128;
@@ -63,7 +66,10 @@ std::shared_ptr<OwnedScene> admit(const Draw &draw,bool motion,bool keep_scene=f
         }
         gpu::draw(state,fixed.data(),3,{},0,nullptr,false);
     }
-    gpu::draw(state,vertices.data(),3,{},0,nullptr,false,motion ? draw.effect_geometry : nullptr);
+    for(const auto &draw:draws) {
+        auto vertices=convert(draw);
+        gpu::draw(state,vertices.data(),3,{},0,nullptr,false,motion ? draw.effect_geometry : nullptr);
+    }
     flush_all();
     auto scene=std::make_shared<OwnedScene>();scene->device=g_device;scene->continuity=1;
     scene->width=scene->logical_w=w;scene->height=scene->logical_h=h;scene->projection=1;scene->scale=1;
@@ -73,8 +79,14 @@ std::shared_ptr<OwnedScene> admit(const Draw &draw,bool motion,bool keep_scene=f
         OwnedScene::Draw captured{run,si,{},false,run.look.native_compose && !setup[51]};
         scene->hold_draw(captured,setup,std::span(LV.vertices).subspan(run.first_vertex,run.vertices));
     }
-    need(scene->actions.size()==(background ? 2 : 1),"owned effect draws from production source admission");
+    if(motion || draws.size()==1)
+        need(scene->actions.size()==draws.size()+unsigned(background),"owned effect draws from production source admission");
     return scene;
+}
+
+std::shared_ptr<OwnedScene> admit(const Draw &draw,bool motion,bool keep_scene=false,bool background=false,
+                                 unsigned material=0,unsigned origin_x=0) {
+    return admit_many(std::span(&draw,1),motion,keep_scene,background,material,origin_x);
 }
 
 struct Rendered {
@@ -145,45 +157,75 @@ void unchanged_effect_upload() {
     const auto first=source(1,8,0x901),last=source(2,8,0x901);
     const auto scene=admit(first,true,false,true);
     const auto before=render(scene,0);
-    need(scene->effect_upload && scene->effect_upload->buffer,"retain the compiled effect vertex allocation");
-    const auto buffer=scene->effect_upload->buffer;
+    need(scene->effect_upload && scene->effect_upload->pages.front()->buffer,"retain the compiled effect vertex allocation");
+    const auto buffer=scene->effect_upload->pages.front()->buffer;
     // A different output target forces real raster recording. A different
     // visual time does not imply different vertices of this stationary effect.
     const auto middle=render(scene,tick/2);
-    need(scene->effect_upload->buffer==buffer && middle.pixels==before.pixels,
+    need(scene->effect_upload->pages.front()->buffer==buffer && middle.pixels==before.pixels,
         "an unchanged sampled effect records RGBA/D32 without another vertex upload");
     const auto next=source(3,32,0x901);
     const auto changed=render(scene,3*tick/2);
-    need(scene->effect_upload->buffer!=buffer && changed.pixels!=middle.pixels,
+    need(scene->effect_upload->pages.front()->buffer!=buffer && changed.pixels!=middle.pixels,
         "new effect coefficients invalidate the upload even for an old retained scene");
-    const auto replacement=scene->effect_upload->buffer;
-    need(render(scene,3*tick/2).pixels==changed.pixels && scene->effect_upload->buffer==replacement,
+    const auto replacement=scene->effect_upload->pages.front()->buffer;
+    need(render(scene,3*tick/2).pixels==changed.pixels && scene->effect_upload->pages.front()->buffer==replacement,
         "changed effect upload is immutable and reusable on the next output");
+}
+
+void segmented_effect_upload() {
+    // All but the last effect keep the same selected vertices at the next
+    // source publication. The last effect moves outside the first page.
+    constexpr auto count=OwnedScene::EffectUpload::page_shapes+1;
+    std::vector<Draw> first,last;
+    for(unsigned i=0;i<count;++i) {
+        first.push_back(source(1,8,0x1000+i));
+        last.push_back(source(2,i+1==count ? 32.f : 8.f,0x1000+i));
+    }
+    const auto a=admit_many(first,true);
+    OwnedScene::RasterStats initial{};
+    const auto before=render(a,0,&initial);
+    need(a->effect_upload && a->effect_upload->pages.size()==2 && initial.effect_upload_pages==2,
+        "a long effect roster occupies two immutable pages");
+    const auto first_page=a->effect_upload->pages[0];
+    const auto last_page=a->effect_upload->pages[1];
+
+    const auto b=admit_many(last,true,true);
+    OwnedScene::RasterStats changed{};
+    const auto after=render(b,tick,&changed);
+    need(a->geometry==b->geometry,"source publication shares the unchanged static raster plan");
+    need(b->effect_upload->pages[0]==first_page && b->effect_upload->pages[1]!=last_page &&
+        changed.effect_upload_pages==1 && changed.effect_reused_pages==1 &&
+        changed.effect_upload_bytes==3*sizeof(Vtx),
+        "only the page containing changed effect vertices is compiled and uploaded on the next source tick");
+    need(before.pixels!=after.pixels && after.pixels==render(admit_many(last,false),0).pixels,
+        "page reuse across different native effect owners preserves ordered RGBA and depth");
+    need(render(a,0).pixels==before.pixels,"older retained scenes still own their exact effect pages");
 }
 
 void sampled_effect_footprints() {
     const auto first=source(1,8,0x902),last=source(2,32,0x902);
     // Material 1 reads destination color. Other renderer routes may choose
     // a local attachment instead of copying; neither needs a full scissor.
-    const auto scene=admit(first,true,false,true,1);
+    const auto scene=admit(first,true,false,false,1);
     OwnedScene::RasterStats stats{};
     const auto actual=render(scene,tick/2,&stats);
-    need(scene->effect_upload && scene->effect_upload->inputs.size()==1,"selected effect footprint exists");
-    const auto box=scene->effect_upload->inputs.front().bounds;
+    need(scene->effect_upload && scene->effect_upload->pages.front()->inputs.size()==1,"selected effect footprint exists");
+    const auto box=scene->effect_upload->pages.front()->inputs.front().bounds;
     need(box.x==19 && box.y==7 && box.w==14 && box.h==18,
         "moving triangle uses its sampled physical bounds plus raster apron");
     need(stats.copy_bytes[1]<std::uint64_t(w)*h*4 &&
          stats.copy_bytes[2]<std::uint64_t(w)*h*4,
          "small moving effect never forces a whole-chart destination copy");
     auto reference=first;for(auto &v:reference.vertices)v.x+=16*12;
-    need(actual.pixels==render(admit(reference,false,false,true,1),0).pixels,
+    need(actual.pixels==render(admit(reference,false,false,false,1),0).pixels,
         "sampled copy footprint preserves exact RGBA and depth");
 
     const auto outside=source(1,96,0x903);
     const auto hidden=admit(outside,true);
     OwnedScene::RasterStats hidden_stats{};
     const auto absent=render(hidden,0,&hidden_stats);
-    need(hidden->effect_upload && !hidden->effect_upload->inputs.front().bounds.area() &&
+    need(hidden->effect_upload && !hidden->effect_upload->pages.front()->inputs.front().bounds.area() &&
          hidden_stats.draws==0,"fully outside sampled effect emits no raster draw");
     const auto visible=source(2,16,0x903);
     const auto enters=render(hidden,tick);
@@ -275,7 +317,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();sampled_effect_footprints();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();segmented_effect_upload();sampled_effect_footprints();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace
