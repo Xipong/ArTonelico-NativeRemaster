@@ -1,4 +1,5 @@
 #include "presentation.hpp"
+#include "at1_pointer_trace.hpp"
 
 namespace ps2::renderer::gpu::detail {
 
@@ -25,6 +26,16 @@ void acknowledge_present(const DisplayReceipt &image, bool success, const Surfac
     if (!g_present_inflight.exchange(false)) return; // terminal loss and completion cannot both retire it
     const auto source=g_inflight_present_source.exchange(0);
     const bool shown=success && !completion.retired;
+    if (::at1::pointer_trace::enabled()) {
+        const auto *g=image.geometry.get();
+        std::fprintf(stderr,"[at1-pointer-present] visible=%llu ack=%llu shown=%u viewport=%u geometry=%llu owner=%u epoch=%llu revision=%llu image=%llu camera=%u\n",
+            static_cast<unsigned long long>(image.visible),static_cast<unsigned long long>(source),
+            unsigned(shown),unsigned(image.viewport_matches),
+            static_cast<unsigned long long>(g?g->identity.source:0),g?g->identity.owner:0,
+            static_cast<unsigned long long>(g?g->identity.epoch:0),
+            static_cast<unsigned long long>(g?g->identity.viewport:0),
+            static_cast<unsigned long long>(g?g->image:0),unsigned(bool(image.camera)));
+    }
     if (const auto visible=image.visible; shown && visible) {
         desktop_input::pointer_bridge().shown_scene(
             native_pointer_source_timeline(visible),native_pointer_source_frame(visible),

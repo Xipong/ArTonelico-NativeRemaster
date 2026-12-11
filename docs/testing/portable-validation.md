@@ -55,6 +55,8 @@ RAM игры. Граница установленного диска задаё�
 
 ## Сквозные retail-сценарии
 
+[Сквозные проверки мыши через код](mouse-player-e2e.md): SDL, штатная маршрутизация, оригинальные потребители, реальные Vulkan-пиксели и явные границы fixtures. Source-only settings не требуют retail-данных.
+
 Задайте `AT1_RETAIL_PLAYER` и `AT1_INSTALLED_GAME_DATA`. Ролику и
 восстановлению передайте `AT1_RETAIL_MOVIE_STATE` (EE9600) и
 `AT1_RETAIL_MOVIE_CARD`. Диалогу нужны `AT1_DIALOGUE_STATE` (EE15000) и

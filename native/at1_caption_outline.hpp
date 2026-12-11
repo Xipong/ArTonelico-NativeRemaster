@@ -4,6 +4,11 @@
 #include "stb_truetype.h"
 #include <algorithm>
 #include <cmath>
+#ifdef AT1_PC_FONT_SHA256
+#include <filesystem>
+#include <fstream>
+#include <string_view>
+#endif
 #include <stdexcept>
 #include <vector>
 
@@ -19,6 +24,25 @@ constexpr unsigned scalar(unsigned index) {
     if (index < 160) return 0x410 + index - 96;
     return 0x451;
 }
+
+#ifdef AT1_PC_FONT_SHA256
+// The same build-pinned font inventory backs both native menu consumers.
+inline bool bundled_face(const identity::Hash &hash) {
+    constexpr std::string_view pins = "/" AT1_PC_FONT_SHA256 "/";
+    return pins.find("/" + identity::hex(hash) + "/") != std::string_view::npos;
+}
+
+inline std::vector<std::uint8_t> read_bundled_face(const std::filesystem::path &path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file.tellg();
+    if (size <= 0 || size > (16u << 20))
+        throw std::runtime_error(path.string() + ": missing or oversized bundled TTF");
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    if (!file.seekg(0).read(reinterpret_cast<char *>(bytes.data()), size))
+        throw std::runtime_error(path.string() + ": cannot read bundled TTF");
+    return bytes;
+}
+#endif
 
 struct Glyph {
     int x{}, y{}, advance{};
@@ -54,7 +78,7 @@ public:
         result.advance = int(std::lround(float(advance) * scale * 64));
         if (result.advance <= 0 || result.advance > 192 * 64)
             throw std::runtime_error("caption glyph advance");
-        if (codepoint == 32) return result;
+        if (codepoint == 32 || codepoint == 0x3000) return result;
 
         int x0, y0, x1, y1;
         stbtt_GetGlyphBitmapBox(&font_, index, scale, scale, &x0, &y0, &x1, &y1);

@@ -16,6 +16,7 @@ CORE = (
     "tests/rendering/geometry/test_native_model_visibility.py::test_native_model_collection_across_resumes",
     "tests/input/test_native_input_events.py::test_timeline",
     "tests/input/test_native_controller.py::test_native_controller_host",
+    "tests/input/test_native_pc_mouse.py::NativePcMouse::test_presented_pc_row_consumer",
 )
 RUNTIME = CORE + (
     "tests/runtime/test_lzr_codec.py",

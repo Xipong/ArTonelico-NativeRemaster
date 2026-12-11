@@ -1036,12 +1036,12 @@ static int run_game(int argc, char **argv) {
         } else {
             ps2::record_begin_run();
         }
-#ifdef _WIN32
         if (window) {
             ps2::at1_ui_text::prepare_label_font();
+#ifdef _WIN32
             ps2::at1_texture_labels::prepare_selected_catalog();
-        }
 #endif
+        }
         const auto run_session = [&]() -> int {
             try {
                 const int status = ps2::run(ps2::SessionEnd::release_ram);

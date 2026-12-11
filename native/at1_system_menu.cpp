@@ -849,28 +849,7 @@ using PcAtlas = std::array<at1::native_ui::Glyph, at1::caption_outline::glyph_co
 // Prepared during window initialization, before the EE thread starts.
 std::unique_ptr<const PcAtlas> bundled_pc_font;
 
-#ifdef AT1_PC_FONT_SHA256
-bool bundled_face(const at1::identity::Hash &hash) {
-    constexpr char hex[] = "0123456789abcdef";
-    std::string digest;
-    for (const auto byte : hash) {
-        digest.push_back(hex[byte >> 4]);
-        digest.push_back(hex[byte & 15]);
-    }
-    constexpr std::string_view pins = "/" AT1_PC_FONT_SHA256 "/";
-    return pins.find("/" + digest + "/") != std::string_view::npos;
-}
 
-std::vector<std::uint8_t> read_face(const std::filesystem::path &path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    const auto size = file.tellg();
-    if (size <= 0 || size > (16u << 20)) throw std::runtime_error(path.string() + ": missing or oversized settings TTF");
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-    if (!file.seekg(0).read(reinterpret_cast<char *>(bytes.data()), size))
-        throw std::runtime_error(path.string() + ": cannot read settings TTF");
-    return bytes;
-}
-#endif
 }
 
 void prepare_pc_font(const std::filesystem::path &root) {
@@ -891,8 +870,8 @@ void prepare_pc_font(const std::filesystem::path &root) {
     }
     if (!batch.finish(error)) throw std::runtime_error(profile.file + ": " + error);
 #elif defined(AT1_PC_FONT_SHA256)
-    const auto bytes = read_face(root / profile.file);
-    const at1::caption_outline::Font face(bytes, bundled_face);
+    const auto bytes = at1::caption_outline::read_bundled_face(root / profile.file);
+    const at1::caption_outline::Font face(bytes, at1::caption_outline::bundled_face);
     for (unsigned i = 0; i < atlas->size(); ++i) {
         const auto scalar = at1::caption_outline::scalar(i);
         auto &tile = (*atlas)[i];

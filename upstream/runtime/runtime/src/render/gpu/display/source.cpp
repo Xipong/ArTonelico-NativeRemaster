@@ -281,12 +281,20 @@ hw::SceneBatch scene_input(const Batch &b) {
     auto result=b.descriptor;
     result.primitives=b.primitives;
     result.materials=b.materials;
+    // Every recording route borrows the same admitted evidence. In particular
+    // draw_native_unclipped records directly instead of passing flush_all().
+    result.portraits={b.portraits.data(),b.portrait_count};
+    result.pointer_parts={b.pointer_parts.data(),b.pointer_count};
+    result.party={b.party.data(),b.party_count};
     result.frame=render_source_frame();
     return result;
 }
 
 void record_scene_input(const Batch &b,hw::SceneBatch batch) {
-    batch.input_source=ps2::renderer::input_source_frame();
+    // The batch belongs to the interval in which the first draw was queued.
+    // A VBlank/flush may advance the renderer clock before this batch is
+    // recorded. Retagging it here discards every earlier sprite proof.
+    batch.input_source=b.descriptor.input_source;
     batch.audit_wide=batch.wide_only && scene_audit_includes(batch.frame);
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.materials);
     hw::scene_batch(batch,mip_selection);
@@ -300,11 +308,7 @@ void flush_all() {
     }
     if (g_pc_scene) {
         plan_hd();
-        auto lb=scene_input(b);
-        lb.portraits={b.portraits.data(),b.portrait_count};
-        lb.pointer_parts={b.pointer_parts.data(),b.pointer_count};
-        lb.party={b.party.data(),b.party_count};
-        record_scene_input(b,lb);
+        record_scene_input(b,scene_input(b));
     }
     // Retain the command frontier used by the ordered native scene and diagnostics.
     g_commands.add(kSceneDraw);
@@ -681,6 +685,7 @@ bool draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     b.descriptor.zte=(s[0]&512u)!=0; b.descriptor.zwrite=b.descriptor.zte && !(s[0]&32u);
     // Material hazards conservatively cover the source target. These bounds
     // are planner metadata only; native vertex/scissor selection uses raw XY.
+    b.descriptor.input_source=ps2::renderer::input_source_frame();
     b.descriptor.minx=b.descriptor.miny=0; b.descriptor.maxx=int(b.descriptor.width)-1; b.descriptor.maxy=int(b.descriptor.height)-1;
     append_scene_material(b,s,cache.mip,source_image);
     if (hd_material_tracking()) {
@@ -814,11 +819,14 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     Batch &b = g_batch;
     const bool zte = flags & 512u;
     const std::uint64_t key = cache.key;
-    if (b.key != ~0ull && (b.key != key || b.descriptor.color_resource!=c.native_color || b.descriptor.depth_resource!=c.native_depth)) {
+    const auto input_source=ps2::renderer::input_source_frame();
+    if (b.key != ~0ull && (b.key != key || b.descriptor.color_resource!=c.native_color ||
+            b.descriptor.depth_resource!=c.native_depth || b.descriptor.input_source!=input_source)) {
         flush_all();
     }
 
     if (b.primitives.empty()) {
+        b.descriptor.input_source=input_source;
         b.descriptor.color_resource=c.native_color;b.descriptor.depth_resource=c.native_depth;
 
         b.key = key;

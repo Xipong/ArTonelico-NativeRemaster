@@ -513,6 +513,30 @@ void retained_pointer_geometry_pixels() {
     need(first.geometry && first.geometry->identity.source==frame && first.geometry->image==first.generation &&
          first.geometry->count==1 && pixel(first)==fill,"actual accepted sprite owns its visible action map");
     const auto original=first.geometry;
+    // Drive the real input mailbox from the renderer's selected image,
+    // not from a separately generated hit map. Coordinates come from the
+    // authored sprite above (160..240,112..160) and the 16:9 client.
+    desktop_input::PointerBridge input;
+    input.publish_environment({true,true,true,81,int(width),int(height),int(width),int(height)});
+    const desktop_input::ClientViewport viewport{0,0,int(width),int(height)};
+    constexpr int click_x=345,click_y=164;
+    auto accept_click=[&](std::uint64_t tick) {
+        input.click_window(tick,click_x,click_y,viewport,81,false);
+        desktop_input::PointerCommand command{};
+        need(input.take(tick,77,command) && command.action==desktop_input::PointerAction::activate &&
+             command.presented_frame==frame && command.frame==tick,
+             "displayed sprite did not deliver the exact source-owned click");
+        need(!input.take(tick,77,command),"click replayed");
+    };
+    auto reject_click=[&](std::uint64_t tick,int x,int y) {
+        input.click_window(tick,x,y,viewport,81,false);
+        desktop_input::PointerCommand command{};
+        need(!input.take(tick,77,command),"undrawn or superseded sprite admitted a click");
+    };
+    input.shown_scene(0,frame,{},first.geometry);
+    input.publish({desktop_input::SurfaceKind::menu,77,frame,false,true,false},first.geometry);
+    accept_click(frame);
+    reject_click(frame,40,40);
     const auto center_x=at1::camera::project_x(200,640,scale)*65536./640;
     need(original->bounds[0].contains(center_x,136.*65536./448),"receipt projects the rendered source chart");
     for(unsigned tick=1;tick<=6;++tick) {
@@ -525,6 +549,10 @@ void retained_pointer_geometry_pixels() {
         need(held.geometry && held.geometry->identity==original->identity &&
              held.geometry->bounds[0].contains(center_x,136.*65536./448) && pixel(held)==fill,
              "held color retains exact geometry across more than two source boundaries");
+        input.shown_scene(0,frame+tick,{},held.geometry);
+        accept_click(frame+tick);
+        // Later authored geometry is not the selected image.
+        reject_click(frame+tick,650,270);
     }
 
     // A depth-only preserving fork keeps the unchanged color's immutable proof.
@@ -537,11 +565,21 @@ void retained_pointer_geometry_pixels() {
          depth_only.geometry->identity==original->identity && depth_only.geometry->image==depth_only.generation &&
          depth_only.geometry->actions==original->actions && pixel(depth_only)==fill,
          "depth-only write retains the exact input of unchanged color after source eviction");
+    input.shown_scene(0,frame+7,{},depth_only.geometry);
+    accept_click(frame+7);
 
     const auto missing=draw(frame+8,2);
     need(!missing.geometry,"an omitted original sprite cannot inherit a complete action map");
+    input.shown_scene(0,frame+8,{},missing.geometry);
+    reject_click(frame+8,click_x,click_y);
     const auto fresh=draw(frame+9);
     need(bool(fresh.geometry),"fresh complete source restores pointer geometry");
+    input.shown_scene(0,frame+9,{},fresh.geometry);
+    input.publish({desktop_input::SurfaceKind::menu,78,frame+9,false,true,false},fresh.geometry);
+    input.click_window(frame+9,click_x,click_y,viewport,81,false);
+    desktop_input::PointerCommand fresh_command{};
+    need(input.take(frame+9,78,fresh_command) && fresh_command.presented_frame==frame+9,
+         "fresh rendered image failed to restore input");
     constexpr unsigned replacement=0x0088bb22u;
     auto image=std::make_shared<const std::vector<std::uint32_t>>(640*448,replacement);
     scene_position(static_cast<unsigned>(g_commands.size()));
@@ -549,6 +587,9 @@ void retained_pointer_geometry_pixels() {
     const auto replaced=select(frame+10);
     need(!replaced.geometry && pixel(replaced)==replacement && pixel(fresh)==fill,
          "new RGB producer revokes only the new image receipt and keeps the held pixels");
+    input.shown_scene(0,frame+10,{},replaced.geometry);
+    input.click_window(frame+10,click_x,click_y,viewport,81,false);
+    need(!input.take(frame+10,78,fresh_command),"RGB replacement retained stale click authority");
     // Ordinary 4:3 UI has no wide source classification. The selected classic
     // bank still owns its painted rows, except when a movie packet is shown.
     scene_reset();scene_extent(width,height,640,448,false);
@@ -561,4 +602,170 @@ void retained_pointer_geometry_pixels() {
     need(!select(frame+12).geometry,"classic movie scanout cannot expose retained menu geometry");
     pg::cancel();
     std::puts("PASS retained pointer geometry: six held sources, source eviction, exact pixels, depth fork and color-write revoke");
+}
+
+
+// Unlike the offscreen bank fixture above, drive the ordinary display owner,
+// compositor, asynchronous SurfaceWorker and completion collection. Only the
+// platform surface and the EE consumer are fixture boundaries. The test never
+// calls shown_scene(), acknowledge_present(), or constructs a GeometryReceipt.
+void scheduled_pointer_geometry_pixels(bool wide=false) {
+    namespace pg=at1::presented_geometry;
+    namespace hud=at1::hud_source;
+    auto &input=desktop_input::pointer_bridge();
+    const int width=wide?960:640,height=wide?540:480;
+    constexpr unsigned first=501,timeline=7,revision=81;
+    const auto aspect=wide ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect;
+    const int left=wide?-80:160;
+    const int click_x=wide?66:200,click_y=wide?164:146;
+    constexpr unsigned background=0x00112233u,fill=0x00865432u;
+    ps2::g_options.widescreen=wide;
+    ::at1::camera::request_aspect(aspect);
+    ::at1::camera::latch_aspect();
+    WindowTarget target{WindowTarget::X11,nullptr,1,nullptr,unsigned(width),unsigned(height)};
+    need(prepare_surface(target) && attach_surface(target),"attach pointer WSI fixture");
+    start_presentation(nullptr,nullptr);
+    host_presentation::boundary.configure(0);
+    input.reset_scene_timeline(timeline);
+    input.publish_environment({true,true,wide,revision,width,height,width,height});
+    at1::window_ui::publish_display({width,height,width,height,revision});
+    hud::enabled.store(true,std::memory_order_release);
+    const auto epoch=hud::epoch.load(std::memory_order_acquire);
+    struct Ack {std::uint64_t token;bool shown,viewport;desktop_input::GeometryReceipt geometry;};
+    std::vector<Ack> acks;
+    ::fixture::pointer_presented=[&](auto token,bool shown,bool viewport,auto geometry) {
+        acks.push_back({token,shown,viewport,std::move(geometry)});
+    };
+    struct Cleanup {
+        ~Cleanup() {
+            ::fixture::pointer_presented={};
+            ::fixture::input_source=1;::fixture::source_frame=0;
+            ps2::g_options.widescreen=false;
+        }
+    } cleanup;
+
+    native_scene_extent(unsigned(width),unsigned(height),640,448,wide,aspect);
+    auto s=state(0,PSMCT24,640,448);
+    s.ctx[0].frame=0x10a0000ull;
+    s.ctx[0].xyoffset=1728*16ull|(1824*16ull<<32);
+    initialize_fixture_target(s);
+    const auto draw=[&](unsigned frame,bool pointer) {
+        ::fixture::input_source=frame;::fixture::source_frame=frame-1;
+        const auto clear=make_sprite({1728,1824,640,448},background);
+        ++g_setup_generation;
+        ps2::renderer::gpu::draw(s,clear.data(),int(clear.size()),{});
+        // Entirely left of the original 4:3 scissor, but visible in the
+        // actual wide aperture. The wide-only direct path must carry proof too.
+        const auto sprite=make_sprite({double(1728+left),1824+112,wide?64.:80.,48},fill);
+        if(pointer) {
+            pg::begin({frame,7,revision,0,3},epoch);
+            const auto ticket=pg::active;
+            need(pg::issue()==0,"issue one original pointer sprite");
+            hud::Vertex a{};
+            a.owner=3;a.family=hud::Family::pointer_group;
+            a.frame=frame;a.epoch=epoch;a.scene_invocation=ticket.identity.serial;
+            a.display={width,height,width,height,revision};
+            const auto pack=[](const Vertex &v) {
+                return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
+            };
+            auto b=a;
+            a.original=a.actual=pack(sprite[0]);b.original=b.actual=pack(sprite[1]);
+            const hud::Pair proof{a,b};
+            {
+                hud::Scope scope(&proof);
+                ps2::renderer::gpu::draw(s,sprite.data(),int(sprite.size()),{});
+            }
+            pg::Source authored{};
+            authored.ticket=ticket;authored.actions_revision=frame;
+            authored.actions=std::make_shared<const unsigned>(42);
+            pg::add(authored,{left,112,left+(wide?64:80),160});
+            need(pg::publish(std::move(authored)),"seal original action source");
+            // Delayed recording can cross a VBlank before the final batch is
+            // flushed. The sprite still belongs to the interval of its draw.
+            ::fixture::input_source=frame+1;::fixture::source_frame=frame;
+            finish_source_hud(hud::seal_roster(frame),wide);
+        } else {
+            ps2::renderer::gpu::draw(s,sprite.data(),int(sprite.size()),{});
+        }
+    };
+    const auto publish=[&](unsigned frame) {
+        const auto limit=PresentationClock::now()+std::chrono::seconds(5);
+        while(PresentationClock::now()<limit) {
+            if(publish_source_until({fixture_color,640,448},{frame,timeline,
+                std::int64_t(frame-first)*16'666'667},int(wide),aspect,{},{},
+                PresentationClock::now()+std::chrono::milliseconds(5))==SourceProgress::complete)return;
+            std::this_thread::yield();
+        }
+        throw std::runtime_error("pointer source never published");
+    };
+    const auto present=[&] {
+        const auto limit=PresentationClock::now()+std::chrono::seconds(5);
+        while(PresentationClock::now()<limit) {
+            if(present_scheduled_picture()==PictureAdmission::admitted) {
+                surface_worker->wait();collect_display();return;
+            }
+            std::this_thread::yield();
+        }
+        throw std::runtime_error("pointer source never presented");
+    };
+    const desktop_input::ClientViewport viewport{0,0,width,height};
+    const auto click=[&](unsigned tick,unsigned generation,bool expected,unsigned source=0) {
+        input.click_window(tick,click_x,click_y,viewport,revision,false);
+        desktop_input::PointerCommand command{};
+        need(input.take(tick,generation,command)==expected,"visible pointer action delivery mismatch");
+        if(expected)need(command.presented_frame==source &&
+            command.action==desktop_input::PointerAction::activate,"wrong visible input source");
+        need(!input.take(tick,generation,command),"repeated input command");
+    };
+    const auto check_pixels=[&] {
+        std::vector<unsigned> rgba;
+        need(scheduled_drawable && read_native_surface_pixels(scheduled_drawable,unsigned(width),unsigned(height),
+            At1VkTextureAspect_All,rgba),"read completed drawable");
+        need((rgba[click_y*width+click_x]&0xffffffu)==fill &&
+            (rgba[40*width+width/2]&0xffffffu)==background,"actual drawable does not contain authored pointer sprite");
+    };
+    const auto accept=[&](unsigned frame,unsigned authored,unsigned generation) {
+        need(!acks.empty(),"production Present did not reach EE acknowledgement boundary");
+        const auto &ack=acks.back();
+        need(ack.token==native_pointer_source(timeline,frame) && ack.shown && ack.viewport &&
+             ack.geometry && ack.geometry->identity.source==authored,
+             "production Present lost the actual action geometry or source token");
+        need(input.displayed_source()==frame && input.image_current(ack.geometry),
+             "production completion did not publish the exact visible image to host input");
+        // This is the EE consumer boundary: admit only the actual ACK returned
+        // by the renderer. The native selector is tested by the AOT fixtures.
+        input.publish({desktop_input::SurfaceKind::menu,generation,authored,false,true,false},ack.geometry);
+        check_pixels();
+        click(frame,generation,true,authored);
+    };
+    draw(first,true);publish(first);
+    need(acks.empty() && !input.displayed_source(),"source seal alone became visible");
+    present();accept(first,first,77);
+    const auto original=acks.back().geometry;
+    // The pending token can be replaced while the selected pixels remain the
+    // same. A skipped source must not revoke the last displayed geometry.
+    publish(first+1);publish(first+2);
+    need(acks.back().token==native_pointer_source(timeline,first+1) && !acks.back().shown,
+         "superseded source was not retired exactly once");
+    need(input.displayed_source()==first && input.image_current(original),
+         "pending source replacement revoked the still displayed sprite");
+    present();accept(first+2,first,77);
+    const auto count=acks.size();
+    present();
+    need(acks.size()==count && input.image_current(original),
+         "visual redraw repeated the source ACK or lost its geometry");
+    click(first+2,77,true,first);
+
+    // Identical pixels without the authored proof must not inherit input.
+    draw(first+3,false);publish(first+3);present();
+    need(acks.back().token==native_pointer_source(timeline,first+3) && acks.back().shown &&
+         !acks.back().geometry && !input.image_current(original),
+         "displayed replacement inherited an unrelated action roster");
+    check_pixels();click(first+3,77,false);
+    draw(first+4,true);publish(first+4);present();accept(first+4,first+4,78);
+    stop_presentation();
+    input.clear();input.reset_scene_timeline(0);
+    at1VkTextureRelease(std::exchange(scheduled_drawable,nullptr));
+    pg::cancel();
+    std::printf("PASS scheduled pointer %s: authored sprite -> production Present -> actual ACK -> host input\n",wide?"wide":"classic");
 }
