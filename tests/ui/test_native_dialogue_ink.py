@@ -25,6 +25,7 @@ class NativeDialogueInk(NativeTestCase):
     test_translated_text_respects_source_edits_and_font_changes = native_case('translated-source-proof')
     test_speaker_pixels_follow_text_face_tint_and_position = native_case('speaker-ink')
     test_saved_dialogue_continuation = native_case('saved-continuation')
+    test_local_scale_follows_the_authored_line_height_and_reset = native_case('local-scale')
     test_normal_dialogue_cells_preserve_fine_stroke_coverage = native_case('fine-coverage')
     test_selected_dialogue_profile_does_not_leak_into_stock_labels = native_case('selected-dialogue-profile')
     test_refused_owned_draw_never_replays_source = native_case(cases=(

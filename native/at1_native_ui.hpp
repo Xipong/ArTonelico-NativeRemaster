@@ -170,7 +170,7 @@ inline bool valid_outline(const Canvas &c) {
        c.ink_opacity>128 || c.ink->glyphs.empty() || c.ink->glyphs.size()>540 ||
        unsigned(c.ink->mode)>unsigned(OutlineMode::speaker))return false;
     for(const auto &g:c.ink->glyphs)
-        if(!g.tile || g.cell_x<1 || g.cell_x>(c.ink->mode==OutlineMode::area?512:1536) || g.cell_y<1 || g.cell_y>(c.ink->mode==OutlineMode::area?512:1536) ||
+        if(!g.tile || g.cell_x<1 || g.cell_x>(c.ink->mode==OutlineMode::area?1280:1536) || g.cell_y<1 || g.cell_y>(c.ink->mode==OutlineMode::area?1280:1536) ||
            g.x < -7000000 || g.x > 7000000 || g.y < -7000000 || g.y > 7000000 ||
            g.x0>=g.x1 || g.y0>=g.y1 || g.x1>96 || g.y1>96 || (g.rgba>>24)>128)
             return false;

@@ -218,26 +218,28 @@ struct PlacedGlyph {
     native_ui::LabelGlyph glyph;
     int x16{},y16{}; // Logical coordinates in 1/16 pixel, relative to the UI.
     std::uint32_t rgba{}; // Straight RGB, source UI opacity in [0,128].
+    unsigned scale{100}; // Local SC percentage, before fixed16 truncation.
 };
 
-// Generate instance geometry with the same authored clip and ink bounds as
-// the independent CPU oracle. The GPU integrates each source texel against
-// the 4x sample cell and resolves author-order max coverage.
-inline bool make_dialogue_ink(std::span<const PlacedGlyph> glyphs,int cell_x,int cell_y,
-    ui_coordinates::source::Rect clip,native_ui::Canvas &out,bool immutable) {
-    namespace ui=native_ui;
+// Keep fixed16 rounding, scaled glyph dimensions and clipping identical
+// for scene ink and the CPU title painter. Only scene ink needs instances.
+inline bool layout_placed(std::span<const PlacedGlyph> glyphs,int base_x,int base_y,
+    ui_coordinates::source::Rect clip,native_ui::Canvas &next,
+    native_ui::InkGeometry *geometry=nullptr,bool immutable=false) {
     namespace coordinates=ui_coordinates::source;
-    constexpr int unit=96;
-    if(cell_x<=0 || cell_x>512 || cell_y<=0 || cell_y>512 || glyphs.size()>540 ||
+    constexpr int unit=native_ui::label_font_units;
+    if(base_x<=0 || base_x>512 || base_y<=0 || base_y>512 || glyphs.size()>540 ||
        clip.left<0 || clip.top<0 || clip.left>=clip.right || clip.top>=clip.bottom ||
        clip.right>coordinates::width || clip.bottom>coordinates::height)return false;
     int left=clip.right*unit,top=clip.bottom*unit,right=clip.left*unit,bottom=clip.top*unit;
-    auto geometry=std::make_shared<ui::InkGeometry>();
-    geometry->mode=ui::OutlineMode::area;geometry->glyphs.reserve(glyphs.size());
+    if(geometry)geometry->glyphs.reserve(glyphs.size());
     for(const auto &placed:glyphs) {
         if(!(placed.rgba>>24))continue;
         if((placed.rgba>>24)>128 || !placed.glyph.tile ||
            placed.x16 < -65535 || placed.x16 > 65535 || placed.y16 < -65535 || placed.y16 > 65535)return false;
+        if(!placed.scale || placed.scale>250)return false;
+        const int cell_x=base_x*int(placed.scale)/100,cell_y=base_y*int(placed.scale)/100;
+        if(!cell_x || !cell_y)return false;
         const auto &b=placed.glyph.ink;
         if(b.x0>=b.x1 || b.y0>=b.y1)continue;
         if(b.x0<0 || b.x1>unit || b.y0<0 || b.y1>unit)return false;
@@ -246,12 +248,24 @@ inline bool make_dialogue_ink(std::span<const PlacedGlyph> glyphs,int cell_x,int
         top=std::max(clip.top*unit,std::min(top,y+b.y0*cell_y/16));
         right=std::min(clip.right*unit,std::max(right,x+int(coordinates::ceil_div(b.x1*cell_x,16))));
         bottom=std::min(clip.bottom*unit,std::max(bottom,y+int(coordinates::ceil_div(b.y1*cell_y,16))));
-        geometry->glyphs.push_back({owned_outline(placed.glyph,immutable),x*16,y*16,cell_x,cell_y,
+        if(geometry)geometry->glyphs.push_back({owned_outline(placed.glyph,immutable),x*16,y*16,cell_x,cell_y,
             unsigned(b.x0),unsigned(b.y0),unsigned(b.x1),unsigned(b.y1),placed.rgba});
     }
-    if(geometry->glyphs.empty() || left>=right || top>=bottom){out={};return true;}
-    ui::Canvas next{left/unit,top/unit,unsigned(coordinates::ceil_div(right,unit)-left/unit),
-        unsigned(coordinates::ceil_div(bottom,unit)-top/unit),{},4};
+    if(left<right && top<bottom) {
+        next={left/unit,top/unit,unsigned(coordinates::ceil_div(right,unit)-left/unit),
+            unsigned(coordinates::ceil_div(bottom,unit)-top/unit),{},native_ui::label_raster_density};
+    } else next={};
+    return true;
+}
+
+inline bool make_dialogue_ink(std::span<const PlacedGlyph> glyphs,int base_x,int base_y,
+    ui_coordinates::source::Rect clip,native_ui::Canvas &out,bool immutable) {
+    namespace ui=native_ui;
+    auto geometry=std::make_shared<ui::InkGeometry>();
+    geometry->mode=ui::OutlineMode::area;
+    ui::Canvas next;
+    if(!layout_placed(glyphs,base_x,base_y,clip,next,geometry.get(),immutable))return false;
+    if(!next.width){out={};return true;}
     for(auto &g:geometry->glyphs){g.x-=next.x*1536;g.y-=next.y*1536;}
     next.ink=std::move(geometry);
     if(!ui::valid(next))return false;
@@ -263,34 +277,14 @@ inline bool make_dialogue_ink(std::span<const PlacedGlyph> glyphs,int cell_x,int
 // strokes when the pen phase changes. Clip geometry before allocating.
 // Success with an empty canvas means intentional transparent/offscreen ink.
 // Failure leaves out untouched, so the caller can retain its original draw.
-inline bool paint_placed(std::span<const PlacedGlyph> glyphs,int cell_x,int cell_y,
+inline bool paint_placed(std::span<const PlacedGlyph> glyphs,int base_x,int base_y,
                          ui_coordinates::source::Rect clip,native_ui::Canvas &out) try {
     namespace coordinates=ui_coordinates::source;
     constexpr int density=native_ui::label_raster_density,unit=native_ui::label_font_units;
     constexpr int sample=unit/density,step=sample*16,area=step*step;
-    if(cell_x<=0 || cell_x>512 || cell_y<=0 || cell_y>512 || glyphs.size()>540 ||
-       clip.left<0 || clip.top<0 || clip.left>=clip.right || clip.top>=clip.bottom ||
-       clip.right>coordinates::width || clip.bottom>coordinates::height)return false;
-    const int w=cell_x*6,h=cell_y*6;
-    int left=clip.right*unit,top=clip.bottom*unit,right=clip.left*unit,bottom=clip.top*unit;
-    bool visible=false;
-    for(const auto &placed:glyphs) {
-        if(!(placed.rgba>>24))continue;
-        if((placed.rgba>>24)>128 || !placed.glyph.tile ||
-           placed.x16 < -65535 || placed.x16 > 65535 || placed.y16 < -65535 || placed.y16 > 65535)return false;
-        const auto &b=placed.glyph.ink;
-        if(b.x0>=b.x1 || b.y0>=b.y1)continue;
-        if(b.x0<0 || b.x1>unit || b.y0<0 || b.y1>unit)return false;
-        const int x=placed.x16*6,y=placed.y16*6;
-        left=std::max(clip.left*unit,std::min(left,x+b.x0*w/unit));
-        top=std::max(clip.top*unit,std::min(top,y+b.y0*h/unit));
-        right=std::min(clip.right*unit,std::max(right,x+int(coordinates::ceil_div(b.x1*w,unit))));
-        bottom=std::min(clip.bottom*unit,std::max(bottom,y+int(coordinates::ceil_div(b.y1*h,unit))));
-        visible=true;
-    }
-    if(!visible || left>=right || top>=bottom){out={};return true;}
-    native_ui::Canvas next{left/unit,top/unit,unsigned(coordinates::ceil_div(right,unit)-left/unit),
-        unsigned(coordinates::ceil_div(bottom,unit)-top/unit),{},density};
+    native_ui::Canvas next;
+    if(!layout_placed(glyphs,base_x,base_y,clip,next))return false;
+    if(!next.width){out={};return true;}
     const int stride=int(next.width)*density,rows=int(next.height)*density;
     next.rgba.resize(std::size_t(stride)*rows);
     if(!native_ui::valid(next))return false;
@@ -306,6 +300,7 @@ inline bool paint_placed(std::span<const PlacedGlyph> glyphs,int cell_x,int cell
     std::vector<unsigned> coverage;
     for(const auto &placed:glyphs) {
         if(!(placed.rgba>>24))continue;
+        const int cell_x=base_x*int(placed.scale)/100,cell_y=base_y*int(placed.scale)/100;
         const auto &b=placed.glyph.ink;
         if(b.x0>=b.x1 || b.y0>=b.y1)continue;
         const int x=(placed.x16*6-next.x*unit)*16,y=(placed.y16*6-next.y*unit)*16;

@@ -99,11 +99,11 @@ Cpu prepare() {
     Cpu c{};c.r[29].w[0]=frame;c.r[16].w[0]=text;c.r[17].w[0]=ctx;c.r[28].w[0]=0xa7ea70;
     return c;
 }
-void record(unsigned index,unsigned x,unsigned y) {
+void record(unsigned index,unsigned x,unsigned y,unsigned skip=0) {
     Cpu leaf{};leaf.r[6].w[0]=frame;leaf.r[5].w[0]=text;
     leaf.r[29].w[0]=frame-32;leaf.r[31].w[0]=0x13214c;
     for(unsigned at=0;at<16;at+=4) st32(frame+at,128);
-    st32(frame+16,(1728+x)*16);st32(frame+20,(1824+y)*16);st32(frame+36,ld32(text)+index*2);
+    st32(frame+16,(1728+x)*16);st32(frame+20,(1824+y)*16);st32(frame+36,ld32(text)+index*2+skip);
     check(labels::dialogue_glyph(leaf) && leaf.pc==0x13214c &&
           ld32(frame+labels::dialogue_count)==index+1,"admitted glyph did not retire into the journal");
 }
@@ -307,6 +307,31 @@ int main(int argc,char **argv) { try {
         check(captured.rgba.front()==0x80ffffff && captured.rgba.back()==0x80ffffff &&
               captured.rgba[(y*4)*stride+x*4]==0x80ffffff,
               "dialogue ink cropped or moved at the canvas edge");
+    } else if(scenario=="local-scale") {
+        for(const auto &[control,scale]:{std::pair{"SC15",65u},std::pair{"SC25",115u},
+                                         std::pair{"SC30",150u},std::pair{"SC50",250u}}) {
+            cpu=prepare();
+            std::memcpy(g_ram+source,control,4);
+            const unsigned char body[]={0x83,0x41,'1','X',0x83,0x43,0};
+            std::memcpy(g_ram+source+4,body,sizeof(body));
+            const auto scaled=352*scale/100;
+            const auto height=std::max(scaled,352u);
+            st16(text+48,1);
+            st16(text+130,height);
+            check(labels::begin_dialogue(cpu,codec),"scaled dialogue was refused");
+            st16(frame+60,scale);
+            st16(frame+62,scale);
+            record(0,20,20,4);
+            st16(frame+60,100);
+            st16(frame+62,100);
+            record(1,80,20,6);
+            check(labels::finish_dialogue(cpu,codec)==2 && captured.x==20 && captured.y==20 &&
+                  captured.width==82 && captured.height==(height+15)/16,"scaled ink lost its baseline or reset");
+            const auto stride=captured.width*4;
+            const auto pixel=[&](unsigned x,unsigned y){return captured.rgba[y*stride+x]>>24;};
+            check(pixel(scaled/4-1,(height-scaled+3)/4) && !pixel((scaled+3)/4,(height-scaled+3)/4) &&
+                  pixel(240,(height-352+3)/4),"local scale leaked into another glyph");
+        }
     } else if(scenario=="fine-coverage") {
         labels::label_font=fine_cross;
         // Authored 22px body, four destination samples per logical pixel.
@@ -538,7 +563,9 @@ int main(int argc,char **argv) { try {
               "stock body switched to the Cyrillic profile");
         const auto stock=captured.rgba;
         cpu=prepare();st32(text,translated);st8(translated,0x84);st8(translated+1,0x46);
-        check(labels::begin_dialogue(cpu,codec),"bound translated dialogue did not use the selected face");
+        st8(translated+2,0x81);
+        st8(translated+3,0x40);
+        check(labels::begin_dialogue(cpu,codec),"fullwidth space rejected the selected dialogue face");
         record(0,0,0);
         check(labels::finish_dialogue(cpu,codec)==2 && translated_glyphs==2 && menu_glyphs==3 &&
               captured.rgba!=stock,"dialogue drew the menu's outline instead of the selected profile");
