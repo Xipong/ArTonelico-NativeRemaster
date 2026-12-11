@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import instrument_animated_strip_units as animated_strip
+import instrument_effect_camera_units as effect_camera
 import instrument_effect_mesh_units as effect_mesh
 import instrument_geometry_record_units as geometry_record
 import instrument_hse_pose as hse_pose
@@ -22,7 +23,7 @@ from aot_stage import ELF_SHA256, plain_path, require_retail_elf, sha
 # never enter the text transform; the retired-call proof still reads them.
 AUTHORS = {}
 for module, units in ((ribbon, ribbon.UNITS), (geometry_record, geometry_record.SPANS),
-                      (animated_strip, animated_strip.UNITS), (projected, projected.SPANS),
+                      (animated_strip, animated_strip.UNITS), (projected, projected.UNITS),
                       (primitive, primitive.UNITS), (ui, ui.SPANS), (ui_leaf, ui_leaf.UNITS),
                       (backdrop, backdrop.SPANS), (effect_mesh, effect_mesh.SPANS),
                       (hse_transform, hse_transform.UNITS),
@@ -49,6 +50,11 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_graphics_boot_source.hpp',
  'upstream/runtime/runtime/include/at1_texture_construction_source.hpp',
  'tools/instrument_projected_units.py','upstream/runtime/runtime/include/at1_projected_source.hpp',
+ 'tools/instrument_effect_camera_units.py','upstream/runtime/runtime/include/at1_projected_strip.hpp',
+ 'upstream/runtime/runtime/include/at1_effect_camera.hpp','upstream/runtime/runtime/include/at1_effect_math.hpp',
+ 'upstream/runtime/runtime/include/at1_strip_math.hpp',
+ 'upstream/runtime/runtime/include/at1_effect_geometry.hpp','upstream/runtime/runtime/include/at1_field_camera.hpp',
+ 'upstream/runtime/runtime/include/at1_scene_source.hpp','upstream/runtime/runtime/include/at1_visual_state.hpp',
  'upstream/runtime/runtime/include/at1_screen_record_source.hpp',
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',
  'upstream/runtime/runtime/include/at1_surface_geometry_source.hpp',
@@ -111,11 +117,13 @@ def transform(files, elf):
     data = require_retail_elf(plain_path(elf).read_bytes())
     results=dict(files)
     for name, value in files.items():
-        if not (authors := AUTHORS.get(name)):
+        authors=AUTHORS.get(name,())
+        if not authors and b'c.vu0' not in value and b'vcallms(c,' not in value and b'at1_field_camera.hpp' not in value and b'at1_qmap_atlas.hpp' not in value:
             continue
         original = source = value.decode('ascii')
         for author in authors:
             source = author(name, source, data)
+        source=effect_camera.instrument_unit(name,source,data)
         if source is not original:
             results[name]=source.encode('ascii')
     validate_retired_calls(results)

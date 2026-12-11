@@ -1,0 +1,238 @@
+#include "native_display_fixture.hpp"
+#include "render/gpu/scene/internal.hpp"
+#include "at1_effect_geometry.hpp"
+#include "vulkan_offscreen.hpp"
+#include <iostream>
+#include "native_effect_raster_checks.inc"
+
+namespace ps2::renderer {
+std::uint64_t render_source_frame() noexcept {return 1;}
+std::uint64_t input_source_frame() noexcept {return 1;}
+}
+namespace ps2::renderer::gpu {
+namespace {
+using namespace hw;
+using namespace hw::live;
+using namespace ps2::screen_source;
+constexpr unsigned w=64,h=48;
+constexpr std::int64_t tick=scene_source::nominal_tick_ns;
+constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+void need(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
+
+Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77) {
+    Draw draw;draw.frame=frame;draw.topology=scene_source::WorldTopology::triangles;draw.count=3;draw.smooth=true;
+    const std::array<std::array<float,2>,3> points{{{left,8},{left+12,8},{left,24}}};
+    EffectGeometry geometry;geometry.owner=owner;geometry.lifetime=1;geometry.time={1,std::int64_t(frame-1)*tick};geometry.projector=identity;
+    for(unsigned i=0;i<3;++i) {
+        draw.vertices[i]={unsigned(points[i][0]*16),unsigned(points[i][1]*16),400u+100u*i,0x806040c0u};
+        geometry.positions[i]={points[i][0],points[i][1],float(draw.vertices[i].z),1};
+    }
+    publish_effect_geometry(draw,std::move(geometry));return draw;
+}
+
+std::shared_ptr<OwnedScene> admit(const Draw &draw,bool motion,bool keep_scene=false,bool background=false,
+                                 unsigned material=0,unsigned origin_x=0) {
+    if(!keep_scene)scene_reset(true);
+    scene_extent(w,h,w,h);
+    const auto first_run=LV.runs.size();
+    State state{};state.colclamp=1;state.prim=3|8;
+    auto &c=state.ctx[0];c.frame=1ull<<16;c.zbuf=0x01000080u;
+    c.xyoffset=origin_x;
+    c.test=0x30000;c.scissor=(std::uint64_t(w-1)<<16)|(std::uint64_t(h-1)<<48);
+    if(material==1) {state.prim|=64;c.alpha=0x44;}
+    if(material==2)c.test|=1u|(5u<<1)|(64u<<4)|(3u<<12); // GREATER, RGB_ONLY
+    if(material==3)c.test|=1u|(2u<<1)|(64u<<4)|(2u<<12); // LESS, ZB_ONLY
+    c.native_width=w;c.native_height=h;c.native_color=0xf501;c.native_depth=0xf502;
+    scene_surface_bindings({SceneSurfaceBinding{c.native_color,c.native_depth,0,0x31,w,h},{}});
+    SceneBatch target{};target.width=w;target.height=h;target.depth_format=0x31;
+    target.color_resource=c.native_color;target.depth_resource=c.native_depth;target.initialize_surfaces=true;
+    scene_display_target(target);
+    std::array<renderer::Vertex,3> vertices{};
+    for(unsigned i=0;i<3;++i) {
+        const auto &v=draw.vertices[i];auto &out=vertices[i];
+        out.x=v.x;out.y=v.y;out.z=v.z;out.r=v.rgba;out.g=v.rgba>>8;out.b=v.rgba>>16;out.a=v.rgba>>24;
+        out.s=v.s;out.t=v.t;out.q=v.q;out.u=v.u;out.v=v.v;out.f=v.fog;
+    }
+    ++renderer::g_setup_generation;
+    if(background) {
+        auto fixed=vertices;
+        for(unsigned i=0;i<3;++i) {
+            fixed[i].x=16*(45+(i==1 ? 12 : 0));fixed[i].y=16*(28+(i==2 ? 12 : 0));
+            fixed[i].r=30;fixed[i].g=180;fixed[i].b=60;fixed[i].a=128;
+            if(material) {fixed[i].x=i==1 ? 16*w : 0;fixed[i].y=i==2 ? 16*h : 0;fixed[i].z=100;}
+        }
+        gpu::draw(state,fixed.data(),3,{},0,nullptr,false);
+    }
+    gpu::draw(state,vertices.data(),3,{},0,nullptr,false,motion ? draw.effect_geometry : nullptr);
+    flush_all();
+    auto scene=std::make_shared<OwnedScene>();scene->device=g_device;scene->continuity=1;
+    scene->width=scene->logical_w=w;scene->height=scene->logical_h=h;scene->projection=1;scene->scale=1;
+    for(const auto &run:std::span(LV.runs).subspan(first_run)) {
+        const auto si=LV.vertices[run.first_vertex].si&0x3fffffffu;
+        const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
+        OwnedScene::Draw captured{run,si,{},false,run.look.native_compose && !setup[51]};
+        scene->hold_draw(captured,setup,std::span(LV.vertices).subspan(run.first_vertex,run.vertices));
+    }
+    need(scene->actions.size()==(background ? 2 : 1),"owned effect draws from production source admission");
+    return scene;
+}
+
+struct Rendered {
+    std::vector<std::uint32_t> pixels;
+    std::shared_ptr<Gen> bank;
+    ::at1::vulkan_scene::VisualTarget::Lease target;
+};
+Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time);
+
+scene_source::Camera camera(std::int64_t time,unsigned sample,float eye_x) {
+    scene_source::Camera c;c.identity=11;c.generation=12;c.sample=sample;c.time={1,time};
+    c.axes={scene_source::Vector{1,0,0,0},scene_source::Vector{0,1,0,0},scene_source::Vector{0,0,1,0}};
+    c.eye={eye_x,0,0,1};c.bias_zoom={0,0,1,0};
+    c.view=scene_camera::view_from_pose(c.axes,c.eye,c.bias_zoom);c.projection=identity;
+    return c;
+}
+
+void camera_pixels() {
+    auto draw=source(1,28,0x88);
+    const auto first=camera(0,1,0),last=camera(tick,2,12);
+    auto visual=std::make_shared<scene_source::VisualWorldState>();visual->time=last.time;
+    visual->camera=std::make_shared<const visual_state::CameraCurve>(first,last,false);
+    EffectGeometry key=*draw.effect_geometry;key.owner=key.lifetime=0;key.curve.reset();key.updates.reset();
+    key.camera=visual;key.source_camera=first;
+    publish_effect_geometry(draw,std::move(key));
+    const auto scene=admit(draw,true);
+    std::array<Rendered,3> samples;
+    for(unsigned i=0;i<3;++i)samples[i]=render(scene,i*tick/2);
+    const auto recorded=scene->recorded_sample(*samples[1].target,tick/2);
+    need(recorded.camera && recorded.camera->identity==first.identity &&
+         std::abs(recorded.camera->world_to_screen[12]+6.f)<.001f,
+         "effect-only scene reports the same sampled camera that produced its pixels");
+    for(unsigned i=0;i<3;++i) {
+        auto reference=draw;
+        for(auto &v:reference.vertices)v.x-=16*6*i;
+        need(samples[i].pixels==render(admit(reference,false),0).pixels,"shared camera produces independently projected effect RGBA and depth");
+    }
+}
+
+void changing_attributes_and_static_buffers() {
+    auto first=source(1,8,0x99),last=source(2,32,0x99);
+    const auto a=admit(first,true,false,true);a->prepare_source();
+    const auto b=admit(last,true,true,true);b->prepare_source();
+    need(a->geometry==b->geometry,"effect motion shares the complete static geometry and setup plan across source frames");
+    need(a->geometry->vertices==b->geometry->vertices && a->geometry->setups==b->geometry->setups,
+        "no static vertex/setup upload for a changed effect endpoint");
+    const auto actual=render(b,tick/2);
+    auto reference=first;for(auto &v:reference.vertices)v.x+=16*12;
+    need(actual.pixels==render(admit(reference,false,false,true),0).pixels,"compact effect buffer preserves neighboring static geometry");
+
+    auto fixed=std::make_shared<OwnedScene>();fixed->capture_fixed(*a);
+    const auto fixed_pixels=render(fixed,tick/2).pixels;
+    need(fixed_pixels==render(admit(first,false,false,true),0).pixels,
+        "fixed physical scene retains its exact authored effect endpoint");
+
+    first=source(1,16,0xaa);last=source(2,16,0xaa);
+    auto from=*first.effect_geometry,to=*last.effect_geometry;
+    for(unsigned i=0;i<3;++i) {
+        first.vertices[i].rgba=0x20202020;last.vertices[i].rgba=0x60606060;
+    }
+    publish_effect_geometry(first,std::move(from));publish_effect_geometry(last,std::move(to));
+    const auto middle=render(admit(first,true),tick/2);
+    reference=first;for(auto &v:reference.vertices)v.rgba=0x40404040;
+    need(middle.pixels==render(admit(reference,false),0).pixels,"stationary fading effect preserves exact geometry and samples its color");
+}
+
+void clipped_endpoint() {
+    const auto first=source(1,72,0xbb),last=source(2,24,0xbb);
+    const auto scene=admit(first,true);
+    const auto at_source=render(scene,0),middle=render(scene,tick/2),at_end=render(scene,tick);
+    need(at_source.pixels!=middle.pixels && middle.pixels!=at_end.pixels,"an offscreen endpoint retains later visible camera-space geometry");
+    auto reference=last;for(auto &v:reference.vertices)v.x+=16*24;
+    need(middle.pixels==render(admit(reference,false),0).pixels,"scissor rejection does not discard an intermediate visible effect");
+}
+
+void changing_alpha_materials() {
+    for(unsigned material=1;material<=3;++material) {
+        auto first=source(1,8,0xcc+material),last=source(2,32,0xcc+material);
+        auto from=*first.effect_geometry,to=*last.effect_geometry;
+        for(unsigned i=0;i<3;++i) {
+            first.vertices[i].rgba=0x806040c0;last.vertices[i].rgba=0x006040c0;
+        }
+        publish_effect_geometry(first,std::move(from));publish_effect_geometry(last,std::move(to));
+        const auto scene=admit(first,true,false,true,material);
+        std::array<Rendered,3> samples;
+        for(unsigned i=0;i<3;++i)samples[i]=render(scene,i*tick/2);
+        for(unsigned i=0;i<3;++i) {
+            auto reference=first;
+            for(auto &v:reference.vertices) {v.x+=16*12*i;v.rgba=(v.rgba&0xffffffu)|((128u-64u*i)<<24);}
+            need(samples[i].pixels==render(admit(reference,false,false,true,material),0).pixels,
+                "moving alpha preserves original blending, conditional color and conditional depth pixels");
+        }
+    }
+}
+
+void effect_recipe_identity() {
+    const auto first=source(1,8,0xdd),last=source(2,32,0xdd);
+    const auto a=admit(first,true);a->prepare_source();
+    const auto b=admit(first,true,true,false,0,16);b->prepare_source();
+    need(a->geometry!=b->geometry && a->static_content_key!=b->static_content_key,
+        "effect compiler origin remains a content operand after masking dynamic vertex slots");
+    need(a->geometry->vertices==b->geometry->vertices,
+        "a changed effect compiler recipe still shares the unchanged static vertex allocation");
+    const auto left=render(a,tick/2),right=render(b,tick/2);
+    need(left.pixels!=right.pixels,"different effect coordinate origins produce different pixels");
+    const auto left_key=a->recorded_sample(*left.target,tick/2).content;
+    const auto right_key=b->recorded_sample(*right.target,tick/2).content;
+    need(left_key!=right_key,"different effect compilers cannot publish an identical content stamp");
+}
+
+Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time) {
+    Rendered result;result.bank=make_gen(w,h,w,h);
+    need(bool(result.bank),"allocate effect target");
+    result.target=::at1::vulkan_scene::VisualTarget::retain({1,w,h},result.bank->id,result.bank->color,result.bank->depth,0xffffffu);
+    auto encoder=at1VkBeginEncoding(g_device);
+    need(scene->record_at(time,encoder,*result.target),"record native effect sample");
+    const vulkan_test::Readback output(g_device,w*h*8);
+    vulkan_test::copy_to_buffer(encoder,result.bank->color,output.get(),{w,h,1},{0,w*4,h});
+    vulkan_test::copy_to_buffer(encoder,result.bank->depth,output.get(),{w,h,1},{w*h*4,w*4,h},At1VkTextureAspect_DepthOnly);
+    const auto submission=vulkan_test::submit_commands(g_device,encoder);
+    at1VkEncoderRelease(encoder);hw::scene_submitted();scene->recording_submitted(*result.target);
+    result.pixels.resize(w*h*2);
+    need(output.read(result.pixels.size()*4,result.pixels.data(),submission),"read RGBA and depth sample");
+    return result;
+}
+
+void exercise() {
+    scene_source::visual_epoch=1;
+    auto first=source(1,8),last=source(2,32);
+    // Both endpoints are held while the geometry channel publishes its next
+    // key. Use the same old scene to show all intermediate presentations.
+    auto native=admit(first,true);
+    std::array<Rendered,3> actual;
+    for(unsigned i=0;i<3;++i)actual[i]=render(native,i*tick/2);
+    need(actual[0].pixels!=actual[1].pixels && actual[1].pixels!=actual[2].pixels,"moving effect changes RGBA/depth between presentations");
+    for(unsigned i=0;i<3;++i) {
+        auto expected=first;
+        for(auto &v:expected.vertices)v.x+=unsigned(16*12*i);
+        const auto reference=render(admit(expected,false),0);
+        need(actual[i].pixels==reference.pixels,"native sampled effect matches independently authored midpoint RGBA and depth");
+    }
+    // Rebuild a live retained tape after the reference reset. The last painted
+    // inputs, including effect coordinates, must gate image reuse.
+    native=admit(first,true);
+    const auto middle=render(native,tick/2);
+    need(bool(native->reuse_recording(*native,*middle.target,tick/2)),"identical effect sample reuses its image");
+    need(!native->reuse_recording(*native,*middle.target,tick),"moving effect invalidates the image reuse proof");
+    effect_lifetime::begin(0x77);
+    first.effect_geometry.reset();last.effect_geometry.reset();
+    need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
+    camera_pixels();changing_attributes_and_static_buffers();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
+}
+} // namespace
+} // namespace ps2::renderer::gpu
+
+int main() try {
+    struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
+    using namespace ps2::renderer::gpu;
+    need(init(nullptr) && g_pc_scene,"headless Vulkan initialization");effect_raster_checks();exercise();return 0;
+} catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

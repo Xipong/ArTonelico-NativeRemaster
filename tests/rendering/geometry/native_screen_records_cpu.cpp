@@ -24,6 +24,7 @@ bool publish(Cpu&,const screen_source::Draw &draw) {
 void callee(Cpu&,unsigned,unsigned,unsigned);
 }
 namespace ps2 {
+std::uint64_t now() {return 0;}
 bool preempt(Cpu&) {return std::exchange(preempt_once,false);}
 void breakpoint(Cpu&,unsigned) {throw std::runtime_error("screen source breakpoint");}
 }

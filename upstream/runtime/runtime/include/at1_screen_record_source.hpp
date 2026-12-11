@@ -4,6 +4,7 @@
 #include "at1_screen_source.hpp"
 #include "at1_display_source.hpp"
 #include "at1_screen_texture_source.hpp"
+#include "at1_ribbon_source.hpp"
 #include "ps2/generated.hpp"
 
 namespace ps2::screen_record_source {
@@ -58,6 +59,7 @@ inline void textured_strip(Cpu &c) {
         out.rgba=rgba;out.u=ld32(vertex)&16383u;out.v=ld32(vertex+4)&16383u;
         out.x=ld32(vertex+16)&65535u;out.y=ld32(vertex+20)&65535u;out.z=ld32(vertex+24);
     }
+    ribbon_source::attach_cap(c,source,draw);
     publish(c,draw);
 }
 inline bool captured_strip(Cpu &c) {

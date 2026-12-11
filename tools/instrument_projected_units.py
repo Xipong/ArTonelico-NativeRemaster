@@ -37,6 +37,16 @@ SPANS = {
         (0x1585c0,0x15873c,None),
     ),
 }
+UNITS=(*SPANS,'unit_0030.cpp')
+
+
+def producer(body):
+    first=body.index('    set32(c.r[12], c.r[17].w[0] + 960u);\n')
+    last=body.index('    st32((c.r[17].w[0] + 1156u), 0u);\n',first)
+    old=body[first:last]
+    if old.count('vu::')!=32 or old.count('ld128')!=20 or old.count('st128')!=8:
+        raise ValueError('projected camera producer drift')
+    return body[:first]+'    ps2::projected_source::prepare_camera(c,c.r[17].w[0]);\n'+body[last:]
 
 
 def block(text, first, last):
@@ -81,21 +91,20 @@ def transform(body,first,owner):
         body=body.replace(old,'',1)
         budget=re.search(r'c\.budget -= (\d+);',body)
         body=body[:budget.start()]+f'c.budget -= {int(budget[1])-1};'+body[budget.end():]
-    body=body.replace(f'L_{first:08X}:\n',f'L_{first:08X}:\n    ps2::projected_source::require_source();\n',1)
+    observe=('ps2::projected_source::require_source();' if owner=='surface_rectangle'
+             else f'ps2::projected_source::begin(c,0x{first:x}u);')
+    body=body.replace(f'L_{first:08X}:\n',f'L_{first:08X}:\n    {observe}\n',1)
     if owner=='surface_rectangle_entry':return body
     if owner in ('line','rectangle','color_strip'):
         end,restore={'line':(0x15572c,64),'rectangle':(0x155c48,64),'color_strip':(0x155ea8,96)}[owner]
         anchor='    set32(c.r[15], ld32((c.r[16].w[0] + 48u)));\n'
         body=replace_tail(body,anchor,end,owner,restore)
     elif owner=='projective_strip':
-        loop=body.index('L_00156CEC:\n')
-        store=body.index('    st128((c.r[13].w[0]) & ~15u, c.vu0.vf[4]);',loop)
-        source_math=body[loop+len('L_00156CEC:\n'):store]
         start=body.index('L_00156C6C:\n')
         end=body.index('L_00156D60:\n')
         body=body[:start]+('L_00156C6C:\n    c.r[12].d[0]=0;\n    c.budget-=27;\n'
-            'L_00156CEC:\n    if(!ps2::projected_source::projective_strip(c,[](ps2::Cpu &c) {\n'+source_math+
-            '    }))return;\n    goto L_00156D60;\nL_00156C88:\nL_00156C94:\n'
+            'L_00156CEC:\n    if(!ps2::projected_source::projective_strip(c))return;\n'
+            '    goto L_00156D60;\nL_00156C88:\nL_00156C94:\n'
             '    ps2::projected_source::retired_continuation();\n')+body[end:]
     elif owner=='textured_rectangle':body=replace_tail(body,'L_00157298:\n',0x157380,owner)
     elif owner=='surface_rectangle':body=replace_tail(body,'L_00158040:\n',0x158108,owner,80)
@@ -113,14 +122,30 @@ def transform(body,first,owner):
     elif owner=='textured_rectangle':
         anchor='    c.r[5].sd[0] = static_cast<std::int16_t>(ld16((c.r[17].w[0] + 80u)));\n'
         body=body.replace(anchor,'    if(ld16(c.r[17].w[0]+80u)>=2u && ld16(c.r[17].w[0]+80u)<=4u)goto L_00157298;\n'+anchor,1)
+    # Keep the source call/return and yield continuation, while removing the
+    # generated register-machine projector from these seven owners.
+    body=body.replace('unit_0016(c, 25u, depth + 1u);',
+                      'ps2::projected_source::native_projector(c);')
+    conversions=re.compile(r'    ld128\(\(c.r\[15\].w\[0\]\) & ~15u, c.vu0.vf\[4\]\);\n'
+                           r'    vu::itof\(c.vu0, 15u, 5u, 4u, 0\);\n'
+                           r'    st128\(\(c.r\[(14|18)\].w\[0\]\) & ~15u, c.vu0.vf\[5\]\);')
+    body=conversions.sub(lambda m:f'    ps2::projected_source::convert_integer(c,c.r[{m[1]}].w[0],c.r[15].w[0]);',body)
     return body
 
 
 def instrument_unit(name,text,elf):
-    if name not in SPANS:return text
+    if name not in UNITS:return text
     if 'projected_source::' in text:raise ValueError('projected source already translated')
     validate_elf(elf)
-    for first,last,owner in SPANS[name]:
+    for first,last,owner in SPANS.get(name,()):
         old=block(text,first,last)
         text=text.replace(old,retired(old) if owner is None else transform(old,first,owner),1)
+    if name=='unit_0016.cpp':
+        for pc,resume in ((0x15873c,'false'),(0x158758,'true')):
+            label=f'L_{pc:08X}:\n'
+            if text.count(label)!=1:raise ValueError('projector continuation drift')
+            text=text.replace(label,label+f'    if(ps2::projected_source::native_projector(c,{resume}))return;\n',1)
+    if name=='unit_0030.cpp':
+        old=block(text,0x1c2210,0x1c2428)
+        text=text.replace(old,producer(old),1)
     return '#include "at1_projected_source.hpp"\n'+text

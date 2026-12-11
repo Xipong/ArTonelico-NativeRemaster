@@ -14,7 +14,7 @@ EE исполняет игровые обновления и публикует 
 | Ресурсы мира | `native/at1_geometry.hpp::WorldResources` хранит immutable geometry/material/part leases и индекс зависимостей от записей RAM |
 | Источники сцены | `at1_scene_source.hpp` передаёт `WorldGeometry`, `WorldMaterial`, `WorldModelState`, `WorldDraw`. `at1_scene_lists.hpp` связывает HiP, Qmap, пол и окружение с их ресурсами |
 | Экран | `at1_screen_source.hpp`, `at1_screen_material_source.hpp` и `at1_screen_record_source.hpp` передают typed draw и отдельные команды материала в исходном порядке |
-| Проецируемые формы | `at1_projected_source.hpp`, `at1_geometry_record_source.hpp` и `at1_animated_strip_source.hpp` передают завершённую геометрию, STQ, RGBA, XYZ, fog и выбранные ресурсы |
+| Проецируемые формы | `at1_projected_source.hpp`, `at1_geometry_record_source.hpp`, `at1_ribbon_source.hpp` и `at1_animated_strip_source.hpp` передают точные исходные вершины и выбранные ресурсы. [Нативные эффекты](native-effect-geometry.md) дополнительно удерживают точки до проекции, проверенную камеру и поколение объекта для выборки между тиками |
 | Состояние | `at1_visual_state.hpp`, `at1_field_camera.hpp`, `at1_scene_camera.hpp`, `at1_hip_game_pose.hpp` публикуют кривые, скелеты и отдельные игровые матрицы picking |
 | Изображения | `at1_texture_manager.hpp`, `at1_hip_textures.hpp`, `native_image_resources.hpp` и `native_image_binding.hpp` публикуют image/mip/palette revisions |
 | Цвет и глубина | `at1_display_resources.hpp` и `at1_surface_resources.hpp` создают ColorId/DepthId. `render/gpu/scene/surfaces.cpp` связывает их с нативными attachments |

@@ -22,7 +22,7 @@ void scene_refuse(const char *reason) {
 
 unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
                                    std::array<std::uint32_t,2> &bounds) {
-    if(replacement || !(r.provenance&hw::kSceneStaticSprite))return 0;
+    if(r.effect || replacement || !(r.provenance&hw::kSceneStaticSprite))return 0;
     return native_sprite_sampling::unit_texel_centers(s,r,bounds) ? 1u :
         native_sprite_sampling::doubled_point_texel_centers(s,r,bounds) ? 2u : 0u;
 }
@@ -152,7 +152,7 @@ bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
     // Convex FST sprite coordinates stay inside this resource at every
     // covered sample. Leave views that can wrap/LOD into another object with
     // their still-addressed author. No page footprint is needed for this proof.
-    if(mip_selection || unsigned(r.kind())!=1 || (s[0]&(2u|16u))!=(2u|16u))return false;
+    if(r.effect || mip_selection || unsigned(r.kind())!=1 || (s[0]&(2u|16u))!=(2u|16u))return false;
     const auto linear=(s[0]&16384u)!=0;
     const double logical[]{double(source.logical_w),double(source.logical_h)};
     const double pixels[]{double(source.w)*source.x_scale,double(source.h)};
@@ -279,7 +279,7 @@ bool scene_feedback_target_edges(std::size_t begin, const ScenePrimitive &r, boo
     };
     const float x0=x_edge(r.rectangle().origin[0]), x1=x_edge(r.rectangle().origin[0]+r.rectangle().extent[0]);
     const float y0=y_edge(r.rectangle().origin[1]), y1=y_edge(r.rectangle().origin[1]+r.rectangle().extent[1]);
-    if (x0==x1 || y0==y1) return false;
+    if ((x0==x1 || y0==y1) && !r.effect) return false;
     const float xy[6][2]={{x0,y0},{x1,y0},{x0,y1},{x1,y0},{x1,y1},{x0,y1}};
     for (unsigned i=0; i<6; ++i) {
         auto &v=LV.vertices[begin+i];v.x=xy[i][0];v.y=xy[i][1];
@@ -408,7 +408,7 @@ bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
     using namespace live;
     constexpr unsigned allowed=32u|512u|2048u; // depth mask/test, color clamp
     const auto test=s[7];
-    if ((r.kind()!=ScenePrimitive::Kind::rectangle || r.provenance) || (s[0]&~allowed) || (test&(3u<<28)) ||
+    if (r.effect || (r.kind()!=ScenePrimitive::Kind::rectangle || r.provenance) || (s[0]&~allowed) || (test&(3u<<28)) ||
         ((s[0]&512u) && ((test>>8)&3u)!=1u) ||
         s[2]!=SC.chart().logical_w || s[3]!=color_format || SC.target().gen->surface_layout.color_format!=color_format || s[4] ||
         !SC.chart().width || !SC.chart().height || !SC.chart().logical_w || !SC.chart().logical_h || !scene_full_x_scissor(s[10]) ||
@@ -488,7 +488,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     SC.target().gen->surface_layout.depth=effects.depth;
     const auto full_clear=[&](const ScenePrimitive &r,const std::uint32_t *s,const Look &l) {
         const auto color_mask=b.color_format==1 ? 7u : 15u;
-        return !l.native_compose && unsigned(r.kind())==1 && !(s[0]&(2u|4u|8u|64u)) && l.ztest==0 &&
+        return !r.effect && !l.native_compose && unsigned(r.kind())==1 && !(s[0]&(2u|4u|8u|64u)) && l.ztest==0 &&
             !(s[7]&(2u<<28)) && l.mask==color_mask && !(s[10]&65535u) && !(s[11]&65535u) &&
             (s[10]>>16)>=SC.chart().logical_w-1 && (s[11]>>16)>=SC.chart().logical_h-1 &&
             r.rectangle().origin[0]<=0 && r.rectangle().origin[1]<=0 && r.rectangle().origin[0]+r.rectangle().extent[0]>=SC.chart().logical_w && r.rectangle().origin[1]+r.rectangle().extent[1]>=SC.chart().logical_h;
@@ -577,7 +577,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // replacement even when its effective material is supported.
         if (ordinary && scene_no_attachment_write(s)) continue;
         std::array<std::uint32_t,kSetupWords> resolved;
-        const bool resolved_alpha=resolve_screen_alpha(r,material.raster,resolved);
+        const bool resolved_alpha=!r.effect && resolve_screen_alpha(r,material.raster,resolved);
         if (resolved_alpha) s=resolved.data();
         if (resolved_alpha || s != last_classified_setup) {
             const auto &replacement=material.replacement;
@@ -597,7 +597,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         if (!scene_discrete_shape_ok(s,r)) return fail("invalid discrete primitive");
         const bool triangle = unsigned(r.kind()) == 0;
         const auto primitive_kind=unsigned(r.kind());
-        l.sloped_depth=(s[0]&512u) && (s[6]==0x30u || r.depth>s[23] ||
+        l.sloped_depth=(s[0]&512u) && (r.effect || s[6]==0x30u || r.depth>s[23] ||
             (triangle && (r.depth_delta[0]!=0 || r.depth_delta[1]!=0)) || (primitive_kind==2 && r.depth_delta[0]!=0));
         if ((l.ztest || l.zwrite) && (!SC.target().depth || !SC.target().gen->depth_owner ||
             SC.target().gen->depth_owner->resource!=b.depth_resource)) return fail("unowned depth");
@@ -617,7 +617,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         bool physical_bank_copy=false;
         // A full CT24 identity copy preserves every physical texel, including
         // the wide side bands. General UV sampling maps into the source chart.
-        if (bank_copy && (r.kind()==ScenePrimitive::Kind::rectangle && !(r.provenance&~hw::kSceneRenderedTexture)) && s[14]==PSMCT24) {
+        if (!r.effect && bank_copy && (r.kind()==ScenePrimitive::Kind::rectangle && !(r.provenance&~hw::kSceneRenderedTexture)) && s[14]==PSMCT24) {
             const auto *retained=retained_color(surface_source);
             if (retained && retained->gen.get()==bank_copy && retained->non_movie_source) {
                 const auto &g=*bank_copy;
@@ -630,7 +630,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             }
         }
         std::array<std::uint32_t,2> surface_cells{};
-        const bool surface_cell_centers=surface_source && charted_source && !physical_bank_copy &&
+        const bool surface_cell_centers=!r.effect && surface_source && charted_source && !physical_bank_copy &&
             !mipmapped && !(s[0]&16384u) && native_sprite_sampling::unit_texel_centers(s,r,surface_cells);
         std::array<std::uint32_t,2> sprite_bounds{};
         const unsigned static_sprite_scale = feedback ? 0u :
@@ -648,7 +648,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // decide independently whether the old destination color is needed.
         const bool ordinary_color=plain_material ||
             (ordinary && !b.wide_only && charted_source && !l.scene_rgba8);
-        const bool flat_source_z=(triangle && r.depth_delta[0]==0.f && r.depth_delta[1]==0.f) || primitive_kind==1;
+        const bool flat_source_z=!r.effect && ((triangle && r.depth_delta[0]==0.f && r.depth_delta[1]==0.f) || primitive_kind==1);
         const bool compare_candidate=plain_material && l.native_compose && l.ztest && flat_source_z;
         const bool flat_z32=compare_candidate && s[6]==PSMZ32 && s[23]==~0u && r.depth<0xffffffu;
         // A depth writer must already output sample_depth explicitly. A
@@ -663,7 +663,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const auto a=(modes>>12)&3u,b_op=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
         // Every vertex of an untextured rectangle uses the second endpoint's
         // alpha. The ordinary source-over equation reduces to Cs at 0x80.
-        const bool unit_source_over=primitive_kind==1 && !(s[0]&2u) && (r.rgba[1]>>24)==128u &&
+        const bool unit_source_over=!r.effect && primitive_kind==1 && !(s[0]&2u) && (r.rgba[1]>>24)==128u &&
             ((modes>>12)&0x3ffu)==0x44u;
         const bool source_rgb=!(s[0]&8u) || unit_source_over ||
             (a<3u && b_op<3u && c<3u && d==0u && (a==b_op || (c==2u && (s[9]&255u)==0u)));
@@ -715,7 +715,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         if (bank_copy) emit(false); // unlike self feedback, no copy needed
 
         if (!sc[2] || !sc[3]) continue;
-        const bool full_surface = unsigned(r.kind())==1 && scene_full_x_scissor(s[10]) &&
+        const bool full_surface = !r.effect && unsigned(r.kind())==1 && scene_full_x_scissor(s[10]) &&
             !(s[11]&65535u) && (s[11]>>16)>=SC.chart().logical_h-1 &&
             r.rectangle().origin[0]<=0 && r.rectangle().origin[1]<=0 && r.rectangle().origin[0]+r.rectangle().extent[0]>=SC.chart().logical_w && r.rectangle().origin[1]+r.rectangle().extent[1]>=SC.chart().logical_h &&
             (feedback || bank_copy || !(s[0]&(2u|4u)));
@@ -729,7 +729,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool portrait_source_over=(s[0]&(2u|8u|16u|128u|1024u))==(2u|8u|16u) &&
             s[3]==1u && !(s[4]&0xffffffu) && ((s[7]>>12)&0xffu)==0x44u && !l.zwrite;
         const bool portrait_material=portrait_source_over || (!l.native_compose && !(s[0]&8u));
-        const auto dx = portrait && portrait_material && SC.chart().widescreen && SC.chart().x_scale<::at1::camera::classic_x_scale &&
+        const auto dx = !r.effect && portrait && portrait_material && SC.chart().widescreen && SC.chart().x_scale<::at1::camera::classic_x_scale &&
             SC.chart().logical_w==640 && !feedback && !bank_copy && !full_surface &&
             scene_full_x_scissor(s[10]) && unsigned(r.kind())==1 && r.rectangle().extent[0]>0 && r.rectangle().extent[1]>0 &&
             std::isfinite(r.rectangle().origin[0]+r.rectangle().extent[0]) && std::isfinite(r.rectangle().origin[1]+r.rectangle().extent[1])
@@ -739,7 +739,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         std::size_t first_snapshot{};
         if (snapshot) {
             std::uint32_t destination[4]{};
-            if (!l.native_compose && !scene_primitive_destination(r,viewport_space,sc,destination)) {
+            if(r.effect)std::copy_n(sc,4,destination);
+            else if (!l.native_compose && !scene_primitive_destination(r,viewport_space,sc,destination)) {
                 if (!dx) continue;
                 std::fill_n(destination,4,0u);
             }
@@ -764,7 +765,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             // Pure feedback binds the frozen source and reads live hardware Z;
             // it does not need either of the separate destination planes.
         }
-        const bool indexed_sprite = scene_indexed_point_sprite(s, r, false);
+        const bool indexed_sprite = !r.effect && scene_indexed_point_sprite(s, r, false);
         const bool atlas_bounds = indexed_sprite && !l.scene_rgba8;
         // A full-page replacement preserves each guest texel's identity (but
         // has more samples per texel). Cropped/transformed replacements do not
@@ -775,7 +776,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             rgba8[4] == (1u<<tw) && rgba8[5] == (1u<<th);
         std::array<std::int32_t,2> cell_offset{};
         unsigned cell_mirror_axes=0;
-        const bool point_cells=!l.scene_rgba8 && !full_surface &&
+        const bool point_cells=!r.effect && !l.scene_rgba8 && !full_surface &&
             native_sprite_sampling::point_cells(s,r,sprite_bounds,cell_offset,cell_mirror_axes);
         // Integer depth origins and sampling charts are primitive-local.
         auto si=static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
@@ -854,7 +855,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // alpha nor depth. The source chart has already excluded wrapping,
         // alternate mip levels and texture replacement.
         constexpr unsigned surface_sprite_flags=1u|2u|16u|32u|512u|2048u|8192u|16384u|32768u;
-        l.surface_rgb=g_native_color_state && charted_source && primitive_kind==1 && s[3]==PSMCT24 && s[14]==PSMCT24 &&
+        l.surface_rgb=!r.effect && g_native_color_state && charted_source && primitive_kind==1 && s[3]==PSMCT24 && s[14]==PSMCT24 &&
             (s[0]&(2u|16u))==(2u|16u) && !(s[0]&~surface_sprite_flags) &&
             !l.zwrite && !l.ztest && !l.native_compose && !l.blend && l.mask==7u &&
             !((modes>>20)&3u) && (modes>>28)<2 && (r.rgba[1]&0xffffffu)==0x808080u &&
@@ -894,7 +895,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             !snapshot && !band && !l.two_pass && !l.native_compose &&
             bank_copy->color && bank_copy->color!=SC.target().gen->color &&
             bank_copy->color_resource!=SC.target().gen->color_resource;
-        const bool extend=external_triangles && extendible_bank_end && extendible_bank_end==LV.ops.size() &&
+        const bool extend=!r.effect && external_triangles && extendible_bank_end && extendible_bank_end==LV.ops.size() &&
+            !LV.runs.back().effect &&
             LV.ops.back().after==LV.at && LV.ops.back().src==bank_copy && LV.runs.back().look==l &&
             std::memcmp(LV.runs.back().scissor,sc,sizeof sc)==0 &&
             std::memcmp(w,w-kHwSetup,kHwSetup*sizeof(*w))==0;
@@ -903,7 +905,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             w-=kHwSetup;
             LV.setups.resize(LV.setups.size()-kHwSetup);
             LV.material_sources.pop_back();
-        } else if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
+        } else if (r.effect || LV.runs.size() == pending || LV.runs.back().effect || !(LV.runs.back().look == l) ||
             (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
             std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
             Run &run = LV.runs.emplace_back();
@@ -918,7 +920,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         else {
             const auto comparison = s[7] & 7u;
             const bool varying_test_alpha = triangle && (s[0] & 64u) && comparison > 1 &&
-                (((r.rgba[0] ^ r.rgba[1]) | (r.rgba[0] ^ r.rgba[2])) & 0xff000000u);
+                (r.effect || (((r.rgba[0] ^ r.rgba[1]) | (r.rgba[0] ^ r.rgba[2])) & 0xff000000u));
             constexpr auto kTruncateTestAlpha = 0x40000000u; // hwdraw.wgsl vertex flag
             constexpr auto kMaterialAf = 0x80000000u;
             scene_shape_vertices(r, si | (varying_test_alpha ? kTruncateTestAlpha : 0u) |
@@ -946,6 +948,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 LV.material_sources.resize(si);
             }
         };
+        if (LV.vertices.size()==vertex_begin && r.effect) {
+            // A line/point outside the source scissor may enter at a later
+            // sample. Keep its owner and setup with a zero-area source shape.
+            Vtx carrier{};carrier.si=si;
+            LV.vertices.resize(vertex_begin+6,carrier);
+        }
         if (LV.vertices.size()==vertex_begin) {
             discard_primitive();
             continue;
@@ -958,6 +966,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             continue;
         }
         if (unsigned(r.kind())>=2) scene_discrete_target_edges(vertex_begin,SC.chart().width,SC.chart().height,SC.chart().logical_w,SC.chart().logical_h);
+        if(r.effect) {
+            auto effect=std::make_shared<EffectRaster>();
+            effect->geometry=r.effect;effect->indices=r.effect_vertices;effect->kind=r.kind();effect->origin=r.effect_origin;
+            effect->source_scissor={s[10],s[11]};effect->width=SC.chart().width;effect->height=SC.chart().height;
+            effect->logical_w=SC.chart().logical_w;effect->logical_h=SC.chart().logical_h;
+            effect->x_scale=viewport_space ? 1.f : SC.chart().x_scale;
+            effect->depth_origin=r.depth;effect->raw_depth=l.sloped_depth;
+            effect->smooth=(s[0]&1u)!=0;effect->fixed_uv=(s[0]&16u)!=0;
+            effect->cell_centers=surface_cell_centers;effect->feedback_edges=(feedback || bank_copy) && primitive_kind==1;
+            effect->authored_vertices.assign(LV.vertices.begin()+vertex_begin,LV.vertices.end());
+            LV.runs.back().effect=std::move(effect);
+        }
         if (l.native_compose && !backdrop_draw) {
             // These are the vertices the shader actually consumes: display
             // projection and GS-cell edge adjustments have already run.
@@ -982,7 +1002,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 const auto end=std::min(double(sc[axis])+sc[axis+2],hi_px);
                 return std::tuple{start,end,start!=lo_px || end!=hi_px};
             };
-            if (finite) {
+            // A retained effect can leave its authored footprint at the next
+            // presentation. Its copy owns the full material scissor; endpoint
+            // bounds never authorize culling or a smaller destination image.
+            if (finite && !r.effect) {
                 for (unsigned axis = 0; axis < 2; ++axis) {
                     const auto [start,end,axis_clipped]=covered_axis(lo[axis],hi[axis],axis);
                     clipped |= axis_clipped;
@@ -1038,12 +1061,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 // Re-emitting a previous plane from this copy is legal only
                 // with one physical sample owner per shape, not discrete cells
                 // or effect geometry expanded into an arbitrary triangle list.
-                if (l.two_pass && finite &&
+                if (!r.effect && l.two_pass && finite &&
                     copy.copy_color && copy.copy_exact_depth &&
                     ((triangle && LV.vertices.size()-vertex_begin==3) ||
                      (primitive_kind==1 && LV.vertices.size()-vertex_begin==6)))
                     LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
-                copy.snapshot_shape = fixed_placement && (triangle || primitive_kind==1);
+                copy.snapshot_shape = !r.effect && fixed_placement && (triangle || primitive_kind==1);
                 if (capture_snapshot_gate) {
                     // Batch portraits, batch party, wide-only, feedback, bank,
                     // replacement, this portrait, this party.

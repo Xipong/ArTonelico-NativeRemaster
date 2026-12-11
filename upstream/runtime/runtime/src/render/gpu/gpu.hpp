@@ -18,7 +18,7 @@
 #include "at1_window_ui.hpp"
 
 namespace at1::hd { struct Image; }
-namespace ps2::screen_source { struct CaptionPaint; }
+namespace ps2::screen_source { struct CaptionPaint; struct EffectGeometry; }
 namespace ps2::at1_tim2_transfer { struct Publications; struct SourceIdentity; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
@@ -52,7 +52,9 @@ bool init(const WindowTarget *target);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0,
-          const screen_source::CaptionPaint *caption=nullptr, bool viewport_space=false);
+          const screen_source::CaptionPaint *caption=nullptr, bool viewport_space=false,
+          const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
+          std::array<std::uint8_t,3> effect_vertices={0,1,2});
 void publish_band_image(const ::at1::display_resources::BandImage &);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);

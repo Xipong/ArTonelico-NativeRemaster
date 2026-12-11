@@ -217,7 +217,9 @@ struct PhysicalPrefixCache {
             return {};
         const auto actions=std::span(scene.actions);
         std::size_t first_world=0;
-        while(first_world<actions.size() && std::holds_alternative<OwnedScene::Draw>(actions[first_world]))++first_world;
+        // Time-dependent effect draws terminate the static prefix.
+        while(first_world<actions.size() && std::holds_alternative<OwnedScene::Draw>(actions[first_world]) &&
+              !std::get<OwnedScene::Draw>(actions[first_world]).run.effect)++first_world;
         if(first_world==actions.size() || first_world>16)return {};
         const auto *opening=std::get_if<OwnedScene::World>(&actions[first_world]);
         if(!opening || !opening->object)return {};
@@ -232,7 +234,7 @@ struct PhysicalPrefixCache {
             if(std::holds_alternative<OwnedScene::World>(actions[i])) {
                 ++world_count;last_world=i+1;
             } else if(std::holds_alternative<OwnedScene::Draw>(actions[i])) {
-                if(++screen_count>64)break;
+                if(std::get<OwnedScene::Draw>(actions[i]).run.effect || ++screen_count>64)break;
             } else break;
         }
         if(world_count<minimum_worlds)return {};
@@ -245,7 +247,7 @@ struct PhysicalPrefixCache {
         const auto screen=[&](const OwnedScene::Draw &draw)->std::optional<Operand> {
             const auto &setup=scene.setup_for(draw);
             // Live source-bank reads are not immutable texture leases.
-            if(draw.self_source || draw.source || draw.run.look.reads_fork_alpha ||
+            if(draw.run.effect || draw.self_source || draw.source || draw.run.look.reads_fork_alpha ||
                 ((setup[0]&2u) && !draw.texture))return {};
             const auto vertices=raster.subspan(draw.run.first_vertex,draw.run.vertices);
             OwnedScene::RasterSetup words;

@@ -4,8 +4,10 @@
 #include "at1_scene_lists.hpp"
 #include "at1_hip_scene.hpp"
 #include "at1_hip_game_pose.hpp"
+#include "at1_dynamic_blend.hpp"
 #include "ps2/generated.hpp"
 #include <array>
+#include <chrono>
 #include <bit>
 #include <cstring>
 #include <fstream>
@@ -33,11 +35,13 @@ void slow_st128(unsigned at, const Reg128 &value) {
     }
     throw std::runtime_error("slow write128");
 }
-bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
+bool suspend_dynamic{},account_dynamic_controls{},dynamic_interrupts{};
+bool preempt(Cpu&) { if(suspend_dynamic)return true;throw std::runtime_error("preempt"); }
+std::uint32_t mfc0(Cpu&,unsigned,unsigned) {return dynamic_interrupts ? 0x10000u : 0u;}
 void model_call(Cpu&, unsigned);
 void attachment_call(Cpu&, unsigned);
 void rebuild_call(Cpu&, unsigned);
-namespace kernel { int current_thread() { return 1; } }
+namespace kernel { int current_thread() { return 1; } bool in_handler() {return false;} }
 std::uint64_t visual_cycles{};
 std::uint64_t now() { return visual_cycles; }
 unsigned draws{}, auxiliary{}, materials{};
@@ -48,7 +52,7 @@ void dispatch(Cpu& c,unsigned,unsigned);
 unsigned g_vi24{}, scroll_group_stub{}, scroll_shape_stub{};
 bool yield_attachment_lookups=false;
 bool yield_model_camera_setup=false;
-bool native_blend_reference=false;
+
 }
 #include "model_visibility_aot.inc"
 namespace ps2 {
@@ -68,10 +72,19 @@ void model_call(Cpu &c, unsigned address) {
     case 0x33b9d8: return original_joint_row::run(c);
     case 0x33b9e8: return original_pivot_row::run(c);
     case 0x33b998: return original_clip_row::run(c);
-    case 0x33c580: return native_blend_reference ? native_blend_joint::run(c) : original_blend_joint::run(c);
-    case 0x33c300: return native_blend_reference ? native_blend_rigid::run(c) : original_blend_rigid::run(c);
-    case 0x33c398: return native_blend_reference ? native_blend_scaled::run(c) : original_blend_scaled::run(c);
+    case 0x33c580: return original_blend_joint::run(c);
+    case 0x33c300: return original_blend_rigid::run(c);
+    case 0x33c398: return original_blend_scaled::run(c);
     case 0x33c4a8: return original_blend_vu_input::run(c);
+    case 0x33c478: return original_dynamic_init::run(c);
+    case 0x33cf98: return original_dynamic_identity::run(c);
+    case 0x33c5c0: return original_blend_basis::run(c);
+    case 0x33c648: return original_dynamic_single::run(c);
+    case 0x33c708: return original_dynamic_weighted::run(c);
+    case 0x33c8a0: return original_dynamic_normalized::run(c);
+    case 0x33c960: return original_dynamic_normal::run(c);
+    case 0x33c2b0: c.r[2].d[0]=0x1234;break; // controlled error publisher
+
     case 0x33bbb0: return original_animation_track::run(c);
     case 0x339810: case 0x339880: case 0x3398d8: case 0x339a50:
     case 0x339bc8: case 0x339be8: case 0x339db0: return original_animation::run(c,address);
@@ -109,7 +122,14 @@ void model_call(Cpu &c, unsigned address) {
     case 0x341f68: return original_identity_matrix::run(c);
     case 0x3427d8: return original_multiply_scalar::run(c);
     case 0x14f364: break; // controlled model program callback
-    case 0x34c108: case 0x34c158: c.r[2].d[0]=0; break; // controlled VU semaphore
+    case 0x34c108:
+        c.r[2].d[0]=account_dynamic_controls && dynamic_interrupts;
+        if(account_dynamic_controls) {c.budget-=dynamic_interrupts?17:8;dynamic_interrupts=false;}
+        break;
+    case 0x34c158:
+        c.r[2].d[0]=0;
+        if(account_dynamic_controls) {c.budget-=6;dynamic_interrupts=true;}
+        break;
     case 0x14f7c4:
         draw_order.at(draws++) = c.r[4].w[0];
         break;
@@ -870,17 +890,13 @@ void check_hierarchy_and_attachment() {
           "Blend consumes the native pose in authored joint order");
     for(unsigned mode:{0u,1u}) {
         auto basis=call_pose(blend);
-        basis.r[5].w[0]=mode;basis.r[6].w[0]=38;basis.vu0.vf[29].w[2]=bits(1.f);
+        basis.r[5].w[0]=mode;basis.r[6].w[0]=38;basis.vu0.vf[29]=std::bit_cast<Reg128>(Vector{1,1,1,1});
         store(blend+16,reference_clip);
         auto old_basis=basis;
         original_blend_basis::run(old_basis);
-        store(blend+16,pose_clips);
-        native_blend_reference=true;
-        original_blend_basis::run(basis);
-        native_blend_reference=false;
-        check(basis.pc==old_basis.pc && basis.budget==old_basis.budget &&
-              std::memcmp(&basis.vu0.vf[17],&old_basis.vu0.vf[17],sizeof(Matrix))==0,
-              "optional inverse basis consumes the native Clip row");
+        const auto inverse=dynamic_blend::resolve_basis(pose_clips,38,mode).matrix;
+        check(std::memcmp(inverse.data(),&old_basis.vu0.vf[17],sizeof(Matrix))==0,
+              "native inverse basis consumes the exact Clip row");
     }
     store(object+12,graph);
     store(graph,pose_clips);
@@ -2102,12 +2118,17 @@ void long_mixed_model_sections() {
     at1_geometry::world_uv_prepare.store(nullptr);
     uv_preparations.clear();
 }
+#include "native_dynamic_blend_cpu.inc"
+
 }
 
 int main(int argc,char**argv) { try {
-    using namespace ps2;check(argc==2||argc==4||argc==5||argc==6,"ELF and optional model resources required");
+    using namespace ps2;check(argc==2||argc==3||argc==4||argc==5||argc==6,"ELF and optional model resources required");
     std::ifstream input(argv[1],std::ios::binary);const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+    if(argc==3 && std::string(argv[2])=="--blend-bench") {
+        benchmark_dynamic_blend();return 0;
+    }
     if(argc==4) {
         check_original_auv(argv[2],argv[3]);
         std::cout<<checks<<" retail HiP UV author and phase checks PASS (ASan/UBSan)\n";
@@ -2132,6 +2153,7 @@ int main(int argc,char**argv) { try {
     check_keyed_animation();
     check_visual_animation_owner();
     check_model_camera_author();
+    check_dynamic_blend();
     check_scripted_joint_authors();
     check_model_lifetime_authors();
     check_spatial_bound_authors();

@@ -1,0 +1,239 @@
+#pragma once
+
+#include "at1_screen_source.hpp"
+#include "at1_visual_state.hpp"
+#include <map>
+#include <tuple>
+#include <limits>
+
+namespace ps2::screen_source {
+
+namespace effect_lifetime {
+struct Registry {
+    std::map<std::uint64_t,std::uint64_t> objects;
+    std::uint64_t serial{},epoch{},world{};
+};
+inline Registry &registry() {
+    static Registry value;
+    const auto world=scene_source::world_epoch.load(std::memory_order_relaxed);
+    if(value.epoch!=scene_source::visual_epoch || value.world!=world) {
+        value.objects.clear();value.epoch=scene_source::visual_epoch;value.world=world;
+    }
+    return value;
+}
+inline std::uint64_t begin(std::uint64_t owner) {
+    auto &state=registry();
+    if(!owner || state.serial==UINT64_MAX)throw std::runtime_error("Effect lifetime exhausted");
+    return state.objects[owner]=++state.serial;
+}
+inline void retire(std::uint64_t owner) {registry().objects.erase(owner);}
+inline std::uint64_t current(std::uint64_t owner) {
+    const auto &objects=registry().objects;
+    const auto at=objects.find(owner);
+    return at==objects.end() ? begin(owner) : at->second;
+}
+} // namespace effect_lifetime
+
+// Numerical inputs owned by an effect, before perspective division. Exact
+// authored vertices remain the endpoint oracle; no camera is reconstructed
+// from those screen coordinates or from an arbitrary projection matrix.
+struct EffectTransforms {
+    std::array<scene_source::Matrix,4> projectors{},models{};
+};
+struct EffectKey {
+    enum class Depth : std::uint8_t { integer, integer24, fixed4_24 };
+    enum class Texture : std::uint8_t { literal, integer_w };
+    scene_source::Matrix positions{},projector{};
+    scene_source::Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    std::array<scene_source::Vector,4> texture_coordinates{};
+    std::array<Vertex,4> endpoint{};
+    scene_source::Camera source_camera{};
+    std::shared_ptr<const scene_source::VisualWorldState> camera;
+    std::shared_ptr<const EffectTransforms> transforms;
+    scene_source::VisualTime time{};
+    std::uint64_t owner{},lifetime{},part{},frame{};
+    unsigned count{};
+    Depth depth{Depth::integer};
+    Texture texture{Texture::literal};
+};
+struct EffectCurve;
+using EffectChannel=visual_state::CoefficientChannel<EffectCurve>;
+struct EffectGeometry : EffectKey {
+    std::shared_ptr<const EffectCurve> curve;
+    std::shared_ptr<const EffectChannel> updates;
+};
+
+struct EffectSegment {
+    scene_source::VisualTime begin,end;
+    EffectKey from,to;
+    EffectSegment(const EffectKey &a,const EffectKey &b):begin(a.time),end(b.time),from(a),to(b) {}
+};
+struct EffectCurve {
+    visual_state::CoefficientHistory<EffectSegment> segments;
+    EffectCurve(const EffectKey &a,const EffectKey &b,const EffectCurve *previous)
+        :segments(std::make_shared<const EffectSegment>(a,b),previous ? &previous->segments : nullptr) {}
+    bool covers(scene_source::VisualTime time) const noexcept {
+        const auto all=segments.view();
+        return time.epoch==all.back()->end.epoch && time.time_ns>=all.front()->begin.time_ns &&
+            time.time_ns<=all.back()->end.time_ns;
+    }
+};
+
+inline bool compatible_effect(const EffectKey &a,const EffectKey &b) noexcept {
+    if(!a.lifetime || a.owner!=b.owner || a.lifetime!=b.lifetime || a.part!=b.part ||
+       a.count!=b.count || a.depth!=b.depth || a.texture!=b.texture ||
+       !visual_state::ordered(a.time,b.time) || b.time.time_ns-a.time.time_ns>2*visual_state::tick_ns ||
+       !a.frame || b.frame!=a.frame+1)return false;
+    if(bool(a.camera)!=bool(b.camera) || bool(a.transforms)!=bool(b.transforms))return false;
+    if(a.camera)return a.source_camera.identity==b.source_camera.identity &&
+        a.source_camera.generation==b.source_camera.generation &&
+        (a.transforms ? a.transforms->models==b.transforms->models : a.model==b.model);
+    return a.transforms ? a.transforms->projectors==b.transforms->projectors : a.projector==b.projector;
+}
+
+// `lifetime` is supplied by the actual constructor/reset owner. Zero permits
+// camera resampling only. It never authorizes matching unrelated records that
+// happen to reuse a guest address.
+inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
+    geometry.count=draw.count;geometry.endpoint=draw.vertices;geometry.frame=draw.frame;
+    if(!geometry.count || geometry.count>4 || !scene_source::finite(geometry.positions) ||
+       !scene_source::finite(geometry.projector) || !scene_source::finite(geometry.model))return;
+    if(geometry.transforms)for(unsigned i=0;i<geometry.count;++i)
+        if(!scene_source::finite(geometry.transforms->projectors[i]) || !scene_source::finite(geometry.transforms->models[i]))return;
+    using Id=std::tuple<std::uint64_t,std::uint64_t,std::uint64_t>;
+    struct Owner {
+        EffectKey last;
+        Primitive primitive;
+        std::shared_ptr<const EffectCurve> curve;
+        std::shared_ptr<EffectChannel> channel=std::make_shared<EffectChannel>();
+    };
+    static std::map<Id,Owner> owners;
+    static std::uint64_t epoch{},world_epoch{};
+    static std::uint64_t last_frame{};
+    const auto world=scene_source::world_epoch.load(std::memory_order_relaxed);
+    if(epoch!=geometry.time.epoch || world_epoch!=world) {
+        owners.clear();epoch=geometry.time.epoch;world_epoch=world;last_frame=0;
+    }
+    // This index is only an EE publication cache. Retained draws own their
+    // immutable curves/channels independently, including after retirement.
+    if(last_frame!=geometry.frame) {
+        last_frame=geometry.frame;
+        for(auto it=owners.begin();it!=owners.end();) {
+            if(it->second.last.time.time_ns+scene_source::visual_history_ns<geometry.time.time_ns)
+                it=owners.erase(it);
+            else ++it;
+        }
+    }
+    if(geometry.owner && geometry.lifetime && geometry.time.epoch) {
+        auto &owner=owners[{geometry.owner,geometry.lifetime,geometry.part}];
+        const auto &a=owner.primitive;
+        const bool same_material=a.topology==draw.topology && a.context==draw.context &&
+            a.smooth==draw.smooth && a.textured==draw.textured && a.fog==draw.fog &&
+            a.blend==draw.blend && a.fixed_uv==draw.fixed_uv && a.texture==draw.texture;
+        const bool continuous=same_material && compatible_effect(owner.last,geometry);
+        if(!continuous)owner.channel=std::make_shared<EffectChannel>();
+        geometry.curve=std::make_shared<const EffectCurve>(continuous ? owner.last : geometry,
+            geometry,continuous ? owner.curve.get() : nullptr);
+        owner.last=geometry;owner.primitive=draw;owner.curve=geometry.curve;
+        owner.channel->publish(geometry.curve);geometry.updates=owner.channel;
+    }
+    draw.effect_geometry=std::make_shared<const EffectGeometry>(std::move(geometry));
+}
+
+struct EffectSample {
+    std::array<Vertex,4> vertices{};
+    unsigned count{};
+    bool operator==(const EffectSample &other) const noexcept {
+        if(count!=other.count)return false;
+        for(unsigned i=0;i<count;++i) {
+            const auto &a=vertices[i],&b=other.vertices[i];
+            if(a.x!=b.x || a.y!=b.y || a.z!=b.z || a.rgba!=b.rgba || a.u!=b.u || a.v!=b.v ||
+               a.s!=b.s || a.t!=b.t || a.q!=b.q || a.fog!=b.fog)return false;
+        }
+        return true;
+    }
+};
+
+inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t time,bool authored=false,
+                                 std::optional<scene_source::Camera> *observed_camera=nullptr) {
+    if(observed_camera)observed_camera->reset();
+    if(authored) {
+        if(observed_camera && geometry.camera)*observed_camera=geometry.source_camera;
+        return {geometry.endpoint,geometry.count};
+    }
+    const auto latest=geometry.updates ? visual_state::observe_channel(geometry.updates) : nullptr;
+    const auto curve=latest && latest->covers({geometry.time.epoch,time}) ? latest : geometry.curve;
+    const EffectKey *a=&geometry,*b=&geometry;
+    float phase=1.f;
+    if(curve) {
+        const auto &segment=visual_state::coefficient_at<EffectSegment>(curve->segments.view(),time);
+        a=&segment.from;b=&segment.to;phase=visual_state::phase(segment.begin,segment.end,time);
+    }
+    const auto &endpoint=phase==0 ? *a : *b;
+    EffectSample result{endpoint.endpoint,endpoint.count};
+    const auto hold=[&] {
+        if(observed_camera && endpoint.camera)*observed_camera=endpoint.source_camera;
+        return EffectSample{endpoint.endpoint,endpoint.count};
+    };
+    auto projector=endpoint.projector;
+    std::optional<scene_source::Matrix> camera_matrix;
+    if(endpoint.camera) {
+        auto camera=endpoint.source_camera;
+        if(!visual_state::evaluate_camera(camera,*endpoint.camera,time) ||
+           camera.identity!=endpoint.source_camera.identity || camera.generation!=endpoint.source_camera.generation)
+            camera=endpoint.source_camera;
+        if(observed_camera)*observed_camera=camera;
+        if(camera.view!=endpoint.source_camera.view || camera.projection!=endpoint.source_camera.projection)
+            camera_matrix=scene_camera::multiply(camera.projection,camera.view);
+    }
+    if(camera_matrix)projector=scene_camera::multiply(*camera_matrix,endpoint.model);
+    const bool interior=phase>0 && phase<1;
+    const bool reproject=bool(camera_matrix) || (interior && a->positions!=b->positions);
+    if(!reproject) {
+        if(!interior)return result;
+        // Even a stationary effect can scroll its texture or fade. Continue
+        // below only for attributes that actually changed, retaining exact
+        // authored position/depth and their original perspective division.
+        if(a->texture_coordinates==b->texture_coordinates && a->endpoint==b->endpoint)return result;
+    }
+    for(unsigned i=0;i<result.count;++i) {
+        auto &out=result.vertices[i];
+        scene_source::Vector clip{};
+        if(reproject) {
+            if(endpoint.transforms)projector=camera_matrix ? scene_camera::multiply(*camera_matrix,endpoint.transforms->models[i]) :
+                endpoint.transforms->projectors[i];
+            const auto point=interior ? visual_state::mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
+            for(unsigned row=0;row<4;++row) {
+                auto sum=projector[0][row]*point[0];sum+=projector[1][row]*point[1];
+                sum+=projector[2][row]*point[2];clip[row]=sum+projector[3][row]*point[3];
+            }
+            if(!scene_source::finite(clip) || !(clip[3]>0))return hold();
+            const auto q=1.0/double(clip[3]);
+            const auto x=std::trunc(double(clip[0])*q*16),y=std::trunc(double(clip[1])*q*16);
+            const auto z=std::trunc(double(clip[2])*q*(endpoint.depth==EffectKey::Depth::fixed4_24 ? 16 : 1));
+            if(x<0 || x>65535 || y<0 || y>65535 || !std::isfinite(z) || z<INT32_MIN || z>INT32_MAX)
+                return hold();
+            out.x=std::uint32_t(x);out.y=std::uint32_t(y);
+            auto depth=std::uint32_t(std::int32_t(z));
+            if(endpoint.depth==EffectKey::Depth::fixed4_24)depth>>=4;
+            out.z=endpoint.depth==EffectKey::Depth::integer ? depth : depth&0xffffffu;
+        }
+        if(interior) {
+            const auto &before=a->endpoint[i],&after=b->endpoint[i];
+            out.rgba=visual_state::mix_tint(before.rgba,after.rgba,phase);
+            out.fog=std::uint8_t(std::lround(std::lerp(float(before.fog),float(after.fog),phase)));
+            out.u=std::uint32_t(std::lround(std::lerp(float(before.u),float(after.u),phase)));
+            out.v=std::uint32_t(std::lround(std::lerp(float(before.v),float(after.v),phase)));
+            out.s=std::lerp(before.s,after.s,phase);out.t=std::lerp(before.t,after.t,phase);out.q=std::lerp(before.q,after.q,phase);
+        }
+        if(reproject && endpoint.texture==EffectKey::Texture::integer_w) {
+            const auto w=std::trunc(double(clip[3]));
+            if(w<=0 || w>INT32_MAX)return hold();
+            const auto uv=interior ? visual_state::mix(a->texture_coordinates[i],b->texture_coordinates[i],phase) : endpoint.texture_coordinates[i];
+            out.s=float(uv[0]/w);out.t=float(uv[1]/w);out.q=float(uv[2]/w);
+        }
+    }
+    return result;
+}
+
+} // namespace ps2::screen_source

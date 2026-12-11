@@ -108,6 +108,14 @@ bool same_raster_state(const OwnedScene::Draw &left,const OwnedScene::Draw &righ
         a.vertices==b.vertices && a.shapes==b.shapes &&
         a.snapshot_afail==b.snapshot_afail && a.flat_z_compare_mask==b.flat_z_compare_mask &&
         a.flat_zero_depth==b.flat_zero_depth && a.counts==b.counts && equal_raster_bytes(a.scissor,b.scissor) &&
+        bool(a.effect)==bool(b.effect) && (!a.effect || (a.effect->indices==b.effect->indices &&
+            a.effect->origin==b.effect->origin && a.effect->kind==b.effect->kind &&
+            a.effect->depth_origin==b.effect->depth_origin && a.effect->raw_depth==b.effect->raw_depth &&
+            a.effect->smooth==b.effect->smooth && a.effect->fixed_uv==b.effect->fixed_uv &&
+            a.effect->source_scissor==b.effect->source_scissor && a.effect->width==b.effect->width &&
+            a.effect->height==b.effect->height && a.effect->logical_w==b.effect->logical_w &&
+            a.effect->logical_h==b.effect->logical_h && a.effect->x_scale==b.effect->x_scale &&
+            a.effect->cell_centers==b.effect->cell_centers && a.effect->feedback_edges==b.effect->feedback_edges)) &&
         l==r && l.fused_afail==r.fused_afail &&
         l.hardware_z==r.hardware_z && l.live_exact_depth==r.live_exact_depth &&
         l.reads_fork_alpha==r.reads_fork_alpha;
@@ -156,7 +164,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             (!vertices.empty() && std::memcmp(vertices.data(),previous.data(),vertices.size()*sizeof(Vtx))))return {};
     }
     SampledCamera camera;
-    std::size_t canvas_index=0,world_index=0;
+    std::size_t canvas_index=0,world_index=0,effect_index=0;
     WorldPose pose;
     // A paint lease proves the same owner's immutable tape. Check only
     // its dynamic operands on repeated visual samples; across publications
@@ -192,6 +200,13 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
                 canvas->owner!=std::get<Canvas>(prior).owner ||
                 !equal_raster_bytes(now.bounds,before.bounds))))return {};
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
+            if(draw->run.effect) {
+                std::optional<scene_source::Camera> sampled_camera;
+                const auto sample=screen_source::sample_effect(*draw->run.effect->geometry,time,authored_samples,&sampled_camera);
+                if(effect_index>=paint->effects.size() ||
+                   !(sample==paint->effects[effect_index++]))return {};
+                if(sampled_camera)camera.observe(*sampled_camera,projection);
+            }
             if(this==old)continue;
             if (!same_raster_draw(*draw,std::get<Draw>(prior)))return {};
         } else if(const auto *copy=std::get_if<Copy>(&action)) {
@@ -272,6 +287,11 @@ scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &
     scene_snapshot_batch::DisjointRects damage;
     const auto matches=[&](const Draw &a,const Draw &b) {
         if (!same_raster_state(a,b) || !std::ranges::equal(setup_for(a),prior.setup_for(b))) return false;
+        if (a.run.effect || b.run.effect) {
+            if (!a.run.effect || !b.run.effect ||
+                !(screen_source::sample_effect(*a.run.effect->geometry,time,authored_only())==
+                  screen_source::sample_effect(*b.run.effect->geometry,prior_time,prior.authored_only())))return false;
+        }
         const auto left=std::span(raster_vertices()).subspan(a.run.first_vertex,a.run.vertices);
         const auto right=std::span(prior.raster_vertices()).subspan(b.run.first_vertex,b.run.vertices);
         return std::ranges::equal(left,right,[](const Vtx &x,const Vtx &y) {

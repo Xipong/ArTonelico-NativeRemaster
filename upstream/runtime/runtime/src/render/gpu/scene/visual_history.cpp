@@ -434,6 +434,21 @@ void OwnedScene::prepare_source() const {
     if(geometry_current)return;
     const auto input_vertices=raster_vertices();
     const auto &input_setups=raster_setups();
+    effect_actions=std::count_if(actions.begin(),actions.end(),[](const Action &action) {
+        const auto *draw=std::get_if<Draw>(&action);return draw && bool(draw->run.effect);
+    });
+    // Effects own their exact endpoint vertices separately. Their changing
+    // coordinates must not invalidate or reupload the entire static Screen
+    // buffer at every game tick. Keep stable slots in the shared chart; the
+    // recorder binds one compact effect buffer for those draws.
+    std::vector<Vtx> static_vertices;
+    std::span<const Vtx> immutable_vertices=input_vertices;
+    if(!source_raster && effect_actions) {
+        static_vertices.assign(input_vertices.begin(),input_vertices.end());
+        for(const auto &action:actions)if(const auto *draw=std::get_if<Draw>(&action);draw && draw->run.effect)
+            std::fill_n(static_vertices.begin()+draw->run.first_vertex,draw->run.vertices,Vtx{});
+        immutable_vertices=static_vertices;
+    }
     ::at1::VisualContent content;
     std::size_t leading_actions=source_raster ? actions.size() : 0,leading_topology_words=0;
     const auto publish=[&](std::shared_ptr<const Geometry> prepared) {
@@ -459,7 +474,9 @@ void OwnedScene::prepare_source() const {
         world_actions=0;
         for(std::size_t i=0;i<actions.size();++i) {
             const auto &action=actions[i];
-            if(!std::holds_alternative<Draw>(action) && !std::holds_alternative<Copy>(action))
+            const auto *sample_draw=std::get_if<Draw>(&action);
+            if((sample_draw && sample_draw->run.effect) ||
+               (!sample_draw && !std::holds_alternative<Copy>(action)))
                 sample_actions.push_back(i);
             if(std::holds_alternative<World>(action)) {
                 ++world_actions;
@@ -473,6 +490,7 @@ void OwnedScene::prepare_source() const {
                 topology.insert(topology.end(),{draw->setup_index,r.first_vertex,r.vertices,r.shapes,r.snapshot_afail,r.flat_z_compare_mask,
                     std::uint32_t(r.flat_zero_depth),std::uint32_t(draw->self_source),std::uint32_t(draw->destination),
                     std::uint32_t(bool(draw->texture)),
+                    std::uint32_t(bool(r.effect)),
                     std::uint32_t(l.ok)|(std::uint32_t(l.skip)<<1)|(std::uint32_t(l.two_pass)<<2)|
                     (std::uint32_t(l.zwrite)<<4)|(std::uint32_t(l.blend)<<6)|
                     (std::uint32_t(l.scene_rgba8)<<8)|
@@ -482,6 +500,11 @@ void OwnedScene::prepare_source() const {
                     l.src,l.dst,l.op,l.premul,l.ztest,l.mask,
                     r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
                 for(const auto count:r.counts)topology.push_back(count);
+                if(r.effect) {
+                    const auto recipe=r.effect->recipe();
+                    topology.insert(topology.end(),recipe.begin(),recipe.end());
+                    content.add(recipe);
+                }
                 content.add(draw->texture ? draw->texture->content_id : 0);
                 content.add(draw->self_source);content.add(draw->destination);
             } else if(const auto *copy=std::get_if<Copy>(&action)) {
@@ -489,15 +512,16 @@ void OwnedScene::prepare_source() const {
                 topology.insert(topology.end(),{r.x,r.y,r.w,r.h});content.add(r);
             }
             if (&action==actions.data()+leading_actions &&
-                (std::holds_alternative<Draw>(action) || std::holds_alternative<Copy>(action))) {
+                (std::holds_alternative<Copy>(action) ||
+                 (std::holds_alternative<Draw>(action) && !std::get<Draw>(action).run.effect))) {
                 ++leading_actions;
                 leading_topology_words=topology.size();
             }
         }
         const auto matches=[&](const Geometry &cached) {
             return cached.topology==topology && std::ranges::equal(cached.source_setups,input_setups) &&
-                cached.source_vertices.size()==input_vertices.size() &&
-                (input_vertices.empty() || !std::memcmp(cached.source_vertices.data(),input_vertices.data(),input_vertices.size()*sizeof(Vtx)));
+                cached.source_vertices.size()==immutable_vertices.size() &&
+                (immutable_vertices.empty() || !std::memcmp(cached.source_vertices.data(),immutable_vertices.data(),immutable_vertices.size()*sizeof(Vtx)));
         };
         if(geometry && matches(*geometry)) {publish(geometry);return;}
         for(auto at=LV.visual_geometry.begin();at!=LV.visual_geometry.end();) {
@@ -515,15 +539,15 @@ void OwnedScene::prepare_source() const {
     }
     if (!source_raster) {
         candidate->topology=topology;
-        candidate->source_vertices.assign(input_vertices.begin(),input_vertices.end());
+        candidate->source_vertices.assign(immutable_vertices.begin(),immutable_vertices.end());
         candidate->source_setups.assign(input_setups.begin(),input_setups.end());
     }
-    candidate->raster_only=leading_actions==actions.size();
+    candidate->raster_only=!effect_actions && leading_actions==actions.size();
     if (!source_raster && (!input_vertices.empty() || !input_setups.empty())) {
         // These immutable bytes have already been compared on a cache hit.
         // Only new raster geometry needs a fresh content fingerprint.
         ::at1::VisualContent raster;
-        raster.bytes(std::as_bytes(std::span(input_vertices)));
+        raster.bytes(std::as_bytes(immutable_vertices));
         raster.bytes(std::as_bytes(std::span(input_setups)));
         candidate->raster_content=raster.key();
     }
@@ -556,14 +580,14 @@ void OwnedScene::prepare_source() const {
         const auto *sc=draw->run.scissor;
         std::array box{sc[0],sc[1],sc[2],sc[3]};
         if (vertices.empty()) throw std::logic_error("Screen draw has no retained vertices");
-        if (!source_raster && !i)candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
-        if (!source_raster && i==candidate->black_clear_prefix && preserves_black_clear(*draw,vertices,setup_for(*draw)))
+        if (!source_raster && !draw->run.effect && !i)candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
+        if (!source_raster && !draw->run.effect && i==candidate->black_clear_prefix && preserves_black_clear(*draw,vertices,setup_for(*draw)))
             ++candidate->black_clear_prefix;
         const auto &look=draw->run.look;
         // Source admission already clipped ordinary writers. Only a snapshot
         // needs a new footprint; retained damage/culling needs every footprint.
-        const bool sampled_bounds=snapshots || (!source_raster && (look.ct24_sprite || look.ct24_depth_sprite));
-        const bool pixel_local=!source_raster && !sampled_bounds && setup_for(*draw)[3]==PSMCT24 &&
+        const bool sampled_bounds=!draw->run.effect && (snapshots || (!source_raster && (look.ct24_sprite || look.ct24_depth_sprite)));
+        const bool pixel_local=!draw->run.effect && !source_raster && !sampled_bounds && setup_for(*draw)[3]==PSMCT24 &&
             !draw->self_source && !look.reads_fork_alpha &&
             std::ranges::all_of(vertices,[](const Vtx &v) { return v.z>=0.f && v.z<=1.f; });
         if (sampled_bounds || pixel_local) {
@@ -596,7 +620,7 @@ void OwnedScene::prepare_source() const {
         candidate->bounds.push_back({box[0],box[1],box[2],box[3]});
         if(candidate->bounds.back().area())candidate->screen_writes=scene_snapshot_batch::unite(
             candidate->screen_writes,candidate->bounds.back());
-        admission[admitted++]=held_field_material(*draw,vertices,*this,candidate->bounds.back());
+        admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,candidate->bounds.back());
         if (!source_raster) {
             bool ready=true;
             const auto pipeline=[&](At1VkRenderPipeline p,const Look &,bool,std::uint32_t,std::uint32_t){ready &= p!=nullptr;};
@@ -606,7 +630,7 @@ void OwnedScene::prepare_source() const {
         }
     }
     if(!input_vertices.empty()) {
-        if (!source_raster) cull_covered_screen_draws(*this,candidate->bounds);
+        if (!source_raster && !effect_actions) cull_covered_screen_draws(*this,candidate->bounds);
         candidate->view_words={float(logical_w),float(logical_h),float(height),0};
         // A roster edit invalidates the action plan, not the immutable GPU
         // inputs. Retain the previous owner's exact ranges where possible;
@@ -614,8 +638,8 @@ void OwnedScene::prepare_source() const {
         if (!source_raster) {
             const auto adopt_screen=[&](const Geometry &prior) {
                 if (!candidate->vertices && prior.vertices &&
-                    prior.source_vertices.size()==input_vertices.size() &&
-                    !std::memcmp(prior.source_vertices.data(),input_vertices.data(),input_vertices.size()*sizeof(Vtx)))
+                    prior.source_vertices.size()==immutable_vertices.size() &&
+                    !std::memcmp(prior.source_vertices.data(),immutable_vertices.data(),immutable_vertices.size()*sizeof(Vtx)))
                     candidate->vertices=prior.vertices;
                 if (!candidate->setups && prior.setups && std::ranges::equal(prior.source_setups,input_setups))
                     candidate->setups=prior.setups;
@@ -628,7 +652,7 @@ void OwnedScene::prepare_source() const {
                 if (auto prior=weak.lock(); prior && prior!=geometry) adopt_screen(*prior);
             }
             if (!candidate->vertices)
-                candidate->vertices=upload_scene_range(device,std::as_bytes(std::span(input_vertices)),At1VkBufferUsage_Vertex);
+                candidate->vertices=upload_scene_range(device,std::as_bytes(immutable_vertices),At1VkBufferUsage_Vertex);
             if (!candidate->setups)
                 candidate->setups=upload_scene_range(device,std::as_bytes(std::span(input_setups)),At1VkBufferUsage_Storage);
             if (!candidate->view)
@@ -640,7 +664,7 @@ void OwnedScene::prepare_source() const {
             bool(source_raster),g_gpu.field_ordered!=nullptr);
         const auto first_other=std::ranges::find_if_not(actions,[&](const Action &action) {
             const auto *draw=std::get_if<Draw>(&action);
-            if (!draw || draw->self_source || !draw->texture) return false;
+            if (!draw || draw->run.effect || draw->self_source || !draw->texture) return false;
             const auto &run=draw->run;
             if (run.look.ct24_sprite) return true;
             // These writers leave both cleared depth planes at exactly +0,
@@ -662,7 +686,7 @@ void OwnedScene::prepare_source() const {
                 bool reads=false;
                 for (;i<actions.size();++i,++n) {
                     const auto *draw=std::get_if<Draw>(&actions[i]);
-                    if (!draw || !(draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) || draw->self_source || !draw->texture ||
+                    if (!draw || draw->run.effect || !(draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) || draw->self_source || !draw->texture ||
                         (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
                     if (storage) {
                         const auto &look=draw->run.look;
@@ -693,7 +717,7 @@ void OwnedScene::prepare_source() const {
             std::size_t prefix=0,draws=0,vertices=0,setups=0;
             for(;prefix<actions.size();++prefix) {
                 if(const auto *draw=std::get_if<Draw>(&actions[prefix])) {
-                    if(draw->self_source)break;
+                    if(draw->run.effect || draw->self_source)break;
                     ++draws;
                     vertices=std::max(vertices,std::size_t(draw->run.first_vertex)+draw->run.vertices);
                     setups=std::max(setups,std::size_t(draw->setup_index)+1);
@@ -783,7 +807,7 @@ void OwnedScene::prepare_source() const {
     }
     // Both a held canvas and CT24 Screen feedback read only the destination
     // at the pixel they write. Other action types can observe a wider region.
-    candidate->pixel_local_screen=!source_raster && candidate->bounded_writers && candidate->fields.empty() &&
+    candidate->pixel_local_screen=!source_raster && !effect_actions && candidate->bounded_writers && candidate->fields.empty() &&
         std::ranges::all_of(actions,[&](const Action &action) {
             if (std::holds_alternative<Canvas>(action))return true;
             const auto *draw=std::get_if<Draw>(&action);
@@ -804,7 +828,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     authored_depth_actions=source.authored_depth_actions;
     actions=source.actions;
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
-    world_actions=source.world_actions;
+    world_actions=source.world_actions;effect_actions=source.effect_actions;
     sample_actions=source.sample_actions;
     held_vertices.clear(); held_setups.clear(); topology.clear();
     roster_revision=0;
