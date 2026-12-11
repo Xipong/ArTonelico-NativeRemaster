@@ -227,6 +227,11 @@ ArchiveRead prepare_archive_read(ArchiveMember member) {
     }};
 }
 
+std::function<void()> prepare_archive_warm(ArchiveMember member) {
+    if (!g_native_layout) return {};
+    return g_native_layout->prepare_archive_warm({member.ordinal, member.bytes});
+}
+
 AssetBytes named_resource(std::string_view name, std::size_t limit) {
     if (!g_native_layout) return {};
     at1_io_tail::ReadScope trace("rpk-named", 0, 0, name);

@@ -74,6 +74,7 @@ struct ArchiveRead {
 };
 std::optional<ArchiveMember> archive_member(std::string_view name);
 ArchiveRead prepare_archive_read(ArchiveMember member);
+std::function<void()> prepare_archive_warm(ArchiveMember member);
 NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count);
 bool native_read_current(std::uint64_t mount);
 using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;

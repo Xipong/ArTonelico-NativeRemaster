@@ -44,6 +44,8 @@ public:
     using ArchiveLease = std::shared_ptr<const std::vector<std::uint8_t>>;
     ArchiveLease named_resource(std::string_view name, std::size_t limit) const;
     ArchiveLease archive_resource(ArchiveMember member) const;
+    // Optional host-only preparation. The task pins exactly this mounted state.
+    std::function<void()> prepare_archive_warm(ArchiveMember member) const;
     void report_archive_stats() const;
     // Archive 0 track ordinals address the individual installed ADX files.
     NativeFile open_stream_member(std::uint32_t ordinal) const;
