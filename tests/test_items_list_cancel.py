@@ -4,9 +4,11 @@ from items_kernel_sources import desktop_items_source, desktop_list_bodies, run_
 import os, hashlib
 import items_list_sources as src
 ROOT=Path(__file__).resolve().parents[1]
-def main():
+
+
+def test_items_list_cancel(raw_aot):
  elf=Path(os.environ['AT1_ELF'])
- raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
+ raw=raw_aot
  bodies=desktop_list_bodies(elf, raw, cancel=True)
  u10=(raw/'unit_0010.cpp').read_text();u71=(raw/'unit_0071.cpp').read_text();u86=(raw/'unit_0086.cpp').read_text()
  assert hashlib.sha256(u86.encode()).hexdigest()=='025e5298d85a08606cf6e3f0328bbfc9ef2f48b95f00904ab1bab966055b3006', 'original unit0086 source drift'
@@ -43,9 +45,3 @@ int main(int argc,char**argv){try{
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
  run_items_kernel(desktop_items_source(f[0], support, bodies, endpoints=endpoints), elf)
-
-def test_items_list_cancel(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()

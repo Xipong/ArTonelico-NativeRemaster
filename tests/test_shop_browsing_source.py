@@ -1,6 +1,7 @@
 """Original Shop list selection and stage transition, isolated RAM only."""
-import hashlib,os,re,shlex,subprocess,tempfile
+import hashlib, os, re
 from pathlib import Path
+from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 SPECS=[('0077', 2998768, 2998928), ('0077', 3001500, 3001660), ('0079', 3039920, 3039956), ('0010', 1319572, 1319736), ('0010', 1322752, 1322884), ('0010', 1323052, 1323100), ('0007', 1173552, 1175484), ('0007', 1176348, 1176528)]
@@ -16,17 +17,7 @@ def source_parts():
  fixture=(ROOT/'tests/shop_browsing_source.cpp').read_text()
  return elf,prefix,decl,fixture,bodies
 
-def main():
+def test_shop_browsing_source(raw_aot):
  elf,prefix,decl,fixture,bodies=source_parts()
  cpp=prefix+decl+fixture+bodies
- with tempfile.TemporaryDirectory() as td:
-  td=Path(td);p=td/'shop.cpp';p.write_text(cpp);exe=td/'shop'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(p),'-o',str(exe)],check=True,timeout=180)
-  subprocess.run([str(exe),str(elf)],check=True,timeout=30)
-
-
-def test_shop_browsing_source(raw_aot):
-    main()
-
-
-if __name__=='__main__': main()
+ run_items_kernel(cpp, elf, optimization='-O1', owners=())

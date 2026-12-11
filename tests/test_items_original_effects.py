@@ -1,6 +1,7 @@
 """Isolated original healing and inventory arithmetic using private retail ELF tables."""
-import hashlib,json,os,re,shlex,subprocess,tempfile
+import hashlib, json, os, re
 from pathlib import Path
+from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 SPECS=[('0089',317,0x327d80,0x327dfc),('0089',320,0x327dfc,0x327f84),('008A',17,0x32818c,0x328370),('0075',423,0x2d7768,0x2d77cc),('0076',59,0x2d869c,0x2d8720),('0076',158,0x2d9204,0x2d924c),('0086',305,0x31aba0,0x31aca0),('0021',62,0x18496c,0x1849d4),('0021',64,0x1849d4,0x184a3c),('0021',66,0x184a3c,0x184a64),('0021',103,0x184e40,0x184e70),('0021',115,0x184fc4,0x185120),('0021',235,0x185cf0,0x185d18),('0021',379,0x186cd8,0x186d28),('0021',385,0x186dbc,0x186dec),('0021',386,0x186dec,0x186e24),('0021',474,0x187a88,0x187ae8),('00B5',181,0x3d5f00,0x3d5f58),('00B4',45,0x3d0538,0x3d0588)]
@@ -30,17 +31,8 @@ def source_parts():
   bodies+=old.wrap(f'original_{a:x}',body)
  return prefix,declarations,dispatchers,bodies
 
-def main():
+def test_items_original_effects(raw_aot):
  elf=Path(os.environ['AT1_ELF'])
  prefix,declarations,dispatchers,bodies=source_parts()
  cpp=prefix+declarations+(ROOT/'tests/items_original_effects.cpp').read_text().split('// GENERATED BODIES')[0]+dispatchers+bodies+(ROOT/'tests/items_original_effects.cpp').read_text().split('// GENERATED BODIES')[1]
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'effects.cpp';p.write_text(cpp);exe=d/'effects'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(p),'-o',str(exe)],check=True,timeout=180)
-  subprocess.run([str(exe),str(elf)],check=True,timeout=30)
-
-def test_items_original_effects(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
+ run_items_kernel(cpp, elf, optimization='-O1', owners=())

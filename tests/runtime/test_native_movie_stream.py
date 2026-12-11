@@ -10,6 +10,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_fixture_build import run_native
 from test_component_disc_reader import SECTOR, layout_bytes, named_package
 from test_native_file_io import ROOT, RUNTIME, compile_fixture
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
@@ -45,10 +46,7 @@ def run(executable, root, tmp, names, requests, payload):
         for row in names + requests:
             print(*row, file=out)
     oracle.write_bytes(payload)
-    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
-    result = subprocess.run([executable, root, plan, oracle], env=env, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
-    return result.stdout.strip()
+    return run_native(executable, root, plan, oracle, timeout=60, drop_prefixes=('PS2_',)).stdout.strip()
 
 
 def test_unbound_layout_cannot_enable_movie_route(movie_stream, tmp_path):

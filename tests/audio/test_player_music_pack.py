@@ -2,14 +2,13 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import wave
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from native_fixture_build import NativeProgram, ROOT
 
 
 @pytest.fixture(scope="module", params=("checker", "player"))
@@ -20,15 +19,13 @@ def check_command(request, tmp_path_factory):
             pytest.skip("AT1_RETAIL_PLAYER required for packaged CLI")
         player = Path(path).resolve(strict=True)
         return lambda deep, pack: [player, "--check-music-pack-deep" if deep else "--check-music-pack", pack]
-    exe = tmp_path_factory.mktemp("music-pack") / "checker"
-    runtime = ROOT / "upstream/runtime/runtime"
-    iop = runtime / "src/iop"
-    subprocess.run([*shlex.split(os.environ.get("CXX", "c++")), "-std=c++20", "-O1",
-                    "-fsanitize=undefined", "-fno-sanitize-recover=all", "-I" + str(runtime / "include"),
-                    "-I" + str(ROOT / "native"), "-I" + str(iop),
-                    ROOT / "tests/audio/native_music_pack_check_cpu.cpp",
-                    iop / "native_lossless_game.cpp", iop / "native_lossless_music.cpp", "-o", exe],
-                   check=True, timeout=120)
+    iop = ROOT / "upstream/runtime/runtime/src/iop"
+    exe = NativeProgram(
+        sources=("tests/audio/native_music_pack_check_cpu.cpp",
+                 iop / "native_lossless_game.cpp", iop / "native_lossless_music.cpp"),
+        includes=("upstream/runtime/runtime/include", "native", iop),
+        flags=("-O1", "-fsanitize=undefined", "-fno-sanitize-recover=all"),
+    ).build(tmp_path_factory.mktemp("music-pack") / "checker")
     return lambda deep, pack: [exe, pack, *(["deep"] if deep else [])]
 
 

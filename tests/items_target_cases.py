@@ -2,14 +2,12 @@
 import os
 from pathlib import Path
 import re
-import sys
 
 from items_kernel_sources import controlled_geometry, run_items_kernel
 import test_items_target as source
 import items_list_sources as old
 
 TESTS = Path(__file__).parent
-ROOT = TESTS.parent
 
 
 def target_sources(all_party):
@@ -25,8 +23,9 @@ def target_sources(all_party):
         prefix=prefix.replace('if(e==135){input_native(c,0,d);return;}', 'if(e==135){input_native(c,0,d);return;}if(e==41){c.pc=c.r[31].w[0];return;}')
         prefix+='\nvoid unit_008A(Cpu&c,unsigned e,unsigned){check(e==17,"original all-party effect endpoint");++effects;c.r[2].sd[0]=1;c.pc=c.r[31].w[0];}\n'
         # Exact stage-1 consumer replaces only the stage-0 source slice.
-        old_consumer=old.wrap('consumer',old.part((Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_008A.cpp').read_text(),0x328050,0x32818c))
-        new_consumer=old.wrap('consumer',old.part((Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_008A.cpp').read_text(),0x3283f4,0x3284e0))
+        target=(Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_008A.cpp').read_text()
+        old_consumer=old.wrap('consumer',old.part(target,0x328050,0x32818c))
+        new_consumer=old.wrap('consumer',old.part(target,0x3283f4,0x3284e0))
         assert old_consumer in bodies;bodies=bodies.replace(old_consumer,new_consumer)
     prefix+='\nvoid unit_0008(Cpu&c,unsigned e,unsigned){check(e==229,"cursor visibility endpoint");c.pc=c.r[31].w[0];}\nvoid unit_0011(Cpu&c,unsigned e,unsigned){check(e==309,"selector sound endpoint");c.pc=c.r[31].w[0];}\n'
     prefix=prefix.replace(' check(bridge.begin(ram(),12,{0,0,640,448,5},G,0x327d34),"target begin");',' Cpu begin{};begin.r[5].w[0]=G;begin.r[31].w[0]=0x327d34;co.items_target_observe(begin,0x2c22a4,ram());')
@@ -42,7 +41,7 @@ def target_sources(all_party):
     bodies+=old.wrap('target_hide',old.part(g,0x2c2498,0x2c24d8))
     bodies+=old.wrap('input_native',selector)+old.wrap('category_move_native',old.part(s,0x11efbc,0x11f238))
     if all_party:
-        bodies+=old.wrap('stage_init',old.part((raw/'unit_008A.cpp').read_text(),0x328370,0x3283f4))
+        bodies+=old.wrap('stage_init',old.part(target,0x328370,0x3283f4))
         bodies+=old.wrap('all_reset',old.part(g,0x2c22e8,0x2c23b0))+old.wrap('all_highlight',old.part(g,0x2c23b0,0x2c241c))+old.wrap('all_enable',old.part(g,0x2c2420,0x2c245c))
     bodies+=old.wrap('grid_input',old.part(g,0x2c20cc,0x2c22a4).replace('L_002C20CC:\n','L_002C20CC:\nco.items_target_observe(c,0x2c20cc,ram());\n'))
     return prefix, bodies
@@ -50,10 +49,9 @@ def target_sources(all_party):
 
 def wide_frame(prefix, bodies, support, all_party):
     # Replace only renderer boundaries with the actual transformed frame producers.
-    sys.path.insert(0,str(ROOT/'tools'))
     from ui_source_oracle import wide_features
     src=Path(os.environ['AT1_WIDE_GENERATED'])
-    files,out=wide_features(elf=elf)
+    _,out=wide_features()
     s5=out['unit_0005.cpp'].decode();s8=out['unit_0008.cpp'].decode();s7=(src/'unit_0007.cpp').read_text();s4=(src/'unit_0004.cpp').read_text()
     frame=s7[s7.index('L_0011FDD0:'):].rsplit('\n}',2)[0]
     for e,label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',s8):frame=frame.replace(f'[[clang::musttail]] return unit_0008(c, {e}u, depth);',f'goto {label};')
@@ -78,7 +76,7 @@ def wide_frame(prefix, bodies, support, all_party):
     return prefix, bodies, support
 
 
-def run_target(*, all_party, widescreen):
+def run_target(objects, *, all_party, widescreen):
     name = 'items_all_target' if all_party else 'items_target'
     prefix, bodies = target_sources(all_party)
     setup = (TESTS / (name + '_setup.inc')).read_text()
@@ -92,4 +90,4 @@ def run_target(*, all_party, widescreen):
     case = (TESTS / (name + '_case.inc')).read_text()
     source = controlled_geometry(includes + kernel + prefix + bodies + setup + case,
                                  wide_geometry='true' if widescreen else 'false')
-    run_items_kernel(source, os.environ['AT1_ELF'])
+    run_items_kernel(source, os.environ['AT1_ELF'], owners=(), link=objects)

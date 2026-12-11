@@ -8,8 +8,10 @@ import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 
-def main():
- elf,cpp=base.build_cpp();raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
+
+
+def test_shop_quantity_desktop(raw_aot):
+ elf,cpp=base.build_cpp();raw=raw_aot
  product=compilation('recipe_pointer',raw=raw,elf=elf)
  src={u:product.files[f'unit_{u}.cpp'].decode() for u in ('0005','0006','0007','0077','0082')}
  pins=old.PINS|{'0077':'d70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288',
@@ -28,10 +30,3 @@ def main():
  support=(ROOT/'tests/shop_quantity_desktop.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
  run_items_kernel(cpp, elf)
-
-
-def test_shop_quantity_desktop(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()

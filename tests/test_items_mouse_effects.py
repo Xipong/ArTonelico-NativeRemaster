@@ -2,22 +2,12 @@
 import os
 from pathlib import Path
 from items_kernel_sources import controlled_geometry, run_items_kernel
-import test_items_target as source
-import items_list_sources as old
+from items_target_cases import target_sources
 ROOT=Path(__file__).resolve().parents[1]
-def main():
- prefix,bodies,_=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
- prefix=prefix.replace('constexpr unsigned P=', 'namespace dp=ps2::at1_desktop_pointer;auto&co=dp::session();auto&transport=desktop_input::pointer_bridge();\nconstexpr unsigned P=')
- prefix=prefix.replace('void unit_0070(Cpu&c,unsigned e,unsigned){','void grid_input(Cpu&,unsigned,unsigned);void unit_0070(Cpu&c,unsigned e,unsigned d){if(e==207){grid_input(c,0,d);return;}if(e==165){c.pc=c.r[31].w[0];return;}')
- prefix=prefix.replace('void unit_0007(Cpu&c,unsigned e,unsigned){','void input_native(Cpu&,unsigned,unsigned);void unit_0007(Cpu&c,unsigned e,unsigned d){if(e==135){input_native(c,0,d);return;}')
- prefix+='\nvoid unit_0008(Cpu&c,unsigned e,unsigned){check(e==229,"cursor visibility endpoint");c.pc=c.r[31].w[0];}\nvoid unit_0011(Cpu&c,unsigned e,unsigned){check(e==309,"selector sound endpoint");c.pc=c.r[31].w[0];}\n'
- prefix=prefix.replace(' check(bridge.begin(ram(),12,{0,0,640,448,5},G,0x327d34),"target begin");',' Cpu begin{};begin.r[5].w[0]=G;begin.r[31].w[0]=0x327d34;co.items_target_observe(begin,0x2c22a4,ram());')
- prefix=prefix.replace('st32(SP+16,0x327d34);check(bridge.finish(ram(),SP,G,shown),"target finish");','st32(SP+16,0x327d34);Cpu finish{};finish.r[29].w[0]=SP;finish.r[16].w[0]=G;co.items_target_observe(finish,0x2c22d4,ram());')
- bodies=bodies.replace('check(bridge.row(ram(),c.r[29].w[0],c.r[21].w[0]),"completed target frame capture");','co.items_target_observe(c,0x11715c,ram());')
- raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']);s=(raw/'unit_0007.cpp').read_text();g=(raw/'unit_0070.cpp').read_text()
- selector=old.part(s,0x11e830,0x11efbc).replace('    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));','    set32(c.r[15],co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32((c.r[15].w[0] - 5584u))));',1)
- bodies+=old.wrap('input_native',selector)+old.wrap('category_move_native',old.part(s,0x11efbc,0x11f238))
- bodies+=old.wrap('grid_input',old.part(g,0x2c20cc,0x2c22a4).replace('L_002C20CC:\n','L_002C20CC:\nco.items_target_observe(c,0x2c20cc,ram());\n'))
+
+
+def test_items_mouse_effects(raw_aot):
+ prefix,bodies=target_sources(all_party=False)
  import re
  import test_items_original_effects as effect
  _,decl,dispatchers,effect_bodies=effect.source_parts()
@@ -54,10 +44,3 @@ int main(int argc,char**argv){try{
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
  run_items_kernel(controlled_geometry('#include "input/sdl_mouse_route.hpp"\n#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support), os.environ['AT1_ELF'], optimization='-O1', sdl=True)
-
-def test_items_mouse_effects(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
-

@@ -4,11 +4,10 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import os
 import re
-import subprocess
 
 import pytest
+from native_fixture_build import run_native
 
 from test_native_file_io import RUNTIME, compile_fixture, payload  # noqa: F401: pytest fixture
 
@@ -20,10 +19,8 @@ def native_io_tail(tmp_path_factory):
 
 
 def trace(executable, layout, selection, mode='normal'):
-    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
-    env['AT1_NATIVE_IO_TRACE'] = selection
-    lines = subprocess.run([executable, layout, mode], env=env, check=True, capture_output=True,
-                           text=True, timeout=20).stderr.splitlines()
+    lines = run_native(executable, layout, mode, timeout=20, drop_prefixes=('PS2_',),
+                       environment={'AT1_NATIVE_IO_TRACE': selection}).stderr.splitlines()
     return [line.removeprefix('[at1-native-io] ') for line in lines if line.startswith('[at1-native-io] ')]
 
 

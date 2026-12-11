@@ -3,11 +3,11 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
 
+from native_fixture_build import NativeProgram, SECTIONS
 from shop_wide_slices import fixture_slices, numeric_fixture
 from ui_source_oracle import wide_features
 
@@ -36,15 +36,10 @@ def compile_and_run(source, elf, *, traced_widescreen=None, runtime_include=None
         if traced_widescreen is not None:
             widescreen = directory / 'at1_widescreen.cpp'
             widescreen.write_text(traced_widescreen)
-        flags = ['-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
-        if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':
-            flags.extend(['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'])
-        subprocess.run([
-            *shlex.split(os.environ.get('CXX', 'g++ -mavx2')), '-std=c++20', '-O1', '-g',
-            '-Wno-attributes', *flags, '-I', TESTS, '-I', ROOT / 'native',
-            '-I', runtime_include or ROOT / 'upstream/runtime/runtime/include', '-I', ROOT / 'upstream/runtime/engine/include',
-            cpp, widescreen, '-o', exe,
-        ], check=True)
+        NativeProgram((cpp, widescreen), compiler='g++ -mavx2', sanitize_env='AT1_SYSTEM_MENU_SANITIZE',
+                      flags=('-O1', '-g', '-Wno-attributes', *SECTIONS), link=('-Wl,--gc-sections',),
+                      includes=(TESTS, 'native', runtime_include or 'upstream/runtime/runtime/include',
+                                'upstream/runtime/engine/include')).build(exe)
         failures = []
         for arguments in ((), *extra_runs):
             result = subprocess.run([exe, elf, *arguments])

@@ -1,11 +1,11 @@
 """Actual nested confirmation draw/input/consumer with production coordinator."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry, selector_fixture
-import os,shlex,tempfile,subprocess
+from items_kernel_sources import run_items_kernel, controlled_geometry, selector_fixture
+import os
 import test_items_confirmation as source
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
-def main():
+def test_items_confirmation_desktop(raw_aot):
  prefix,endpoints,bodies=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']);s=(raw/'unit_006F.cpp').read_text();u=(raw/'unit_0071.cpp').read_text()
  bodies+=old.wrap('category_move_native',old.part((raw/'unit_0007.cpp').read_text(),0x11efbc,0x11f238))
@@ -58,16 +58,5 @@ int main(int argc,char**argv){try{
  std::cout<<"Items confirmation original draw/ACK/selector/consumer PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'confirmation.cpp';p.write_text(controlled_geometry('#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+support+end));exe=d/'confirm'
-
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
-  subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
-
-def test_items_confirmation_desktop(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
-
-
+ harness=controlled_geometry('#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+support+end)
+ run_items_kernel(harness, os.environ['AT1_ELF'])

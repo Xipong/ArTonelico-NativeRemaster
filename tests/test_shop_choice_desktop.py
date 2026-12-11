@@ -5,9 +5,11 @@ import os, hashlib
 import test_items_confirmation as source
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
-def main():
+
+
+def test_shop_choice_desktop(raw_aot):
  prefix,endpoints,bodies=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
- raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']);s=(raw/'unit_006F.cpp').read_text();shop=(raw/'unit_0077.cpp').read_text()
+ raw=raw_aot;s=(raw/'unit_006F.cpp').read_text();shop=(raw/'unit_0077.cpp').read_text()
  assert hashlib.sha256(shop.encode()).hexdigest()=='d70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288'
  bodies+=old.wrap('category_move_native',old.part((raw/'unit_0007.cpp').read_text(),0x11efbc,0x11f238))
  bodies+=old.wrap('confirm_input',old.part(s,0x2bec40,0x2bec78).replace('L_002BEC40:\n','L_002BEC40:\nps2::at1_desktop_pointer::session().items_observe(c,0x2bec40,ram());\n'))
@@ -33,10 +35,3 @@ def main():
  support=(ROOT/'tests/shop_choice_desktop.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+endpoints+bodies+support
  run_items_kernel(cpp, os.environ['AT1_ELF'], case_args=(('root',), ('confirmation',)))
-
-
-def test_shop_choice_desktop(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
