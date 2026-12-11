@@ -209,7 +209,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         raster.alpha==pc_material::AlphaCompare::greater_equal && raster.alpha_fail==1 &&
         depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
         (setup[41]&~1048576u)==0 && !setup[51] &&
-        color && depth.integer && depth_view;
+        color && depth_view;
     // The gather vertex is specialized for HiP. Direct ordered composition
     // also accepts Field triangles through their own projection program.
     const bool map_feedback_material=feedback_material && path==WorldPath::model;
