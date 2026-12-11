@@ -146,9 +146,23 @@ void run_field_planner() {
                  "Interlock planning must preserve every command boundary and source ordinal");
         }
     }
+    // Padding between marks is allowed only if overlaps in this run
+    // already paid for it. Keep the final disjoint draw in source order.
+    {
+        std::vector<Scene::Action> edits(10);
+        std::vector<Rect> marks{{0,0,8,8}};
+        for(unsigned i=0;i<8;++i)marks.push_back({i*10,0,8,8});
+        marks.push_back({248,120,8,8});
+        std::vector<std::uint8_t> supported(edits.size(),1);
+        const auto padded=live::local::plan_held_fields(edits,marks,supported,false,true);
+        need(padded.size()==1 && padded[0].shapes.size()==marks.size() && padded[0].pixels==640,
+             "one overlapping mark pays for a short gap without a second publication");
+        for(unsigned i=0;i<marks.size();++i)
+            need(padded[0].shapes[i][0]==marks[i].x && padded[0].shapes[i][1]==marks[i].y,
+                 "compaction must preserve the authored draw coordinates and order");
+    }
     // A long sparse tape keeps up to eight disjoint regions in each ordered
-    // pass. The ninth would collapse the region set into a padded envelope;
-    // split before that collapse. Planning consumes accepted prefixes once.
+    // pass. With no overlap to pay for padding the ninth starts a new pass.
     actions.assign(65536,Scene::Draw{});
     admitted.assign(actions.size(),1);
     sampled.clear();sampled.reserve(actions.size());
