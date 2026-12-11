@@ -75,7 +75,7 @@ struct IndirectCall {
 std::vector<IndirectCall> *capture_indirect_calls{};
 At1VkEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{},rgba_z_copy_bytes{};
-unsigned world_compute_dispatches{}, world_compact_dispatches{}, visibility_dependencies{};
+unsigned world_compute_dispatches{}, world_compact_dispatches{}, world_visibility_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
 At1VkDevice retiring_fixture_device{};
@@ -650,8 +650,10 @@ extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComp
     }
     if(measure_world) {
         world_compute_dispatches+=count;
-        for (const auto &dispatch:std::span(dispatches,count))
+        for (const auto &dispatch:std::span(dispatches,count)) {
             world_compact_dispatches+=dispatch.pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compact;
+            world_visibility_dispatches+=dispatch.pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute;
+        }
     }
     if(measure_world && count && dispatches[0].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute)
         visibility_dependencies+=use_count;

@@ -61,6 +61,27 @@ int main() try {
               prepared.stats().evictions == 0 && reads == 2,
               "speculation displaced demand data");
     }
+    // A speculative load that began with spare capacity cannot evict a
+    // real demand arriving before it completes.
+    {
+        Cache concurrent(2,8);
+        std::promise<void> entered,release;
+        auto gate=release.get_future();
+        auto speculative=std::async(std::launch::async,[&]{
+            return concurrent.acquire(0,8,[]{},[&](auto *out) {
+                entered.set_value();gate.wait();std::fill_n(out,8,0x07);
+            },true);
+        });
+        entered.get_future().get();
+        auto required=concurrent.acquire(1,8,[]{},[](auto *out){std::fill_n(out,8,0x08);});
+        release.set_value();
+        check(speculative.get() && required && concurrent.stats().evictions==0 &&
+              concurrent.resident_bytes()==8 && !concurrent.can_warm(0,8),
+              "warm completion displaced concurrent demand");
+        check(concurrent.acquire(1,8,[]{},[](auto *) {
+            throw std::runtime_error("demand resource was evicted");
+        })==required,"concurrent demand lost its resident lease");
+    }
     Cache cache(5, 16);
     unsigned reads = 0, checks = 0;
     const auto validate = [&] { ++checks; };

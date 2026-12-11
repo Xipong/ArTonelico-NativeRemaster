@@ -470,11 +470,11 @@ void indirect_pixels(bool counted) {
         mixed.push_back(translated(item.layer,item.source.model[3]));
         queue(item);
     }
-    world_compute_dispatches=world_compact_dispatches=0;
+    world_visibility_dispatches=world_compact_dispatches=0;
     measure_world=true;
     const auto encoder=encode();
     measure_world=false;
-    need(world_compute_dispatches==1 && world_compact_dispatches==0,
+    need(world_visibility_dispatches==1 && world_compact_dispatches==0,
          "only the dynamic visibility block dispatches compute");
     oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),mixed,PSMCT24,
          "mixed fixed and dynamic rosters preserve ordered pixels and depth",3);
