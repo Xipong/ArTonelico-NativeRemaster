@@ -87,6 +87,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::size_t black_clear_prefix{};
         struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
         std::vector<SpriteSpan> local_sprite_spans,ordered_sprite_spans;
+        // One past the last surviving Screen attachment consumer, for the
+        // ordinary and storage-sprite routes. A fresh clear can prepare a
+        // known later reader without rescanning the tape at visual time.
+        std::array<std::size_t,2> raw_screen_end{};
         bool bounded_writers{true},pixel_local_screen{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;

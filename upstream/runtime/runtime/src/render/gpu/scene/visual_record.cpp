@@ -493,6 +493,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     bool clear_pending=false;
     const auto initialize_clear=[&](bool raw_depth) {
         if(!clear_pending)return;
+        // The immutable Screen plan knows whether an actual later writer
+        // needs R32. Include it in this existing clear instead of clearing a
+        // new image between native World and Screen. No World is sampled here.
+        raw_depth|=!initial && !applied && !damage.area() &&
+            geometry->raw_screen_end[color_ordered]>folded_draws;
         if(raw_depth && !replay_depth.integer && !replay_depth.allocate_integer(width,height))
             throw std::runtime_error("Cannot allocate the first raw attachment");
         const auto start=folded_draws;

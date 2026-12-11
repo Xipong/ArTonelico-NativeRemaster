@@ -507,6 +507,7 @@ void OwnedScene::prepare_source() const {
     auto candidate=source_raster ? source_raster->plan : std::make_shared<Geometry>();
     if (source_raster) {
         candidate->bounds.clear();candidate->local_sprite_spans.clear();candidate->ordered_sprite_spans.clear();
+        candidate->raw_screen_end={};
         candidate->screen_writes={};candidate->bounded_writers=true;
         candidate->metadata.reset();candidate->metadata_words.reset();
     }
@@ -655,6 +656,7 @@ void OwnedScene::prepare_source() const {
         const auto plan_sprites=[&](auto &spans,bool storage) {
             for (std::size_t i=0,n=0;i<actions.size();) {
                 const auto first=i;
+                std::size_t last_draw=0;
                 scene_snapshot_batch::Rect area{};
                 bool reads=false;
                 for (;i<actions.size();++i,++n) {
@@ -675,10 +677,21 @@ void OwnedScene::prepare_source() const {
                     if (const auto box=candidate->bounds[n];box.area()) {
                         area=scene_snapshot_batch::unite(area,box);
                         reads|=draw->destination;
+                        last_draw=i+1;
                     }
                 }
                 if (reads)spans.push_back({first,i,area});
-                if (i<actions.size()) { n+=std::holds_alternative<Draw>(actions[i]);++i; }
+                // Only a complete storage span omits the raw attachment.
+                // Bounds already include covered-draw culling. Retain the
+                // last real consumer so folded clear draws need no R32.
+                if((!storage || !reads) && last_draw)candidate->raw_screen_end[storage]=last_draw;
+                if (i<actions.size()) {
+                    if(std::holds_alternative<Draw>(actions[i])) {
+                        if(candidate->bounds[n].area())candidate->raw_screen_end[storage]=i+1;
+                        ++n;
+                    }
+                    ++i;
+                }
             }
         };
         plan_sprites(candidate->local_sprite_spans,false);
