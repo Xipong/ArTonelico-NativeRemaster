@@ -49,4 +49,15 @@ inline Weights weights(std::int64_t elapsed,std::int64_t duration_ns) noexcept {
             float(t*rest*rest*double(duration_ns)/probe_ns)};
 }
 
+// HSE keys are poses, not samples of a continuous spline. Keep the
+// authored exposure, then spend only the end of the last known source
+// interval on motion. A quintic spacing curve gives both ends zero slope.
+// Never advance the resource event itself or extend its original duration.
+inline float cel_phase(std::int64_t begin,std::int64_t end,std::int64_t time) noexcept {
+    if(end<=begin || time<=begin)return 0.f;
+    if(time>=end)return 1.f;
+    const auto u=std::clamp((double(time-begin)/double(end-begin)-.25)/.75,0.,1.);
+    return float(u*u*u*(10.+u*(-15.+6.*u)));
+}
+
 } // namespace ps2::motion_accent

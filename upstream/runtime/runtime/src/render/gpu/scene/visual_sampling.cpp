@@ -1,10 +1,44 @@
 // Visual pose sampling, reuse and physical-prefix identity.
 #include "sampling.hpp"
+#include "at1_motion_accent.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
 
 namespace {
+bool same_rigid_world_chart(const WorldInstance &,const WorldInstance &);
+
+// Only the local part chart is reconstructed. The camera, root placement,
+// resource seal, alpha, lifetime and simulation retain their own authors.
+void sample_hse_bridge(scene_source::WorldSample &pose,const OwnedScene::World &world,
+                       const WorldInstance &node,std::int64_t time) {
+    if(world.lifetime && !visual_state::world_visible(world.lifetime,time))return;
+    for(auto at=world.resources.get();at && at->previous;at=at->previous.get()) {
+        const auto &previous=*at->previous->value;
+        if(&previous!=&node)continue;
+        const auto &old=previous.source.object;
+        const auto &next=*at->value;
+        const auto &target=next.source.object;
+        const auto begin=std::max(at->previous->activation_ns,at->activation_ns-visual_state::tick_ns);
+        if(time<=begin || time>=at->activation_ns ||
+           target.actor_previous_revision!=old.actor_local_revision ||
+           target.actor_local_revision==old.actor_local_revision ||
+           target.instance!=old.instance || target.lifetime!=old.lifetime ||
+           target.actor_opacity!=old.actor_opacity || target.uv_transform!=old.uv_transform ||
+           target.tex0!=old.tex0 || target.image_source!=old.image_source ||
+           target.palette_source!=old.palette_source || target.geometry!=old.geometry ||
+           !same_rigid_world_chart(previous,next))return;
+        const auto phase=motion_accent::cel_phase(begin,at->activation_ns,time);
+        if(phase==0.f)return;
+        if(pose.model[0]==target.model[0] && pose.model[1]==target.model[1] && pose.model[2]==target.model[2]) {
+            pose.model[3]=visual_state::mix(pose.model[3],target.model[3],phase);
+        } else {
+            const visual_state::TransformKey from(pose.model),to(target.model);
+            pose.model=visual_state::transform(from,to,phase);
+        }
+        return;
+    }
+}
 // Completed executions return capacity only. Two bounded workspaces cover an
 // output and a nested physical reader; larger transition tapes are released.
 thread_local std::array<std::unique_ptr<OwnedScene::Execution::Storage>,2> sample_storage;
@@ -40,6 +74,8 @@ SampledWorld sample_world_into(const OwnedScene::World &world,const WorldInstanc
     const auto *parent=discrete_part ? &current : nullptr;
     auto &pose=pose_destination(author,discrete_part ? current.source.camera : author.source.camera);
     visual_state::evaluate_into(pose,author,{0,time},parent);
+    if(discrete_part && !physical && visual_state::smooth_animation_transitions())
+        sample_hse_bridge(pose,world,node,time);
     SampledWorld result(author,pose,pose.camera,&pose,parent);
     if(bool(result.program)!=bool(source.program) ||
        (result.program && result.program->program!=source.program->program))
@@ -238,7 +274,8 @@ bool OwnedScene::WorldSamples::matches(const Entry &entry,const SampledWorld &sa
     return &local==&sample.pose || equal_raster_bytes(local,sample.pose);
 }
 
-bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
+namespace {
+bool same_rigid_world_chart(const WorldInstance &a,const WorldInstance &b) {
     const auto &s=a.source, &t=b.source;
     const auto &x=s.object, &y=t.object;
     // Source leases and any explicit decoded view describe the sampled
@@ -258,11 +295,16 @@ bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
         a.mesh==b.mesh && a.material==b.material && a.texture==b.texture &&
         s.native_image==t.native_image && x.atlas_cell==y.atlas_cell &&
         x.prim==y.prim && x.source.kind==y.source.kind && x.source.version==y.source.version &&
-        x.source.local==y.source.local && x.anchor==y.anchor &&
+        x.source.local==y.source.local &&
         s.room_visibility==t.room_visibility && s.room_member==t.room_member &&
         s.width==t.width && s.height==t.height && s.xy_offset==t.xy_offset && a.scissor==b.scissor &&
         !x.floor_plane_count && !y.floor_plane_count && s.replacement==t.replacement &&
         s.setup==t.setup && s.mipmaps==t.mipmaps;
+}
+} // namespace
+
+bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
+    return same_rigid_world_chart(a,b) && a.source.object.anchor==b.source.object.anchor;
 }
 
 bool same_raster_state(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {
