@@ -22,6 +22,7 @@
 #include "render/gpu/rigid-projection.hpp"
 #include "render/gpu/visual_scene_output.hpp"
 #include "../materials/world_pso_warmup_vulkan.inc"
+#include "../textures/world_resource_probe.hpp"
 
 namespace {
 bool measure_world{};
@@ -95,6 +96,7 @@ extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const
         return nullptr;
     }
     const auto texture=__real_at1VkDeviceCreateTexture(device,desc);
+    world_resource_probe::created(texture,desc);
     if(texture && integer) {
         ++fixture_integer_allocations;
         fixture_integer_bytes+=std::uint64_t(desc->size.width)*desc->size.height*4;
@@ -2971,6 +2973,7 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_ct24_sprite_pixels.inc"
 #include "../materials/native_source_seed_pixels.inc"
 #include "native_output_depth_pixels.inc"
+#include "../textures/world_resource_demand_vulkan.inc"
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
@@ -3010,6 +3013,8 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
     {"native-source-seed-receipt", pc::source_seed_receipt},
     {"native-output-depth-ownership", pc::output_depth_ownership_pixels},
+    {"native-world-resource-demand", [] { pc::world_resource_demand(true); }},
+    {"native-world-resource-work", [] { pc::world_resource_demand(false); }},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
     {"native-qmap-raster-depth", pc::qmap_raster_depth},
     {"native-pc-point-masks", pc::point_mask_pixels},
