@@ -677,6 +677,7 @@ jobs:
             --suite tests/test_rest_talk_history.py \
             --suite tests/test_shurelia_school.py \
             --suite tests/resources/test_resource_archive_hook_count.py \
+            --suite tests/resources/test_archive_service.py \
             --suite tests/rendering/geometry/test_qmap_atlas_transport.py \
             --suite tests/test_new_game_native_capture.py \
             --suite tests/rendering/presentation/test_native_capture_source.py \
@@ -687,6 +688,7 @@ jobs:
             --suite tests/runtime/test_ipu_output.py \
             --suite tests/runtime/test_recompiler_indexed_jump_table.py \
             --suite tests/ui/test_native_system_menu.py \
+            --suite tests/ui/test_encounter_publication.py \
             --output "$RUNNER_TEMP/at1-native-aot-smoke"
       - name: Preserve smoke results
         if: always() && needs.validation-scope.outputs.full == 'false'
