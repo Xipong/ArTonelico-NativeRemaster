@@ -104,12 +104,36 @@ public:
     };
 private:
     static constexpr std::size_t retained_limit=32ull<<20;
+    // A changed camera normally produces a one-use key. Do not expand and
+    // certify all its triangles on the CPU merely to discover that the rows
+    // never recur. This bounded probation table owns no geometry or pages;
+    // cold keys keep the ordinary GPU vertex route and cannot evict useful
+    // prepared rows. A hash collision can only admit extra preparation.
+    struct Observation { std::uint64_t hash{},recording{}; };
+    static constexpr unsigned observation_ways=4,observation_sets=256;
+    std::array<Observation,observation_ways*observation_sets> observations_{};
     std::unique_ptr<Entry[]> entries_;
     std::array<Index,bucket_count> buckets_;
     Index free_{},newest_=none,oldest_=none;
     std::size_t retained_{};
     std::uint64_t serial_{},row_identity_{};
     static Index bucket(std::uint64_t hash) { return (hash^(hash>>32))%bucket_count; }
+    bool recurring(std::uint64_t hash,std::uint64_t recording) {
+        assert(recording);
+        auto *set=observations_.data()+((hash^(hash>>32))%observation_sets)*observation_ways;
+        auto *oldest=set;
+        for(unsigned i=0;i<observation_ways;++i) {
+            auto &seen=set[i];
+            if(seen.recording && seen.hash==hash) {
+                const bool repeated=seen.recording!=recording;
+                seen.recording=recording;
+                return repeated;
+            }
+            if(seen.recording<oldest->recording)oldest=&seen;
+        }
+        *oldest={hash,recording};
+        return false;
+    }
     void unlink_recent(Index index) {
         auto &entry=entries_[index];
         if(entry.previous!=none)entries_[entry.previous].next=entry.next;
@@ -202,32 +226,35 @@ public:
         const auto &pages=LV.world_vertex_pages;
         return {retained_,pages.resident_bytes,pages.run_bytes,pages.resident.size(),pages.promotions,pages.reused_bytes};
     }
-    // A miss returns an entry whose old rows may only be rewritten when no
-    // queued run still owns them. The row identity is never reused.
-    std::pair<Entry &,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key) {
-        if (!entries_) {
-            entries_=std::make_unique<Entry[]>(capacity);
-            buckets_.fill(none);
-            for(Index i=0;i<capacity;++i)entries_[i].hash_next=i+1;
-        }
+    // Only repeated observations admit a miss. Its old rows may be rewritten
+    // only when no queued run still owns them. A cold result is not a cached
+    // rejection: the same exact key can enter on a later recording.
+    std::pair<Entry *,bool> lookup(const std::shared_ptr<const WorldMesh> &mesh,const Key &key,
+                                   std::uint64_t recording) {
         std::uint64_t hash=(14695981039346656037ull^reinterpret_cast<std::uintptr_t>(mesh.get()))*1099511628211ull;
         std::array<std::uint32_t,sizeof(Key)/4> words;
         std::memcpy(words.data(),&key,sizeof(key));
         for (const auto word:words) hash=(hash^word)*1099511628211ull;
         const auto head=bucket(hash);
-        Index index=buckets_[head];
+        Index index=entries_ ? buckets_[head] : none;
         for(;index!=none;index=entries_[index].hash_next) {
             auto &entry=entries_[index];
             if(entry.hash==hash && entry.key==key && !entry.mesh.owner_before(mesh) && !mesh.owner_before(entry.mesh)) {
                 touch(index);
                 if(entry.used) {
                     entry.used=++serial_;
-                    return {entry,true};
+                    return {&entry,true};
                 }
                 break; // a previous failed build must retry, not cache failure
             }
         }
         if(index==none) {
+            if(!recurring(hash,recording))return {nullptr,false};
+            if (!entries_) {
+                entries_=std::make_unique<Entry[]>(capacity);
+                buckets_.fill(none);
+                for(Index i=0;i<capacity;++i)entries_[i].hash_next=i+1;
+            }
             if(free_!=none) {index=free_;free_=entries_[index].hash_next;}
             else {index=oldest_;unlink(index);}
             auto &entry=entries_[index];
@@ -243,7 +270,7 @@ public:
         entry.used=0;entry.valid=false;
         if(!entry.rows || entry.rows.use_count()!=1)entry.rows=std::make_shared<PreparedWorldRows>();
         if(!(entry.rows->identity=++row_identity_))throw std::runtime_error("Prepared row identity exhausted");
-        return {entry,false};
+        return {&entry,false};
     }
     // The exact ordered IDs include duplicate meshes. Material bindings and
     // rotating uniform offsets bound a run but do not identify its row bytes.
@@ -436,13 +463,14 @@ struct VisualWorldUploads {
             unsigned((setup[0]&(64u|1u))==(64u|1u) && (setup[7]&7u)>1u)*16u |
             unsigned(program==7 || program==10)*256u |
             unsigned((setup[0]&2u)!=0)*512u;
-        auto [entry,hit]=prepared.lookup(node.mesh,key);
+        auto [entry,hit]=prepared.lookup(node.mesh,key,vertices.recording());
+        if(!entry)return {};
         if(!hit) {
-            entry.valid=build_vertices(node,key,entry.rows->vertices);
-            if(!entry.valid)entry.rows->vertices.clear();
+            entry->valid=build_vertices(node,key,entry->rows->vertices);
+            if(!entry->valid)entry->rows->vertices.clear();
         }
-        const auto rows=entry.valid ? entry.rows : nullptr;
-        if(!hit)prepared.retain(entry);
+        const auto rows=entry->valid ? entry->rows : nullptr;
+        if(!hit)prepared.retain(*entry);
         return rows ? PreparedWorldInput{rows,&vertices,vertices.plan(rows->bytes())} : PreparedWorldInput{};
     }
 
