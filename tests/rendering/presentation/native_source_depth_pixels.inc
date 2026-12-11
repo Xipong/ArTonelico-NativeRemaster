@@ -258,7 +258,8 @@ void lifetime() {
         auto scene=recipe(4,width,h);
         const std::weak_ptr<const OwnedScene> history=scene;
         bank->defer_visual(std::move(scene));
-        const auto depth=bank->depth_owner,color=bank->color_storage;
+        const auto depth=bank->depth_owner;
+        const auto color=bank->color_storage;
         LV.retired.push_back(std::move(bank));
         hw::scene_visual_reset();
         need(history.expired(),"a source epoch reset must release its unread depth recipe");
@@ -297,7 +298,8 @@ void lifetime() {
         auto scene=recipe(5,width,h);
         const std::weak_ptr<const OwnedScene> history=scene;
         bank->defer_visual(std::move(scene));
-        const auto depth=bank->depth_owner,color=bank->color_storage;
+        const auto depth=bank->depth_owner;
+        const auto color=bank->color_storage;
         LV.retired.push_back(std::move(bank));
         hw::scene_submitted();
         need(!history.expired(),"an independent depth lease must retain its producer after color retirement");
