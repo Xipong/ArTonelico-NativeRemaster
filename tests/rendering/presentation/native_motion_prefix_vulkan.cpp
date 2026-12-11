@@ -2984,6 +2984,7 @@ void scene_fork_recycled_color_fixture() {
 #include "visual_roster_bench.inc"
 #endif
 #include "../materials/native_pc_translation_pixels.inc"
+#include "scene_sample_execution.inc"
 #endif
 
 } // namespace
@@ -3096,6 +3097,7 @@ constexpr PixelFixture pixel_fixtures[]{
         retained_screen_overwrite_pixels();
     }},
     {"visual-scene-reuse", [] { hw::persistent_world_source_fixture(false, 0x30u, true); }},
+    {"scene-sample-execution", hw::scene_sample_test::execution_pixels},
     {"world-persistent-source", [] { hw::persistent_world_source_fixture(); }},
     {"world-native-images", [] {
         for (unsigned format : {0x30u, 0x32u, 0x3au}) hw::persistent_world_source_fixture(true, format);
