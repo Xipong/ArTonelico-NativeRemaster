@@ -53,10 +53,10 @@ class RecipeTests(unittest.TestCase):
         product = compilation('recipe_pointer', raw=self.generated, elf=self.elf)
         product.write(output)
         self.assertTrue(set(RECIPE_DESKTOP_SOURCES) <= product.sources.keys())
+        from items_kernel_sources import ITEMS_KERNEL_INCLUDES
         for name in ('unit_0071.cpp', 'unit_0005.cpp', 'unit_0007.cpp',
                      'unit_0010.cpp', 'unit_0084.cpp', 'unit_0085.cpp'):
-            self.run_checked([self.cxx, '-std=c++20', '-fsyntax-only', '-I'+str(PROJECT/'native'),
-                              '-I'+str(PROJECT/'upstream/runtime/runtime/include'), output/name])
+            self.run_checked([self.cxx, '-std=c++20', '-fsyntax-only', *ITEMS_KERNEL_INCLUDES, output/name])
         with self.assertRaisesRegex(ValueError, 'raw translation'):
             compile_sources(output, self.elf)
         with self.assertRaisesRegex(ValueError, 'existing output'):

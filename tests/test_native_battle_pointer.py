@@ -304,9 +304,9 @@ class BattleTests(unittest.TestCase):
         from native_compilation_fixture import compile_until, compile_sources
         output = self.out / 'battle-instrumented'
         compile_until(output, 'battle_pointer', elf=self.elf)
+        from items_kernel_sources import ITEMS_KERNEL_INCLUDES
         for name in BATTLE_UNITS:
-            self.run_checked([self.cxx, '-std=c++20', '-fsyntax-only', '-I'+str(PROJECT/'native'),
-                              '-I'+str(RUNTIME/'runtime/include'), output/name])
+            self.run_checked([self.cxx, '-std=c++20', '-fsyntax-only', *ITEMS_KERNEL_INCLUDES, output/name])
         with self.assertRaisesRegex(ValueError, 'raw translation'):
             compile_sources(output, self.elf)
         print('authenticated raw compilation; direct hook syntax; repeat admission refusal PASS')
