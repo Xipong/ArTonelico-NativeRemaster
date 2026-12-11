@@ -3,6 +3,9 @@
 #include <array>
 #include <cstdint>
 #include <variant>
+#include <memory>
+
+namespace ps2::screen_source { struct EffectGeometry; }
 
 namespace ps2::renderer::gpu::hw {
 
@@ -25,6 +28,9 @@ struct ScenePrimitive {
     std::array<float,2> depth_delta{};
     std::uint32_t material{},provenance{};
     std::array<std::uint16_t,4> bounds{}; // inclusive left, top, right, bottom
+    std::shared_ptr<const screen_source::EffectGeometry> effect;
+    std::array<std::uint8_t,3> effect_vertices{0,1,2};
+    std::array<int,2> effect_origin{};
 
     Kind kind() const noexcept { return static_cast<Kind>(geometry.index()); }
     const Triangle &triangle() const { return std::get<Triangle>(geometry); }
