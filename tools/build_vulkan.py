@@ -150,21 +150,6 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
         raise RuntimeError('Cargo did not produce the Vulkan renderer static library: ' + str(library))
     with library.open('rb') as stream:
         library_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
-    # Different source checkouts may share the Cargo object cache. Preserve the
-    # exact completed archive until the C++ link and receipt publication finish.
-    artifact = target_dir / 'artifacts' / library_sha / library.name
-    artifact.parent.mkdir(parents=True, exist_ok=True)
-    if artifact.exists():
-        with artifact.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != library_sha:
-                raise RuntimeError('damaged immutable Vulkan archive: ' + str(artifact))
-    else:
-        with tempfile.NamedTemporaryFile(dir=artifact.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            with library.open('rb') as source:
-                shutil.copyfileobj(source, stream)
-        os.replace(temporary, artifact)
-    library = artifact
     if sdk is not None:
         sdk = Path(sdk).resolve()
         sdk.mkdir(parents=True, exist_ok=True)
@@ -184,8 +169,23 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
                   'library_sha256': library_sha, 'fixture_libraries': fixture_libraries,
                   'sources': inputs}
         (sdk / 'build-receipt.json').write_text(json.dumps(record, indent=2) + '\n')
-        library = sdk / 'lib' / library.name
-    return library
+        return sdk / 'lib' / library.name
+
+    # Different source checkouts may share the Cargo object cache. Preserve the
+    # exact completed archive until the C++ link and receipt publication finish.
+    artifact = target_dir / 'artifacts' / library_sha / library.name
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    if artifact.exists():
+        with artifact.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != library_sha:
+                raise RuntimeError('damaged immutable Vulkan archive: ' + str(artifact))
+    else:
+        with tempfile.NamedTemporaryFile(dir=artifact.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            with library.open('rb') as source:
+                shutil.copyfileobj(source, stream)
+        os.replace(temporary, artifact)
+    return artifact
 
 
 def fixture_library_digest(sdk, name, receipt):

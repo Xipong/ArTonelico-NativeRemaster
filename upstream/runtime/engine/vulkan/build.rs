@@ -627,6 +627,22 @@ fn compile_shaders(profiles: &[Entry], shaders: &std::path::Path, out: &std::pat
     });
 }
 
+// Cargo reuses OUT_DIR when a profile disappears. Only retire files named by
+// this generator, after the new registry and all its binaries are complete.
+fn retire_unused_shaders(out: &std::path::Path, count: usize, extension: &str) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(out)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((stem, ext)) = name.to_str().and_then(|n| n.rsplit_once('.')) else { continue };
+        if !matches!(ext, "spv" | "be") { continue; }
+        let Some(id) = stem.strip_prefix("shader_").and_then(|s| s.parse::<usize>().ok()) else { continue };
+        if (id >= count || ext != extension) && stem == format!("shader_{id}") && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn build_shader_programs(root: &std::path::Path, jobs: Option<&jobserver::Client>) {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let shaders = root.join("shaders");
@@ -688,4 +704,6 @@ fn build_shader_programs(root: &std::path::Path, jobs: Option<&jobserver::Client
     }
     writeln!(generated, "fn prepared_program(program: At1VkShaderProgram) -> Option<&'static [PreparedEntry]> {{ match program {{ {arms} _ => None }} }}").unwrap();
     std::fs::write(out.join("shader_programs.rs"), generated).expect("write native shader registry");
+    retire_unused_shaders(&out, profiles.len(), if target_endian == "big" { "be" } else { "spv" })
+        .expect("remove obsolete shader binaries");
 }

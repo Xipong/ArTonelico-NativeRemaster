@@ -44,7 +44,8 @@ if(PS2_TRANSLATOR_ONLY)
 endif()
 
 set(AT1_NATIVE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../native" CACHE PATH "Native project source directory")
-add_subdirectory(engine)
+# ps2runtime embeds the objects directly. Only standalone consumers need the archive.
+add_subdirectory(engine EXCLUDE_FROM_ALL)
 
 add_library(ps2runtime STATIC
     $<TARGET_OBJECTS:at1_engine_objects>
