@@ -105,7 +105,8 @@ std::uint32_t disc_error();
 
 Thread *current();
 Thread *thread(int id);
-std::vector<int> thread_ids();      // every thread id, ascending
+std::size_t thread_count();
+void exit_thread(Cpu &c);
 int create_thread(std::uint32_t entry, std::uint32_t stack_size, int priority, std::uint32_t gp, std::uint32_t attr, std::uint32_t option);
 void start_thread(int id, std::uint32_t a0, std::uint32_t a1 = 0);
 bool delete_thread(int id);
@@ -155,14 +156,25 @@ inline std::uint32_t arg(const Cpu &c, unsigned index) {
     return index < 4 ? c.r[4 + index] : read32(c.r[29] + 4 * index);
 }
 
-inline void def(const char *library, std::uint32_t ordinal, const char *name, HleFunction function) {
-    register_hle(library, ordinal, [library, name, function = std::move(function)](Cpu &c) {
-        trace_hle(library, name, c);
-        function(c);
-    });
-}
-
 extern bool g_trace_hle;
 extern bool g_trace_modules;
+
+// Keep one erased call per import. Empty handlers share the two pointers'
+// storage and tracing can still be toggled after module registration.
+template<class Fn>
+struct NamedHandler {
+    const char *library, *name;
+    [[no_unique_address]] Fn function;
+
+    void operator()(Cpu &c) const {
+        if (g_trace_hle) [[unlikely]] trace_hle(library, name, c);
+        function(c);
+    }
+};
+
+template<class Fn>
+void def(const char *library, std::uint32_t ordinal, const char *name, Fn function) {
+    register_hle(library, ordinal, NamedHandler<Fn>{library, name, std::move(function)});
+}
 
 }

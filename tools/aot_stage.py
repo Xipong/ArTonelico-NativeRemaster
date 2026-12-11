@@ -83,13 +83,29 @@ def input_members(folder):
     return members
 
 
-def read_inputs(folder, *, require_header=True):
+def generated_members(folder, *, require_header=True):
     members = input_members(folder)
     names = {path.name for path in members}
     if require_header and ('units.hpp' not in names or
                            not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in names)):
         raise ValueError('missing generated units.hpp/unit sources')
-    return {path.name: path.read_bytes() for path in members}
+    return members
+
+
+def read_inputs(folder, *, require_header=True):
+    return {path.name: path.read_bytes() for path in generated_members(folder, require_header=require_header)}
+
+
+def generated_hashes(folder):
+    """Apply the same input checks and SHA-256 to every file, one unit at a time."""
+    return {path.name: sha(path.read_bytes()) for path in generated_members(folder)}
+
+
+def matches_inputs(folder, expected):
+    """Check exact membership and bytes without retaining another generated tree."""
+    members = generated_members(folder)
+    return len(members) == len(expected) and all(
+        path.name in expected and path.read_bytes() == expected[path.name] for path in members)
 
 
 COMPILATION_RECEIPT = 'at1-native-compilation.json'
@@ -238,11 +254,11 @@ def validate_compilation_record(record, *, elf_sha=None, source_hashes=None, com
 def write_raw_translation_receipt(output, inputs):
     """Record the stable translator invocation at its actual production boundary."""
     output = plain_path(output)
-    files = read_inputs(output)
+    files = generated_hashes(output)
     if RAW_RECEIPT in files:
         raise ValueError('raw translation already admitted')
     record = {'format': 'at1-raw-ee-translation-v1', 'inputs': dict(inputs),
-              'files': file_hashes(files)}
+              'files': files}
     with (output / RAW_RECEIPT).open('x', encoding='utf-8') as stream:
         stream.write(json.dumps(record, indent=2) + '\n')
     return record

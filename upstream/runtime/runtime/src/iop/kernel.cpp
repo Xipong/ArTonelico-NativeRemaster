@@ -114,9 +114,7 @@ public:
     void state(ps2::state::Stream &s) {
         const auto count = s.count(hardware_.size() + software_.size());
         const auto transfer = [&s](Event &event) {
-            s.pod(event.at);
-            s.pod(event.seq);
-            s.pod(event.job);
+            s.fields(event.at, event.seq, event.job);
         };
         if (s.saving()) {
             // Preserve historical (cycle, sequence) wire order. No callback
@@ -414,13 +412,16 @@ Thread *thread(int id) {
     return it == g_threads.end() ? nullptr : &it->second;
 }
 
-std::vector<int> thread_ids() {
-    std::vector<int> ids;
-    ids.reserve(g_threads.size());
-    for (const auto &[id, t] : g_threads) ids.push_back(id);
-    return ids;
-}
+std::size_t thread_count() { return g_threads.size(); }
 
+void exit_thread(Cpu &c) {
+    Thread *t = current();
+    if (!t) return;
+    t->context = c;
+    t->status = kDormant;
+    if (auto callback = std::exchange(t->on_exit, nullptr)) callback();
+    reschedule();
+}
 
 int create_thread(std::uint32_t entry, std::uint32_t stack_size, int priority, std::uint32_t gp, std::uint32_t attr, std::uint32_t option) {
     const auto stack = alloc(stack_size, 1);
@@ -654,7 +655,6 @@ void deliver_interrupts() {
 }
 
 void trace_hle(const char *library, const char *function, const Cpu &c) {
-    if (!g_trace_hle) return;
     std::fprintf(stderr, "[iop-hle] %s:%s(%08X, %08X, %08X, %08X) ra 0x%08X thread %d\n", library, function,
                  c.r[4], c.r[5], c.r[6], c.r[7], c.r[31], g_current);
 }
@@ -678,16 +678,7 @@ void boot() {
     g_interrupts.clear();
     std::memset(&g_cpu, 0, sizeof g_cpu);
     g_return_stub = hle_stub([](Cpu &) { g_nested_done = true; });
-    g_exit_stub = hle_stub([](Cpu &c) {
-        Thread *t = current();
-        if (!t) return;
-        t->context = c;
-        t->status = kDormant;
-        auto on_exit = std::move(t->on_exit);
-        t->on_exit = nullptr;
-        if (on_exit) on_exit();
-        g_switch = true;
-    });
+    g_exit_stub = hle_stub(exit_thread);
     install_libraries();
     install_io();
     install_cdvd();
@@ -929,56 +920,26 @@ void state(ps2::state::Stream &s) {
     if (s.loading()) g_current_thread = nullptr;
     s.map(g_threads, [&s](Thread &t) {
         if (s.saving() && t.on_exit) throw std::runtime_error("an IOP module is still starting");
-        s.pod(t.id);
-        s.pod(t.status);
-        s.pod(t.priority);
-        s.pod(t.init_priority);
-        s.pod(t.entry);
-        s.pod(t.stack);
-        s.pod(t.stack_size);
-        s.pod(t.gp);
-        s.pod(t.attr);
-        s.pod(t.option);
-        s.pod(t.wakeups);
-        s.pod(t.wait);
-        s.pod(t.wait_id);
-        s.pod(t.order);
-        s.pod(t.context);
-        s.pod(t.rpc_queue);
-        s.pod(t.rpc_server);
-        s.pod(t.event_bits);
-        s.pod(t.event_mode);
-        s.pod(t.event_result);
+        s.fields(t.id, t.status, t.priority, t.init_priority);
+        s.fields(t.entry, t.stack, t.stack_size, t.gp, t.attr, t.option);
+        s.fields(t.wakeups, t.wait, t.wait_id, t.order, t.context);
+        s.fields(t.rpc_queue, t.rpc_server);
+        s.fields(t.event_bits, t.event_mode, t.event_result);
         std::uint32_t mailbox_output = 0;  // reserved in the thread state layout
-        s.pod(mailbox_output);
-        s.pod(t.suspended);
+        s.fields(mailbox_output, t.suspended);
     });
     s.map(g_modules, [&s](Module &m) {
         s.pod(m.id);
         s.str(m.name);
-        s.pod(m.base);
-        s.pod(m.size);
-        s.pod(m.entry);
-        s.pod(m.gp);
+        s.fields(m.base, m.size, m.entry, m.gp);
     });
     s.map(g_libraries);
     s.map(g_used);
     s.map(g_interrupts);
     g_events.state(s);
-    s.pod(g_current);
-    s.pod(g_next_thread);
-    s.pod(g_next_module);
-    s.pod(g_order);
-    s.pod(g_switch);
-    s.pod(g_kernel_top);
-    s.pod(g_event_seq);
-    s.pod(g_now);
-    s.pod(g_target);
-    s.pod(g_ee_remainder);
-    s.pod(g_suspended);
-    s.pod(g_nested_done);
-    s.pod(g_return_stub);
-    s.pod(g_exit_stub);
+    s.fields(g_current, g_next_thread, g_next_module, g_order, g_switch);
+    s.fields(g_kernel_top, g_event_seq, g_now, g_target, g_ee_remainder);
+    s.fields(g_suspended, g_nested_done, g_return_stub, g_exit_stub);
     if (s.loading()) relink_hle_imports();
 }
 

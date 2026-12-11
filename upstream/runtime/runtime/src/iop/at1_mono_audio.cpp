@@ -978,13 +978,8 @@ void source_state(state::Stream &s) {
     s.pod(game_tick);
     for (unsigned index = 0; index < slots.size(); ++index) {
         auto &slot = slots[index];
-        s.pod(slot.phase);
-        s.pod(slot.bank);
-        s.pod(slot.member);
-        s.pod(slot.output_frame);
-        s.pod(slot.start_tick);
-        s.pod(slot.attenuation);
-        s.pod(slot.paused);
+        s.fields(slot.phase, slot.bank, slot.member, slot.output_frame, slot.start_tick);
+        s.fields(slot.attenuation, slot.paused);
         if (s.saving()) continue;
         set_gain(slot, slot.attenuation);
         if (slot.phase > Phase::ended || slot.start_tick > game_tick ||
@@ -999,12 +994,7 @@ void source_state(state::Stream &s) {
     for (unsigned index = 0; index < music.size(); ++index) {
         auto &slot = music[index];
         bool live = bool(slot.stream);
-        s.pod(live);
-        s.pod(slot.member);
-        s.pod(slot.played);
-        s.pod(slot.source);
-        s.pod(slot.attenuation);
-        s.pod(slot.paused);
+        s.fields(live, slot.member, slot.played, slot.source, slot.attenuation, slot.paused);
         if (s.saving()) continue;
         slot.gain = stream_gain(slot.attenuation);
         if (!live) continue;

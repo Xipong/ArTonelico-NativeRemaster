@@ -79,16 +79,6 @@ bool ee_takes_interrupt() {
     return pending;
 }
 
-struct MemoryStream : ps2::state::Stream {
-    std::vector<std::uint8_t> data;
-    std::size_t at = 0;
-    explicit MemoryStream(bool saving) : Stream(saving) {}
-    void bytes(void *p, std::size_t n) override {
-        if (saving()) { data.insert(data.end(), static_cast<std::uint8_t *>(p), static_cast<std::uint8_t *>(p) + n); return; }
-        std::memcpy(p, data.data() + at, n);
-        at += n;
-    }
-};
 }
 
 int main() {
@@ -134,13 +124,13 @@ int main() {
     // 5. a state saved while that interrupt waits keeps it
     check(iop_dma(kSifDmaIntO, 0x55555555u), "a third INT_O transfer, the channel still stopped");
     check(!ee_takes_interrupt(), "it waits");
-    MemoryStream out(true);
+    ps2::state::Writer out;
     sif::state(out);
     sif::packet_processed();
     check(ee_takes_interrupt(), "it comes when the channel runs");
-    MemoryStream in(false);
-    in.data = out.data;
+    ps2::state::Reader in(out.out.data(), out.out.size());
     sif::state(in);
+    in.require_end();
     sif::packet_processed();
     check(ee_takes_interrupt(), "it is still waiting after the state is loaded");
 

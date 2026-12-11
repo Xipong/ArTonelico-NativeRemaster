@@ -40,6 +40,11 @@ public:
         }
     }
 
+    // Fields keep their exact wire order and individual bool validation.
+    // Never serialize the host padding between them.
+    template<class... T>
+    void fields(T &...values) { (pod(values), ...); }
+
     void size(std::size_t &v) {
         std::uint64_t wide = v;
         pod(wide);

@@ -305,16 +305,11 @@ namespace ps2::iop::hw {
 
 void state(ps2::state::Stream &s) {
     s.tag("iophw");
-    s.pod(g_istat);
-    s.pod(g_imask);
-    s.pod(g_ictrl);
-    s.pod(g_dicr);
-    s.pod(g_dicr2);
+    s.fields(g_istat, g_imask, g_ictrl, g_dicr, g_dicr2);
     s.map(g_regs);
     s.pod(g_dma);
     std::uint32_t unused_usb[0x18]{};  // reserved in version 61 retail checkpoints
-    s.pod(unused_usb);
-    s.pod(g_scratchpad);
+    s.fields(unused_usb, g_scratchpad);
 }
 
 }

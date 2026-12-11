@@ -1268,11 +1268,7 @@ namespace ps2::iop::sio2 {
 
 void state(ps2::state::Stream &s) {
     s.tag("sio2");
-    s.pod(g_send3);
-    s.pod(g_ctrl1);
-    s.pod(g_ctrl2);
-    s.pod(g_index);
-    s.pod(g_stat);
+    s.fields(g_send3, g_ctrl1, g_ctrl2, g_index, g_stat);
     s.deque(g_in);
     s.deque(g_out);
     s.pod(g_pads);

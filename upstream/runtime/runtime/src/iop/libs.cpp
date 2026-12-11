@@ -229,17 +229,18 @@ void arm_hard_timer(std::uint32_t id) {
     schedule(now() + timer_cycles(t, t.compare), Job{kJobHardTimer, id, static_cast<std::uint32_t>(generation), static_cast<std::uint32_t>(generation >> 32)});
 }
 
+void arm_alarm(Alarm alarm, std::uint64_t delay) {
+    const auto key = g_next_alarm++;
+    g_alarms.emplace(key, alarm);
+    schedule(now() + std::max<std::uint64_t>(1, delay),
+             Job{kJobAlarm, static_cast<std::uint32_t>(key), static_cast<std::uint32_t>(key >> 32)});
+}
+
 void fire_alarm(std::uint64_t key) {
-    auto it = g_alarms.find(key);
-    if (it == g_alarms.end() || !it->second.active) return;
-    const Alarm a = it->second;
-    g_alarms.erase(it);
-    const std::uint32_t again = call_guest(a.handler, a.arg);
-    if (again) {
-        const std::uint64_t k = g_next_alarm++;
-        g_alarms[k] = Alarm{a.handler, a.arg, true};
-        schedule(now() + again, Job{kJobAlarm, static_cast<std::uint32_t>(k), static_cast<std::uint32_t>(k >> 32)});
-    }
+    auto entry = g_alarms.extract(key);
+    if (!entry || !entry.mapped().active) return;
+    const auto &alarm = entry.mapped();
+    if (const auto again = call_guest(alarm.handler, alarm.arg)) arm_alarm(alarm, again);
 }
 
 void write_clock(std::uint32_t p, std::uint64_t cycles) {
@@ -331,16 +332,7 @@ void install_thbase() {
         start_thread(t->id, arg(c, 1));
         c.r[2] = 0;
     });
-    def("thbase", 8, "ExitThread", [](Cpu &c) {
-        Thread *t = current();
-        if (!t) return;
-        t->context = c;
-        t->status = kDormant;
-        auto on_exit = std::move(t->on_exit);
-        t->on_exit = nullptr;
-        if (on_exit) on_exit();
-        reschedule();
-    });
+    def("thbase", 8, "ExitThread", exit_thread);
     def("thbase", 10, "TerminateThread", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t && t != current()) {
@@ -406,15 +398,16 @@ void install_thbase() {
     });
     def("thbase", 34, "GetSystemTime", [](Cpu &c) { write_clock(arg(c, 0), now()); c.r[2] = 0; });
     def("thbase", 36, "iSetAlarm", [](Cpu &c) {
-        const std::uint64_t delay = read_clock(arg(c, 0));
-        const std::uint64_t key = g_next_alarm++;
-        g_alarms[key] = Alarm{arg(c, 1), arg(c, 2), true};
-        schedule(now() + std::max<std::uint64_t>(1, delay), Job{kJobAlarm, static_cast<std::uint32_t>(key), static_cast<std::uint32_t>(key >> 32)});
+        const auto delay = read_clock(arg(c, 0));
+        arm_alarm({arg(c, 1), arg(c, 2), true}, delay);
         c.r[2] = 0;
     });
     auto cancel_alarm = [](Cpu &c) {
-        for (auto &[k, a] : g_alarms)
-            if (a.handler == arg(c, 0) && a.arg == arg(c, 1)) a.active = false;
+        // Queued deliveries are keyed, so cancellation leaves no stale map
+        // entries to scan or serialize. A pending job simply misses its key.
+        std::erase_if(g_alarms, [&](const auto &entry) {
+            return entry.second.handler == arg(c, 0) && entry.second.arg == arg(c, 1);
+        });
         c.r[2] = 0;
     };
     def("thbase", 37, "CancelAlarm", cancel_alarm);
@@ -743,16 +736,11 @@ void install_libraries() {
 void libs_state(ps2::state::Stream &s) {
     s.tag("ioplibs");
     s.map(g_semas, [&s](Sema &v) {
-        s.pod(v.count);
-        s.pod(v.max);
-        s.pod(v.attr);
-        s.pod(v.option);
+        s.fields(v.count, v.max, v.attr, v.option);
         s.deque(v.waiters);
     });
     s.map(g_events, [&s](EventFlag &v) {
-        s.pod(v.bits);
-        s.pod(v.attr);
-        s.pod(v.option);
+        s.fields(v.bits, v.attr, v.option);
         s.deque(v.waiters);
     });
     // Retail saves have four empty object maps here (mailboxes, fixed and variable pools, heaps).
@@ -762,17 +750,13 @@ void libs_state(ps2::state::Stream &s) {
     s.vec(g_vblank_end_waiters);
     s.map(g_alarms);
     s.map(g_hard_timers);
-    s.pod(g_next_alarm);
-    s.pod(g_next_object);
+    s.fields(g_next_alarm, g_next_object);
     std::uint64_t rotate_order = 1ull << 40;  // reserved in the retail save layout
     s.pod(rotate_order);
     std::uint32_t strtok_next = 0;  // reserved in the retail save layout
-    s.pod(strtok_next);
-    s.pod(g_next_hard_timer);
-    s.pod(g_dma_direction);
+    s.fields(strtok_next, g_next_hard_timer, g_dma_direction);
     s.map(g_timer_allocations);
-    s.pod(g_irq_timers_16);
-    s.pod(g_irq_timers_32);
+    s.fields(g_irq_timers_16, g_irq_timers_32);
 }
 
 }
