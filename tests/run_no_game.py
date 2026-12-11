@@ -22,6 +22,8 @@ RUNTIME = CORE + (
     "tests/runtime/test_iop_event_delivery.py",
     "tests/resources/test_archive_residency.py",
     "tests/audio/test_native_mono_archive.py::test_stalled_archive_preserves_music_refills",
+    "tests/audio/test_native_mono_archive.py::test_released_music_chunk_refills_without_another_mixer_poll",
+    "tests/audio/test_native_mono_archive.py::test_cancelled_music_skips_orphan_decode",
     "tests/audio/test_native_mono_archive.py::test_partial_prefix_and_replaced_voice",
     "tests/resources/test_asset_workspace_cli.py",
     "tests/resources/test_native_disc_resources.py::NativeDiscResources",
