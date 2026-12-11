@@ -239,6 +239,82 @@ static void allocation_retry() {
     std::printf("allocation-retry: failures=%u\n",failures);
 }
 
+static void palette_programs() {
+    image::Registry registry;
+    program::PaletteCache cache;
+    auto colors=palette(registry,17,2);
+    const auto first=cache.acquire(colors,2,16,0x8010,false);
+    for(unsigned draw=0;draw<64;++draw) {
+        const auto repeated=cache.acquire(colors,0x0a,16,0x8010,false);
+        require(repeated.palette==first.palette,"identical palette interpretation rebuilt colors per texture");
+    }
+    require(cache.work().entries==256 && cache.work().programs==1 && cache.work().hits==64,
+        "shared palette converted entries more than once");
+    for(unsigned format:{0u,1u,2u,0x0au})for(unsigned bank:{0u,16u,256u,496u})
+        for(unsigned texa:{0u,0x8010u,0xff80u})for(bool aem:{false,true}) {
+            const auto mapped=cache.acquire(colors,format,bank,texa,aem);
+            const auto bytes=packed(0x14,17,9);
+            const auto source=registry.upload({1},{17,9,0x14},bytes);
+            const program::Pixels pixels(*source,15,7);
+            const auto expected=image::decode(*source,colors.get(),
+                std::uint64_t(texa&255u)|(std::uint64_t(texa>>8)<<32),aem,15,7,format,bank);
+            require(bool(expected) && pixels.expand(mapped,15,7)==*expected,
+                "shared palette changed bank, TEXA, AEM or packed source pixels");
+        }
+    const auto raw=cache.acquire(colors,0,0,0,false);
+    require(cache.acquire(colors,1,0,0xffff,true).palette==raw.palette,
+        "irrelevant raw-palette TEXA or compatible format rebuilt colors");
+    require(cache.acquire(colors,2,0,0x8010,false).palette!=cache.acquire(colors,2,0,0x8011,false).palette,
+        "distinct CT16 alpha interpretation reused colors");
+    std::weak_ptr<const image::Palette> publication=colors;
+    const auto entries=colors->entries;
+    const auto valid=colors->valid;
+    const auto retained=cache.acquire(colors,2,16,0x8010,false);
+    colors.reset();
+    require(publication.expired(),"palette program pinned a retired logical CLUT publication");
+    colors=registry.intern_palette(entries,valid);
+    require(cache.acquire(colors,2,16,0x8010,false).palette==retained.palette,
+        "republished interned contents lost their converted palette program");
+    cache.clear();
+    require(retained.palette->rgba[0]==program::expand16(entries[16],16,128,false),
+        "cache reset rewrote an already published palette mapping");
+
+    image::Registry other_registry;
+    auto other=palette(other_registry,33,2);
+    const auto original=cache.acquire(colors,2,0,0x8010,false);
+    const auto different=cache.acquire(other,2,0,0x8010,false);
+    require(original.palette!=different.palette && original.palette->rgba!=different.palette->rgba,
+        "different immutable owners with local identity numbers aliased a palette");
+    auto direct=std::make_shared<image::Palette>();
+    direct->entries=entries;direct->valid=valid;
+    std::weak_ptr<const image::Palette> uninterned=direct;
+    const auto direct_mapping=cache.acquire(direct,2,0,0x8010,false);
+    direct.reset();
+    require(uninterned.expired(),"direct caller palette gained a hidden publication owner");
+    for(unsigned revision=0;revision<1024;++revision)
+        cache.acquire(palette(registry,revision,2),2,0,0x8010,false);
+    require(cache.work().retained_bytes+sizeof(cache)<=(256u<<10),
+        "palette retention exceeded its finite host byte budget");
+    require(original.palette->rgba[0]==program::expand16(entries[0],16,128,false) &&
+            direct_mapping.palette->rgba==original.palette->rgba,
+        "palette eviction destroyed the colors of a live material");
+
+    // A failed cold conversion may not evict an admitted interpretation.
+    const auto resident=cache.acquire(colors,0,0,0,false);
+    bool threw=false;
+    {
+        allocation_probe::Scope probe(1);
+        try {cache.acquire(colors,2,256,0xff01,true);}
+        catch(const std::bad_alloc &) {threw=true;}
+    }
+    require(threw && allocation_probe::failed,"palette failure injection did not reach cold allocation");
+    require(cache.acquire(colors,0,0,0,false).palette==resident.palette,
+        "failed palette admission replaced a resident program");
+    const auto retried=cache.acquire(colors,2,256,0xff01,true);
+    require(retried.palette->rgba[0]==program::expand16(entries[256],1,255,true),
+        "palette allocation retry published incomplete colors");
+}
+
 int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
@@ -246,6 +322,7 @@ int main(int argc,char **argv) {
     else if(test=="atlas")atlas();
     else if(test=="lifetime")lifetime();
     else if(test=="allocation-retry")allocation_retry();
+    else if(test=="palette-programs")palette_programs();
     else return 2;
     std::printf("PASS %s\n",argv[1]);
 }

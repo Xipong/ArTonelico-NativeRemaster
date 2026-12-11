@@ -25,7 +25,7 @@ def texture_program(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("case", ["formats", "atlas", "lifetime", "allocation-retry"])
+@pytest.mark.parametrize("case", ["formats", "atlas", "lifetime", "allocation-retry", "palette-programs"])
 def test_native_texture_program(texture_program, case):
     result = subprocess.run([texture_program, case], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and f"PASS {case}" in result.stdout, result.stdout + result.stderr

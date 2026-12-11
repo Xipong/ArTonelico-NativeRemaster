@@ -137,6 +137,7 @@ class TextureDecoder {
     std::array<At1VkSampler,4> linear_samplers_{};
     bool supports_bc_{};
     texture_program::Cache programs_;
+    texture_program::PaletteCache palettes_;
     std::shared_ptr<TextureSupportCache> opacity_cache_;
     std::uint64_t expanded_texels_{};
     using StorageLayout=SampledStorageLayout;
@@ -290,11 +291,15 @@ public:
     struct PreparationWork {
         std::uint64_t scanned_texels,expanded_texels,programs,program_hits,support_texels,support_planes,support_hits;
         std::size_t retained_program_bytes;
+        std::uint64_t palette_entries,palette_programs,palette_hits;
+        std::size_t retained_palette_bytes;
     };
     PreparationWork preparation_work() const noexcept {
         const auto p=programs_.work();
+        const auto c=palettes_.work();
         const auto s=opacity_cache_ ? opacity_cache_->work() : TextureSupportCache::Work{};
-        return {p.scanned_texels,expanded_texels_,p.programs,p.hits,s.scanned_texels,s.planes,s.hits,p.retained_bytes};
+        return {p.scanned_texels,expanded_texels_,p.programs,p.hits,s.scanned_texels,s.planes,s.hits,p.retained_bytes,
+            c.entries,c.programs,c.hits,c.retained_bytes};
     }
     struct CacheUsage { std::uint64_t bytes,budget_evictions;std::size_t entries; };
     CacheUsage cache_usage() const noexcept {
@@ -314,7 +319,7 @@ public:
         storage_.clear();owned_.clear();replacements_.clear();
         owned_cursor_={};replacement_cursor_={};
         retained_bytes_=0;device_=nullptr;supports_bc_=false;
-        programs_.clear();opacity_cache_.reset();expanded_texels_=0;
+        programs_.clear();palettes_.clear();opacity_cache_.reset();expanded_texels_=0;
         for(auto &sampler:linear_samplers_) {
             if(sampler)at1VkSamplerRelease(sampler);
             sampler=nullptr;
@@ -366,7 +371,7 @@ public:
         upload.layout={At1VkTextureFormat_RGBA8Unorm,width,height,source.levels};
         upload.key=key;
         upload.revision=source.images[0]->pixels->revision;
-        upload.mapping=texture_program::mapping(source.palette.get(),source.palette_format,
+        upload.mapping=palettes_.acquire(source.palette,source.palette_format,
             source.palette_first,source.texa,source.aem);
         pc_material::AlphaRange alpha;
         const bool atlas=source.levels==1 && source.palette;

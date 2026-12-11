@@ -33,6 +33,9 @@ struct PaletteColors {
     std::array<std::uint32_t,256> rgba{};
     IndexSet valid;
     unsigned available{};
+    // Keep an interned value reusable without holding the separate logical
+    // CLUT publication whose expiry permits sampled storage retirement.
+    std::shared_ptr<const native_image::Palette> contents;
 };
 
 // A publication retains resolved colors, not the logical CLUT publication.
@@ -44,12 +47,13 @@ struct Mapping {
 };
 
 inline Mapping mapping(const native_image::Palette *palette,unsigned format,unsigned first,
-                       unsigned texa,bool aem) {
+                       unsigned texa,bool aem,std::shared_ptr<const native_image::Palette> contents={}) {
     Mapping result{{},texa&255u,(texa>>8)&255u,aem};
     if(!palette)return result;
     if(!native_image::palette_format(format) || first>=512)
         throw std::runtime_error("Invalid native palette mapping");
     auto colors=std::make_shared<PaletteColors>();
+    colors->contents=std::move(contents);
     const auto count=std::min(256u,512u-first);
     colors->available=count;
     for(unsigned i=0;i<count;++i) {
@@ -62,6 +66,87 @@ inline Mapping mapping(const native_image::Palette *palette,unsigned format,unsi
     result.palette=std::move(colors);
     return result;
 }
+
+// Color conversion belongs to the immutable palette and its interpretation,
+// not to each texture crop that uses it. Retention is independently bounded;
+// live materials keep their exact colors after eviction or a decoder reset.
+class PaletteCache {
+    struct Key {
+        std::weak_ptr<const native_image::Palette> contents;
+        const native_image::Palette *address{};
+        unsigned first{},alpha{};
+        bool narrow{};
+        bool same(const std::shared_ptr<const native_image::Palette> &owner,unsigned bank,
+                  unsigned interpretation,bool short_colors) const noexcept {
+            return address==owner.get() && first==bank && alpha==interpretation && narrow==short_colors &&
+                !contents.owner_before(owner) && !owner.owner_before(contents);
+        }
+        static std::size_t hash(const void *owner,unsigned bank,unsigned interpretation,bool short_colors) noexcept {
+            auto value=std::uintptr_t(owner)>>4;
+            value^=std::size_t(bank)*0x9e3779b9u;
+            value^=std::size_t(interpretation)*0x85ebca6bu;
+            value^=std::size_t(short_colors)*0xc2b2ae35u;
+            value^=value>>16;value*=0x7feb352du;value^=value>>15;
+            return value;
+        }
+    };
+    struct Entry {Key key;std::shared_ptr<const PaletteColors> colors;std::size_t charge{};};
+    struct Set {std::array<Entry,2> ways;unsigned victim{};};
+    // Include both cached data and its fixed index. Charging a shared interned
+    // palette once per color program conservatively bounds multi-bank users.
+    static constexpr std::size_t budget=256u<<10;
+    static constexpr auto set_count=std::bit_floor(budget/(sizeof(Set)+
+        2*(sizeof(PaletteColors)+sizeof(native_image::Palette))));
+    std::array<Set,set_count> sets_{};
+    Entry *last_{};
+    std::size_t retained_bytes_{};
+    std::uint64_t entries_resolved_{},builds_{},hits_{};
+public:
+    struct Work {std::uint64_t entries,programs,hits;std::size_t retained_bytes;};
+    Work work() const noexcept {return {entries_resolved_,builds_,hits_,retained_bytes_};}
+    PaletteCache()=default;
+    PaletteCache(const PaletteCache &)=delete;
+    PaletteCache &operator=(const PaletteCache &)=delete;
+    void clear() {
+        for(auto &set:sets_)set={};
+        last_=nullptr;retained_bytes_=0;entries_resolved_=builds_=hits_=0;
+    }
+    Mapping acquire(const std::shared_ptr<const native_image::Palette> &palette,
+                    unsigned format,unsigned first,unsigned texa,bool aem) {
+        if(!palette)return mapping(nullptr,format,first,texa,aem);
+        if(!native_image::palette_format(format) || first>=512)
+            throw std::runtime_error("Invalid native palette mapping");
+        auto contents=palette->contents.lock();
+        const auto &owner=contents ? contents : palette;
+        const bool narrow=format==2 || format==0x0a;
+        const auto alpha=narrow ? (texa&65535u)|(unsigned(aem)<<16) : 0u;
+        if(last_ && last_->key.same(owner,first,alpha,narrow)) {
+            ++hits_;
+            return {last_->colors,texa&255u,(texa>>8)&255u,aem};
+        }
+        auto &set=sets_[Key::hash(owner.get(),first,alpha,narrow)&(set_count-1)];
+        for(unsigned i=0;i<set.ways.size();++i) {
+            auto &entry=set.ways[i];
+            if(entry.colors && entry.key.same(owner,first,alpha,narrow)) {
+                ++hits_;set.victim=i^1u;last_=&entry;
+                return {entry.colors,texa&255u,(texa>>8)&255u,aem};
+            }
+        }
+        // Construct before replacing a resident. Allocation failure preserves
+        // the prior exact colors and leaves this admission retryable.
+        Key key{owner,owner.get(),first,alpha,narrow};
+        auto result=mapping(palette.get(),format,first,texa,aem,std::move(contents));
+        entries_resolved_+=result.palette->available;++builds_;
+        for(unsigned i=0;i<set.ways.size();++i)
+            if(!set.ways[i].colors || set.ways[i].key.contents.expired()) {set.victim=i;break;}
+        auto &entry=set.ways[set.victim];set.victim^=1u;
+        retained_bytes_-=entry.charge;
+        entry={std::move(key),result.palette,
+            sizeof(PaletteColors)+(result.palette->contents ? sizeof(native_image::Palette) : 0)};
+        retained_bytes_+=entry.charge;last_=&entry;
+        return result;
+    }
+};
 
 struct Summary {
     pc_material::AlphaRange alpha;
