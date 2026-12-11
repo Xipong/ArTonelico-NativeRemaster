@@ -261,8 +261,17 @@ inline void publish(Cpu &c,const screen_source::Draw &draw) {
 inline void geometry(screen_source::Draw &draw,screen_source::EffectGeometry value,
                      const scene_source::Matrix &view,const scene_source::Matrix &projection,
                      const std::array<std::uint64_t,6> &points) {
-    value.projector=std::bit_cast<scene_source::Matrix>(strip_math::compose(
-        std::bit_cast<effect_math::Mat>(projection),std::bit_cast<effect_math::Mat>(view)));
+    // Every triangle in this authored pass uses the same explicit P/V pair.
+    // Cache only this pure numerical product, including signed-zero bits;
+    // camera provenance and each particle's lifetime are still bound below.
+    struct Product {scene_source::Matrix view{},projection{},combined{};bool ready{};};
+    static Product product;
+    if(!product.ready || std::memcmp(product.view.data(),view.data(),sizeof view) ||
+       std::memcmp(product.projection.data(),projection.data(),sizeof projection)) {
+        product={view,projection,std::bit_cast<scene_source::Matrix>(strip_math::compose(
+            std::bit_cast<effect_math::Mat>(projection),std::bit_cast<effect_math::Mat>(view))),true};
+    }
+    value.projector=product.combined;
     // This is the explicitly owned global camera ABI used by 12CB38. A
     // changed matrix cuts its generation; no pose is inferred from a point.
     if(const auto *camera=field_camera::hold_matrices(0xc26870u,view,projection)) {
