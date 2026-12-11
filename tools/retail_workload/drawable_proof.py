@@ -6,11 +6,16 @@ from pathlib import Path
 from probe_portable import present_capture_info
 
 
-def consume(folder, sources, keep, width, height, finished):
+def consume(folder, sources, keep, width, height, finished, *, reference=None):
     pictures = folder / 'pictures'
     selected = {}
+    first_difference = None
     digest = hashlib.sha256()
     raw_size = width * height * 3
+    if reference is not None and (len(reference) != len(sources) or
+            any(row.get('output') != ordinal or row.get('source_frame') != source
+                for ordinal, (row, source) in enumerate(zip(reference, sources), 1))):
+        raise ValueError('Reference drawable journal differs from the replay output/source plan')
     with (folder / 'display-hashes.jsonl').open('xb') as journal:
         for ordinal, source in enumerate(sources, 1):
             directory = pictures / str(ordinal)
@@ -33,12 +38,22 @@ def consume(folder, sources, keep, width, height, finished):
                 for _ in range(4):
                     image.readline(256)
                 metadata['rgb_sha256'] = hashlib.file_digest(image,'sha256').hexdigest()
-            row = (json.dumps({'output':ordinal, **metadata}, sort_keys=True, separators=(',',':'))+'\n').encode()
+            observed = {'output':ordinal, **metadata}
+            row = (json.dumps(observed, sort_keys=True, separators=(',',':'))+'\n').encode()
             journal.write(row)
             digest.update(row)
-            if ordinal in keep:
+            retain_difference = reference is not None and first_difference is None and observed != reference[ordinal-1]
+            if retain_difference:
+                first_difference = {'output':ordinal, 'source_frame':source,
+                                    'expected':reference[ordinal-1], 'actual':observed,
+                                    'drawable':str(path.relative_to(folder))}
+                with (folder / 'first-output-difference.json').open('x') as mismatch:
+                    json.dump(first_difference, mismatch, indent=2, sort_keys=True)
+                    mismatch.write('\n')
+            if ordinal in keep or retain_difference:
                 selected[ordinal] = metadata
             else:
                 path.unlink()
                 directory.rmdir()
-    return {'pixels':selected, 'all_output_sha256':digest.hexdigest(), 'checked_drawables':len(sources)}
+    return {'pixels':selected, 'all_output_sha256':digest.hexdigest(), 'checked_drawables':len(sources),
+            'first_output_difference':first_difference}
