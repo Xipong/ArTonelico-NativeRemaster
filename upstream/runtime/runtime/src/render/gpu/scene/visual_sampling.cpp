@@ -273,9 +273,6 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const OwnedScene &previous,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time,bool physical,const Execution *execution) const {
     const bool authored_samples=physical || authored_only();
-    std::optional<Execution> standalone;
-    if(!execution)execution=&standalone.emplace(*this,time,physical);
-    ps2::visual_state::SceneSampleScope sample_scope(*execution->sampler);
     const auto *old=&previous;
     const auto *paint=old->paint_for(target);
     if(!paint || !paint->submitted || !paint->reusable || time<0 || trace || seed!=paint->seed || device!=old->device ||
@@ -306,6 +303,10 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
         if (raster_setups()!=old->raster_setups() || vertices.size()!=previous.size() ||
             (!vertices.empty() && std::memcmp(vertices.data(),previous.data(),vertices.size()*sizeof(Vtx))))return {};
     }
+    // Structural rejection and raster-only reuse need no numerical sample.
+    std::optional<Execution> standalone;
+    if(!execution)execution=&standalone.emplace(*this,time,physical);
+    ps2::visual_state::SceneSampleScope sample_scope(*execution->sampler);
     SampledCamera camera;
     std::size_t canvas_index=0,world_index=0,effect_index=0;
     // A paint lease proves the same owner's immutable tape. Check only
