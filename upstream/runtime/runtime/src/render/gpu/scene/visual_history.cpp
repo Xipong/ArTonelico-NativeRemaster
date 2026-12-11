@@ -299,7 +299,7 @@ std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const
 }
 
 bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
-    if (a.run.look.ct24_depth_sprite!=b.run.look.ct24_depth_sprite) return false;
+    if (a.run.effect || b.run.effect || a.run.look.ct24_depth_sprite!=b.run.look.ct24_depth_sprite) return false;
     const auto x=screen_sprite_rect(scene,a),y=screen_sprite_rect(scene,b);
     if (!x || !y) return false;
     const bool vertical=x->top==y->top && x->bottom==y->bottom && (x->right==y->left || y->right==x->left);
@@ -320,7 +320,7 @@ bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a
             !l.solid_screen && !l.ct24_sprite && !l.ct24_depth_sprite && !l.surface_rgb && !l.scene_rgba8 &&
             scene.setup_for(draw)[3]==PSMCT24;
     };
-    if (!raw(a) || !raw(b))return false;
+    if (a.run.effect || b.run.effect || !raw(a) || !raw(b))return false;
     const auto *v=scene.raster_vertices().data()+a.run.first_vertex;
     const float left=std::min({v[0].x,v[1].x,v[2].x}),right=std::max({v[0].x,v[1].x,v[2].x});
     const float top=std::min({v[0].y,v[1].y,v[2].y}),bottom=std::max({v[0].y,v[1].y,v[2].y});
@@ -435,9 +435,11 @@ void OwnedScene::prepare_source() const {
     const auto input_vertices=raster_vertices();
     const auto &input_setups=raster_setups();
     effect_ordinals.clear();
-    for(std::size_t i=0;i<actions.size();++i)
-        if(const auto *draw=std::get_if<Draw>(&actions[i]);draw && draw->run.effect)
-            effect_ordinals.push_back(i);
+    for(std::size_t i=0,n=0;i<actions.size();++i)
+        if(const auto *draw=std::get_if<Draw>(&actions[i])) {
+            if(draw->run.effect)effect_ordinals.push_back({i,n});
+            ++n;
+        }
     effect_actions=effect_ordinals.size();
     // Effects own their exact endpoint vertices separately. Their changing
     // coordinates must not invalidate or reupload the entire static Screen

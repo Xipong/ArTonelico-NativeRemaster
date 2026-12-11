@@ -82,7 +82,7 @@ struct Rendered {
     std::shared_ptr<Gen> bank;
     ::at1::vulkan_scene::VisualTarget::Lease target;
 };
-Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time);
+Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time,OwnedScene::RasterStats *stats=nullptr);
 
 scene_source::Camera camera(std::int64_t time,unsigned sample,float eye_x) {
     scene_source::Camera c;c.identity=11;c.generation=12;c.sample=sample;c.time={1,time};
@@ -161,6 +161,36 @@ void unchanged_effect_upload() {
         "changed effect upload is immutable and reusable on the next output");
 }
 
+void sampled_effect_footprints() {
+    const auto first=source(1,8,0x902),last=source(2,32,0x902);
+    // Material 1 reads destination color. Other renderer routes may choose
+    // a local attachment instead of copying; neither needs a full scissor.
+    const auto scene=admit(first,true,false,true,1);
+    OwnedScene::RasterStats stats{};
+    const auto actual=render(scene,tick/2,&stats);
+    need(scene->effect_upload && scene->effect_upload->inputs.size()==1,"selected effect footprint exists");
+    const auto box=scene->effect_upload->inputs.front().bounds;
+    need(box.x==19 && box.y==7 && box.w==14 && box.h==18,
+        "moving triangle uses its sampled physical bounds plus raster apron");
+    need(stats.copy_bytes[1]<std::uint64_t(w)*h*4 &&
+         stats.copy_bytes[2]<std::uint64_t(w)*h*4,
+         "small moving effect never forces a whole-chart destination copy");
+    auto reference=first;for(auto &v:reference.vertices)v.x+=16*12;
+    need(actual.pixels==render(admit(reference,false,false,true,1),0).pixels,
+        "sampled copy footprint preserves exact RGBA and depth");
+
+    const auto outside=source(1,96,0x903);
+    const auto hidden=admit(outside,true);
+    OwnedScene::RasterStats hidden_stats{};
+    const auto absent=render(hidden,0,&hidden_stats);
+    need(hidden->effect_upload && !hidden->effect_upload->inputs.front().bounds.area() &&
+         hidden_stats.draws==0,"fully outside sampled effect emits no raster draw");
+    const auto visible=source(2,16,0x903);
+    const auto enters=render(hidden,tick);
+    need(enters.pixels!=absent.pixels && enters.pixels==render(admit(visible,false),0).pixels,
+        "culling the current sample never discards the effect's later publication");
+}
+
 void clipped_endpoint() {
     const auto first=source(1,72,0xbb),last=source(2,24,0xbb);
     const auto scene=admit(first,true);
@@ -205,12 +235,12 @@ void effect_recipe_identity() {
     need(left_key!=right_key,"different effect compilers cannot publish an identical content stamp");
 }
 
-Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time) {
+Rendered render(const std::shared_ptr<OwnedScene> &scene,std::int64_t time,OwnedScene::RasterStats *stats) {
     Rendered result;result.bank=make_gen(w,h,w,h);
     need(bool(result.bank),"allocate effect target");
     result.target=::at1::vulkan_scene::VisualTarget::retain({1,w,h},result.bank->id,result.bank->color,result.bank->depth,0xffffffu);
     auto encoder=at1VkBeginEncoding(g_device);
-    need(scene->record_at(time,encoder,*result.target),"record native effect sample");
+    need(scene->record(time,encoder,*result.target,nullptr,{},nullptr,nullptr,stats),"record native effect sample");
     const vulkan_test::Readback output(g_device,w*h*8);
     vulkan_test::copy_to_buffer(encoder,result.bank->color,output.get(),{w,h,1},{0,w*4,h});
     vulkan_test::copy_to_buffer(encoder,result.bank->depth,output.get(),{w,h,1},{w*h*4,w*4,h},At1VkTextureAspect_DepthOnly);
@@ -245,7 +275,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();sampled_effect_footprints();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

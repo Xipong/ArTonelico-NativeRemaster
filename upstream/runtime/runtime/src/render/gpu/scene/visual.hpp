@@ -151,19 +151,21 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable bool geometry_current{};
     mutable std::size_t world_actions{}; // actual roster, not the frozen Screen plan
     mutable std::size_t effect_actions{};
-    mutable std::vector<std::size_t> effect_ordinals;
+    struct EffectOrdinal {std::size_t action,raster;};
+    mutable std::vector<EffectOrdinal> effect_ordinals;
     // One immutable, compact upload for the last selected effect roster.
     // Key by actual sampled values and the owned compiler, not by time or
     // a content hash. Other scene animation need not invalidate these bytes.
     struct EffectUpload {
         struct Entry {
-            std::size_t action{};
+            std::size_t action{},raster{};
             std::shared_ptr<const internal::EffectRaster> source;
             std::uint32_t setup{};
             screen_source::EffectSample sample;
             unsigned first{},vertices{};
+            scene_snapshot_batch::Rect bounds{};
             bool matches(const Entry &other) const noexcept {
-                return action==other.action && source==other.source && setup==other.setup &&
+                return action==other.action && raster==other.raster && source==other.source && setup==other.setup &&
                     screen_source::same_effect_upload(sample,other.sample);
             }
         };

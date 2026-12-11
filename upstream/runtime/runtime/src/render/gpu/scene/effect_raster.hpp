@@ -1,9 +1,36 @@
 #pragma once
 
 #include "raster.hpp"
+#include "../scene_snapshot_batch.hpp"
 #include "at1_effect_geometry.hpp"
 
 namespace ps2::renderer::gpu::hw::internal {
+
+// The same conservative physical raster apron as ordinary Screen admission.
+// Use the vertices actually supplied to the unit-W raster program, after
+// widescreen projection and logical-cell/feedback edge adjustments. A
+// nonfinite coordinate cannot authorize narrowing or skipping a draw.
+inline scene_snapshot_batch::Rect sampled_screen_bounds(std::span<const Vtx> vertices,
+        scene_snapshot_batch::Rect scissor,unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) noexcept {
+    if(vertices.empty() || !scissor.area())return {};
+    if(!logical_w || !logical_h)return scissor;
+    std::array<double,2> lo{vertices.front().x,vertices.front().y},hi=lo;
+    for(const auto &v:vertices) {
+        if(!std::isfinite(v.x) || !std::isfinite(v.y))return scissor;
+        lo[0]=std::min(lo[0],double(v.x));hi[0]=std::max(hi[0],double(v.x));
+        lo[1]=std::min(lo[1],double(v.y));hi[1]=std::max(hi[1],double(v.y));
+    }
+    const std::array ratio{double(width)/logical_w,double(height)/logical_h};
+    std::array<std::uint32_t,4> box{scissor.x,scissor.y,scissor.w,scissor.h};
+    for(unsigned axis=0;axis<2;++axis) {
+        const auto first=std::max(double(box[axis]),std::floor(lo[axis]*ratio[axis])-scene_snapshot_batch::raster_pad);
+        const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi[axis]*ratio[axis])+scene_snapshot_batch::raster_pad);
+        if(end<=first)return {};
+        box[axis]=static_cast<std::uint32_t>(first);
+        box[axis+2]=static_cast<std::uint32_t>(end-first);
+    }
+    return {box[0],box[1],box[2],box[3]};
+}
 
 // One immutable source shape, with the original vertex ordering and material
 // chart. A sampled buffer contains only these small moving shapes; static
