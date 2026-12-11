@@ -16,6 +16,7 @@ mod packet;
 use packet::Command;
 mod queue;
 mod recording;
+mod state;
 mod render;
 mod transfer;
 mod upload_stream;
@@ -29,11 +30,12 @@ pub(crate) mod test_api {
         compute::at1VkEncoderDispatch,
         queue::{at1VkDevicePoll, at1VkSubmit},
         recording::{at1VkBeginDeferredEncoding, at1VkBeginEncoding, at1VkCommandBufferRelease,
-            at1VkEncoderFinish, at1VkEncoderRelease, at1VkEncoderSealPendingUploads},
+            at1VkEncoderFinish, at1VkEncoderRelease, at1VkEncoderSealPendingUploads,
+            at1VkEncoderGetWorkCounts},
         render::{at1VkEncoderBeginRenderPass, at1VkRenderPassDraw, at1VkRenderPassEnd,
-            at1VkRenderPassSetPipeline},
+            at1VkRenderPassSetPipeline, at1VkRenderPassSetDescriptorSet, at1VkRenderPassSetVertexBuffer},
         transfer::{at1VkEncoderClearBuffer, at1VkEncoderCopyBufferToBuffer,
-            at1VkEncoderCopyTextureToBuffer, at1VkUploadTexture},
+            at1VkEncoderCopyTextureToBuffer, at1VkUploadTexture, at1VkUploadBuffer},
     };
 
     pub(super) unsafe fn device(desc: *const crate::ffi::At1VkDeviceDescriptor)

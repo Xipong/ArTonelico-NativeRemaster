@@ -75,7 +75,6 @@ pub(super) struct RenderState {
     extent: vk::Extent2D,
     render_area: vk::Rect2D,
     pipeline: Option<Arc<RenderPipeline>>,
-    applied_material: Option<Arc<RenderPipeline>>,
     sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
     vertices: [Option<VertexRange>; MAX_VERTEX_BUFFERS as usize],
     scissor: vk::Rect2D,
@@ -286,7 +285,6 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
         },
         stencil_ref: 0,
         pipeline: None,
-        applied_material: None,
         sets: std::array::from_fn(|_| None),
         vertices: std::array::from_fn(|_| None),
         scissor: render_area,
@@ -759,21 +757,18 @@ impl RenderState {
         if !self.opened { self.open(device, encoder, true); }
         let pipeline = self.pipeline.as_ref().unwrap();
         if self.pipeline_dirty {
-            encoder.emit(Command::Pipeline(vk::PipelineBindPoint::GRAPHICS, pipeline.raw,
-                pipeline.profile_label.clone()));
-            encoder.keep(Keep::Render(pipeline.clone()));
+            if encoder.emit(Command::Graphics(pipeline.clone())) {
+                encoder.keep(Keep::Render(pipeline.clone()));
+            }
             self.pipeline_dirty = false;
         }
         if self.material_dirty {
             if pipeline.raster.is_some() {
-                encoder.emit(Command::Material(pipeline.clone(), self.applied_material.take()));
-                self.applied_material = Some(pipeline.clone());
-            } else {
-                self.applied_material = None;
+                encoder.emit(Command::Material(pipeline.clone(), state::MaterialChanges::default()));
             }
             self.material_dirty = false;
         }
-        bind_sets(encoder, vk::PipelineBindPoint::GRAPHICS, pipeline.layout.raw, &mut self.sets, dirty);
+        bind_sets(encoder, vk::PipelineBindPoint::GRAPHICS, &pipeline.layout, &mut self.sets, dirty);
         self.applied_sets |= dirty;
         self.sets_dirty &= !dirty;
         let mut slots = self.vertices_dirty & pipeline.used_vertex_slots;
@@ -788,57 +783,23 @@ impl RenderState {
     }
 }
 pub(super) unsafe fn record_material(command: vk::CommandBuffer, pipeline: &RenderPipeline,
-                                     prev_pipeline: Option<&Arc<RenderPipeline>>) {
+                                     changes: state::MaterialChanges) {
+    use state::MaterialChanges as Change;
     let material = pipeline.raster.as_ref().unwrap();
     let device = &pipeline.device;
-    let prev = prev_pipeline.and_then(|p| p.raster.as_ref());
-    if prev_pipeline.is_none_or(|p| !Arc::ptr_eq(&p.layout, &pipeline.layout))
-        || prev.is_none_or(|m| m.parameters != material.parameters)
-    {
+    if changes.contains(Change::PARAMETERS) {
         let parameters = std::slice::from_raw_parts(
-            material.parameters.as_ptr().cast::<u8>(),
-            std::mem::size_of_val(&material.parameters),
-        );
-        device.raw.cmd_push_constants(
-            command,
-            pipeline.layout.raw,
-            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-            0,
-            parameters,
-        );
+            material.parameters.as_ptr().cast::<u8>(), std::mem::size_of_val(&material.parameters));
+        device.raw.cmd_push_constants(command, pipeline.layout.raw,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, parameters);
     }
-    if prev.is_none_or(|m| m.depth_test != material.depth_test) {
-        device.raw.cmd_set_depth_test_enable(command, material.depth_test);
-    }
-    if prev.is_none_or(|m| m.depth_write != material.depth_write) {
-        device.raw.cmd_set_depth_write_enable(command, material.depth_write);
-    }
-    if prev.is_none_or(|m| m.depth_compare != material.depth_compare) {
-        device.raw.cmd_set_depth_compare_op(command, material.depth_compare);
-    }
+    if changes.contains(Change::DEPTH_TEST) { device.raw.cmd_set_depth_test_enable(command, material.depth_test); }
+    if changes.contains(Change::DEPTH_WRITE) { device.raw.cmd_set_depth_write_enable(command, material.depth_write); }
+    if changes.contains(Change::DEPTH_COMPARE) { device.raw.cmd_set_depth_compare_op(command, material.depth_compare); }
     if let Some(color) = &device.dynamic_color {
-        if !material.blend_enable.is_empty() {
-            if prev.is_none_or(|m| m.blend_enable != material.blend_enable) {
-                color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
-            }
-            let equations_differ = prev.is_none_or(|m| {
-                m.blend_equations.len() != material.blend_equations.len()
-                    || m.blend_equations.iter().zip(&material.blend_equations).any(|(a, b)| {
-                        a.src_color_blend_factor != b.src_color_blend_factor
-                            || a.dst_color_blend_factor != b.dst_color_blend_factor
-                            || a.color_blend_op != b.color_blend_op
-                            || a.src_alpha_blend_factor != b.src_alpha_blend_factor
-                            || a.dst_alpha_blend_factor != b.dst_alpha_blend_factor
-                            || a.alpha_blend_op != b.alpha_blend_op
-                    })
-            });
-            if equations_differ {
-                color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
-            }
-            if prev.is_none_or(|m| m.write_masks != material.write_masks) {
-                color.cmd_set_color_write_mask(command, 0, &material.write_masks);
-            }
-        }
+        if changes.contains(Change::BLEND_ENABLE) { color.cmd_set_color_blend_enable(command, 0, &material.blend_enable); }
+        if changes.contains(Change::BLEND_EQUATIONS) { color.cmd_set_color_blend_equation(command, 0, &material.blend_equations); }
+        if changes.contains(Change::WRITE_MASKS) { color.cmd_set_color_write_mask(command, 0, &material.write_masks); }
     }
 }
 unsafe fn apply_state(

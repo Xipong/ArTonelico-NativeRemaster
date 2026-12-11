@@ -158,7 +158,15 @@ pub(crate) struct PipelineLayout {
     pub raw: vk::PipelineLayout,
     pub sets: Vec<Arc<DescriptorSetLayout>>,
     pub push_constant_bytes: u32,
+    flags: vk::PipelineLayoutCreateFlags,
     library_layout: OnceLock<Result<Arc<PipelineLayout>, String>>,
+}
+impl PipelineLayout {
+    pub(crate) fn compatible_for_set(&self, other: &Self, index: usize) -> bool {
+        self.push_constant_bytes == other.push_constant_bytes && self.flags == other.flags
+            && self.sets.get(..=index).zip(other.sets.get(..=index)).is_some_and(|(a, b)|
+                a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b)))
+    }
 }
 pub(crate) struct DescriptorSet {
     pub device: Arc<Device>,
@@ -580,6 +588,7 @@ unsafe fn make_layout(
         raw,
         sets,
         push_constant_bytes,
+        flags,
         library_layout: OnceLock::new(),
     }))
     })

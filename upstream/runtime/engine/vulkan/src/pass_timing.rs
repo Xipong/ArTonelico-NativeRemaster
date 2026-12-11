@@ -141,7 +141,8 @@ impl RecorderTiming {
     pub(crate) unsafe fn begin_render(&mut self, cb: vk::CommandBuffer, label: Option<&Arc<str>>) {
         self.pass_number += 1;
         self.current_pass = self.pass_number;
-        self.graphics = Pipeline::default();
+        // Pipeline state belongs to the command buffer and survives the
+        // previous dynamic rendering instance, just as it does on the GPU.
         self.render_scope = self.begin(cb, "render_pass", label.cloned().unwrap_or_else(|| text("render-pass")),
             Pipeline::default(), None);
     }
