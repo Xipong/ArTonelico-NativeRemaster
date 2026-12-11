@@ -419,7 +419,11 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
     return value;
 }
 
-void reset_physical_prefix() noexcept {physical_prefix.reset();visual_model_prefix.reset();}
+void reset_physical_prefix() noexcept {
+    physical_prefix.reset();visual_model_prefix.reset();
+    // Recycled readers must not pin authors across a source epoch reset.
+    for(auto &sampler:sample_samplers)if(sampler)sampler->reset();
+}
 
 scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &prior,std::int64_t prior_time,std::int64_t time) const {
     using scene_snapshot_batch::Rect;
