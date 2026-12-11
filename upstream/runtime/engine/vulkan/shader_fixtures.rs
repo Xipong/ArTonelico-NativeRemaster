@@ -84,6 +84,7 @@ const FIXTURE_PROGRAMS: &[(&str, &[Entry])] = &[
         shader("unused", "fixtures/sampled_1.frag", &[(0, 1, "SAMPLED_IMAGE")]),
         shader("depth_vs", "fixtures/sampled_depth.vert", &[]),
         shader("depth_fs", "fixtures/sampled_depth.frag", &[(0, 0, "SAMPLED_IMAGE")]),
+        shader("storage_fs", "fixtures/ordered_color.frag", &[(0, 0, "STORAGE_IMAGE")]),
     ]),
     ("FixtureNoop", &[
         shader("run", "fixtures/noop.comp", &[]),

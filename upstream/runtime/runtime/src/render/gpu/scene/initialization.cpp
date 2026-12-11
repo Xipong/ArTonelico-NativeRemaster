@@ -275,10 +275,7 @@ void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use) {
     if (!inputs.sprite_layout) return;
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=inputs.ordered;fragment.entryPoint=sv("fs_ct24_ordered");
-    auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
-    depth.format=At1VkTextureFormat_Depth32Float;
-    depth.depthWriteEnabled=AT1_VK_FALSE;depth.depthCompare=At1VkCompareFunction_Always;
-    auto desc=raster_descriptor(inputs.sprite_layout,"vs_ct24_sprite",{&screen_stream,1},fragment,&depth);
+    auto desc=raster_descriptor(inputs.sprite_layout,"vs_ct24_sprite",{&screen_stream,1},fragment,nullptr);
     desc.label=sv("native CT24 ordered sprite span");
     g_gpu.sprite_ordered_pipeline=raster_material(desc,{},use);
 }

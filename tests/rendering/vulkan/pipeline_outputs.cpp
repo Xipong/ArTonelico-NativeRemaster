@@ -579,6 +579,47 @@ void sampled_readonly_depth(bool separate_encoders) {
                 separate_encoders);
 }
 
+void attachmentless_ordered_color(bool separate_encoders) {
+    const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureUnusedBinding);assert(module);
+    const vulkan_test::NativePipelineLayout layout(device,{{
+        vulkan_test::binding(0,At1VkDescriptor_StorageImage,At1VkShaderStage_Fragment)}});
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=text("storage_fs");
+    auto pd=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;pd.layout=layout.value;
+    pd.vertex.module=module;pd.vertex.entryPoint=text("vs");pd.fragment=&fragment;
+    const auto render=at1VkDeviceCreateRenderPipeline(device,&pd);assert(render);
+    const auto target=texture(At1VkTextureFormat_RGBA8Unorm,
+        At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc);
+    std::array<std::uint32_t,width*height> initial;
+    initial.fill(0x4d1e140au);
+    const At1VkRgba8MipData mip{initial.data(),initial.size()};
+    assert(at1VkUploadRgba8MipChain(device,target,1,&mip));
+    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.textureView=target;
+    auto gd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;gd.layout=layout.groups[0];gd.entryCount=1;gd.entries=&entry;
+    const auto group=at1VkDeviceCreateDescriptorSet(device,&gd);assert(group);
+    auto encoder=at1VkBeginEncoding(device);
+    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.orderedColor=target;
+    desc.renderArea[0]=2;desc.renderArea[1]=1;desc.renderArea[2]=4;desc.renderArea[3]=2;
+    const auto draw=[&] {
+        const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
+        at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
+        at1VkRenderPassDraw(pass,3,1,0,0);at1VkRenderPassEnd(pass);
+    };
+    draw();
+    if(separate_encoders) {submit(encoder);encoder=at1VkBeginEncoding(device);}
+    for(auto &value:desc.renderArea)value=0;
+    draw();
+    at1VkDescriptorSetRelease(group);at1VkRenderPipelineRelease(render);at1VkShaderModuleRelease(module);
+    const auto pixels=readback(encoder,target);
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        const auto repeats=1u+unsigned(x>=2 && x<6 && y>=1 && y<3);
+        const Pixel expected{std::uint8_t(10+repeats*(x+1)),std::uint8_t(20+repeats*(y+1)),
+            std::uint8_t(30+repeats*3),77};
+        assert(pixels[y*width+x]==expected);
+    }
+    std::printf("PASS attachmentless ordered color: bounded/full chart, preserved alpha and storage dependency (separate=%u)\n",
+                separate_encoders);
+}
+
 void discard_output(bool separate_encoders) {
     auto target = texture(At1VkTextureFormat_RGBA8Unorm,
                           At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc);
@@ -887,6 +928,7 @@ int main(int argc, char **argv){
     integer_mask_after_depth(false);integer_mask_after_depth(true);
     partial_depth_clear(false);partial_depth_clear(true);
     sampled_readonly_depth(false);sampled_readonly_depth(true);
+    attachmentless_ordered_color(false);attachmentless_ordered_color(true);
     integer_clear_output(At1VkTextureFormat_RG32Uint,2);integer_clear_output(At1VkTextureFormat_RGBA32Uint,4);
     discard_output(false);discard_output(true);aliased_attachments();dynamic_binding_lifetime();unused_attachment_binding();whole_mip_chain();
     at1VkDevicePoll(device,true,nullptr);assert(!errors);
