@@ -2,13 +2,16 @@
 #include "at1_source_witness.hpp"
 
 #include "at1_projected_source.hpp"
+#include "at1_strip_math.hpp"
 
 namespace ps2::ribbon_source {
-// The retail ribbon retains its animation, random offsets and VU0 projector.
+// The retail ribbon retains its animation and random offsets. Native geometry
+// kernels own construction and projection without the VU0 register transport.
 // Two completed source pairs live in its EE stack frame, so ordinary CPU/RAM
 // checkpoints own every value across resource callbacks and loop preemption.
 // These are native Vertex fields, with no tag, register list or output cursor.
-inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=832;
+inline constexpr unsigned source_frame=672,vertex_words=10,frame_bytes=960;
+inline constexpr unsigned projector_at=832,positions_at=896;
 
 inline void authenticate() {
     if (!source_witness::matches<source_witness::Proof::ribbon_source>())
@@ -57,11 +60,23 @@ inline void attributes(Cpu &c) {
         st32(at+12,rgba);st32(at+16,0);st32(at+20,0);st32(at+36,255);
     }
 }
-inline void projected(Cpu &c,unsigned side) {
+inline void capture_projection(Cpu &c,unsigned source) {
+    strip_math::store(c.r[29].w[0]+projector_at,strip_math::matrix(source));
+}
+inline effect_math::Projected project(const Cpu &c,unsigned source) {
+    return effect_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),strip_math::vector(source));
+}
+inline void project_to(const Cpu &c,unsigned destination,unsigned source) {
+    strip_math::store(destination,project(c,source).integer);
+}
+inline void projected(Cpu &c,unsigned side,unsigned source) {
     const auto at=slot(c,2+side);
-    st32(at,c.vu0.vf[6].w[0]&65535u);
-    st32(at+4,c.vu0.vf[6].w[1]&65535u);
-    st32(at+8,c.vu0.vf[6].w[2]&0xffffffu);
+    const auto point=strip_math::vector(source);
+    const auto value=effect_math::project(strip_math::matrix(c.r[29].w[0]+projector_at),point);
+    st32(at,value.integer[0]&65535u);
+    st32(at+4,value.integer[1]&65535u);
+    st32(at+8,value.integer[2]&0xffffffu);
+    strip_math::store(c.r[29].w[0]+positions_at+16*(2+side),point);
 }
 inline void complete_pair(Cpu &c) {
     authenticate();
@@ -79,6 +94,7 @@ inline void complete_pair(Cpu &c) {
     for(unsigned i=0;i<2;++i) {
         const auto to=slot(c,i),from=slot(c,2+i);
         for(unsigned word=0;word<vertex_words;++word)st32(to+4*word,ld32(from+4*word));
+        strip_math::store(c.r[29].w[0]+positions_at+16*i,strip_math::vector(c.r[29].w[0]+positions_at+16*(2+i)));
     }
 }
 [[noreturn]] inline void retired_continuation() {

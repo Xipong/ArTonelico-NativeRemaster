@@ -157,12 +157,14 @@ void compare(unsigned variation,unsigned resource=0) {
     const auto expected=emitted();const auto expected_calls=native_image_fixture::source_calls(calls);
     std::array<unsigned char,2084> saved_object;std::memcpy(saved_object.data(),PS2_RAM+object,saved_object.size());
     const auto expected_random=random_state;
-    auto b=seed(variation,true,resource);native(b,0x2f2944);
+    auto b=seed(variation,true,resource);const auto untouched_vector_state=b.vu0;native(b,0x2f2944);
     check(a.pc==returned && b.pc==returned && a.r[29].d[0]==b.r[29].d[0],"ribbon return ABI changed");
     for(unsigned i=16;i<24;++i)check(a.r[i].d[0]==b.r[i].d[0],"ribbon callee-saved register changed");
     check(a.r[30].d[0]==b.r[30].d[0] && a.r[31].d[0]==b.r[31].d[0],"ribbon saved return registers changed");
     check(a.fcr31==b.fcr31 && std::memcmp(a.f,b.f,sizeof a.f)==0,"ribbon FPU side effects changed");
-    check(std::memcmp(&a.vu0,&b.vu0,sizeof a.vu0)==0,"ribbon VU0 side effects changed");
+    // The author consumes no VU0 state and its caller reads no vector result.
+    // Native geometry must leave that unrelated architectural state alone.
+    check(std::memcmp(&untouched_vector_state,&b.vu0,sizeof b.vu0)==0,"native ribbon modified VU0 state");
     check(expected_random==random_state && expected_calls==calls,"ribbon CPU callbacks changed");
     check(std::memcmp(saved_object.data(),PS2_RAM+object,saved_object.size())==0,"ribbon animation state changed");
     same(expected);unchanged_output(variation);

@@ -1,4 +1,4 @@
-"""Publish the animated 2F2944 ribbon from its original CPU/VU0 source."""
+"""Own ribbon geometry natively while retaining the source animation scheduler."""
 from __future__ import annotations
 
 import re
@@ -15,13 +15,65 @@ def block(text):
 UNITS = ('unit_007C.cpp',)
 
 
+def native_geometry(text):
+    # These are complete mathematical regions, not rewritten instruction
+    # helpers. No architectural vector values escape the source author.
+    pattern=(r'    ld128\(\(c.r\[14\].w\[0\]\) & ~15u, c.vu0.vf\[4\]\);\n'
+             r'.*?    st128\(\(c.r\[12\].w\[0\] \+ 48u\) & ~15u, c.vu0.vf\[9\]\);\n')
+    text,count=re.subn(pattern,'    ps2::strip_math::compose(c.r[12].w[0],c.r[14].w[0],c.r[15].w[0]);\n',text,flags=re.S)
+    if count!=2:raise ValueError('ribbon matrix construction changed')
+    before=''.join(f'    ld128((c.r[15].w[0]{" + "+str(16*i)+"u" if i else ""}) & ~15u, c.vu0.vf[{20+i}]);\n' for i in range(4))
+    if text.count(before)!=1:raise ValueError('ribbon projector binding changed')
+    text=text.replace(before,'    ps2::ribbon_source::capture_projection(c,c.r[15].w[0]);\n')
+    pattern=(r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n'
+             r'    vu::mulabc4<0>\(c.vu0, 15u, 20u, c.vu0.vf\[4\].w\[0\]\);\n'
+             r'.*?    vu::ftoi4\(c.vu0, 3u, 6u, 5u, 0\);\n'
+             r'    (st128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[6\]\);|ps2::ribbon_source::projected\(c,([01])\);)\n')
+    def projection(m):
+        if m[4] is not None:return f'    ps2::ribbon_source::projected(c,{m[4]},{m[1]});\n'
+        return f'    ps2::ribbon_source::project_to(c,{m[3]},{m[1]});\n'
+    text,count=re.subn(pattern,projection,text,flags=re.S)
+    if count!=6:raise ValueError('ribbon projection count changed')
+    pattern=(r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n'
+             r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[5\]\);\n'
+             r'    vu::(add|sub)4<1>\(c.vu0, 14u, 4u, 4u, 5u\);\n'
+             r'    st128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n')
+    text,count=re.subn(pattern,lambda m:f'    ps2::strip_math::add3({m[4]},{m[1]},{m[2]},{str(m[3]=="sub").lower()});\n',text)
+    if count!=11:raise ValueError(f'ribbon edge construction changed: {count}')
+    pattern=(r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n'
+             r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[5\]\);\n'
+             r'    vu::opmula4<0>\(c.vu0, 4u, 5u\);\n'
+             r'    vu::opmsub4<0>\(c.vu0, 6u, 5u, 4u\);\n'
+             r'    vu::sub4<1>\(c.vu0, 1u, 6u, 6u, 6u\);\n'
+             r'    st128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[6\]\);\n')
+    text,count=re.subn(pattern,lambda m:f'    ps2::strip_math::cross3({m[3]},{m[1]},{m[2]});\n',text)
+    if count!=1:raise ValueError('ribbon normal construction changed')
+    pattern=(r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n'
+             r'    vu::mul4<0>\(c.vu0, 14u, 4u, 4u, 4u\);\n'
+             r'    vu::addbc4<0>\(c.vu0, 8u, 4u, 4u, c.vu0.vf\[4\].w\[1\]\);\n'
+             r'    vu::addbc4<1>\(c.vu0, 8u, 4u, 4u, c.vu0.vf\[4\].w\[2\]\);\n'
+             r'    vu::sqrt\(c.vu0, c.vu0.vf\[4\].w\[0\]\);\n'
+             r'    set32\(c.r\[8\], cfc2\(c, 22u\)\);\n')
+    text,count=re.subn(pattern,lambda m:f'    set32(c.r[8],ps2::strip_math::length3({m[1]}));\n',text)
+    if count!=5:raise ValueError(f'ribbon length construction changed: {count}')
+    pattern=(r'    ld128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n'
+             r'(    set32\(c.r\[8\], c.f\[(\d+)\]\);\n)'
+             r'    c.vu0.vf\[5\] = c.r\[8\];\n'
+             r'    vu::mulbc4<1>\(c.vu0, 14u, 4u, 4u, c.vu0.vf\[5\].w\[0\]\);\n'
+             r'    st128\(\(([^\n]+)\) & ~15u, c.vu0.vf\[4\]\);\n')
+    text,count=re.subn(pattern,lambda m:m[2]+f'    ps2::strip_math::scale3({m[4]},{m[1]},c.f[{m[3]}]);\n',text)
+    if count!=4:raise ValueError('ribbon edge length scaling changed')
+    if re.search(r'\bvu::|c\.vu0|\bcfc2\(',text):raise ValueError('ribbon retains architectural vector work')
+    return text
+
+
 def instrument_unit(name,text,elf):
     if name not in UNITS:return text
     require_retail_elf(elf)
     old=block(text)
     changed=old.replace('L_002F2944:\n','L_002F2944:\n    ps2::ribbon_source::enter(c);\n',1)
-    changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 832u',1)
-    changed=changed.replace('c.r[29].w[0] + 672u','c.r[29].w[0] + 832u',1)
+    changed=changed.replace('c.r[29].w[0] - 672u','c.r[29].w[0] - 960u',1)
+    changed=changed.replace('c.r[29].w[0] + 672u','c.r[29].w[0] + 960u',1)
     anchor='    c.r[4].d[0] = c.r[18].d[0] + 0ull;\n'
     changed=changed.replace(anchor,'    if(c.r[21].w[0]>=2u && c.r[21].w[0]<=4u)goto L_002F2ED4;\n'+anchor,1)
     start=changed.index('L_002F2ED4:\n')
@@ -54,6 +106,7 @@ def instrument_unit(name,text,elf):
     changed=changed.replace('set32(c.r[15], c.r[19].w[0] << 1);','')
     if '0x0010694Cu' in changed or 'c.r[18].w[0] + 48u' in changed:
         raise ValueError('ribbon retained an obsolete transport boundary')
+    changed=native_geometry(changed)
     before=re.findall(r'^(L_[0-9A-F]{8}):$',old,re.M)
     after=re.findall(r'^(L_[0-9A-F]{8}):$',changed,re.M)
     if sorted(before)!=sorted(after):raise ValueError('ribbon continuation set changed')
