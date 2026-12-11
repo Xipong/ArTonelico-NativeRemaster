@@ -1,3 +1,4 @@
+#include "at1_pointer_trace.hpp"
 // Color/depth ownership, snapshots and checkpoint surface import/export.
 #include "source.hpp"
 
@@ -1124,6 +1125,16 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
             source->ticket.packet_epoch==at1::hud_source::epoch.load(std::memory_order_acquire) &&
             (balloon || selected->pointer_roster.complete(*source)))
             selected->pointer_geometry=at1::presented_geometry::project(source,selected->id,selected->x_scale,balloon?side.dx:0);
+    }
+    if (::at1::pointer_trace::enabled()) {
+        const auto &proof=selected->pointer_author;
+        const auto &roster=selected->pointer_roster;
+        std::fprintf(stderr,"[at1-pointer-render] source=%llu bank=%llu allowed=%u author=%llu roster=%llu seen=%zu expected=%u refused=%u geometry=%llu\n",
+            static_cast<unsigned long long>(SC.source_frame),
+            static_cast<unsigned long long>(selected->id),unsigned(SC.selection_allows_pointer),
+            static_cast<unsigned long long>(proof?proof->ticket.identity.source:0),
+            static_cast<unsigned long long>(roster.source),roster.seen.count(),proof?proof->parts:0,
+            unsigned(roster.refused),static_cast<unsigned long long>(selected->pointer_geometry?selected->pointer_geometry->identity.source:0));
     }
     scene_seal_selection();
     LV.sealed_colors.push_back(owner);
