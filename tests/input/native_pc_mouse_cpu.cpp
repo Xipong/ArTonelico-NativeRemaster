@@ -8,15 +8,14 @@
 #include <thread>
 #include <tuple>
 #include <source_location>
-#ifdef AT1_PC_WHEEL_SDL
-#include "desktop_input.hpp"
-#endif
+#include "sdl_mouse_route.hpp"
 
 #include "../fixtures/ee_ram_only.hpp"
 namespace ps2 {
 std::uint64_t pc_frame=10;
 std::uint64_t frame_count(){return pc_frame;}
 std::uint64_t frames_run(){return pc_frame;}
+bool native_input_replaying(){return false;}
 }
 namespace {
 unsigned checks = 0, submissions = 0;
@@ -228,31 +227,59 @@ int main() {
         if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
         update();check(!page::host_take(request));
     }
-#ifdef AT1_PC_WHEEL_SDL
-    SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");check(SDL_Init(SDL_INIT_VIDEO)==0);
-    auto *window=SDL_CreateWindow("PC wheel test, no game",0,0,1280,896,0);check(window!=nullptr);
-    desktop_input::State state;state.bind(window);state.set_focus(true);
-    for(auto convention:{SDL_MOUSEWHEEL_NORMAL,SDL_MOUSEWHEEL_FLIPPED})for(int sign:{-1,1}){
-        state.publish_environment(false, true);
-        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-        draw();seal();const auto &r=page::pointer_shown.bounds[0];
-        SDL_Event e{};e.type=SDL_MOUSEWHEEL;e.wheel.windowID=SDL_GetWindowID(window);
-        e.wheel.mouseX=(r[0]+r[2])/pu;e.wheel.mouseY=(r[1]+r[3])/pu;
-        e.wheel.y=sign;e.wheel.direction=convention;
-        state.handle(e,true,false,ps2::pc_frame);state.handle(e,true,false,ps2::pc_frame);
-        const auto sample=state.sample(ps2::pc_frame);
-        check(!sample.test(keymap::kWheelUp) && !sample.test(keymap::kWheelDown));
-        update();check(page::host_take(request)&&request.command==page::Command::resolution);
-        check(request.step==(convention==SDL_MOUSEWHEEL_FLIPPED?-sign:sign));
-        check(page::host_complete(request,host,true));update();update();check(!page::host_take(request));
+    // Code-driven route: the actual SDL queue and host dispatcher deliver
+    // events to the same coordinator and native page consumer as the game.
+    // These are authored client positions, not centers read from a hit map.
+    {
+        mouse_route::Driver mouse(ps2::pc_frame,1280,960);
+        const auto boundary=[&]{co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));};
+        const auto fresh=[&]{boundary();draw();seal();};
+        const auto y=[](int source){return source*960/448;};
+        constexpr int x=792;
+        fresh();
+        mouse.motion(x,y(130));update();
+        check(page::read<std::uint16_t>(owner+b.selected_offset)==1 && !page::host_take(request));
+        mouse.button(x,y(92),true);mouse.button(x,y(92),true);
+        mouse.button(x,y(92),false);mouse.poll();update();
+        check(page::host_take(request)&&request.command==C::resolution&&request.step==1);
+        reply();update();check(!page::host_take(request));
+        check(mouse.game_events.empty()); // mapped Square/Back cannot leak
+
+        for(auto convention:{SDL_MOUSEWHEEL_NORMAL,SDL_MOUSEWHEEL_FLIPPED})for(int sign:{-1,1}){
+            fresh();mouse.wheel(x,y(92),sign,convention);update();
+            check(page::host_take(request)&&request.command==C::resolution);
+            check(request.step==(convention==SDL_MOUSEWHEEL_FLIPPED?-sign:sign));
+            reply();update();check(!page::host_take(request));
+        }
+        check(mouse.game_events.empty()); // mapped wheel buttons cannot leak
+
+        fresh();mouse.button(x,y(92),true,SDL_BUTTON_LEFT,mouse.id()+1);
+        mouse.button(x,y(92),false,SDL_BUTTON_LEFT,mouse.id()+1);mouse.poll();update();
+        check(!page::host_take(request));
+        // Focus loss after SDL delivery but before the game consumes it.
+        mouse.click(x,y(92));mouse.focus(false);mouse.focus(true);boundary();update();
+        check(!page::host_take(request));
+        fresh();mouse.click(x,y(92));update();
+        check(page::host_take(request)&&request.command==C::resolution);reply();
+
+        // Resize retires the queued old-frame click. A new picture restores
+        // actual clicking, with client pixels outside the 4:3 fit rejected.
+        fresh();mouse.click(x,y(92));mouse.resize(1280,720);boundary();update();
+        check(!page::host_take(request));
+        fresh();mouse.click(20,148);update();check(!page::host_take(request));
+        mouse.click(754,148);update();
+        check(page::host_take(request)&&request.command==C::resolution);reply();
+
+        host.widescreen=true;page::host_publish(host);mouse.publish(true);
+        fresh();mouse.click(780,148);update();
+        check(page::host_take(request)&&request.command==C::resolution);reply();
+        check(mouse.game_events.empty());
+        host.widescreen=false;page::host_publish(host);
+        std::cout<<"SDL mouse route PASS: hover, click, wheel, focus, resize, classic and wide native settings\n";
     }
-    // No native owner: existing user wheel bindings remain intact.
-    transport.clear();SDL_Event fallback{};fallback.type=SDL_MOUSEWHEEL;
-    fallback.wheel.windowID=SDL_GetWindowID(window);fallback.wheel.mouseX=500;fallback.wheel.mouseY=300;
-    fallback.wheel.y=1;state.handle(fallback,true,false,ps2::pc_frame);
-    check(state.sample(ps2::pc_frame).test(keymap::kWheelUp));
-    SDL_DestroyWindow(window);SDL_Quit();
-#endif
+    transport.publish_environment({true,true,false,1});
+    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+
     // A failed replacement leaves the displayed page and its action usable.
     // Source changes are checked separately below, before any guest action.
     draw();seal();
