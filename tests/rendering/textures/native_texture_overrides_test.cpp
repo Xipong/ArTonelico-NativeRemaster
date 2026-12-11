@@ -960,6 +960,45 @@ void background_pressure(const Path &root) {
     const auto second=await_image(c,f.b);
     check(second->blocks[0]==0x52,"unused prior scene blocked replacement recovery");bounded(c,payload);
 }
+void retry_io(const Path &root) {
+    using namespace std::chrono_literals;
+    Fixture f(root);
+    Consumer c;
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    const auto locale=f.ru/(f.ka+".dds");
+    std::filesystem::remove(locale);
+    SnapshotStatus status{};
+    for (unsigned i=0;i<8;++i) {
+        check(!c.snapshot_native(f.a.request,f.a.texture,&status) &&
+              status==SnapshotStatus::replacement_unavailable,"missing locale changed the selected layer");
+        c.publish_ready(0);
+    }
+    check(c.stats().io_errors==1 && !c.stats().bad_dds,"open failure was repeated per draw or cached as corruption");
+    c.publish_ready();
+    check(!selected(c,f.a) && c.stats().io_errors==2,"missing locale did not retry on demand");
+    save(locale,dds(0x71));
+    c.publish_ready();
+    check(!selected(c,f.a),"repeated I/O failure ignored its backoff");
+    c.publish_ready();
+    verify(c,f.a,0x71,OverrideLayer::localization);
+
+    c.configure(f.hd.string(),{},{},Consumer::UserHdLoading::background);
+    const auto hd=f.hd/(f.kb+".dds");
+    std::filesystem::remove(hd);
+    check(!selected(c,f.b),"unavailable HD texture was published");
+    const auto deadline=std::chrono::steady_clock::now()+3s;
+    while (!c.stats().io_errors && std::chrono::steady_clock::now()<deadline) {
+        c.publish_ready();
+        std::this_thread::sleep_for(1ms);
+    }
+    const auto original=c.snapshot_native(f.b.request,f.b.texture);
+    check(c.stats().io_errors==1 && original && original->source.layer==OverrideLayer::none,
+          "temporary optional HD failure displaced original artwork");
+    save(hd,dds(0x72));
+    const auto replacement=await_image(c,f.b);
+    check(replacement->blocks[0]==0x72 && !c.stats().bad_dds,"background I/O failure poisoned a valid key");
+}
+
 void corrupt(const Path &root) {
     Fixture f(root);Consumer c;
     save(f.ru/(f.ka+".dds"),Bytes{1,2,3});
@@ -1358,6 +1397,7 @@ int main(int argc,char **argv) {
         else if (mode=="payload-eviction") payload_eviction(root);
         else if (mode=="background") background(root);
         else if (mode=="background-pressure") background_pressure(root);
+        else if (mode=="retry-io") retry_io(root);
         else if (mode=="corrupt") corrupt(root);
         else if (mode=="pressure") pressure(root);
         else if (mode=="palette") palette(root);

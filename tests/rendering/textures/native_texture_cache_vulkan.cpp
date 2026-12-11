@@ -778,6 +778,20 @@ void alpha_bounds() {
     require(f.sample_replacement(hd,false)->alpha==hw::pc_material::AlphaRange::constant(96),
             "uncompressed replacement opacity should be proved with its upload");
 
+    for (unsigned selector=0;selector<8;++selector) {
+        auto image=std::make_shared<at1::hd::Image>();
+        image->width=image->height=4;
+        image->format=3;
+        std::uint64_t bits=selector%2 ? 0x1040 : 0x4010;
+        for (unsigned pixel=0;pixel<16;++pixel) bits|=std::uint64_t(selector)<<(16+3*pixel);
+        image->blocks=std::vector<std::uint32_t>{unsigned(bits),unsigned(bits>>32),0xf80007e0,0};
+        const auto color=at1::hd::decode_texel(*image,0,0);
+        const auto sampled=f.sample_replacement(image,true);
+        require(sampled->alpha==hw::pc_material::AlphaRange::constant(color>>24),
+                "uniform BC3 selector proof differs from texel alpha");
+        expect(f.gpu,sampled->texture,color);
+    }
+
     auto bc3 = std::make_shared<at1::hd::Image>();
     bc3->width = 7;
     bc3->height = 5;

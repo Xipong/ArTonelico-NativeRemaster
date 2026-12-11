@@ -110,7 +110,7 @@ struct Stats {
     // dds_read_bytes counts bytes returned to header/base-level consumers,
     // including partial failed reads; it is not an OS/physical disk I/O counter.
     std::uint64_t lookup = 0, hit = 0, load = 0, draw = 0, reject = 0,
-                  incoherent = 0, unsupported = 0, bad_dds = 0, evict = 0,
+                  incoherent = 0, unsupported = 0, bad_dds = 0, io_errors = 0, evict = 0,
                   cache_pressure = 0, over_budget = 0, dds_read_bytes = 0;
     // Completed serializations of an owned pixel region for an external filename.
     std::uint64_t streamed = 0, queue_full = 0, pixel_digest_scans = 0;
@@ -202,11 +202,13 @@ private:
         std::shared_ptr<Image> image;
         std::shared_ptr<Payload> payload;
         std::size_t user_index{}; // position in payload->users while attached
-        const std::string *key = nullptr;
+        const OverrideSource *source{};
         bool pending = false;
-        // Zero + no image is a persistent intake refusal; nonzero is transient
-        // pin pressure, retried when ownership permits admission, without I/O
-        // while pressure persists. Neither state certifies GPU residency.
+        // Only OS failures retry on a later publication. Invalid DDS and
+        // profiles remain refused until the directory is reconfigured.
+        unsigned retry_delay{};
+        std::uint64_t retry_frame{};
+        // Pin pressure is retried when residency permits admission.
         std::size_t waiting_for_bytes = 0;
         std::uint64_t waiting_payload_revision = 0;
         Cached() = default;
@@ -300,7 +302,10 @@ private:
     std::uint64_t frame_clock_ = 0, previous_frame_clock_ = 0;
     bool frame_requested_ = false; // empty Vblanks keep the last visible set
     OverrideResolver overrides_;
-    std::unordered_map<std::string,Cached> cache_;
+    // configure() joins the worker and retires all entries before replacing
+    // this immutable directory. Its selected records are stable cache keys.
+    std::unordered_map<const OverrideSource *,Cached> cache_;
+    std::uint64_t publication_{};
     PayloadIndex payloads_;
     // Recency belongs to the entire byte group. An access through any alias
     // refreshes every name. Permanently pinned startup groups never join.

@@ -55,6 +55,7 @@ class TextureOverrides(NativeTestCase):
     test_override_layers_preserve_payloads_and_metadata_within_budget = override('payload-layers')
     test_background_arrivals_reuse_pinned_payloads_at_full_budget = override('payload-background')
     test_payload_eviction_waits_for_every_alias_and_reloads_current_bytes = override('payload-eviction')
+    test_temporary_io_failure_retries_without_changing_layers = override('retry-io')
     test_corrupt_high_priority_replacement_never_falls_through = override('corrupt')
     test_pinned_cache_recovers_without_reconfigure = override('pressure')
     test_palette_identity_and_historical_clut_keep_layer_selection_exact = override('palette')
