@@ -340,20 +340,6 @@ struct CameraFrame {
     std::span<const CameraBinding> view() const noexcept {return std::span(bindings).first(count);}
 };
 
-struct ObjectValues : WorldPose {
-    struct UvMapping {
-        std::shared_ptr<const scene_source::WorldGeometry> geometry;
-        scene_source::ImageSource image;
-        std::optional<std::array<std::int32_t,4>> atlas_cell;
-        std::uint64_t surface{};
-        bool operator==(const UvMapping &) const=default;
-    } uv_mapping;
-    bool operator==(const ObjectValues &) const=default;
-    explicit ObjectValues(const WorldDraw &draw)
-        :WorldPose(draw),uv_mapping{draw.geometry,draw.image_source.object ? draw.image_source :
-            draw.material ? draw.material->image_source : scene_source::ImageSource{},draw.atlas_cell,
-            draw.material ? draw.material->surface_source : 0} {}
-};
 struct ObjectSegment {
     enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,fog=32,all=63};
     VisualTime begin,end;
@@ -400,10 +386,12 @@ struct ModelSegment final : ObjectSegment {
     }
 };
 struct ObjectChannels final : ObjectSegment {
-    ObjectValues from,to;
+    WorldPose from,to;
+    bool same_uv_mapping;
     std::optional<Motion> model_motion,billboard_motion,attachment_motion;
-    ObjectChannels(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut,unsigned selected)
-        :ObjectSegment(first,last,cut,selected),from(a),to(b) {
+    ObjectChannels(VisualTime first,const WorldPose &a,VisualTime last,const WorldPose &b,
+                   bool cut,unsigned selected,bool same_uv)
+        :ObjectSegment(first,last,cut,selected),from(a),to(b),same_uv_mapping(same_uv) {
         if((fields&model) && a.model!=b.model)model_motion.emplace(a.model,b.model);
         if((fields&placement) && a.billboard!=b.billboard)billboard_motion.emplace(a.billboard,b.billboard);
         if((fields&particle) && a.particle.camera_transform!=b.particle.camera_transform)
@@ -436,7 +424,7 @@ struct ObjectChannels final : ObjectSegment {
         }
         if(fields&appearance) {
         draw.tint=mix_tint(from.tint,to.tint,t);
-        const auto uv_phase=from.uv_mapping==to.uv_mapping ? t : continuous_phase(begin,end,time_ns,false);
+        const auto uv_phase=same_uv_mapping ? t : continuous_phase(begin,end,time_ns,false);
         draw.uv_transform=mix(from.uv_transform,to.uv_transform,uv_phase);
         }
         if(fields&fog)draw.fog=std::lerp(from.fog,to.fog,t);
@@ -474,7 +462,28 @@ private:
     CoefficientHistory<ObjectSegment> segments_;
 };
 class ObjectOwner {
-    std::optional<ObjectValues> last_,previous_;
+    // Only the publisher compares geometry identities. A sealed curve needs
+    // the UV continuity decision and the two poses, never a mesh lease.
+    struct UvMapping {
+        std::shared_ptr<const scene_source::WorldGeometry> geometry;
+        scene_source::ImageSource image;
+        std::optional<std::array<std::int32_t,4>> atlas_cell;
+        std::uint64_t surface{};
+        bool operator==(const UvMapping &) const=default;
+        explicit UvMapping(const WorldDraw &draw) noexcept
+            :geometry(draw.geometry),image(draw.image_source.object ? draw.image_source :
+                draw.material ? draw.material->image_source : scene_source::ImageSource{}),
+             atlas_cell(draw.atlas_cell),surface(draw.material ? draw.material->surface_source : 0) {}
+    };
+    struct Key {
+        WorldPose pose;
+        UvMapping uv;
+        bool matches(const WorldPose &value,const UvMapping &mapping) const noexcept {
+            return pose==value && uv==mapping;
+        }
+    };
+    std::array<std::optional<Key>,2> keys_;
+    unsigned latest_{};
     VisualTime time_{},previous_time_{};
     std::shared_ptr<const ObjectCurve> curve_;
     std::uint64_t serial_{};
@@ -482,45 +491,51 @@ class ObjectOwner {
 public:
     const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
                                                     std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
-        // A later author at the exact observation timestamp can replace that
-        // key several times. Pin the previous endpoint before its first edit.
-        if(observed_ && time==time_)previous_=last_;
+        // Advancing time seals the latest source key. Repeated edits at that
+        // time overwrite only the other slot, including after observe().
+        const bool advance=time!=time_;
+        const auto slot=advance || observed_ ? 1-latest_ : latest_;
+        const auto &last=keys_[latest_];
+        const auto &previous=keys_[1-slot];
+        const auto begin=advance ? time_ : previous_time_;
+        const bool discontinuity=cut || (!advance && cut_at_time_);
+        const WorldPose &pose=draw;
+        UvMapping mapping(draw);
+        const bool fog_only=fields==ObjectCurve::fog;
+        const bool unchanged=curve_ && fields==curve_->fields && time.epoch==time_.epoch && !cut &&
+            (fog_only ? pose.fog==last->pose.fog : last->matches(pose,mapping));
+        const bool reuse=unchanged && ((!advance && serial && serial==serial_) || stationary_ ||
+                                       (fog_only && time.time_ns>=time_.time_ns));
+        if(!reuse) {
+            const auto &from=previous ? previous->pose : pose;
+            const bool same_uv=!previous || previous->uv==mapping;
+            std::shared_ptr<const ObjectSegment> leaf;
+            if(fog_only)
+                leaf=std::make_shared<const FogSegment>(begin,from.fog,time,pose.fog,discontinuity);
+            else if(fields==ObjectCurve::model)
+                leaf=std::make_shared<const ModelSegment>(begin,from.model,time,pose.model,discontinuity);
+            else
+                leaf=std::make_shared<const ObjectChannels>(begin,from,time,pose,discontinuity,fields,same_uv);
+            curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
+            stationary_=same_uv && from==pose;
+        }
+        // Even a held fog curve needs the latest full source pose if this
+        // owner acquires another field next time. Commit only after allocation.
+        if(!reuse || fog_only)keys_[slot].emplace(pose,std::move(mapping));
+        else if(slot!=latest_)keys_[slot]=last;
+        latest_=slot;
+        previous_time_=begin;
+        time_=time;
+        serial_=serial;
+        cut_at_time_=discontinuity;
         observed_=false;
-        cut_at_time_=cut || (time==time_ && cut_at_time_);
-        ObjectValues value(draw);
-        // The particle owner publishes motion separately from projected fog.
-        // A moving particle cannot start a new fog curve on its own.
-        const bool same_owner=curve_ && fields==curve_->fields && time.epoch==time_.epoch && !cut;
-        const bool unchanged=same_owner && (fields==ObjectCurve::fog ? value.fog==last_->fog : value==*last_);
-        if(unchanged && time==time_ && serial && serial==serial_) {
-            if(fields==ObjectCurve::fog)last_=std::move(value);
-            return curve_;
-        }
-        if(time!=time_) {previous_=last_;previous_time_=time_;}
-        if(unchanged && (stationary_ || (fields==ObjectCurve::fog && time.time_ns>=time_.time_ns))) {
-            if(fields==ObjectCurve::fog)last_=std::move(value);
-            time_=time;serial_=serial;return curve_;
-        }
-        const auto &from=previous_ ? *previous_ : value;
-        stationary_=from==value;
-        std::shared_ptr<const ObjectSegment> leaf;
-        if(fields==ObjectCurve::fog)
-            leaf=std::make_shared<const FogSegment>(previous_time_,from.fog,time,value.fog,cut_at_time_);
-        else if(fields==ObjectCurve::model)
-            leaf=std::make_shared<const ModelSegment>(previous_time_,from.model,time,value.model,cut_at_time_);
-        else
-            leaf=std::make_shared<const ObjectChannels>(previous_time_,from,time,value,cut_at_time_,fields);
-        curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
-        last_=std::move(value);time_=time;serial_=serial;
         return curve_;
     }
-    void reset() noexcept {
-        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;observed_=false;cut_at_time_=false;curve_.reset();
-    }
+    void reset() noexcept { *this={}; }
     // A native owner has observed the same coefficients at this source time.
     // Advancing the observation requires neither a new curve nor resources.
     void observe(VisualTime time) noexcept {
-        if(!last_ || !ordered(time_,time))return;
+        if(!curve_ || !ordered(time_,time))return;
         previous_time_=time_;time_=time;stationary_=true;observed_=true;cut_at_time_=false;
     }
 };
