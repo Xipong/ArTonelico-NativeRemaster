@@ -3102,6 +3102,7 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_pc_depth_domain_pixels.inc"
 #include "../materials/native_pc_transition_pixels.inc"
 #include "../materials/native_world_program_admission.inc"
+#include "../materials/native_world_geometry_admission.inc"
 #if defined(CLOCK_THREAD_CPUTIME_ID)
 #include "visual_roster_bench.inc"
 #endif
@@ -3176,6 +3177,7 @@ constexpr PixelFixture pixel_fixtures[]{
     }},
     {"native-pc-transitions", hw::pc_transition_test::coverage_motion},
     {"native-world-program-admission", hw::pc_program_admission_test::pixels},
+    {"native-world-geometry-admission", hw::pc_geometry_admission_test::pixels},
     {"native-pc-translation", [] {
         hw::pc_translation_test::instance_motion();
         // Inspect the device while its final public owner is still live.

@@ -1,0 +1,246 @@
+// Geometry publication selects immutable CPU owners. Only actual raster and
+// sampled UV readers admit GPU ranges, including after author retirement.
+namespace pc_geometry_admission_test {
+using namespace pc_material_test;
+
+void no_geometry_work(const AdmissionWork &work,const char *reason) {
+    for(const auto label:{"world geometry page","world topology indices"}) {
+        const auto value=work.buffer(label);
+        need(!value.allocations && !value.flush_bytes && !value.upload_bytes,reason);
+    }
+}
+
+std::shared_ptr<scene_source::WorldGeometry> ordered_geometry(
+        const scene_source::WorldGeometry &source,float normal_weight) {
+    auto geometry=std::make_shared<scene_source::WorldGeometry>(source);
+    using View=scene_source::WorldGeometry::VertexView;
+    auto table=std::make_shared<View::Table>();
+    for(unsigned i=0;i<source.count;++i)table->push_back(source.vertex(i));
+    const auto count=source.count;
+    auto order=std::make_shared<scene_source::DeferredIndexOrder>(count,[count] {
+        scene_source::DeferredIndexOrder::Order result(count);
+        std::iota(result.begin(),result.end(),0u);
+        return result;
+    });
+    geometry->vertex_view=std::make_shared<View>(table,true,0,count,false,nullptr,nullptr,order);
+    geometry->vertices.clear();
+    geometry->normal_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(
+        std::vector<scene_source::WorldNormalPrefix>(count,{0.f,{normal_weight,0,0,0}}));
+    return geometry;
+}
+
+Recipe skinned(Layer layer,unsigned format,unsigned resource) {
+    auto item=pc_program_admission_test::modeled(layer,format,resource);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+    for(auto &vertex:geometry->vertices) {
+        vertex.local[3]=.5f;vertex.normal={1,0,0,0};vertex.q=vertex.uv_w=0;
+    }
+    item.source.geometry=ordered_geometry(*geometry,1.f);
+    auto model=std::make_shared<scene_source::WorldModelState>(*item.source.program);
+    model->program=5;model->normal={};
+    model->lights[0]={1,0,0,0};model->light_color[0]={1,1,1,0};
+    auto skin=std::make_shared<scene_source::WorldSkin>();
+    skin->matrices[0]=identity;model->skin=std::move(skin);
+    item.source.program=std::move(model);
+    return item;
+}
+
+std::size_t packed_bytes(const scene_source::WorldGeometry &geometry,bool normals=false) {
+    const WorldMeshPack mesh(geometry);
+    const WorldSkinPrefixPack prefix(geometry,mesh.traits.source_count);
+    return 4*(mesh.size()+(normals ? prefix.size() : 0));
+}
+
+void invisible_and_first_visible() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=7;leaf.w=24;leaf.z=200;leaf.color=0x80624b35u;
+        leaf.alpha_test=true;leaf.alpha_fail=0;leaf.reference=64;
+        auto item=pc_program_admission_test::modeled(leaf,format,0x47454f01);
+        item.source.tint=0x20808080u;
+        AdmissionWork work;AdmissionMeasure measure(work);
+        const auto hidden=queue(item);
+        need(!hidden->mesh->storage && !hidden->mesh->indices,
+             "publication retains numerical mesh metadata without GPU geometry");
+        no_geometry_work(work,"source publication performs no geometry or topology work");
+        auto recording=encode();
+        oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),{},format,
+               "all-fail geometry preserves the submitted background");
+        no_geometry_work(work,"zero-pass material never admits its mesh");
+
+        item.source.tint=0x80808080u;item.source.model[3][0]=256.f;
+        ++item.source.frame;++item.source.source.camera.sample;
+        const auto outside=queue(item);
+        recording=encode();
+        oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),{},format,
+               "offscreen model preserves color and depth");
+        need(outside->mesh==hidden->mesh && !outside->mesh->storage,
+             "later culled pose shares the still-unpublished mesh");
+        no_geometry_work(work,"offscreen geometry performs no GPU admission");
+
+        item.source.model=identity;++item.source.frame;++item.source.source.camera.sample;
+        const auto visible=queue(item);
+        recording=encode();
+        oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),std::span(&leaf,1),format,
+               "first visible pose reads the original immutable geometry");
+        const auto bytes=packed_bytes(*item.source.geometry);
+        need(visible->mesh==hidden->mesh && visible->mesh->storage && visible->mesh->indices &&
+             work.buffer("world geometry page").upload_bytes==bytes &&
+             work.buffer("world geometry page").uploads==1,
+             "first raster consumer uploads exactly one packed mesh");
+        const auto topology=work.buffer("world topology indices");
+        need(topology.allocations==1 && topology.flush_bytes==4*std::bit_ceil(visible->mesh->count),
+             "first raster consumer admits one topology stream");
+        item.source.model[3][0]=5.f;++item.source.frame;++item.source.source.camera.sample;
+        queue(item);recording=encode();
+        auto moved=leaf;moved.x+=5.f;
+        oracle(read(recording,SC.target().gen->color,SC.target().gen->depth),std::span(&moved,1),format,
+               "shared geometry follows the later pose");
+        need(work.buffer("world geometry page").upload_bytes==bytes &&
+             work.buffer("world topology indices").flush_bytes==topology.flush_bytes,
+             "later visible source performs no duplicate mesh or topology upload");
+        std::printf("World geometry admission: format=%u publication_bytes=0 rejected_bytes=0 first_mesh_bytes=%zu repeat_bytes=0\n",format,bytes);
+    }
+}
+
+void retained_and_cancelled() {
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=5;leaf.w=24;leaf.z=180;leaf.color=0x80604820u;
+        auto item=skinned(leaf,format,0x47454f02);
+        const auto staging=make_gen(width,height,width,height);
+        LOp opening{};opening.picture_layout=0x47454f02;
+        opening.motion_clear=std::array<std::uint8_t,4>{
+            background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
+        motion_begin_native(*staging,opening);
+        auto older=*staging->motion->native,aliased=older,newer=older;
+        const auto first=queue(item);older.actions.emplace_back(OwnedScene::World{first});
+        auto other_normals=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        other_normals->normal_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(
+            std::vector<scene_source::WorldNormalPrefix>(other_normals->count,{0.f,{.25f,0,0,0}}));
+        ++other_normals->revision;item.source.geometry=std::move(other_normals);
+        ++item.source.frame;++item.source.source.camera.sample;
+        const auto second=queue(item);aliased.actions.emplace_back(OwnedScene::World{second});
+        auto shifted=leaf;shifted.x+=12.f;
+        auto replacement=skinned(shifted,format,unsigned(item.source.resource));
+        replacement.source.frame=3;replacement.source.source.camera.sample=3;
+        const auto third=queue(replacement);newer.actions.emplace_back(OwnedScene::World{third});
+        need(first->mesh==second->mesh && first->mesh!=third->mesh &&
+             first->source.object.geometry!=second->source.object.geometry &&
+             first->skin_prefix!=second->skin_prefix,
+             "ordered vertex-equivalent sources share a mesh but select their own normal histories");
+        const auto first_bytes=packed_bytes(*first->source.object.geometry,true);
+        const auto prefix_bytes=first_bytes-packed_bytes(*first->source.object.geometry);
+        need(!first->mesh->storage && !third->mesh->storage &&
+             !first->skin_prefix->storage && !second->skin_prefix->storage,
+             "retained CPU geometry and normal selections remain unallocated before a reader");
+        scene_world_retire_range(unsigned(item.source.resource),1);
+        item.source.geometry.reset();item.source.program.reset();
+        replacement.source.geometry.reset();replacement.source.program.reset();
+        const auto target=::at1::vulkan_scene::VisualTarget::retain(
+            {opening.picture_layout,width,height},staging->id,staging->color,staging->depth,0xffffffu);
+        need(bool(target),"retain geometry admission output");
+        const auto initial=at1VkBeginEncoding(g_device);clear(initial,*staging);
+        const auto untouched=read(initial,target->color(),target->depth());
+
+        AdmissionWork work;AdmissionMeasure measure(work);
+        ::at1::vulkan::UploadStream private_uploads(g_device);
+        const auto cancelled=at1VkBeginDeferredEncoding(g_device);
+        need(cancelled && at1VkEncoderSealPendingUploads(cancelled),"seal source uploads before cancelled geometry reader");
+        {
+            auto uploads=private_uploads.record(cancelled);
+            need(older.record_at(0,cancelled,*target),"record first geometry admission on a private visual stream");
+            uploads.seal();
+        }
+        at1VkEncoderRelease(cancelled);
+        need(work.buffer("world geometry page").upload_bytes==first_bytes &&
+             work.buffer("world geometry page").uploads==1,
+             "cancelled first consumer batches its mesh and normal prefix into one page upload");
+        need(read(at1VkBeginEncoding(g_device),target->color(),target->depth())==untouched,
+             "cancelled geometry consumer writes no output");
+        const auto render=[&](const OwnedScene &scene,const Layer &expected) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(scene.record(0,encoder,*target,staging.get()),"record retired geometry on the physical default stream");
+            oracle(read(encoder,target->color(),target->depth()),std::span(&expected,1),format,
+                   "retained mesh and selected normal history preserve exact pixels after cancellation");
+        };
+        render(older,leaf);
+        need(work.buffer("world geometry page").upload_bytes==first_bytes,
+             "physical reader reuses geometry admitted by cancelled visual work");
+        auto dimmed=leaf;dimmed.color=0x803c2d14u; // (0.5 + 0.5*0.25) times authored RGB
+        render(aliased,dimmed);
+        need(work.buffer("world geometry page").upload_bytes==first_bytes+prefix_bytes,
+             "vertex-equivalent source admits only its distinct selected normal prefix");
+        render(newer,shifted);render(older,leaf);render(aliased,dimmed);
+        need(work.buffer("world geometry page").upload_bytes==2*first_bytes+prefix_bytes &&
+             work.buffer("world geometry page").uploads==3,
+             "retained old and replacement geometry upload each selected range only once");
+        std::printf("World retained geometry: format=%u private_cancel_bytes=%zu physical_repeat_bytes=0 alias_prefix_bytes=%zu replacement_bytes=%zu\n",
+                    format,first_bytes,prefix_bytes,first_bytes);
+    }
+}
+
+void uv_without_raster() {
+    initialize(PSMCT32);
+    Layer leaf;leaf.color=0x80604820u;
+    auto item=skinned(leaf,PSMCT32,0x47454f03);
+    struct Pose final : scene_source::WorldAnimation {
+        bool sample(std::int64_t,unsigned,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
+            world=identity;world[3][0]=3.f;normal={};return true;
+        }
+    };
+    auto first=std::make_shared<scene_source::WorldUvExpression>();
+    first->kind=scene_source::WorldUvExpression::Kind::color;first->frame=1;
+    first->resource=item.source.resource;first->lifetime=item.source.lifetime;
+    first->geometry=item.source.geometry;first->program=item.source.program;
+    first->model=identity;first->camera=item.source.source.camera;first->animation=std::make_shared<Pose>();
+    auto second=std::make_shared<scene_source::WorldUvExpression>(*first);
+    auto geometry=std::make_shared<scene_source::WorldGeometry>(*first->geometry);
+    geometry->normal_plan=scene_source::WorldNormalPrefixPlan::explicit_rows(
+        std::vector<scene_source::WorldNormalPrefix>(geometry->count,{0.f,{.25f,0,0,0}}));
+    second->geometry=std::move(geometry);
+    const std::array values{std::make_shared<scene_source::WorldUvValue>(first,1),
+                            std::make_shared<scene_source::WorldUvValue>(second,1)};
+    AdmissionWork work;AdmissionMeasure measure(work);
+    for(const auto &value:values)resolve_world_uv_value(value);
+    no_geometry_work(work,"authored UV endpoints need no geometry residency");
+    const vulkan_test::Readback readback(g_device,16);
+    const auto encoder=at1VkBeginDeferredEncoding(g_device);
+    need(encoder && at1VkEncoderSealPendingUploads(encoder),"seal source UV values before visual compute");
+    WorldUvSamples samples;
+    {
+        // The scene recorder keeps one geometry reader scope across all of
+        // its UV and raster consumers. Nested UV evaluation must preserve it.
+        WorldGeometryReads geometry_reads(encoder);
+        for(unsigned i=0;i<values.size();++i) {
+            const auto sampled=sample_world_uv_value(encoder,values[i],1,samples,{});
+            need(sampled && sampled!=retained_world_uv_value(values[i]),"changed UV animation executes the real compute consumer");
+            at1VkEncoderCopyBufferToBuffer(encoder,sampled->value.slice.buffer,sampled->value.slice.offset,
+                                          readback.get(),i*8,8);
+        }
+        geometry_reads.finish();
+    }
+    const auto mesh_bytes=packed_bytes(*first->geometry);
+    const auto prefix_bytes=packed_bytes(*first->geometry,true)-mesh_bytes;
+    need(work.buffer("world geometry page").upload_bytes==mesh_bytes+2*prefix_bytes &&
+         work.buffer("world geometry page").uploads==1,
+         "UV-only sources batch shared geometry and distinct normal prefixes into one page upload");
+    const auto topology=work.buffer("world topology indices");
+    need(!topology.allocations && !topology.flush_bytes && !topology.upload_bytes,
+         "UV-only readers allocate no raster topology stream");
+    submit(encoder);
+    std::array<unsigned,4> observed{};
+    need(readback.read(sizeof observed,observed.data(),last_submission),"read sampled UV color words");
+    need(observed==std::array<unsigned,4>{32,72,20,45},
+         "UV compute uses each expression's selected normal history despite a shared mesh source");
+    std::printf("World UV-only geometry: mesh_bytes=%zu selected_prefix_bytes=%zu topology_bytes=0 color_words=32,72,20,45\n",
+                mesh_bytes,2*prefix_bytes);
+}
+
+void pixels() {
+    invisible_and_first_visible();
+    retained_and_cancelled();
+    uv_without_raster();
+    std::puts("PASS lazy World geometry: empty consumers, retained source revisions, private cancellation and UV-only normal selections preserve actual GPU output.");
+}
+} // namespace pc_geometry_admission_test
