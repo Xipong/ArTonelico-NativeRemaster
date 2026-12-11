@@ -60,9 +60,7 @@ using namespace ps2;
 // This source-geometry fixture has no loaded native text overlay. Keep the
 // current guard in the emitted slice and exercise its inactive continuation.
 namespace ps2::at1_text {
-bool observe(Cpu &,std::uint32_t pc) {
- if(pc!=0x1401e0)throw std::runtime_error("unexpected text guard");return false;
-}
+bool fit_dialogue_balloon(Cpu &) {return false;}
 }
 void native5(Cpu&,std::uint32_t,std::uint32_t);
 void native6(Cpu&,std::uint32_t,std::uint32_t);
@@ -137,9 +135,9 @@ void unit_0001(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unexp
 
 
 TEXT_AUXILIARY_PINS = {
-    '0006': '940eb5b431238624181d2ab3bac34b643b38fd1a474b9cd58eb9a223fa06cb63',
+    '0006': '1a60f117ff526bd00e34d2d9f9d580bd4fb5ca294ded59f2799dfe68246368d2',
     '0007': '6a42f9f9c206a73db10d302a24e70ab19ee553dd023444a0017cd3f0ad514dcc',
-    '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
+    '000F': '15586b873c1b12d4d7515cb0ae7996483cf4994493f41cc221d6788e951607a8',
 }
 RAW_AUXILIARY_PINS = {'0010': '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61'}
 

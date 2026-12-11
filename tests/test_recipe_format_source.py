@@ -28,9 +28,9 @@ GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED'
 RECIPE = private_path('localization/ru-campaign/candidates/ui-recipe-messages.json', 'AT1_RECIPE_CANDIDATE')
 PIN = {
     '0005': '9a2848145c3ce5a766ab0fc6b18d6bd14f182d6f7cb443402f7e7c10e92e25f4',
-    '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
-    '000C': '2b998140d4d3a91928c6cd25d1731558f7feaa15f116411f0733ab5b2d60cd68',
-    '0022': 'a764467ae2c984cc1df9c307f988659a8adb01e2fabd93575d1dd4673d8b0b88',
+    '000F': '15586b873c1b12d4d7515cb0ae7996483cf4994493f41cc221d6788e951607a8',
+    '000C': '172da3402d897b22691490a193d43bf106cb3dcefda70a4ab70ed78eddc54e23',
+    '0022': 'c14c569f8649191b96e8641aa62e1b51cbaa2afe6dc6169a9a0eff02ec907660',
     '0006': '940eb5b431238624181d2ab3bac34b643b38fd1a474b9cd58eb9a223fa06cb63',
     '0087': '3e33041dc3e4d3ce27f19eb441a98eff2ad684684c156624373ba3ffffaba729',
     '0085': '27e2c5530d7bb64f4bb935f5d6efd2036dd74a4a168ae4348668e73b4918ff9e',
@@ -237,21 +237,9 @@ def main():
     cxx = os.environ.get('CXX') or shutil.which('clang++')
     assert cxx, 'Clang C++20 required for original AOT musttail'
     exe = out / 'recipe-format'
-    ui_fixture = out/'recipe_ui_fixture.cpp'
-    ui_fixture.write_text('''#include "ui/text/internal.hpp"
-namespace ps2::at1_ui_text {
-bool setup_recipe_fixture(const std::filesystem::path &pkg,const std::filesystem::path &elf,std::string &why) {
-    at1_text::NativeFontConfig font{};
-    if(!configure(pkg,elf,at1_text::Mode::present,font,why))return false;
-    detail::state.proportional=true; // Linux witness supplies metrics to Core, not through GDI.
-    return true;
-}
-bool recipe_pending_fixture() {return detail::state.recipe.owner!=0;}
-}
-''')
     core_sources = ('at1_font_raster.cpp','at1_name_text.cpp','at1_story_controls.cpp')
     subprocess.run([cxx, '-std=c++20', '-O0', '-ferror-limit=4', '-I'+str(GENERATED), '-I'+str(out),
-                    '-I'+str(PROJECT/'upstream/runtime/runtime/include'), '-I'+str(PROJECT/'native'), str(fixture), str(stubs), str(ui_fixture),
+                    '-I'+str(PROJECT/'upstream/runtime/runtime/include'), '-I'+str(PROJECT/'native'), str(fixture), str(stubs),
                     *(str(PROJECT/'native'/s) for s in core_sources), *ui_text_sources(PROJECT),
                     *(str(GENERATED/f'unit_{u}.cpp') for u in formatter_units), '-o', str(exe)], check=True)
     subprocess.run([str(exe), str(ELF), str(package_path)], check=True)

@@ -15,7 +15,7 @@ from aot_stage import sha
 from native_compilation_fixture import compilation
 
 PINS = {
-    '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
+    '000F': '15586b873c1b12d4d7515cb0ae7996483cf4994493f41cc221d6788e951607a8',
     '0010': '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61',
 }
 SPANS = {
