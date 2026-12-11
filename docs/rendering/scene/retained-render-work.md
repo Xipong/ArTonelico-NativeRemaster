@@ -55,6 +55,22 @@ Tile bounds и bilinear support строятся по запросу прост�
 альфой: перекраска RGB при том же наборе сохраняет плоскость покрытия.
 Неполная палитра, другой crop или другие pixels требуют нового доказательства.
 
+Преобразованные palette programs теперь разделяются разными image/crop.
+Ключ проверяет канонического владельца цветов, bank и эффективные CT16
+TEXA/AEM operands. Raw palettes не получают новых программ из-за неиспользуемых
+TEXA. Удерживаются канонические цвета, а не логическая публикация CLUT.
+
+Подготовленный, но ещё не sampled `DecodedTexture` имеет отдельный CPU owner.
+Лимит 8 MiB учитывает source capacity, palette и максимальные будущие
+tile/support/chart данные. Допуск требует повторного использования всех
+source/palette programs либо ещё живого полного результата. Поток первых
+обращений остаётся слабым и не вытесняет полезные CPU recipes.
+Перед expansion или GPU allocation CPU-удержание снимается. Начавший sampling
+объект не возвращается в CPU cache, в том числе после отказа upload; внешний
+владелец может повторить upload без новой expansion. Retirement source/mips/CLUT
+проверяется существующим ограниченным обходом. Replacement recipes сохраняют
+прежнее владение: их наблюдаемый borrowed payload пока не отделён от результата.
+
 Cache hold и lease сцены учитываются раздельно. Вытеснение снимает cache hold;
 последний читатель определяет освобождение. Переиспользование GPU storage
 требует полного retirement, включая descriptor, pending и submitted owners.
@@ -126,6 +142,8 @@ Device индексирует живые объявления слабыми с�
 | Texture selections | 32 набора по 4 записи, всего 128; зависимости и Texture слабые |
 | Pixel history Registry | До 16 MiB и 1024 записей; точное сравнение после хеша |
 | Pixel programs | 32 MiB cache hold; charge заранее включает возможные tile sets; большие живые leases допустимы отдельно |
+| Palette programs | 256 KiB на данные и фиксированный индекс; общий canonical palette консервативно начисляется каждому bank |
+| CPU texture recipes | 8 MiB отдельного charge, включая разделяемые source capacities и возможные lazy metadata; это не измерение RSS |
 | Decoded GPU textures | Cache hold 96 MiB, либо 256 MiB для discrete adapter; live leases могут пережить вытеснение |
 | HD selections и memo | 64 выбранных override; по 2048 записей в native memo и pixel-digest memo |
 | Боевые atlas | Три alias lease на текущий каталог; отзыв допуска освобождает таблицу |
@@ -149,7 +167,7 @@ Alpha, TEXA/AEM, palette coverage, scissor, mip, depth/blend и color masks
 |---|---|
 | Material compiler | `compiled`, `reused`, `operand_groups`: допуски и реально обновлённые группы operands |
 | TextureViews | `requests`, `reused`, `resolved`, `source_reads`, `palette_builds` |
-| TextureDecoder | `scanned_texels`, `expanded_texels`, `programs`, `program_hits`, `support_texels`, `support_planes`, `support_hits`, `retained_program_bytes` |
+| TextureDecoder | `scanned_texels`, `expanded_texels`, `programs`, `program_hits`, `support_texels`, `support_planes`, `support_hits`, `retained_program_bytes`; palette entries/programs/hits/bytes; recipes/hits/bytes/evictions/retirements |
 | HD | `[native-hd] source_observations`, `source_acquisitions`, `source_shape_filtered`, `pixel_digest_scans` |
 | Battle sources | `SourceBindings::Work`: `requests`, `publications`, `catalog_scans`, `asset_checks`, `reused` |
 | Room visibility | `sample_work()`: `requests`, `reused`, `materialized`; попадание не строит массив и не обходит дерево |
@@ -212,11 +230,66 @@ Baseline компилируется с заголовком `at1_room_visibility
 кандидата; эти данные не подтверждают ускорение самого холодного обхода.
 Проверка lifecycle отдельно включает 8193 обращения с одной компиляцией,
 смену viewport/origin/scale, нехватку памяти, вытеснение и concurrent readers.
+Сквозной `test_persistent_qmap_sources` также прошёл на исходном retail AOT
+под ASan/UBSan: пять форматов, callbacks/checkpoints, 20 capture policies,
+40 display aliases, повторная камера, изменённая геометрия и lifetime.
 
 Для боевых подписей fixture выполняет 86 016 повторных обращений через
 production entry point и сравнивает каждый результат с прежним поиском.
 Baseline выполняет 1 892 352 проверок asset; после допуска новой таблицы
 повторные обращения выполняют ноль проверок asset и ноль проходов каталога.
+
+## Измерение CPU-подготовки текстур
+
+[Стенд](../../../tests/rendering/textures/native_texture_prepare_bench.cpp)
+скомпилирован одним и тем же исходником против `c3913495` и CPU recipe owner
+из этого PR. Измеренные production headers и benchmark source побайтово
+совпадают с интегрированными в ветку.
+[CSV](texture-preparation-benchmark.csv) содержит все 24 строки: четыре
+сценария, три раунда, чередование baseline/candidate. Компилятор GCC 14.2.0,
+флаги `-std=c++20 -O2 -Wall -Wextra -Werror -pthread -ffunction-sections
+-fdata-sections -Wl,--gc-sections`. Измеряется process CPU time; создание входов
+и финальный teardown исключены. SDK нужен только для API symbols, Vulkan
+device не создаётся и GPU-работы нет.
+
+В каждом прогоне 64 неизменяемых indexed images 16×16, CT16-палитры из
+настоящего `Registry::intern_palette`, TEXA `0x8010` и 262 144 `prepare()`.
+
+| Сценарий | Baseline, медиана ms | Retained, медиана ms |
+|---|---:|---:|
+| Предыдущий кадр освобождён до следующей подготовки | 389.527 | 16.799 |
+| Цикл 32 палитр | 414.709 | 330.373 |
+| Холодный поток 4096 палитр | 466.428 | 472.357 |
+| Предыдущие draw ещё живы | 17.367 | 15.716 |
+
+Для повторяющихся кадров число allocations уменьшилось с 1 048 705 до 514,
+суммарный объём выделений с 635 458 696 до 200 912 bytes. Построено 64 source
+programs и 128 recipes; последующие 262 016 обращений используют CPU owner.
+Палитра преобразована один раз, 256 entries. Это устранение повторного
+создания после frame handoff; сами source texels уже сканировались один раз
+и в baseline данного дополнительного сравнения.
+
+32-палитровый набор превышает консервативный бюджет recipes, поэтому там
+сохраняется их пересборка; выигрыш даёт общий palette program. У холодного
+потока allocations не изменились, recipe retention и evictions равны нулю.
+Объём выделений увеличился на 2.64% из-за metadata. Его время колебалось
+392–756 ms у baseline и 433–484 ms у кандидата; устойчивого холодного ускорения
+нет, а разница медиан не является точной оценкой overhead. Эти компонентные
+CPU-замеры не определяют FPS игры или длительность входа в бой.
+
+## Уведомления об изменениях игровой памяти
+
+Два native writer обходили общий механизм отзыва source proofs. Text layout
+теперь публикует только изменённые width/height/summary spans после полного
+budget preflight; Save/Load artwork публикует изменённые RGB bytes после
+прежних stock guards, сохраняя alpha и deferred ownership. Refusal и no-op
+не отзывают результаты. Проверка text reducer против оригинального AOT прошла
+на 884 случаях, 264 native reductions и 5657 checks под ASan/UBSan.
+
+Save fixture проверяет canonical writer, точные пересечения source subscriptions,
+отказ `draw_source` и deferred isolation. Успешный полный `draw_source` с
+аутентифицированным stock background локально не запускался: вход не предоставлен.
+Опциональный `AT1_SAVE_BG_RGB` использует неизменённые production hashes.
 
 ## Воспроизводимые проверки
 
@@ -271,6 +344,8 @@ AT1_UI_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 CXX=g++ python3 -m pytest -q \
 |---|---|
 | Vulkan declarations/bindings/state | 17 тестов прошли; выборка включает baseline Vulkan 1.3, inline 1.4, переходы и worker replay |
 | Объединённые GPU texture/present fixtures | 15 тестов прошли на собранном backend, ASan/UBSan с `detect_leaks=0` |
+| Дополнительный palette/CPU recipe owner | Финальные 17 Vulkan cache cases и 5 CPU program cases прошли с ASan/UBSan; promotion, отказ/retry, retirement и budget pressure включены |
+| Room + authored writers | Room lifetime/retry/concurrency, исходный Qmap AOT, text reducer AOT и save RGB writer прошли; stock draw_source success требует частного входа |
 | Material + HUD, итоговый прогон | 4 теста прошли |
 | Начальный core-прогон | 7 прошли, 5 завершились ошибкой LeakSanitizer под ptrace; те же 5 binaries прошли с `detect_leaks=0` |
 | Пакет ресурсов | `native slice archive transform receipt mismatch: audio` воспроизведён и на неизменённом `ac5eaaa8`; это существующий отказ package gate |
