@@ -460,8 +460,9 @@ void native_surface_capture_pixels() {
             const auto bank=turn.resources->colors[turn.draw_bank].value;
             const auto pixels=tick==16 ? changed : backdrop;
             gpu::upload_surface_pixels(bank,logical_w,logical_h,pixels,true,{});
-            gpu::wait_idle();
             const auto physical=hw::scene_read_surface(bank);
+            // Admitting all planes can enqueue Z independently of the RGB upload.
+            gpu::wait_idle();
             need(physical && (read_sample(physical.color.color,width/2,height/2)&0xffffffu)==pixels->front(),
                  "backdrop reused pixels from a previous immutable image");
             const auto z=tick==13 ? 0x4321u : 0u;

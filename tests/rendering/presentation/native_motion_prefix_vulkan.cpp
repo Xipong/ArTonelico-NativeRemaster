@@ -52,6 +52,13 @@ std::uint64_t interlock_storage_draws{};
 std::uint64_t sprite_interlock_draws{};
 At1VkTexture observed_sprite_storage_target{};
 unsigned sprite_storage_passes{},sprite_storage_attachment_passes{};
+At1VkEncoder rejected_source_clear{};
+At1VkTexture rejected_source_clear_attachment{};
+At1VkTexture rejected_source_clear_integer{};
+unsigned rejected_source_clear_count{};
+At1VkEncoder rejected_source_rgb{};
+At1VkTexture rejected_source_rgb_attachment{};
+unsigned rejected_source_rgb_count{};
 bool pc_track_materials{};
 bool check_unlit_triangles{},reference_unlit_triangles{};
 std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
@@ -334,6 +341,54 @@ static void staged_source_during_visual_submit() {
     const auto pages=owner.initialize(0xade000,1,{w,h,ColorFormat::rgb8,DepthFormat::unsigned16},{w,h,true,false});
     publish_display(owner.turn(0,{true,0x80442810u,0},true));
     wait_idle();
+    // A native capture can report a failed source recording and continue the
+    // ordered stream. Its encoder must stay locally owned until queue handoff.
+    {
+        using namespace hw::live;
+        constexpr unsigned rw=32,rh=16;
+        auto bank=make_gen(rw,rh,rw,rh);
+        auto ink=std::make_shared<HeldCanvasInk>();
+        ink->preserve_alpha=true;
+        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        desc.size={1,1,1};desc.format=At1VkTextureFormat_RGBA8Unorm;
+        desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        ink->texture=at1VkDeviceCreateTexture(g_device,&desc);
+        need(ink->texture,"allocate failing source Canvas ink");
+        auto scene=std::make_shared<OwnedScene>();
+        scene->device=g_device;scene->width=scene->logical_w=rw;
+        scene->height=scene->logical_h=rh;scene->projection=1.f;
+        scene->clear={21,39,57,93};scene->continuity=scene->layout_generation=1;
+        scene->actions.emplace_back(OwnedScene::Canvas{ink,{0,0,rw,rh},
+            {at1::native_ui::VisualProducer::dialogue,0xade100,0}});
+        scene->prepare_source();
+        At1VkResourceCounts before{},after{};
+        at1VkGetResourceCounts(g_device,&before);
+        const auto submits=g_submits;
+        const auto unavailable=std::exchange(hw::g_gpu.canvas_replay,nullptr);
+        std::size_t failures=0;
+        // The SDK counts pooled native allocations, including idle recorders.
+        // More failures than that existing pool expose a missing C-handle release.
+        for(std::size_t attempt=0;attempt<=before.encoders;++attempt) {
+            bank->defer_visual(scene);
+            hw::queue_visual_read(*bank);
+            try { submit_until(PresentationClock::time_point::max()); }
+            catch(const std::runtime_error &error) {
+                failures+=std::string_view(error.what()).find("retained Canvas ink")!=std::string_view::npos;
+            }
+            // Discard the failed tape explicitly; this does not assert
+            // transactional rollback of the source cursor or sampled state.
+            hw::scene_submitted();
+            g_commands={};g_param_records.clear();g_arena.clear();
+            source_stage=SourceStage::unprepared;
+        }
+        hw::g_gpu.canvas_replay=unavailable;
+        at1VkGetResourceCounts(g_device,&after);
+        std::printf("SOURCE_ENCODER_FAILURE attempts=%zu before=%zu after=%zu submits=%llu\n",
+            before.encoders+1,before.encoders,after.encoders,static_cast<unsigned long long>(g_submits-submits));
+        need(failures==before.encoders+1 && before.encoders==after.encoders &&
+             g_submits==submits && post::try_idle(),
+             "failed source recording releases its encoder before any submit handoff");
+    }
     // A conservative physical frontier follows an independently owned
     // numeric source operation. The production bounded path must publish
     // the logical prefix without allocating an encoder or taking a credit.
@@ -657,6 +712,21 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
+    if (encoder==rejected_source_rgb && desc && desc->colorAttachmentCount==1 &&
+        desc->colorAttachments[0].view==rejected_source_rgb_attachment && !desc->depthStencilAttachment) {
+        rejected_source_rgb=nullptr;
+        ++rejected_source_rgb_count;
+        return nullptr;
+    }
+    if (encoder==rejected_source_clear && desc && desc->colorAttachmentCount &&
+        (desc->colorAttachments[0].view==rejected_source_clear_attachment ||
+         (desc->colorAttachmentCount==1 && desc->colorAttachments[0].view==rejected_source_clear_integer)) &&
+        desc->depthStencilAttachment &&
+        desc->depthStencilAttachment->depthLoadOp==At1VkLoadOp_Clear) {
+        rejected_source_clear=nullptr;
+        ++rejected_source_clear_count;
+        return nullptr;
+    }
     if(desc && observed_sprite_storage_target && desc->orderedColor==observed_sprite_storage_target) {
         ++sprite_storage_passes;
         sprite_storage_attachment_passes+=bool(desc->colorAttachmentCount || desc->depthStencilAttachment || desc->orderedDepth);
@@ -1333,6 +1403,90 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             scene->actions.emplace_back(OwnedScene::World{node});
             return scene;
         };
+        // A physical reader first probes the submitted visual image. Its
+        // authored animation differs, so it must replay with the same sampled
+        // coefficients. Count the actual animation provider, not a mock of
+        // the reuse decision, and verify RGBA8, R32Uint and D32 independently.
+        {
+            struct Clip final : scene_source::WorldAnimation {
+                mutable unsigned evaluations{};
+                scene_source::Matrix basis;
+                float shift{};
+                bool sample(std::int64_t time,unsigned,scene_source::Matrix &world,
+                            scene_source::Matrix &normal) const override {
+                    ++evaluations;
+                    world=normal=basis;
+                    if(time>=200)world[3][0]=shift;
+                    return true;
+                }
+            };
+            auto clip=std::make_shared<Clip>();
+            clip->basis=identity;clip->shift=shift;
+            auto animated=std::make_shared<WorldInstance>(*node);
+            animated->source.object.animation=clip;
+            reset_world_preparation(*animated);
+            auto scene=make_scene();
+            scene->source_time_ns=200;scene->layout_generation=77;
+            scene->actions.front()=OwnedScene::World{animated};
+            auto display=make_gen(width,height,width,height);
+            const auto prior=visual::VisualTarget::retain({77,width,height},display->id,
+                display->color,display->depth,0xffffffu);
+            auto encoder=at1VkBeginEncoding(g_device);
+            need(scene->record_at(100,encoder,*prior),"paint the earlier animation sample");
+            expect_pixels(read(encoder,*display,visual_target_planes(*prior)->depth_owner.get()),
+                expected_pose(source.tint,0),"earlier visual sample matches its authored triangle");
+            scene->recording_submitted(*prior);
+            auto bank=make_gen(width,height,width,height);
+            bank->defer_visual(scene);
+            clip->evaluations=0;
+            encoder=at1VkBeginEncoding(g_device);
+            paint_source_bank(encoder,*bank,true);
+            need(clip->evaluations==1,
+                 "failed source restore and physical replay share one animation observation");
+            expect_pixels(read(encoder,*bank),expected_pose(source.tint,shift),
+                "failed source restore paints every authored RGBA, R32 and D32 sample");
+
+            // Several old targets can miss before one output is recorded.
+            // Every comparison and that output consume the same observation.
+            auto selected=scene->sample_at(200);
+            clip->evaluations=0;
+            need(!selected->reuse_recording(*scene,*prior) &&
+                 !selected->reuse_recording(*scene,*prior),"two old images reject the moved animation");
+            auto moved=make_gen(width,height,width,height);
+            const auto current=visual::VisualTarget::retain({77,width,height},moved->id,
+                moved->color,moved->depth,0xffffffu);
+            encoder=at1VkBeginEncoding(g_device);
+            need(selected->record_at(encoder,*current),"record the already observed visual sample");
+            const auto work=selected->work();
+            need(clip->evaluations==1 && work.world_requests==3 && work.world_evaluations==1 &&
+                 work.retained_worlds==1,"two failed probes and replay evaluate one World once");
+            expect_pixels(read(encoder,*moved,visual_target_planes(*current)->depth_owner.get()),
+                expected_pose(source.tint,shift),"one observation supplies exact visual attachment pixels");
+            scene->recording_submitted(*current);
+            selected.reset();
+            clip->evaluations=0;
+            auto fresh=scene->sample_at(200);
+            need(fresh->reuse_recording(*scene,*current).has_value() && clip->evaluations==1,
+                 "another output at the same time starts a fresh numerical observation");
+            fresh.reset();
+
+            // Prefix selection also inspects World values. The opening is
+            // read once for the exact key and borrowed by all eight draws.
+            auto prefix=make_scene();
+            prefix->layout_generation=77;
+            prefix->actions.assign(8,OwnedScene::World{animated});
+            auto physical=make_gen(width,height,width,height);
+            const auto target=visual::VisualTarget::retain({77,width,height},physical->id,
+                physical->color,physical->depth,0xffffffu);
+            reset_physical_prefix();
+            clip->evaluations=0;
+            encoder=at1VkBeginEncoding(g_device);
+            need(prefix->record(200,encoder,*target,physical.get()),"record the sampled physical World prefix");
+            need(clip->evaluations==8,"prefix selection and raster evaluate each World exactly once");
+            expect_pixels(read(encoder,*physical),expected_pose(source.tint,shift),
+                "shared prefix observations preserve every physical attachment sample");
+            reset_physical_prefix();
+        }
         auto physical_scene=make_scene();
         for (unsigned i=1;i<8;++i)physical_scene->actions.emplace_back(OwnedScene::World{node});
         const auto physical_paint=[&](bool submit,const OwnedScene *scene=nullptr) {
@@ -3300,6 +3454,10 @@ void scene_fork_recycled_color_fixture() {
 #include "native_canvas_overwrite_pixels.inc"
 #endif
 #include "../textures/world_resource_demand_vulkan.inc"
+#ifndef AT1_NATIVE_PC_ONLY
+#include "native_source_depth_pixels.inc"
+#include "source_resize_demand_vulkan.inc"
+#endif
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
@@ -3348,6 +3506,14 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-raw-depth-work", [] { pc::raw_depth_demand_pixels(false); }},
     {"native-world-resource-demand", [] { pc::world_resource_demand(true); }},
     {"native-world-resource-work", [] { pc::world_resource_demand(false); }},
+#ifndef AT1_NATIVE_PC_ONLY
+    {"native-source-depth-demand", [] { pc::source_depth_test::demand(true); }},
+    {"native-source-depth-work", [] { pc::source_depth_test::demand(false); }},
+    {"native-latest-color-demand", [] { pc::source_depth_test::latest_color(true); }},
+    {"native-latest-color-work", [] { pc::source_depth_test::latest_color(false); }},
+    {"native-source-depth-lifetime", pc::source_depth_test::lifetime},
+    {"source-resize-demand", pc::source_resize_test::demand},
+#endif
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
     {"native-qmap-raster-depth", pc::qmap_raster_depth},
     {"native-pc-point-masks", pc::point_mask_pixels},

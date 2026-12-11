@@ -1031,7 +1031,7 @@ public:
     template<class Build>
     const screen_source::EffectCameraSample &effect(
         const std::shared_ptr<const screen_source::EffectGeometry> &source,
-        std::int64_t time,Build build,bool authored=false) {
+        std::int64_t time,Build build,bool authored) {
         auto &entry=effects_.get(source);
         if(!entry.used || entry.time!=time || entry.authored!=authored) {
             entry.value=build();

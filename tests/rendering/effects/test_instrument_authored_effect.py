@@ -1,10 +1,13 @@
 """Authored effects compose in the real compiler; raw corruption fails admission."""
+from contextlib import contextmanager
 from hashlib import sha256
+import importlib
 import os
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
-from native_compilation_fixture import assert_raw_mutations_rejected, compilation
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation, compile_sources
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -12,22 +15,47 @@ import instrument_authored_effect_units as effects
 
 
 def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path, raw_aot):
+    import native_compilation as compiler
+
     elf = Path(os.environ['AT1_ELF'])
     predecessor = compilation('audio', raw=raw_aot, elf=elf)
-    product = compilation('authored_effect', raw=raw_aot, elf=elf)
+    # The decoder emits hooks for every selected stage before the edit stages
+    # run. An audio-only product therefore is not the actual authored edit's
+    # input. Observe that boundary inside the unchanged production compiler.
+    stage_inputs = {}
+    native_imports = compiler.native_tool_imports
+
+    @contextmanager
+    def observe_inputs(directory):
+        with native_imports(directory):
+            module = importlib.import_module('instrument_authored_effect_units')
+            transform = module.transform
+
+            def observed(files, *args, **kwargs):
+                assert not stage_inputs
+                stage_inputs.update(files)
+                return transform(files, *args, **kwargs)
+
+            with patch.object(module, 'transform', observed):
+                yield
+
+    with patch.object(compiler, 'native_tool_imports', observe_inputs):
+        product = compile_sources(raw_aot, elf, through='authored_effect')
     before, after = predecessor.files, product.files
+    assert stage_inputs
     changes = product.stages['authored_effect']['units']
     assert set(changes) == effects.PRODUCTION_UNITS
     for name, binding in changes.items():
-        assert before[name] != after[name]
-        assert binding == {'before': sha256(before[name]).hexdigest(),
+        assert stage_inputs[name] != after[name]
+        assert binding == {'before': sha256(stage_inputs[name]).hexdigest(),
                            'after': sha256(after[name]).hexdigest()}
     # TIM source observers are emitted by the same decoder, before graph assembly.
     decoded = {'unit_0002.cpp', 'unit_0003.cpp'}
     assert after.keys() - before.keys() == {'at1_texture_upload_binding.hpp'}
     assert {name for name in before if after[name] != before[name]} == changes.keys() | decoded
     assert b'ps2::at1_native_effect_assets::pre_tim(c)' in after['unit_0002.cpp']
-    assert b'ps2::at1_native_effect_assets::finish_tim2(c)' in after['unit_0003.cpp']
+    assert b'ps2::at1_native_effect_assets::foreign_tim(c)' in after['unit_0003.cpp']
+    assert b'ps2::at1_native_effect_assets::finish_tim2(c)' not in after['unit_0003.cpp']
     assert after['unit_0001.cpp'] == before['unit_0001.cpp']
     assert predecessor.original == product.original
 

@@ -12,7 +12,6 @@ from resource_profile import load_profile, validate_elf
 ELF_WORDS = {
     0x10A3A8: 0x27bdffa0, 0x10C5D8: 0x27bdfff0, 0x10D0B0: 0x27bdfff0,
     0x10D520: 0x27bdffb0, 0x103AA4: 0xae2f0000,
-    0x10D7D0: 0x24020001, 0x10D7D4: 0xdfb00000,
     0x10CAC8: 0x0c0408a6, 0x10CAF4: 0x0c043548, 0x10CB08: 0x0c0428ea,
     0x19EDA4: 0x0c040e71, 0x19EDEC: 0x0c043548, 0x19EE00: 0x0c0428ea,
     0x10A62C: 0x260400d0, 0x10A630: 0x0c0cf8d0, 0x10A634: 0x8e050064,
@@ -79,7 +78,7 @@ def effect_assets(plan, image, *, stages):
     hse_timeline(plan, image)
     header, owner = 'at1_native_effect_assets.hpp', 'ps2::at1_native_effect_assets::'
     for pc, method in ((0x10a3a8, 'pre_tim'), (0x10d0b0, 'retire'),
-                       (0x10d520, 'foreign_tim'), (0x10d7d4, 'finish_tim2')):
+                       (0x10d520, 'foreign_tim')):
         plan.before(pc, ELF_WORDS[pc], header, owner + method, 'cpu')
     plan.before(0x10c5d8, ELF_WORDS[0x10c5d8], header, owner + 'reset')
     header, owner = 'at1_texture_manager.hpp', 'ps2::at1_texture_manager::'

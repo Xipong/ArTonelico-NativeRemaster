@@ -96,7 +96,7 @@ void publish_visual_scene(const LOp &op);
 
 void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work);
 
-void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0);
+void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0,bool integer=true);
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
                               bool depth = true,std::uint64_t trace_source=0,
@@ -133,6 +133,8 @@ SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned
 void prepare_replay_resources(std::uint32_t width,std::uint32_t height);
 Gen *visual_target_planes(const ::at1::vulkan_scene::VisualTarget &) noexcept;
 Gen &ensure_visual_target_planes(const ::at1::vulkan_scene::VisualTarget &);
+Gen &private_source_planes(At1VkEncoder,const Gen &);
+Gen &private_source_color(At1VkEncoder,const OwnedScene &);
 
 bool decodable_of(const std::uint32_t *s);
 

@@ -536,10 +536,10 @@ inline bool has_clear_only(const Gen &surface) {
 // The submitted slot owns color and D32. When the source also needs depth,
 // its R32 must still belong to that same replay recording.
 
-void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed);
+void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested=false);
 
-// A Z-dependent color reader finishes preceding owners through its bank.
-// Independent color recipes leave both shared depth planes untouched.
+// Color and depth retain independent recipes. A color replay can publish its
+// current shared depth; copying that color alone leaves the Z demand pending.
 void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed);
 
 void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth);

@@ -220,6 +220,9 @@ void output_depth_ownership_pixels() {
         BattleGpuWork work;
         {
             test::Measure measured;
+            // This observer reads color, exact Z and D32. Request shared Z
+            // first so its still-dirty color can share the same tuple import.
+            materialize_shared_depth(physical,*destination->depth_owner);
             materialize_visual_surface(physical,*destination,true);
             work=measured.work;
         }

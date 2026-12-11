@@ -27,19 +27,10 @@ fn require_api_version(version: u32, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
-// 8d2c6ac recorded a Windows AMD ICD crash in vkCreateGraphicsPipelines with
-// both inline SPIR-V and VkShaderModule. That WGSL/Naga program has since
-// been replaced by build-validated GLSL, with no late depth export or kill
-// in the interlock stage. Keep the new path opt-in on the affected driver
-// until a physical Windows run verifies it: a returned VkResult can fall
-// back, but an ICD access violation cannot be recovered in this process.
-fn select_pixel_interlock(
-    supported: bool,
-    driver_id: vk::DriverId,
-    windows: bool,
-    requested: Option<bool>,
-) -> bool {
-    supported && requested.unwrap_or(!windows || driver_id != vk::DriverId::AMD_PROPRIETARY)
+// Enable the current GLSL interlock path on every capable adapter.
+// Keep an explicit opt-out for driver diagnostics.
+fn select_pixel_interlock(supported: bool, requested: Option<bool>) -> bool {
+    supported && requested.unwrap_or(true)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -835,16 +826,11 @@ unsafe fn select_adapter(
         // No other owner has been handed this candidate yet.
         let capabilities = Arc::get_mut(&mut a).unwrap();
         let requested = optional_feature_override("AT1_VK_PIXEL_INTERLOCK");
-        let interlock = select_pixel_interlock(
-            capabilities.ordered_fragment_interlock,
-            capabilities.driver_id,
-            cfg!(windows),
-            requested,
-        );
+        let interlock = select_pixel_interlock(capabilities.ordered_fragment_interlock, requested);
         if requested == Some(true) && !capabilities.ordered_fragment_interlock {
             eprintln!("[at1-vulkan] AT1_VK_PIXEL_INTERLOCK=1 requested, but fragmentShaderPixelInterlock is unavailable; using portable native material passes");
         } else if capabilities.ordered_fragment_interlock && !interlock {
-            eprintln!("[at1-vulkan] ordered pixel interlock disabled by driver/diagnostic policy; using ordinary native material passes");
+            eprintln!("[at1-vulkan] ordered pixel interlock disabled by diagnostic override; using ordinary native material passes");
         }
         capabilities.ordered_fragment_interlock = interlock;
         // The hardware A/B isolated interlock, not maintenance5.
@@ -1350,16 +1336,13 @@ mod tests {
     }
 
     #[test]
-    fn pixel_interlock_policy_respects_platform_capability_and_override() {
-        let amd = vk::DriverId::AMD_PROPRIETARY;
-        let mesa = vk::DriverId::MESA_LLVMPIPE;
-        assert!(!select_pixel_interlock(true, amd, true, None));
-        assert!(select_pixel_interlock(true, amd, true, Some(true)));
-        assert!(select_pixel_interlock(true, amd, false, None));
-        assert!(select_pixel_interlock(true, mesa, true, None));
-        assert!(!select_pixel_interlock(true, mesa, false, Some(false)));
-        assert!(!select_pixel_interlock(false, amd, true, Some(true)));
-        assert!(!select_pixel_interlock(false, mesa, false, None));
+    fn pixel_interlock_policy_respects_capability_and_override() {
+        assert!(select_pixel_interlock(true, None));
+        assert!(select_pixel_interlock(true, Some(true)));
+        assert!(!select_pixel_interlock(true, Some(false)));
+        assert!(!select_pixel_interlock(false, None));
+        assert!(!select_pixel_interlock(false, Some(true)));
+        assert!(!select_pixel_interlock(false, Some(false)));
     }
 
     unsafe extern "C" fn count_expected_capability_error(
