@@ -52,6 +52,7 @@ typedef struct At1VkCommandBufferImpl* At1VkCommandBuffer;
 
 typedef struct At1VkEncoderImpl* At1VkEncoder;
 typedef struct At1VkUploadStreamImpl* At1VkUploadStream;
+typedef struct At1VkUploadReceiptImpl* At1VkUploadReceipt;
 
 typedef struct At1VkComputePipelineImpl* At1VkComputePipeline;
 
@@ -1039,6 +1040,26 @@ At1VkUploadStream at1VkDeviceCreateUploadStream(At1VkDevice device);
 void at1VkUploadStreamRelease(At1VkUploadStream stream);
 At1VkBool at1VkUploadStreamEnter(At1VkUploadStream stream, At1VkEncoder encoder);
 At1VkBool at1VkUploadStreamLeave(At1VkUploadStream stream, At1VkEncoder encoder);
+/* Capture immutable resource initialization on a reusable dedicated stream.
+ * Capture temporarily selects this stream over the current recording scope;
+ * End restores that scope and returns a one-shot dependency for this capture
+ * only, without submitting or retaining earlier independent captures.
+ * Capture scopes are exclusive, thread-affine and strictly nested on one device.
+ * A capture stream cannot subsequently enter ordinary recording scopes, and
+ * capture rejects a stream that still owns ordinary unsubmitted writes.
+ * Fresh image allocation and its contents must belong to the same capture.
+ * Mutable writes remain in their explicitly selected ordinary upload stream. */
+At1VkBool at1VkUploadStreamBeginCapture(At1VkUploadStream stream);
+At1VkUploadReceipt at1VkUploadStreamEndCapture(At1VkUploadStream stream);
+void at1VkUploadReceiptAddRef(At1VkUploadReceipt receipt);
+void at1VkUploadReceiptRelease(At1VkUploadReceipt receipt);
+/* True until a submission claims this initialization. Cancellation alone does
+ * not consume it; a later reader can retain the same receipt. */
+At1VkBool at1VkUploadReceiptPending(At1VkUploadReceipt receipt);
+/* Metadata only, including inside a render pass. The source upload cut precedes
+ * these initializations, then private recording uploads and consumer commands.
+ * The resource owner keeps its receipt until a consumer has submitted it. */
+At1VkBool at1VkEncoderUseUploadReceipt(At1VkEncoder encoder, At1VkUploadReceipt receipt);
 At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
 void at1VkEncoderRelease(At1VkEncoder commandEncoder);
 void at1VkComputePipelineRelease(At1VkComputePipeline computePipeline);
