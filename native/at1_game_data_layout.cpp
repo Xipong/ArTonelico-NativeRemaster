@@ -514,12 +514,17 @@ struct Layout::State {
 
     Layout::ArchiveLease archive_resource(Layout::ArchiveMember member) const {
         if (!named_bank) fail("RPK bank unavailable");
-        // Read through the verified handle. The cache reopens the path after a
-        // cold read to detect changed data or a replaced ancestor before admission.
-        Handle source(invalid_handle);
+        // The admitted source retains its compiled opening capability and
+        // catalog. A request owns the actual read handle through final path
+        // validation, including a failed/remounted Layout in another thread.
+        const auto source = named_bank->member_source(member.ordinal, member.bytes);
+        std::optional<installed_file::Source<Handle>::Request> request;
         return archive.acquire(member.ordinal, member.bytes,
-            [&] { source = named_bank->open_member(member.ordinal, member.bytes); },
-            [&](auto *out) { read_file(source, 0, reinterpret_cast<char *>(out), member.bytes); });
+            [&] {
+                if (request) request->verify_path();
+                else request.emplace(source->request());
+            },
+            [&](auto *out) { request->read(0, {out, member.bytes}); });
     }
 #endif
 };
