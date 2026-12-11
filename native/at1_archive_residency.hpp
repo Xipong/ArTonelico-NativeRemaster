@@ -23,6 +23,17 @@ using Lease = std::shared_ptr<const Bytes>;
 // even if a later request evicts it, and no bytes survive a mount replacement.
 class Cache {
     using Counter = std::atomic<std::uint64_t>;
+    struct Demand {
+        Counter *active;
+        explicit Demand(Counter *counter) : active(counter) {
+            if (active) active->fetch_add(1,std::memory_order_relaxed);
+        }
+        ~Demand() {
+            if (active) active->fetch_sub(1,std::memory_order_relaxed);
+        }
+        Demand(const Demand &) = delete;
+        Demand &operator=(const Demand &) = delete;
+    };
     struct Timing {
         Counter &total;
         std::chrono::steady_clock::time_point begin=std::chrono::steady_clock::now();
@@ -66,14 +77,23 @@ public:
     explicit Cache(std::size_t members, std::size_t budget = default_budget)
         : entries_(members), budget_(budget) {}
 
-    // Validation runs on every request, including hits, against the admitted
+    // Speculation must not evict a demand working set, join existing IO or
+    // start another read while this mount is serving an authoritative request.
+    bool can_warm(std::size_t ordinal, std::size_t bytes) const {
+        const std::lock_guard lock(mutex_);
+        return can_warm_locked(ordinal, bytes);
+    }
+
+    // Validation runs on every demand, including hits, against the admitted
     // backing file. Loading and validation never hold the cache lock. Requests
     // for the same cold member share one result; unrelated members can load
     // concurrently and failed loads are never installed as successful assets.
     template<class Validate, class Read>
-    Lease acquire(std::size_t ordinal, std::size_t bytes, Validate validate, Read read) {
+    Lease acquire(std::size_t ordinal, std::size_t bytes, Validate validate, Read read, bool speculative = false) {
         if (ordinal >= entries_.size() || !bytes)
             throw std::runtime_error("invalid resident archive member");
+        const Demand demand(speculative ? nullptr : &active_demands_);
+        if (speculative && !can_warm(ordinal, bytes)) return {};
         requests_.fetch_add(1,std::memory_order_relaxed);
         try {
             const Timing phase{validate_ns_};
@@ -87,6 +107,7 @@ public:
         std::shared_future<Lease> pending;
         {
             const std::lock_guard lock(mutex_);
+            if (speculative && !can_warm_locked(ordinal, bytes)) return {};
             auto &entry = entries_[ordinal];
             if (entry.resident) {
                 if (entry.resident->size() != bytes)
@@ -143,7 +164,7 @@ public:
             // The bytes passed final source validation. Other requesters can
             // consume them as soon as the mutex opens, even while this owner
             // still retires unrelated allocations to admit them to the LRU.
-            if (result && bytes <= budget_) {
+            if (result && bytes <= budget_ && (!speculative || resident_bytes_ <= budget_ - bytes)) {
                 load.ready = &result;
                 while (entry.loading == &load && resident_bytes_ > budget_ - bytes) {
                     retired = remove(*oldest_);
@@ -184,6 +205,12 @@ public:
     }
 
 private:
+    bool can_warm_locked(std::size_t ordinal, std::size_t bytes) const {
+        return !active_demands_.load(std::memory_order_relaxed) &&
+               ordinal < entries_.size() && bytes && bytes <= budget_ - resident_bytes_ &&
+               !entries_[ordinal].resident && !entries_[ordinal].loading;
+    }
+
     void invalidate(std::size_t ordinal) {
         Lease retired;
         {
@@ -224,6 +251,7 @@ private:
 
     Counter requests_{}, hits_{}, joined_{}, loads_{}, evictions_{}, validation_failures_{}, load_failures_{},
             read_bytes_{}, validate_ns_{}, read_ns_{}, revalidate_ns_{}, join_ns_{};
+    Counter active_demands_{};
     std::vector<Entry> entries_;
     const std::size_t budget_;
     std::size_t resident_bytes_{};

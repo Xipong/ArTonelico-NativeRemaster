@@ -17,6 +17,7 @@
 #include "at1_room_objects_source.hpp"
 #include "at1_model_collection.hpp"
 #include "at1_archive_io.hpp"
+#include "at1_encounter_gauge.hpp"
 #include "at1_event_vm.hpp"
 #include "at1_mono_audio.hpp"
 #include "at1_sequence_source.hpp"
@@ -945,6 +946,7 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     }
     reset_native_input();
     retire_native_timeline(true);
+    at1_encounter_gauge::field_resources.store(at1_archive_io::warm_battle_resources,std::memory_order_release);
     boot_started = true;
     at1_native_resources::session().reset();
     hw::reset();

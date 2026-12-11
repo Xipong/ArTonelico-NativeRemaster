@@ -22,6 +22,7 @@ def texture_cache(tmp_path_factory):
                "-Wl,--gc-sections", "-pthread",
                "-I" + str(ROOT / "upstream/runtime/runtime/include"),
                "-I" + str(GPU), "-I" + str(ROOT / "native"),
+               "-I" + str(ROOT / "upstream/runtime/engine/include"),
                "-I" + str(ROOT / "upstream/runtime/engine/vulkan/include"),
                str(Path(__file__).with_name("native_texture_cache_vulkan.cpp")),
                str(GPU / "at1_hd_textures.cpp"), str(lib), f"-Wl,-rpath,{lib.parent}",

@@ -7,18 +7,49 @@ namespace live {
 
 struct SceneShadow {
     At1VkTexture texture{};
+    ::at1::vulkan::UploadReceipt initialization;
     std::uint64_t bytes{};
     std::uint64_t recording{};
     SceneShadow() = default;
     SceneShadow(const SceneShadow &) = delete;
     void reset() {
         if (texture) at1VkTextureRelease(std::exchange(texture,nullptr));
+        initialization={};
         g_scene_shadow_bytes-=std::exchange(bytes,0);
     }
     ~SceneShadow() { reset(); }
 };
 
 using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
+
+// A replay page can become immutable after its prepared rows recur. Moving
+// its owner out of writable makes later upload reservations unable to replace
+// those bytes. Receipts name a reservation, not a recycled buffer address.
+struct WorldVertexPages {
+    struct Receipt {
+        std::uint64_t generation{},offset{},size{};
+    };
+    struct Publication {
+        std::uint64_t generation{},capacity{},bytes{};
+        bool reused{};
+    };
+    struct Resident {
+        SceneBuffer storage;
+        std::uint64_t generation{},capacity{},used{};
+    };
+    struct Run {
+        std::vector<std::uint64_t> rows;
+        Receipt upload;
+        std::uint64_t used{},recording{};
+    };
+    static constexpr unsigned run_ways=4,run_sets=64;
+    std::array<SceneBuffer,3> writable;
+    std::array<Publication,3> publications;
+    std::vector<Resident> resident;
+    std::array<Run,run_ways*run_sets> runs;
+    std::uint64_t resident_bytes{},run_bytes{},promotions{},reused_bytes{};
+};
+
 struct Gen {
     std::uint64_t color_resource{};
     std::shared_ptr<const SceneSurfaceValue> saved_color;
@@ -331,7 +362,8 @@ struct SceneWork {
     };
     std::map<WorldImageKey,std::weak_ptr<const WorldImage>> world_images;
     WorldImageKey world_image_cursor{};
-    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,world_vertex_pages;
+    std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages;
+    WorldVertexPages world_vertex_pages;
     struct AuthoredWork {
         std::shared_ptr<const void> owned;
         RecordSceneWork record;
@@ -371,25 +403,40 @@ struct SceneWork {
         std::uint32_t width{},height{};
         SceneShadow color,depth,frozen,qmap_raster;
         At1VkDescriptorSet qmap_input{};
+        std::unique_ptr<::at1::vulkan::UploadStream> initializer;
         ~ReplayFeedback() {if(qmap_input)at1VkDescriptorSetRelease(qmap_input);}
-        At1VkTexture raster_input() {
-            if (!qmap_raster.texture) {
+        template<class Allocate>
+        At1VkTexture admit(At1VkEncoder encoder,SceneShadow &plane,Allocate allocate) {
+            if(!plane.texture) {
+                if(!initializer)initializer=std::make_unique<::at1::vulkan::UploadStream>(g_gpu.ctx->device);
+                auto capture=initializer->capture();
+                using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+                Texture texture(allocate(),at1VkTextureRelease);
+                if(!texture)throw std::runtime_error("Cannot allocate replay feedback image");
+                auto receipt=capture.seal();
+                plane.initialization=std::move(receipt);
+                plane.texture=texture.release();
+            }
+            plane.initialization.use(encoder);
+            return plane.texture;
+        }
+        At1VkTexture raster_input(At1VkEncoder encoder) {
+            return admit(encoder,qmap_raster,[&] {
                 auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
                 d.size={width,height,1};d.format=At1VkTextureFormat_R32Uint;
                 d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|At1VkTextureUsage_StorageBinding;
-                qmap_raster.texture=at1VkDeviceCreateTexture(g_gpu.ctx->device,&d);
-            }
-            return qmap_raster.texture;
+                return at1VkDeviceCreateTexture(g_gpu.ctx->device,&d);
+            });
         }
-        At1VkTexture image(SceneShadow &plane,At1VkTextureFormat format,bool snapshot=true) {
-            if (!plane.texture) plane.texture=feedback_image(g_gpu.ctx->device,width,height,format,snapshot);
-            return plane.texture;
+        At1VkTexture image(At1VkEncoder encoder,SceneShadow &plane,At1VkTextureFormat format,bool snapshot=true) {
+            return admit(encoder,plane,[&] {return feedback_image(g_gpu.ctx->device,width,height,format,snapshot);});
         }
     };
     struct ReplayScratch {
         At1VkDevice device{};
         std::uint32_t width{},height{};
         std::unique_ptr<Gen> planes;
+        ::at1::vulkan::UploadReceipt initialization;
         std::unique_ptr<ReplayFeedback> feedback;
         struct PrefixCache {
             using Entry=OwnedScene::FieldPrefix;

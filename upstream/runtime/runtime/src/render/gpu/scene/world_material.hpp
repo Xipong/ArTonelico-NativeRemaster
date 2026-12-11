@@ -88,7 +88,7 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
     // raster reads must not repurpose that canonical raw attachment.
     auto *scratch=!depth.exact_float_view && !depth.raster_supplies_integer() ?
         &replay_feedback(physical,target.w,target.h) : nullptr;
-    const auto local_depth=scratch ? scratch->raster_input() : depth.integer;
+    const auto local_depth=scratch ? scratch->raster_input(encoder) : depth.integer;
     const auto input=covered_depth_input(local_depth,scratch ? scratch->qmap_input : depth.local_input);
     const WorldAttachments target_views{color,local_depth,floating};
     if (!input)return false;
@@ -151,6 +151,8 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
+    const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
+    if(texture && prepared.key.image==texture->texture)texture->use(encoder);
     const auto &uniform=preparation.uniform.slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;

@@ -32,10 +32,12 @@ fn overlaps(a: vk::ImageSubresourceRange, b: vk::ImageSubresourceRange) -> bool 
         && b.base_array_layer < a.base_array_layer + a.layer_count
 }
 
-// Includes implicit descriptor/vertex readers, not just explicitly declared
-// writes. Host-private upload staging is not an application buffer operand.
+// Domains with implicit descriptor/vertex readers must publish every pending
+// operand of that kind before recording. Transfers declare all their operands
+// and can leave unrelated resources at their last use until an actual reader.
+// Host-private upload staging is not an application buffer operand.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum AccessDomain { Buffers, Images, Both }
+pub(super) enum AccessDomain { Explicit, Buffers, Both }
 
 impl Encoder {
     pub(super) unsafe fn state_mut(&self) -> &mut EncoderState {
@@ -83,8 +85,7 @@ impl EncoderState {
         self.retain_input(buffer);
         let native = self.native.as_mut().unwrap();
         let boundary = buffer.boundary();
-        let before = native.pending_buffers.iter().position(|old| old.buffer == buffer.raw)
-            .map(|index| native.pending_buffers.swap_remove(index));
+        let before = native.pending_buffers.remove(&buffer.raw);
         let from = before.map_or(boundary, |old| buffer_access(old.src_stage_mask, old.src_access_mask));
         let barrier = |src: BufferState, dst: BufferState| vk::BufferMemoryBarrier2::default()
             .src_stage_mask(src.stage).src_access_mask(src.access)
@@ -139,9 +140,19 @@ impl EncoderState {
         let boundary = texture.boundary();
         // Combined depth/stencil formats use one layout for both aspects.
         let range = range.aspect_mask(convert::aspects(texture.format));
-        let before = native.pending_images.iter().position(|old|
-            old.image == texture.raw && same_range(old.subresource_range, range))
-            .map(|index| native.pending_images.swap_remove(index));
+        let mut pending = native.pending_images.remove(&texture.raw).unwrap_or_default();
+        let before = pending.iter().position(|old| same_range(old.subresource_range, range))
+            .map(|index| pending.swap_remove(index));
+        // A different range may overlap several earlier uses. Restore only
+        // those ranges before acquiring from the stable boundary. This also
+        // applies to a boundary read that needs no acquire barrier of its own.
+        pending.retain(|old| {
+            if overlaps(old.subresource_range, range) {
+                native.image_overlap_releases.push(*old);
+                false
+            } else { true }
+        });
+        if !pending.is_empty() { native.pending_images.insert(texture.raw, pending); }
         let from = before.map_or(boundary, |old| image_access(old.src_stage_mask, old.src_access_mask, old.old_layout));
         let publish_boundary = before.is_some() && access.layout == boundary.layout;
         let dependency = image_hazard(from, access);
@@ -168,18 +179,17 @@ impl EncoderState {
     }
     pub(super) unsafe fn emit_access_barriers(&mut self, domain: AccessDomain) {
         let native = self.native.as_mut().unwrap();
-        if domain != AccessDomain::Buffers {
-            if native.pending_images.iter().any(|old| native.image_barriers.iter().any(|new|
-                old.image == new.image && overlaps(old.subresource_range, new.subresource_range))) {
-                // A partial overlap cannot transition directly: restore the old
-                // range first, then acquire the new range from the stable layout.
-                native.packet.barriers(&self.raw, native.command, &[], &native.pending_images);
-                native.pending_images.clear();
-            }
-            native.image_barriers.append(&mut native.pending_images);
+        if !native.image_overlap_releases.is_empty() {
+            native.packet.barriers(&self.raw, native.command, &[], &native.image_overlap_releases);
+            native.image_overlap_releases.clear();
         }
-        if domain != AccessDomain::Images {
-            native.buffer_barriers.append(&mut native.pending_buffers);
+        if domain == AccessDomain::Both {
+            for (_, ranges) in native.pending_images.drain() {
+                native.image_barriers.extend(ranges);
+            }
+        }
+        if matches!(domain, AccessDomain::Buffers | AccessDomain::Both) {
+            native.buffer_barriers.extend(native.pending_buffers.drain().map(|(_, access)| access));
         }
         if !native.image_barriers.is_empty() || !native.buffer_barriers.is_empty() {
             native.packet.barriers(&self.raw, native.command, &native.buffer_barriers, &native.image_barriers);
@@ -187,15 +197,15 @@ impl EncoderState {
             native.image_barriers.clear();
         }
     }
-    pub(super) fn end_access(&mut self, domain: AccessDomain) {
-        // Per kind, retain only the last operation that could actually use it.
-        // Mixed operations and Finish still publish both kinds to implicit readers.
+    pub(super) fn end_access(&mut self) {
+        // An operation changes only its own operands. Carry all other pending
+        // uses through independent work instead of restoring/reacquiring them.
         let native = self.native.as_mut().unwrap();
-        if domain != AccessDomain::Images {
-            std::mem::swap(&mut native.pending_buffers, &mut native.buffer_releases);
+        for release in native.buffer_releases.drain(..) {
+            native.pending_buffers.insert(release.buffer, release);
         }
-        if domain != AccessDomain::Buffers {
-            std::mem::swap(&mut native.pending_images, &mut native.image_releases);
+        for release in native.image_releases.drain(..) {
+            native.pending_images.entry(release.image).or_default().push(release);
         }
     }
     pub(super) unsafe fn finish(&mut self, device: &Device) -> Result<Recorded, vk::Result> {
@@ -275,13 +285,25 @@ pub unsafe extern "C" fn at1VkBeginEncoding(
 pub unsafe extern "C" fn at1VkBeginDeferredEncoding(device: At1VkDevice) -> At1VkEncoder {
     begin_encoding(device, true)
 }
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderGetRecordingId(handle: At1VkEncoder) -> u64 {
+    if handle.is_null() { return 0; }
+    ref_handle::<Encoder, _>(handle).recording_id
+}
 unsafe fn begin_encoding(device: At1VkDevice, deferred: bool) -> At1VkEncoder {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
+    static NEXT_RECORDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let Ok(recording_id) = NEXT_RECORDING.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+        |value| value.checked_add(1)) else {
+        fail(&device, "Native recording identity exhausted");
+        return ptr::null_mut();
+    };
     match new_recording(&device, deferred) {
         Ok(state) => Box::into_raw(Box::new(Encoder {
+            recording_id,
             state: UnsafeCell::new(state),
             uploads: UnsafeCell::new(UploadSource::Device),
             pass: UnsafeCell::new(None),

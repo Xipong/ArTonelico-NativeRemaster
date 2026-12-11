@@ -303,10 +303,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool uniform_texel=node.material->uniform_texel_buffer && !node.sampled_surface &&
         node.sampled_texture()==node.material->texture;
     const auto setup_words=uniform_texel ? node.material->uniform_texel_words : node.material->setup_words;
+    const auto &image=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
+    if(image)image->use(encoder);
     SceneBindingKey key{(uniform_texel ? node.material->uniform_texel_buffer : node.material->buffer).get(),
         node.mesh->storage.get(),uniform.buffer,
-        node.material->replacement ? node.material->replacement->texture->texture :
-            node.sampled_texture() ? node.sampled_texture()->texture : LV.dummy_tex,
+        image ? image->texture : LV.dummy_tex,
         native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr),
         node.sampled_surface ? node.sampled_surface.color : LV.dummy_tex,
         LV.dummy_tex,look.live_exact_depth ? depth.integer : LV.dummy_depth,true,program_uniform.buffer,
@@ -337,7 +338,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto prepare_vertices=[&] {
         if (!g_gpu.paired_vertex_layout) return;
         paint.literal=uploads.prepare_vertices(node,*triangle_chart,program,setup_words,setup,uniform_texel);
-        if (!paint.literal.buffer) return;
+        if (!paint.literal) return;
         // The same resources the World material set may retain across recordings.
         const bool resident=!node.sampled_surface && node.sampled_texture()==node.material->texture;
         const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
@@ -421,7 +422,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
         if (paired_depth) prepare_vertices();
-        if (paired_depth && paint.literal.buffer) {
+        if (paired_depth && paint.literal) {
             auto &literal=pc_plan.paired_literal;
             if (!literal) literal=pc_pipeline_for(pc,pc.passes[0],WorldPath::unlit_model,false,PipelineUse::Draw,
                 true,false,true,false,true,false,PairedMaterial::ordinary,true);
@@ -596,8 +597,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         auto binding=key;
         if (snapshot_color || snapshot_depth) {
             auto &pool=replay_feedback(physical,target.w,target.h);
-            if (snapshot_color) binding.destination=attachments.shadow=pool.image(pool.color,At1VkTextureFormat_RGBA8Unorm);
-            if (snapshot_depth) binding.depth=attachments.depth_snapshot=pool.image(pool.depth,At1VkTextureFormat_R32Uint);
+            if (snapshot_color) binding.destination=attachments.shadow=pool.image(encoder,pool.color,At1VkTextureFormat_RGBA8Unorm);
+            if (snapshot_depth) binding.depth=attachments.depth_snapshot=pool.image(encoder,pool.depth,At1VkTextureFormat_R32Uint);
         }
         material_lease.reset(bind_material(binding));
         paint.material=material_lease.get();
