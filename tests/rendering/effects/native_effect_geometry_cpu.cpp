@@ -159,6 +159,35 @@ static void output_sample_tracks_publication() {
     }
 }
 
+static void initial_interval_retains_closing_pair() {
+    constexpr auto tick=scene_source::nominal_tick_ns;
+    const auto lifetime=effect_lifetime::begin(0xabd);
+    auto first=shape(1,10),last=shape(2,30);
+    ++first.vertices[0].x;first.vertices[0].s=-0.f;
+    last.vertices[0].rgba=0x20202020u;
+    publish_effect_geometry(first,key(0xabd,lifetime,0,10));
+    EffectInterval interval;
+    const EffectSample exact_first{first.vertices,first.count},exact_last{last.vertices,last.count};
+    assert(same_effect_upload(sample_effect(*first.effect_geometry,0,false,nullptr,&interval),exact_first));
+    assert(interval.segment->begin==interval.segment->end);
+    publish_effect_geometry(last,key(0xabd,lifetime,tick,30));
+    assert(same_effect_upload(sample_effect(*first.effect_geometry,-1,false,nullptr,&interval),exact_first));
+    assert(interval.segment->begin==interval.segment->end);
+    assert(same_effect_upload(sample_effect(*first.effect_geometry,0,false,nullptr,&interval),exact_first));
+    const auto pair=interval.segment;
+    assert(pair->begin.time_ns==0 && pair->end.time_ns==tick && interval.phase==0.f);
+    sample_effect(*first.effect_geometry,tick/2,false,nullptr,&interval);
+    assert(interval.segment==pair && interval.phase>0.f && interval.phase<1.f);
+    assert(same_effect_upload(sample_effect(*first.effect_geometry,tick,false,nullptr,&interval),exact_last));
+    assert(interval.segment==pair && interval.phase==1.f);
+    assert(same_effect_upload(sample_effect(*first.effect_geometry,0,true,nullptr,&interval),exact_first));
+    assert(!interval.segment);
+    auto cut=shape(7,60);
+    publish_effect_geometry(cut,key(0xabd,lifetime,2*tick,60));
+    assert(same_effect_upload(sample_effect(*first.effect_geometry,0,false,nullptr,&interval),exact_first));
+    assert(interval.segment==pair && interval.phase==0.f);
+}
+
 static void shared_projection_matches_original_arithmetic() {
     visual_state::EffectProjectors shared;
     scene_source::Camera camera;
@@ -353,7 +382,7 @@ static void exact_effect_ratio_codes() {
 }
 
 int main() {
-    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();shared_projection_matches_original_arithmetic();prepared_effect_projection();exact_effect_phase_coefficients();shared_effect_points();
+    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();initial_interval_retains_closing_pair();shared_projection_matches_original_arithmetic();prepared_effect_projection();exact_effect_phase_coefficients();shared_effect_points();
     effect_lerp_matches_previous_arithmetic();exact_effect_ratio_codes();
     std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";
 }

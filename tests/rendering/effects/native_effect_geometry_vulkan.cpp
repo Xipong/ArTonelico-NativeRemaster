@@ -354,22 +354,21 @@ void gpu_camera_retains_local_vertices() {
     const auto scene=admit_many(draws,true,false,false,6);
     OwnedScene::RasterStats first_stats{};
     const auto first=render(scene,1000000,&first_stats);
-    if(!g_gpu.effect_projection_module) {
-        std::cout<<"SKIP resident camera GPU route: no exact projection capability\n";
-        return;
-    }
-    need(first_stats.effect_camera_shapes==draws.size() && first_stats.effect_camera_groups==1 &&
+    const bool resident=g_gpu.effect_projection_module!=nullptr;
+    if(resident)need(first_stats.effect_camera_shapes==draws.size() && first_stats.effect_camera_groups==1 &&
          first_stats.effect_camera_bytes==sizeof(EffectCameraUniform),
          "moving camera admits a compatible group with one shared matrix");
+    else need(first_stats.effect_camera_shapes==0,"portable camera retains the host projection route");
     const auto page=scene->effect_upload->pages.front();
     need(scene->reuse_recording(*scene,*first.target,1000000).has_value(),
         "resident camera recording reuses identical shader inputs");
     for(std::int64_t time:{2000000,3000000,4000000}) {
         OwnedScene::RasterStats stats{};
         const auto actual=render(scene,time,&stats);
-        need(scene->effect_upload->pages.front()==page && !stats.effect_upload_bytes &&
+        if(resident)need(scene->effect_upload->pages.front()==page && !stats.effect_upload_bytes &&
              stats.effect_camera_shapes==draws.size() && stats.effect_camera_bytes==sizeof(EffectCameraUniform),
              "a new camera sample retains local vertices and uploads only the shared matrix");
+        else need(stats.effect_camera_shapes==0,"portable camera continues through the host projection route");
         auto expected=draws;
         for(auto &draw:expected) {
             const auto sample=sample_effect(*draw.effect_geometry,time);
@@ -400,16 +399,18 @@ void gpu_camera_retains_moving_keys() {
     const auto scene=admit_many(first,true,false,false,6);
     OwnedScene::RasterStats initial{};
     const auto start=render(scene,1234567,&initial);
-    if(!g_gpu.effect_projection_module)return;
-    need(initial.effect_camera_shapes==first.size() && initial.effect_camera_groups==1,
+    const bool resident=g_gpu.effect_projection_module!=nullptr;
+    if(resident)need(initial.effect_camera_shapes==first.size() && initial.effect_camera_groups==1,
         "moving local key pairs share a resident camera projection group");
+    else need(initial.effect_camera_shapes==0,"portable moving keys retain the host projection route");
     const auto page=scene->effect_upload->pages.front();
     for(std::int64_t time:{2345678,3456789,4000000}) {
         OwnedScene::RasterStats stats{};
         const auto actual=render(scene,time,&stats);
-        need(scene->effect_upload->pages.front()==page && !stats.effect_upload_bytes &&
+        if(resident)need(scene->effect_upload->pages.front()==page && !stats.effect_upload_bytes &&
              stats.effect_camera_shapes==first.size() && stats.effect_camera_bytes==sizeof(EffectCameraUniform),
              "non-dyadic local motion and a moving camera retain both source keys");
+        else need(stats.effect_camera_shapes==0,"portable moving keys continue through the host projection route");
         auto expected=first;
         for(auto &draw:expected)draw.vertices=sample_effect(*draw.effect_geometry,time).vertices;
         need(actual.pixels!=start.pixels && actual.pixels==render(admit_many(expected,false,false,false,6),0).pixels,
