@@ -156,8 +156,8 @@ public:
         std::optional<std::int64_t> checked_time{};
         std::optional<Reuse> source_sample{};
         std::optional<Cached> cached{};
-        Scene::Lease sampled_scene;
-        std::shared_ptr<Scene::Sample> observation;
+        Scene::Lease sampled_scene{};
+        std::shared_ptr<Scene::Sample> observation{};
     };
     std::optional<Reservation> reserve(Fence completed,auto &&make_group,bool allow_fixed_reuse=false) {
         if (!scene_ && !has_source())return {};
@@ -196,7 +196,7 @@ public:
         std::optional<std::int64_t> time_ns;
         bool source_pixels{},source_submitted{},reused{};
         Submission recording;
-        Scene::Sample::Work sampling;
+        Scene::Sample::Work sampling{};
     };
     SampledImage sample(Reservation reservation,Fence completed,std::int64_t time,bool allow_reuse,
                         At1VkEncoder encoder,std::uint64_t paint_serial) {
