@@ -626,13 +626,13 @@ void scheduled_pointer_geometry_pixels() {
     const auto epoch=hud::epoch.load(std::memory_order_acquire);
     struct Ack {std::uint64_t token;bool shown,viewport;desktop_input::GeometryReceipt geometry;};
     std::vector<Ack> acks;
-    fixture::pointer_presented=[&](auto token,bool shown,bool viewport,auto geometry) {
+    ::fixture::pointer_presented=[&](auto token,bool shown,bool viewport,auto geometry) {
         acks.push_back({token,shown,viewport,std::move(geometry)});
     };
     struct Cleanup {
         ~Cleanup() {
-            fixture::pointer_presented={};
-            fixture::input_source=1;fixture::source_frame=0;
+            ::fixture::pointer_presented={};
+            ::fixture::input_source=1;::fixture::source_frame=0;
         }
     } cleanup;
 
@@ -641,7 +641,7 @@ void scheduled_pointer_geometry_pixels() {
     s.ctx[0].xyoffset=1728*16ull|(1824*16ull<<32);
     initialize_fixture_target(s);
     const auto draw=[&](unsigned frame,bool pointer) {
-        fixture::input_source=frame;fixture::source_frame=frame-1;
+        ::fixture::input_source=frame;::fixture::source_frame=frame-1;
         const auto clear=make_sprite({1728,1824,640,448},background);
         ++g_setup_generation;
         ps2::renderer::gpu::draw(s,clear.data(),int(clear.size()),{});
@@ -669,6 +669,9 @@ void scheduled_pointer_geometry_pixels() {
             authored.actions=std::make_shared<const unsigned>(42);
             pg::add(authored,{160,112,240,160});
             need(pg::publish(std::move(authored)),"seal original action source");
+            // Delayed recording can cross a VBlank before the final batch is
+            // flushed. The sprite still belongs to the interval of its draw.
+            ::fixture::input_source=frame+1;::fixture::source_frame=frame;
             finish_source_hud(hud::seal_roster(frame),false);
         } else {
             ps2::renderer::gpu::draw(s,sprite.data(),int(sprite.size()),{});
