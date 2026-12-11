@@ -23,10 +23,10 @@ void screen_vertex(float clip_z, uint shape) {
     // The Q16 phase is certified against the selected homogeneous sample.
     // Unsigned weighted sums of 16-bit coordinates cannot overflow.
     uint phase=uint(gl_InstanceIndex);
-    uint inverse=65536u-phase;
+    uint weight_a=65536u-phase;
     uvec2 a=uvec2(endpoints.x&65535u,endpoints.x>>16u);
     uvec2 b=uvec2(endpoints.y&65535u,endpoints.y>>16u);
-    uvec2 xy=(a*inverse+b*phase)>>16u;
+    uvec2 xy=(a*weight_a+b*phase)>>16u;
     ivec2 logical=ivec2((int(xy.x)-int(chart.x))*int(chart.z)+int(chart.w),
                         (int(xy.y)-int(chart.y))*4);
     precise vec2 position=vec2(logical)*(1.0/64.0);
@@ -34,12 +34,12 @@ void screen_vertex(float clip_z, uint shape) {
     uvec4 shifts=uvec4(0,8,16,24);
     uvec4 ca=(uvec4(endpoints.z)>>shifts)&uvec4(255);
     uvec4 cb=(uvec4(endpoints.w)>>shifts)&uvec4(255);
-    vec4 color=vec4((ca*inverse+cb*phase+uvec4(32768))>>16u);
+    vec4 color=vec4((ca*weight_a+cb*phase+uvec4(32768))>>16u);
 #elif defined(AT1_SCREEN_TRANSLATED)
     // Direct draw firstInstance is a compact, exact translation receipt.
     // The CPU proved this addition matches the selected raster coordinates.
-    uint packed=uint(gl_InstanceIndex);
-    ivec2 units=ivec2(int(packed&32767u),int((packed>>15u)&32767u))-ivec2(16384);
+    uint encoded_shift=uint(gl_InstanceIndex);
+    ivec2 units=ivec2(int(encoded_shift&32767u),int((encoded_shift>>15u)&32767u))-ivec2(16384);
     precise vec2 shifted=position+vec2(units)*(1.0/64.0);
     precise vec2 p=shifted/view.xy;
 #else

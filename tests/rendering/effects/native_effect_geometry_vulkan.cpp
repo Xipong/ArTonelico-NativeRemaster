@@ -19,10 +19,10 @@ constexpr std::int64_t tick=scene_source::nominal_tick_ns;
 constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
 void need(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 
-Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77,float top=8,float stretch=0,std::uint32_t tint=0x806040c0u,unsigned depth_offset=0) {
+Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77,float top=8,float stretch=0,std::uint32_t tint=0x806040c0u,unsigned depth_offset=0,std::int64_t period=tick) {
     Draw draw;draw.frame=frame;draw.topology=scene_source::WorldTopology::triangles;draw.count=3;draw.smooth=true;
     const std::array<std::array<float,2>,3> points{{{left,top},{left+12+stretch,top},{left,top+16}}};
-    EffectGeometry geometry;geometry.owner=owner;geometry.lifetime=1;geometry.time={1,std::int64_t(frame-1)*tick};geometry.projector=identity;
+    EffectGeometry geometry;geometry.owner=owner;geometry.lifetime=1;geometry.time={1,std::int64_t(frame-1)*period};geometry.projector=identity;
     for(unsigned i=0;i<3;++i) {
         draw.vertices[i]={unsigned(points[i][0]*16),unsigned(points[i][1]*16),400u+100u*i+depth_offset,tint};
         geometry.positions[i]={points[i][0],points[i][1],float(draw.vertices[i].z),1};
@@ -211,7 +211,9 @@ void compatible_effect_batch() {
 void gpu_translation_reuses_endpoint() {
     // Translation in both axes, including a negative component. A new
     // output time changes actual pixels but must not upload another page.
-    const auto first=source(1,32,0x1300),last=source(2,8,0x1300,20);
+    constexpr std::int64_t interval=4000000; // exact quarter phases, not rounded nominal tick
+    const auto first=source(1,32,0x1300,8,0,0x806040c0u,0,interval),
+        last=source(2,8,0x1300,20,0,0x806040c0u,0,interval);
     const auto scene=admit(first,true,false,false,6);
     OwnedScene::RasterStats initial{};
     const auto a=render(scene,0,&initial);
@@ -220,7 +222,7 @@ void gpu_translation_reuses_endpoint() {
     const auto page=scene->effect_upload->pages.front();
     for(unsigned i=1;i<=4;++i) {
         OwnedScene::RasterStats stats{};
-        const auto actual=render(scene,tick*i/4,&stats);
+        const auto actual=render(scene,interval*i/4,&stats);
         need(scene->effect_upload->pages.front()==page && stats.effect_upload_bytes==0 &&
              stats.effect_translated_shapes==1,"visual motion reuses endpoint vertices with zero new vertex bytes");
         auto reference=first;
@@ -229,17 +231,18 @@ void gpu_translation_reuses_endpoint() {
             "translated GPU sample matches independently authored RGBA/D32");
     }
     // A deformation is not a common shift. It must take the general path.
-    const auto changed=source(3,8,0x1300,20,4,0x806040c0u,20);
+    const auto changed=source(3,8,0x1300,20,4,0x806040c0u,20,interval);
     OwnedScene::RasterStats fallback{};
-    const auto deformed=render(scene,2*tick,&fallback);
+    const auto deformed=render(scene,2*interval,&fallback);
     need(fallback.effect_translated_shapes==0 && fallback.effect_morphed_shapes==0 && fallback.effect_upload_bytes>0 &&
          deformed.pixels==render(admit(changed,false,false,false,6),0).pixels,
          "deforming triangle keeps the full numerical sampling path");
 }
 
 void gpu_morph_reuses_key_pair() {
-    const auto first=source(1,8,0x1301,8,0,0x20202020u);
-    const auto last=source(2,20,0x1301,12,8,0x60606060u);
+    constexpr std::int64_t interval=4000000;
+    const auto first=source(1,8,0x1301,8,0,0x20202020u,0,interval);
+    const auto last=source(2,20,0x1301,12,8,0x60606060u,0,interval);
     const auto scene=admit(first,true,false,false,6);
     OwnedScene::RasterStats initial{};
     const auto start=render(scene,0,&initial);
@@ -248,7 +251,7 @@ void gpu_morph_reuses_key_pair() {
     const auto page=scene->effect_upload->pages.front();
     for(unsigned i=1;i<=4;++i) {
         OwnedScene::RasterStats stats{};
-        const auto actual=render(scene,tick*i/4,&stats);
+        const auto actual=render(scene,interval*i/4,&stats);
         need(scene->effect_upload->pages.front()==page && stats.effect_morphed_shapes==1 &&
              stats.effect_upload_bytes==0,"deformation and color changes update only the draw phase");
         auto reference=first;
