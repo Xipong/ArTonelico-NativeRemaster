@@ -327,11 +327,87 @@ int main() try {
     const auto returned=verify(*node,400,"handoff-returned");
     need(returned.second==0 && returned.first==before_handoff,
          "returning ownership preserves prior row identities and immutable page contents");
+
+    // The complete recurring working set fits the row cache. Hash collisions
+    // must not recreate identities and invalidate otherwise reusable GPU runs.
+    // Keep geometry owners stable while cycling three sampled camera charts.
+    constexpr unsigned cohort_size=128,cohort_phases=3;
+    std::vector<std::shared_ptr<const WorldInstance>> cohort;
+    cohort.reserve(cohort_size);
+    for(unsigned i=0;i<cohort_size;++i) {
+        auto member=item;
+        member.source.instance=member.source.resource=0x505300u+i;
+        member.source.frame=1;
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
+        for(unsigned j=0;j<geometry->count;++j) {
+            auto &local=geometry->vertices[j].local;
+            local[0]+=float(i%16)*.0625f;
+            local[1]+=float(i/16)*.125f;
+            local[2]+=float(i)*.5f;
+        }
+        member.source.geometry=std::move(geometry);
+        cohort.push_back(queue(member));
+    }
+    struct CohortResult {
+        Pixels pixels;
+        std::uint64_t copied,seals,sealed_bytes;
+        unsigned calls;
+    };
+    const auto cycle=[&](unsigned phase,bool general) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        auto &output=general ? *reference : *target;
+        clear(encoder,output);
+        SceneRenderPass pass;SceneBindings bindings;VisualWorldUploads uploads(g_device,encoder,0);
+        std::vector<unsigned> sizes;
+        const auto before=vertex_work;
+        const auto draws=prepared_vertex_draws[0];
+        measure_world=true;captured_prepared_sizes=&sizes;
+        for(const auto &member:cohort)
+            record(*member,phase*16,general,encoder,output,pass,bindings,uploads);
+        const auto ok=pass.finish() && uploads.finish();
+        measure_world=false;captured_prepared_sizes=nullptr;
+        need(ok,"seal the recurring camera cohort");
+        if(!general) {
+            unsigned vertices=0;for(const auto count:sizes)vertices+=count;
+            need(vertices==cohort_size*6,"every recurring cohort mesh reaches the prepared raster path");
+        }
+        const auto work=vertex_work;
+        return CohortResult{read_exact_planes(encoder,output),uploads.vertices.copy_bytes(),
+            work.seals-before.seals,work.sealed_bytes-before.sealed_bytes,prepared_vertex_draws[0]-draws};
+    };
+    std::array<Pixels,cohort_phases> expected_cohort;
+    std::array<unsigned,cohort_phases> cold_calls{};
+    for(unsigned phase=0;phase<cohort_phases;++phase)expected_cohort[phase]=cycle(phase,true).pixels;
+    need(expected_cohort[0].color!=expected_cohort[1].color && expected_cohort[1].color!=expected_cohort[2].color,
+         "the recurring camera charts actually change visible pixels");
+    for(unsigned frame=0;frame<4*cohort_phases;++frame) {
+        const auto phase=frame%cohort_phases;
+        const auto actual=cycle(phase,false);
+        need(same(actual.pixels,expected_cohort[phase]),"recurring cohort preserves general Model RGBA8/R32/D32");
+        need(std::ranges::count(actual.pixels.color,background)<std::ptrdiff_t(width*height-16),
+             "each recurring cohort phase shades visible pixels");
+        if(frame<cohort_phases) {
+            cold_calls[phase]=actual.calls;
+            need(actual.copied==cohort_size*row_bytes,"cold cohort copies each prepared row once");
+        }
+        need(actual.calls==cold_calls[phase],"cross-phase residency preserves each cold run's draw count");
+        if(frame>=2*cohort_phases)
+            need(!actual.copied && !actual.seals && !actual.sealed_bytes,
+                 "the warm recurring working set needs no prepared row copy or host flush");
+        const auto usage=prepared_world_vertices().usage();
+        need(usage.cpu_bytes+usage.resident_bytes+usage.run_bytes<=32ull<<20,
+             "recurring CPU rows and complete GPU runs keep the existing memory budget");
+        std::printf("PREPARED_CYCLE frame=%u phase=%u meshes=%u copied_bytes=%llu seals=%llu sealed_bytes=%llu draws=%u cpu_bytes=%llu resident_bytes=%llu run_bytes=%llu\n",
+            frame,phase,cohort_size,static_cast<unsigned long long>(actual.copied),
+            static_cast<unsigned long long>(actual.seals),static_cast<unsigned long long>(actual.sealed_bytes),actual.calls,
+            static_cast<unsigned long long>(usage.cpu_bytes),static_cast<unsigned long long>(usage.resident_bytes),
+            static_cast<unsigned long long>(usage.run_bytes));
+    }
     fence();
     hw::scene_reset(true);
     need(LV.world_vertex_pages.resident.empty() && LV.world_vertex_pages.resident_bytes==0,
          "scene reset releases all immutable prepared page owners");
-    std::puts("PASS prepared vertex residency: exact pixels, ordered duplicate rows, reservation replacement, cancellation, flush retry, moving controls, bounded pressure and retained revisions.");
+    std::puts("PASS prepared vertex residency: exact pixels, ordered duplicate rows, reservation replacement, cancellation, flush retry, moving controls, bounded pressure, retained revisions and recurring camera cohorts.");
     return 0;
 } catch(const std::exception &error) {
     std::fprintf(stderr,"PREPARED_VERTEX_FAILURE %s\n",error.what());return 1;
