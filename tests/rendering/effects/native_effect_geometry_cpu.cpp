@@ -230,7 +230,51 @@ static void prepared_effect_projection() {
         visual_state::SceneSampleScope scope(&sampler,false,{}, {},time);
         const auto result=sample_effect_for_output(first.effect_geometry,time);
         assert(same_effect_upload(expected,result.geometry));
-        assert(sampler.effect_prepared_points==3 && !sampler.effect_points.computed());
+        assert(sampler.effect_prepared_points+sampler.effect_coefficient_points==3 && !sampler.effect_points.computed());
+    }
+}
+
+static void exact_effect_phase_coefficients() {
+    // All four coordinates change and every row is dense. A sparse
+    // projection cannot handle this; the significand proof can.
+    const Matrix m{{{.875f,.125f,-.5f,.03125f},{.5f,2.f,.125f,.0625f},
+                    {.25f,.125f,1.f,.0078125f},{12.f,9.f,300.f,1.f}}};
+    const Vector from{4.f,5.f,8.f,1.f},to{8.f,9.f,10.f,2.f};
+    EffectPhaseProjection proof;
+    assert(proof.prepare(m,from,to) && proof.bits()>=5);
+    const auto count=1u<<proof.bits();
+    for(unsigned i=0;i<=count;++i) {
+        const auto phase=float(i)/float(count);
+        for(bool fixed4:{false,true}) {
+            const auto value=proof.project(phase,fixed4);
+            assert(value && *value==original_project(m,visual_state::mix(from,to,phase),fixed4));
+        }
+    }
+    assert(!proof.project(.5f/float(count),false));
+    auto dense=m;dense[0][0]=std::nextafter(1.f,2.f);
+    assert(!proof.prepare(dense,from,to));
+    EffectProjectionProgram program;program.prepare(0,m,from,to,false);
+    assert(!program.prepared(0) && program.at_phase(0,.5f,false));
+
+    // The full output path should select an exact coefficient rather than
+    // performing the old four-by-four projection or a sparse row evaluation.
+    const auto lifetime=effect_lifetime::begin(0x457);
+    auto first=shape(1,10),last=shape(2,30);
+    auto a=key(0x457,lifetime,0,10),b=key(0x457,lifetime,1024,30);
+    a.projector=b.projector=m;
+    for(unsigned i=0;i<3;++i) {
+        a.positions[i]=from;b.positions[i]=to;
+        a.positions[i][0]+=i;b.positions[i][0]+=i;
+    }
+    publish_effect_geometry(first,a);publish_effect_geometry(last,b);
+    visual_state::SceneSampler sampler;
+    for(std::int64_t time:{128,256,512,768}) {
+        const auto expected=sample_effect(*first.effect_geometry,time);
+        visual_state::SceneSampleScope scope(&sampler,false,{}, {},time);
+        const auto actual=sample_effect_for_output(first.effect_geometry,time);
+        assert(same_effect_upload(expected,actual.geometry));
+        assert(sampler.effect_coefficient_points==3 && !sampler.effect_prepared_points &&
+            !sampler.effect_points.computed());
     }
 }
 
@@ -257,6 +301,6 @@ static void shared_effect_points() {
 }
 
 int main() {
-    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();shared_projection_matches_original_arithmetic();prepared_effect_projection();shared_effect_points();
+    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();shared_projection_matches_original_arithmetic();prepared_effect_projection();exact_effect_phase_coefficients();shared_effect_points();
     std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";
 }

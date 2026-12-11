@@ -109,6 +109,128 @@ public:
     }
 };
 
+// A stronger interval certificate for dyadic operands. If every original
+// point lerp, matrix product and ordered sum fits the binary32 significand
+// budget on a given phase lattice, the clip rows can be emitted directly
+// from integer coefficients. This is not a floating-point approximation:
+// cancellation, exponent alignment and all partial sums are bounded before
+// admitting a row. A phase outside the lattice uses the original evaluator.
+class EffectPhaseProjection {
+    static constexpr std::int64_t limit=(1ll<<24)-1;
+    struct Number {std::int64_t value{};int exponent{};};
+    struct Pair {std::int64_t a{},b{};int exponent{};};
+    struct Row {std::int32_t start{},delta{};float unit{};};
+    std::array<Row,4> rows_{};
+    unsigned bits_{};
+
+    static Number number(float f) noexcept {
+        const auto bits=std::bit_cast<std::uint32_t>(f);
+        const auto exp=(bits>>23)&255u;
+        auto mantissa=(bits&0x7fffffu)|(exp ? 0x800000u : 0u);
+        if(!mantissa)return {};
+        const auto zeros=std::countr_zero(mantissa);
+        mantissa>>=zeros;
+        return {bits>>31 ? -std::int64_t(mantissa) : std::int64_t(mantissa),
+            (exp ? int(exp)-150 : -149)+int(zeros)};
+    }
+    static bool align(std::int64_t &n,int from,int to) noexcept {
+        if(!n)return true;
+        const auto shift=from-to;
+        if(shift<0 || shift>23 || std::abs(n)>limit/(1ll<<shift))return false;
+        n*=1ll<<shift;
+        return true;
+    }
+    static bool pair(float a,float b,Pair &out) noexcept {
+        const auto x=number(a),y=number(b);
+        const auto e=!x.value ? y.exponent : !y.value ? x.exponent : std::min(x.exponent,y.exponent);
+        out={x.value,y.value,e};
+        return align(out.a,x.exponent,e) && align(out.b,y.exponent,e);
+    }
+    static bool constrain(unsigned &bits,std::int64_t bound,int exponent,bool moving) noexcept {
+        if(!bound)return true;
+        if(bound>limit || exponent<-126 || exponent>103)return false;
+        if(moving) {
+            // Require even the smallest lattice unit to remain normal and
+            // all original arithmetic intermediates to be exactly stored.
+            bits=std::min(bits,unsigned(exponent+126));
+            while(bits && bound>limit/(1ll<<bits))--bits;
+        }
+        return true;
+    }
+public:
+    bool prepare(const scene_source::Matrix &m,const scene_source::Vector &a,
+                 const scene_source::Vector &b) noexcept {
+        bits_=0;
+        if(!scene_source::finite(m) || !scene_source::finite(a) || !scene_source::finite(b))return false;
+        std::array<Pair,4> inputs{},rows{};
+        unsigned bits=16;
+        for(unsigned i=0;i<4;++i) {
+            auto &p=inputs[i];
+            if(!pair(a[i],b[i],p))return false;
+            const auto moving=p.a!=p.b;
+            // Both t*b+(1-t)*a and a+t*(b-a), as used by std::lerp,
+            // are exact under this bound. A constant lerp is exact.
+            const auto bound=moving ? std::abs(p.a)+std::abs(p.b) : std::abs(p.a);
+            if(!constrain(bits,bound,p.exponent,moving))return false;
+        }
+        std::array<bool,4> moving_rows{};
+        for(unsigned row=0;row<4;++row) {
+            std::array<Pair,4> terms{};
+            int exponent=std::numeric_limits<int>::max();
+            bool moving=false;
+            for(unsigned col=0;col<4;++col) {
+                const auto c=number(m[col][row]);
+                const auto &p=inputs[col];
+                auto &t=terms[col];
+                t={p.a*c.value,p.b*c.value,p.exponent+c.exponent};
+                if(!t.a && !t.b)continue;
+                exponent=std::min(exponent,t.exponent);
+                moving|=t.a!=t.b;
+            }
+            if(exponent==std::numeric_limits<int>::max())continue;
+            std::int64_t bound{},from{},to{};
+            for(auto &t:terms) {
+                if(!align(t.a,t.exponent,exponent) || !align(t.b,t.exponent,exponent))return false;
+                bound+=std::max(std::abs(t.a),std::abs(t.b));
+                from+=t.a;to+=t.b;
+            }
+            // Even when the moving terms cancel in the final row, every
+            // product and partial sum must fit the precision budget.
+            if(!constrain(bits,bound,exponent,moving))return false;
+            rows[row]={from,to,exponent};
+            moving_rows[row]=moving;
+        }
+        if(!bits)return false;
+        const auto scale=1ll<<bits;
+        for(unsigned row=0;row<4;++row) {
+            const auto &r=rows[row];
+            auto &out=rows_[row];
+            if(moving_rows[row])out={std::int32_t(r.a*scale),std::int32_t(r.b-r.a),
+                std::ldexp(1.f,r.exponent-int(bits))};
+            else out={std::int32_t(r.a),0,std::ldexp(1.f,r.exponent)};
+        }
+        bits_=bits;
+        return true;
+    }
+
+    bool prepared() const noexcept {return bits_!=0;}
+    unsigned bits() const noexcept {return bits_;}
+    std::optional<EffectProjectedPoint> project(float phase,bool fixed4) const noexcept {
+        if(!bits_ || !(phase>=0.f && phase<=1.f))return {};
+        const auto scaled=phase*float(1u<<bits_);
+        if(std::trunc(scaled)!=scaled)return {};
+        const auto q=std::int64_t(scaled);
+        scene_source::Vector clip{};
+        for(unsigned i=0;i<4;++i) {
+            const auto &r=rows_[i];
+            // The interval proof bounds this signed integer and its scaled
+            // float representation, not just the two endpoint values.
+            clip[i]=float(std::int64_t(r.start)+std::int64_t(r.delta)*q)*r.unit;
+        }
+        return quantize_effect_clip(clip,fixed4);
+    }
+};
+
 // Prepare the original operation sequence for an interval with a stable
 // projector. Invariant rows are computed once. A row with one moving term
 // retains its exact prefix and each following addition: no reassociation,
@@ -132,6 +254,7 @@ class EffectProjectionProgram {
         std::array<Row,4> rows{};
         bool prepared{};
         std::optional<EffectProjectedPoint> invariant;
+        EffectPhaseProjection phase;
     };
     std::array<PointProgram,4> points_{};
 
@@ -166,6 +289,7 @@ public:
     void prepare(unsigned i,const Matrix &matrix,const Vector &a,const Vector &b,bool fixed4) noexcept {
         auto &p=points_[i];p={};
         if(!scene_source::finite(matrix) || !scene_source::finite(a) || !scene_source::finite(b))return;
+        p.phase.prepare(matrix,a,b);
         bool invariant=true;
         for(unsigned row=0;row<4;++row) {
             if(!make_row(p.rows[row],matrix,a,b,row))return;
@@ -179,8 +303,11 @@ public:
         }
     }
     bool prepared(unsigned i) const noexcept {return points_[i].prepared;}
+    std::optional<EffectProjectedPoint> at_phase(unsigned i,float phase,bool fixed4) const noexcept {
+        return points_[i].phase.project(phase,fixed4);
+    }
     bool any() const noexcept {
-        for(const auto &p:points_)if(p.prepared)return true;
+        for(const auto &p:points_)if(p.prepared || p.phase.prepared())return true;
         return false;
     }
     EffectProjectedPoint project(unsigned i,const Vector &point,bool fixed4) const noexcept {

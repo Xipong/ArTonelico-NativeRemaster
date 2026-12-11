@@ -266,11 +266,18 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         if(reproject) {
             if(endpoint.transforms)projector=projectors ? projectors->project(endpoint.transforms->models[i]) :
                 endpoint.transforms->projectors[i];
-            const auto point=interior ? visual_state::mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
-            if(program && program->prepared(i)) {
-                projected=program->project(i,point,fixed4);++sampler->effect_prepared_points;
-            } else if(sampler)projected=sampler->effect_points.project(projector,point,fixed4);
-            else projected=quantize_effect_clip(effect_clip(projector,point),fixed4);
+            const auto coefficient=program ? program->at_phase(i,phase,fixed4) : std::nullopt;
+            if(coefficient) {
+                // No position lerp or projector multiplication is required
+                // for this certified phase of the immutable source interval.
+                projected=*coefficient;++sampler->effect_coefficient_points;
+            } else {
+                const auto point=interior ? visual_state::mix(a->positions[i],b->positions[i],phase) : endpoint.positions[i];
+                if(program && program->prepared(i)) {
+                    projected=program->project(i,point,fixed4);++sampler->effect_prepared_points;
+                } else if(sampler)projected=sampler->effect_points.project(projector,point,fixed4);
+                else projected=quantize_effect_clip(effect_clip(projector,point),fixed4);
+            }
             if(!projected.valid)return hold();
             out.x=projected.x;out.y=projected.y;
             auto depth=projected.z;

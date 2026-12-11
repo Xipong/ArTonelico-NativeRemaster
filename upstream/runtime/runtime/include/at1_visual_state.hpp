@@ -917,20 +917,20 @@ public:
     CameraSampler cameras;
     EffectProjectors effect_projectors;
     screen_source::EffectPointCache effect_points;
-    std::uint64_t effect_prepared_points{};
+    std::uint64_t effect_prepared_points{},effect_coefficient_points{};
 
     void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
         history_=scene_history;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
         uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();effect_programs_.begin();effect_perspectives_.begin();
-        effect_points.reset();effect_prepared_points=0;
+        effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
     void reset() {
         cameras.reset();effect_projectors.reset();
         actors_.reset();animations_.reset();skins_.reset();
         uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();effect_programs_.reset();effect_perspectives_.reset();
-        effect_points.reset();effect_prepared_points=0;
+        effect_points.reset();effect_prepared_points=effect_coefficient_points=0;
     }
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
