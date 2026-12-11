@@ -87,9 +87,11 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             bool field_triangle{};
             std::optional<std::uint32_t> translation;
             std::optional<internal::EffectRaster::Morph> morph;
+            std::optional<screen_source::EffectCameraInput> camera;
+            std::uint32_t projector_index{};
 
-            unsigned gpu_mode() const noexcept {return morph ? morph->perspective ? 3u : 2u : translation ? 1u : 0u;}
-            std::uint32_t parameter() const noexcept {return morph ? morph->phase : translation.value_or(0u);}
+            unsigned gpu_mode() const noexcept {return camera ? 4u : morph ? morph->perspective ? 3u : 2u : translation ? 1u : 0u;}
+            std::uint32_t parameter() const noexcept {return camera ? projector_index : morph ? morph->phase : translation.value_or(0u);}
             void clear_gpu() noexcept {translation.reset();morph.reset();}
 
             static Entry select(std::size_t action,std::size_t raster,const Draw &draw,
@@ -99,6 +101,21 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 const auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
                 const auto endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
                 return {action,raster,draw.run.effect,setup,sample,{sc[0],sc[1],sc[2],sc[3]},endpoint};
+            }
+
+            static Entry select_camera(std::size_t action,std::size_t raster,const Draw &draw,
+                    screen_source::EffectCameraInput input) {
+                const auto &key=input.key(*draw.run.effect->geometry);
+                auto entry=select(action,raster,draw,{key.endpoint,key.count});
+                entry.endpoint=false;
+                entry.camera=std::move(input);
+                return entry;
+            }
+
+            bool same_camera_vertices(const Entry &other) const noexcept {
+                return camera && other.camera && source->recipe()==other.source->recipe() &&
+                    screen_source::same_effect_camera_vertices(camera->key(*source->geometry),
+                                                                other.camera->key(*other.source->geometry));
             }
 
             bool same_base(const Entry &other) const noexcept {
@@ -114,6 +131,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 if(gpu_mode()!=other.gpu_mode())return false;
                 if(!gpu_mode())return matches(other);
                 if(action!=other.action || raster!=other.raster || setup!=other.setup || scissor!=other.scissor)return false;
+                if(camera)return same_camera_vertices(other);
                 if(morph)return morph->segment==other.morph->segment && source->recipe()==other.source->recipe() &&
                     (!morph->perspective || morph->perspective==other.morph->perspective ||
                      *morph->perspective==*other.morph->perspective);
@@ -121,6 +139,11 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             }
 
             bool matches(const Entry &other) const noexcept {
+                if(camera || other.camera)
+                    return action==other.action && raster==other.raster && setup==other.setup &&
+                        scissor==other.scissor && same_camera_vertices(other) &&
+                        std::bit_cast<std::array<std::uint32_t,16>>(camera->projector)==
+                        std::bit_cast<std::array<std::uint32_t,16>>(other.camera->projector);
                 if(action!=other.action || raster!=other.raster || setup!=other.setup ||
                    scissor!=other.scissor || endpoint!=other.endpoint ||
                    !screen_source::same_effect_upload(sample,other.sample))return false;
@@ -455,7 +478,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct RasterStats {
         std::uint64_t passes{},draws{},joined{},snapshot_groups{},snapshot_shapes{},field_groups{},field_shapes{},field_bytes{};
         std::uint64_t binding_creates{},binding_hits{};
-        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{},damage_pixels{},effect_ordered_shapes{},effect_translated_shapes{},effect_morphed_shapes{},effect_perspective_shapes{};
+        std::uint64_t effect_upload_pages{},effect_reused_pages{},effect_upload_bytes{},effect_culled{},damage_pixels{},effect_ordered_shapes{},effect_translated_shapes{},effect_morphed_shapes{},effect_perspective_shapes{},effect_camera_shapes{},effect_camera_bytes{},effect_camera_groups{};
         std::array<std::uint64_t,3> copies{},copy_bytes{};
         std::function<void(std::size_t,unsigned,unsigned)> snapshot;
     };

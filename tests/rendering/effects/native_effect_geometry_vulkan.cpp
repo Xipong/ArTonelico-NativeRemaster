@@ -293,6 +293,51 @@ void gpu_perspective_reuses_homogeneous_keys() {
     }
 }
 
+void gpu_camera_retains_local_vertices() {
+    // Camera motion and perspective W vary independently from the authored
+    // local points. The draw group should use one shared projector, not
+    // repeated host projection or three new vertices per presentation.
+    const auto a=camera(0,1,0),b=camera(4000000,2,8);
+    auto state=std::make_shared<scene_source::VisualWorldState>();
+    state->time=b.time;
+    state->camera=std::make_shared<const visual_state::CameraCurve>(a,b,false);
+    std::vector<Draw> draws;
+    for(unsigned i=0;i<4;++i) {
+        auto draw=source(1,20.f+float(i),0);
+        auto key=*draw.effect_geometry;
+        key.camera=state;key.source_camera=a;key.owner=key.lifetime=0;
+        publish_effect_geometry(draw,std::move(key));
+        draws.push_back(std::move(draw));
+    }
+    const auto scene=admit_many(draws,true,false,false,6);
+    OwnedScene::RasterStats first_stats{};
+    const auto first=render(scene,1000000,&first_stats);
+    if(!g_gpu.effect_projection_module) {
+        std::cout<<"SKIP resident camera GPU route: no exact projection capability\n";
+        return;
+    }
+    need(first_stats.effect_camera_shapes==draws.size() && first_stats.effect_camera_groups==1 &&
+         first_stats.effect_camera_bytes==sizeof(scene_source::Matrix),
+         "moving camera admits a compatible group with one shared matrix");
+    const auto page=scene->effect_upload->pages.front();
+    need(scene->reuse_recording(*scene,*first.target,1000000).has_value(),
+        "resident camera recording reuses identical shader inputs");
+    for(std::int64_t time:{2000000,3000000,4000000}) {
+        OwnedScene::RasterStats stats{};
+        const auto actual=render(scene,time,&stats);
+        need(scene->effect_upload->pages.front()==page && !stats.effect_upload_bytes &&
+             stats.effect_camera_shapes==draws.size() && stats.effect_camera_bytes==sizeof(scene_source::Matrix),
+             "a new camera sample retains local vertices and uploads only the shared matrix");
+        auto expected=draws;
+        for(auto &draw:expected) {
+            const auto sample=sample_effect(*draw.effect_geometry,time);
+            draw.vertices=sample.vertices;
+        }
+        need(actual.pixels!=first.pixels && actual.pixels==render(admit_many(expected,false,false,false,6),0).pixels,
+            "resident camera projection agrees with canonical host projection in RGBA/D32");
+    }
+}
+
 void segmented_effect_upload() {
     // All but the last effect keep the same selected vertices at the next
     // source publication. The last effect moves outside the first page.
@@ -503,7 +548,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();gpu_translation_reuses_endpoint();gpu_morph_reuses_key_pair();gpu_perspective_reuses_homogeneous_keys();gpu_camera_retains_local_vertices();segmented_effect_upload();sampled_effect_footprints();sampled_effect_ordered_field();sampled_effect_damage();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace

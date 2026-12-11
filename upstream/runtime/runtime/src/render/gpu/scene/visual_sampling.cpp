@@ -190,10 +190,20 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
                 !equal_raster_bytes(now.bounds,before.bounds))))return {};
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
             if(draw->run.effect) {
-                const auto sample=screen_source::sample_effect_for_output(draw->run.effect->geometry,time,authored_samples);
-                if(effect_index>=paint->effects.size() ||
-                   !EffectUpload::Entry::select(i,raster_index,*draw,sample.geometry).matches(paint->effects[effect_index++]))return {};
-                if(sample.camera)camera.observe(*sample.camera,projection);
+                if(effect_index>=paint->effects.size())return {};
+                const auto &before=paint->effects[effect_index++];
+                if(before.camera) {
+                    if(authored_samples || !draw->run.effect->camera_recipe())return {};
+                    auto selected=screen_source::select_effect_camera(*draw->run.effect->geometry,time);
+                    if(!selected)return {};
+                    const auto now=EffectUpload::Entry::select_camera(i,raster_index,*draw,std::move(*selected));
+                    if(!now.matches(before))return {};
+                    camera.observe(now.camera->camera,projection);
+                } else {
+                    const auto sample=screen_source::sample_effect_for_output(draw->run.effect->geometry,time,authored_samples);
+                    if(!EffectUpload::Entry::select(i,raster_index,*draw,sample.geometry).matches(before))return {};
+                    if(sample.camera)camera.observe(*sample.camera,projection);
+                }
             }
             ++raster_index;
             if(this==old)continue;
