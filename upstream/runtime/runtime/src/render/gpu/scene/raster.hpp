@@ -332,66 +332,6 @@ inline auto &pipeline_cache(WorldPath path) {
     return path==WorldPath::none ? g_gpu.pipelines : g_gpu.world_pipelines[static_cast<unsigned>(path)];
 }
 
-struct RasterProgramKey {
-    At1VkPipelineLayout layout{};
-    At1VkShaderModule vertex{},fragment{};
-    std::string_view vertex_entry,fragment_entry;
-    std::array<At1VkTextureFormat,2> formats{};
-    std::array<std::uint32_t,2> masks{};
-    At1VkTextureFormat depth{};
-    std::uint32_t colors{},streams{};
-    bool operator==(const RasterProgramKey &) const = default;
-};
-// Vulkan consumes descriptors synchronously. A startup request owns every
-// pointed-to value until its compiler lane joins; shader/layout owners remain
-// retained by the scene initialization scope.
-struct RasterProgramSource {
-    At1VkRenderPipelineDescriptor descriptor;
-    At1VkFragmentState fragment;
-    At1VkDepthStencilState depth{};
-    std::array<At1VkColorTargetState,2> colors{};
-    std::array<At1VkBlendState,2> blends{};
-    std::array<At1VkVertexBufferLayout,2> streams{};
-    // Each optional vertex program owns its complete input layout. Native
-    // perspective/camera effects exceed the ordinary Screen's six fields.
-    std::array<std::vector<At1VkVertexAttribute>,2> attributes;
-    explicit RasterProgramSource(const At1VkRenderPipelineDescriptor &source)
-        : descriptor(source),fragment(*source.fragment) {
-        assert(fragment.targetCount<=colors.size() && source.vertex.bufferCount<=streams.size());
-        descriptor.fragment=&fragment;fragment.targets=colors.data();
-        for(unsigned i=0;i<fragment.targetCount;++i) {
-            colors[i]=source.fragment->targets[i];
-            if(colors[i].blend) {blends[i]=*colors[i].blend;colors[i].blend=&blends[i];}
-        }
-        if(source.depthStencil) {depth=*source.depthStencil;descriptor.depthStencil=&depth;}
-        descriptor.vertex.buffers=streams.data();
-        for(unsigned i=0;i<source.vertex.bufferCount;++i) {
-            streams[i]=source.vertex.buffers[i];
-            attributes[i].assign(streams[i].attributes,streams[i].attributes+streams[i].attributeCount);
-            streams[i].attributes=attributes[i].data();
-        }
-    }
-};
-struct RasterProgram {
-    RasterProgramKey key;
-    At1VkRenderPipeline pipeline{};
-    std::unique_ptr<RasterProgramSource> source;
-};
-extern std::vector<RasterProgram> raster_programs;
-using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
-const char *stock_fragment(std::string_view entry);
-
-// A source material is a small immutable value. Only initialization creates
-// Vulkan programs; recording selects a precompiled signature and copies values.
-At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
-        const RasterParameters &parameters,PipelineUse use);
-
-// This executor exists only during initialization. Bounded compiler lanes
-// interleave shader families; publication waits for every required program.
-unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes=nullptr);
-std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs);
-void compile_raster_programs();
-
 inline constexpr At1VkVertexAttribute screen_attributes[]{
     {At1VkTextureFormat_RG32Float,   offsetof(Vtx,x),   0},
     {At1VkTextureFormat_R32Float,    offsetof(Vtx,z),   1},
@@ -441,6 +381,67 @@ inline constexpr At1VkVertexBufferLayout effect_camera_stream{
     At1VkVertexStepMode_Vertex,sizeof(EffectCameraVertex),std::size(effect_camera_attributes),effect_camera_attributes};
 inline constexpr At1VkVertexBufferLayout world_stream{
     At1VkVertexStepMode_Vertex,sizeof(std::uint32_t),1,&world_index};
+
+struct RasterProgramKey {
+    At1VkPipelineLayout layout{};
+    At1VkShaderModule vertex{},fragment{};
+    std::string_view vertex_entry,fragment_entry;
+    std::array<At1VkTextureFormat,2> formats{};
+    std::array<std::uint32_t,2> masks{};
+    At1VkTextureFormat depth{};
+    std::uint32_t colors{},streams{};
+    bool operator==(const RasterProgramKey &) const = default;
+};
+// Vulkan consumes descriptors synchronously. A startup request owns every
+// pointed-to value until its compiler lane joins; shader/layout owners remain
+// retained by the scene initialization scope.
+struct RasterProgramSource {
+    At1VkRenderPipelineDescriptor descriptor;
+    At1VkFragmentState fragment;
+    At1VkDepthStencilState depth{};
+    std::array<At1VkColorTargetState,2> colors{};
+    std::array<At1VkBlendState,2> blends{};
+    std::array<At1VkVertexBufferLayout,2> streams{};
+    static constexpr auto attribute_capacity=std::max({screen_stream.attributeCount,world_stream.attributeCount,
+        effect_morph_stream.attributeCount,effect_perspective_stream.attributeCount,effect_camera_stream.attributeCount});
+    std::array<std::array<At1VkVertexAttribute,attribute_capacity>,2> attributes{};
+    explicit RasterProgramSource(const At1VkRenderPipelineDescriptor &source)
+        : descriptor(source),fragment(*source.fragment) {
+        assert(fragment.targetCount<=colors.size() && source.vertex.bufferCount<=streams.size());
+        descriptor.fragment=&fragment;fragment.targets=colors.data();
+        for(unsigned i=0;i<fragment.targetCount;++i) {
+            colors[i]=source.fragment->targets[i];
+            if(colors[i].blend) {blends[i]=*colors[i].blend;colors[i].blend=&blends[i];}
+        }
+        if(source.depthStencil) {depth=*source.depthStencil;descriptor.depthStencil=&depth;}
+        descriptor.vertex.buffers=streams.data();
+        for(unsigned i=0;i<source.vertex.bufferCount;++i) {
+            streams[i]=source.vertex.buffers[i];
+            assert(streams[i].attributeCount<=attributes[i].size());
+            std::copy_n(streams[i].attributes,streams[i].attributeCount,attributes[i].begin());
+            streams[i].attributes=attributes[i].data();
+        }
+    }
+};
+struct RasterProgram {
+    RasterProgramKey key;
+    At1VkRenderPipeline pipeline{};
+    std::unique_ptr<RasterProgramSource> source;
+};
+extern std::vector<RasterProgram> raster_programs;
+using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
+const char *stock_fragment(std::string_view entry);
+
+// A source material is a small immutable value. Only initialization creates
+// Vulkan programs; recording selects a precompiled signature and copies values.
+At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
+        const RasterParameters &parameters,PipelineUse use);
+
+// This executor exists only during initialization. Bounded compiler lanes
+// interleave shader families; publication waits for every required program.
+unsigned raster_compiler_lanes(unsigned hardware,const char *override_lanes=nullptr);
+std::vector<RasterProgram *> raster_compile_order(std::span<RasterProgram> programs);
+void compile_raster_programs();
 
 At1VkRenderPipelineDescriptor raster_descriptor(At1VkPipelineLayout layout,const char *vertex,
         std::span<const At1VkVertexBufferLayout> streams,const At1VkFragmentState &fragment,

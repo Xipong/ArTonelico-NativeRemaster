@@ -189,11 +189,17 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
             a.smooth==draw.smooth && a.textured==draw.textured && a.fog==draw.fog &&
             a.blend==draw.blend && a.fixed_uv==draw.fixed_uv && a.texture==draw.texture;
         const bool continuous=same_material && compatible_effect(owner.last,geometry);
-        if(!continuous)owner.channel=std::make_shared<EffectChannel>();
-        geometry.curve=std::make_shared<const EffectCurve>(continuous ? owner.last : geometry,
-            geometry,continuous ? owner.curve.get() : nullptr);
+        if(continuous) {
+            geometry.curve=std::make_shared<const EffectCurve>(owner.last,geometry,owner.curve.get());
+            owner.channel->publish(geometry.curve);
+        } else {
+            // Until the next compatible publication, the authored key is the
+            // sample. A zero-length segment would hide the first real interval.
+            owner.channel=std::make_shared<EffectChannel>();
+            geometry.curve.reset();
+        }
         owner.last=geometry;owner.primitive=draw;owner.curve=geometry.curve;
-        owner.channel->publish(geometry.curve);geometry.updates=owner.channel;
+        geometry.updates=owner.channel;
     }
     draw.effect_geometry=std::make_shared<const EffectGeometry>(std::move(geometry));
 }

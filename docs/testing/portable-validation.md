@@ -44,7 +44,7 @@ RAM игры. Граница установленного диска задаё�
 |---|---|
 | Форматы и импорт | `tests/resources/test_asset_workspace_cli.py`, `tests/test_artonelico_resources.py` |
 | Редактор текстур | `python -m playwright install --only-shell chromium`, затем `AT1_TEXTURE_EDITOR_BROWSER=1 python -m pytest -q tests/ui/test_texture_label_editor.py` для HTML → правка → скачивание → загрузка |
-| EE control, DMA и состояние | `tests/runtime/test_graphics_sync.py`; `tests/runtime/test_native_state_layout.py` читает формат v61 и требует оригинальный `fonts.at1res` |
+| EE control, DMA и состояние | `tests/runtime/test_graphics_sync.py`; `tests/runtime/test_native_state_layout.py` проверяет [текущий формат checkpoint](../../upstream/runtime/runtime/include/ps2/state.hpp) и требует оригинальный `fonts.at1res` |
 | Звук | `tests/audio/test_native_spu2_contracts.py`, `tests/audio/test_player_music_pack.py`, `tests/audio/test_audio_output_recovery.py`, `tests/audio/test_audio_cpu.py`. SDL через pkg-config/sdl2-config или `SDL2_INCLUDE_DIR`/`SDL2_LIBRARY`. Прямой pytest принимает `AT1_SDL_INCLUDE`/`AT1_SDL_LIBRARY`. Windows audio fixtures используют `WINDOWS_CXX`/`WINDOWS_PYTHON` |
 | Нативный UI и текст | `tests/ui/test_native_ui.py`, `tests/ui/test_native_dialogue_ink.py`, `tests/ui/test_native_label_edits.py`, `tests/ui/test_native_text_flow.py`, `tests/ui/test_native_utf8.py` |
 | Время и показ | `tests/rendering/presentation/test_visual_clock.py`, `tests/rendering/presentation/test_visual_timing.py`, `tests/rendering/presentation/test_native_display_control.py` |
