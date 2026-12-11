@@ -53,6 +53,7 @@ struct Primitive {
     std::array<Vertex,4> vertices{};
     unsigned count{};
     bool material_only{};
+    bool viewport_space{}; // authored display coverage, not camera-projected artwork
     ::at1::hud_source::TextureSource texture{};
     scene_source::WorldMaterialValues material{};
     std::array<std::uint16_t,2> sample_u{}; // half-open texel span in the original UV period

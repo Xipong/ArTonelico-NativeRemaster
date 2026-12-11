@@ -2838,6 +2838,154 @@ void atlas_framebuffer_only_coverage() {
     }
 }
 
+void precomposed_field_planes() {
+    // Use production World admission and both recorders, not a second
+    // implementation of vertex projection. Compare every attachment with
+    // the same renderer's GPU-composed chart, including a camera change.
+    enum class Route { world_object, billboard_object, identity, translation, billboard, camera_axes };
+    const bool supports_indirect=g_gpu.world_indirect;
+    unsigned resource=0x465043;
+    for(bool indirect:{false,true}) {
+        if(indirect && !supports_indirect)continue;
+        g_gpu.world_indirect=indirect;
+        for(auto route:{Route::world_object,Route::billboard_object,Route::identity,
+                       Route::translation,Route::billboard,Route::camera_axes}) {
+            const bool object_chart=route==Route::world_object || route==Route::billboard_object;
+            const bool billboard=route==Route::billboard_object || route==Route::billboard || route==Route::camera_axes;
+            initialize(PSMCT24,width,height,PSMZ16);
+            Layer layer;
+            layer.x=5;layer.y=5;layer.w=18;layer.h=12;layer.z=180;layer.dx=17;
+            layer.image=at1_tim2_transfer::kNativeSourceBit|0x4649454c44ull;
+            layer.texels={0x804868a0u,0x80684820u,0x80503890u,0x80906840u};
+            auto item=recipe(layer,PSMCT24,++resource,PSMZ16);
+            if(object_chart) {
+                auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+                mesh->count=12;
+                for(unsigned i=0;i<6;++i) {
+                    mesh->vertices[i+6]=mesh->vertices[i];
+                    auto &v=mesh->vertices[i+6];
+                    v.local[0]+=22.f;v.local[1]+=12.f;v.local[2]+=31.f;
+                }
+                item.source.geometry=mesh;
+                item.source.model[0][1]=.125f;
+                item.source.billboard[0][0]=1.125f;item.source.billboard[1][0]=.0625f;
+            }
+            if(route!=Route::identity)item.source.model[3][0]=2.f;
+            item.source.space=billboard ? scene_source::WorldSpace::billboard : scene_source::WorldSpace::world;
+            item.source.source.kind=scene_source::actor_strip;
+            item.source.anchor={3,2,0,1};
+            auto &camera=item.source.source.camera;
+            camera.view[0][1]=.0625f;camera.view[3][0]=1.5f;
+            camera.projection[0][1]=.125f;camera.projection[3][1]=1.f;
+            if(route==Route::camera_axes) {
+                camera.axes={scene_source::Vector{0,1,0,0},scene_source::Vector{-1,0,0,0},
+                             scene_source::Vector{0,0,1,0}};
+                item.source.billboard=camera.axes;
+                item.source.anchor[0]=24.f;
+            }
+            const auto node=queue(item);
+            need(node->mesh->count==(object_chart ? 12u : 6u),"fixture admits the requested Field mesh");
+            const auto authored=read_exact_planes(encode(),*SC.target().gen);
+            auto &target=*SC.target().gen;
+            const auto &source=node->source.object;
+            const auto equal=[](const Pixels &a,const Pixels &b) {
+                return a.color==b.color && a.exact==b.exact &&
+                    std::ranges::equal(a.depth,b.depth,[](float x,float y) {
+                        return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
+                    });
+            };
+            const auto paint=[&](bool precompose,bool physical,const scene_source::WorldPose &pose,
+                                 const scene_source::Camera &sample_camera,bool check_held,bool admitted) {
+                const auto encoder=at1VkBeginEncoding(g_device);
+                clear(encoder,target);
+                SceneRenderPass pass;
+                SceneBindings bindings;
+                VisualWorldUploads uploads(g_device,encoder,0);
+                uploads.precompose_field=object_chart && precompose;
+                uploads.precompose_camera=!object_chart && precompose;
+                const SampledWorld sample(source,pose,sample_camera);
+                need(record_world_instance(encoder,pass,bindings,*node,sample,target,
+                    target.color,target.depth,false,node->program_state,uploads,nullptr,false,nullptr,physical),
+                    "record Field chart fixture");
+                need(pass.finish() && uploads.finish(),"seal Field chart fixture");
+                if(check_held) {
+                    const auto &preparation=node->preparation(physical);
+                    need(preparation.uploaded_field_chart==(object_chart && admitted),
+                         "held Field pose selected the expected packed or raw uniform");
+                    if(!object_chart) {
+                        const auto *lease=world_camera_parameters(sample_camera,preparation.state,precompose);
+                        const auto flag=billboard ? camera_billboard_chart_bit : camera_world_chart_bit;
+                        need(lease && bool(lease->chart_flags&flag)==admitted,
+                             "camera chart has the expected binary32 proof");
+                        if(admitted) {
+                            const auto kind=unsigned(preparation.state.xy_kind[2]);
+                            need(bool(kind&world_model_identity_bit)==(route==Route::identity) &&
+                                 bool(kind&world_model_axes_bit)==!billboard &&
+                                 bool(kind&world_billboard_axes_bit)==(route==Route::billboard) &&
+                                 bool(lease->chart_flags&camera_alternate_axes_bit)==(route==Route::camera_axes),
+                                 "local chart and camera basis select the correct shared projection");
+                            // Different anchors/translations do not own another
+                            // camera upload when their axes and camera agree.
+                            auto shifted=preparation.state;
+                            shifted.model[3][0]+=1.f;shifted.billboard[3][0]+=1.f;
+                            const auto *shared=world_camera_parameters(sample_camera,shifted,true);
+                            need(shared==lease,"distinct objects share the camera chart lease");
+                        }
+                    }
+                }
+                return read_exact_planes(encoder,target);
+            };
+            for(bool physical:{false,true}) {
+                const auto raw=paint(false,physical,source,camera,true,false);
+                need(equal(raw,authored) && std::ranges::any_of(raw.exact,[](auto z){return z!=0;}) &&
+                     std::ranges::any_of(raw.color,[](auto c){return c!=background;}),
+                     "Field fixture covers color and both depth planes");
+                const auto resident=node->preparation(physical).uniform.slice;
+                const auto stable_pose=[&] {
+                    if(object_chart)return;
+                    const auto &now=node->preparation(physical).uniform.slice;
+                    need(now.buffer==resident.buffer && now.offset==resident.offset,
+                         "camera-only update retains the object's existing pose slice");
+                };
+                need(equal(raw,paint(true,physical,source,camera,true,true)),
+                     "precomposed Field chart preserves RGBA8/R32/D32");
+                stable_pose();
+                auto changed=camera;
+                changed.view[3][0]+=3.f;changed.projection[3][1]+=.75f;
+                const auto moved=paint(false,physical,source,changed,true,false);
+                need(moved.color!=raw.color &&
+                     equal(moved,paint(true,physical,source,changed,true,true)),
+                     "held Field pose follows the new camera, including prepared recording");
+                stable_pose();
+                auto pose=static_cast<const scene_source::WorldPose &>(source);
+                if(route==Route::camera_axes)pose.anchor[0]+=2.25f;
+                else pose.model[3][0]+=2.25f;
+                const auto dynamic=paint(false,physical,pose,changed,false,false);
+                need(dynamic.color!=moved.color &&
+                     equal(dynamic,paint(true,physical,pose,changed,false,true)),
+                     "dynamic Field pose retains the sampled chart and both depth views");
+                if(route==Route::camera_axes) {
+                    // A different camera basis must not be borrowed by the
+                    // same held object. Its old axes remain authoritative.
+                    auto other=changed;
+                    other.axes=camera.axes;
+                    other.axes[0]={1,0,0,0};other.axes[1]={0,1,0,0};
+                    const auto baseline=paint(false,physical,source,other,false,false);
+                    need(equal(baseline,paint(true,physical,source,other,false,false)),
+                         "unmatched billboard axes retain the original GPU chart");
+                }
+                changed.projection[0][2]=std::numeric_limits<float>::denorm_min();
+                const auto uncertain=paint(false,physical,source,changed,true,false);
+                need(equal(uncertain,paint(true,physical,source,changed,true,false)),
+                     "uncertain matrix returns to the original GPU chart");
+                stable_pose();
+            }
+        }
+    }
+    g_gpu.world_indirect=supports_indirect;
+    std::puts("PASS precomposed Field: object and shared camera charts, direct and indirect, source and visual, moving camera/pose and uncertain-matrix fallback preserve RGBA8/R32/D32.");
+}
+
 void clipped_direct_field_coverage() {
     initialize(PSMCT24);
     Layer edge;

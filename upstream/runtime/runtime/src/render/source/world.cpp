@@ -919,7 +919,15 @@ void submit_movie_column(QueuedPrimitive column,bool replace_prefix,bool last) {
 
 bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
     if(!gpu_on() || !valid_screen(source))return false;
-    if(!queue::active()) {draw_screen(source);return true;}
+    if(!queue::active()) {
+        if(at1_fmv::movie_column(cpu,source)==at1_fmv::Column::none)draw_screen(source);
+        else {
+            auto column=source;
+            column.viewport_space=true;
+            draw_screen(column);
+        }
+        return true;
+    }
     if (queue::role()!=queue::Role::Emulation) return false;
     const auto &hud=source.hud;
     const bool inline_hud=!hud || (!source.paint && at1::hud_source::same_sprite(hud->first,hud->second));
@@ -938,9 +946,12 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
                                   hud->second.actual,source.linear_cell},prefix!=nullptr);
         else if(source.linear_cell || source.paint)
             submit_screen_operand(QueuedSampledPrimitive{std::move(primitive),source},prefix!=nullptr);
-        else if(const auto phase=at1_fmv::movie_column(cpu,source);phase!=at1_fmv::Column::none)
+        else if(const auto phase=at1_fmv::movie_column(cpu,source);phase!=at1_fmv::Column::none) {
+            // The movie is presented in a classic viewport already. Do not
+            // squeeze the decoded image into that viewport a second time.
+            primitive.primitive.viewport_space=true;
             submit_movie_column(std::move(primitive),prefix!=nullptr,phase==at1_fmv::Column::last);
-        else
+        } else
             submit_screen_operand(std::move(primitive),prefix!=nullptr);
         return true;
     }
