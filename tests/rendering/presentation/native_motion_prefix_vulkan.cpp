@@ -1286,27 +1286,36 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 for(unsigned p=0;p<3;++p)need(exact_left[i+p*plane]==exact_right[i+p*plane],
                     "published damage must enclose every changed color and depth sample");
 
-            // Another visual output can overwrite shared R32 while the
-            // first target still owns its color and D32. Give it different Z.
+            // Each visual output owns all three planes. Give the second
+            // output different Z and inspect both owners before any repair.
             const auto other=make_gen(width,height,width,height);
             const auto other_window=visual::VisualTarget::retain({1,width,height},other->id,
                 other->color,other->depth,0xffffffu);
             auto foreign=make_scene();
             foreign->actions.clear();
-            const auto replace_shared_depth=[&] {
+            const auto paint_other=[&] {
                 const auto recorder=at1VkBeginEncoding(g_device);
-                need(foreign->record_at(100,recorder,*other_window),"replace shared raw depth on a second output");
-                return read(recorder,*other,&z);
+                need(foreign->record_at(100,recorder,*other_window),"paint independent raw depth on a second output");
+                auto *planes=visual_target_planes(*other_window);
+                need(planes && planes->depth_owner,"second output owns its raw-depth plane");
+                return read(recorder,*other,planes->depth_owner.get());
             };
-            const auto foreign_pixels=replace_shared_depth();
+            const auto unchanged_first=[&](const Pixels &expected,const char *label) {
+                const auto recorder=at1VkBeginEncoding(g_device);
+                auto *planes=visual_target_planes(*room_window);
+                need(planes && planes->depth_owner,"first output retains its raw-depth plane");
+                expect_pixels(read(recorder,*visual_target,planes->depth_owner.get()),expected,label);
+            };
+            const auto foreign_pixels=paint_other();
             need(!std::equal(foreign_pixels.begin()+plane,foreign_pixels.begin()+2*plane,
-                             exact_left.begin()+plane),"second output replaced the seed's depth");
+                             exact_left.begin()+plane),"second output has distinct depth from the seed");
+            unchanged_first(exact_right,"independent output preserves all planes before repairing the first actor");
             need(room_paint(*left,right.get())==exact_left,
                  "a second output cannot corrupt pixels beyond the current actor's repair rectangle");
 
             // A D32-only seed derives its complete raw plane on first use.
-            // A different slot invalidates that plane even when this output
-            // still owns the same color and D32 outside its moving actor.
+            // That raw plane remains with this output when a second slot
+            // paints different depth outside the moving actor's footprint.
             auto derived=std::make_shared<OwnedScene::Seed>();
             at1VkTextureAddRef(background->color);
             at1VkTextureAddRef(background->depth);
@@ -1321,11 +1330,20 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             foreign_depth->color=background->color;
             foreign_depth->known_depth=SeedDepthValue{1234,true};
             foreign->seed=foreign_depth;
-            const auto foreign_raw=replace_shared_depth();
-            need(foreign_raw[plane]==1234 && derived_pixels[plane]!=1234,
-                 "second output replaces depth outside the actor footprint");
+            const auto foreign_raw=paint_other();
+            Pixels expected_foreign{};
+            for(unsigned i=0;i<plane;++i) {
+                expected_foreign[i]=room_planes[i];
+                expected_foreign[i+plane]=1234;
+                expected_foreign[i+2*plane]=std::bit_cast<unsigned>(1234.f/16777216.f);
+            }
+            expect_pixels(foreign_raw,expected_foreign,"second output owns the uniform seed on every plane");
+            need(derived_pixels[plane]!=1234,"second output uses distinct depth outside the actor footprint");
+            unchanged_first(derived_pixels,"independent output preserves every derived R32 sample before replay");
             need(room_paint(*derived_scene,derived_scene.get())==derived_pixels,
-                 "reconstruct derived R32 outside the actor after another output replaces it");
+                 "reuse derived R32 outside the actor after another output paints different depth");
+            std::cout<<"[visual-output-planes] pixels="<<plane<<" foreign_raw="<<foreign_raw[plane]
+                     <<" foreign_float="<<foreign_raw[2*plane]<<" first_unchanged=1\n";
 
             // A source clear certifies uniform depth without allocating Z
             // snapshots. Change that input and compare its bounded clear
