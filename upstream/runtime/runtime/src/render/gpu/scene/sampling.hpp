@@ -372,8 +372,9 @@ struct PhysicalPrefixCache {
                 return captured;
             return {};
         };
-        auto cached=ready(*this);
-        if(!cached)cached=ready(other);
+        auto cached=ready(*this),alternate=ready(other);
+        if(!cached)cached=std::exchange(alternate,{});
+        if(alternate && alternate->key==cached->key)alternate.reset();
         const bool comparable=same_start(previous);
 
         // A successful restore reads existing operands without allocating a
@@ -395,6 +396,20 @@ struct PhysicalPrefixCache {
                                 cached->key->actions.begin()+restored);
             cached.reset();
         };
+        const auto restore=[&](const CaptureLease &capture) {
+            ++restores;
+            return Selection{capture->key,capture->planes,false};
+        };
+        const auto matches_cached=[&](std::size_t i,const auto &matches) {
+            // Both recorders may retain a different useful prefix. Prune
+            // each candidate only after observing its first disagreement;
+            // a completed shorter prefix remains a valid fallback.
+            if(alternate && i<alternate->key->end() && !matches(alternate->key->actions[i]))
+                alternate.reset();
+            if(cached && i<cached->key->end() && matches(cached->key->actions[i]))return true;
+            if(!alternate)return false;
+            cached=std::exchange(alternate,{});return true;
+        };
         for(std::size_t i=first_world;i<actions.size();++i) {
             std::optional<Operand> operand;
             const auto &prior=cached ? cached->key : previous;
@@ -403,13 +418,26 @@ struct PhysicalPrefixCache {
                 ++seen_worlds;
                 const auto *value=prior && i<prior->end() ? std::get_if<PhysicalWorldOperand>(&prior->actions[i]) : nullptr;
                 if(auto sampled=physical_world_observation(execution,i,target,room_outside)) {
-                    if(cached && value && sampled->matches(*value)) {
+                    if(matches_cached(i,[&](const Operand &operand) {
+                        const auto *candidate=std::get_if<PhysicalWorldOperand>(&operand);
+                        return candidate && sampled->matches(*candidate);
+                    })) {
                         restored=i+1;
-                        if(restored==cached->key->end()) {
-                            ++restores;
-                            return {cached->key,cached->planes,false};
-                        }
+                        if(restored>=cached->key->end())return restore(cached);
                         continue;
+                    }
+                    if(comparable && seen_worlds<=minimum_worlds && i<previous->end()) {
+                        const auto *before=std::get_if<PhysicalWorldOperand>(&previous->actions[i]);
+                        if(before && !sampled->matches(*before)) {
+                            // No resident prefix survived this opening, and
+                            // fewer than eight unchanged World draws cannot
+                            // earn a new capture. Retain only the changed
+                            // opening probe; recording still samples every
+                            // required suffix action through this Execution.
+                            if(cached)leave_cached();else prepare_key();
+                            key->actions.emplace_back(sampled->retain(before));
+                            key->finish();previous=std::move(key);previous_probe=true;return {};
+                        }
                     }
                     operand=Operand{sampled->retain(value)};
                 }
@@ -427,8 +455,14 @@ struct PhysicalPrefixCache {
                     if(next==actions.size() || !std::holds_alternative<OwnedScene::World>(actions[next]))break;
                     known_world_end=next+1;
                 }
-                const auto *value=cached ? std::get_if<Screen>(&cached->key->actions[i]) : nullptr;
-                if(value && value->matches(scene,*draw)) {restored=i+1;continue;}
+                if(matches_cached(i,[&](const Operand &operand) {
+                    const auto *candidate=std::get_if<Screen>(&operand);
+                    return candidate && candidate->matches(scene,*draw);
+                })) {
+                    restored=i+1;
+                    if(restored>=cached->key->end())return restore(cached);
+                    continue;
+                }
                 operand=Operand{retain_screen(*draw)};
             } else break;
             if(!operand)break;
@@ -444,6 +478,7 @@ struct PhysicalPrefixCache {
                 }
             }
         }
+        if(alternate && alternate->key->end()<=restored)return restore(alternate);
         if(cached)leave_cached();
         if(!key)return {};
         key->finish();

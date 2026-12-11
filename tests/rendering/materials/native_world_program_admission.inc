@@ -450,6 +450,35 @@ void observed_model_prefix() {
                 need(!scene->reuse_recording(*scene,*target,102),"next output observes same-time channel replacement");
                 record(102,5.f);
             }
+            if(author==Author::animation) {
+                // Both recorders may hold independently submitted planes.
+                // Keep actual captures alive while creating the competing
+                // value, including a shorter prefix before a moving suffix.
+                const auto shorter=std::atomic_load(&cache.published);
+                need(shorter && shorter->key->end()==prefix_size,"retain the submitted shorter model prefix");
+                reset_physical_prefix();
+                record(100,0.f);record(100,0.f);
+                const auto longer=std::atomic_load(&cache.published);
+                need(longer && longer->key->end()==prefix_size+1,"capture the full stationary model tape");
+                std::atomic_store(&physical_prefix.published,shorter);
+                const auto restores=cache.restores;
+                const auto fallback=record(101,0.f);
+                need(cache.restores==restores+1 && vertices(std::get<2>(fallback))==6,
+                     "a completed shorter resident prefix survives disagreement in the longer suffix");
+                need(vertices(std::get<2>(record(100,0.f)))==0,
+                     "the longer resident prefix remains available after using its shorter fallback");
+
+                reset_physical_prefix();
+                record(200,5.f);record(201,5.f);
+                const auto shifted=std::atomic_load(&cache.published);
+                need(shifted && shifted->key->end()==prefix_size,"capture an independently shifted prefix");
+                std::atomic_store(&cache.published,longer);
+                std::atomic_store(&physical_prefix.published,shifted);
+                cache.previous=longer->key;cache.previous_probe=false;
+                const auto before=cache.restores;
+                need(vertices(std::get<2>(record(202,5.f)))==6 && cache.restores==before+1,
+                     "an opening miss considers the other submitted prefix before rejecting reuse");
+            }
         } else {
             const auto restored=cache.restores;
             record(200,5.f);
