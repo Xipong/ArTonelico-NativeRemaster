@@ -221,7 +221,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     }
     const bool retain_upload=!source_raster && sample_effects;
     const auto previous_effects=retain_upload ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
-    auto selected_effects=std::make_shared<EffectUpload>();
+    auto selected_effects=pending_effects.empty() ? nullptr : std::make_shared<EffectUpload>();
     std::uint64_t effect_upload_bytes=0,effect_upload_pages=0,effect_reused_pages=0,effect_culled=0;
     for(std::size_t first=0;first<pending_effects.size();) {
         // Lines expand into up to thousands of cells; keep them separate so
@@ -285,7 +285,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     }
     // A changed page gets its own allocation. Shared pages are immutable
     // and may be referenced by an earlier submission or another scene.
-    if(retain_upload) {
+    if(retain_upload && selected_effects) {
         effect_upload=selected_effects;
         geometry->sampled_effects=selected_effects;
     }
@@ -301,7 +301,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     std::vector<Box> sampled_storage;
     std::span<const Box> sampled=geometry->bounds;
     auto screen_writes=geometry->screen_writes;
-    if(retain_upload) {
+    if(retain_upload && selected_effects) {
         sampled_storage=geometry->bounds;
         for(const auto &page:selected_effects->pages)
             for(const auto &input:page->inputs)sampled_storage[input.raster]=input.bounds;
@@ -1173,6 +1173,37 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 after_draw_depth(look,*next,next->run);
                 raw_depth_write(next->run,sampled[n]);
                 count+=next->run.vertices;
+            }
+            // A native effect page contains an ordinary triangle list, not
+            // an independent render pass per source effect. Extend a direct
+            // draw across adjacent compatible ranges of that very same page.
+            // Retain every destination-read, pass, depth and material
+            // boundary; no snapshot or input attachment is moved.
+            if(selected && !source_raster && !under && !damage.area() && !snapshots &&
+               !local && !ordered && !draw.destination && !draw.self_source &&
+               !look.hardware_z && !look.live_exact_depth && !look.reads_fork_alpha &&
+               !look.fused_afail && !omit_depth) {
+                for(;i+1<actions.size() && next_effect_draw<effect_draws.size();) {
+                    const auto &next_sample=effect_draws[next_effect_draw];
+                    if(next_sample.action!=i+1 || next_sample.buffer!=selected->buffer ||
+                       (bounded_pass_end && i+1>=bounded_pass_end) || !sampled[n].area())break;
+                    const auto *next=std::get_if<Draw>(&actions[i+1]);
+                    const auto &next_run=next_sample.run;
+                    if(!next || next->destination || next->self_source || next->texture!=draw.texture ||
+                       next->source!=draw.source || next->material!=draw.material ||
+                       !(next_run.look==look) || next_run.look.fused_afail || next_run.look.live_exact_depth ||
+                       next_run.look.reads_fork_alpha || next_run.look.hardware_z ||
+                       !next_run.vertices || next_run.first_vertex!=at+count ||
+                       flat_attachment_compare(next_run,replay_depth.exact_float_view,replay_depth.raw_upper_bound()) ||
+                       std::memcmp(run.scissor,next_run.scissor,sizeof run.scissor) ||
+                       (replay_depth.integer_pending() && next_run.look.zwrite) ||
+                       bind_for(*next,false,false)!=bind)break;
+                    if(stats && stats->snapshot)stats->snapshot(i+1,0,0);
+                    after_draw_depth(look,*next,next_run);
+                    raw_depth_write(next_run,sampled[n]);
+                    count+=next_run.vertices;
+                    ++i;++n;++joined;++next_effect_draw;
+                }
             }
             // Screen vertices already carry the interpolated source color. An
             // untextured CT24 source-over draw therefore has the same shader

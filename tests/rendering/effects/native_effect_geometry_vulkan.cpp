@@ -173,6 +173,30 @@ void unchanged_effect_upload() {
         "changed effect upload is immutable and reusable on the next output");
 }
 
+void compatible_effect_batch() {
+    // Overlap the primitives so merging must preserve primitive order and
+    // cannot get away with a spatial sort. The ordinary source compiler is
+    // the independent reference, with no dynamic upload page.
+    std::vector<Draw> first,last;
+    for(unsigned i=0;i<6;++i) {
+        auto a=source(1,8.f+float(i),0x1100+i);
+        auto b=source(2,20.f+float(i),0x1100+i);
+        auto from=*a.effect_geometry,to=*b.effect_geometry;
+        for(auto &v:a.vertices)v.rgba=0x80000000u|((30u+i*31u)<<8)|120u;
+        for(auto &v:b.vertices)v.rgba=0x80000000u|((30u+i*31u)<<8)|120u;
+        publish_effect_geometry(a,std::move(from));publish_effect_geometry(b,std::move(to));
+        first.push_back(std::move(a));last.push_back(std::move(b));
+    }
+    const auto scene=admit_many(first,true);
+    OwnedScene::RasterStats stats{};
+    const auto actual=render(scene,tick/2,&stats);
+    need(stats.joined==first.size()-1 && stats.draws==1,
+        "compatible ordered native effects use one ordinary Screen draw");
+    for(auto &draw:first)for(auto &v:draw.vertices)v.x+=16*6;
+    need(actual.pixels==render(admit_many(first,false),0).pixels,
+        "batched native effect pages preserve overlapping RGBA and depth");
+}
+
 void segmented_effect_upload() {
     // All but the last effect keep the same selected vertices at the next
     // source publication. The last effect moves outside the first page.
@@ -317,7 +341,7 @@ void exercise() {
     effect_lifetime::begin(0x77);
     first.effect_geometry.reset();last.effect_geometry.reset();
     need(render(native,tick/2).pixels==middle.pixels,"old native effect keeps its geometry after source lifetime retirement");
-    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();segmented_effect_upload();sampled_effect_footprints();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
+    camera_pixels();changing_attributes_and_static_buffers();unchanged_effect_upload();compatible_effect_batch();segmented_effect_upload();sampled_effect_footprints();clipped_endpoint();changing_alpha_materials();effect_recipe_identity();
     std::cout<<"PASS effect GPU: independently authored RGBA/D32 for motion, camera, fade and clipped endpoints; image reuse, static GPU buffer sharing and lifetime retention\n";
 }
 } // namespace
