@@ -6,7 +6,6 @@
 #include "render/gpu/display/presentation.hpp"
 #include "render/gpu/display/surface.hpp"
 #include "render/gpu/display/capture.hpp"
-#include "legacy_scene_primitive.hpp"
 
 namespace ps2::renderer::gpu::fixture_data {
 // Fixture RGB bytes are converted before entering the production upload owner.

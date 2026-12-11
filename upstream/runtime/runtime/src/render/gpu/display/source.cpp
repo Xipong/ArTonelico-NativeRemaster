@@ -280,10 +280,9 @@ void flush_all() {
         b.key = ~0ull;
         return;
     }
-    if (g_pc_scene) {
-        plan_hd();
-        record_scene_input(b,scene_input(b));
-    }
+    if (!initialized) throw std::logic_error("Cannot record a scene batch before GPU initialization");
+    plan_hd();
+    record_scene_input(b,scene_input(b));
     // Retain the command frontier used by the ordered native scene and diagnostics.
     g_commands.add(kSceneDraw);
     reset_batch();
@@ -326,22 +325,6 @@ const material_program::Program &compiled_material(const MaterialState &state,st
 
 std::uint32_t mip_top_of(const std::uint32_t *mip) {return material_program::mip_top(mip[0]);}
 
-// Compatibility entry points for standalone raster probes. All production
-// consumers acquire the complete program once and use its retained operands.
-std::uint32_t make_setup(const MaterialState &state,std::uint64_t attr,std::uint32_t *out,const Context *context) {
-    const auto &program=compiled_material(state,attr,context);
-    std::copy(program.setup.begin(),program.setup.end(),out);
-    return program.flags;
-}
-
-std::uint32_t make_mip(const MaterialState &state,std::uint64_t attr,std::uint32_t *out,const Context *context) {
-    const auto &program=compiled_material(state,attr,context);
-    std::copy(program.mip.begin(),program.mip.end(),out);
-    return program.mip_top;
-}
-
-
-
 } // namespace ps2::renderer::gpu::detail
 
 namespace ps2::renderer::gpu {
@@ -350,7 +333,7 @@ using namespace detail;
 
 bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     using at1::dialogue_scene::Edge;
-    if (edge==Edge::cancel || !initialized || !g_device || !g_pc_scene) {
+    if (edge==Edge::cancel || !initialized || !g_device) {
         hw::scene_dialogue_cancel();
         return false;
     }
@@ -393,7 +376,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
     // Validate before mutating the native submit arena.
     // Refusal changes no arena, batch, CLUT, target or presentation state.
     if (!initialized) return refuse("renderer-not-initialized");
-    if (!g_device || !g_pc_scene) return refuse("native-ui-pipeline-unavailable");
+    if (!g_device) return refuse("native-ui-pipeline-unavailable");
     if (const char *why=target.refusal(canvas))return refuse(why);
     if(at1::hud_source::window_pair())return draw_hud_caption(target,canvas,reason);
     if(!target.intersects(canvas))return true;
@@ -512,7 +495,7 @@ using namespace detail;
 
 void mark_scene_static_material(const std::uint32_t *setup,hw::ScenePrimitive &rec,
                                        int count,bool owned=false) {
-    if (!g_pc_scene || !owned) return;
+    if (!owned) return;
     const auto flags=setup[0];
     if (rec.kind()==hw::ScenePrimitive::Kind::triangle && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
         ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au))rec.provenance|=hw::kSceneStaticTexture;
@@ -568,7 +551,6 @@ bool draw_native_unclipped(const State &st, std::uint64_t attr, const material_p
                            hw::ScenePrimitive &record,
                            const std::uint32_t *s,const Vertex *vertices,int vertex_count,
                            const hw::SceneTextureBinding &source_image) {
-    if (!g_pc_scene) return false;
     const char *refusal = nullptr;
     if (!hw::scene_unclipped_visible(s,record,0,&refusal)) {
         const auto frame = render_source_frame();
@@ -615,6 +597,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
                       const screen_source::CaptionPaint *caption=nullptr,bool viewport_space=false,
                       const std::shared_ptr<const screen_source::EffectGeometry> &effect={},
                       std::array<std::uint8_t,3> effect_vertices={0,1,2}) {
+    if (!initialized) throw std::logic_error("Cannot draw before GPU initialization");
     if (draw_original_hud(st,v,count,image,caption))return true;
     std::uint64_t attr = st.prim;
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -772,7 +755,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         (band && band.grid==::at1::display_resources::RasterGrid::guest));
     rec.material=material_index;
     rec.bounds={std::uint16_t(minx),std::uint16_t(miny),std::uint16_t(maxx),std::uint16_t(maxy)};
-    if (g_pc_scene && prim==6 && count==2) record_sprite_proof(b,v);
+    if (prim==6 && count==2) record_sprite_proof(b,v);
     b.primitives.push_back(std::move(rec));
     b.descriptor.minx = std::min(b.descriptor.minx, minx);
     b.descriptor.miny = std::min(b.descriptor.miny, miny);
@@ -817,7 +800,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     hw::SceneWorldDraw draw{std::move(object)};
     const auto &source=draw.object;
-    if (!g_pc_scene || !scene_source::valid(source,camera))
+    if (!initialized || !scene_source::valid(source,camera))
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
     flush_all();
@@ -1003,7 +986,7 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
 }
 
 bool draw_authored_scene(std::shared_ptr<const ::at1::effect_author::Group> group,std::uint64_t source,std::uint64_t ticket,at1_authored_effect_ingress::Target destination) {
-    if (!destination || !g_pc_scene || !initialized || !group || group->surfaces.empty()) return false;
+    if (!destination || !initialized || !group || group->surfaces.empty()) return false;
     const auto &clip=group->surfaces.front().clip;
     if (!clip.width || !clip.height) return false;
     const bool trace=hitch_history::enabled();

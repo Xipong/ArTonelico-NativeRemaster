@@ -208,10 +208,9 @@ void native_image_material() {
     publish_palette();check(draw(s,v,p,sample) && last().pixels[5]==0xff776655u,"native HUD palette revision did not update");
     check(indexed.images[0].pixels[5]==at1::hud_canvas::conventional_alpha(old),"retained HUD palette revision changed");
 
-    std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
-    make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
+    const auto program=compiled_material(s,s.prim);
     const auto select=[&] {
-        return bind_native_image(setup,mip,sample.image,sample.palette);
+        return bind_native_image(program.setup.data(),program.mip.data(),sample.image,sample.palette);
     };
     const auto held=select();
     publish_palette();
@@ -441,8 +440,8 @@ void localized_material() {
     begin("source-selected translated battle material and latched CLUT");reset();const auto source=sheet();bind_sheet(source);
     auto s=state();s.ctx[0].tex0=source.texture;
     const auto p=pair(500,100,564,118,455,503);const auto v=vertices(p,54.5,22.5,118.5,40.5);
-    std::uint32_t proof_setup[kSetupWords]{},proof_mip[kMipWords]{};make_setup(s,s.prim,proof_setup);make_mip(s,s.prim,proof_mip);
-    const auto owned=bind_native_image(proof_setup,proof_mip,{image_object,0,0},palette_source);
+    const auto program=compiled_material(s,s.prim);
+    const auto owned=bind_native_image(program.setup.data(),program.mip.data(),{image_object,0,0},palette_source);
     const auto paint=selected_caption(battle::names,localized(),source.catalog);
     check(at1::hd::source_matches_native(hd_request(s,s.prim),*owned,*paint.original),
           "synthetic TIM2 has no exact production source match");
@@ -479,8 +478,8 @@ void caption_override_priority() {
     begin("source-selected caption precedes real file overrides in scene and HUD");
     reset();const auto source=sheet();bind_sheet(source);
     auto s=state();s.ctx[0].tex0=source.texture;
-    std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
-    const auto owned=bind_native_image(setup,mip,{image_object,0,0},palette_source);
+    const auto program=compiled_material(s,s.prim);
+    const auto owned=bind_native_image(program.setup.data(),program.mip.data(),{image_object,0,0},palette_source);
     const auto request=hd_request(s,s.prim);
     const auto root=std::filesystem::temp_directory_path()/
         ("at1-caption-priority-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -525,8 +524,8 @@ void source_artwork_formats() {
             if(bits(psm)!=bits(shape.psm))continue;
             reset();publish(psm,1u<<shape.width_bits,source.indices);publish(PSMCT32,16,source.palette,true);
             auto s=state();s.ctx[0].tex0=tex0(psm,shape.width_bits,shape.height_bits);
-            std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
-            const auto texture=bind_native_image(setup,mip,{image_object,0,0},palette_source);
+            const auto program=compiled_material(s,s.prim);
+            const auto texture=bind_native_image(program.setup.data(),program.mip.data(),{image_object,0,0},palette_source);
             auto request=hd_request(s,s.prim);
             const auto &asset=source.catalog->assets.front();
             check(at1::hd::source_matches_native(request,*texture,asset),"indexed native alias lost exact asset proof");

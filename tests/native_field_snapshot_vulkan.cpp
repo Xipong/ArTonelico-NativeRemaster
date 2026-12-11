@@ -190,7 +190,7 @@ void run_field_planner() {
 void run_regional_depth_export() {
     namespace live=hw::live;
     using Rect=hw::scene_snapshot_batch::Rect;
-    need(init(nullptr) && g_scale==1 && g_pc_scene,"headless depth export initialization");
+    need(init(nullptr) && g_scale==1,"headless depth export initialization");
     ps2::tail_trace::source_frame=1;
     live::SceneDepth owner;
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
@@ -267,7 +267,7 @@ Ink ink(unsigned i) {
 }
 
 void run_field(const char *output,std::string_view route,bool sparse,bool varied) {
-    need(init(nullptr) && g_scale==1 && g_pc_scene,"headless field initialization");
+    need(init(nullptr) && g_scale==1,"headless field initialization");
     hw::scene_extent(w,h,w,h);
     seed_native_planes(PSMCT24,PSMZ16S,[](unsigned){return initial_raw_z;});
     auto state0=state(0,PSMCT24);
@@ -316,7 +316,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     publish_image({{palette_id,0,0},256,1,PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
     const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
-    std::array<unsigned,kSetupWords> setup{};make_setup(draw_state,draw_state.prim,setup.data());
+    auto setup=compiled_material(draw_state,draw_state.prim).setup;
     const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
     need(bool(image),"field owns indexed image and palette");
     const auto aref=[varied](unsigned i) {

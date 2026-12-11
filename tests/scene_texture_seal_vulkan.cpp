@@ -80,7 +80,7 @@ owned_image::TextureLease seal_texture_source(std::uint64_t object,unsigned rgba
     gpu::publish_image({{object,0,0},1,1,PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(&rgba),sizeof rgba}});
     auto s=state(0,PSMCT32);s.ctx[0].tex0=(1ull<<14)|(1ull<<34)|(1ull<<35);
-    std::array<unsigned,kSetupWords> setup{};make_setup(s,0x116,setup.data());
+    auto setup=compiled_material(s,0x116).setup;
     return bind_native_image(setup.data(),nullptr,{object,0,0});
 }
 std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool floating=false) {
@@ -328,7 +328,6 @@ void masked_clear_after_canvas(bool paint_ink) {
 }
 int seal_run() {
     need(init(nullptr)&&g_scale==1,"headless initialization");
-    need(g_pc_scene,"production headless scene initialization");
     masked_clear_after_canvas(false);
     masked_clear_after_canvas(true);
     std::cout<<"PASS masked source clear: immediate and deferred RGBA, R32, and D32\n";

@@ -10,8 +10,6 @@ inline constexpr std::uint32_t kMipWords = hw::kSceneMipWords;
 extern std::atomic<std::uint64_t> g_hud_accepted, g_hud_refused;
 extern material_program::Compiler g_material_programs;
 const material_program::Program &compiled_material(const MaterialState &,std::uint64_t,const Context * = nullptr);
-std::uint32_t make_setup(const MaterialState &, std::uint64_t, std::uint32_t *, const Context * = nullptr);
-std::uint32_t make_mip(const MaterialState &, std::uint64_t, std::uint32_t *, const Context * = nullptr);
 at1::hd::Request hd_request(const State &, std::uint64_t);
 void hd_bind_sources();
 hw::SceneTextureBinding scene_sprite_image(const at1::hud_source::TextureSource &,const std::uint32_t *,const std::uint32_t *,

@@ -512,8 +512,9 @@ void queued_capture() {
     std::atomic_bool finished{};
     std::thread producer([&] {
         const auto read=[&](unsigned first,unsigned bank,unsigned version) {
-            const auto capture=at1_native_capture_source::capture.load();
-            const auto result=capture({resources,resources->colors[bank],first,1});
+            const auto receipt=at1_native_capture_source::issue.load()({resources,resources->colors[bank],first,1});
+            assert(receipt);
+            const auto result=receipt->await();
             const auto bytes=result.rgb();
             assert(bytes.size()==::at1::backdrop::tile_bytes &&
                    std::ranges::all_of(bytes,[&](const auto b){return b==first+version;}));
@@ -628,6 +629,19 @@ void queued_capture_ram() {
     cpu.r[19].d[0]=cpu.r[21].d[0]=cpu.r[22].d[0]=0xade670;
     cpu.r[20].d[0]=backdrop::display;
     cpu.r[29].w[0]=sp;
+    // A disconnected or refusing owner cannot advance this capture, expose
+    // old pixels as a new image or publish a deferred RAM projection.
+    cpu.r[16].w[0]=destination;
+    cpu.budget=0;
+    const auto publish=source::issue.exchange(nullptr);
+    for(unsigned attempt=0;attempt<2;++attempt) {
+        bool refused=false;
+        try { source::capture_native_span(cpu,binding); }
+        catch(const std::runtime_error &error) { refused=std::string_view(error.what())=="native capture was not accepted"; }
+        assert(refused && !cpu.budget && !cpu.r[17].w[0] && !deferred_ram::pending.load());
+        source::issue.store(+[](const display::CaptureSpan &) {return std::shared_ptr<const display::CaptureReceipt>{};});
+    }
+    source::issue.store(publish);
     for(unsigned tile=0;tile<2;++tile) {
         cpu.budget=0;
         cpu.r[16].w[0]=destination+tile*backdrop::tile_bytes;

@@ -82,7 +82,6 @@ void apply_native_surface(const ::at1::surface_resources::Turn &);
 void retire_image_bindings(std::span<const std::uint64_t>);
 ::at1::display_resources::RasterBand resolve_backdrop_band(::at1::display_resources::RasterBand);
 std::shared_ptr<const ::at1::display_resources::CaptureReceipt> issue_native_capture(const ::at1::display_resources::CaptureSpan &);
-::at1::display_resources::CapturedTiles capture_native_color(const ::at1::display_resources::CaptureSpan &);
 gpu::SourceProgress consume_native_capture(const queue::Header &, SourceDeadline);
 gpu::SourceProgress consume_picture(const queue::Header &, bool, const std::function<void(const DisplayPicture &)> &, SourceDeadline);
 
