@@ -81,7 +81,25 @@ LimitedWorldCaps limited_world_caps{};
 At1VkDevice retiring_fixture_device{};
 At1VkResourceCounts retired_fixture_resources{};
 unsigned observed_device_releases{};
+bool reject_fixture_integer_allocation{};
+unsigned rejected_fixture_integer_allocations{};
+std::uint64_t fixture_integer_allocations{},fixture_integer_bytes{};
 
+}
+
+extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
+extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
+    const bool integer=desc && desc->format==At1VkTextureFormat_R32Uint;
+    if(integer && std::exchange(reject_fixture_integer_allocation,false)) {
+        ++rejected_fixture_integer_allocations;
+        return nullptr;
+    }
+    const auto texture=__real_at1VkDeviceCreateTexture(device,desc);
+    if(texture && integer) {
+        ++fixture_integer_allocations;
+        fixture_integer_bytes+=std::uint64_t(desc->size.width)*desc->size.height*4;
+    }
+    return texture;
 }
 
 extern "C" void __real_at1VkDeviceRelease(At1VkDevice);
@@ -2952,6 +2970,7 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_pc_materials_pixels.inc"
 #include "../materials/native_ct24_sprite_pixels.inc"
 #include "../materials/native_source_seed_pixels.inc"
+#include "native_output_depth_pixels.inc"
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
@@ -2990,6 +3009,7 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-map-feedback-bench", [] { pc::map_ordered_feedback(true); }},
     {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
     {"native-source-seed-receipt", pc::source_seed_receipt},
+    {"native-output-depth-ownership", pc::output_depth_ownership_pixels},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
     {"native-qmap-raster-depth", pc::qmap_raster_depth},
     {"native-pc-point-masks", pc::point_mask_pixels},
