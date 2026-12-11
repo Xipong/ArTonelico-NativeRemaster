@@ -9,7 +9,7 @@
 #include <cinttypes>
 
 namespace {
-unsigned created_sets{},descriptor_entries{},sealed_pages{},buffer_refs{},set_refs{};
+unsigned sealed_pages{},buffer_refs{},set_refs{};
 std::uint64_t sealed_bytes{};
 }
 
@@ -22,15 +22,6 @@ extern "C" void __real_at1VkDescriptorSetAddRef(At1VkDescriptorSet);
 extern "C" void __wrap_at1VkDescriptorSetAddRef(At1VkDescriptorSet set) {
     set_refs+=measure_world;
     __real_at1VkDescriptorSetAddRef(set);
-}
-extern "C" At1VkDescriptorSet __real_at1VkDeviceCreateDescriptorSet(At1VkDevice,const At1VkDescriptorSetDescriptor *);
-extern "C" At1VkDescriptorSet __wrap_at1VkDeviceCreateDescriptorSet(At1VkDevice device,const At1VkDescriptorSetDescriptor *desc) {
-    const auto set=__real_at1VkDeviceCreateDescriptorSet(device,desc);
-    if(measure_world && set) {
-        ++created_sets;
-        descriptor_entries+=desc->entryCount;
-    }
-    return set;
 }
 extern "C" At1VkBool __real_at1VkEncoderSealUpload(At1VkEncoder,At1VkBuffer,std::uint64_t);
 extern "C" At1VkBool __wrap_at1VkEncoderSealUpload(At1VkEncoder encoder,At1VkBuffer buffer,std::uint64_t bytes) {
@@ -315,12 +306,13 @@ int recording_benchmark(int argc,char **argv) {
     capture_indirect_calls=&indirect;
     world_raster_draws=world_passes=world_compute_dispatches=0;
     measure_world=true;
-    record(1,false);
+    AdmissionWork work;
+    {AdmissionMeasure measure(work);record(1,false);}
     measure_world=false;capture_indirect_calls=nullptr;
     need(!visibility_batches || world_compute_dispatches,"isolated visibility requires a recorded compute workload");
     std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u descriptor_sets=%u descriptor_entries=%u sealed_pages=%u sealed_bytes=%" PRIu64 " buffer_refs=%u set_refs=%u visibility_dependencies=%u\n",
         instances,unsigned(indirect.size()),world_passes,world_compute_dispatches,world_raster_draws,
-        created_sets,descriptor_entries,sealed_pages,sealed_bytes,buffer_refs,set_refs,visibility_dependencies);
+        unsigned(work.descriptors),unsigned(work.descriptor_entries),sealed_pages,sealed_bytes,buffer_refs,set_refs,visibility_dependencies);
     for(unsigned i=0;i<samples;++i)record(i,true);
     verify();
     std::printf("BENCH_ACCEPT samples=%u warmup=%u original_oracles=2 sampled_oracles=6 dimensions=%ux%u\n",

@@ -109,7 +109,7 @@ struct AdmissionWork {
         std::uint64_t allocations{},allocation_bytes{},flushes{},flush_bytes{},uploads{},upload_bytes{};
     };
     std::map<std::string,Buffers> buffers;
-    std::uint64_t descriptors{},world_descriptors{},camera_descriptors{},pipelines{},raster_materials{};
+    std::uint64_t descriptors{},descriptor_entries{},world_descriptors{},camera_descriptors{},pipelines{},raster_materials{};
     Buffers buffer(std::string_view label) const {
         const auto found=buffers.find(std::string(label));
         return found==buffers.end() ? Buffers{} : found->second;
@@ -212,6 +212,7 @@ extern "C" At1VkDescriptorSet __wrap_at1VkDeviceCreateDescriptorSet(At1VkDevice 
         const std::lock_guard lock(admission_mutex);
         if(admission_work) {
             ++admission_work->descriptors;
+            admission_work->descriptor_entries+=desc->entryCount;
             const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
             admission_work->world_descriptors+=desc->layout==gpu.world_layout;
             admission_work->camera_descriptors+=desc->layout==gpu.world_camera_layout;
