@@ -23,6 +23,17 @@ using Lease = std::shared_ptr<const Bytes>;
 // even if a later request evicts it, and no bytes survive a mount replacement.
 class Cache {
     using Counter = std::atomic<std::uint64_t>;
+    struct Demand {
+        Counter *active;
+        explicit Demand(Counter *counter) : active(counter) {
+            if (active) active->fetch_add(1,std::memory_order_relaxed);
+        }
+        ~Demand() {
+            if (active) active->fetch_sub(1,std::memory_order_relaxed);
+        }
+        Demand(const Demand &) = delete;
+        Demand &operator=(const Demand &) = delete;
+    };
     struct Timing {
         Counter &total;
         std::chrono::steady_clock::time_point begin=std::chrono::steady_clock::now();
@@ -66,7 +77,8 @@ public:
     explicit Cache(std::size_t members, std::size_t budget = default_budget)
         : entries_(members), budget_(budget) {}
 
-    // Speculation must not evict a demand working set or join existing IO.
+    // Speculation must not evict a demand working set, join existing IO or
+    // start another read while this mount is serving an authoritative request.
     bool can_warm(std::size_t ordinal, std::size_t bytes) const {
         const std::lock_guard lock(mutex_);
         return can_warm_locked(ordinal, bytes);
@@ -80,6 +92,7 @@ public:
     Lease acquire(std::size_t ordinal, std::size_t bytes, Validate validate, Read read, bool speculative = false) {
         if (ordinal >= entries_.size() || !bytes)
             throw std::runtime_error("invalid resident archive member");
+        const Demand demand(speculative ? nullptr : &active_demands_);
         if (speculative && !can_warm(ordinal, bytes)) return {};
         requests_.fetch_add(1,std::memory_order_relaxed);
         try {
@@ -193,7 +206,8 @@ public:
 
 private:
     bool can_warm_locked(std::size_t ordinal, std::size_t bytes) const {
-        return ordinal < entries_.size() && bytes && bytes <= budget_ - resident_bytes_ &&
+        return !active_demands_.load(std::memory_order_relaxed) &&
+               ordinal < entries_.size() && bytes && bytes <= budget_ - resident_bytes_ &&
                !entries_[ordinal].resident && !entries_[ordinal].loading;
     }
 
@@ -237,6 +251,7 @@ private:
 
     Counter requests_{}, hits_{}, joined_{}, loads_{}, evictions_{}, validation_failures_{}, load_failures_{},
             read_bytes_{}, validate_ns_{}, read_ns_{}, revalidate_ns_{}, join_ns_{};
+    Counter active_demands_{};
     std::vector<Entry> entries_;
     const std::size_t budget_;
     std::size_t resident_bytes_{};
