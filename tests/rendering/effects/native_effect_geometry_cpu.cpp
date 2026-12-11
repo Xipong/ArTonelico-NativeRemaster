@@ -135,7 +135,31 @@ static void stationary_attributes_preserve_source_geometry() {
     }
 }
 
+static void output_sample_tracks_publication() {
+    constexpr auto tick=scene_source::nominal_tick_ns;
+    const auto lifetime=effect_lifetime::begin(0xabc);
+    auto first=shape(1,10),last=shape(2,30);
+    publish_effect_geometry(first,key(0xabc,lifetime,0,10));
+    visual_state::SceneSampler sampler;
+    {
+        visual_state::SceneSampleScope scope(&sampler,false,{}, {},tick/2);
+        const auto initial=sample_effect_for_output(first.effect_geometry,tick/2);
+        publish_effect_geometry(last,key(0xabc,lifetime,tick,30));
+        const auto repeated=sample_effect_for_output(first.effect_geometry,tick/2);
+        assert(initial.geometry==repeated.geometry);
+        assert(initial.geometry.vertices==first.vertices);
+        assert(sample_effect_for_output(first.effect_geometry,tick/2,true).geometry.vertices==first.vertices);
+    }
+    {
+        visual_state::SceneSampleScope scope(&sampler,false,{}, {},tick/2);
+        const auto middle=sample_effect_for_output(first.effect_geometry,tick/2);
+        assert(middle.geometry.vertices[0].x==320);
+        assert(middle.geometry==sample_effect(*first.effect_geometry,tick/2));
+        assert(sample_effect_for_output(first.effect_geometry,tick/2,true).geometry.vertices==first.vertices);
+    }
+}
+
 int main() {
-    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();
+    local_motion_and_lifetime();camera_and_vertex_models();stq_and_depth();stationary_attributes_preserve_source_geometry();output_sample_tracks_publication();
     std::cout<<"PASS native effects: perspective geometry, shared camera, per-vertex models, exact source endpoints and stationary geometry, STQ, lifetime reuse and epoch cuts\n";
 }

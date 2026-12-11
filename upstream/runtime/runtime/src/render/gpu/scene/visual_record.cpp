@@ -340,19 +340,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
     }
     struct EffectDrawSample {std::size_t action;Run run;};
-    struct EffectCameraSample {screen_source::EffectSample geometry;std::optional<scene_source::Camera> camera;};
     const bool sample_effects=effect_actions && (!source_raster || paint);
     std::vector<EffectDrawSample> effect_draws;
     if(sample_effects)effect_draws.reserve(effect_actions);
     std::vector<Vtx> effect_vertices;
-    std::unordered_map<const screen_source::EffectGeometry *,EffectCameraSample> effect_samples;
+    std::unordered_map<const screen_source::EffectGeometry *,screen_source::EffectCameraSample> effect_samples;
     for(std::size_t i=0;sample_effects && i<actions.size();++i) {
         const auto *draw=std::get_if<Draw>(&actions[i]);
         if(!draw || !draw->run.effect)continue;
         const auto &effect=*draw->run.effect;
         auto [at,inserted]=effect_samples.try_emplace(effect.geometry.get());
         if(inserted) {
-            at->second.geometry=screen_source::sample_effect(*effect.geometry,game_time_ns,authored_samples,&at->second.camera);
+            at->second=screen_source::sample_effect_for_output(effect.geometry,game_time_ns,authored_samples);
             if(at->second.camera)camera.observe(*at->second.camera,projection);
         }
         const auto &sample=at->second.geometry;

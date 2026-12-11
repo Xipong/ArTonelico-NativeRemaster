@@ -140,20 +140,6 @@ inline void publish_effect_geometry(Draw &draw,EffectGeometry geometry) {
     draw.effect_geometry=std::make_shared<const EffectGeometry>(std::move(geometry));
 }
 
-struct EffectSample {
-    std::array<Vertex,4> vertices{};
-    unsigned count{};
-    bool operator==(const EffectSample &other) const noexcept {
-        if(count!=other.count)return false;
-        for(unsigned i=0;i<count;++i) {
-            const auto &a=vertices[i],&b=other.vertices[i];
-            if(a.x!=b.x || a.y!=b.y || a.z!=b.z || a.rgba!=b.rgba || a.u!=b.u || a.v!=b.v ||
-               a.s!=b.s || a.t!=b.t || a.q!=b.q || a.fog!=b.fog)return false;
-        }
-        return true;
-    }
-};
-
 inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t time,bool authored=false,
                                  std::optional<scene_source::Camera> *observed_camera=nullptr) {
     if(observed_camera)observed_camera->reset();
@@ -234,6 +220,20 @@ inline EffectSample sample_effect(const EffectGeometry &geometry,std::int64_t ti
         }
     }
     return result;
+}
+
+// A single display output pins the effect observation alongside its World
+// and camera observations. Keep exact source queries out of this memo.
+inline EffectCameraSample sample_effect_for_output(const std::shared_ptr<const EffectGeometry> &geometry,
+                                                   std::int64_t time,bool authored=false) {
+    const auto build=[&] {
+        EffectCameraSample sample;
+        sample.geometry=sample_effect(*geometry,time,authored,&sample.camera);
+        return sample;
+    };
+    if(!authored && visual_state::active_scene_sampler)
+        return visual_state::active_scene_sampler->effect(geometry,time,build);
+    return build();
 }
 
 } // namespace ps2::screen_source

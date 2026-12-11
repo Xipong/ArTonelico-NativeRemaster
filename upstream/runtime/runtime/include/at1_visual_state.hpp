@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_scene_camera.hpp"
+#include "at1_effect_sample.hpp"
 #include "at1_published_lease.hpp"
 #include "ps2/at1_scene_trace.hpp"
 #include <algorithm>
@@ -826,6 +827,14 @@ class SceneSampler {
         bool used{};
     };
     Samples<const void *,Observation> observations_;
+    // Unlike immutable actor coefficients, an effect can see a newly
+    // published curve or camera at the same timestamp in the next output.
+    struct OutputEffect {
+        screen_source::EffectCameraSample value;
+        std::int64_t time{};
+        bool used{};
+    };
+    Samples<std::shared_ptr<const screen_source::EffectGeometry>,OutputEffect> effects_;
     Samples<std::shared_ptr<const ActorCurve>,Timed<ActorSegment::Sample>> actors_;
     using Animation=scene_source::WorldAnimation;
     struct SampledAnimation {
@@ -869,12 +878,12 @@ public:
         history_=scene_history;
         cameras.begin(source,time,scene_history);
         actors_.begin();animations_.begin();skins_.begin();
-        uvs_.begin();memberships_.begin();observations_.begin();
+        uvs_.begin();memberships_.begin();observations_.begin();effects_.begin();
     }
     void reset() {
         cameras.reset();
         actors_.reset();animations_.reset();skins_.reset();
-        uvs_.reset();memberships_.reset();observations_.reset();
+        uvs_.reset();memberships_.reset();observations_.reset();effects_.reset();
     }
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
@@ -900,6 +909,19 @@ public:
 
     void sample_actor(WorldPose &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time,unsigned opacity) {
         actors_.get(curve).at(time,[&] {return curve->at(time);}).apply(draw,opacity);
+    }
+
+    template<class Build>
+    const screen_source::EffectCameraSample &effect(
+        const std::shared_ptr<const screen_source::EffectGeometry> &source,
+        std::int64_t time,Build build) {
+        auto &entry=effects_.get(source);
+        if(!entry.used || entry.time!=time) {
+            entry.value=build();
+            entry.time=time;
+            entry.used=true;
+        }
+        return entry.value;
     }
 
     template<class Channel>

@@ -190,11 +190,10 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
                 !equal_raster_bytes(now.bounds,before.bounds))))return {};
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
             if(draw->run.effect) {
-                std::optional<scene_source::Camera> sampled_camera;
-                const auto sample=screen_source::sample_effect(*draw->run.effect->geometry,time,authored_samples,&sampled_camera);
+                const auto sample=screen_source::sample_effect_for_output(draw->run.effect->geometry,time,authored_samples);
                 if(effect_index>=paint->effects.size() ||
-                   !(sample==paint->effects[effect_index++]))return {};
-                if(sampled_camera)camera.observe(*sampled_camera,projection);
+                   !(sample.geometry==paint->effects[effect_index++]))return {};
+                if(sample.camera)camera.observe(*sample.camera,projection);
             }
             if(this==old)continue;
             if (!same_raster_draw(*draw,std::get<Draw>(prior)))return {};
