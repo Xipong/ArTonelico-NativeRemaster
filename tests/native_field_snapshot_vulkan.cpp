@@ -672,8 +672,9 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             const auto full_begin=restored_seed_bytes;
             const auto overlap_pixels=read_sample(20'000'000);
             const auto full_bytes=restored_seed_bytes-full_begin;
-            need(outside_pixels!=terrain && overlap_pixels!=terrain && outside_pixels!=overlap_pixels && full_bytes,
+            need(outside_pixels!=terrain && overlap_pixels!=terrain && outside_pixels!=overlap_pixels,
                  "moving real suffix writers must affect the independently recorded planes");
+            need(full_bytes,"a live terrain prefix must remain reusable after geometry history churn");
             mixed=outside;
             need(read_sample(20'000'000)==outside_pixels,"prepare completed outside writer");
             const auto *receipt=outside->paint_for(*target);

@@ -773,9 +773,12 @@ void OwnedScene::prepare_source() const {
                     candidate->prefix_words=leading_topology_words;
                     candidate->prefix_vertices=vertices;
                     candidate->prefix_setups=setups;
-                    // Four geometries cover the cache's maximum number of
-                    // resident prefixes without scanning older publications.
-                    for (const auto &weak:LV.visual_geometry.recent()) {
+                    // A returning scene can still own its original prefix
+                    // after unrelated geometry has filled the recent index.
+                    // Check that exact parent before the bounded cold lookup.
+                    if (geometry && candidate->same_field_prefix(*geometry))
+                        candidate->prefix_identity=geometry->prefix_identity;
+                    else for (const auto &weak:LV.visual_geometry.recent()) {
                         auto prior=weak.lock();
                         if (prior && candidate->same_field_prefix(*prior)) {
                             candidate->prefix_identity=prior->prefix_identity;
