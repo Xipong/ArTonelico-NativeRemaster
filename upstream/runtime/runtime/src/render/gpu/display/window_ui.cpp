@@ -4,6 +4,12 @@ namespace ps2::renderer::gpu::detail {
 
 std::uint64_t g_window_content_revision{};
 
+at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params,native_video::SceneExtent drawable) {
+    return {static_cast<int>((drawable.width - params.target_width) / 2),
+            static_cast<int>((drawable.height - params.target_height) / 2),
+            static_cast<int>(params.target_width), static_cast<int>(params.target_height)};
+}
+
 WindowRect intersect_window(WindowRect a,WindowRect b) {
     const auto x=std::max(a.x,b.x),y=std::max(a.y,b.y);
     return {x,y,std::max(0,std::min(a.x+a.width,b.x+b.width)-x),
@@ -16,8 +22,6 @@ WindowRect unite_window(WindowRect a,WindowRect b) {
     const auto x=std::min(a.x,b.x),y=std::min(a.y,b.y);
     return {x,y,std::max(a.x+a.width,b.x+b.width)-x,std::max(a.y+a.height,b.y+b.height)-y};
 }
-
-WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport,native_video::SceneExtent);
 
 } // namespace ps2::renderer::gpu::detail
 
@@ -44,9 +48,14 @@ struct WindowPaint {
     BlitIdentity identity;
     std::uint64_t tag{}, scene_parent{};
     PaintRect scene_delta{};
-    std::optional<PaintRect> nonblack;
+    std::optional<PaintRect> nonblack{};
     bool fitted_only{};
-    std::array<WindowLayerPaint,3> layers{};
+    std::array<std::shared_ptr<const WindowLayerPaint>,3> layers{};
+
+    const WindowLayerPaint &layer(unsigned index) const {
+        static const WindowLayerPaint empty{};
+        return layers[index] ? *layers[index] : empty;
+    }
 };
 
 std::array<WindowPaint, 8> recent_paints{};
@@ -57,6 +66,11 @@ const WindowPaint *window_paint(std::uint64_t tag) {
     if (!tag) return nullptr;
     const auto &paint=recent_paints[(tag-1)%recent_paints.size()];
     return paint.tag==tag ? &paint : nullptr;
+}
+
+bool same_aperture(const BlitIdentity &a,const BlitIdentity &b) {
+    return a.width==b.width && a.height==b.height && a.params.target_width==b.params.target_width &&
+           a.params.target_height==b.params.target_height;
 }
 
 bool same_scene_chart(const BlitIdentity &a,const BlitIdentity &b) {
@@ -115,7 +129,7 @@ std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint6
     }
     for (unsigned i=0;i<next.layers.size();++i) {
         if (old.layers[i]==next.layers[i]) continue;
-        const auto &before=a->layers[i],&after=b->layers[i];
+        const auto &before=a->layer(i),&after=b->layer(i);
         if (old.layers[i].hud!=next.layers[i].hud ||
             old.layers[i].first_instance!=next.layers[i].first_instance ||
             before.quads.size()!=after.quads.size()) {
@@ -142,42 +156,43 @@ std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &image,const native
     if(g_overlay.on || !window.content || !image.paint_serial)return 0;
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
-    auto &recent=recent_paints;
-    auto &issued=paints_issued;
-    const auto find=[&](const BlitIdentity &identity) -> std::uint64_t {
-        for (std::size_t i=0;i<std::min<std::uint64_t>(recent.size(),issued);++i) {
-            const auto &paint=recent[(issued-1-i)%recent.size()];
-            if (paint.identity==identity) return paint.tag;
-        }
-        return 0;
-    };
-    BlitIdentity current{image.paint_serial,params,window.drawable.width,window.drawable.height,
+    const BlitIdentity current{image.paint_serial,params,window.drawable.width,window.drawable.height,
         window.draws,image.source_pixels,image.source_submitted};
-    auto tag=find(current);
-    if (!tag) {
-        tag=issued+1;
-        auto &paint=recent[issued%recent.size()];
-        paint={current,tag};
-        if (black_bounds) {
-            const auto box=PaintRect::from_array(*black_bounds);
-            if (box.inside(params.source_width,params.source_height)) paint.nonblack=box;
-        }
-        if (image.changed_pixels && image.base_paint_serial &&
-            image.width==params.source_width && image.height==params.source_height) {
-            const auto box=PaintRect::from_array(*image.changed_pixels);
-            if (box.inside(params.source_width,params.source_height)) {
-                paint.scene_parent=image.base_paint_serial;
-                paint.scene_delta=box;
-            }
-        }
-        const WindowRect rect{int((window.drawable.width-params.target_width)/2),int((window.drawable.height-params.target_height)/2),
-                              int(params.target_width),int(params.target_height)};
-        paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
-            return !draw.draws || draw.hud;
-        });
-        for (unsigned i=0;i<window.count;++i) paint.layers[i]=window.layer_paint(i,rect);
-        issued=tag;
+    const auto count=std::min<std::uint64_t>(recent_paints.size(),paints_issued);
+    for (std::size_t i=0;i<count;++i) {
+        const auto &prior=recent_paints[(paints_issued-1-i)%recent_paints.size()];
+        if (prior.identity==current) return prior.tag;
     }
+    const auto tag=paints_issued+1;
+    WindowPaint paint{current,tag};
+    if (black_bounds) {
+        const auto box=PaintRect::from_array(*black_bounds);
+        if (box.inside(params.source_width,params.source_height)) paint.nonblack=box;
+    }
+    if (image.changed_pixels && image.base_paint_serial &&
+        image.width==params.source_width && image.height==params.source_height) {
+        const auto box=PaintRect::from_array(*image.changed_pixels);
+        if (box.inside(params.source_width,params.source_height)) {
+            paint.scene_parent=image.base_paint_serial;
+            paint.scene_delta=box;
+        }
+    }
+    const auto rect=picture_viewport(params,window.drawable);
+    paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
+        return !draw.draws || draw.hud;
+    });
+    // A new scene does not move an unchanged HUD. Share its projected quad
+    // bounds, without extending the lifetime of a GPU payload or UI ticket.
+    const auto *prior=window_paint(paints_issued);
+    const bool reuse=prior && same_aperture(prior->identity,current);
+    for (unsigned i=0;i<window.count;++i) {
+        if (reuse && prior->identity.layers[i]==current.layers[i])
+            paint.layers[i]=prior->layers[i];
+        else
+            paint.layers[i]=std::make_shared<WindowLayerPaint>(window.layer_paint(i,rect));
+    }
+    recent_paints[paints_issued%recent_paints.size()]=std::move(paint);
+    paints_issued=tag;
     return tag;
 }
 
@@ -185,24 +200,13 @@ std::uint64_t blit_tag(const VisualSceneOutput::SampledImage &image,const native
 // and its background. A modal layer or an overlay can also paint the bars.
 
 bool retained_black_bars(std::uint64_t current,std::uint64_t acquired) {
-    if (!current || !acquired)return false;
-    const auto &now=recent_paints[(current-1)%recent_paints.size()];
-    const auto &old=recent_paints[(acquired-1)%recent_paints.size()];
-    return now.tag==current && old.tag==acquired && now.fitted_only && old.fitted_only &&
-        now.identity.width==old.identity.width && now.identity.height==old.identity.height &&
-        now.identity.params.target_width==old.identity.params.target_width &&
-        now.identity.params.target_height==old.identity.params.target_height;
+    const auto *now=window_paint(current),*old=window_paint(acquired);
+    return now && old && now->fitted_only && old->fitted_only && same_aperture(now->identity,old->identity);
 }
 
 } // namespace ps2::renderer::gpu::detail::visual
 
 namespace ps2::renderer::gpu::detail {
-
-at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params,native_video::SceneExtent drawable) {
-    return {static_cast<int>((drawable.width - params.target_width) / 2),
-            static_cast<int>((drawable.height - params.target_height) / 2),
-            static_cast<int>(params.target_width), static_cast<int>(params.target_height)};
-}
 
 bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display,native_video::SceneExtent drawable) {
     return at1::ui_coordinates::valid(display) &&

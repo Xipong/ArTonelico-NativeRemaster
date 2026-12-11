@@ -1,37 +1,23 @@
 """Real kernel state and replay readers after retiring per-title picture holds."""
-import os
 from pathlib import Path
-import shlex
-import subprocess
 
 import pytest
 
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, run_native
 
-@pytest.fixture(scope='module')
-def clock_fixture(tmp_path_factory):
-    root = Path(__file__).resolve().parents[3]
-    runtime = root / 'upstream/runtime'
-    executable = tmp_path_factory.mktemp('native-clock') / 'clock'
-    sources = [root / 'tests/rendering/presentation/native_clock.cpp', root / 'tests/ee_hotload_stubs.cpp', root / 'native/at1_native_controller.cpp']
-    sources += [runtime / f'runtime/src/{name}.cpp' for name in ('hw', 'system', 'dispatch', 'os', 'graphics_sync')]
-    command = [*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O0',
-               '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
-               '-fno-sanitize-recover=all', '-no-pie', '-include', str(root / 'tests/ee_pending_gcc.hpp'),
-               '-I' + str(runtime / 'host'), '-I' + str(runtime / 'runtime/include'), '-I' + str(root / 'native'),
-               '-I' + str(runtime / 'runtime/src'), '-I' + str(runtime / 'engine/include'),
-               *map(str, sources), '-Wl,--gc-sections', '-o', str(executable)]
-    build = subprocess.run(command, capture_output=True, text=True, timeout=180)
-    assert build.returncode == 0, build.stdout + build.stderr
-    return executable
+RUNTIME = Path('upstream/runtime')
+clock_fixture = NativeProgram(
+    (Path(__file__).with_name('native_clock.cpp'), 'tests/ee_hotload_stubs.cpp', 'native/at1_native_controller.cpp',
+     *(RUNTIME / f'runtime/src/{name}.cpp' for name in ('hw', 'system', 'dispatch', 'os', 'graphics_sync'))),
+    includes=(RUNTIME / 'host', RUNTIME / 'runtime/include', 'native', RUNTIME / 'runtime/src', RUNTIME / 'engine/include'),
+    flags=('-O0', *SECTIONS, *SANITIZERS, '-include', ROOT / 'tests/ee_pending_gcc.hpp'),
+    compiler='clang++', link=('-Wl,--gc-sections',), timeout=180,
+).fixture()
 
 
 def run(executable, *arguments):
-    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
-    env['ASAN_OPTIONS'] = 'detect_leaks=0:halt_on_error=1'
-    result = subprocess.run([str(executable), *map(str, arguments)], env=env,
-                            capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
-    return result
+    return run_native(executable, *arguments, drop_prefixes=('PS2_',),
+                      environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
 
 
 def test_kernel_state_roundtrip(clock_fixture):

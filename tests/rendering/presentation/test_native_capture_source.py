@@ -1,13 +1,10 @@
 """Actual capture and curve authors compared with authenticated retail AOT."""
 from pathlib import Path
 import os
-import re
-import shlex
-import subprocess
-import sys
 import pytest
-ROOT=Path(__file__).resolve().parents[3]
-sys.path.insert(0,str(ROOT/'tests'))
+
+from aot_slices import pc_dispatch
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, WARNINGS, run_native
 from native_compilation_fixture import compilation
 from aot_stage import source_block
 
@@ -30,17 +27,14 @@ def test_native_capture_source(tmp_path):
                   ('retail_rectangle',(raw/'unit_0004.cpp').read_text(),0x1119f0,0x111b00)])
     for name,value,first,last in spans:
         part=source_block(value,first,last)
-        labels=re.findall(r'^L_([0-9A-F]+):',part,re.M)
-        cases=''.join(f'case 0x{pc}:goto L_{pc};\n' for pc in labels)
-        code+=f'void {name}(Cpu &c,unsigned depth){{switch(c.pc&~kUnwind){{{cases}default:throw std::runtime_error("unexpected curve continuation");}}\n'+part+'}\n'
+        dispatch=pc_dispatch(part, 'throw std::runtime_error("unexpected curve continuation");')
+        code+=f'void {name}(Cpu &c,unsigned depth){{const auto pc=c.pc&~kUnwind;\n{dispatch}\n{part}}}\n'
     (tmp_path/'capture_authors.inc').write_text(code)
-    binary=tmp_path/'capture-source'
-    command=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-ffp-contract=off',
-        '-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-label','-Wno-unused-parameter',
-        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-        *['-I'+str(p) for p in (tmp_path,ROOT/'native',ROOT/'upstream/runtime/runtime/include')],
-        str(ROOT/'tests/rendering/presentation/native_capture_source_cpu.cpp'),'-o',str(binary)]
-    subprocess.run(command,check=True,timeout=120)
-    subprocess.run([str(binary),str(elf)],check=True,timeout=60,
-        env=os.environ|{'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
+    binary=NativeProgram(
+        (Path(__file__).with_name('native_capture_source_cpu.cpp'),),
+        includes=(tmp_path, 'native', 'upstream/runtime/runtime/include'),
+        flags=('-O1', '-g', '-ffp-contract=off', *WARNINGS, '-Wno-misleading-indentation',
+               '-Wno-unused-label', '-Wno-unused-parameter', *SECTIONS, *SANITIZERS),
+        link=('-Wl,--gc-sections',), compiler='g++',
+    ).build(tmp_path/'capture-source')
+    run_native(binary, elf, timeout=60, environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})

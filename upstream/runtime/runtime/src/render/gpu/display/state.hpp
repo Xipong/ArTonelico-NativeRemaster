@@ -286,15 +286,6 @@ namespace ps2::renderer::gpu::detail::wt {
 
 enum Kind { kEncoder, kRenderPass, kWrite, kDrain, kKinds };
 
-extern const bool g_on;
-extern std::uint64_t g_ns[kKinds];
-extern std::uint64_t g_cpu[kKinds];
-extern std::uint64_t g_calls[kKinds];
-extern std::uint64_t g_submits;
-
-std::uint64_t cpu_ticks();
-double ticks_per_ns();
-
 struct Scope {
     Kind kind;
     std::chrono::steady_clock::time_point from;
