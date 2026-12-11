@@ -5,14 +5,17 @@
 #include "at1_projected_strip.hpp"
 #include "at1_surface_source.hpp"
 #include "at1_screen_texture_source.hpp"
+#include "at1_effect_camera.hpp"
+#include "at1_effect_geometry.hpp"
 #include "ps2/generated.hpp"
 #include <bit>
 #include <stdexcept>
+#include <cstring>
 
 namespace ps2::projected_source {
-// These seven source authors receive geometry records before the output
-// transport exists. Their VU0 projector and upload callbacks still run; the
-// completed positions below become owned native draws immediately.
+// These seven source authors own their local points, projection and resources.
+// Resource callbacks retain source order; projection uses native values rather
+// than temporary VU registers, flags and a generated instruction sequence.
 inline bool source_matches() noexcept {
     return source_witness::matches<source_witness::Proof::projected_source>();
 }
@@ -45,8 +48,141 @@ inline screen_source::Vertex position(unsigned source,unsigned rgba) {
 inline void fixed_uv(screen_source::Vertex &out,unsigned source) {
     out.u=ld32(source)&16383u;out.v=ld32(source+4)&16383u;
 }
-inline void publish(Cpu &c,const screen_source::Draw &draw) {
+inline unsigned projector_author(const Cpu &c) noexcept {
+    switch(c.r[31].w[0]) {
+    case 0x155684:return 0x155634;
+    case 0x155bb4:return 0x155b64;
+    case 0x155ca8:return 0x155c58;
+    case 0x156ba4:return 0x156b64;
+    case 0x157204:return 0x1571b4;
+    case 0x158038:return 0x157fc8;
+    case 0x158198:return 0x15811c;
+    default:return 0;
+    }
+}
+inline effect_math::Vec load_vector(unsigned source) {
+    effect_math::Vec out;
+    std::memcpy(out.data(),ram_access_range(source&~15u,16),16);return out;
+}
+inline void convert_integer(Cpu &,unsigned output,unsigned source) {
+    Reg128 value;
+    const auto converted=effect_math::from_integer(load_vector(source));
+    std::memcpy(&value,converted.data(),16);st128(output&~15u,value);
+}
+inline void begin(Cpu &c,unsigned author) {
     require_source();
+    const unsigned size=author==0x15811c?160:author==0x155c58?128:
+        (author==0x156b64 || author==0x157fc8?112:96);
+    const auto stack=address(c.r[29].w[0]-size,160);
+    auto &source=projected_strip::projections[{projected_strip::context(),stack}];
+    source={};source.stack=stack;source.record=address(c.r[5].w[0],152);source.author=author;
+    source.count=author==0x155c58 || author==0x156b64 || author==0x15811c?4:2;
+    std::memcpy(source.matrix.data(),c.vu0.vf+20,64);
+    source.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
+    // The unique 156B64 caller at 1C2408 supplies the context in A0. Its
+    // authenticated producer composes (P*V)*M at +208 from +144/+80/+16.
+    // No persistent "current camera" survives unrelated matrix writers.
+    if(author==0x156b64 && c.r[31].w[0]==0x1c2410u) {
+        const auto context=c.r[4].w[0];
+        if(!(context&15u) && field_camera::span(context,208)) {
+            effect_math::Mat model;
+            std::memcpy(model.data(),ram_access_range(context+16,64),64);
+            if(auto bound=effect_camera::capture(context,source.matrix,model)) {
+                source.source_camera=bound->source;source.model=bound->model;source.camera=std::move(bound->visual);
+            }
+        }
+    }
+}
+// The general source helper remains available to unrelated callers. Only the
+// seven authenticated author continuations enter this native owner. The
+// original helper PC is retained as a scheduler/checkpoint continuation.
+inline bool native_projector(Cpu &c,bool resume=false) {
+    const auto author=projector_author(c);
+    if(!author)return false;
+    require_source();
+    const auto sp=address(c.r[29].w[0],160);
+    const projected_strip::ProjectionKey key{projected_strip::context(),sp};
+    auto &source=projected_strip::projections[key];
+    const unsigned base=author==0x15811c?c.r[16].w[0]:0;
+    if(!resume) {
+        if(!base && source.author!=author) {
+            source={};source.stack=sp;source.author=author;
+            source.record=address(c.r[author==0x15811c?19:17].w[0],152);
+            source.count=author==0x155c58 || author==0x156b64 || author==0x15811c?4:2;
+            std::memcpy(source.matrix.data(),c.vu0.vf+20,64);
+        }
+        for(unsigned reg:{7u,8u,9u,10u,12u})c.r[reg].d[0]=0;
+        c.budget-=6;
+        if(c.r[6].sd[0]>0){set32(c.r[11],1);--c.budget;}
+    }
+    if(source.author!=author || source.stack!=sp || base>=source.count ||
+       c.r[6].sd[0]<0 || c.r[6].w[0]>4-base)
+        throw std::runtime_error("Invalid native projector continuation");
+    auto finish=[&](bool accepted,unsigned cost) {
+        set32(c.r[2],accepted?0u:~0u);c.budget-=cost;c.pc=c.r[31].w[0];
+        if(!accepted)projected_strip::projections.erase(key);
+        return true;
+    };
+    for(unsigned i=c.r[12].w[0];i<c.r[6].w[0];++i) {
+        const auto input=load_vector(c.r[5].w[0]+16*i);
+        effect_math::Mat matrix;std::memcpy(matrix.data(),c.vu0.vf+20,64);
+        const auto p=effect_math::project(matrix,input);
+        const auto slot=base+i;
+        source.coherent=source.coherent && source.matrix==matrix;
+        source.positions[slot]=input;source.integer[slot]=p.integer;source.mask|=1u<<slot;
+        Reg128 packed;std::memcpy(&packed,p.integer.data(),16);
+        st128((c.r[4].w[0]+16*i)&~15u,packed);
+        c.budget-=19;
+        if(std::int32_t(p.integer[3])<0)return finish(false,2);
+        c.budget-=3;
+        if(std::int32_t(p.integer[0])<0)return finish(false,2);
+        c.budget-=3;
+        if(p.integer[0]>65535)return finish(false,2);
+        c.budget-=3;
+        if(std::int32_t(p.integer[1])<0)return finish(false,2);
+        c.budget-=2;
+        if(p.integer[1]>65535)return finish(false,2);
+        const auto x=std::int32_t(p.integer[0]>>4)-1728;
+        const auto y=std::int32_t(p.integer[1]>>4)-1824;
+        c.r[10].d[0]|=x>=0;c.r[8].d[0]|=x<640;
+        c.r[7].d[0]|=y>=0;c.r[9].d[0]|=y<448;
+        set32(c.r[12],i+1);c.budget-=18;
+        if(i+1<c.r[6].w[0] && c.budget<0 && preempt(c)) {
+            c.pc=0x158758u|kUnwind;return true;
+        }
+    }
+    if(!c.r[10].d[0])return finish(false,4);
+    if(!c.r[8].d[0])return finish(false,6);
+    if(!c.r[7].d[0])return finish(false,8);
+    return finish(c.r[9].d[0]!=0,c.r[9].d[0]?10:11);
+}
+inline void publish(Cpu &c,screen_source::Draw &draw) {
+    require_source();
+    const auto node=projected_strip::projections.extract({projected_strip::context(),c.r[29].w[0]});
+    if(node) {
+        const auto &source=node.mapped();
+        bool matches=source.coherent && source.count==draw.count && source.mask==(1u<<source.count)-1;
+        for(unsigned i=0;i<draw.count && matches;++i) {
+            const auto &v=draw.vertices[i];const auto &p=source.integer[i];
+            matches=v.x==(p[0]&65535u) && v.y==(p[1]&65535u) && v.z==p[2];
+        }
+        if(matches) {
+            screen_source::EffectGeometry geometry;
+            geometry.positions=std::bit_cast<scene_source::Matrix>(source.positions);
+            geometry.projector=std::bit_cast<scene_source::Matrix>(source.matrix);
+            geometry.owner=(std::uint64_t(source.author)<<32)|source.record;
+            geometry.time=source.time;geometry.source_camera=source.source_camera;
+            if(source.source_camera.identity) {
+                geometry.model=source.model;
+                geometry.camera=source.camera?source.camera:field_camera::detached_visual_snapshot(source.source_camera);
+            }
+            if(source.author==0x156b64) {
+                geometry.texture=screen_source::EffectKey::Texture::integer_w;
+                geometry.texture_coordinates=std::bit_cast<scene_source::Matrix>(source.texture);
+            }
+            screen_source::publish_effect_geometry(draw,std::move(geometry));
+        }
+    }
     const auto submit=screen_source::submit.load(std::memory_order_acquire);
     if(!submit || !submit(c,draw))throw std::runtime_error("Projected draw was not accepted");
 }
@@ -75,8 +211,7 @@ inline void color_strip(Cpu &c) {
     for(unsigned i=0;i<4;++i)draw.vertices[i]=position(vertices+16*i,ld32(record+4*i));
     publish(c,draw);
 }
-template<class Project>
-inline bool projective_strip(Cpu &c,Project project) {
+inline bool projective_strip(Cpu &c) {
     const auto record=address(c.r[17].w[0],152),sp=address(c.r[29].w[0],112);
     const auto ordinal=c.r[12].w[0];
     projected_strip::Progress progress{};
@@ -90,13 +225,24 @@ inline bool projective_strip(Cpu &c,Project project) {
         set32(c.r[13],ld32(c.r[16].w[0])+32u);
     }
     for(;;) {
-        // Execute the authenticated AOT address, conversion and VU arithmetic.
-        project(c);
+        const auto i=c.r[12].w[0];
+        const auto uv=load_vector(record+16+16*i);
+        const auto integer_w=ld32(sp+28+16*i);
+        const auto divisor=fp::cvt_s_w(integer_w);
+        const auto q=fp::div(0x3f800000u,divisor).value;
+        if(auto it=projected_strip::projections.find({projected_strip::context(),sp});
+           it!=projected_strip::projections.end()) {
+            it->second.texture[i]=uv;
+            it->second.coherent=it->second.coherent && it->second.integer[i][3]==integer_w;
+        }
         auto &v=progress.vertices[progress.count++];
         v.rgba=color(record);
+        set32(c.r[14],sp+16*i);
         ld128((c.r[14].w[0]+16u)&~15u,c.r[15]);
         v.x=c.r[15].w[0]&65535u;v.y=c.r[15].w[1]&65535u;v.z=c.r[15].w[2];
-        v.s=c.vu0.vf[4].f[0];v.t=c.vu0.vf[4].f[1];v.q=c.vu0.vf[4].f[2];
+        v.s=std::bit_cast<float>(fp::mul(uv[0],q));
+        v.t=std::bit_cast<float>(fp::mul(uv[1],q));
+        v.q=std::bit_cast<float>(fp::mul(uv[2],q));
         set32(c.r[12],c.r[12].w[0]+1u);
         c.r[15].d[0]=c.r[12].sd[0]<4;
         c.budget-=29;

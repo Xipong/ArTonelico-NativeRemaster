@@ -5,6 +5,7 @@
 // instruction masks or architectural side effects.
 #include "at1_scene_source.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/vu.hpp"
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -33,6 +34,14 @@ inline Vec scale(const Vec &a,std::uint32_t b) noexcept {
     Vec out;for(unsigned i=0;i<4;++i)out[i]=fp::mul(a[i],b);return out;
 }
 inline Vec transform(const Mat &matrix,const Vec &point) noexcept {
+    // Reuse the exact four-lane numerical primitives without their register
+    // publication or MAC/status work. Ordinary vertices need one value chain;
+    // exceptional exponents retain the scalar arithmetic's exact behavior.
+    u32x4 bad{};
+    auto lanes=vu::v4::mul(std::bit_cast<u32x4>(matrix[0]),vu::v4::splat(point[0]),bad);
+    for(unsigned column=1;column<4;++column)
+        lanes=vu::v4::madd(lanes,std::bit_cast<u32x4>(matrix[column]),vu::v4::splat(point[column]),bad);
+    if(!vu::v4::tops(bad))return std::bit_cast<Vec>(lanes);
     auto out=scale(matrix[0],point[0]);
     for(unsigned column=1;column<4;++column)out=add(out,scale(matrix[column],point[column]));
     return out;
@@ -42,6 +51,9 @@ inline Vec cross3(const Vec &a,const Vec &b) noexcept {
     for(unsigned i=0;i<3;++i)out[i]=fp::sub(fp::mul(a[(i+1)%3],b[(i+2)%3]),
                                          fp::mul(a[(i+2)%3],b[(i+1)%3]));
     return out;
+}
+inline Mat multiply(const Mat &a,const Mat &b) noexcept {
+    Mat out;for(unsigned i=0;i<4;++i)out[i]=transform(a,b[i]);return out;
 }
 inline std::uint32_t dot3(const Vec &a,const Vec &b) noexcept {
     return fp::add(fp::add(fp::mul(a[0],b[0]),fp::mul(a[1],b[1])),fp::mul(a[2],b[2]));

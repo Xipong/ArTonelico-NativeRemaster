@@ -18,6 +18,7 @@ def extract(raw,elf,out):
         for name,spans in module.SPANS.items():
             parts[kind+name[5:9]]=''.join(module.block(files[name],a,b) for a,b,*_ in spans)
     parts['projector']=module.block(sources['unit_0016.cpp'],0x15873c,0x15884c)
+    parts['native_projector']=module.block(native['unit_0016.cpp'],0x15873c,0x15884c)
     lines=['namespace proof {']
     for name in ('unit_0001','unit_0003','unit_0015','unit_0016'):
         lines += [f'void {name}(ps2::Cpu&,unsigned,unsigned);']
@@ -41,6 +42,6 @@ def projected(tmp_path_factory):
     return build_probe(binary, elf, Path(__file__).with_name('projected_source_cpu.cpp'))
 
 
-@pytest.mark.parametrize('case',['shapes','resources','suspend','stq','guards'])
+@pytest.mark.parametrize('case',['shapes','resources','suspend','stq','guards','math','camera'])
 def test_projected_source(projected,case):
     check_case(projected, case)

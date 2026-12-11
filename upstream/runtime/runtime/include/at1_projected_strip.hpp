@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_screen_source.hpp"
+#include "at1_effect_math.hpp"
 #include "ps2/state.hpp"
 #include "ps2/memory.hpp"
 #include <map>
@@ -26,7 +27,24 @@ struct Progress {
     std::array<screen_source::Vertex,4> vertices;
 };
 inline std::map<unsigned,Progress> parked;
-inline void discard_thread(int id) {parked.erase(unsigned(id));}
+// The source projection survives resource callbacks and per-vertex scheduler
+// yields. Its immutable inputs are independent of later edits to the records.
+struct Projection {
+    unsigned stack{},record{},author{},count{},mask{};
+    effect_math::Mat matrix{};
+    std::array<effect_math::Vec,4> positions{},integer{},texture{};
+    scene_source::VisualTime time{};
+    scene_source::Camera source_camera{};
+    scene_source::Matrix model{};
+    std::shared_ptr<const scene_source::VisualWorldState> camera;
+    bool coherent=true;
+};
+using ProjectionKey=std::pair<unsigned,unsigned>; // thread / source stack
+inline std::map<ProjectionKey,Projection> projections;
+inline void discard_thread(int id) {
+    parked.erase(unsigned(id));
+    std::erase_if(projections,[&](const auto &entry){return entry.first.first==unsigned(id);});
+}
 
 inline void save(unsigned id,Progress progress) {
     if(!parked.emplace(id,std::move(progress)).second)
@@ -50,7 +68,7 @@ inline std::shared_ptr<const void> restore_surface(std::uint64_t color,std::shar
     return owner;
 }
 inline void state(ps2::state::Stream &s) {
-    if(s.loading())parked.clear();
+    if(s.loading()){parked.clear();projections.clear();}
     s.tag("stq-loop");
     auto encode=[&](unsigned &id,Progress &p) {
         s.pod(id);s.pod(p.stack);s.pod(p.record);s.pod(p.count);s.pod(p.texture);
@@ -66,6 +84,23 @@ inline void state(ps2::state::Stream &s) {
         unsigned id{};Progress p{};
         encode(id,p);
         save(id,std::move(p));
+    }
+    s.tag("effect-projection");
+    auto projection=[&](ProjectionKey &key,Projection &p) {
+        s.pod(key.first);s.pod(key.second);s.pod(p.stack);s.pod(p.record);
+        s.pod(p.author);s.pod(p.count);s.pod(p.mask);s.pod(p.matrix);
+        s.pod(p.positions);s.pod(p.integer);s.pod(p.texture);s.pod(p.coherent);
+        s.pod(p.time);s.pod(p.source_camera);s.pod(p.model);
+        if(key.first>handler_context || key.second!=p.stack || !p.stack ||
+           p.stack>kRamSize-160 || (p.stack&15) || !p.record ||
+           p.record>kRamSize-152 || (p.record&15) || !p.count || p.count>4 ||
+           p.mask>=(1u<<p.count))throw std::runtime_error("Invalid saved effect projection");
+    };
+    const auto pending=s.count(projections.size(),handler_context*32);
+    if(s.saving())for(auto &[key,value]:projections){auto k=key;projection(k,value);}
+    else for(unsigned i=0;i<pending;++i) {
+        ProjectionKey key{};Projection p{};projection(key,p);
+        if(!projections.emplace(key,std::move(p)).second)throw std::runtime_error("Duplicate saved effect projection");
     }
 }
 }
