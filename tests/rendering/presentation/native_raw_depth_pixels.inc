@@ -247,6 +247,20 @@ void raw_depth_demand_pixels(bool strict) {
         }
         test::report("native-then-screen",work);
         output::digest("raw-demand-mixed",mixed_pixels);
+        // A slot retains materialized raw storage until retirement. Measure
+        // this mixed-to-native transition explicitly: its current full clear
+        // still initializes that existing attachment, unlike a cold native
+        // slot. Keep the cost visible independently of the later raw oracle.
+        test::Work warm_native;
+        const auto native_again=test::paint(*native,*target,warm_native);
+        oracle(native_again,layers,PSMCT32,"native output after a mixed scene",0);
+        need(!warm_native.allocations,"a transition reuses its bounded raw allocation");
+        test::report("native-after-screen",warm_native);
+        const auto reader=at1VkBeginEncoding(g_device);test::Work warm_reader;
+        {test::Measure measure(warm_reader);test::depth(*target).ensure_integer(reader,width,height,target->depth());}
+        const auto exact_again=read(reader,target->color(),target->depth(),width,height,test::depth(*target).integer);
+        test::verify_raw(exact_again,layers);
+        test::report("native-after-screen-raw-reader",warm_reader);
         auto cold=test::scene();output::raster(*cold,9,5,18,11,0x00517329u,157);
         auto cold_target=output::target(width,height);test::Work cold_work;
         const auto cold_pixels=test::paint(*cold,*cold_target,cold_work,true);
