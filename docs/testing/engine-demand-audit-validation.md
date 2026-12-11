@@ -225,7 +225,7 @@ ptrace этой среды мешает его запуску.
 `tests/rendering/effects/test_instrument_authored_effect.py`:
 **1 passed**, 16,75 с. Generated-файлы и receipts вручную не редактировались.
 
-Canonical AOT для окончательной проверенной ревизии `e518a032e` повторно
+Canonical AOT для проверенной renderer-ревизии `e518a032e` повторно
 выдан из того же raw input и проверен: 194 outputs, 674 source bindings. Единственное побайтовое
 изменение относительно c7 находится в `unit_0003.cpp`: удалён вызов
 `finish_tim2(c)`. Остальные 193 generated outputs идентичны.
@@ -238,7 +238,7 @@ Canonical AOT для окончательной проверенной реви�
 Vulkan validation errors отсутствуют.
 
 Проверенный HEAD: `e518a032e26d5abefe6f7b17f5ddb47e3410eb65`.
-Последнее production-изменение: `93a810774`.
+Последнее изменение renderer: `93a810774`.
 Binary SHA-256:
 `015365f5588a1793b972c90ce34aa7297cb092277699d265f5dd95e034c65917`.
 Manifest SHA-256:
@@ -319,9 +319,9 @@ aggregate validation имеет **FAIL**: WSI получил 1515 drawables, а 
 состояния. Число Present или wall time одного запуска не доказывают
 ускорение либо визуальную эквивалентность всей игры.
 
-### Обычный PLAYER после изменений
+### Обычный PLAYER после изменений renderer
 
-Final PLAYER собран на `e518a032e` с заново проверенной canonical AOT.
+PLAYER собран на `e518a032e` с заново проверенной canonical AOT.
 SHA-256 binary:
 `a08788b1c02e12238b8357c807b89177dd6edc9a8f31a07c3a6861028ed6a04d`.
 Переиспользованные compiler artifacts имеют проверенные dependency closures;
@@ -464,9 +464,9 @@ visual исполнение того же рецепта в событии 9 н�
 цвет. Это ограниченное свидетельство отсутствующего потребителя, а не
 утверждение о ненаблюдаемом будущем всей игры.
 
-### Сравнение пассивных запусков main и окончательного кандидата
+### Сравнение пассивных запусков main и renderer-кандидата
 
-Окончательный diagnostic PLAYER собран на `e518a032e`. SHA-256:
+Diagnostic PLAYER собран на `e518a032e`. SHA-256:
 `27e2dc1a773dae642f3f2672b8f9cc737b18a3e42406806159322fc2044404cf`.
 В receipt проверены те же 248 переиспользованных и 89 заново собранных
 compiler artifacts. Между запусками не менялись входы маршрута, настройки
@@ -522,6 +522,67 @@ drawable: 1568 = 1567 + 1. Этот новый факт объясняет accou
 frontier 2160 без запроса исходной поверхности у renderer. Точный номер
 показанного source frame неизвестен; равенство одного PNG не доказывает
 равенство каждого изображения маршрута.
+
+## 9. Отмена private PCM после stop/replacement
+
+Дальнейший разбор музыки выявил самостоятельный дефект исходного main:
+уже взятый worker-ом `MusicStream` продолжал готовить private PCM после
+удаления своего последнего playback reader. Этот дефект не объявляется
+установленной причиной startup gaps из раздела 8.
+
+Oracle использует настоящий audio loader, native ADX decoder и штатные
+start/control/reset. Первый header read удерживается gate; payload начинается
+за границей 64 КиБ. Пока worker занят этим read, тот же stereo slot получает
+новую музыку. Затем header read отпускается. Продвижение следующего запроса
+на том же worker доказывает, что старый turn завершился. Любой дополнительный
+read старого payload означает подготовку PCM без потребителя.
+
+На неизменённом audio-коде отрицательная проверка replacement завершилась
+**FAIL**: старый stream прочитал private payload после замены. SHA-256
+исходного `at1_mono_audio.cpp`:
+`47804fa0445ba141edf04f5f4f47f7582c258321c6cb0ec0a32c7e92c3614406`.
+Отрицательный executable:
+`a638ea691a3ba28bff2cdc8b536331baccfbbb2dd8e329f2d46deecb9d847ced`.
+Это runtime assertion, а не ошибка компиляции или отсутствие зависимости.
+
+Исправление: `6e9d7ca7eb2dc75a41abddb339a647535145327e`.
+Флаг отмены принадлежит самому потоку и проверяется на границах дальнейшей
+private подготовки. Уже начатый I/O или текущий render могут завершиться;
+shared prefix продолжает публиковать `ready`/`notify`. Pause, музыкальные
+команды, размеры buffers, coalescing и refill credits не меняются.
+
+На GCC 14.2.0 с ASan и UBSan прошли **6/6 cases**, 48,79 с со сборкой:
+
+- Stop, replacement и reset во время настоящего in-flight header read.
+- Shared prefix, который после отмены нужен следующему cue.
+- Освобождённый music chunk возвращает refill без нового mixer poll.
+- Stalled voice archive не останавливает независимые music refills.
+
+Каждый новый сценарий сравнивает точные 3×4096 PCM frames следующего
+потребителя и следующую позицию после save/restore. Shared-prefix сценарий
+является положительной проверкой lifetime; gate мог принадлежать
+PrefixLoader, поэтому этот сценарий не выдаётся за принудительный
+отрицательный witness входа MusicLoader. LeakSanitizer отключён штатным
+fixture; ASan и UBSan включены.
+
+SHA-256 положительного executable:
+`8d6e41387ed153cde65cb5c0586c6668d0ea50a6bb4d6283d7a118ed18afae69`.
+SHA-256 полного log:
+`bea82fc36fa9324943035fb8bdf10b61487bede7b54d8c8aef31761cf2586107`.
+Negative/positive source hashes, commands и результаты сохранены в
+`audio-cancellation-validation.json` и отдельных frozen receipts.
+
+Воспроизведение без игровых assets:
+
+```bash
+CXX=g++ python3 -m pytest -q -s tests/audio/test_native_mono_archive.py \
+  -k 'cancelled_music or released_music_chunk or stalled_archive_preserves_music_refills' \
+  --basetemp=/absolute/path/to/outside-git-build
+```
+
+Параметризованный cancellation case и контроль refill добавлены в
+`tests/run_no_game.py`, который уже запускает существующий CI job.
+Строгая политика source-only runner не допускает skip/xfail требуемых cases.
 
 ## Ограничения
 
