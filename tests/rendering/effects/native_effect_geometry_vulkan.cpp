@@ -19,9 +19,9 @@ constexpr std::int64_t tick=scene_source::nominal_tick_ns;
 constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
 void need(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 
-Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77) {
+Draw source(std::uint64_t frame,float left,std::uint64_t owner=0x77,float top=8,float stretch=0) {
     Draw draw;draw.frame=frame;draw.topology=scene_source::WorldTopology::triangles;draw.count=3;draw.smooth=true;
-    const std::array<std::array<float,2>,3> points{{{left,8},{left+12,8},{left,24}}};
+    const std::array<std::array<float,2>,3> points{{{left,top},{left+12+stretch,top},{left,top+16}}};
     EffectGeometry geometry;geometry.owner=owner;geometry.lifetime=1;geometry.time={1,std::int64_t(frame-1)*tick};geometry.projector=identity;
     for(unsigned i=0;i<3;++i) {
         draw.vertices[i]={unsigned(points[i][0]*16),unsigned(points[i][1]*16),400u+100u*i,0x806040c0u};
@@ -211,10 +211,7 @@ void compatible_effect_batch() {
 void gpu_translation_reuses_endpoint() {
     // Translation in both axes, including a negative component. A new
     // output time changes actual pixels but must not upload another page.
-    auto first=source(1,32,0x1300),last=source(2,8,0x1300);
-    auto to=*last.effect_geometry;
-    for(unsigned i=0;i<3;++i) {last.vertices[i].y+=16*12;to.positions[i][1]+=12.f;}
-    publish_effect_geometry(last,std::move(to));
+    const auto first=source(1,32,0x1300),last=source(2,8,0x1300,20);
     const auto scene=admit(first,true,false,false,6);
     OwnedScene::RasterStats initial{};
     const auto a=render(scene,0,&initial);
@@ -232,9 +229,7 @@ void gpu_translation_reuses_endpoint() {
             "translated GPU sample matches independently authored RGBA/D32");
     }
     // A deformation is not a common shift. It must take the general path.
-    auto changed=source(3,8,0x1300);auto key=*changed.effect_geometry;
-    changed.vertices[1].x+=64;key.positions[1][0]+=4.f;
-    publish_effect_geometry(changed,std::move(key));
+    const auto changed=source(3,8,0x1300,20,4);
     OwnedScene::RasterStats fallback{};
     const auto deformed=render(scene,2*tick,&fallback);
     need(fallback.effect_translated_shapes==0 && fallback.effect_upload_bytes>0 &&

@@ -976,7 +976,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             effect->smooth=(s[0]&1u)!=0;effect->fixed_uv=(s[0]&16u)!=0;
             effect->cell_centers=surface_cell_centers;effect->feedback_edges=(feedback || bank_copy) && primitive_kind==1;
             effect->authored_vertices.assign(LV.vertices.begin()+vertex_begin,LV.vertices.end());
-            effect->translation_base=effect->prove_translation_base();
+            effect->translation_base=!l.zwrite && !l.ztest && !l.two_pass && effect->prove_translation_base();
             LV.runs.back().effect=std::move(effect);
         }
         if (l.native_compose && !backdrop_draw) {
