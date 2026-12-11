@@ -2258,12 +2258,13 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
                      "ordered benchmark requires an observed ordered draw, not a fallback timing");
                 need(!fold || world_feedback_gathers>1,"tiled benchmark must execute gather/fold");
                 std::printf("MAP_FEEDBACK mode=%s route=%s submit=%llu passes=%llu draws=%llu indirect_calls=%llu "
-                    "gathers=%u copies=%llu copy_bytes=%llu fold_pixels=%llu storage_draws=%llu local_passes=%u "
+                    "dispatches=%llu workgroups=%llu gathers=%u copies=%llu copy_bytes=%llu fold_pixels=%llu storage_draws=%llu local_passes=%u "
                     "record_ms=%.6f complete_ms=%.6f initial_z=%u\n",
                     ordered ? "ordered" : fold ? "tiled" : "reference",route,
                     static_cast<unsigned long long>(last_submission),
                     static_cast<unsigned long long>(work.passes),static_cast<unsigned long long>(work.direct_draws),
-                    static_cast<unsigned long long>(work.indirect_calls),world_feedback_gathers,
+                    static_cast<unsigned long long>(work.indirect_calls),
+                    static_cast<unsigned long long>(work.dispatches),static_cast<unsigned long long>(work.workgroups),world_feedback_gathers,
                     static_cast<unsigned long long>(work.image_copies),
                     static_cast<unsigned long long>(work.attachment_copy_bytes),
                     static_cast<unsigned long long>(world_fold_pixels),static_cast<unsigned long long>(storage_draws),

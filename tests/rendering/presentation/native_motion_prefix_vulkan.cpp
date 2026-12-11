@@ -2951,6 +2951,7 @@ void scene_fork_recycled_color_fixture() {
 #endif // AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_materials_pixels.inc"
 #include "../materials/native_ct24_sprite_pixels.inc"
+#include "../materials/native_source_seed_pixels.inc"
 #include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
@@ -2988,6 +2989,7 @@ constexpr PixelFixture pixel_fixtures[]{
     {"native-map-interlock", [] { pc::map_ordered_feedback(false); }},
     {"native-map-feedback-bench", [] { pc::map_ordered_feedback(true); }},
     {"native-ct24-sprite-interlock", pc::ct24_sprite_interlock_pixels},
+    {"native-source-seed-receipt", pc::source_seed_receipt},
     {"native-hip-snapshot-bounds", pc::hip_snapshot_bounds},
     {"native-qmap-raster-depth", pc::qmap_raster_depth},
     {"native-pc-point-masks", pc::point_mask_pixels},
