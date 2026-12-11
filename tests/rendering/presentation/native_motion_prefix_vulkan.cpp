@@ -81,7 +81,34 @@ LimitedWorldCaps limited_world_caps{};
 At1VkDevice retiring_fixture_device{};
 At1VkResourceCounts retired_fixture_resources{};
 unsigned observed_device_releases{};
+bool measure_sampled_images{};
+std::uint64_t sampled_image_allocations{},sampled_image_upload_bytes{};
 
+}
+
+extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
+extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
+    auto texture=__real_at1VkDeviceCreateTexture(device,desc);
+    if (measure_sampled_images && texture &&
+        desc->usage==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst))
+        ++sampled_image_allocations;
+    return texture;
+}
+extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice,const At1VkTexelCopyTextureInfo *,
+    const void *,std::size_t,const At1VkTexelCopyBufferLayout *,const At1VkExtent3D *);
+extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device,const At1VkTexelCopyTextureInfo *to,
+    const void *data,std::size_t size,const At1VkTexelCopyBufferLayout *layout,const At1VkExtent3D *extent) {
+    const auto result=__real_at1VkUploadTexture(device,to,data,size,layout,extent);
+    if (result && measure_sampled_images) sampled_image_upload_bytes+=size;
+    return result;
+}
+extern "C" At1VkBool __real_at1VkUploadRgba8MipChain(At1VkDevice,At1VkTexture,std::uint32_t,const At1VkRgba8MipData *);
+extern "C" At1VkBool __wrap_at1VkUploadRgba8MipChain(At1VkDevice device,At1VkTexture texture,
+    std::uint32_t count,const At1VkRgba8MipData *mips) {
+    const auto result=__real_at1VkUploadRgba8MipChain(device,texture,count,mips);
+    if (result && measure_sampled_images)
+        for (std::uint32_t i=0;i<count;++i) sampled_image_upload_bytes+=mips[i].wordCount*sizeof(std::uint32_t);
+    return result;
 }
 
 extern "C" void __real_at1VkDeviceRelease(At1VkDevice);
