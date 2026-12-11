@@ -263,6 +263,50 @@ static void allocation_retry() {
     std::printf("allocation-retry: failures=%u\n",failures);
 }
 
+static void palette_coverage() {
+    image::Registry registry;
+    program::PaletteCache cache;
+    constexpr unsigned bank=63;
+    std::array<std::uint32_t,512> entries{};
+    std::bitset<512> valid;
+    std::array<std::uint8_t,256> indices{};
+    for(unsigned i=0;i<indices.size();++i) {
+        indices[i]=std::uint8_t(i);
+        entries[bank+i]=i%2 ? 0x80112233u : 0x00112233u;
+        valid.set(bank+i);
+    }
+    const auto full=cache.acquire(registry.intern_palette(entries,valid),0,bank,0,false);
+    const auto classify=[&](const program::Mapping &mapping,auto samples) {
+        const auto width=unsigned(samples.size());
+        const auto image=registry.upload({1},{width,1,0x13},samples);
+        return program::Pixels(*image,width,1).classify(mapping);
+    };
+    const auto even=classify(full,indices);
+    std::swap(indices[0],indices[255]);
+    const auto odd=classify(full,indices);
+    require(even.alpha==hw::pc_material::AlphaRange{0,128,true} && odd.alpha==even.alpha &&
+        even.binary && odd.binary && even.uniform_rgb_texel==0x00112233u && odd.uniform_rgb_texel==0x80112233u,
+        "shared bank replaced the crop's first alpha with another texel's alpha");
+
+    // An unaligned bank with one valid index at either side of each word boundary.
+    constexpr std::array<std::uint8_t,8> sparse{1,63,64,127,128,191,192,255};
+    valid.reset();
+    for(auto i:sparse)valid.set(bank+i);
+    entries[bank+255]=0xff445566u;
+    const auto subset=cache.acquire(registry.intern_palette(entries,valid),0,bank,0,false);
+    const auto all=classify(subset,sparse);
+    require(!all.binary && !all.uniform_rgb_texel && all.alpha==hw::pc_material::AlphaRange{0,255,true},
+        "sparse palette dropped a referenced outlier at the end of the bank");
+    const auto crop=classify(subset,std::array<std::uint8_t,3>{1,63,191});
+    require(crop.binary && crop.uniform_rgb_texel==0x80112233u &&
+        crop.alpha==hw::pc_material::AlphaRange::constant(128),
+        "an unused palette entry changed a smaller crop's color or alpha");
+    bool rejected=false;
+    try {classify(subset,std::array<std::uint8_t,2>{1,65});}
+    catch(const std::runtime_error &) {rejected=true;}
+    require(rejected,"unaligned palette admitted a missing index");
+}
+
 static void palette_programs() {
     image::Registry registry;
     program::PaletteCache cache;
@@ -347,6 +391,7 @@ int main(int argc,char **argv) {
     else if(test=="lifetime")lifetime();
     else if(test=="allocation-retry")allocation_retry();
     else if(test=="palette-programs")palette_programs();
+    else if(test=="palette-coverage")palette_coverage();
     else return 2;
     std::printf("PASS %s\n",argv[1]);
 }
