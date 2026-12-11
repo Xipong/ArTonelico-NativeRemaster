@@ -405,7 +405,10 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
     auto image=std::make_shared<WorldImage>();
     image->source=source;
     image->exact_alpha=key.exact_alpha;
-    image->texture=native_texture_decoder.acquire_replacement(source.image,key.exact_alpha);
+    // Admission retains an immutable sampling recipe. Only an executed draw
+    // needs a Vulkan image: a publication may retire, be clipped or be served
+    // by an existing painted prefix without ever sampling these pixels.
+    image->texture=native_texture_decoder.prepare_replacement(source.image,key.exact_alpha);
     LV.world_images.emplace(key,image);
     return image;
 }
