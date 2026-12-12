@@ -665,11 +665,11 @@ int main() {
         head.model[3][0]=10;body.model[3][0]=30;turned.model[3][0]=-30;
         head.uv_transform={4,8,2,3};body.uv_transform={8,4,20,30};
         turned.uv_transform={-8,4,40,30};
-        visual_state::ObjectOwner head_owner,body_owner,turned_owner;
-        const auto capture=[&](WorldDraw &draw,visual_state::ObjectOwner &owner,VisualTime time) {
+        visual_state::ActorPartOwner head_owner,body_owner,turned_owner;
+        const auto capture=[&](WorldDraw &draw,visual_state::ActorPartOwner &owner,VisualTime time) {
             draw.visual_updates=channel;
             draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
-                time,owner.publish(draw,time,false,0,visual_state::ObjectCurve::model),{},{}});
+                time,owner.publish(draw.model,time),{},{}});
         };
         capture(head,head_owner,first);capture(body,body_owner,first);
         const auto original_head=head,original_body=body;

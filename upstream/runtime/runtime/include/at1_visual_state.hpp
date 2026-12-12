@@ -15,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <span>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -438,7 +439,10 @@ struct ObjectCurve : CoefficientHistory<ObjectSegment> {
         segment_at(time_ns).sample(draw,time_ns);
     }
 };
-class ObjectOwner {
+// An actor chart owns only the local matrix. Its image, geometry and
+// appearance are bound separately and a chart change resets this history.
+template<class Source> class PoseOwner {
+    static constexpr bool model_only=std::is_same_v<Source,Matrix>;
     // Only the publisher compares geometry identities. A sealed curve needs
     // the UV continuity decision and the two poses, never a mesh lease.
     struct UvMapping {
@@ -452,13 +456,14 @@ class ObjectOwner {
                 draw.material ? draw.material->image_source : scene_source::ImageSource{}),
              atlas_cell(draw.atlas_cell),surface(draw.material ? draw.material->surface_source : 0) {}
     };
-    struct Key {
+    struct ObjectKey {
         WorldPose pose;
         UvMapping uv;
         bool matches(const WorldPose &value,const UvMapping &mapping) const noexcept {
             return pose==value && uv==mapping;
         }
     };
+    using Key=std::conditional_t<model_only,Matrix,ObjectKey>;
     std::array<std::optional<Key>,2> keys_;
     unsigned latest_{};
     VisualTime time_{},previous_time_{};
@@ -466,8 +471,9 @@ class ObjectOwner {
     std::uint64_t serial_{};
     bool stationary_{},observed_{},cut_at_time_{};
 public:
-    const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
-                                                    std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
+    const std::shared_ptr<const ObjectCurve> &publish(const Source &draw,VisualTime time,bool cut=false,
+                          std::uint64_t serial=0,unsigned selected=ObjectCurve::all) {
+        const unsigned fields=model_only ? unsigned(ObjectCurve::model) : selected;
         // Advancing time seals the latest source key. Repeated edits at that
         // time overwrite only the other slot, including after observe().
         const bool advance=time!=time_;
@@ -476,30 +482,39 @@ public:
         const auto &previous=keys_[1-slot];
         const auto begin=advance ? time_ : previous_time_;
         const bool discontinuity=cut || (!advance && cut_at_time_);
-        const WorldPose &pose=draw;
-        UvMapping mapping(draw);
-        const bool fog_only=fields==ObjectCurve::fog;
-        const bool unchanged=curve_ && fields==curve_->fields && time.epoch==time_.epoch && !cut &&
-            (fog_only ? pose.fog==last->pose.fog : last->matches(pose,mapping));
-        const bool reuse=unchanged && ((!advance && serial && serial==serial_) || stationary_ ||
-                                       (fog_only && time.time_ns>=time_.time_ns));
-        if(!reuse) {
-            const auto &from=previous ? previous->pose : pose;
-            const bool same_uv=!previous || previous->uv==mapping;
-            std::shared_ptr<const ObjectSegment> leaf;
-            if(fog_only)
-                leaf=std::make_shared<const FogSegment>(begin,from.fog,time,pose.fog,discontinuity);
-            else if(fields==ObjectCurve::model)
-                leaf=std::make_shared<const ModelSegment>(begin,from.model,time,pose.model,discontinuity);
-            else
-                leaf=std::make_shared<const ObjectChannels>(begin,from,time,pose,discontinuity,fields,same_uv);
+        const bool compatible=curve_ && fields==curve_->fields && time.epoch==time_.epoch && !cut;
+        const bool held=(!advance && serial && serial==serial_) || stationary_;
+        const auto publish_leaf=[&](ObjectCurve::Leaf leaf) {
             curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
-            stationary_=same_uv && from==pose;
+        };
+        if constexpr(model_only) {
+            if(!compatible || !held || *last!=draw) {
+                const auto &from=previous ? *previous : draw;
+                publish_leaf(std::make_shared<const ModelSegment>(begin,from,time,draw,discontinuity));
+                stationary_=from==draw;
+                keys_[slot]=draw;
+            } else if(slot!=latest_)keys_[slot]=last;
+        } else {
+            const WorldPose &pose=draw;
+            UvMapping mapping(draw);
+            const bool fog_only=fields==ObjectCurve::fog;
+            const bool reuse=compatible && (held || (fog_only && time.time_ns>=time_.time_ns)) &&
+                (fog_only ? pose.fog==last->pose.fog : last->matches(pose,mapping));
+            if(!reuse) {
+                const auto &from=previous ? previous->pose : pose;
+                const bool same_uv=!previous || previous->uv==mapping;
+                if(fog_only)
+                    publish_leaf(std::make_shared<const FogSegment>(begin,from.fog,time,pose.fog,discontinuity));
+                else if(fields==ObjectCurve::model)
+                    publish_leaf(std::make_shared<const ModelSegment>(begin,from.model,time,pose.model,discontinuity));
+                else
+                    publish_leaf(std::make_shared<const ObjectChannels>(begin,from,time,pose,discontinuity,fields,same_uv));
+                stationary_=same_uv && from==pose;
+            }
+            // Even held fog can acquire another field next time.
+            if(!reuse || fog_only)keys_[slot].emplace(pose,std::move(mapping));
+            else if(slot!=latest_)keys_[slot]=last;
         }
-        // Even a held fog curve needs the latest full source pose if this
-        // owner acquires another field next time. Commit only after allocation.
-        if(!reuse || fog_only)keys_[slot].emplace(pose,std::move(mapping));
-        else if(slot!=latest_)keys_[slot]=last;
         latest_=slot;
         previous_time_=begin;
         time_=time;
@@ -516,6 +531,9 @@ public:
         previous_time_=time_;time_=time;stationary_=true;observed_=true;cut_at_time_=false;
     }
 };
+
+using ObjectOwner=PoseOwner<WorldDraw>;
+using ActorPartOwner=PoseOwner<Matrix>;
 
 struct ActorSegment {
     enum Field :unsigned {placement=1,orientation=2,appearance=4,all=7};
@@ -572,6 +590,7 @@ class ActorOwner {
     std::shared_ptr<const ActorCurve> curve_;
     bool cut_at_time_{};
 public:
+    const std::shared_ptr<const ActorCurve> &current() const noexcept {return curve_;}
     const std::shared_ptr<const ActorCurve> &publish(const scene_source::WorldActorPose &pose,VisualTime time,bool cut=false,
                                                    unsigned fields=ActorCurve::all) {
         cut_at_time_=cut || (time==time_ && cut_at_time_);
@@ -752,9 +771,6 @@ private:
     std::atomic<std::int64_t> retired_;
 };
 
-// Parts of one actor and separate resource bindings can reference the same
-// live owner. Pin its publication at first use for the entire output, across
-// reuse probes, visibility, geometry recording and the camera receipt.
 // Camera projection and model products are pure functions of their matrix
 // bits. Many native effects (and the vertices of a strip) share these values.
 // A small bounded cache avoids multiplying the same matrices per primitive.
@@ -786,6 +802,9 @@ public:
     }
 };
 
+// Parts of one actor and separate resource bindings can reference the same
+// live owner. Pin its publication at first use for the entire output, across
+// reuse probes, visibility, geometry recording and the camera receipt.
 class SceneSampler {
     // A draw often has several parts from the same publication. References to
     // hash nodes survive rehash; discard the shortcut before any node can die.
