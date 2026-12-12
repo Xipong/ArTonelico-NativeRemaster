@@ -57,7 +57,7 @@ void motion_mark_written(const LOp &op) noexcept;
 inline void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op) {
     auto &g=*op.g;
     if (!op.picture_layout || op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
-        op.clear || op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear ||
+        op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear ||
         owns_motion_prefix(op)) return;
     // Never seed over an unsupported suffix or an already-drawn mover.
     const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};

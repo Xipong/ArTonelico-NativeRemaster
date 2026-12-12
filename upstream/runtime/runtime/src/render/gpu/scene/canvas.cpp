@@ -409,7 +409,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         } else {
             if (!owns(op,LOp::Draw) || op.src ||
                 (op.destination_snapshot && member.copy==no_party_field) ||
-                member.run<op.run_first || member.run-op.run_first>=op.run_count || member.run>=LV.runs.size() ||
+                member.run!=op.run || member.run>=LV.runs.size() ||
                 member.vertex<last_vertex || member.vertex+6>LV.vertices.size()) return;
             const auto &run=LV.runs[member.run];
             if (member.vertex<run.first_vertex || member.vertex+6>std::size_t(run.first_vertex)+run.vertices ||
@@ -423,7 +423,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 // Destination-dependent labels and bars read only their
                 // immediately preceding same-surface snapshot. Move the
                 // snapshot with the sprite so the blend sees its new pixels.
-                if (member.copy<LV.cursor || member.copy+1!=member.op || op.run_count!=1 ||
+                if (member.copy<LV.cursor || member.copy+1!=member.op ||
                     !owns(LV.ops[member.copy],LOp::Copy) ||
                     LV.ops[member.copy].after!=op.after) return;
                 const auto x=placement_for(i).snapshot(project(std::floor(r.left/double(u))),

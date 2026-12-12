@@ -78,7 +78,7 @@ bool scene_portrait_commit(const PortraitGroup &g,const at1::ui_coordinates::Dis
         const auto &draw = LV.ops[h.draw];
         const auto &run = LV.runs[h.run];
         valid = owns(draw, LOp::Draw) && (!draw.src || draw.src == draw.g) &&
-            h.run == draw.run_first && draw.run_count == 1 && h.vertex >= run.first_vertex &&
+            h.run == draw.run && h.vertex >= run.first_vertex &&
             h.vertex + h.x.size() <= std::size_t(run.first_vertex) + run.vertices;
         if (g.seal != kNoPortraitField)
             valid &= g.seal > h.draw && g.seal < LV.ops.size() && owns(LV.ops[g.seal], LOp::SceneSeal);
@@ -225,7 +225,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
     bool has_draw=false;
     for (auto i=first;i<LV.ops.size();++i) {
         const auto &op=LV.ops[i];
-        if (!same_bank(op) || op.clear || op.clear_color || op.clear_depth || op.backdrop ||
+        if (!same_bank(op) || op.clear_color || op.clear_depth || op.backdrop ||
             op.src) return {};
         if (op.kind==LOp::Copy) {
             if (snapshot!=LV.ops.size() || copy_count==copies.size() || !op.copy_color || op.copy_exact_depth)
@@ -235,54 +235,50 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
         }
         const bool has_snapshot=snapshot!=LV.ops.size();
         if (op.kind==LOp::Draw) {
-            if (!op.run_count || op.run_first!=next_run || op.run_count>LV.runs.size()-next_run ||
-                (has_snapshot && (snapshot+1!=i || op.run_count!=1)) ||
-                (op.destination_snapshot && !has_snapshot)) return {};
-            for (auto r=next_run;r<next_run+op.run_count;++r) {
-                const auto &run=LV.runs[r];
-                if (run.first_vertex!=next_vertex || !run.vertices || run.vertices>LV.vertices.size()-next_vertex ||
-                    run.look.zwrite || run.look.ztest || run.scissor[0] || run.scissor[2]!=SC.chart().width ||
-                    run.snapshot_afail)return {};
-                const auto si=LV.vertices[next_vertex].si&0x3fffffffu;
-                const bool has_tip=actor_tip && captured.actor_tip_first>=next_vertex &&
-                    captured.actor_tip_first<next_vertex+run.vertices;
-                if (has_tip && (run.vertices!=6 || captured.actor_tip_first!=next_vertex || run.shapes!=1))return {};
-                const int shift=has_tip ? ticket.tip_dx : dx;
-                if (std::size_t(si)*kHwSetup+kHwSetup>LV.setups.size())return {};
-                const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
-                const bool phase=(setup[41]&64u)!=0;
-                if (phase) {
-                    const auto field=std::size_t(si)*kHwSetup+47;
-                    if (setup[47]!=1u || setup[46]!=SC.chart().width ||
-                        setup[50]!=scene_x_projection(ticket.x_scale) ||
-                        (phase_count && phases[phase_count-1].first>=field))return {};
-                    phases[phase_count++]={field,shift};
-                }
-                float xlo=std::numeric_limits<float>::infinity(), xhi=-xlo;
-                for (auto v=next_vertex;v<next_vertex+run.vertices;++v) {
-                    const auto &point=LV.vertices[v];
-                    // The scene vertices are already projected. A conservative
-                    // one-source-pixel raster pad covers sprite grid rounding.
-                    if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
-                        point.x<scene_project_x(float(bounds.left-1)) ||
-                        point.x>scene_project_x(float(bounds.right+1)) ||
-                        point.y<float(bounds.top-1) || point.y>float(bounds.bottom+1) ||
-                        (point.si&0x3fffffffu)!=si) return {};
-                    xlo=std::min(xlo,point.x);
-                    xhi=std::max(xhi,point.x);
-                }
-                if (has_snapshot) {
-                    const auto &copy=LV.ops[snapshot];
-                    const auto original=at1::ui_coordinates::source::HorizontalPlacement{SC.chart().width,ticket.x_scale,0}.snapshot(xlo,xhi);
-                    const auto moved=at1::ui_coordinates::source::HorizontalPlacement{SC.chart().width,ticket.x_scale,shift}.snapshot(xlo,xhi);
-                    if (run.shapes!=1 || !original || !moved || copy.rect[0]!=original->left || copy.rect[2]!=original->width)
-                        return {};
-                    copies[copy_count++]={snapshot,{moved->left,moved->width,0}};
-                    snapshot=LV.ops.size();
-                }
-                next_vertex+=run.vertices;
+            if (op.run!=next_run || next_run>=LV.runs.size() ||
+                (has_snapshot && snapshot+1!=i) || (op.destination_snapshot && !has_snapshot)) return {};
+            const auto &run=LV.runs[next_run++];
+            if (run.first_vertex!=next_vertex || !run.vertices || run.vertices>LV.vertices.size()-next_vertex ||
+                run.look.zwrite || run.look.ztest || run.scissor[0] || run.scissor[2]!=SC.chart().width ||
+                run.snapshot_afail)return {};
+            const auto si=LV.vertices[next_vertex].si&0x3fffffffu;
+            const bool has_tip=actor_tip && captured.actor_tip_first>=next_vertex &&
+                captured.actor_tip_first<next_vertex+run.vertices;
+            if (has_tip && (run.vertices!=6 || captured.actor_tip_first!=next_vertex || run.shapes!=1))return {};
+            const int shift=has_tip ? ticket.tip_dx : dx;
+            if (std::size_t(si)*kHwSetup+kHwSetup>LV.setups.size())return {};
+            const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
+            const bool phase=(setup[41]&64u)!=0;
+            if (phase) {
+                const auto field=std::size_t(si)*kHwSetup+47;
+                if (setup[47]!=1u || setup[46]!=SC.chart().width ||
+                    setup[50]!=scene_x_projection(ticket.x_scale) ||
+                    (phase_count && phases[phase_count-1].first>=field))return {};
+                phases[phase_count++]={field,shift};
             }
-            next_run+=op.run_count;
+            float xlo=std::numeric_limits<float>::infinity(), xhi=-xlo;
+            for (auto v=next_vertex;v<next_vertex+run.vertices;++v) {
+                const auto &point=LV.vertices[v];
+                // The scene vertices are already projected. A conservative
+                // one-source-pixel raster pad covers sprite grid rounding.
+                if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+                    point.x<scene_project_x(float(bounds.left-1)) ||
+                    point.x>scene_project_x(float(bounds.right+1)) ||
+                    point.y<float(bounds.top-1) || point.y>float(bounds.bottom+1) ||
+                    (point.si&0x3fffffffu)!=si) return {};
+                xlo=std::min(xlo,point.x);
+                xhi=std::max(xhi,point.x);
+            }
+            if (has_snapshot) {
+                const auto &copy=LV.ops[snapshot];
+                const auto original=at1::ui_coordinates::source::HorizontalPlacement{SC.chart().width,ticket.x_scale,0}.snapshot(xlo,xhi);
+                const auto moved=at1::ui_coordinates::source::HorizontalPlacement{SC.chart().width,ticket.x_scale,shift}.snapshot(xlo,xhi);
+                if (run.shapes!=1 || !original || !moved || copy.rect[0]!=original->left || copy.rect[2]!=original->width)
+                    return {};
+                copies[copy_count++]={snapshot,{moved->left,moved->width,0}};
+                snapshot=LV.ops.size();
+            }
+            next_vertex+=run.vertices;
             has_draw=true;
         } else if (op.kind==LOp::SceneCanvas) {
             if (has_snapshot || count==canvases.size() || op.param%sizeof(ScenePartyParam) ||

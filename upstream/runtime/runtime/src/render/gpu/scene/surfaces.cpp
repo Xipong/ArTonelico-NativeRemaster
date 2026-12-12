@@ -59,7 +59,7 @@ void pointer_color_write(Gen &g,std::uint64_t source) {
 bool retains_raster_draw(const LOp &op) {
     return op.kind==LOp::Draw && op.g->motion &&
         op.g->motion->depth_revision==op.g->depth_owner->motion_revision && !op.motion_clear &&
-        !op.clear && !op.clear_color && !op.clear_depth && !op.motion_seed &&
+        !op.clear_color && !op.clear_depth && !op.motion_seed &&
         !op.sampled_color && (!op.src || op.src==op.g);
 }
 
@@ -98,14 +98,14 @@ SceneForkReplacement fork_replacement(std::span<LOp> suffix,std::uint32_t upto,c
             op.g->depth_owner!=destination.depth_owner) continue;
         if (op.kind!=LOp::Draw || op.g!=&destination || op.src || op.destination_snapshot)
             return {nullptr,&op};
-        if (op.clear || op.clear_color || op.motion_clear ||
+        if (op.clear_color || op.motion_clear ||
             (op.full_color_overwrite && (!op.motion_marked || op.motion_seed)))
             return {first_draw ? first_draw : &op,nullptr};
         // An RGB replacement must directly initialize the new attachment.
         // Keep any earlier operation or motion reader in its original order.
-        if (!first_draw && op.full_rgb_overwrite && op.run_count==1 && !op.motion_marked)
+        if (!first_draw && op.full_rgb_overwrite && op.run && !op.motion_marked)
             return {&op,&op,true};
-        if (!op.clear_depth || op.run_count || op.surface_layout.color || op.motion_marked)
+        if (!op.clear_depth || op.run || op.surface_layout.color || op.motion_marked)
             return {nullptr,&op};
         if (!first_draw) first_draw=&op;
     }
@@ -129,13 +129,13 @@ ResizeReplacement resize_replacement(std::span<LOp> suffix,std::uint32_t upto,co
             // This exception is the already certified masked canvas clear.
             return {writer.overwrite_canvas_bank,writer.overwrite_canvas_bank,&writer};
         }
-        const bool full_color=writer.full_color_overwrite && !writer.motion_seed && writer.run_count==1;
-        const bool color=writer.clear || writer.clear_color || full_color;
+        const bool full_color=writer.full_color_overwrite && !writer.motion_seed && writer.run;
+        const bool color=writer.clear_color || full_color;
         // For a depth-only proof, accept an attachment clear without draws.
         // Combined color replacement retains the original paired-clear proof.
-        const bool depth=writer.clear || (writer.clear_depth && (color || !writer.run_count));
+        const bool depth=writer.clear_depth && (color || !writer.run);
         if(resize.src && resize.src->color!=resize.g->color &&
-           full_color && !writer.clear && !writer.clear_color)
+           full_color && !writer.clear_color)
             writer.initialize_replaced_color=true;
         return {color,depth,&writer};
     }

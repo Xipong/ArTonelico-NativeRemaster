@@ -261,7 +261,7 @@ void latest_color() {
     for(auto vertex:patch->held_vertices) {vertex.si=setup_index;LV.vertices.push_back(vertex);}
     auto &replace=push_op(LOp::Draw,replacement.get());
     replace.clear_depth=replace.surface_layout.depth=replace.surface_layout.color=true;
-    replace.run_first=unsigned(LV.runs.size());replace.run_count=1;LV.runs.push_back(run);
+    replace.run=unsigned(LV.runs.size());LV.runs.push_back(run);
     hw::scene_prepare();encoder=at1VkBeginEncoding(g_device);
     BattleGpuWork replacement_work;
     {

@@ -276,7 +276,8 @@ struct LOp {
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
     std::uint64_t motion_epoch{};
     std::optional<std::array<std::uint8_t,4>> motion_clear; // full RGBA + Z=0 overwrite
-    std::uint32_t param = 0, run_first = 0, run_count = 0;
+    std::uint32_t param = 0;
+    std::optional<std::uint32_t> run; // Draw owns one raster run or only attachment clears.
     bool read_shared_depth = false; // VisualResolve orders a read of both resource identities
     bool motion_marked = false, motion_owner_written = false;
     bool motion_seed = false;
@@ -288,7 +289,6 @@ struct LOp {
     at1::native_ui::VisualOwner canvas_owner{};
     bool ui_canvas = false; // authored color-only ink, independent of packed source memory
     std::uint32_t rect[4] = {};
-    bool clear = false;
     bool destination_snapshot = false;
     std::uint8_t snapshot_consumer_distance{}; // Copy/SourceCopy to its owning Draw
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes

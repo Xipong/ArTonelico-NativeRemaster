@@ -996,8 +996,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // triangles that extended an already published external read.
         if (extend) continue;
         auto &draw=push_op(LOp::Draw,SC.target().gen.get());
-        draw.run_first=static_cast<std::uint32_t>(LV.runs.size()-1);
-        draw.run_count=1;
+        draw.run=static_cast<std::uint32_t>(LV.runs.size()-1);
         draw.surface_layout.depth=run.look.zwrite;
         wrote_depth|=run.look.zwrite;
         draw.src=native_source;

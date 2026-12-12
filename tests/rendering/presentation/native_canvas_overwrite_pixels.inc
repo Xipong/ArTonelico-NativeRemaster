@@ -18,10 +18,10 @@ static void canvas_overwrite_planning() {
         ops[1].kind=LOp::SceneCanvas;ops[1].g=&original;
         auto &overwrite=ops[2];overwrite.kind=LOp::Draw;overwrite.g=&original;
         overwrite.motion_seed=physical;overwrite.full_rgb_overwrite=true;overwrite.motion_epoch=LV.motion_epoch;
-        overwrite.picture_layout=1;overwrite.run_first=first_run;overwrite.run_count=1;
+        overwrite.picture_layout=1;overwrite.run=first_run;
         ops[3].kind=LOp::SceneFork;ops[3].g=&fork;ops[3].src=&original;
         ops[4].kind=later_canvas ? LOp::SceneCanvas : LOp::Absorbed;ops[4].g=&fork;
-        auto &clear=ops[5];clear=overwrite;clear.g=&fork;clear.motion_seed=true;clear.run_first=first_run+1;
+        auto &clear=ops[5];clear=overwrite;clear.g=&fork;clear.motion_seed=true;clear.run=first_run+1;
         if(split) {
             resolve_uniform_clears(std::span(ops).first(3),~0u,params);
             resolve_uniform_clears(std::span(ops).subspan(3,2),~0u,params);

@@ -892,7 +892,7 @@ static void canvas_then_rgb24_clear() {
         ops[3].kind=LOp::SceneFork;ops[3].src=&original;ops[3].g=&fork;
         auto &clear=ops[4];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
         clear.motion_seed=true;clear.full_rgb_overwrite=true;clear.motion_epoch=LV.motion_epoch;
-        clear.run_first=run;clear.run_count=1;
+        clear.run=run;
         auto &next=ops[5];next=clear;
         ops[6].kind=LOp::SceneCanvas;ops[6].g=&fork;ops[6].param=canvas*sizeof(ScenePartyParam);
         auto &after_new_canvas=ops[7];after_new_canvas=clear;

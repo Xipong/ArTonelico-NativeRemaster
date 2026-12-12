@@ -165,7 +165,7 @@ void source_seed_receipt() {
     for(auto &vertex:vertices)vertex.a=64;
     gpu::queue_state(state,vertices,1);
     auto &physical_draw=LV.ops.back();
-    need(physical_draw.kind==LOp::Draw && physical_draw.run_count==1 && !physical_draw.motion_clear,
+    need(physical_draw.kind==LOp::Draw && physical_draw.run && !physical_draw.motion_clear,
          "fractional Screen writer enters the physical source path");
     auto &bank=*physical_draw.g;
     bank.discard_deferred();bank.pending_visual.reset();bank.published_scene.reset();bank.motion.reset();
