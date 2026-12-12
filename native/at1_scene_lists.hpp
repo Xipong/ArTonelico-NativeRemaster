@@ -10,6 +10,7 @@
 #include "at1_hip_textures.hpp"
 #include "at1_capture_source.hpp"
 #include "at1_qmap_material.hpp"
+#include "at1_qmap_records.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/at1_motion_ingress.hpp"
@@ -1369,6 +1370,12 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
         draw.tint=ld32(item.descriptor+28);
         if(!draw.tint)version.inherited_tints.push_back(unsigned(draws.size()-1));
         draw.tex0=ld64(texture+32);
+        // Static stage strips use the same material rows as room Qmap.
+        // Floors and STQ fans have a different coordinate contract.
+        if(item.fixed && ld16(item.descriptor+12)==50 && ld16(item.material_row)==slot) {
+            if(const auto cell=at1_qmap_records::cell(ram_access_range(item.material_row,14)))
+                draw.atlas_cell=at1_qmap_records::atlas_bounds(*draw.geometry,*cell,false);
+        }
         draw.image_source=at1_texture_manager::image_source(texture);
         draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         if(palettes>=2) {
@@ -1382,8 +1389,8 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
         if(role==Role::panorama)draw.panorama_edge=item.panorama;
         const auto bytes=item.fixed ? 148u : 352u;
         if(!resources.watch_input<MeshInput>(record,bytes,{{record+16,bytes-16}},inputs) ||
-           !resources.watch_input<MaterialRowInput>(item.descriptor,32,{{item.descriptor+28,4}},inputs) ||
-           !resources.watch_input<MaterialRowInput>(item.material_row,20,{{item.material_row+14,2}},inputs) ||
+           !resources.watch_input<MaterialRowInput>(item.descriptor,32,{{item.descriptor+12,2},{item.descriptor+28,4}},inputs) ||
+           !resources.watch_input<MaterialRowInput>(item.material_row,20,{{item.material_row,16}},inputs) ||
            !resources.watch_input<TextureInput>(texture+16,292,
                {{texture+16,2},{texture+32,8},{texture+304,4}},inputs))
             throw std::runtime_error("Invalid retained stage source");

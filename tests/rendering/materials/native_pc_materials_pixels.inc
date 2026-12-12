@@ -3021,10 +3021,51 @@ void additive_depth_only_rejection() {
     }
 }
 
+// Two palettes differ only under fully transparent texels. On a
+// bilinear cutout the hidden RGB must not tint the partially covered pixels.
+void field_cutout_edges() {
+    constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x45444745ull;
+    constexpr unsigned depth_format=0x3au,leaf_color=0x80684828u;
+    const auto sample=[&](unsigned padding,bool field) {
+        initialize(PSMCT24,width,height,depth_format);
+        const std::array<std::uint8_t,4> indices{1,0,1,0};
+        std::array<unsigned,256> entries{padding,leaf_color};
+        gpu::publish_image({{image,0,0},2,2,PSMT8,indices});
+        gpu::publish_image({{image+1,0,0},256,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+        Layer leaf;
+        leaf.color=0x80808080u;leaf.blend=Blend::over;
+        leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=64;
+        auto draw=recipe(leaf,PSMCT24,100,depth_format);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+        mesh->topology=scene_source::WorldTopology::strip;
+        mesh->vertices[3]=mesh->vertices[4];mesh->count=4;
+        for(auto &vertex:mesh->vertices)for(auto &uv:vertex.uv)uv*=2;
+        draw.source.geometry=mesh;
+        if(field)draw.source.resource=scene_source::field_qmap_resource|100u;
+        draw.source.prim=draw.state.prim=0x154u;
+        draw.source.image_source={image,0,0};
+        draw.source.palette_source={{image+1,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+        auto &context=draw.state.ctx[0];
+        context.clamp=5;context.tex1=0x60;
+        context.tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+        queue(draw);
+        return read_exact_planes(encode(),*SC.target().gen);
+    };
+    const auto reference=sample(leaf_color&0xffffffu,false);
+    const auto black=sample(0,true),magenta=sample(0xff00ff,true);
+    const auto left=24*width+31,right=left+1;
+    need(reference.depth[left]>0 && reference.depth[right]==0 && reference.color[right]!=background,
+         "cutout samples straddle AREF and both contribute color");
+    need(black==reference && magenta==reference,"hidden RGB tinted a field edge or changed its depth");
+    std::puts("PASS field cutout: black and magenta padding match extended edge RGB, R32 and D32");
+}
+
 void atlas_framebuffer_only_coverage() {
+    field_cutout_edges();
     // The full decoded image mixes alpha. The first, second, and third charts
     // respectively have only accepted samples, only rejected samples, and a
-    // rejected bilinear neighbor just outside the author-supplied V rows.
+    // rejected neighbor below the V rows. Only the certified cell excludes it.
     // The fourth chart has zero opacity over its complete filter footprint.
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d4154ull;
     constexpr auto palette=image+1;
@@ -3120,6 +3161,11 @@ void atlas_framebuffer_only_coverage() {
         // Feed the same sampler and texels through a source without the Qmap
         // coverage proof. That route keeps both outcomes for exact comparison.
         const auto qualified=draw;
+        if(draw.source.atlas_cell) {
+            // Independent reference: explicitly set both GS region-clamp axes.
+            context.clamp=10u|(std::uint64_t(left)<<4)|(std::uint64_t(left+7)<<14)|
+                (std::uint64_t(top)<<24)|(std::uint64_t(bottom)<<34);
+        }
         draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
         const auto before_reference=world_raster_draws,reference_copies=world_color_copies;
         drew_field_full_feedback=false;
@@ -3153,14 +3199,15 @@ void atlas_framebuffer_only_coverage() {
             need(changed==unqualified && changed.color!=actual.color,
                  "moved UVs retain signed overbright blending and exact depth");
         }
-        if (block!=2) {
-            leaf.color=entries[block==0 ? 1 : block==1 ? 2 : 3];
+        if (block!=2 || format==0x13u) {
+            // The entire certified third cell is opaque, including the last row.
+            leaf.color=entries[block==0 || block==2 ? 1 : block==1 ? 2 : 3];
             oracle(actual,std::span(&leaf,1),PSMCT24,"sealed atlas FB_ONLY retains exact color and depth",0);
         } else {
             const auto upper=5*width+10,lower=43*width+10;
             need(actual.color[upper]==compose(background,opaque,Blend::over,PSMCT24) &&
                  actual.depth[upper]==200*depth_unit,"atlas bright interior writes exact color and depth");
-            // v=7.9; the neighboring row has alpha 32. The original filter
+            // Unbounded v=7.9; the neighboring row has alpha 32. The original filter
             // rounds 128*.6+32*.4 to 90, which fails the authored alpha test.
             const auto edge=(90u<<24)|(fringe&0xffffffu);
             const auto expected=compose(background,edge,Blend::over,PSMCT24);

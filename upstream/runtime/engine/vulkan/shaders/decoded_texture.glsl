@@ -4,7 +4,7 @@ vec4 decoded_tap(ivec2 xy, uint mip, ivec2 extent) {
     return roundEven(texelFetch(decoded_tex,clamp(xy,ivec2(0),extent-1),int(mip))*255.0);
 }
 
-vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, ivec2 extent) {
+vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, ivec2 extent, bool cutout) {
     AT1_DECODED_PRECISION vec2 center=uv-0.5;
     ivec2 cell=ivec2(floor(center));
     AT1_DECODED_PRECISION vec2 f=center-vec2(cell);
@@ -14,9 +14,28 @@ vec4 decoded_exact_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, u
     int yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
     AT1_DECODED_PRECISION vec4 a=decoded_tap(ivec2(xa,ya),mip,extent);
     AT1_DECODED_PRECISION vec4 c=decoded_tap(ivec2(xa,yb),mip,extent);
-    AT1_DECODED_PRECISION vec4 top=a+(decoded_tap(ivec2(xb,ya),mip,extent)-a)*f.x;
-    AT1_DECODED_PRECISION vec4 bottom=c+(decoded_tap(ivec2(xb,yb),mip,extent)-c)*f.x;
-    return top+(bottom-top)*f.y;
+    AT1_DECODED_PRECISION vec4 b=decoded_tap(ivec2(xb,ya),mip,extent);
+    AT1_DECODED_PRECISION vec4 d=decoded_tap(ivec2(xb,yb),mip,extent);
+    // For binary field cutouts, interpolate covered RGB. The RGB stored
+    // under zero alpha is padding. Keep the original alpha arithmetic and
+    // restore straight RGB before modulation and the source-over blend.
+    bool edge=false;
+    if(cutout) {
+        vec4 alpha=vec4(a.a,b.a,c.a,d.a);
+        bvec4 clear=equal(alpha,vec4(0.0));
+        edge=any(clear) && all(equal(alpha,mix(vec4(128.0),vec4(0.0),clear)));
+        if(edge) {
+            if(clear.x) a.rgb=vec3(0);
+            if(clear.y) b.rgb=vec3(0);
+            if(clear.z) c.rgb=vec3(0);
+            if(clear.w) d.rgb=vec3(0);
+        }
+    }
+    AT1_DECODED_PRECISION vec4 top=a+(b-a)*f.x;
+    AT1_DECODED_PRECISION vec4 bottom=c+(d-c)*f.x;
+    AT1_DECODED_PRECISION vec4 value=top+(bottom-top)*f.y;
+    if(edge && value.a>=0.5) value.rgb*=128.0/value.a;
+    return value;
 }
 
 vec4 decoded_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 mx, bool exact) {
@@ -30,5 +49,5 @@ vec4 decoded_linear(uint mip, vec2 uv, ivec2 size, uvec2 mode, uvec2 mn, uvec2 m
             mix(vec2(1e30),vec2(mx)+0.5,region));
         return textureLod(sampler2D(decoded_tex,decoded_sampler),position/vec2(size),float(mip))*255.0;
     }
-    return decoded_exact_linear(mip,uv,size,mode,mn,mx,extent);
+    return decoded_exact_linear(mip,uv,size,mode,mn,mx,extent,false);
 }

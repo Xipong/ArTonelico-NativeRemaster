@@ -50,19 +50,24 @@ inline std::uint32_t continuous_span(float uv0,float uv1) noexcept {
     const auto high=std::clamp(int(std::ceil(std::max(uv0,uv1)))-1,low,65535);
     return std::uint32_t(low)|(std::uint32_t(high)<<16);
 }
-inline bool atlas_u_bounds(const std::uint32_t *s,const std::array<std::int64_t,4> &cell,
-                           std::uint32_t &bounds) noexcept {
-    const auto [left,top,right,bottom]=cell;
+// A certified atlas cell owns inclusive texel indices. Constrain the taps,
+// not the vertex UVs: interpolation inside the cell must keep its phase.
+// Preserve independent bitwise addressing and narrower authored regions.
+inline void apply_atlas_cell(std::uint32_t *s,const std::array<std::int32_t,4> &cell) noexcept {
     constexpr unsigned required=2u|16u|16384u;
-    if((s[0]&required)!=required || s[14]!=0x13u)return false;
-    const unsigned tw=s[15]&255u,th=s[15]>>8,mode=(s[7]>>24)&3u;
+    if((s[0]&required)!=required || s[raster_word::mip_policy])return;
+    const auto [left,top,right,bottom]=cell;
+    const unsigned tw=s[15]&255u,th=s[15]>>8;
     if(tw>10 || th>10 || left<0 || top<0 || left>right || top>bottom ||
-       right>=(1u<<tw) || bottom>=(1u<<th) ||
-       mode==3 || (mode==2 && ((s[18]&65535u)>left || (s[18]>>16)<right)))return false;
-    bounds=std::uint32_t(left)|(std::uint32_t(right)<<16);return true;
-}
-inline void apply_atlas_u(std::uint32_t *s,std::uint32_t bounds) noexcept {
-    s[7]=(s[7]&~(3u<<24))|(2u<<24);s[18]=bounds;
+       right>=(1<<tw) || bottom>=(1<<th))return;
+    for(unsigned axis=0;axis<2;++axis) {
+        const unsigned shift=24+2*axis,mode=(s[7]>>shift)&3u;
+        const auto lo=unsigned(cell[axis]),hi=unsigned(cell[axis+2]);
+        auto &bounds=s[18+axis];
+        if(mode==3 || (mode==2 && ((bounds&65535u)>lo || (bounds>>16)<hi)))continue;
+        s[7]=(s[7]&~(3u<<shift))|(2u<<shift);
+        bounds=lo|(hi<<16);
+    }
 }
 
 // These are the immutable source vertex UV extrema, after the authored

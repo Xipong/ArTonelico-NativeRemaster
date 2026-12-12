@@ -31,6 +31,7 @@ const uint F_ZTE = 512u;
 const uint F_TCC = 8192u;
 const uint F_BILINEAR = 16384u;
 const uint F_AEM = 32768u;
+const uint F_FIELD_CUTOUT = 65536u;
 const uint F_FBA = 4096u;
 const uint F_ABE = 8u;
 const uint F_DATE = 128u;
@@ -706,7 +707,7 @@ vec4 ordered_level_zero(uint b, vec2 uv, ivec2 size, bool linear) {
     uvec2 modes=uvec2(setups[b+7u]>>24u,setups[b+7u]>>26u)&3u;
     uvec2 bounds=uvec2(setups[b+18u],setups[b+19u]);
     uvec2 lo=bounds&65535u, hi=bounds>>16u;
-    if (linear) return pc_round_sample(decoded_exact_linear(0u,uv,size,modes,lo,hi,textureSize(decoded_tex,0)));
+    if (linear) return pc_round_sample(decoded_exact_linear(0u,uv,size,modes,lo,hi,textureSize(decoded_tex,0),false));
     ivec2 p=ivec2(floor(uv));
     return native_decoded_tap(0u,ivec2(wrap_coord(p.x,size.x,modes.x,lo.x,hi.x),
                                       wrap_coord(p.y,size.y,modes.y,lo.y,hi.y)));
@@ -744,10 +745,20 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             vv = frag.st.y / q * float(1u << th);
         }
 #endif
+        precise vec4 t;
+#if !AT1_NATIVE_SURFACE_LEVEL_ZERO
+        if ((flags&F_FIELD_CUTOUT)!=0u) {
+            uvec2 wrap=uvec2(modes>>24u,modes>>26u)&3u;
+            uvec2 region=uvec2(setups[b+18u],setups[b+19u]);
+            t=pc_round_sample(decoded_exact_linear(0u,vec2(u,vv),ivec2(1u<<tw,1u<<th),
+                wrap,region&65535u,region>>16u,textureSize(decoded_tex,0),true));
+        } else
+#endif
+        {
 #if defined(AT1_MAP_FEEDBACK) && defined(AT1_STOCK_LEVEL_ZERO) && !defined(AT1_MAP_READ_ONLY_DEPTH)
-        precise vec4 t=ordered_level_zero(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),(flags&F_BILINEAR)!=0u);
+        t=ordered_level_zero(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),(flags&F_BILINEAR)!=0u);
 #elif defined(AT1_STOCK_MODEL_TRIANGLES)
-        precise vec4 t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
+        t=stock_triangle_sample(b,vec2(u,vv),ivec2(1u<<tw,1u<<th),flags);
 #else
         uint mu = (modes >> 24u) & 3u;
         uint mv = (modes >> 26u) & 3u;
@@ -770,7 +781,6 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
 #else
         bool linear = (flags & F_BILINEAR) != 0u;
 #endif
-        precise vec4 t;
 #if AT1_NATIVE_SURFACE_LEVEL_ZERO
         if ((source_flags & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),uvec2(minu,minv),uvec2(maxu,maxv),linear);
@@ -926,6 +936,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         }
 #endif
 #endif
+        }
         int tr = int(t.x);
         int tg = int(t.y);
         int tb = int(t.z);
