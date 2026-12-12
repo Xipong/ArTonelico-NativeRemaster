@@ -51,14 +51,13 @@ void write32(std::uint32_t address, std::uint32_t value) {
     for (unsigned i = 0; i < 4; ++i) write8(address + i, static_cast<std::uint8_t>(value >> (i * 8)));
 }
 void watch_copy(const char *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
-std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function) {
+std::uint32_t kernel::def(const std::string &library, std::uint32_t index, const char *, HleFunction function) {
     if (library != "sysclib") throw std::runtime_error("unexpected library");
     handlers[index] = std::move(function);
     return index;
 }
 namespace kernel {
 bool g_trace_hle = false;
-void trace_hle(const char *, const char *, const Cpu &) {}
 }
 }
 

@@ -158,9 +158,15 @@ struct Interrupt {
     std::uint32_t mode{};
 };
 
-std::vector<HleFunction> g_hle;
-std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> g_hle_ids;
-std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
+using Import = std::pair<std::string, std::uint32_t>;
+struct Handler {
+    HleFunction invoke;
+    const char *name;
+    const Import *key; // stable map node for diagnostics
+    std::uint32_t stub{};
+};
+std::map<Import, std::uint32_t> g_hle_ids;
+std::vector<Handler> g_hle;
 
 std::map<std::string, std::uint32_t> g_libraries;
 std::map<int, Module> g_modules;
@@ -187,7 +193,7 @@ std::map<unsigned, Interrupt> g_interrupts;
 bool g_suspended = false;
 std::uint32_t g_return_stub = 0;
 std::uint32_t g_exit_stub = 0;
-std::set<std::pair<std::string, std::uint32_t>> g_missing_reported;
+std::set<Import> g_missing_reported;
 
 Thread *best_ready() {
     Thread *best = nullptr;
@@ -222,17 +228,6 @@ void do_switch() {
     }
 }
 
-std::uint32_t hle_id_for(const std::string &library, std::uint32_t index) {
-    auto it = g_hle_ids.find({library, index});
-    if (it != g_hle_ids.end()) return it->second;
-    if (g_trace_modules) std::fprintf(stderr, "[iop] unresolved import %s #%u\n", library.c_str(), index);
-    return register_hle(library, index, [library, index](Cpu &c) {
-        if (g_missing_reported.insert({library, index}).second)
-            std::fprintf(stderr, "[iop] missing %s #%u called from 0x%08X\n", library.c_str(), index, c.r[31]);
-        c.r[2] = 0;
-    });
-}
-
 enum class ImportLink { load, restore };
 
 void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
@@ -255,7 +250,7 @@ void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
                 set_ram32(stub, 0x08000000u | ((target >> 2) & 0x03FFFFFFu));
                 set_ram32(stub + 4, 0);
             } else {
-                set_ram32(stub, (kHleOpcode << 26) | hle_id_for(library, index));
+                set_ram32(stub, (kHleOpcode << 26) | def(library, index, nullptr, nullptr));
             }
         }
     }
@@ -263,7 +258,8 @@ void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
 
 void relink_hle_imports() {
     for (const auto &[id, m] : g_modules) link_imports(m.base, m.size, ImportLink::restore);
-    for (const auto &[at, id] : g_hle_stubs) set_ram32(at, (kHleOpcode << 26) | id);
+    for (std::uint32_t id = 0; id < g_hle.size(); ++id)
+        if (const auto at = g_hle[id].stub) set_ram32(at, (kHleOpcode << 26) | id);
 }
 
 // A module comes from the disc or from the game's memory, so it is untrusted: every read is checked against the file, and a read
@@ -619,11 +615,11 @@ std::uint32_t kernel_alloc(std::uint32_t size) {
     return at;
 }
 
-std::uint32_t hle_stub(const HleFunction &function) {
-    const std::uint32_t id = register_hle("kernel", static_cast<std::uint32_t>(g_hle.size()) + 0x1000u, function);
+std::uint32_t hle_stub(HleFunction function) {
+    const std::uint32_t id = def("kernel", static_cast<std::uint32_t>(g_hle.size()) + 0x1000u, nullptr, function);
     const std::uint32_t at = kernel_alloc(8);
     set_ram32(at, (kHleOpcode << 26) | id);
-    g_hle_stubs.emplace_back(at, id);
+    g_hle[id].stub = at;
     return at;
 }
 
@@ -688,7 +684,6 @@ void trace_hle(const char *library, const char *function, const Cpu &c) {
 void boot() {
     g_hle.clear();
     g_hle_ids.clear();
-    g_hle_stubs.clear();
     g_libraries.clear();
     g_modules.clear();
     g_current_thread = nullptr;
@@ -714,16 +709,18 @@ void boot() {
 
 }
 
-std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function) {
-    auto key = std::make_pair(library, index);
-    auto it = kernel::g_hle_ids.find(key);
-    if (it != kernel::g_hle_ids.end()) {
-        kernel::g_hle[it->second] = std::move(function);
-        return it->second;
+// A null handler resolves a guest import, preserving an earlier binding.
+std::uint32_t kernel::def(const std::string &library, std::uint32_t ordinal, const char *name, HleFunction function) {
+    auto [slot, added] = g_hle_ids.try_emplace({library, ordinal}, static_cast<std::uint32_t>(g_hle.size()));
+    const auto id = slot->second;
+    if (added) {
+        g_hle.push_back({function, name, &slot->first});
+        if (!function && g_trace_modules)
+            std::fprintf(stderr, "[iop] unresolved import %s #%u\n", library.c_str(), ordinal);
+    } else if (function) {
+        g_hle[id].invoke = function;
+        g_hle[id].name = name;
     }
-    const auto id = static_cast<std::uint32_t>(kernel::g_hle.size());
-    kernel::g_hle.push_back(std::move(function));
-    kernel::g_hle_ids[key] = id;
     return id;
 }
 
@@ -732,7 +729,13 @@ void call_hle(Cpu &c, std::uint32_t id) {
         kernel::fault("bad HLE id");
         return;
     }
-    kernel::g_hle[id](c);
+    const auto &handler = kernel::g_hle[id];
+    if (kernel::g_trace_hle && handler.name) [[unlikely]]
+        kernel::trace_hle(handler.key->first.c_str(), handler.name, c);
+    if (handler.invoke) return handler.invoke(c);
+    if (kernel::g_missing_reported.insert(*handler.key).second)
+        std::fprintf(stderr, "[iop] missing %s #%u called from 0x%08X\n", handler.key->first.c_str(), handler.key->second, c.r[31]);
+    c.r[2] = 0;
 }
 
 void reset() {

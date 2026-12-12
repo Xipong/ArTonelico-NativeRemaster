@@ -96,8 +96,7 @@ void write32(std::uint32_t a, std::uint32_t v);
 extern std::uint32_t g_watch_lo, g_watch_hi;
 void watch_copy(const char *what, std::uint32_t dst, std::uint32_t src, std::uint32_t bytes, std::uint32_t caller);
 
-using HleFunction = std::function<void(Cpu &)>;
-std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function);
+using HleFunction = void (*)(Cpu &);
 void call_hle(Cpu &c, std::uint32_t id);
 
 void reset();

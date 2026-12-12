@@ -125,7 +125,7 @@ void free(std::uint32_t address);
 std::uint32_t free_total();
 std::uint32_t free_max();
 std::uint32_t kernel_alloc(std::uint32_t size);
-std::uint32_t hle_stub(const HleFunction &function);
+std::uint32_t hle_stub(HleFunction function);
 
 
 void register_library(const std::string &name, std::uint32_t table);
@@ -154,8 +154,6 @@ void install_cdvd();
 void install_io();
 void install_io_stubs();
 
-void trace_hle(const char *library, const char *function, const Cpu &c);
-
 inline std::uint32_t arg(const Cpu &c, unsigned index) {
     return index < 4 ? c.r[4 + index] : read32(c.r[29] + 4 * index);
 }
@@ -168,22 +166,6 @@ extern bool g_trace_modules;
 template<int Result>
 inline constexpr auto fixed_result = [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(Result); };
 
-// Keep one erased call per import. Empty handlers share the two pointers'
-// storage and tracing can still be toggled after module registration.
-template<class Fn>
-struct NamedHandler {
-    const char *library, *name;
-    [[no_unique_address]] Fn function;
-
-    void operator()(Cpu &c) const {
-        if (g_trace_hle) [[unlikely]] trace_hle(library, name, c);
-        function(c);
-    }
-};
-
-template<class Fn>
-void def(const char *library, std::uint32_t ordinal, const char *name, Fn function) {
-    register_hle(library, ordinal, NamedHandler<Fn>{library, name, std::move(function)});
-}
+std::uint32_t def(const std::string &library, std::uint32_t ordinal, const char *name, HleFunction function);
 
 }

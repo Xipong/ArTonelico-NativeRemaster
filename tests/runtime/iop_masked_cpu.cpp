@@ -68,7 +68,7 @@ int main(int argc, char **) {
     // DMA still advances under the mask, without consuming a pending switch.
     static std::uint64_t dma_at;
     register_job(kJobDmaDone, [](const Job &) { dma_at = now(); });
-    const auto issue = register_hle("fixture", 1, [](Cpu &) {
+    const auto issue = kernel::def("fixture", 1, nullptr, [](Cpu &) {
         assert(ps2::iop::cycles() == now());
         schedule(now() + 32, Job{kJobDmaDone});
     });
@@ -77,7 +77,7 @@ int main(int argc, char **) {
     set_ram32(store, 0xad000000u); // sw zero,0(t0)
     set_ram32(store + 4, 0x08000000u | (entry >> 2));
     // The nested callback runs three NOPs but owns no additional guest time.
-    set_ram32(nested, (kHleOpcode << 26) | register_hle("fixture", 2, [](Cpu &) {
+    set_ram32(nested, (kHleOpcode << 26) | kernel::def("fixture", 2, nullptr, [](Cpu &) {
         call_guest(hle - 3 * 4);
     }));
     bool correct = true;
@@ -107,7 +107,7 @@ int main(int argc, char **) {
 
     // Unmask inside a slice. A previously held completion must run at the
     // next instruction boundary, even when no thread switch was requested.
-    const auto resume = register_hle("fixture", 0, [](Cpu &) { interrupt_state(false); });
+    const auto resume = kernel::def("fixture", 0, nullptr, [](Cpu &) { interrupt_state(false); });
     set_ram32(entry + 0x100, (kHleOpcode << 26) | resume);
     for (bool preempt : {false, true}) {
         interrupt_state(true);

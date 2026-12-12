@@ -765,7 +765,7 @@ void install_iop_side() {
     def("sifman", 4, "sceSifDma2Init", fixed_result<0>);
     def("sifman", 5, "sceSifInit", fixed_result<0>);
     def("sifman", 6, "sceSifSetDChain", fixed_result<0>);
-    auto set_dma = [](iop::Cpu &c, std::uint32_t callback, std::uint32_t data) {
+    static constexpr auto set_dma = [](iop::Cpu &c, std::uint32_t callback, std::uint32_t data) {
         const std::uint32_t list = arg(c, 0), count = arg(c, 1);
         bool interrupt = false;
         for (std::uint32_t i = 0; i < count; ++i) {
@@ -796,10 +796,10 @@ void install_iop_side() {
         if (callback) iop::kernel::schedule(iop::kernel::now() + 32, iop::kernel::Job{iop::kernel::kJobSifDmaCallback, callback, data});
         if (interrupt) pump();
     };
-    def("sifman", 7, "sceSifSetDma", [set_dma](iop::Cpu &c) { set_dma(c, 0, 0); });
+    def("sifman", 7, "sceSifSetDma", [](iop::Cpu &c) { set_dma(c, 0, 0); });
     def("sifman", 8, "sceSifDmaStat", [](iop::Cpu &c) { c.r[2] = static_cast<std::uint32_t>(-1); });
     def("sifman", 29, "sceSifCheckInit", fixed_result<1>);
-    def("sifman", 32, "sceSifSetDmaIntr", [set_dma](iop::Cpu &c) { set_dma(c, arg(c, 2), arg(c, 3)); });
+    def("sifman", 32, "sceSifSetDmaIntr", [](iop::Cpu &c) { set_dma(c, arg(c, 2), arg(c, 3)); });
     def("sifman", 23, "sceSifGetSMFlag", [](iop::Cpu &c) { c.r[2] = smflag(); });
     def("sifman", 24, "sceSifSetSMFlag", [](iop::Cpu &c) { g_smflag |= arg(c, 0); c.r[2] = 0; });
 

@@ -479,13 +479,13 @@ void install_sysclib() {
     });
     // The fast path's bounds are worked out in 64 bits (a size near 4 GiB wrapped the 32-bit sum and passed). The byte loop goes
     // through write8, which stays inside the memory; more than the whole memory is cut to 2 MiB so it cannot run for minutes.
-    auto copy = [](std::uint32_t dst, std::uint32_t src, std::uint32_t n) {
+    static constexpr auto copy = [](std::uint32_t dst, std::uint32_t src, std::uint32_t n) {
         if (std::uint64_t{phys(dst)} + n <= kRamSize && std::uint64_t{phys(src)} + n <= kRamSize) { std::memmove(ram_ptr(dst), ram_ptr(src), n); return; }
         if (n > kRamSize) { bad_span("sysclib memcpy", dst, n, "cut to 2 MiB"); n = kRamSize; }
         if (dst < src) for (std::uint32_t i = 0; i < n; ++i) write8(dst + i, read8(src + i));
         else for (std::uint32_t i = n; i-- > 0;) write8(dst + i, read8(src + i));
     };
-    def("sysclib", 12, "memcpy", [copy](Cpu &c) { watch_copy("memcpy", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
+    def("sysclib", 12, "memcpy", [](Cpu &c) { watch_copy("memcpy", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]); copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
     def("sysclib", 14, "memset", [](Cpu &c) {
         watch_copy("memset", arg(c, 0), arg(c, 1), arg(c, 2), c.r[31]);
         if (std::uint64_t{phys(arg(c, 0))} + arg(c, 2) <= kRamSize) std::memset(ram_ptr(arg(c, 0)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
@@ -561,12 +561,12 @@ void install_stdio() {
 }
 
 void install_vblank() {
-    auto wait = [](Cpu &c, int edge) {
+    static constexpr auto wait = [](Cpu &c, int edge) {
         c.r[2] = 0;
         queue_wait(c, kWaitVblank, edge, g_vblank_waiters[edge]);
     };
-    def("vblank", 4, "WaitVblankStart", [wait](Cpu &c) { wait(c, 0); });
-    def("vblank", 5, "WaitVblankEnd", [wait](Cpu &c) { wait(c, 1); });
+    def("vblank", 4, "WaitVblankStart", [](Cpu &c) { wait(c, 0); });
+    def("vblank", 5, "WaitVblankEnd", [](Cpu &c) { wait(c, 1); });
 }
 
 void install_timrman() {
