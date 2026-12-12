@@ -183,10 +183,13 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     // The canvas has no Z dependency. An intervening offscreen draw can
     // leave its exact color bank resident without making that bank current.
     // Party geometry still binds to the current ordered group.
-    auto *retained=!current && !party ? scene_retained_target(target.color_resource,0,false) : nullptr;
-    auto *gen=current ? SC.target().gen.get() : retained ? retained->gen.get() : nullptr;
-    if (!gen) return {};
-    gen=demand_chart(*gen);
+    if (!current) {
+        if (party || !target.color_resource || !can_resume()) return {};
+        if (!saved_colors.empty()) admit_saved_color(target.color_resource);
+    }
+    auto *bank=surface_target(target.color_resource);
+    if (!bank || (!current && !compatible_scale(*bank->gen))) return {};
+    auto *gen=demand_chart(*bank->gen);
     const auto logical_w=gen->logical_w,logical_h=gen->logical_h;
     const auto physical_w=std::uint32_t(gen->w),physical_h=std::uint32_t(gen->h);
     const bool wide=gen->widescreen;
@@ -279,7 +282,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         observe.piece=PartyPiece{{int(x)*u,int(y)*u,int(x+source_width)*u,int(y+canvas.height)*u},LV.ops.size()-1};
         observe.piece->canvas=true;
     }
-    ++(current ? SC.target() : *retained).canvases;
+    ++bank->canvases;
     return {x0,y0,width,height,logical_w,logical_h,wide,x,y,scale,physical_w,physical_h};
 }
 

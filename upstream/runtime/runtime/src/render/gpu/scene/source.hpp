@@ -200,17 +200,15 @@ void prepare_sprite_inputs(Context &ctx,FixedRasterInputs &inputs);
 
 void sprite_materials(const FixedRasterInputs &inputs, PipelineUse use);
 
-void scene_release_writer();
-
-// Reactivate the actual still-owned color bank at the writer's ordered
-// frontier. No screen copy, temporal hold or extra draw. Depth-dependent
-// work may resume only with a current exact depth lease. Old seal commands
-// retain their Gen; writable_scene will fork RGB if a present leases it.
-live::SceneTarget *scene_retained_target(std::uint64_t resource,std::uint64_t depth_resource,
-                                                   bool needs_depth);
-bool scene_resume_retained(live::SceneTarget *target);
-
 namespace live {
+
+// The source tape may resume a retained color writer only before encoding.
+inline bool can_resume() { return !SC.selection && !LV.prepared && !LV.cursor; }
+
+inline bool compatible_scale(const Gen &g) {
+    return g.admitted_layout!=authored_scene::layout.load(std::memory_order_relaxed) ||
+        g.chart_pending || g.scale==LV.ctx.scale;
+}
 
 const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &data,bool &reuse);
 
@@ -223,10 +221,6 @@ struct SceneWrites {
     bool any() const noexcept { return color||depth; }
 };
 SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept;
-
-bool scene_color_fork_compatible(const live::Gen *g,std::uint32_t logical_w,
-                                       std::uint32_t logical_h,bool wide,float x_scale,
-                                       std::uint32_t width,std::uint32_t height,std::uint64_t resource);
 
 namespace live {
 

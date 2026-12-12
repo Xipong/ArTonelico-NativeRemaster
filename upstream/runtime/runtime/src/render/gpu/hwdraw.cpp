@@ -85,52 +85,6 @@ void scene_reset(bool source_replaced) {
     scene_reset_work();
 }
 
-void scene_release_writer() {
-    using namespace live;
-    auto &bank=SC.target();
-    // Complete groups keep their canonical color owner. Retained/current is
-    // derived from that identity, so switching the writer changes no group.
-    for(auto &group:scene_party.groups)
-        if(group.count && !group.attachment && !group.retained() &&
-           (!bank.gen->widescreen || group.gen!=bank.gen->id || group.target!=portrait_target()))group.discard();
-    for(auto &group:scene_portraits.groups)
-        if(group.count && !group.retained() && group.seal==kNoPortraitField &&
-           (!bank.gen->widescreen || bank.gen->logical_w!=640 || group.count!=group.source.reserved/2 ||
-            group.gen!=bank.gen->id || group.target!=portrait_target()))group.count=0;
-    bank.awaiting_source=true;
-    SC.detach();
-}
-
-live::SceneTarget *scene_retained_target(std::uint64_t resource,std::uint64_t depth_resource,
-                                                   bool needs_depth) {
-    using namespace live;
-    if(!resource || SC.selection || LV.prepared || LV.cursor)return nullptr;
-    if(!saved_colors.empty())admit_saved_color(resource);
-    auto *bank=retained_color(resource);
-    if(!bank || (bank->gen->admitted_layout==authored_scene::layout.load(std::memory_order_relaxed) &&
-       !bank->gen->chart_pending && bank->gen->scale!=LV.ctx.scale))return nullptr;
-    if(needs_depth && (!depth_resource || !bank->depth || !bank->gen->depth_owner ||
-       !bank->gen->depth || bank->gen->depth_owner->resource!=depth_resource))return nullptr;
-    return bank;
-}
-
-bool scene_resume_retained(live::SceneTarget *target) {
-    using namespace live;
-    if(!target)return false;
-    if(SC.target().valid && SC.target().gen) {
-        scene_release_writer();
-    } else if(SC.target().gen) {
-        // Invalidated writers can still be named by the pending source tape.
-        LV.retired.push_back(std::move(SC.target().gen));
-    }
-    SC.writer=target;
-    target->awaiting_source=false;
-    auto &generation=*target->gen;
-    generation.dialogue_paint={};
-    generation.portrait_paint={};
-    return true;
-}
-
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
                   bool widescreen, float x_scale) {
     using namespace live;

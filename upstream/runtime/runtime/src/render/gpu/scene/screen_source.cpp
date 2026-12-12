@@ -380,21 +380,12 @@ static bool scene_full_ct32_backdrop(const live::Gen &g,const ScenePrimitive &r,
         scene_full_opaque_rect(g,r,s,0u);
 }
 
-bool scene_color_fork_compatible(const live::Gen *g,std::uint32_t logical_w,
-                                       std::uint32_t logical_h,bool wide,float x_scale,
-                                       std::uint32_t width,std::uint32_t height,std::uint64_t resource) {
-    return g && resource && g->color_resource==resource &&
-        g->logical_w==logical_w && g->logical_h==logical_h &&
-        g->widescreen==wide && g->x_scale==x_scale &&
-        g->w==int(width) && g->h==int(height);
-}
-
 void scene_batch(const SceneBatch &b, bool mipmapped) {
     using namespace live;
     PortraitIntake portraits{b.portraits,0,b.portrait_ordinals_valid};
     PartyIntake party{b.party,b.party_ordinals_valid};
-    if(!b.primitives.size()) return;
-    if(!SC.on || b.primitives.empty() || b.materials.empty() || !b.width || !b.height ||
+    if(b.primitives.empty()) return;
+    if(!SC.on || b.materials.empty() || !b.width || !b.height ||
        (b.color_format!=0 && b.color_format!=1 && b.color_format!=2 && b.color_format!=0x0au &&
         b.color_format!=0x30u && b.color_format!=0x31u && b.color_format!=0x32u && b.color_format!=0x3au))
         throw std::runtime_error("Native draw has an invalid target or unavailable renderer");
