@@ -271,6 +271,7 @@ private:
 Ring &render();
 Role &role();
 bool active();
+inline bool producing() { return active() && role()==Role::Emulation; }
 void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen);
 void notify(std::atomic<std::uint32_t> &value);
 

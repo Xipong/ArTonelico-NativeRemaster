@@ -20,6 +20,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "render/gpu/gpu.hpp"
 #include "render/queue.hpp"
+#include "render/source/internal.hpp"
 #include "../../../upstream/runtime/host/presentation.hpp"
 #include "../../../upstream/runtime/host/visual_clock.hpp"
 #include "render/authored_scene.hpp"
@@ -303,16 +304,27 @@ constexpr scene_source::PaletteSource palette_b{{image_b.object,1,1},0,256,0,0,
 constexpr std::uint64_t tex0=(0x14ull<<20)|(0x220ull<<37)|(2ull<<61);
 Cpu ee;
 
+// Material probes inspect each committed operation. The same producer can
+// also publish a whole frame before the consumer advances (masked fold).
+bool step_commands=false;
+void drain_commands() {
+    queue::render().flush();
+    while(ps2::renderer::render_pending(false,{},1000)==Rendered::busy) {}
+    queue::role()=queue::Role::Emulation;
+}
 void publish(const display::Turn &turn) {
     assert(display::consumer.load()(turn));
+    if(step_commands)drain_commands();
 }
 
 void publish(const ::at1::surface_resources::Turn &turn) {
     assert(::at1::surface_resources::consumer.load()(turn));
+    if(step_commands)drain_commands();
 }
 
 void publish(const scene_source::WorldMaterial &material) {
     assert(at1_geometry::world_material.load()(ee,0,material));
+    if(step_commands)drain_commands();
 }
 
 scene_source::WorldMaterial texture(unsigned context,const scene_source::ImageSource &image,
@@ -346,10 +358,12 @@ void draw(unsigned context) {
     command.source.camera.generation=1;
     command.source.camera.sample=command.frame;
     assert(at1_geometry::world_submit.load()(ee,0,command));
+    if(step_commands)drain_commands();
 }
 
 void retire(std::uint64_t object) {
     at1_tim2_transfer::retire.load()(ee,object);
+    if(step_commands)drain_commands();
 }
 
 bool present_source() {
@@ -382,8 +396,9 @@ void process_until_not_busy(double budget_ms) {
 
 void queued_effects() {
     display::Owner owner;owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
-    publish(owner.turn(0,{false,0,0},true));
     auto &ring = start_emulation(4, true);
+    publish(owner.turn(0,{false,0,0},true));
+    drain_commands();
     ring.publish_vblank(551);
     const auto stamp=authored_scene::source_stamp(551);
     std::array<std::shared_ptr<authored_scene::Receipt>,8> receipts;
@@ -476,8 +491,9 @@ void retail_effect_batch() {
     source_memory_revision::replace_ram(g_ram);
     auto &display=at1_display_source::owner;
     display.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
-    publish(display.turn(0,{false,0,0},true));
     auto &ring = start_emulation(4096, true);
+    publish(display.turn(0,{false,0,0},true));
+    drain_commands();
     ring.publish_vblank(551);
     constexpr unsigned root=0x1d00000,effect=0x1810000,actor=effect+512,gp=0x1900000;
     st32(effect+8,actor);st32(effect+20,0);st32(effect+36,0);st64(effect+256,0x500);
@@ -918,7 +934,7 @@ void source_frames(const char *path) {
     const auto retained=display_picture();
     const auto second=owner.turn(1,{false,0,0});
     publish(second);
-    queue::render().start();
+    step_commands=false;
     ++fixture_frame;
     const auto epoch=reset_source_timeline(fixture_frame);
     wide.movie_packet();
@@ -975,11 +991,8 @@ void source_frames(const char *path) {
 
 void masked_material(bool queued) {
     using C=scene_source::WorldMaterialContext;
-    if(queued) {
-        queue::render().start();
-        queue::role()=queue::Role::Emulation;
-        reset_source_timeline(fixture_frame);
-    }
+    step_commands=!queued;
+    reset_source_timeline(fixture_frame);
     constexpr std::uint64_t initial=0x123456789abcdef0ull;
     auto base=texture(0,image_a,palette_a);
     base.values.contexts[0].texture_mask=UINT64_MAX;
@@ -1487,7 +1500,7 @@ void materials() {
     draw(0);assert(gpu::drawn.image_source==image_a);
 
     gpu::allow_palette=false;bool rejected=false;
-    try {publish(texture(0,image_a,palette_a));}catch(const std::logic_error&){rejected=true;}
+    try {ps2::renderer::source::apply_world_material(texture(0,image_a,palette_a));}catch(const std::logic_error&){rejected=true;}
     assert(rejected);gpu::allow_palette=true;
     retire(0);
     draw(0);assert(!gpu::drawn.image_source);
@@ -2192,6 +2205,7 @@ void retained_with_pending_direct_block() {
 }
 
 void actor_placements() {
+    start_emulation(8);
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->revision=1;
     geometry->count=3;
@@ -2220,6 +2234,7 @@ void actor_placements() {
     pose.anchor[0]=14;
     pose.rgba=0x60112233u;
     assert(submit(ee,0,roster,camera,91,pose));
+    drain_commands();
     const auto &recorded=gpu::actor_draws;
     assert(recorded.size()==4 && recorded[0].instance==21 && recorded[1].instance==22 &&
            recorded[2].instance==21 && recorded[3].instance==22);
@@ -2233,6 +2248,7 @@ void actor_placements() {
     pose.anchor[0]=std::numeric_limits<float>::quiet_NaN();
     assert(!submit(ee,0,roster,camera,92,pose) && recorded.size()==4);
     assert(at1_geometry::world_placement_batch_submit.load()(ee,0,roster,camera,93));
+    drain_commands();
     assert(gpu::drawn.tint==second->tint && gpu::drawn.anchor==second->anchor && recorded.size()==4);
 }
 
@@ -2610,6 +2626,16 @@ void shared_open_placement_runs() {
     }
 }
 
+// Keep the queue producer on this thread. The state request blocks until
+// the independent render consumer has taken the transfer in FIFO order.
+void transfer_state(state::Stream &stream) {
+    auto consumer=std::async(std::launch::async,[] {
+        while(queue::render().empty())std::this_thread::yield();
+        consume_queue();
+    });
+    ps2::renderer::state(stream);
+    consumer.get();
+}
 void saved_state() {
     display::Owner owner;
     owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
@@ -2624,15 +2650,15 @@ void saved_state() {
     const auto prior=display_picture();
     const auto publications=gpu::publications;
     const auto saved_registry=gpu::registry_state;
-    state::Writer output;ps2::renderer::state(output);
+    state::Writer output;transfer_state(output);
 
-    reset_source_surfaces();
+    reset_source_surfaces();drain_commands();
     const auto before_restore=session_timing::session.snapshot(session_timing::Metric::image_publish_gap).samples;
     gpu::registry_state=99;
     gpu::restored_in_order.clear();
-    ps2::renderer::advance_world_epoch();
+    ps2::renderer::advance_world_epoch();drain_commands();
     const auto restore_epoch=scene_source::world_epoch.load();
-    state::Reader input(output.out.data(),output.out.size());ps2::renderer::state(input);
+    state::Reader input(output.out.data(),output.out.size());transfer_state(input);
     using Restore=gpu::RestoreStep;
     assert((gpu::restored_in_order==std::vector{Restore::images,Restore::display,Restore::surfaces}));
     assert(gpu::publications==publications && gpu::restored && gpu::registry_state==saved_registry);
@@ -2648,11 +2674,11 @@ void saved_state() {
     assert(gpu::raster.fogcol==0x456789 && gpu::raster.ctx[0].native_color==turn.draw_color().value);
     assert(gpu::drawn.image_source==image_a && gpu::drawn.palette_source==palette_a && gpu::drawn.mip_sources[2]==mip);
 
-    reset_source_surfaces();assert(!display_picture());
-    state::Writer inactive;ps2::renderer::state(inactive);
+    reset_source_surfaces();drain_commands();assert(!display_picture());
+    state::Writer inactive;transfer_state(inactive);
     owner.initialize(display_owner,restore_epoch,spec,scanout);
     publish(owner.turn(0,{true,0x80615243,0},true));
-    state::Reader without_display(inactive.out.data(),inactive.out.size());ps2::renderer::state(without_display);
+    state::Reader without_display(inactive.out.data(),inactive.out.size());transfer_state(without_display);
     assert(!display_picture() && !gpu::restored);
     assert(!source_texture(0).image && !source_texture_mips(0)[2]);
 }
@@ -2685,7 +2711,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
     if (std::string_view(argv[1])=="capture-epochs") {capture_across_world_epochs();return 0;}
     if (std::string_view(argv[1])=="capture-ram") {queued_capture_ram();return 0;}
-    if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
+    if (std::string_view(argv[1])=="masked") {start_emulation(64);masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
     if (std::string_view(argv[1])=="world-journal") {owned_world_journal();return 0;}
     if (std::string_view(argv[1])=="dialogue-journal") {owned_dialogue_edges();return 0;}
@@ -2698,6 +2724,8 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="stalled-presentation") {stalled_presentation();return 0;}
     if (std::string_view(argv[1])=="edges") {saturated_source_edges();return 0;}
     if (std::string_view(argv[1])=="blank") {blank_sources();return 0;}
-    display_control();offscreen();materials();actor_placements();saved_state();source_frames(argv[1]);
+    if (std::string_view(argv[1])=="actors") {actor_placements();return 0;}
+    start_emulation(64);step_commands=true;
+    display_control();offscreen();materials();saved_state();source_frames(argv[1]);
     std::puts("native display: immutable scanout IDs, EE pacing, material inheritance, source-only selection and native resource restore passed");
 }

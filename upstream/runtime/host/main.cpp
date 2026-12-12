@@ -1103,22 +1103,10 @@ static int run_game(int argc, char **argv) {
         log_machine();
         return run_window(emulate, finish_window_startup);
     }
-    // PS2_THREADS=1: a headless run with the two threads of a window run (emulation and drawing) so that replays and
-    // tests can cover the path a player's window takes (docs/sh2.md).
-    if (!ps2::g_options.frames_dir.empty() || ps2::os::env("PS2_THREADS") == "1") {
-        log_machine();
-        return run_threads_headless(emulate);
-    }
-    const auto result=emulate();
-    ps2::disc::report_archive_stats();
-    ps2::renderer::gpu::shutdown();
-    // Threaded/window owners already use _Exit. Do not enter static
-    // destruction with a writer that may still be blocked in a system call.
-    if (ps2::quick_file_shutdown_failed()) {
-        std::fflush(nullptr);
-        std::_Exit(2);
-    }
-    return result;
+    // Headless consumers use the same FIFO, camera history and draw owners
+    // as a window. The host thread drains while the EE produces work.
+    log_machine();
+    return run_threads_headless(emulate);
 }
 
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)

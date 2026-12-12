@@ -23,7 +23,7 @@ def test_opening_read_survives_successive_machine_restores(tmp_path):
     install = Path(os.environ["AT1_INSTALLED_GAME_DATA"]).resolve(strict=True)
     source_card = Path(os.environ["AT1_QA_CARD"]).resolve(strict=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AT1_", "PS2_"))}
-    env.update(PS2_THREADS="1", PS2_PC_DEFAULT_CARD="1", PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1",
+    env.update(PS2_PC_DEFAULT_CARD="1", PS2_NO_LIMIT="1", PS2_NO_WATCHDOG="1",
                PS2_PLAYER_LANGUAGE="japanese",
                PS2_RENDER_PERCENT="100", PS2_WINDOW_WIDTH="640", PS2_WINDOW_HEIGHT="360",
                XDG_CACHE_HOME=str(tmp_path / "cache"))

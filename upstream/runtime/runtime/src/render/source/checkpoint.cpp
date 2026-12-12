@@ -151,10 +151,7 @@ void serve_state(const void *payload) {
 void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
     s.tag("native-scene");
     const CheckpointRequest request{s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts};
-    if (!queue::active()) {
-        render_state(request);
-        return;
-    }
+    if(!queue::producing())throw std::logic_error("renderer checkpoint requires the EE producer");
     g_state_error = {};
     const auto seen = g_state_done.load(std::memory_order_acquire);
     const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&request);
