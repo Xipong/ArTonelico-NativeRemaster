@@ -534,55 +534,36 @@ pub unsafe extern "C" fn at1VkBufferHostPointer(handle: At1VkBuffer) -> *mut std
         .map_or(ptr::null_mut(), |p| p.as_ptr().cast())
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn at1VkBufferFlush(
+unsafe fn sync_mapped_buffer(
     handle: At1VkBuffer,
     offset: u64,
     size: u64,
+    memory: u32,
 ) -> At1VkBool {
-    if handle.is_null() {
+    let Some(buffer) = handle.cast::<Buffer>().as_ref() else { return 0; };
+    if buffer.memory != memory || offset > buffer.size || size > buffer.size - offset {
         return 0;
     }
-    let buffer = ref_handle::<Buffer, _>(handle);
-    if buffer.memory != At1VkMemory_Upload || offset > buffer.size || size > buffer.size - offset {
+    let (action, result) = match memory {
+        At1VkMemory_Upload => ("flush upload memory", buffer.flush(offset, size)),
+        At1VkMemory_Readback => ("invalidate readback memory", buffer.invalidate(offset, size)),
+        _ => return 0,
+    };
+    if let Err(error) = result {
+        buffer.device.report_error(At1VkErrorType_Internal, &format!("{action}: {error}"));
         return 0;
     }
-    match buffer.flush(offset, size) {
-        Ok(()) => 1,
-        Err(error) => {
-            buffer.device.report_error(
-                At1VkErrorType_Internal,
-                &format!("flush upload memory: {error}"),
-            );
-            0
-        }
-    }
+    1
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn at1VkBufferInvalidate(
-    handle: At1VkBuffer,
-    offset: u64,
-    size: u64,
-) -> At1VkBool {
-    if handle.is_null() {
-        return 0;
-    }
-    let buffer = ref_handle::<Buffer, _>(handle);
-    if buffer.memory != At1VkMemory_Readback || offset > buffer.size || size > buffer.size - offset
-    {
-        return 0;
-    }
-    match buffer.invalidate(offset, size) {
-        Ok(()) => 1,
-        Err(error) => {
-            buffer.device.report_error(
-                At1VkErrorType_Internal,
-                &format!("invalidate readback memory: {error}"),
-            );
-            0
-        }
-    }
+pub unsafe extern "C" fn at1VkBufferFlush(handle: At1VkBuffer, offset: u64, size: u64) -> At1VkBool {
+    sync_mapped_buffer(handle, offset, size, At1VkMemory_Upload)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkBufferInvalidate(handle: At1VkBuffer, offset: u64, size: u64) -> At1VkBool {
+    sync_mapped_buffer(handle, offset, size, At1VkMemory_Readback)
 }
 
 unsafe fn create_texture(
