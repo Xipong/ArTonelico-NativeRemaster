@@ -160,7 +160,7 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, raw_a
     bodies['native_title_wait'] = title_part(0x2d3868, 0x2d3940)
     # Stop at the original caller's return boundary; never fall into another slice.
     bodies['native_title_movie_call'] = title_part(0x2d37d4, 0x2d37dc) + 'return;\n'
-    slices = '#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
+    slices = '#include "input/desktop/coordinator.hpp"\n#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
     slices += ''.join(f'void unit_{name}(Cpu&,std::uint32_t,std::uint32_t);\n'
                       for name in ('0000', '0001', '0003', '0004', '0010', '0011', '0013', '0073',
                                    '0081', '0083', '008F', '0098', '0099', '009A', '00A8'))

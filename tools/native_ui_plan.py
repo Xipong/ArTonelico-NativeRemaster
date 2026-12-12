@@ -698,7 +698,7 @@ def menu(plan, image, *, stages):
     from native_service_plan import instruction
     keyboard(plan)
     plan.branch(0x2d390c, 0x15e00008, 'input/desktop/coordinator.hpp',
-                'ps2::at1_desktop_pointer::session().title_idle_complete', 'cpu')
+                'ps2::at1_desktop_pointer::Coordinator::title_idle_complete', 'cpu')
 
     # Screen owns complete native authors in the final build. Prefix products
     # keep the original drawing loops and replace only their image calls.
