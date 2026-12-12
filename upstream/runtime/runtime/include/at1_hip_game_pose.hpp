@@ -116,6 +116,13 @@ inline Vector project(const Matrix &m, const Vector &p, unsigned terms=4) {
 inline Matrix clip_product(const Matrix &a, const Matrix &b) {
     return {project(a,b[0]),project(a,b[1]),project(a,b[2]),project(a,b[3])};
 }
+inline Vector transform(const Matrix &m, const Vector &p) {
+    Vector result{};
+    for (unsigned axis=0;axis<4;++axis)
+        result[axis]=m[0][axis]*p[0]+m[1][axis]*p[1]+m[2][axis]*p[2]+m[3][axis]*p[3];
+    return result;
+}
+
 inline Vector compose(const Vector &a, const Vector &b) {
     return {a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
             a[3]*b[1]+a[1]*b[3]+a[2]*b[0]-a[0]*b[2],
@@ -135,6 +142,10 @@ inline Vector joint_orientation(const Vector &euler, unsigned order) {
     if(euler[0]==0.f && euler[1]==0.f && euler[2]==0.f)return origin;
     for (unsigned axis=0;axis<3;++axis) {
         float reduced=euler[axis];
+        if(reduced==0.f) {
+            axis_rotation[axis][3]=half_sine(.5f*value(0x40490fdbu));
+            continue;
+        }
         // The VU product truncates towards zero. Below pi it cannot
         // yield a whole step; keep the exact reduction at either boundary.
         if((bits(reduced)&fp::kAbs)>=0x40490fdbu) {
@@ -142,7 +153,7 @@ inline Vector joint_orientation(const Vector &euler, unsigned order) {
                 fp::cvt_w_s(fp::mul(bits(reduced),0x3ea2f983u))));
             reduced-=float((steps+(steps<0 ? -1 : 1))/2)*value(0x40c90fdbu);
         }
-        if(reduced!=0.f)axis_rotation[axis][axis]=half_sine(.5f*reduced);
+        axis_rotation[axis][axis]=half_sine(.5f*reduced);
         axis_rotation[axis][3]=half_sine(.5f*(value(0x40490fdbu)-std::abs(reduced)));
     }
     const auto n=std::has_single_bit(order) ? unsigned(std::countr_zero(order)) : 8u;
@@ -617,22 +628,19 @@ struct SkeletonTopology {
 inline JointTransform compose_joint(const LocalJoint &channels,const Vector &pivot,
         const Matrix &parent_world,const Matrix &parent_normal,unsigned rotation_order,
         const Matrix *sampled_rotation=nullptr) {
-    using scene_camera::multiply_column;
-    const auto basis=sampled_rotation ? *sampled_rotation : rotation(channels.euler,rotation_order);
-    const auto rotated=multiply_column(basis,pivot);
+    auto basis=sampled_rotation ? *sampled_rotation : rotation(channels.euler,rotation_order);
+    Matrix local=basis;
     auto translation=channels.translation;
-    JointTransform result;
+    const auto rotated_pivot=transform(basis,pivot);
     for(unsigned axis=0;axis<3;++axis) {
-        translation[axis]+=pivot[axis]-rotated[axis];
-        auto column=basis[axis];
-        for(unsigned lane=0;lane<3;++lane)column[lane]*=channels.scale[axis];
-        result.world[axis]=multiply_column(parent_world,column);
-        result.normal[axis]=multiply_column(parent_normal,basis[axis]);
+        translation[axis]+=pivot[axis]-rotated_pivot[axis];
+        for(unsigned lane=0;lane<3;++lane)local[axis][lane]*=channels.scale[axis];
     }
-    translation[3]=1.f;
-    result.world[3]=multiply_column(parent_world,translation);
-    result.normal[3]=origin;
-    return result;
+    translation[3]=1.f;local[3]=translation;
+    const auto position=scene_camera::multiply(parent_world,local);
+    for(unsigned axis=0;axis<3;++axis)basis[axis]=transform(parent_normal,basis[axis]);
+    basis[3]=origin;
+    return {position,basis};
 }
 
 // Distinguish a new publication even when the allocator reuses its address.

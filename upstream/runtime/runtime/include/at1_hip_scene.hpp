@@ -640,9 +640,10 @@ struct OrderedDepthRow {
         };
         depth_buckets::prepend_order(links,[&](auto i) {
             const auto &triangle=keys[i];
+            if(buckets.empty())return quantize(std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
+                [](auto a,auto b){return fp::key(a)<fp::key(b);}));
             const auto vertex=*std::min_element(triangle.begin(),triangle.end(),
                 [&](auto a,auto b){return fp::key(values[a])<fp::key(values[b]);});
-            if(buckets.empty())return quantize(values[vertex]);
             auto &bucket=buckets[vertex];
             if(bucket==UINT16_MAX)bucket=quantize(values[vertex]);
             return bucket;

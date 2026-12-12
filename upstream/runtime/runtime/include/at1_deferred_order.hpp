@@ -24,17 +24,20 @@ public:
     DeferredResult &operator=(const DeferredResult&)=delete;
     ~DeferredResult() {std::default_delete<const T>{}(result_.load(std::memory_order_relaxed));}
     Pointer ready() const noexcept {return result_.load(std::memory_order_acquire);}
-    // Keep an array or an already allocated result in its original allocation.
+    template<class Build> const T &get(Build build) const {
+        if(const auto *known=ready())return *known;
+        return *publish(std::make_unique<const T>(build()));
+    }
     template<class Build> Pointer acquire(Build build) const {
         if(const auto *known=ready())return known;
-        std::unique_ptr<const T> next=build();
+        return publish(build());
+    }
+private:
+    Pointer publish(std::unique_ptr<const T> next) const {
         Pointer expected=nullptr;
         if(result_.compare_exchange_strong(expected,next.get(),std::memory_order_acq_rel,std::memory_order_acquire))
             return next.release();
         return expected;
-    }
-    template<class Build> const T &get(Build build) const {
-        return *acquire([&] {return std::make_unique<const T>(build());});
     }
 };
 
