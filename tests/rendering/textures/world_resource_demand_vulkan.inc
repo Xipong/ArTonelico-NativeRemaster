@@ -3,7 +3,55 @@
 namespace pc_material_test {
 enum class DemandSource { rgba,indexed,replacement };
 
+void world_publication_reuse() {
+    // Use numbered meshes to observe which publication owns each key. An
+    // old frame retains its original mesh through replacement and retirement.
+    using Key=SceneWork::WorldResourceKey;
+    using Cache=WorldMeshCache<Key,unsigned,unsigned,SceneWork::WorldHash>;
+    Cache first,other;
+    Cache::Cursor cursor;
+    const auto source=std::make_shared<const unsigned>(1),revision=std::make_shared<const unsigned>(2);
+    const auto read=[](Cache &cache,Key key,const auto &geometry,Cache::Cursor *hint) {
+        return cache.get(key,geometry,[&] {return std::make_shared<const unsigned>(*geometry);},
+                         [](unsigned a,unsigned b){return a==b;},hint);
+    };
+    constexpr Key key{1,2,3};
+    const auto original=read(first,key,source,&cursor);
+    for(unsigned i=4;i<2048;++i)read(first,{1,i,3},revision,nullptr);
+    need(read(first,key,source,&cursor)==original,"rehash preserves active World leases");
+    const auto replacement=read(first,key,revision,nullptr);
+    need(read(first,key,revision,&cursor)==replacement && *replacement==2 && *original==1,
+         "another instance's geometry revision replaces only the selected World lease");
+    const auto separate=read(other,key,revision,&cursor);
+    need(separate!=replacement,"one owner's publication cannot be borrowed by another cache");
+    read(other,{1,2,4},source,&cursor);
+    need(read(other,key,revision,&cursor)==separate,"geometry variants retain independent leases");
+    other.erase_if([](Key k){return k.variant==3;});
+    const auto renewed=read(other,key,revision,&cursor);
+    need(renewed!=separate,"a retired resource does not resurrect a captured mesh");
+    other.clear();
+    need(read(other,key,revision,&cursor)!=renewed,"source reset invalidates all World leases");
+
+    SceneWork::WorldPublications world;
+    const auto publish=[&](SceneWork::WorldKey id,unsigned prior,unsigned resource) {
+        auto *entry=world.find(id);
+        need(prior ? entry && entry->second.resource==prior : !entry,
+             "reordered World publication must resolve its own instance and lifetime");
+        world.admit(id,entry).resource=resource;
+    };
+    publish({1,1},0,11);publish({1,2},0,22);
+    for(unsigned i=3;i<256;++i)publish({1,i},0,100+i);
+    publish({1,1},11,11);publish({1,2},22,23);
+    publish({1,1},11,11);publish({2,2},0,42);
+    publish({1,1},11,12);publish({2,2},42,43);publish({2,2},43,44);
+    world.retire_range(44,45);
+    publish({1,1},12,12);publish({2,2},0,45);publish({1,2},23,23);
+    world.clear();
+    publish({1,1},0,22);
+}
+
 void world_resource_demand() {
+    world_publication_reuse();
     using Work=world_resource_probe::Work;
     constexpr auto first_image=at1_tim2_transfer::kNativeSourceBit|0x44454d4100ull;
     unsigned serial=0;

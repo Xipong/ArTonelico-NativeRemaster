@@ -402,6 +402,8 @@ struct SceneWork {
     WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh,WorldHash> world_resources;
     struct WorldInstancePool;
     struct WorldState {
+        std::pair<const WorldKey,WorldState> *following{};
+        decltype(world_resources)::Cursor mesh;
         std::uint64_t resource{};
         std::shared_ptr<const WorldProgram> program;
         std::shared_ptr<WorldMaterial> material;
@@ -419,7 +421,27 @@ struct SceneWork {
         // admission neither scans nor evicts the live source backlog.
         std::shared_ptr<WorldInstancePool> instances;
     };
-    std::unordered_map<WorldKey,WorldState,WorldHash> world_states;
+    // A model's parts normally arrive in the same order as the preceding
+    // publication. One checked successor skips a random table probe, and
+    // recovers immediately after a changed, skipped or repeated part.
+    struct WorldPublications {
+        using Table=std::unordered_map<WorldKey,WorldState,WorldHash>;
+        Table entries;
+        WorldState *last{};
+        Table::value_type *find(const WorldKey &key) {
+            if(last && last->following && last->following->first==key)return last->following;
+            const auto prior=entries.find(key);
+            return prior==entries.end() ? nullptr : &*prior;
+        }
+        WorldState &admit(const WorldKey &key,Table::value_type *entry) {
+            if(!entry)entry=&*entries.try_emplace(key).first;
+            if(last)last->following=entry;
+            last=&entry->second;
+            return *last;
+        }
+        void clear() {last=nullptr;entries.clear();}
+        void retire_range(std::uint32_t begin,std::uint64_t end);
+    } world_states;
     // Index immutable replacements independently of mutable world instances.
     // Only actual material/history leases keep their GPU allocations alive.
     struct WorldImageKey {

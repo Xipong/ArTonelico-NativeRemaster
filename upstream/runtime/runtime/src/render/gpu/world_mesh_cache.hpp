@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -16,7 +17,9 @@ class WorldMeshCache {
         std::shared_ptr<const Geometry> geometry;
         std::shared_ptr<const Mesh> mesh;
     };
-    std::unordered_map<Key, std::shared_ptr<Lease>, Hash> entries_;
+    using Entries=std::unordered_map<Key,std::shared_ptr<Lease>,Hash>;
+    Entries entries_;
+    std::uint64_t retirement_{};
     std::unordered_map<const Geometry *, std::weak_ptr<Lease>> by_geometry_;
 
     void release(const std::shared_ptr<Lease> &lease) {
@@ -24,14 +27,35 @@ class WorldMeshCache {
     }
 
 public:
+    WorldMeshCache()=default;
+    WorldMeshCache(const WorldMeshCache &)=delete;
+    WorldMeshCache &operator=(const WorldMeshCache &)=delete;
+
+    // Borrow the stable table node, not its current lease. A publication by
+    // another instance can replace that lease without changing the address.
+    class Cursor {
+        friend class WorldMeshCache;
+        const WorldMeshCache *owner_{};
+        std::uint64_t retirement_{};
+        typename Entries::value_type *entry_{};
+    };
+
     template<class Create>
     std::shared_ptr<const Mesh> get(const Key &key, const std::shared_ptr<const Geometry> &geometry, Create create) {
         return get(key,geometry,std::move(create),[](const Geometry &,const Geometry &){return false;});
     }
     template<class Create,class Equivalent>
-    std::shared_ptr<const Mesh> get(const Key &key,const std::shared_ptr<const Geometry> &geometry,Create create,Equivalent equivalent) {
-        auto [entry, inserted] = entries_.try_emplace(key);
-        (void)inserted;
+    std::shared_ptr<const Mesh> get(const Key &key,const std::shared_ptr<const Geometry> &geometry,
+                                    Create create,Equivalent equivalent,Cursor *cursor=nullptr) {
+        auto *entry=cursor && cursor->owner_==this && cursor->retirement_==retirement_ ? cursor->entry_ : nullptr;
+        if(!entry || entry->first!=key) {
+            entry=&*entries_.try_emplace(key).first;
+            if(cursor) {
+                cursor->owner_=this;
+                cursor->retirement_=retirement_;
+                cursor->entry_=entry;
+            }
+        }
         if (entry->second && entry->second->geometry == geometry) return entry->second->mesh;
         std::shared_ptr<Lease> next;
         const auto found = by_geometry_.find(geometry.get());
@@ -52,6 +76,7 @@ public:
 
     template<class Predicate>
     void erase_if(Predicate predicate) {
+        ++retirement_;
         for (auto it = entries_.begin(); it != entries_.end();) {
             if (predicate(it->first)) {
                 release(it->second);
@@ -61,6 +86,7 @@ public:
     }
 
     void clear() {
+        ++retirement_;
         entries_.clear();
         by_geometry_.clear();
     }
