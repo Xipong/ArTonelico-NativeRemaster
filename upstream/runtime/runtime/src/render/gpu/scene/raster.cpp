@@ -195,7 +195,8 @@ static const char *stock_fragment(std::string_view entry) {
 }
 
 bool optional_interlock_program(std::string_view fragment) {
-    return fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
+    return fragment=="fs_map_coverage" || fragment=="fs_map_coverage_repeat" ||
+        fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
         fragment=="fs_map_ordered_repeat_over" || fragment=="fs_map_ordered_read_only" ||
         fragment=="fs_field_ordered" || fragment=="fs_ct24_ordered";
 }
@@ -608,7 +609,8 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         fragment.entryPoint=sv(entry);
     }
 
-    const auto layout=literal ? g_gpu.paired_vertex_layout : paired_depth ? g_gpu.paired_roster_layout :
+    const bool local_roster=ordered_paired || (paired_depth && g_gpu.map_ordered_local);
+    const auto layout=literal ? g_gpu.paired_vertex_layout : local_roster ? g_gpu.paired_roster_layout :
         covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     constexpr At1VkVertexBufferLayout vertices[]{world_stream,
         {At1VkVertexStepMode_Instance,sizeof(std::uint32_t),1,&world_candidate}};

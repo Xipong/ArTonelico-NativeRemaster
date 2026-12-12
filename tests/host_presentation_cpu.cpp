@@ -259,28 +259,32 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
 
 void source_catchup_protects_ordered_ingress() {
     hp::SourceCatchup recovery;
-    assert(recovery.allow_visual(0, false, zero));
+    assert(recovery.allow_visual(0, 20, false, zero));
     assert(recovery.source_limit()==1);
     assert(recovery.source_budget_ms(.25,true)==.25);
     assert(recovery.source_budget_ms(.25,false)==1.0);
-    recovery.admitted(zero);
-    assert(recovery.allow_visual(2, false, zero + 1ms));
-    assert(!recovery.allow_visual(3, false, zero + 2ms));
+    recovery.admitted(20,zero);
+    // Without a queued successor interpolation remains unconstrained.
+    assert(recovery.allow_visual(0, 20, false, zero + 1ms));
+    assert(!recovery.allow_visual(1, 20, false, zero + 2ms));
+    assert(!recovery.allow_visual(2, 20, false, zero + 3ms));
     assert(recovery.source_limit()==4);
     assert(recovery.source_budget_ms(.25,true)==4.0 && recovery.source_budget_ms(.25,false)==4.0);
-    assert(!recovery.allow_visual(2, false, zero + 49ms)); // hysteresis
-    assert(recovery.allow_visual(256, false, zero + 50ms));
+    assert(!recovery.allow_visual(1, 21, false, zero + 10ms));
+    assert(recovery.allow_visual(1, 22, false, zero + 20ms));
+    // Admission may fail for lack of a drawable. Keep the opportunity.
+    assert(recovery.allow_visual(1, 22, false, zero + 21ms));
+    recovery.admitted(22,zero + 21ms);
+    assert(!recovery.allow_visual(1, 22, false, zero + 53ms));
+    assert(recovery.allow_visual(1, 22, false, zero + 54ms));
+    assert(!recovery.allow_visual(256, 26, false, zero + 70ms));
+    assert(recovery.allow_visual(256, 26, false, zero + 71ms));
     assert(recovery.source_limit()==4 && recovery.source_budget_ms(.25,true)==4.0);
-    recovery.admitted(zero + 50ms);
-    assert(!recovery.allow_visual(256, false, zero + 51ms));
-    assert(recovery.allow_visual(256, true, zero + 51ms)); // exact capture / menu
-    recovery.admitted(zero + 51ms);
-    assert(!recovery.allow_visual(256, false, zero + 52ms));
-    assert(recovery.allow_visual(1, false, zero + 53ms)); // recovered
+    recovery.admitted(26,zero + 71ms);
+    assert(recovery.allow_visual(256, 26, true, zero + 72ms)); // exact capture / menu
     assert(recovery.source_limit()==1 && recovery.source_budget_ms(.25,false)==1.0);
-    assert(recovery.allow_visual(2, false, zero + 54ms));
     assert(recovery.peak_pending() == 256 && recovery.episodes() == 2);
-    assert(recovery.deferred_turns() == 4);
+    assert(recovery.deferred_turns() == 5);
 
     // Synthetic single-owner overload: 10 ms source cost + 10 ms visual
     // cost cannot both fit a 16 ms period. Source-only work can keep up.
@@ -298,8 +302,8 @@ void source_catchup_protects_ordered_ingress() {
                 continue;
             }
             if (!source_remaining && t >= due &&
-                (!protect || policy.allow_visual(backlog, false, zero + milliseconds(t)))) {
-                policy.admitted(zero + milliseconds(t));
+                (!protect || policy.allow_visual(backlog, consumed, false, zero + milliseconds(t)))) {
+                policy.admitted(consumed, zero + milliseconds(t));
                 ++shown;
                 visual_remaining = 9;
                 due = t + 16;
@@ -319,6 +323,50 @@ void source_catchup_protects_ordered_ingress() {
     assert(protected_run.first <= 3 && protected_run.second <= 5);
 }
 
+// Simulate a single graphics owner, with source seals at 60 Hz and visual
+// slots at 120 Hz. Both kinds of work need the owner. A second sample of
+// an old publication must not continually jump ahead of a ready successor.
+void source_turns_during_recording_pressure() {
+    hp::Boundary cap;
+    cap.configure(120);
+    hp::SourceCatchup policy;
+    auto now=zero;
+    auto next=zero;
+    auto last=zero;
+    auto work=0us;
+    std::uint64_t issued=0,consumed=0,displayed=0;
+    unsigned fresh=0;
+    std::vector<microseconds> gaps,ages;
+    while (consumed<1200) {
+        while (now>=next && issued<1200) { ++issued;next+=16667us; }
+        const auto pending=issued-consumed;
+        const bool allow=policy.allow_visual(pending,consumed,false,now);
+        if (allow && consumed && cap.begin(now)) {
+            now+=10ms;
+            policy.admitted(consumed,now);
+            if (displayed!=consumed) {
+                if (displayed) gaps.push_back(duration_cast<microseconds>(now-last));
+                ages.push_back(duration_cast<microseconds>(now-(zero+16667us*(consumed-1))));
+                displayed=consumed;
+                ++fresh;
+                last=now;
+            }
+        }
+        if (!pending) { now+=100us;continue; }
+        if (!work.count()) work=10ms+(consumed%40==29 ? 24ms : 0ms);
+        const auto slice=std::min(work,duration_cast<microseconds>(duration<double,std::milli>(
+            policy.source_budget_ms(1.,false))));
+        now+=slice;
+        work-=slice;
+        if (!work.count()) ++consumed;
+    }
+    assert(fresh>600 && policy.peak_pending()<=4);
+    std::sort(gaps.begin(),gaps.end());
+    std::sort(ages.begin(),ages.end());
+    assert(gaps[gaps.size()*95/100]<=50ms);
+    assert(ages[ages.size()*95/100]<=50ms);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     if (std::string_view(argv[1]) == "route") {
@@ -331,6 +379,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     source_catchup_protects_ordered_ingress();
+    source_turns_during_recording_pressure();
     rates_and_clock_independence();
     phase_stall_and_live_change();
     every_output_uses_one_deadline();

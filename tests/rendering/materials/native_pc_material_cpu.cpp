@@ -75,6 +75,32 @@ Pixel draw(const pc::Material &m,Pixel target,Color source,unsigned depth,unsign
     }
     return target;
 }
+void ordered_rgb_depth() {
+    auto setup=material();
+    setup[Raster::alpha_reference]=64;
+    const auto compile=[](const Raster &s,unsigned hi=128) {
+        return pc::compile(s.data(),byte_source({0,hi,true},true));
+    };
+    const auto m=compile(setup);
+    require(m.framebuffer_coverage() && m.interlock_source_over(),"mixed RGB24 GEQUAL admission");
+    for(unsigned a:{0u,63u,64u,65u,128u})for(unsigned z:{6u,7u,8u}) {
+        const Pixel initial{{12,76,108,31},7};
+        const Color source{148,204,236,a};
+        auto expected=initial;
+        if(z>=initial.depth) {
+            for(unsigned c=0;c<3;++c)
+                expected.color[c]=(source[c]*a+initial.color[c]*(128-a)+64)/128;
+            if(a>=64)expected.depth=z;
+        }
+        const auto actual=draw(m,initial,source,z);
+        require(actual.color==expected.color && actual.depth==expected.depth,"ordered RGB24 blend and depth gate");
+    }
+    setup[Raster::test_blend_sample_modes]|=1u<<8;
+    require(!compile(setup).interlock_source_over(),"strict depth cannot use the GEQUAL shortcut");
+    require(!compile(material(0x44,2)).framebuffer_coverage(),"depth-only failure is not framebuffer coverage");
+    require(!compile(material(0x44,1,5,0)).framebuffer_coverage(),"raw alpha writes require the general plan");
+    require(!compile(material(),255).hardware(),"overbright alpha requires the destination effect");
+}
 void expect(Pixel actual,Color color,unsigned depth,const char *message) {
     require(actual.color==color && actual.depth==depth,message);
 }
@@ -589,6 +615,7 @@ void rejected_depth_does_not_read_color() {
 }
 }
 int main() {
+    ordered_rgb_depth();
     mixed_coverage_changes_only_authored_channels();
     rejected_depth_does_not_read_color();
     sparse_snapshot_damage();

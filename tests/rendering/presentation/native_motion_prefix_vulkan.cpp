@@ -50,7 +50,7 @@ std::unordered_map<At1VkRenderPipeline,bool> unlit_triangle_programs;
 std::array<unsigned,2> unlit_triangle_draws{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines,stock_unlit_pipelines;
-unsigned stock_unlit_draws{},repeat_modulate_draws{},covered_repeat_draws{};
+unsigned interlock_coverage_draws{},interlock_repeat_draws{},stock_unlit_draws{},repeat_modulate_draws{},covered_repeat_draws{};
 std::unordered_set<At1VkRenderPipeline> covered_repeat_pipelines;
 std::unordered_set<At1VkRenderPipeline> repeat_modulate_pipelines,paired_repeat_programs;
 std::unordered_map<At1VkRenderPipeline,unsigned> paired_repeat_modes;
@@ -629,12 +629,16 @@ static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     const bool sprite=state->pipeline==gpu.sprite_ordered_pipeline;
     sprite_interlock_draws+=sprite;
     const bool field_feedback=state->pipeline==gpu.field_feedback_ordered || state->pipeline==gpu.field_feedback_stock;
-    interlock_storage_draws+=sprite || state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
+    const bool repeat_coverage=state->pipeline==gpu.unlit_coverage_repeat;
+    const bool coverage=repeat_coverage || state->pipeline==gpu.unlit_coverage_interlock;
+    interlock_storage_draws+=coverage || sprite || state->pipeline==gpu.field_ordered || field_color || (!gpu.map_ordered_local &&
         (field_feedback || state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.map_ordered_stock ||
          state->pipeline==gpu.unlit_ordered_pipeline || state->pipeline==gpu.unlit_ordered_stock));
     if (!measure_world)return;
     drew_field_full_feedback|=field_feedback;
-    stock_unlit_draws+=stock_unlit_pipelines.contains(state->pipeline);
+    interlock_coverage_draws+=coverage;
+    interlock_repeat_draws+=repeat_coverage;
+    stock_unlit_draws+=coverage || stock_unlit_pipelines.contains(state->pipeline);
     covered_repeat_draws+=covered_repeat_pipelines.contains(state->pipeline);
     repeat_modulate_draws+=repeat_modulate_pipelines.contains(state->pipeline);
     if (check_unlit_triangles) {
@@ -724,7 +728,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world" || name=="native HiP ordered feedback" ||
-            name=="native World ordered feedback" || name=="native interlock depth publication";
+            name=="native World ordered feedback" || name=="native World ordered coverage" ||
+            name=="native interlock depth publication";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve" ||
             name=="native ordered field fold" || name=="native ordered field";
         world_feedback_gathers+=name=="native World feedback gather";

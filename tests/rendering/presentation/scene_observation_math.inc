@@ -47,7 +47,7 @@ std::shared_ptr<const scene_source::WorldAnimation> skeleton(unsigned actor) {
 }
 
 struct Fixture {
-    enum class Kind {held,curves,skin};
+    enum class Kind {held,camera_only,curves,skin};
     struct Evidence {
         OwnedScene::WorldSamples painted;
         std::vector<scene_source::WorldSample> values;
@@ -64,6 +64,7 @@ struct Fixture {
             auto program=std::make_shared<scene_source::WorldModelState>();
             program->program=3;program->camera=scene_camera::multiply(camera(true).projection,camera(true).view);
             program->normal=identity;program->color={1,1,1,1};
+            if(kind==Kind::camera_only)program->color[2]=float(actor+1);
             if(pose) {
                 auto skin=std::make_shared<scene_source::WorldSkin>();
                 for(unsigned j=0;j<skin->joints.size();++j)skin->joints[j]={pose,28+j,identity,ending};
@@ -81,7 +82,12 @@ struct Fixture {
                 draw.program=program;draw.source.camera=camera(true);draw.space=scene_source::WorldSpace::world;
                 draw.model=identity;draw.model[3][0]=float(part)*.25f;
                 draw.billboard={identity[0],identity[1],identity[2]};
-                if(kind!=Kind::held) {
+                if(kind==Kind::camera_only) {
+                    draw.geometry=std::make_shared<scene_source::WorldGeometry>();
+                    visual_state::ObjectOwner local;
+                    draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+                        ending,local.publish(draw,beginning),{},view});
+                } else if(kind!=Kind::held) {
                     visual_state::ObjectOwner local;
                     auto from=draw,to=draw;
                     to.model=hip::compose_joint({{float(part)*.25f,1,0,1},{.2f,.15f,.1f,0},{1.1f,1,1,0}},
@@ -242,9 +248,35 @@ void repeated_timestamp() {
     need(next.world(0,true,false).sample().pose.model[3][0]==9.f,"new output reacquires the same-time revision");
 }
 
+void shared_camera_coefficients() {
+    Fixture fixture(Fixture::Kind::camera_only,2,3);
+    for(unsigned phase=0;phase<sample_times.size();++phase) {
+        OwnedScene::Execution execution(fixture.scene,sample_times[phase]);
+        const auto &expected=fixture.expected[phase].models;
+        const auto &first=execution.world(0,true,false);
+        const auto &scratch=execution.model(first);
+        const auto digest=execution.world_visual_key(first,scratch);
+        need(scratch==expected[0],"consume-only camera coefficient");
+        const auto &saved=execution.model(execution.world(1));
+        need(&saved!=&scratch && &execution.model(execution.world(2))==&saved,
+             "borrow immutable camera coefficients only from stable storage");
+        const auto &next=execution.world(3,true,false);
+        const auto &changed=execution.model(next);
+        need(execution.world_visual_key(next,changed)==execution.world_visual_key(next,expected[3]),
+             "replacing transient coefficients also replaces their content key");
+        const auto &again=execution.world(0);
+        need(execution.world_visual_key(again,execution.model(again))==digest,
+             "retained and consume-only keys agree");
+        need(saved==expected[1] && execution.work().model_evaluations==4,
+             "the next program cannot overwrite a retained camera product");
+    }
+}
+
 void run() {
+    shared_camera_coefficients();
     repeated_timestamp();
     for(const auto [kind,label]:std::array{std::pair{Fixture::Kind::held,"held"},
+            std::pair{Fixture::Kind::camera_only,"camera"},
             std::pair{Fixture::Kind::curves,"curves"},std::pair{Fixture::Kind::skin,"skin"}}) {
         Fixture fixture(kind);verify(fixture);benchmark(fixture,label);
     }

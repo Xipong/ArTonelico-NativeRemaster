@@ -1,6 +1,5 @@
 #pragma once
 
-#include <map>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -11,13 +10,13 @@ namespace ps2::renderer::gpu::hw {
 // can share a GPU mesh. The identity index only references cache-owned leases:
 // a captured frame may keep the mesh alive after its last key has retired,
 // but that must not resurrect it as a newly published resource.
-template<class Key, class Geometry, class Mesh>
+template<class Key, class Geometry, class Mesh, class Hash = std::hash<Key>>
 class WorldMeshCache {
     struct Lease {
         std::shared_ptr<const Geometry> geometry;
         std::shared_ptr<const Mesh> mesh;
     };
-    std::map<Key, std::shared_ptr<Lease>> entries_;
+    std::unordered_map<Key, std::shared_ptr<Lease>, Hash> entries_;
     std::unordered_map<const Geometry *, std::weak_ptr<Lease>> by_geometry_;
 
     void release(const std::shared_ptr<Lease> &lease) {

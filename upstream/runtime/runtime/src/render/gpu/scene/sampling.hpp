@@ -99,10 +99,14 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         SampledModelCamera model_camera;
         WorldValue transient;
         WorldModelUniform transient_model;
+        const scene_source::WorldModelState *last_program{};
+        const WorldModelUniform *last_model{};
+        std::optional<std::uint64_t> last_model_key;
         void clear() noexcept {
             if(!++observation) {world_indices.clear();observation=1;}
             worlds.clear();models.clear();
             model_camera={};transient.clear();
+            last_program=nullptr;last_model=nullptr;last_model_key.reset();
         }
         std::size_t capacity_bytes() const noexcept {
             return world_indices.capacity()*sizeof(Index)+worlds.capacity()*sizeof(WorldValue)+
@@ -117,6 +121,7 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
     ~Execution() override;
     const WorldValue &world(std::size_t action,bool sample_pose=true,bool retain=true) const;
     const WorldModelUniform &model(const WorldValue &) const;
+    std::uint64_t world_visual_key(const WorldValue &,const WorldModelUniform &) const noexcept;
     const EffectValue &effect(const std::shared_ptr<const screen_source::EffectGeometry> &) const;
     std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(
         const ::at1::vulkan_scene::VisualScene &,const ::at1::vulkan_scene::VisualTarget &) const override;
@@ -221,12 +226,6 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     if(auto observed=physical_world_observation(execution,action,target,room_outside))return observed->retain(prior);
     return {};
 }
-
-// The display content key describes numeric inputs only. Feed one packed
-// record to the existing bulk digest; source pointers, optional storage and
-// padding from the C++ WorldDraw never enter the identity.
-std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sample,
-        const WorldModelUniform *program) noexcept;
 
 // A discrete scene often repaints the same room before its actors and HUD.
 // A capture owns the exact three attachment planes at the prefix boundary.

@@ -191,6 +191,17 @@ struct Material {
     unsigned pass_count{};
     constexpr bool operator==(const Material &) const = default;
     constexpr bool hardware() const { return effect==Effect::none; }
+    // FB_ONLY writes identical RGB on both outcomes. The accepted fragments
+    // alone replace depth, in primitive order.
+    constexpr bool framebuffer_coverage() const {
+        return pass_count==2 && depth!=DepthCompare::always &&
+            passes[0]==CoveragePass{Gate::passed,7,true} && passes[1]==CoveragePass{Gate::failed,7,false};
+    }
+    constexpr bool interlock_source_over() const {
+        return depth==DepthCompare::greater_equal && intent==Intent::source_over && source_weight &&
+            source==Factor::one && destination==Factor::inverse_source_alpha &&
+            operation==Operation::add && premultiply==Premultiply::weight;
+    }
     constexpr bool uses_depth() const {
         if (depth!=DepthCompare::always) return true;
         for (unsigned i=0;i<pass_count;++i) if (passes[i].depth_write) return true;

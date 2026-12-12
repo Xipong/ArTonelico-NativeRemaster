@@ -918,6 +918,19 @@ void indirect_sections_pixels(unsigned instances) {
         direct.source.source.camera.view[3][0]=camera;
         queue(direct);expected.push_back(cutout);
     }
+    // The pixel oracle below checks the final planes. Also catch a lost or
+    // duplicated draw hidden by a later opaque layer, including across runs.
+    const auto inspect=[](const auto &op) -> std::size_t {
+        if (!op.world) return 0;
+        if constexpr (requires { op.world_count; }) {
+            need(op.world_count && op.world_count<=32,"bounded World source run");
+            return op.world_count;
+        }
+        return 1; // comparison fixture built against individual source ops
+    };
+    std::size_t draws=0;
+    for(const auto &op:LV.ops)draws+=inspect(op);
+    need(draws==expected.size(),"retain every source layer across command boundaries");
     const auto encoder=encode();
     oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),expected,PSMCT24,
         "late direct coverage and indirect geometry preserve authored order and depth",3);
@@ -1028,7 +1041,7 @@ Pixels cold_and_repeated_world(Record record) {
 
 void stock_model_address_pixels(bool ordered=false) {
     const unsigned format=ordered ? PSMCT24 : PSMCT32,depth_format=ordered ? PSMZ16 : PSMZ24;
-    if (ordered && !g_gpu.covered_field_module) return;
+    if (ordered && !g_gpu.covered_field_module && !g_gpu.unlit_coverage_interlock) return;
     initialize(format,width,height,depth_format);
     // Program 8 with zero UV scroll and finite integral ST has the same
     // vertices as program 6. It exercises the general model and stock sampler.
@@ -1078,11 +1091,19 @@ void stock_model_address_pixels(bool ordered=false) {
                     publish(layer);
                 }
                 const auto shared_before=paired_repeat_draws[1],prepared_before=prepared_vertex_draws[1];
+                const auto interlock_before=interlock_coverage_draws,repeat_interlock_before=interlock_repeat_draws;
                 const auto before=stock_unlit_draws,covered_before=covered_field_draws,repeat_before=covered_repeat_draws;
                 queue(item);measure_world=true;
                 const auto encoder=encode(!fractional);
                 measure_world=false;
-                if (ordered) {
+                if (ordered && g_gpu.unlit_coverage_interlock) {
+                    const bool eligible=id==6 && !(mu&1u) && !fractional;
+                    need(interlock_coverage_draws-interlock_before==unsigned(eligible),
+                         "one interlocked RGB draw for stock GEQUAL, with strict and fractional fallback");
+                    if(g_gpu.unlit_coverage_repeat)
+                        need(interlock_repeat_draws-repeat_interlock_before==unsigned(eligible && !mu && !mv),
+                             "only exact repeat on both axes uses specialized interlock coverage");
+                } else if (ordered) {
                     need(covered_field_draws!=covered_before,"ordered alpha coverage executed on Vulkan");
                     if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
                         need((paired_repeat_draws[1]!=shared_before)==(id==6 && !mu && !mv && !fractional),
@@ -1094,7 +1115,7 @@ void stock_model_address_pixels(bool ordered=false) {
                     need((covered_repeat_draws!=repeat_before)==(id==6 && !mu && !mv),
                         "repeat coverage selects the exact unlit model and texture address family");
                 }
-                if (ordered || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
+                if ((ordered && g_gpu.covered_field_module) || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
                     "the two model programs executed their distinct stock fragment paths");
                 return read_exact_planes(encoder,*SC.target().gen);
             });
@@ -2392,13 +2413,27 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
                 if (pause_device) {
                     using Clock=std::chrono::steady_clock;
                     need(hw::scene_plan_until(~0u,{},Clock::time_point::max()),"plan map source tape");
-                    unsigned logical_steps=0;
+                    // Count distinct map meshes, excluding the unrelated
+                    // draw inserted between them and any non-World work.
+                    std::array<bool,4> logical{};
+                    const auto observe=[&](const auto &node) {
+                        const auto id=node->source.object.instance;
+                        if (id<first_source.instance || id-first_source.instance>=meshes) return;
+                        auto &seen=logical.at(id-first_source.instance);
+                        need(!seen,"do not consume a retained map mesh twice");
+                        seen=true;
+                    };
+                    const auto visit=[&](const auto &op) {
+                        if (!op.world) return;
+                        if constexpr (requires { op.for_each_world(observe); }) op.for_each_world(observe);
+                        else observe(op.world);
+                    };
                     while (hw::scene_pending()) {
                         const auto before=LV.cursor;
                         if (hw::scene_has_logical_prefix()) {
                             hw::scene_encode(nullptr,~0u);
                             need(!hw::scene_encoded_work(),"retained map prefix does not record device work");
-                            logical_steps+=LV.cursor-before;
+                            for(auto i=before;i<LV.cursor;++i)visit(LV.ops[i]);
                         } else {
                             need(!hw::scene_encode(nullptr,~0u) && LV.cursor==before,
                                 "physical map readers wait at the ordered frontier");
@@ -2406,7 +2441,8 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
                         }
                         need(LV.cursor>before,"advance map FIFO without reapplying any operation");
                     }
-                    need(logical_steps>=meshes-1,"consume retained map meshes while device recording is unavailable");
+                    need(std::count(logical.begin(),logical.end(),true)>=int(meshes)-1,
+                         "consume retained map meshes while device recording is unavailable");
                 } else hw::scene_encode(enc,~0u);
                 measure_world=false;
                 if (mixed) {
@@ -2767,13 +2803,57 @@ void overlapping_coverage_pixels() {
     std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
 }
 
+// A map span crosses both storage and attachment depth. An ordinary
+// writer must occlude the next ordered layer, while a read-only overlay
+// must preserve both planes even if it is nearer than that layer.
+void interlock_map_span_pixels() {
+    if(!g_gpu.map_interlock_mrt || !g_gpu.unlit_coverage_interlock ||
+       !g_gpu.pc_dual_source || !g_gpu.world_indirect)return;
+    const auto run=[](unsigned program) {
+        initialize(PSMCT24,width,height,PSMZ16);
+        const auto before=opaque_repeat_attachment_draws;
+        const auto ordered=interlock_coverage_draws;
+        for(unsigned i=0;i<4;++i) {
+            Layer layer;
+            const bool coverage=i==0 || i==3;
+            layer.z=std::array{100.f,180.f,250.f,150.f}[i];
+            layer.zwrite=i!=2;
+            if(i==1)layer.w*=.5f;
+            if(coverage) {
+                layer.blend=Blend::over;layer.alpha_test=true;layer.alpha_fail=1;
+            }
+            auto item=recipe(layer,PSMCT24,0x71a0+i,PSMZ16);
+            item.source.program=fixture_model(program);
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            for(auto &v:mesh->vertices)
+                v.extra={float(80+8*i),64,33,coverage && v.uv[1]==0.f ? 32.f : 96.f};
+            item.source.geometry=mesh;
+            queue(item);
+        }
+        measure_world=true;
+        const auto enc=encode();
+        measure_world=false;
+        if(program==6) {
+            need(interlock_coverage_draws==ordered+2,"ordered layers bracket native map surfaces");
+            need(opaque_repeat_attachment_draws[3]>before[3] && opaque_repeat_attachment_draws[0]>before[0],
+                 "native map writer and read-only overlay keep paired depth");
+            need(!SC.target().gen->depth_owner->integer_pending(),"no stale raw Z after the ordered span");
+        }
+        return read_exact_planes(enc,*SC.target().gen);
+    };
+    const auto reference=run(8),actual=run(6);
+    need(same_planes(reference,actual),"interleaved map materials preserve RGBA8 and both depth planes");
+    need(std::ranges::count(actual.exact,180u)>0 && std::ranges::count(actual.exact,150u)>0 &&
+         std::ranges::count(actual.exact,250u)==0,"foreground occludes, overlay preserves depth");
+}
+
 void disjoint_model_coverage_pixels() {
     constexpr std::array<float,9> positions{5,5,14,24,34,44,54,24,24};
-    const auto run=[&](unsigned format,bool joined,unsigned depth_format) {
+    const auto run=[&](unsigned format,bool joined,unsigned depth_format,unsigned compare=3) {
         initialize(format,width,height,depth_format);
         Layer material;
         material.blend=Blend::over;material.alpha_test=true;material.alpha_fail=1;
-        material.compare=3;material.w=6;material.h=14;
+        material.compare=compare;material.w=6;material.h=14;
         auto item=recipe(material,format,0x514f,depth_format);
         auto program=fixture_model(6);
         item.source.program=program;
@@ -2817,6 +2897,13 @@ void disjoint_model_coverage_pixels() {
         need(draws<positions.size()+1 && fragmented_draws==positions.size()*2,
              "disjoint model coverage reduces draws relative to alternating both outcomes per triangle");
         need(same_planes(joined,reference),"disjoint model spans and overlapping tails keep ordered RGBA, R32, and D32");
+    }
+    if(g_gpu.unlit_coverage_interlock) {
+        const auto reference=run(PSMCT24,false,PSMZ16,2);
+        const auto before=interlock_coverage_draws;
+        const auto joined=run(PSMCT24,true,PSMZ16,2);
+        need(interlock_coverage_draws==before+1 && same_planes(reference.first,joined.first),
+             "one interlocked mesh preserves overlapping RGB and both depth planes in submission order");
     }
     std::puts("PASS disjoint model coverage keeps ordered RGBA8/R32/D32 and reduces draw calls.");
 }
@@ -4328,6 +4415,7 @@ void pixels() {
     point_mask_pixels();
     overlapping_coverage_pixels();
     disjoint_model_coverage_pixels();
+    interlock_map_span_pixels();
     additive_depth_only_rejection();
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();

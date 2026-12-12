@@ -1221,7 +1221,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
             if(content_known) {
                 content.add(action.index());
-                content.add(world_visual_key(node,sample,sample.program ? &program : nullptr));
+                content.add(execution->world_visual_key(observed,program));
             }
             camera.observe(sample.camera,projection);
             if (world_prefix.restore && i<world_prefix.key->end()) {

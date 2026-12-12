@@ -708,8 +708,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     assert(scene_source::valid(object));
     const auto *setup=draw.setup.data();
     const decltype(LV.world_states)::key_type instance_key{object.lifetime,object.instance};
-    const auto previous=LV.world_states.lower_bound(instance_key);
-    const bool known=previous!=LV.world_states.end() && previous->first==instance_key;
+    const auto previous=LV.world_states.find(instance_key);
+    const bool known=previous!=LV.world_states.end();
     const auto &material_setup=draw.setup; // Attachment identity is separate from the source program.
     const bool known_setup=known && previous->second.material &&
         previous->second.material_setup==material_setup;
@@ -755,7 +755,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
-    auto &parameters=(known ? previous : LV.world_states.try_emplace(previous,instance_key))->second;
+    auto &parameters=(known ? previous : LV.world_states.try_emplace(instance_key).first)->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
         if(!parameters.material)return false;
@@ -970,17 +970,13 @@ void scene_world_draw(SceneWorldDraw draw) {
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;
     instance->scissor=scissor;
-    auto &op=push_op(LOp::World,SC.target().gen.get());
-    op.world=instance;
-    op.surface_layout.color=access.color; op.surface_layout.depth=access.depth;
+    auto &target_gen=*SC.target().gen;
+    append_world(target_gen,authored_scene::layout.load(std::memory_order_acquire),instance);
     publish_depth_write(access.depth);
-    if (access.color) pointer_color_write(*op.g,object.frame);
-    op.motion_marked=op.motion_owner_written=true;
-    op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
-    op.g->last_motion_op=LV.ops.size();
+    if (access.color) pointer_color_write(target_gen,object.frame);
     if (access.color && (object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
         object.source.version==scene_source::qmap_version)
-        op.g->encounter_field=object.source.camera.generation;
+        target_gen.encounter_field=object.source.camera.generation;
     instance->source=std::move(draw);
     SC.target().triangles+=mesh->count/3;
 }

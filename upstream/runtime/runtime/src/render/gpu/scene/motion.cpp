@@ -28,6 +28,38 @@ LOp &push_op(LOp::Kind kind, Gen *g) {
     return o;
 }
 
+// Preserve each draw and its order, but carry the common attachment and
+// motion dependency once per bounded run. Never extend a planned prefix.
+void append_world(Gen &target,std::uint64_t layout,std::shared_ptr<WorldInstance> instance) {
+    constexpr std::size_t max_run=32;
+    const auto joins=[&] {
+        if (LV.ops.size()<=LV.planned_clears) return false;
+        const auto &last=LV.ops.back();
+        if (last.kind!=LOp::World || last.world_count>=max_run || last.g!=&target ||
+            last.after!=LV.at || last.motion_epoch!=LV.motion_epoch || last.picture_layout!=layout ||
+            last.surface_layout!=target.surface_layout) return false;
+        // Only the first draw may need a physical seed. Keep it separate
+        // so the remaining logical prefix can run without an encoder even
+        // when the device slice expires immediately after that seed.
+        if (last.world_count>1) return true;
+        if (LV.ops.size()<2) return false;
+        const auto &prior=LV.ops[LV.ops.size()-2];
+        return prior.kind==LOp::World && prior.g==&target && prior.after==last.after &&
+            prior.motion_epoch==last.motion_epoch && prior.picture_layout==layout;
+    };
+    if (joins()) {
+        LV.world_draws.emplace_back(std::move(LV.ops.back().world));
+    } else {
+        auto &op=push_op(LOp::World,&target);
+        op.world_first=LV.world_draws.size();
+        op.motion_marked=op.motion_owner_written=true;
+        op.picture_layout=layout;
+    }
+    LV.ops.back().world=std::move(instance);
+    ++LV.ops.back().world_count;
+    target.last_motion_op=LV.ops.size();
+}
+
 } // namespace live
 
 void scene_visual_reset() noexcept {
@@ -67,7 +99,10 @@ bool motion_write(const LOp &op,bool depth) noexcept {
     if (g.motion && (g.motion->continuity!=op.motion_epoch || g.motion->depth_revision!=revision)) {
         g.motion.reset();
     }
-    if (depth && revision<UINT64_MAX) ++revision;
+    if (depth) {
+        const auto writes=op.kind==LOp::World ? op.world_count : 1;
+        revision+=std::min<std::uint64_t>(writes,UINT64_MAX-revision);
+    }
     if (revision==UINT64_MAX) {
         g.motion.reset();
         return false;

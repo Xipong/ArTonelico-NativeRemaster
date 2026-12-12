@@ -332,8 +332,9 @@ void start_render_thread() {
     renderer::queue::render().start(4096, true);
 }
 
-std::uint64_t pending_source_pictures() noexcept {
-    return renderer::queue::render().pending_pictures();
+SourceQueueProgress source_queue_progress() noexcept {
+    const auto &ring=renderer::queue::render();
+    return {ring.pending_pictures(),ring.consumed_pictures()};
 }
 
 void report_render_statistics() {
