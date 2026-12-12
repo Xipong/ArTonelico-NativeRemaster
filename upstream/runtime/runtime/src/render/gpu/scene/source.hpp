@@ -21,8 +21,9 @@ inline std::shared_ptr<OwnedScene> acquire_composition() {
 
 void motion_begin_native(Gen &g,const LOp &draw);
 
-void copy_seed_plane(At1VkEncoder enc,At1VkTexture src,At1VkTexture dst,At1VkExtent3D extent,
-                     At1VkTextureAspect aspect=At1VkTextureAspect_All,At1VkOrigin3D source={},At1VkOrigin3D destination={});
+// A scalar depth seed may initialize either representation independently.
+bool clear_depth_planes(At1VkEncoder,At1VkTexture raw,At1VkTexture floating,std::uint32_t value,
+                        scene_snapshot_batch::Rect area={},At1VkStringView label=AT1_VK_STRING_VIEW_INIT);
 
 // A snapshot is one dependency on the attachment tuple. Optional planes
 // are selected by the seed's storage contract, never by the driver.

@@ -151,6 +151,28 @@ SceneForkBarrier scene_fork_barrier(const LOp *op,std::uint32_t upto,const Gen &
     return Barrier::other;
 }
 
+bool clear_depth_planes(At1VkEncoder encoder,At1VkTexture raw,At1VkTexture floating,std::uint32_t value,
+                        scene_snapshot_batch::Rect area,At1VkStringView label) {
+    if (!raw && !floating)return true;
+    auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    exact.view=raw;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
+    exact.clearValue.r=double(value);
+    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    depth.view=floating;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
+    depth.depthClearValue=float(value)/16777216.f;
+    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.label=label;
+    desc.colorAttachmentCount=raw ? 1 : 0;
+    desc.colorAttachments=raw ? &exact : nullptr;
+    desc.depthStencilAttachment=floating ? &depth : nullptr;
+    desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
+    desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
+    const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
+    if (!pass)return false;
+    at1VkRenderPassEnd(pass);
+    return true;
+}
+
 bool SceneDepth::allocate_integer(unsigned width,unsigned height,std::uint64_t trace_source,At1VkEncoder encoder) {
     if(integer) {
         if(encoder)integer_initialization.use(encoder);
@@ -202,14 +224,8 @@ void SceneDepth::materialize_integer(At1VkEncoder encoder,unsigned width,unsigne
     }
     try {
         if(deferred_integer_clear && !(full_raster_read && authority==DepthAuthority::raster)) {
-            auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-            raw.view=integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
-            raw.clearValue.r=double(*deferred_integer_clear);
-            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            desc.colorAttachmentCount=1;desc.colorAttachments=&raw;
-            const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
-            if(!pass)throw std::runtime_error("Cannot initialize demanded integer depth");
-            at1VkRenderPassEnd(pass);
+            if(!clear_depth_planes(encoder,integer,nullptr,*deferred_integer_clear))
+                throw std::runtime_error("Cannot initialize demanded integer depth");
             deferred_integer_clear.reset();
         } else {
             // A D32-only import has no separately retained raw baseline. A

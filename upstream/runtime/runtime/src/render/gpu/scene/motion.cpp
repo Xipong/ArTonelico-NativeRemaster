@@ -104,16 +104,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->clear=rgba;
 }
 
-void copy_seed_plane(At1VkEncoder enc,At1VkTexture src,At1VkTexture dst,At1VkExtent3D extent,
-                     At1VkTextureAspect aspect,At1VkOrigin3D source,At1VkOrigin3D destination) {
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-    from.texture=src;to.texture=dst;from.aspect=to.aspect=aspect;
-    from.origin=source;to.origin=destination;
-    LV.encoded_work=true;
-    at1VkEncoderCopyTextureToTexture(enc,&from,&to,&extent);
-}
-
-void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
+static void copy_planes(At1VkEncoder encoder,At1VkExtent3D extent,
         std::array<SeedCopyPlane,3> planes,At1VkOrigin3D source,At1VkOrigin3D destination) {
     At1VkTexelCopyTextureInfo from[3]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,
         AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
@@ -130,27 +121,22 @@ void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
         ++count;
     }
     if (!count)throw std::logic_error("Empty scene attachment copy");
-    LV.encoded_work=true;
     if (count==3)at1VkEncoderCopyTextureTriple(encoder,from,to,&extent);
     else if (count==2)at1VkEncoderCopyTexturePair(encoder,from,to,&extent);
     else at1VkEncoderCopyTextureToTexture(encoder,from,to,&extent);
 }
 
+void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
+        std::array<SeedCopyPlane,3> planes,At1VkOrigin3D source,At1VkOrigin3D destination) {
+    LV.encoded_work=true;
+    copy_planes(encoder,extent,planes,source,destination);
+}
+
 void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
                        At1VkTexture first,At1VkTexture first_snapshot,
                        At1VkTexture second,At1VkTexture second_snapshot) {
-    At1VkTexelCopyTextureInfo from[2]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
-    At1VkTexelCopyTextureInfo to[2]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
-    from[0].texture=first;to[0].texture=first_snapshot;
-    from[0].origin=to[0].origin={box.x,box.y,0};
-    const At1VkExtent3D extent{box.w,box.h,1};
-    if (second) {
-        from[1].texture=second;to[1].texture=second_snapshot;
-        from[1].origin=to[1].origin=from[0].origin;
-        at1VkEncoderCopyTexturePair(encoder,from,to,&extent);
-    } else {
-        at1VkEncoderCopyTextureToTexture(encoder,from,to,&extent);
-    }
+    const At1VkOrigin3D origin{box.x,box.y,0};
+    copy_planes(encoder,{box.w,box.h,1},{{{first,first_snapshot},{second,second_snapshot}}},origin,origin);
 }
 
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {

@@ -1420,7 +1420,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             bank->defer_visual(scene);
             clip->evaluations=0;
             encoder=at1VkBeginEncoding(g_device);
-            paint_source_bank(encoder,*bank,true);
+            materialize_visual_surface(encoder,*bank,true);
             need(clip->evaluations==1,
                  "failed source restore and physical replay share one animation observation");
             expect_pixels(read(encoder,*bank),expected_pose(source.tint,shift),

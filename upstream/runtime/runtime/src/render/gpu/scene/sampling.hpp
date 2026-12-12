@@ -543,18 +543,6 @@ inline bool has_clear_only(const Gen &surface) {
     return surface.depth_owner && surface.visual_dirty && scene && !scene->seed && scene->actions.empty();
 }
 
-// The submitted slot owns color and D32. When the source also needs depth,
-// its R32 must still belong to that same replay recording.
-
-void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed,bool depth_requested=false,
-                       const OwnedScene::Execution *prepared=nullptr,bool allow_restore=true);
-
-// Color and Z have independent pending recipes. A color reader may share
-// a necessary replay with its current Z owner, but not with older banks.
-void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed);
-
-void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth);
-
 } // namespace live
 
 } // namespace ps2::renderer::gpu::hw
