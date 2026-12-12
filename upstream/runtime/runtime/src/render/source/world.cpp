@@ -964,11 +964,8 @@ Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadl
     });
     if(marker==retained_batch_marker)return deliver(world_operand<QueuedRetainedBatch>(ring,stamp),[&](QueuedRetainedBatch &item,bool raster) {
         const auto visual=item.visual.resolve(item.camera);
-        const auto &draws=item.batch->draws();
-        // The retained author row stays immutable. Make its mutable source
-        // value once and transfer it through admission without another copy.
-        return batch(item,draws.size(),[&](auto i) {
-            draw_world(scene_source::WorldDraw(*draws[i]),raster,&item.camera,item.frame,visual);
+        return batch(item,item.batch->draws().size(),[&](auto i) {
+            draw_retained_world(*item.batch,i,raster,item.camera,item.frame,visual);
         });
     });
     if(auto *world=ring.front_operand_if<WorldDrawSubmission>())return deliver(*world,[&](WorldDrawSubmission &item,bool raster) {
