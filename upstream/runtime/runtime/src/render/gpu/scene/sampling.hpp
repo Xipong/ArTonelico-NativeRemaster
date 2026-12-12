@@ -45,21 +45,20 @@ struct SampledCamera {
 // Values are addressed by the immutable action ordinal; they borrow resources
 // from this scene and own only a selected pose/camera and sampled coefficients.
 struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
-    static constexpr auto absent=std::numeric_limits<std::size_t>::max();
     struct WorldValue : World::Selection {
         std::variant<std::monostate,scene_source::Camera,scene_source::WorldSample> value;
         // The evaluator writes directly into value. Every later consumer
         // borrows this one view, including the final consume-only suffix.
         std::optional<SampledWorld> sampled;
-        mutable std::size_t model{absent};
+        mutable const WorldModelUniform *model{};
         bool source_program{};
         WorldValue()=default;
-        WorldValue(WorldValue &&) noexcept;
+        WorldValue(WorldValue &&)=delete; // sampled borrows its owner in a stable page
         WorldValue(const WorldValue &)=delete;
         WorldValue &operator=(const WorldValue &)=delete;
         void clear() noexcept {
             sampled.reset();value.emplace<std::monostate>();
-            node=author=nullptr;model=absent;source_program=false;
+            node=author=nullptr;model=nullptr;source_program=false;
         }
         const SampledWorld &sample() const;
     };
@@ -77,8 +76,6 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         std::vector<std::unique_ptr<std::array<Value,page_size>>> pages_;
         std::size_t size_{};
     public:
-        bool empty() const noexcept {return !size_;}
-        std::size_t size() const noexcept {return size_;}
         std::size_t capacity() const noexcept {return pages_.size()*page_size;}
         Value &operator[](std::size_t index) const noexcept {
             return (*pages_[index/page_size])[index%page_size];
@@ -87,7 +84,6 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
             if(size_==capacity())pages_.push_back(std::make_unique<std::array<Value,page_size>>());
             return (*this)[size_++];
         }
-        void push_back(Value value) {emplace_back()=std::move(value);}
         void clear() noexcept {
             if constexpr(std::is_same_v<Value,WorldValue>)
                 for(std::size_t i=0;i<size_;++i)(*this)[i].clear();
@@ -95,7 +91,7 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         }
     };
     struct Storage {
-        struct Index {std::size_t observation{},value{};};
+        struct Index {std::size_t observation{};WorldValue *value{};};
         std::vector<Index> world_indices;
         std::size_t observation{1};
         SampleValues<WorldValue> worlds;

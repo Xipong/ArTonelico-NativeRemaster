@@ -13,8 +13,7 @@ thread_local std::array<std::unique_ptr<visual_state::SceneSampler>,2> sample_sa
 // Select immutable authors before asking for numerical storage. A held
 // author needs no local pose, while a live evaluation is born in its final
 // owner instead of being copied out of a recorder-wide scratch object.
-SampledWorld sample_world_into(OwnedScene::World::Selection selected,
-        std::int64_t time,bool physical,auto &&pose_destination,auto &&camera_destination) {
+SampledWorld sample_world_into(OwnedScene::Execution::WorldValue &selected,std::int64_t time,bool physical) {
     const auto &node=*selected.node;
     auto &preparation=node.preparation(physical);
     const auto &source=node.source.object;
@@ -26,7 +25,7 @@ SampledWorld sample_world_into(OwnedScene::World::Selection selected,
     if(selected.author==&node && preparation.held_local.value_or(false)) {
         const scene_source::Camera *view=&source.source.camera;
         for(const auto *state:{source.visual.get(),source.placement_visual.get()})if(state) {
-            auto &camera=camera_destination();
+            auto &camera=selected.value.emplace<scene_source::Camera>();
             if(visual_state::evaluate_camera(camera,*state,time)) {view=&camera;break;}
         }
         return {source,source,*view};
@@ -39,7 +38,7 @@ SampledWorld sample_world_into(OwnedScene::World::Selection selected,
     // the current numerical author while the instance keeps its resources.
     const auto &author=discrete_part ? source : current;
     const auto *parent=discrete_part ? &current : nullptr;
-    auto &pose=pose_destination(author,discrete_part ? current.source.camera : author.source.camera);
+    auto &pose=selected.value.emplace<scene_source::WorldSample>(author,discrete_part ? current.source.camera : author.source.camera);
     visual_state::evaluate_into(pose,author,{0,time},parent);
     SampledWorld result(author,pose,pose.camera,&pose,parent);
     if(bool(result.program)!=bool(source.program) ||
@@ -99,22 +98,6 @@ OwnedScene::Execution::Execution(const OwnedScene &owner,std::int64_t time,bool 
     sampler->cameras.bind_recording(scene.camera_sources,time);
 }
 
-OwnedScene::Execution::WorldValue::WorldValue(WorldValue &&other) noexcept
-    :World::Selection(other),value(std::move(other.value)),model(other.model),source_program(other.source_program) {
-    // Paged execution storage keeps live addresses stable. Still keep the
-    // owner movable: its view must follow an explicitly transferred payload.
-    if(other.sampled) {
-        const auto &before=*other.sampled;
-        const auto *evaluated=std::get_if<scene_source::WorldSample>(&value);
-        const auto *old_camera=std::get_if<scene_source::Camera>(&other.value);
-        const auto &camera=evaluated ? evaluated->camera :
-            old_camera==&before.camera ? std::get<scene_source::Camera>(value) : before.camera;
-        sampled.emplace(before.author,evaluated ? *evaluated : before.pose,camera,evaluated);
-        sampled->program=before.program;sampled->camera_driven=before.camera_driven;
-    }
-    other.clear();
-}
-
 const SampledWorld &OwnedScene::Execution::WorldValue::sample() const {
     if(!sampled)throw std::logic_error("Sampling an unobserved World action");
     return *sampled;
@@ -124,14 +107,13 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
     if(sample_pose)++sampled_work.world_requests;
     auto &work=workspace();
     const auto &world=std::get<World>(scene.actions[action]);
-    const auto index=action<work.world_indices.size() && work.world_indices[action].observation==work.observation
-        ? work.world_indices[action].value : absent;
-    WorldValue *selected=index==absent ? nullptr : &work.worlds[index];
+    auto *selected=action<work.world_indices.size() && work.world_indices[action].observation==work.observation
+        ? work.world_indices[action].value : nullptr;
     if(!selected) {
         if(retain) {
             if(work.world_indices.size()<scene.actions.size())work.world_indices.resize(scene.actions.size());
-            work.world_indices[action]={work.observation,work.worlds.size()};
             selected=&work.worlds.emplace_back();
+            work.world_indices[action]={work.observation,selected};
             ++sampled_work.retained_worlds;
         } else {
             work.transient.clear();selected=&work.transient;
@@ -140,10 +122,7 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
     }
     auto &value=*selected;
     if(!sample_pose || !value.node || value.sampled)return value;
-    value.sampled.emplace(sample_world_into(value,time_ns,physical,
-        [&](const auto &author,const auto &camera)->scene_source::WorldSample & {
-            return value.value.emplace<scene_source::WorldSample>(author,camera);
-        },[&]()->scene_source::Camera & {return value.value.emplace<scene_source::Camera>();}));
+    value.sampled.emplace(sample_world_into(value,time_ns,physical));
     ++sampled_work.world_evaluations;
     const auto &sampled=*value.sampled;
     value.source_program=sampled.program && !sampled.program->uv && &sampled.pose==&value.node->source.object;
@@ -156,17 +135,13 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
     // constants; pointer identity admits the cached material proof.
     if(!value.sample().program || value.source_program)return value.node->program_state();
     auto &work=workspace();
-    if(&value==&work.transient) {
+    if(!value.model || &value==&work.transient) {
         ++sampled_work.model_evaluations;
-        work.transient_model=world_model_uniform(value.sample().model(),time_ns,&work.model_camera);
-        return work.transient_model;
+        auto &model=(&value==&work.transient) ? work.transient_model : work.models.emplace_back();
+        model=world_model_uniform(value.sample().model(),time_ns,&work.model_camera);
+        value.model=&model;
     }
-    if(value.model==absent) {
-        ++sampled_work.model_evaluations;
-        value.model=work.models.size();
-        work.models.push_back(world_model_uniform(value.sample().model(),time_ns,&work.model_camera));
-    }
-    return work.models[value.model];
+    return *value.model;
 }
 
 const OwnedScene::Execution::EffectValue &OwnedScene::Execution::effect(
