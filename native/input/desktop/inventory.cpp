@@ -22,20 +22,10 @@ at1_shop_pointer::Binding Coordinator::shop_live_binding(KeyboardMenuBinding b) 
     if(owner_!=Owner::shop || framework_depth_<2 || !b.object)return {};
     return {b.object,framework_[framework_depth_-1].stack,b.phase,shop_id_,b.generation,b.scope,true};
 }
-at1_shop_pointer::Binding Coordinator::shop_confirmation_binding(SourceRam ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2)return {};
-    const auto b=keyboard_menu_binding(ram);
-    return b.phase==1 || b.phase==7 || b.phase==14 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
-}
-at1_shop_pointer::Binding Coordinator::shop_quantity_binding(SourceRam ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2)return {};
-    const auto b=keyboard_menu_binding(ram);
-    return b.phase==6 || b.phase==13 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
-}
-at1_shop_pointer::Binding Coordinator::shop_binding(SourceRam ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2)return {};
-    const auto b=keyboard_menu_binding(ram);
-    return b.phase==3 || b.phase==10 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
+at1_shop_pointer::Binding Coordinator::shop_binding(ShopWidget widget) const {
+    // frame_boundary already authenticated the framework and its current phase.
+    if (owner_!=Owner::shop || at1_shop_pointer::widget(shop_identity_.phase)!=widget) return {};
+    return shop_identity_;
 }
 
 void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRam ram) {
@@ -59,7 +49,10 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
             if(c.r[21].w[0]==0x417c90)shop_confirm_.row(ram,c.r[29].w[0],c.r[21].w[0]);
             return;
         }
-        const auto b=shop_binding(ram);const auto g=b.owner+2224,sp=c.r[29].w[0];
+        const auto b=shop_binding(ShopWidget::list);
+        // The end-of-draw seam deliberately skips frame_boundary.
+        if (seam==Seam::list_rendered && b!=shop_live_binding(keyboard_menu_binding(ram))) return;
+        const auto g=b.owner+2224,sp=c.r[29].w[0];
         if(!b.active)return;
         if(seam==Seam::list_begin && c.r[5].w[0]==g) {
             shop_collected_valid_=false;
@@ -241,7 +234,7 @@ void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(!word||!ram.range(pc,4)||ram.u32(pc)!=word){cancel();return;}
     frame_boundary(ram);const auto sp=c.r[29].w[0];
     if(pc==0x11fa74){if(sp==quantity_stack_){quantity_operand_=quantity_stack_=0;}return;}
-    const auto b=shop_quantity_binding(ram);if(!b.active)return;
+    const auto b=shop_binding(ShopWidget::quantity);if(!b.active)return;
     if(pc==0x30944c){
         quantity_collected_valid_=false;
         quantity_.begin(ram,b,collection_token_,{0,0,65536,65536,environment_.revision()},c.r[5].w[0],c.r[31].w[0]);return;
@@ -268,7 +261,7 @@ void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
 }
 std::uint32_t Coordinator::shop_quantity_pressed(Cpu&c,SourceRam ram,std::uint32_t original){
     if(!quantity_operand_)return original;
-    frame_boundary(ram);const auto b=shop_quantity_binding(ram);const auto sp=c.r[29].w[0];
+    frame_boundary(ram);const auto b=shop_binding(ShopWidget::quantity);const auto sp=c.r[29].w[0];
     if(original||native_pad_activity(ram)||!b.active||b!=quantity_pending_.binding||
        sp!=quantity_stack_||c.r[16].w[0]!=b.owner+73408||!ram.range(sp,64)||
        ram.u32(sp+8)!=0x309400||ram.u32(sp+32)!=(b.phase==6?0x2dc608u:0x2dcfbcu)||ram.u32(sp+56)!=0x13cd18||
@@ -282,7 +275,7 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(!enabled_)return;
     if((pc!=0x2dc1f0 && pc!=0x2dcc9c)||!ram.range(pc,4)||ram.u32(pc)!=0x27bdfff0){cancel();return;}
     frame_boundary(ram);if(owner_!=Owner::shop)return;
-    const auto b=shop_binding(ram);
+    const auto b=shop_binding(ShopWidget::list);
     if(!b.active || !shop_.active(ram)){shop_.cancel();shop_pending_=false;return;}
     if(shop_pending_) {
         if(input_fresh(shop_pending_frame_))return;
@@ -319,7 +312,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     }
     frame_boundary(ram);
     if(owner_==Owner::shop){
-        const auto b=shop_confirmation_binding(ram);if(!b.active)return;
+        const auto b=shop_binding(ShopWidget::confirmation);if(!b.active)return;
         if(pc==0x2bec78){
             if(ram.u32(pc)!=0x27bdffa0){cancel();return;}
             shop_confirm_collected_valid_=false;

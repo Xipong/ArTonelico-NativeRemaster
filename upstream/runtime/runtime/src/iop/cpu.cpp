@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <array>
 #include <iterator>
 #include <vector>
@@ -41,54 +42,36 @@ enum Op : std::uint8_t {
 };
 
 Op decode(std::uint32_t w) {
-    const unsigned rt = (w >> 16) & 31u, rd = (w >> 11) & 31u;
-    auto op = kBad;
-    switch (w >> 26) {
-    case 0x00: {
-        static constexpr Op kSpecial[64] = {
-            kSll, kBad, kSrl, kSra, kSllv, kBad, kSrlv, kSrav, kJr, kJalr, kBad, kBad, kSyscall, kBreak, kBad, kNop,
-            kMfhi, kMthi, kMflo, kMtlo, kBad, kBad, kBad, kBad, kMult, kMultu, kDiv, kDivu, kBad, kBad, kBad, kBad,
-            kAddu, kAddu, kSubu, kSubu, kAnd, kOr, kXor, kNor, kBad, kBad, kSlt, kSltu, kBad, kBad, kBad, kBad,
-            kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad};
-        op = kSpecial[w & 63u];
-        const bool to_rd = (op >= kSll && op <= kSrav) || op == kMfhi || op == kMflo || (op >= kAddu && op <= kSltu);
-        if (to_rd && rd == 0) op = kNop;
-        break;
+    static constexpr Op primary[] = {
+        kBad, kRegimm, kJ, kJal, kBeq, kBne, kBlez, kBgtz,
+        kAddiu, kAddiu, kSlti, kSltiu, kAndi, kOri, kXori, kLui,
+        kCop0, kBad, kBad, kBad, kBad, kBad, kBad, kBad,
+        kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad,
+        kLb, kLh, kLwl, kLw, kLbu, kLhu, kLwr, kBad,
+        kSb, kSh, kSwl, kSw, kBad, kBad, kSwr, kNop,
+        kBad, kBad, kBad, kBad, kBad, kBad, kBad, kBad,
+        kBad, kBad, kBad, kBad, kBad, kBad, kBad, kHle,
+    };
+    static_assert(std::size(primary) == 64 && primary[kHleOpcode] == kHle);
+    // Only pure arithmetic targeting r0 disappears. A load into r0 can
+    // acknowledge a device register and must still reach the bus.
+    if (const unsigned opcode = w >> 26) {
+        const Op op = primary[opcode];
+        return op >= kAddiu && op <= kLui && !(w & (31u << 16)) ? kNop : op;
     }
-    case 0x01: op = kRegimm; break;
-    case 0x02: op = kJ; break;
-    case 0x03: op = kJal; break;
-    case 0x04: op = kBeq; break;
-    case 0x05: op = kBne; break;
-    case 0x06: op = kBlez; break;
-    case 0x07: op = kBgtz; break;
-    case 0x08: case 0x09: op = rt ? kAddiu : kNop; break;
-    case 0x0A: op = rt ? kSlti : kNop; break;
-    case 0x0B: op = rt ? kSltiu : kNop; break;
-    case 0x0C: op = rt ? kAndi : kNop; break;
-    case 0x0D: op = rt ? kOri : kNop; break;
-    case 0x0E: op = rt ? kXori : kNop; break;
-    case 0x0F: op = rt ? kLui : kNop; break;
-    case 0x10: op = kCop0; break;
-    case 0x20: op = kLb; break;
-    case 0x21: op = kLh; break;
-    case 0x22: op = kLwl; break;
-    case 0x23: op = kLw; break;
-    case 0x24: op = kLbu; break;
-    case 0x25: op = kLhu; break;
-    case 0x26: op = kLwr; break;
-    case 0x28: op = kSb; break;
-    case 0x29: op = kSh; break;
-    case 0x2A: op = kSwl; break;
-    case 0x2B: op = kSw; break;
-    case 0x2E: op = kSwr; break;
-    case 0x2F: op = kNop; break;
-    case kHleOpcode: op = kHle; break;
-    default: break;
-    }
-    return op;
-}
-
+    static constexpr Op special[] = {
+        kSll, kBad, kSrl, kSra, kSllv, kBad, kSrlv, kSrav,
+        kJr, kJalr, kBad, kBad, kSyscall, kBreak, kBad, kNop,
+        kMfhi, kMthi, kMflo, kMtlo, kBad, kBad, kBad, kBad,
+        kMult, kMultu, kDiv, kDivu, kBad, kBad, kBad, kBad,
+        kAddu, kAddu, kSubu, kSubu, kAnd, kOr, kXor, kNor,
+        kBad, kBad, kSlt, kSltu, kBad, kBad, kBad, kBad,
+    };
+    const auto fn = w & 63u;
+    if (fn >= std::size(special)) return kBad;
+    const Op op = special[fn];
+    const bool to_rd = (op >= kSll && op <= kSrav) || op == kMfhi || op == kMflo || (op >= kAddu && op <= kSltu);
+    return to_rd && !(w & (31u << 11)) ? kNop : op;
 }
 
 // A block contains straight-line instructions and an optional branch with its delay slot.
@@ -96,7 +79,6 @@ Op decode(std::uint32_t w) {
 // Blocks charge their entire instruction budget before entry. A mapped access or store into
 // the block restores the PC and budget at that instruction before invoking the memory bus.
 // Slice tails and delay slots execute one word with the same instruction implementations.
-namespace {
 
 // Each cached word carries its threaded opcode and position within the block.
 struct BlockOp {
@@ -135,6 +117,18 @@ inline bool code_line(std::uint32_t q) { return (g_code_lines[q >> 12] >> ((q >>
 
 inline BlockHead &head(std::uint32_t at) { return *reinterpret_cast<BlockHead *>(g_arena.data() + at); }
 
+// Both the direct RAM path and the bus path merge the same unaligned
+// lanes. A store reverses the load's direction and keeps the RAM lanes.
+inline std::uint32_t merge_word(Op op, std::uint32_t a, std::uint32_t reg, std::uint32_t mem) {
+    const bool load = op == kLwl || op == kLwr;
+    const bool left = op == kLwl || op == kSwl;
+    const auto shift = (left ? 3u - (a & 3u) : (a & 3u)) * 8u;
+    const auto value = load ? reg : mem;
+    const auto source = load ? mem : reg;
+    if (left == load) return (source << shift) | (value & ((1u << shift) - 1u));
+    return (source >> shift) | (value & ~(0xFFFFFFFFu >> shift));
+}
+
 bool in_block(std::uint8_t op) { return op != kSyscall && op != kBreak && op != kCop0 && op != kHle && op != kBad; }
 bool ends_block(std::uint8_t op) { return (op >= kJr && op <= kJalr) || (op >= kRegimm && op <= kBgtz); }
 
@@ -149,35 +143,37 @@ void drop_blocks() {
 // an Op to its block label and kBad to the block's end, as offsets from the first label
 std::uint32_t build_block(std::uint32_t p, const std::int16_t *code) {
     if (g_arena.size() > kMaxArena) drop_blocks();
-    const std::uint32_t first = p >> 2, last = kRamSize / 4;
+    const auto limit = std::min(kMaxBlock, (kRamSize - p) / 4);
+    BlockOp decoded[kMaxBlock];
     unsigned n = 0;
-    while (n < kMaxBlock && first + n < last) {
-        const Op op = decode(ram32(p + n * 4));
-        if (!in_block(op)) break;
-        if (ends_block(op)) {
-            // the branch and its delay slot, if that is an ordinary instruction (no branch, nothing that calls out)
-            if (n + 1 >= kMaxBlock || first + n + 1 >= last) break;
-            const Op slot = decode(ram32(p + (n + 1) * 4));
-            if (in_block(slot) && !ends_block(slot)) n += 2;
+    bool need_slot = false;
+    while (n < limit) {
+        const auto w = ram32(p + n * 4);
+        const auto op = decode(w);
+        if (!in_block(op) || (need_slot && ends_block(op))) break;
+        decoded[n] = {w, code[op], static_cast<std::uint8_t>(n), 0};
+        ++n;
+        if (need_slot) {
+            need_slot = false;
             break;
         }
-        ++n;
+        need_slot = ends_block(op);
     }
+    // A branch without an ordinary delay slot runs in the single-word path.
+    if (need_slot) --n;
     const auto at = static_cast<std::uint32_t>(g_arena.size());
+    const auto words = static_cast<std::uint16_t>(n ? n : 1);
     g_arena.resize(at + kHeadOps + n + 1);
-    head(at) = BlockHead{g_epoch, p, static_cast<std::uint16_t>(n), static_cast<std::uint16_t>(n ? n : 1), {0, 0}, {0, 0}};
+    head(at) = BlockHead{g_epoch, p, static_cast<std::uint16_t>(n), words, {0, 0}, {0, 0}};
     BlockOp *ops = g_arena.data() + at + kHeadOps;
-    for (unsigned i = 0; i < n; ++i) {
-        const std::uint32_t w = ram32(p + i * 4);
-        ops[i] = BlockOp{w, code[decode(w)], static_cast<std::uint8_t>(i), 0};
-    }
+    std::copy_n(decoded, n, ops);
     ops[n] = BlockOp{n ? 0u : ram32(p), code[kBad], static_cast<std::uint8_t>(n), 0};
-    for (std::uint32_t q = p; q < p + (n ? n : 1) * 4; q += 4) g_code_lines[q >> 12] |= std::uint64_t{1} << ((q >> 6) & 63u);
-    g_block_at[first] = at;
+    for (auto line = p >> 6; line <= (p + words * 4u - 1) >> 6; ++line)
+        g_code_lines[line >> 6] |= std::uint64_t{1} << (line & 63u);
+    g_block_at[p >> 2] = at;
     return at;
 }
 
-// the block's words are still the words in RAM
 inline bool block_valid(std::uint32_t at) {
     const BlockHead &h = head(at);
     const BlockOp *want = g_arena.data() + at + kHeadOps;
@@ -448,37 +444,25 @@ b_lh: { std::uint16_t v; BLOAD(v, std::uint16_t, op_lh); r[RT] = static_cast<std
 b_lw: { std::uint32_t v; BLOAD(v, std::uint32_t, op_lw); r[RT] = v; r[0] = 0; BNEXT(); }
 b_lbu: { std::uint8_t v; BLOAD(v, std::uint8_t, op_lbu); r[RT] = v; r[0] = 0; BNEXT(); }
 b_lhu: { std::uint16_t v; BLOAD(v, std::uint16_t, op_lhu); r[RT] = v; r[0] = 0; BNEXT(); }
-b_lwl: {
-    const std::uint32_t a = r[RS] + SIMM_E, shift = (3u - (a & 3u)) * 8u, p_ = phys(a & ~3u);
-    if (p_ >= 0x00800000u) [[unlikely]] GIVE_UP(op_lwl);
-    const std::uint32_t mem = ram32(p_);
-    r[RT] = (mem << shift) | (shift ? (r[RT] & ((1u << shift) - 1u)) : 0u);
-    r[0] = 0;
-    BNEXT();
-}
+b_lwl:
 b_lwr: {
-    const std::uint32_t a = r[RS] + SIMM_E, shift = (a & 3u) * 8u, p_ = phys(a & ~3u);
-    if (p_ >= 0x00800000u) [[unlikely]] GIVE_UP(op_lwr);
-    const std::uint32_t mem = ram32(p_);
-    r[RT] = (mem >> shift) | (shift ? (r[RT] & ~(0xFFFFFFFFu >> shift)) : 0u);
+    const auto a = r[RS] + SIMM_E, p = phys(a & ~3u);
+    if (p >= 0x00800000u) [[unlikely]] GIVE_UP(op_partial);
+    const auto op = (e->w >> 26) == 0x22u ? kLwl : kLwr;
+    r[RT] = merge_word(op, a, r[RT], ram32(p));
     r[0] = 0;
     BNEXT();
 }
 b_sb: BSTORE(r[RT], std::uint8_t, op_sb); BNEXT();
 b_sh: BSTORE(r[RT], std::uint16_t, op_sh); BNEXT();
 b_sw: BSTORE(r[RT], std::uint32_t, op_sw); BNEXT();
-b_swl: {
-    const std::uint32_t a = r[RS] + SIMM_E, shift = (3u - (a & 3u)) * 8u, p_ = phys(a & ~3u);
-    if (!BSTORE_OK(p_, 4u)) [[unlikely]] GIVE_UP(op_swl);
-    set_ram32(p_, (r[RT] >> shift) | (shift ? (ram32(p_) & ~(0xFFFFFFFFu >> shift)) : 0u));
-    if (code_line(p_ & (kRamSize - 1))) ++g_epoch;
-    BNEXT();
-}
+b_swl:
 b_swr: {
-    const std::uint32_t a = r[RS] + SIMM_E, shift = (a & 3u) * 8u, p_ = phys(a & ~3u);
-    if (!BSTORE_OK(p_, 4u)) [[unlikely]] GIVE_UP(op_swr);
-    set_ram32(p_, (r[RT] << shift) | (shift ? (ram32(p_) & ((1u << shift) - 1u)) : 0u));
-    if (code_line(p_ & (kRamSize - 1))) ++g_epoch;
+    const auto a = r[RS] + SIMM_E, p = phys(a & ~3u);
+    if (!BSTORE_OK(p, 4u)) [[unlikely]] GIVE_UP(op_partial);
+    const auto op = (e->w >> 26) == 0x2Au ? kSwl : kSwr;
+    set_ram32(p, merge_word(op, a, r[RT], ram32(p)));
+    if (code_line(ram_offset(p))) ++g_epoch;
     BNEXT();
 }
 b_end: {
@@ -511,38 +495,20 @@ op_cop0:
     NEXT();
 op_lb: { std::uint8_t v; LOADS(v, r[rs] + SIMM, read8); r[rt] = static_cast<std::uint32_t>(static_cast<std::int8_t>(v)); NEXT(); }
 op_lh: { std::uint16_t v; LOADS(v, r[rs] + SIMM, read16); r[rt] = static_cast<std::uint32_t>(static_cast<std::int16_t>(v)); NEXT(); }
-op_lwl: {
-    const std::uint32_t a = r[rs] + SIMM, shift = (3u - (a & 3u)) * 8u;
-    std::uint32_t mem;
-    LOADS(mem, a & ~3u, read32);
-    r[rt] = (mem << shift) | (shift ? (r[rt] & ((1u << shift) - 1u)) : 0u);
-    NEXT();
-}
 op_lw: { std::uint32_t v; LOADS(v, r[rs] + SIMM, read32); r[rt] = v; NEXT(); }
 op_lbu: { std::uint8_t v; LOADS(v, r[rs] + SIMM, read8); r[rt] = v; NEXT(); }
 op_lhu: { std::uint16_t v; LOADS(v, r[rs] + SIMM, read16); r[rt] = v; NEXT(); }
-op_lwr: {
-    const std::uint32_t a = r[rs] + SIMM, shift = (a & 3u) * 8u;
-    std::uint32_t mem;
-    LOADS(mem, a & ~3u, read32);
-    r[rt] = (mem >> shift) | (shift ? (r[rt] & ~(0xFFFFFFFFu >> shift)) : 0u);
-    NEXT();
-}
 op_sb: STORES(r[rs] + SIMM, r[rt], std::uint8_t, write8); NEXT();
 op_sh: STORES(r[rs] + SIMM, r[rt], std::uint16_t, write16); NEXT();
-op_swl: {
-    const std::uint32_t a = r[rs] + SIMM, shift = (3u - (a & 3u)) * 8u;
-    std::uint32_t mem;
-    LOADS(mem, a & ~3u, read32);
-    STORES(a & ~3u, (r[rt] >> shift) | (shift ? (mem & ~(0xFFFFFFFFu >> shift)) : 0u), std::uint32_t, write32);
-    NEXT();
-}
 op_sw: STORES(r[rs] + SIMM, r[rt], std::uint32_t, write32); NEXT();
-op_swr: {
-    const std::uint32_t a = r[rs] + SIMM, shift = (a & 3u) * 8u;
+op_partial: {
+    const auto a = r[rs] + SIMM;
+    const auto op = decode(w);
     std::uint32_t mem;
     LOADS(mem, a & ~3u, read32);
-    STORES(a & ~3u, (r[rt] << shift) | (shift ? (mem & ((1u << shift) - 1u)) : 0u), std::uint32_t, write32);
+    const auto result = merge_word(op, a, r[rt], mem);
+    if (op == kLwl || op == kLwr) r[rt] = result;
+    else STORES(a & ~3u, result, std::uint32_t, write32);
     NEXT();
 }
 op_hle:
@@ -552,9 +518,7 @@ op_hle:
     r[0] = 0;
     call_hle(c, w & 0x03FFFFFFu);
     LOAD();
-    r[0] = 0;
-    if (kernel::switch_pending()) LEAVE();
-    DISPATCH();
+    NEXT();
 op_bad:
     SAVE();
     budget_out = budget;

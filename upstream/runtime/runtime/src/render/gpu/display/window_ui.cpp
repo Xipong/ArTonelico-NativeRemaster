@@ -319,15 +319,12 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
 }
 
 At1VkDescriptorSetLayout create_window_layout() {
-    At1VkDescriptorSetLayoutEntry entries[3]={AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    for(unsigned i=0;i<3;++i) {
-        entries[i].binding=i;
-        entries[i].visibility=i==2?At1VkShaderStage_Fragment:At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
-        entries[i].type=i?At1VkDescriptor_StorageBuffer:At1VkDescriptor_UniformBuffer;
-    }
-    auto descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    descriptor.entryCount=std::size(entries);descriptor.entries=entries;
-    return at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
+    constexpr auto both=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
+    return descriptors::layout(g_device,{
+        {0,both,At1VkDescriptor_UniformBuffer},
+        {1,both,At1VkDescriptor_StorageBuffer},
+        {2,At1VkShaderStage_Fragment,At1VkDescriptor_StorageBuffer},
+    });
 }
 
 WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedViewport fitted,native_video::SceneExtent drawable) {

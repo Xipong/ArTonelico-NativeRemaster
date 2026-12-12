@@ -6,7 +6,7 @@ namespace ps2::at1_shop_pointer {
 using Ram = SourceRamView;
 bool read_list(Ram ram, Binding b, LiveList &s, bool) {
     if (!b.active || !b.generation || !b.scope || !b.stack || (b.stack&15) ||
-        (b.owner&15) || !b.owner || b.owner>0x2000000-73584 || !ram.range(b.owner,73584) || (b.phase!=3 && b.phase!=10)) return false;
+        (b.owner&15) || !b.owner || b.owner>0x2000000-73584 || !ram.range(b.owner,73584) || widget(b.phase)!=Widget::list) return false;
     const unsigned o=b.owner,g=o+2224;
     if(ram.u16(o)!=b.phase || ram.u16(o+2)!=b.phase || (ram.u32(o+4)&1) || ram.u32(o+8)!=o ||
        ram.u16(o+1038)!=b.shop_id || ram.u32(o+28)!=17 ||
@@ -97,7 +97,7 @@ namespace ps2::at1_shop_pointer {
 namespace {
 bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
  if(!b.active||!b.generation||!b.scope||!b.stack||(b.stack&15)||!b.owner||(b.owner&15)||
-    b.owner>0x2000000-73584||!r.range(b.owner,73584)||(b.phase!=6&&b.phase!=13)||!r.range(0x428490,480)||!r.range(0x56e288,8)||!r.range(0x412454,20)||!r.range(0xa7a78c,4))return false;
+    b.owner>0x2000000-73584||!r.range(b.owner,73584)||widget(b.phase)!=Widget::quantity||!r.range(0x428490,480)||!r.range(0x56e288,8)||!r.range(0x412454,20)||!r.range(0xa7a78c,4))return false;
  const auto o=b.owner,q=o+73360,n=q+48;
  if(r.u16(o)!=b.phase||r.u16(o+2)!=b.phase||(r.u32(o+4)&1)||r.u32(o+8)!=o||
     r.u16(o+1038)!=b.shop_id||r.u32(o+28)!=17||r.u32(o+24)!=0x2dbba8||
@@ -124,7 +124,7 @@ bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
 bool quantity_identity(const QuantitySnapshot&a,const QuantitySnapshot&b){return a.binding==b.binding&&a.widget==b.widget&&a.item==b.item;}
 }
 bool quantity_matches(Ram r,const QuantitySnapshot&p){QuantitySnapshot s{};return quantity_state(r,p.binding,s)&&quantity_identity(p,s);}
-bool same_quantity(const QuantitySnapshot&a,const QuantitySnapshot&b){return quantity_identity(a,b)&&a.viewport == b.viewport;}
+bool same_surface(const QuantitySnapshot&a,const QuantitySnapshot&b){return quantity_identity(a,b)&&a.viewport == b.viewport;}
 void QuantityBridge::cancel(){drawing_=seen_=failed_=false;staged_={};}
 bool QuantityBridge::begin(Ram r,Binding b,std::uint64_t f,Viewport v,unsigned object,unsigned caller){
  cancel();if(!supported_||!f||!::at1::ui_coordinates::source::valid(v)||object!=b.owner+73360||caller!=0x2dbce0||!quantity_state(r,b,staged_))return false;
@@ -159,7 +159,7 @@ namespace ps2::at1_shop_pointer {
 namespace {
 bool confirmation_state(Ram r,Binding b,ConfirmationSnapshot&s){
  if(!b.active||!b.generation||!b.scope||!b.stack||(b.stack&15)||!b.owner||(b.owner&15)||
-    b.owner>0x2000000-73584||!r.range(b.owner,73584)||(b.phase!=1&&b.phase!=7&&b.phase!=14)||!r.range(0x417c30,240))return false;
+    b.owner>0x2000000-73584||!r.range(b.owner,73584)||widget(b.phase)!=Widget::confirmation||!r.range(0x417c30,240))return false;
  const auto o=b.owner,v=o+1048,sel=v+28;
  if(b.phase!=1&&(r.s16(o+73360+80)<1||r.s16(o+73360+80)>99))return false;
  if(r.u16(o)!=b.phase||r.u16(o+2)!=b.phase||(r.u32(o+4)&1)||r.u32(o+8)!=o||
@@ -191,7 +191,7 @@ bool confirmation_rows_match(Ram ram, const ConfirmationSnapshot &image) {
     ConfirmationSnapshot now{};
     return confirmation_state(ram, image.binding, now) && confirmation_identity(image, now);
 }
-bool same_confirmation(const ConfirmationSnapshot &a,const ConfirmationSnapshot &b) {
+bool same_surface(const ConfirmationSnapshot &a,const ConfirmationSnapshot &b) {
     return confirmation_identity(a,b) && a.viewport==b.viewport && a.rows==b.rows;
 }
 void ConfirmationBridge::cancel(){drawing_=failed_=false;seen_.fill(false);staged_={};}

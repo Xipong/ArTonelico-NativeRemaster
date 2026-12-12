@@ -6,6 +6,15 @@ using ::at1::source_ui::SourceRamView;
 using at1_pointer::Rect; using at1_pointer::Viewport; using at1_pointer::Event;
 using at1_pointer::EventKind; using at1_pointer::ActionKind;
 inline constexpr auto retail_sha256=at1_pointer::retail_sha256;
+enum class Widget { none, list, confirmation, quantity };
+constexpr Widget widget(unsigned phase) {
+    switch (phase) {
+    case 3: case 10: return Widget::list;
+    case 1: case 7: case 14: return Widget::confirmation;
+    case 6: case 13: return Widget::quantity;
+    default: return Widget::none;
+    }
+}
 // Issued only by the source framework owner ledger, never by a host UI event.
 struct Binding {
  std::uint32_t owner{}, stack{}, phase{}, shop_id{};
@@ -51,7 +60,7 @@ struct QuantitySnapshot {
  Rect panel{},decrement{},increment{};
 };
 bool quantity_matches(SourceRamView,const QuantitySnapshot&);
-bool same_quantity(const QuantitySnapshot&,const QuantitySnapshot&);
+bool same_surface(const QuantitySnapshot&,const QuantitySnapshot&);
 class QuantityBridge {
 public:
  explicit QuantityBridge(std::string_view hash={}):supported_(hash==retail_sha256){}
@@ -80,7 +89,7 @@ struct ConfirmationSnapshot {
 };
 bool confirmation_rows_match(SourceRamView,const ConfirmationSnapshot&);
 bool confirmation_matches(SourceRamView,const ConfirmationSnapshot&,int selected);
-bool same_confirmation(const ConfirmationSnapshot&,const ConfirmationSnapshot&);
+bool same_surface(const ConfirmationSnapshot&,const ConfirmationSnapshot&);
 class ConfirmationBridge {
 public:
  explicit ConfirmationBridge(std::string_view hash={}):supported_(hash==retail_sha256){}

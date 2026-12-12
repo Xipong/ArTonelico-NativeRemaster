@@ -93,8 +93,9 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(SourceRam ra
                ram.u32(top.stack+40)!=0x13cd18 || ram.u32(top.stack-16)!=top.caller) return {};
         } else return {};
     }
-    if(shop && ((ram.u16(o)!=1 && ram.u16(o)!=3 && ram.u16(o)!=6 && ram.u16(o)!=7 && ram.u16(o)!=10 && ram.u16(o)!=13 && ram.u16(o)!=14) || ram.u16(o+1038)!=shop_id_))return {};
-    if(shop && (ram.u16(o)==6 || ram.u16(o)==13)) {
+    const auto widget=at1_shop_pointer::widget(ram.u16(o));
+    if (shop && (widget==at1_shop_pointer::Widget::none || ram.u16(o+1038)!=shop_id_)) return {};
+    if (shop && widget==at1_shop_pointer::Widget::quantity) {
         constexpr unsigned quantity=73360, numeric=quantity+48;
         if(!(ram.u32(o+quantity+84)&0x10000) || !(ram.u32(o+numeric)&1) ||
            static_cast<std::int32_t>(ram.u32(o+numeric+16))<=0 ||
@@ -375,20 +376,20 @@ void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,SourceRam ram) 
     if(!draw)return;
     const auto binding=owner_==draw->owner ? keyboard_menu_binding(ram) : KeyboardMenuBinding{};
     if(pc==draw->callbacks[3]) {
-        equipment_draw_scope_=0;equipment_draw_binding_={};
+        equipment_draw_binding_={};
         if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && c.r[5].w[0]==binding.object &&
            c.r[31].w[0]==0x13cd50 && std::uint64_t(sp)+48==framework_[framework_depth_-1].stack) {
-            equipment_draw_scope_=binding.scope;equipment_draw_binding_=binding;equipment_draw_stack_=sp;
+            equipment_draw_binding_=binding;equipment_draw_stack_=sp;
         }
     } else {
         const auto &completion=draw->draw;
         const auto reference=completion.fixed_reference ? completion.fixed_reference : binding.object;
-        if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && equipment_draw_binding_==binding && equipment_draw_scope_==binding.scope &&
+        if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && equipment_draw_binding_==binding &&
            c.r[completion.reference_register].w[0]==reference && std::uint64_t(sp)+completion.stack_bytes==equipment_draw_stack_ &&
            ram.u32(sp+completion.saved_return)==0x13cd50) {
             equipment_collected_=binding;equipment_collected_frame_=collection_token_;
         }
-        equipment_draw_scope_=0;equipment_draw_binding_={};
+        equipment_draw_binding_={};
     }
 }
 

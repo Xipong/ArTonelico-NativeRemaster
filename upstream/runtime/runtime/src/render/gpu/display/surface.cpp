@@ -440,18 +440,15 @@ bool prepare_surface_resources() {
     sampler.minFilter=sampler.magFilter=At1VkFilterMode_Nearest;
     sampler.addressModeU=sampler.addressModeV=At1VkAddressMode_ClampToEdge;
     if(!g_blit_sampler)g_blit_sampler=at1VkDeviceCreateSampler(g_device,&sampler);
-    At1VkDescriptorSetLayoutEntry blit[]{
+    if(!g_blit_layout)g_blit_layout=descriptors::layout(g_device,{
         {0,At1VkShaderStage_Fragment,At1VkDescriptor_Sampler},
         {1,At1VkShaderStage_Vertex|At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
         {2,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
-    };
-    auto layout=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;layout.entryCount=std::size(blit);layout.entries=blit;
-    if(!g_blit_layout)g_blit_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&layout);
-    At1VkDescriptorSetLayoutEntry overlay[2]={AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    overlay[0].binding=0;overlay[0].visibility=At1VkShaderStage_Fragment;overlay[0].type=At1VkDescriptor_StorageBuffer;
-    overlay[1].binding=1;overlay[1].visibility=At1VkShaderStage_Fragment;overlay[1].type=At1VkDescriptor_UniformBuffer;
-    layout.entryCount=std::size(overlay);layout.entries=overlay;
-    if(!g_overlay.layout)g_overlay.layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&layout);
+    });
+    if(!g_overlay.layout)g_overlay.layout=descriptors::layout(g_device,{
+        {0,At1VkShaderStage_Fragment,At1VkDescriptor_StorageBuffer},
+        {1,At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
+    });
     if(!g_window_layout)g_window_layout=create_window_layout();
     if(!g_blit_params) {
         g_blit_params=make_buffer(sizeof(native_video::BlitUniform),At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);

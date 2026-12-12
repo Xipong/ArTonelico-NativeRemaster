@@ -108,9 +108,8 @@ void renew_thread_incarnation(int id) noexcept {
         g_thread_incarnations[id]=g_thread_serial==UINT64_MAX ? 0 : ++g_thread_serial;
 }
 std::map<int, Semaphore> g_semas;
-// The semaphores with an id below 256 (all that a game can create) by id, so signal and wait need no map lookup. The map's nodes
-// do not move, so the pointers hold until the map changes; every change calls index_semas() (follows upstream e2fdb49). Not part of
-// a save state: it is rebuilt from the map after a load.
+// Update the affected slot at create/delete. Only a restored map needs
+// a full rebuild because its nodes have new addresses.
 std::array<Semaphore *, 256> g_sema_index{};
 
 void index_semas() {
@@ -158,9 +157,12 @@ std::uint64_t g_display_decode_commands = 0;
 
 template <typename Map>
 int lowest_free(const Map &map, int limit, int first = 1) {
-    for (int id = first; id < limit; ++id)
-        if (!map.count(id)) return id;
-    return -1;
+    auto it = map.lower_bound(first);
+    while (first < limit && it != map.end() && it->first == first) {
+        ++first;
+        ++it;
+    }
+    return first < limit ? first : -1;
 }
 
 std::uint32_t arg(const Cpu &c, int i) { return c.r[4 + i].w[0]; }
@@ -192,10 +194,18 @@ Thread *best_ready() {
     return best;
 }
 
-void switch_to(Cpu &c, Thread *next) {
+void reschedule(Cpu &c) {
+    g_reschedule = false;
+    if (g_in_handler) return;
     Thread *cur = current();
+    Thread *next = best_ready();
+    // Self-suspension cannot take effect without a runnable replacement.
+    if (!next && cur && cur->status == kSuspend) {
+        cur->status = kRun;
+        return;
+    }
     if (cur == next) return;
-    if (cur && (cur->status == kRun || cur->status == kReady || cur->status == kWait || cur->status == kSuspend || cur->status == kWaitSuspend)) {
+    if (cur && cur->status != kDormant) {
         save_context(c, cur->context);
         if (cur->status == kRun) cur->status = kReady;
     }
@@ -212,24 +222,13 @@ void switch_to(Cpu &c, Thread *next) {
     c.pc |= kUnwind;
 }
 
-void reschedule(Cpu &c) {
-    g_reschedule = false;
-    if (g_in_handler) return;
-    Thread *cur = current();
-    // A running thread that suspended itself stays suspended only if another thread can take over; with none
-    // ready it keeps the processor and runs again.
-    if (cur && cur->status == kSuspend && !best_ready()) cur->status = kRun;
-    Thread *best = best_ready();
-    if (best == cur && cur && cur->status == kRun) return;
-    switch_to(c, best);
-}
-
 void block_current(Cpu &c, WaitType type, int id) {
     Thread *t = current();
     t->status = kWait;
     t->wait = type;
     t->wait_id = id;
-    save_context(c, t->context);
+    // reschedule saves the blocked context unless handler dispatch defers it.
+    if (g_in_handler) save_context(c, t->context);
     reschedule(c);
 }
 
@@ -309,16 +308,6 @@ void remove_handler(Cpu &c, std::vector<Handler> &list) {
     ret(c, found ? id : -1);
 }
 
-void fire_alarm(int id);
-
-void arm_alarm(int id) {
-    schedule(hw::kEventCount + id, g_alarms[id].due, [id]() { fire_alarm(id); });
-}
-
-void fire_alarm(int id) {
-    if (g_alarms.count(id)) g_pending_alarms.push_back(id);
-}
-
 void run_alarms(Cpu &c) {
     while (!g_pending_alarms.empty()) {
         const int id = g_pending_alarms.front();
@@ -345,16 +334,22 @@ int create_thread(Cpu &c) {
     t.init_priority = t.priority = static_cast<int>(ld32(p + 20));
     t.attr = ld32(p + 28);
     t.option = ld32(p + 32);
-    t.heap = current() ? current()->heap : 0;
+    if (const auto *parent = current()) t.heap = parent->heap;
     g_threads[t.id] = t;
     if (g_options.trace_threads || g_options.trace_syscalls)
         std::fprintf(stderr, "[thread] create %d entry 0x%08X stack 0x%08X+0x%X prio %d\n", t.id, t.entry, t.stack, t.stack_size, t.priority);
     return t.id;
 }
 
-void reset_thread(Thread &t, std::uint32_t argument) {
-    // StartThread installs a new incarnation even when the previous thread
-    // was not made dormant. Retire every native continuation before reuse.
+void unlink_waiter(const Thread &t) {
+    if (t.wait != kWaitSema) return;
+    if (auto *s = find_sema(t.wait_id)) std::erase(s->waiters, t.id);
+}
+
+// Exit, termination and StartThread on an existing slot all retire the
+// previous execution, including pending semaphores and native continuations.
+void make_dormant(Thread &t) {
+    unlink_waiter(t);
     at1_actor_projection::discard_thread(t.id);
     at1_effect_graph_cut::discard_thread(t.id);
     at1_model_collection::discard_thread(t.id);
@@ -362,6 +357,14 @@ void reset_thread(Thread &t, std::uint32_t argument) {
     projected_strip::discard_thread(t.id);
     dynamic_blend::discard_thread(t.id);
     at1_event_vm::discard_thread(t.id);
+    if (t.id > 0 && t.id < static_cast<int>(g_thread_incarnations.size())) g_thread_incarnations[t.id] = 0;
+    t.status = kDormant;
+    t.wait = kWaitNone;
+    t.priority = t.init_priority;
+}
+
+void reset_thread(Thread &t, std::uint32_t argument) {
+    make_dormant(t);
     renew_thread_incarnation(t.id);
     std::memset(&t.context, 0, sizeof t.context);
     t.context.pc = t.entry;
@@ -369,24 +372,7 @@ void reset_thread(Thread &t, std::uint32_t argument) {
     t.context.r[28].sd[0] = static_cast<std::int32_t>(t.gp);
     t.context.r[29].sd[0] = static_cast<std::int32_t>(t.stack + t.stack_size - kContextReserve);
     t.context.r[31].sd[0] = static_cast<std::int32_t>(kIdle);
-    t.priority = t.init_priority;
     t.wakeups = 0;
-    t.wait = kWaitNone;
-}
-
-// A thread that ends, by exit or by termination, goes back to its initial priority.
-void make_dormant(Thread &t) {
-    at1_actor_projection::discard_thread(t.id);
-    at1_effect_graph_cut::discard_thread(t.id);
-    at1_model_collection::discard_thread(t.id);
-    at1_game_cadence::discard_thread(t.id);
-    projected_strip::discard_thread(t.id);
-    dynamic_blend::discard_thread(t.id);
-    at1_event_vm::discard_thread(t.id);
-    if (t.id>0 && t.id<static_cast<int>(g_thread_incarnations.size())) g_thread_incarnations[t.id]=0;
-    t.status = kDormant;
-    t.wait = kWaitNone;
-    t.priority = t.init_priority;
 }
 
 void exit_current(Cpu &c, bool remove) {
@@ -414,62 +400,114 @@ void exit_current(Cpu &c, bool remove) {
     }
 }
 
-void write_thread_status(int id, std::uint32_t p) {
-    Thread *t = thread(id);
-    if (!t || !p) return;
-    st32(p + 0, static_cast<std::uint32_t>(t->status));
-    st32(p + 4, t->entry);
-    st32(p + 8, t->stack);
-    st32(p + 12, t->stack_size);
-    st32(p + 16, t->gp);
-    st32(p + 20, static_cast<std::uint32_t>(t->init_priority));
-    st32(p + 24, static_cast<std::uint32_t>(t->priority));
-    st32(p + 28, t->attr);
-    st32(p + 32, t->option);
-    st32(p + 36, t->wait == kWaitSema ? 2u : t->wait == kWaitSleep ? 1u : 0u);
-    st32(p + 40, static_cast<std::uint32_t>(t->wait_id));
-    st32(p + 44, static_cast<std::uint32_t>(t->wakeups));
+void write_status(std::uint32_t p, auto... fields) {
+    for (auto value : {static_cast<std::uint32_t>(fields)...}) {
+        st32(p, value);
+        p += 4;
+    }
 }
 
-void signal_sema(Cpu &c, int id, bool interrupt) {
-    Semaphore *found = find_sema(id);
-    if (!found) {
-        ret(c, -1);
-        return;
-    }
-    Semaphore &s = *found;
+void semaphore_call(Cpu &c, std::uint32_t n) {
+    const auto id = static_cast<int>(arg(c, 0));
+    auto *s = find_sema(id);
+    if (!s) return ret(c, -1);
     ret(c, id);
-    if (!s.waiters.empty()) {
-        const int waiter = s.waiters.front();
-        s.waiters.pop_front();
-        if (Thread *t = thread(waiter)) release(*t, id);
-        if (!interrupt) reschedule(c);
-    } else {
-        ++s.count;
+    const auto next_waiter = [&]() -> Thread * {
+        while (!s->waiters.empty()) {
+            auto *t = thread(s->waiters.front());
+            s->waiters.pop_front();
+            if (t && t->wait == kWaitSema && t->wait_id == id &&
+                (t->status == kWait || t->status == kWaitSuspend)) return t;
+        }
+        return nullptr;
+    };
+    switch (n) {
+    case 0x41:
+        while (auto *t = next_waiter()) release(*t, -425);
+        g_semas.erase(id);
+        if (static_cast<unsigned>(id) < g_sema_index.size()) g_sema_index[id] = nullptr;
+        return reschedule(c);
+    case 0x42: case 0x43:
+        if (auto *t = next_waiter()) {
+            release(*t, id);
+            if (n == 0x42) reschedule(c);
+        } else {
+            ++s->count;
+        }
+        return;
+    case 0x44: case 0x45: case 0x46:
+        if (s->count > 0) {
+            --s->count;
+        } else if (n != 0x44) {
+            ret(c, -1); // PollSema never blocks.
+        } else if (g_in_handler) {
+            std::fprintf(stderr, "[kernel] WaitSema(%d) inside an interrupt handler (ra 0x%08X, thread %d, handler 0x%08X)\n",
+                         id, c.r[31].w[0], g_current, g_guest_calls.empty() ? 0u : g_guest_calls.back());
+        } else {
+            s->waiters.push_back(g_current);
+            block_current(c, kWaitSema, id);
+        }
+        return;
+    case 0x47: case 0x48:
+        write_status(arg(c, 1), s->count, s->max, s->init, s->waiters.size(), s->attr, s->option);
     }
 }
 
-void wait_sema(Cpu &c, int id) {
-    Semaphore *found = find_sema(id);
-    if (!found) {
-        ret(c, -1);
-        return;
-    }
-    Semaphore &s = *found;
-    ret(c, id);
-    if (s.count > 0) {
-        --s.count;
-        return;
-    }
-    if (g_in_handler) {
-        std::fprintf(stderr, "[kernel] WaitSema(%d) inside an interrupt handler (ra 0x%08X, thread %d, handler 0x%08X)\n", id, c.r[31].w[0], g_current, g_guest_calls.empty() ? 0u : g_guest_calls.back());
-        return;
-    }
-    s.waiters.push_back(g_current);
-    block_current(c, kWaitSema, id);
+// Four adjacent syscall slots per row, indexed by the traced guest number.
+const char *syscall_name(std::uint32_t n) {
+    static constexpr const char *names[][4] = {
+        /* 0x00 */ {nullptr, nullptr, "GsSetCrt", nullptr},
+        /* 0x04 */ {"Exit", nullptr, "LoadExecPS2", "ExecPS2"},
+        /* 0x08 */ {nullptr, nullptr, nullptr, nullptr},
+        /* 0x0C */ {nullptr, nullptr, nullptr, nullptr},
+        /* 0x10 */ {"AddIntcHandler", "RemoveIntcHandler", "AddDmacHandler", "RemoveDmacHandler"},
+        /* 0x14 */ {"EnableIntc", "DisableIntc", "EnableDmac", "DisableDmac"},
+        /* 0x18 */ {"SetAlarm", "ReleaseAlarm", "iEnableIntc", "iDisableIntc"},
+        /* 0x1C */ {"iEnableDmac", "iDisableDmac", "iSetAlarm", "iReleaseAlarm"},
+        /* 0x20 */ {"CreateThread", "DeleteThread", "StartThread", "ExitThread"},
+        /* 0x24 */ {"ExitDeleteThread", "TerminateThread", "iTerminateThread", nullptr},
+        /* 0x28 */ {nullptr, "ChangeThreadPriority", "iChangeThreadPriority", "RotateThreadReadyQueue"},
+        /* 0x2C */ {"iRotateThreadReadyQueue", "ReleaseWaitThread", "iReleaseWaitThread", "GetThreadId"},
+        /* 0x30 */ {"ReferThreadStatus", "iReferThreadStatus", "SleepThread", "WakeupThread"},
+        /* 0x34 */ {"iWakeupThread", "CancelWakeupThread", "iCancelWakeupThread", "SuspendThread"},
+        /* 0x38 */ {"iSuspendThread", "ResumeThread", "iResumeThread", nullptr},
+        /* 0x3C */ {"SetupThread", "SetupHeap", "EndOfHeap", nullptr},
+        /* 0x40 */ {"CreateSema", "DeleteSema", "SignalSema", "iSignalSema"},
+        /* 0x44 */ {"WaitSema", "PollSema", "iPollSema", "ReferSemaStatus"},
+        /* 0x48 */ {"iReferSemaStatus", nullptr, "SetOsdConfigParam", "GetOsdConfigParam"},
+        /* 0x4C */ {nullptr, nullptr, nullptr, nullptr},
+        /* 0x50 */ {nullptr, nullptr, nullptr, nullptr},
+        /* 0x54 */ {nullptr, nullptr, "SetTLBEntry", nullptr},
+        /* 0x58 */ {nullptr, nullptr, nullptr, "GetEntryAddress"},
+        /* 0x5C */ {nullptr, nullptr, nullptr, nullptr},
+        /* 0x60 */ {"KSeg0", "EnableCache", "DisableCache", nullptr},
+        /* 0x64 */ {"FlushCache", nullptr, nullptr, nullptr},
+        /* 0x68 */ {"iFlushCache", nullptr, nullptr, "SifStopDma"},
+        /* 0x6C */ {nullptr, nullptr, nullptr, nullptr},
+        /* 0x70 */ {"GsGetIMR", "GsPutIMR", nullptr, nullptr},
+        /* 0x74 */ {"SetSyscall", nullptr, "SifDmaStat", "SifSetDma"},
+        /* 0x78 */ {"SifSetDChain", "SifSetReg", "SifGetReg", nullptr},
+        /* 0x7C */ {"Deci2Call", nullptr, "MachineType", "GetMemorySize"},
+    };
+    const auto *name = n / 4 < std::size(names) ? names[n / 4][n % 4] : nullptr;
+    return name ? name : "?";
 }
 
-const char *syscall_name(std::uint32_t n);
+bool trace_syscall(std::uint32_t n) {
+    static const char *filter = std::getenv("PS2_TRACE_SYS");
+    if (!filter) return true;
+    static const auto included = [] {
+        std::vector<unsigned long> numbers;
+        for (const char *p = filter; *p;) {
+            char *end;
+            const auto v = std::strtoul(p, &end, 16);
+            if (end != p) numbers.push_back(v);
+            p = end == p ? p + 1 : end;
+        }
+        return numbers;
+    }();
+    return std::find(included.begin(), included.end(), n) != included.end();
+}
 
 }
 
@@ -1154,20 +1192,7 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
             return;
         }
     }
-    // PS2_TRACE_SYS=2B,3C shows only these syscalls in the trace (a hex list), for games that call a few of them millions of times.
-    static const char *trace_only = std::getenv("PS2_TRACE_SYS");
-    const auto trace_shown = [&] {
-        if (!trace_only) return true;
-        for (const char *p = trace_only; *p;) {
-            char *end = nullptr;
-            const unsigned long v = std::strtoul(p, &end, 16);
-            if (end == p) { ++p; continue; }
-            if (v == n) return true;
-            p = end;
-        }
-        return false;
-    };
-    if (g_options.trace_syscalls && trace_shown())
+    if (g_options.trace_syscalls && trace_syscall(n))
         std::fprintf(stderr, "[sys] f%llu %s(0x%02X) %08X %08X %08X %08X from 0x%08X ra 0x%08X thread %d\n",
                      static_cast<unsigned long long>(frame_count()), syscall_name(n), n, arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), pc, c.r[31].w[0], g_current);
     switch (n) {
@@ -1178,19 +1203,27 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x11: remove_handler(c, g_intc_handlers); break;
     case 0x12: add_handler(c, g_dmac_handlers); break;
     case 0x13: remove_handler(c, g_dmac_handlers); break;
-    case 0x14: case 0x1A: ret(c, hw::intc_set_mask(arg(c, 0), true) ? 1 : 0); break;
-    case 0x15: case 0x1B: ret(c, hw::intc_set_mask(arg(c, 0), false) ? 1 : 0); break;
-    case 0x16: case 0x1C: ret(c, hw::dmac_set_mask(arg(c, 0), true) ? 1 : 0); break;
-    case 0x17: case 0x1D: ret(c, hw::dmac_set_mask(arg(c, 0), false) ? 1 : 0); break;
+    case 0x14: case 0x15: case 0x1A: case 0x1B:
+        ret(c, hw::intc_set_mask(arg(c, 0), !(n & 1u)));
+        break;
+    case 0x16: case 0x17: case 0x1C: case 0x1D:
+        ret(c, hw::dmac_set_mask(arg(c, 0), !(n & 1u)));
+        break;
     case 0x18: case 0x1E: case 0xFC: case 0xFE: {
         const int id = lowest_free(g_alarms, 64);
         if (id < 0) { ret(c, -1); break; }
         g_alarms[id] = Alarm{arg(c, 1), arg(c, 2), c.r[28].w[0], now() + static_cast<std::uint64_t>(arg(c, 0) & 0xFFFFu) * hblank_cycles()};
-        arm_alarm(id);
+        schedule(hw::kEventCount + id, g_alarms[id].due, alarm_action(id));
         ret(c, id);
         break;
     }
-    case 0x19: case 0x1F: case 0xFD: case 0xFF: g_alarms.erase(static_cast<int>(arg(c, 0))); ret(c, 0); break;
+    case 0x19: case 0x1F: case 0xFD: case 0xFF: {
+        const auto id = static_cast<int>(arg(c, 0));
+        g_alarms.erase(id);
+        std::erase(g_pending_alarms, id); // ID may be reused before the next dispatch.
+        ret(c, 0);
+        break;
+    }
     case 0x20: ret(c, create_thread(c)); break;
     case 0x21: {
         // Only a dormant thread can be deleted, so never the running one.
@@ -1215,7 +1248,6 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         // The running thread and a dormant one cannot be terminated.
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (!t || t == current() || t->status == kDormant) { ret(c, -1); break; }
-        for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
         make_dormant(*t);
         ret(c, t->id);
         break;
@@ -1248,23 +1280,23 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     }
     case 0x2D: case 0x2E: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
+        ret(c, t ? t->id : -1); // Write the caller's result before any switch.
         if (t && (t->status == kWait || t->status == kWaitSuspend)) {
-            for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
+            unlink_waiter(*t);
             release(*t, -418);
             if (n == 0x2D) reschedule(c);
         }
-        ret(c, t ? t->id : -1);
         break;
     }
     case 0x2F: ret(c, g_current); break;
     case 0x30: case 0x31: {
         const int id = static_cast<int>(arg(c, 0));
-        write_thread_status(id, arg(c, 1));
-        // The kernel returns the status of the thread slot, which is 0 once its thread is gone; a game that waits for a worker
-        // thread to disappear polls for that (follows upstream 507fe38). Ids outside the 256 slots still give -1.
         const Thread *t = thread(id);
-        const int status = t ? t->status : 0;
-        ret(c, t ? status : id >= 0 && id < 256 ? 0 : -1);
+        if (t && arg(c, 1))
+            write_status(arg(c, 1), t->status, t->entry, t->stack, t->stack_size, t->gp, t->init_priority,
+                         t->priority, t->attr, t->option, t->wait <= kWaitSema ? t->wait : kWaitNone, t->wait_id, t->wakeups);
+        // Pollers distinguish a vacant slot (0) from an invalid ID (-1).
+        ret(c, t ? t->status : id >= 0 && id < 256 ? 0 : -1);
         break;
     }
     case 0x32: {
@@ -1368,45 +1400,14 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         s.count = s.init;
         const int id = lowest_free(g_semas, 256, 0);
         if (id < 0) { ret(c, -1); break; }
-        g_semas[id] = s;
-        index_semas();
+        g_sema_index[id] = &g_semas.emplace(id, std::move(s)).first->second;
         ret(c, id);
         break;
     }
-    case 0x41: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { ret(c, -1); break; }
-        for (int waiter : it->second.waiters)
-            if (Thread *t = thread(waiter)) release(*t, -425);
-        g_semas.erase(it);
-        index_semas();
-        ret(c, static_cast<std::int32_t>(arg(c, 0)));
-        reschedule(c);
+    case 0x41: case 0x42: case 0x43: case 0x44:
+    case 0x45: case 0x46: case 0x47: case 0x48:
+        semaphore_call(c, n);
         break;
-    }
-    case 0x42: signal_sema(c, static_cast<int>(arg(c, 0)), false); break;
-    case 0x43: signal_sema(c, static_cast<int>(arg(c, 0)), true); break;
-    case 0x44: wait_sema(c, static_cast<int>(arg(c, 0))); break;
-    case 0x45: case 0x46: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end() || it->second.count <= 0) { ret(c, -1); break; }
-        --it->second.count;
-        ret(c, it->first);
-        break;
-    }
-    case 0x47: case 0x48: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { ret(c, -1); break; }
-        const std::uint32_t p = arg(c, 1);
-        st32(p + 0, static_cast<std::uint32_t>(it->second.count));
-        st32(p + 4, static_cast<std::uint32_t>(it->second.max));
-        st32(p + 8, static_cast<std::uint32_t>(it->second.init));
-        st32(p + 12, static_cast<std::uint32_t>(it->second.waiters.size()));
-        st32(p + 16, it->second.attr);
-        st32(p + 20, it->second.option);
-        ret(c, it->first);
-        break;
-    }
     case 0x4A: g_osd_config = ld32(arg(c, 0)); ret(c, 0); break;
     case 0x4B: st32(arg(c, 0), g_osd_config); ret(c, 0); break;
     case 0x64: case 0x68:
@@ -1462,94 +1463,6 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         ret(c, 0);
         break;
     }
-}
-
-namespace {
-
-const char *syscall_name(std::uint32_t n) {
-    switch (n) {
-    case 0x02: return "GsSetCrt";
-    case 0x04: return "Exit";
-    case 0x06: return "LoadExecPS2";
-    case 0x07: return "ExecPS2";
-    case 0x10: return "AddIntcHandler";
-    case 0x11: return "RemoveIntcHandler";
-    case 0x12: return "AddDmacHandler";
-    case 0x13: return "RemoveDmacHandler";
-    case 0x14: return "EnableIntc";
-    case 0x15: return "DisableIntc";
-    case 0x16: return "EnableDmac";
-    case 0x17: return "DisableDmac";
-    case 0x18: return "SetAlarm";
-    case 0x19: return "ReleaseAlarm";
-    case 0x1A: return "iEnableIntc";
-    case 0x1B: return "iDisableIntc";
-    case 0x1C: return "iEnableDmac";
-    case 0x1D: return "iDisableDmac";
-    case 0x1E: return "iSetAlarm";
-    case 0x1F: return "iReleaseAlarm";
-    case 0x20: return "CreateThread";
-    case 0x21: return "DeleteThread";
-    case 0x22: return "StartThread";
-    case 0x23: return "ExitThread";
-    case 0x24: return "ExitDeleteThread";
-    case 0x25: return "TerminateThread";
-    case 0x26: return "iTerminateThread";
-    case 0x29: return "ChangeThreadPriority";
-    case 0x2A: return "iChangeThreadPriority";
-    case 0x2B: return "RotateThreadReadyQueue";
-    case 0x2C: return "iRotateThreadReadyQueue";
-    case 0x2D: return "ReleaseWaitThread";
-    case 0x2E: return "iReleaseWaitThread";
-    case 0x2F: return "GetThreadId";
-    case 0x30: return "ReferThreadStatus";
-    case 0x31: return "iReferThreadStatus";
-    case 0x32: return "SleepThread";
-    case 0x33: return "WakeupThread";
-    case 0x34: return "iWakeupThread";
-    case 0x35: return "CancelWakeupThread";
-    case 0x36: return "iCancelWakeupThread";
-    case 0x37: return "SuspendThread";
-    case 0x38: return "iSuspendThread";
-    case 0x39: return "ResumeThread";
-    case 0x3A: return "iResumeThread";
-    case 0x3C: return "SetupThread";
-    case 0x3D: return "SetupHeap";
-    case 0x3E: return "EndOfHeap";
-    case 0x40: return "CreateSema";
-    case 0x41: return "DeleteSema";
-    case 0x42: return "SignalSema";
-    case 0x43: return "iSignalSema";
-    case 0x44: return "WaitSema";
-    case 0x45: return "PollSema";
-    case 0x46: return "iPollSema";
-    case 0x47: return "ReferSemaStatus";
-    case 0x48: return "iReferSemaStatus";
-    case 0x4A: return "SetOsdConfigParam";
-    case 0x4B: return "GetOsdConfigParam";
-    case 0x56: return "SetTLBEntry";
-    case 0x5B: return "GetEntryAddress";
-    case 0x60: return "KSeg0";
-    case 0x61: return "EnableCache";
-    case 0x62: return "DisableCache";
-    case 0x64: return "FlushCache";
-    case 0x6B: return "SifStopDma";
-    case 0x68: return "iFlushCache";
-    case 0x70: return "GsGetIMR";
-    case 0x71: return "GsPutIMR";
-    case 0x74: return "SetSyscall";
-    case 0x76: return "SifDmaStat";
-    case 0x77: return "SifSetDma";
-    case 0x78: return "SifSetDChain";
-    case 0x79: return "SifSetReg";
-    case 0x7A: return "SifGetReg";
-    case 0x7C: return "Deci2Call";
-    case 0x7E: return "MachineType";
-    case 0x7F: return "GetMemorySize";
-    default: return "?";
-    }
-}
-
 }
 
 }
@@ -1622,7 +1535,9 @@ void set_interrupts(Cpu &c, bool enabled) {
 namespace ps2::kernel {
 
 std::function<void()> alarm_action(int id) {
-    return [id]() { fire_alarm(id); };
+    return [id] {
+        if (g_alarms.contains(id)) g_pending_alarms.push_back(id);
+    };
 }
 
 // A dormant/deleted thread cannot own a partial draw. The running EE has
@@ -1678,7 +1593,7 @@ void state(ps2::state::Stream &s) {
         s.fields(v.count, v.max, v.init, v.attr, v.option);
         s.deque(v.waiters);
     });
-    index_semas();
+    if (s.loading()) index_semas();
     s.vec(g_intc_handlers);
     s.vec(g_dmac_handlers);
     s.map(g_alarms);
@@ -1699,12 +1614,3 @@ void state(ps2::state::Stream &s) {
 }
 
 }
-
-
-
-
-
-
-
-
-

@@ -7,6 +7,7 @@
 #include "at1_field_camera.hpp"
 #include "../sprite_texture_bounds.hpp"
 #include "../gpu.hpp"
+#include "../vulkan_descriptors.hpp"
 #include "at1_surface_resources.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"

@@ -24,6 +24,7 @@
 #include "native_input_protocol.hpp"
 #include <memory>
 #include <utility>
+#include <type_traits>
 #include <variant>
 
 namespace ps2::at1_desktop_pointer {
@@ -107,14 +108,17 @@ private:
         bool overlay_hidden{};
         bool operator==(const GalleryBinding &) const = default;
     };
+    // A handoff revokes the single displayed binding. Only the matching
+    // owner and epoch may renew it from the current EE observation.
+    using Navigation=std::variant<std::monostate,KeyboardMenuBinding,GalleryBinding,GrathnodeBinding,
+        ReyvateilBinding,at1_crafting_pointer::Binding,at1_pointer::Binding,at1_items_pointer::Binding,
+        at1_recipe_pointer::Binding,at1_battle_pointer::Binding>;
+    Navigation live_navigation_, navigation_;
+    bool matches_navigation(const auto &binding) const {
+        const auto *live=std::get_if<std::decay_t<decltype(binding)>>(&live_navigation_);
+        return live && *live==binding;
+    }
     using FrameworkFrame = ::at1::source_ui::TitleFrameworkWitness;
-    struct ShopActions {
-        KeyboardMenuBinding equipment;
-        at1_shop_pointer::Snapshot shop;
-        at1_shop_pointer::QuantitySnapshot quantity;
-        at1_shop_pointer::ConfirmationSnapshot shop_confirmation;
-        bool shop_valid{}, quantity_valid{}, shop_confirmation_valid{};
-    };
     struct TitleActions {
         KeyboardMenuBinding binding;
         std::array<::at1::ui_coordinates::RectD,4> rows{};
@@ -135,7 +139,9 @@ private:
         bool items_empty_valid{}, items_list_valid{}, items_tabs_valid{};
     };
     using MenuPayload = std::variant<at1_pointer::Snapshot, at1_crafting_pointer::Snapshot,
-        at1_dialogue_pointer::Snapshot, ShopActions, ItemsActions, TitleActions, ExtraPopup, at1_items_confirmation::Snapshot,
+        at1_dialogue_pointer::Snapshot, at1_shop_pointer::Snapshot, at1_shop_pointer::QuantitySnapshot,
+        at1_shop_pointer::ConfirmationSnapshot, KeyboardMenuBinding, ItemsActions, TitleActions,
+        ExtraPopup, at1_items_confirmation::Snapshot,
         at1_items_target::Snapshot, at1_recipe_pointer::Snapshot>;
     // Only these menu actions travel with a retained color. Field cameras, battle
     // targets and keyboard-only owners have their own presentation contracts.
@@ -157,8 +163,7 @@ private:
         std::uint64_t frame, epoch{};
         Owner owner{};
         bool viewport_matches{true};
-        std::variant<std::monostate, MenuImage, KeyboardMenuBinding, GalleryBinding,
-            GrathnodeBinding, ReyvateilBinding, at1_field_pointer::Image,
+        std::variant<std::monostate, MenuImage, Navigation, at1_field_pointer::Image,
             at1_system_menu::PointerSnapshot, at1_battle_pointer::Snapshot> data;
 
         template<class T, class... Args>
@@ -186,9 +191,8 @@ private:
     desktop_input::GeometryReceipt visible_geometry_;
     std::uint64_t pending_input_frame_{};
     at1_shop_pointer::Binding shop_live_binding(KeyboardMenuBinding) const;
-    at1_shop_pointer::Binding shop_confirmation_binding(SourceRam) const;
-    at1_shop_pointer::Binding shop_quantity_binding(SourceRam) const;
-    at1_shop_pointer::Binding shop_binding(SourceRam) const;
+    using ShopWidget=at1_shop_pointer::Widget;
+    at1_shop_pointer::Binding shop_binding(ShopWidget widget) const;
     KeyboardMenuBinding keyboard_menu_binding(SourceRam) const;
     std::uint64_t title_load_scope(SourceRam, std::uint32_t entry_stack) const;
     ::at1::source_ui::TitleSourceContext title_context() const;
@@ -207,7 +211,6 @@ private:
         std::uint64_t generation{};
         bool child_pending{};
         Rows rows{};
-        KeyboardMenuBinding navigation{};
         ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> evidence{};
     };
     template<class Rows> KeyboardMenuBinding media_binding(SourceRam,const MediaPage<Rows> &,bool require_map=true) const;
@@ -271,7 +274,7 @@ private:
     std::uint64_t shop_pending_frame_{};
     at1_items_pointer::Bridge items_{""};
     at1_items_pointer::Snapshot items_collected_{}, items_presented_{};
-    at1_items_pointer::Binding items_identity_{}, items_navigation_{};
+    at1_items_pointer::Binding items_identity_{};
     bool items_collected_valid_{}, items_presented_valid_{}, items_pending_{};
     std::uint64_t items_pending_frame_{};
     at1_recipe_pointer::Bridge recipe_{""};
@@ -295,53 +298,44 @@ private:
     bool attempted_{}, enabled_{};
     ::at1::input::InteractionEnvironment environment_{};
     std::uint64_t pc_presented_generation_{};
-    at1_pointer::Binding choice_navigation_{};
-    at1_recipe_pointer::Binding recipe_navigation_{};
-    at1_battle_pointer::Binding battle_navigation_{};
-    at1_crafting_pointer::Binding main_navigation_{}; // admitted lifetime, not highlight geometry
     std::uint32_t equipment_object_{}, equipment_entry_stack_{};
     bool equipment_ready_{};
     std::uint32_t save_object_{}, save_global_{}, save_entry_stack_{}, save_loop_stack_{}, save_caller_{};
     std::uint64_t save_generation_{}, save_title_scope_{};
     bool save_ready_{};
     std::uint16_t save_mode_{};
-    KeyboardMenuBinding save_navigation_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint8_t> save_evidence_{};
     ::at1::source_ui::SourceModalSession title_session_{};
     std::uint64_t title_generation_{};
-    KeyboardMenuBinding title_navigation_{};
     TitleActions title_collected_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> title_evidence_{};
     ExtraPopup extra_popup_{};
     void capture_extra_popup(const Cpu &,SourceRam);
     ::at1::source_ui::SourceModalSession extra_session_{};
     std::uint64_t extra_generation_{}, extra_parent_scope_{}, cards_extra_scope_{};
-    KeyboardMenuBinding extra_navigation_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> extra_evidence_{};
     MediaPage<::at1::source_ui::MusicRows> music_{::at1::source_ui::music_menu,::at1::source_ui::observe_music_rows};
     ExtraChildFrame reyvateil_frame_{};
     std::uint32_t reyvateil_draw_stack_{},reyvateil_draw_context_{};
     std::uint64_t reyvateil_generation_{},reyvateil_detail_scope_{},reyvateil_collected_frame_{},reyvateil_draw_frame_{};
     bool reyvateil_image_entered_{},reyvateil_image_complete_{};
-    ReyvateilBinding reyvateil_navigation_{},reyvateil_collected_{},reyvateil_draw_{};
+    ReyvateilBinding reyvateil_collected_{},reyvateil_draw_{};
     struct SourceDrawFrame {std::uint32_t stack{};std::uint64_t token{};};
     ExtraChildFrame grathnode_frame_{};
     std::uint64_t grathnode_generation_{};
-    GrathnodeBinding grathnode_navigation_{};
     ::at1::input::DrawEvidenceBuffer<GrathnodeBinding,SourceDrawFrame> grathnode_evidence_{};
     ExtraChildFrame gallery_frame_{};
     std::uint32_t gallery_draw_context_{};
     std::uint64_t gallery_generation_{};
     bool gallery_image_entered_{},gallery_image_complete_{},gallery_overlay_complete_{};
     ::at1::source_ui::GalleryRows gallery_rows_{};
-    GalleryBinding gallery_navigation_{};
     ::at1::input::DrawEvidenceBuffer<GalleryBinding,SourceDrawFrame> gallery_evidence_{};
     MediaPage<::at1::source_ui::MovieRows> movie_{::at1::source_ui::movie_menu,::at1::source_ui::observe_movie_rows};
     std::uint16_t shop_id_{};
     Owner keyboard_menu_owner_{Owner::none}; // mutually exclusive native stack allocation
-    std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{}, equipment_draw_scope_{};
+    std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{};
     std::uint32_t equipment_draw_stack_{};
-    KeyboardMenuBinding equipment_navigation_{}, equipment_collected_{}, equipment_draw_binding_{};
+    KeyboardMenuBinding equipment_collected_{}, equipment_draw_binding_{};
     std::array<FrameworkFrame,16> framework_{};
     unsigned framework_depth_{};
     Owner owner_{};

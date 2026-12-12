@@ -47,7 +47,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         const ExtraPopup *popup=nullptr;
         if (owner_==Owner::title) {
             const auto live=title_binding(ram);
-            if (!live.object || live!=title_navigation_ || std::uint64_t(sp)+96!=live.object ||
+            if (!live.object || navigation_!=Navigation{live} || std::uint64_t(sp)+96!=live.object ||
                 c.r[31].w[0]!=0x2d3c0c || ram.u32(sp+8)!=0x2d3c0c || ram.u32(sp+32)!=0x13cd18 ||
                 selector!=live.object+1348) return original;
         } else {
@@ -91,7 +91,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         if((shop_confirm_pending_!=-1||shop_pending_)&&(original||native_pad_activity(ram))){revoke();return original;}
         if(cancelling!=cancel_pending)return original;
         if(shop_confirm_pending_!=-1){
-            const auto b=shop_confirmation_binding(ram);const auto sp=c.r[29].w[0];
+            const auto b=shop_binding(ShopWidget::confirmation);const auto sp=c.r[29].w[0];
             const int target=shop_confirm_pending_;shop_confirm_pending_=-1;
             const bool valid=b.active && b==shop_confirm_presented_.binding && shop_confirm_presented_valid_ && image_fresh(shop_confirm_presented_.frame) &&
                 c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack && ram.range(sp,64) &&
@@ -101,7 +101,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
             return commit_modal_input(target, valid, original);
         }
         if(!shop_pending_)return original;
-        const auto b=shop_binding(ram);
+        const auto b=shop_binding(ShopWidget::list);
         if(!b.active || !shop_presented_valid_ || !image_fresh(shop_presented_.frame) || !input_fresh(shop_pending_frame_)){revoke();return original;}
         const auto result=shop_.pressed_read(ram,b,{cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
         shop_pending_=false;shop_.cancel();shop_presented_valid_=false;transport_.clear();return result;
