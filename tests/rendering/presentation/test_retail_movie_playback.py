@@ -43,7 +43,7 @@ def test_retail_movie_playback(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AT1_', 'PS2_'))}
     env.update(PS2_NO_LIMIT='0', PS2_PRESENT_FPS='60', PS2_RENDER_PERCENT='100',
                PS2_WINDOW_WIDTH='640', PS2_WINDOW_HEIGHT='480', PS2_FULLSCREEN='0',
-               PS2_PC_DEFAULT_CARD='1', PS2_AUDIO_BUFFER='1024', XDG_CACHE_HOME=str(tmp_path / 'cache'))
+               PS2_AUDIO_BUFFER='1024', XDG_CACHE_HOME=str(tmp_path / 'cache'))
     if os.getenv('AT1_TEST_SOFTWARE_ADAPTER') == '1':
         env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
     command = [player, install, '--window', '--rtc', '1660000000', '--frames', '9840',

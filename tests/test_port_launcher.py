@@ -98,7 +98,7 @@ int observe_game(int argc, char **argv) {
     for (auto key : {L"PS2_GS", L"PS2_TEST_UNKNOWN_OPTION", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
-                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_FRAME_LATENCY", L"PS2_PRESENT_MODE", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
+                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_FRAME_LATENCY", L"PS2_PRESENT_MODE", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
                     L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
                     L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
                     L"PS2_AT1_NATIVE_BATTLE_NAMES", L"PS2_AT1_NATIVE_BATTLE_COMMANDS",
@@ -540,7 +540,7 @@ class LauncherTests(LauncherFixture):
         payload = self.accepted('--dry-run', '--config', builder.winpath(config), '--widescreen', '1', '--skip-opening', '1')
         self.assertEqual(payload['renderer'], 'native')
         self.assertEqual(payload['language'], 'japanese')
-        self.assert_environment(payload['environment'], PS2_PC_DEFAULT_CARD='1', PS2_NO_LIMIT='0',
+        self.assert_environment(payload['environment'], PS2_NO_LIMIT='0',
                                 PS2_AT1_TEXT_PACKAGE=None, PS2_AT1_NATIVE_BATTLE_NUMBERS=None,
                                 PS2_GS=None, PS2_GS_BACKEND=None, PS2_PCSX2_GS_DLL=None, PS2_NATIVE_TEXTURES=None)
         self.assertIn('--widescreen', payload['argv'])
@@ -1442,7 +1442,7 @@ class LauncherTests(LauncherFixture):
         shutil.copytree(self.fixture, relocated)
         data = relocated / 'own data данные'
         hostile = {'PS2_NO_LIMIT': '1', 'PS2_VU_CXX': 'C:\\unbundled-sdk\\clang++.exe', 'PS2_PAD_SCRIPT': 'fake',
-                   'PS2_PC_DEFAULT_CARD': '1', 'PS2_PRESENT_MODE': 'mailbox', 'PS2_FRAME_LATENCY': '8',
+                   'PS2_PRESENT_MODE': 'mailbox', 'PS2_FRAME_LATENCY': '8',
                    'PS2_EE_LIVE': 'sdk-enabled', 'PS2_GS_BACKEND': 'wrong', 'SDL_AUDIODRIVER': 'dummy',
                    'PS2_PCSX2_GS_SNAPSHOT': 'C:\\unowned.ppm', 'PS2_WINDOW_TITLE': 'hostile', 'DOD_TEST': '1', 'SDL_VIDEODRIVER': 'dummy',
                    'SteamAppId': 'synthetic-boundary-only', 'SDL_GAMECONTROLLERCONFIG': 'synthetic-preserve'}
@@ -1459,7 +1459,7 @@ class LauncherTests(LauncherFixture):
                    'PS2_VU_CXX', 'PS2_PAD_SCRIPT', 'PS2_PCSX2_GS_SNAPSHOT', 'DOD_TEST', 'SDL_AUDIODRIVER',
                    'SDL_VIDEODRIVER', 'PS2_PRESENT_MODE', 'PS2_FRAME_LATENCY')
         self.assert_environment(observed['environment'], TEMP=builder.winpath(data / 'tmp'), PS2_NO_LIMIT='0',
-                                PS2_PC_DEFAULT_CARD='1', PS2_WINDOW_TITLE='Ar tonelico', SteamAppId=hostile['SteamAppId'],
+                                PS2_WINDOW_TITLE='Ar tonelico', SteamAppId=hostile['SteamAppId'],
                                 SDL_GAMECONTROLLERCONFIG=hostile['SDL_GAMECONTROLLERCONFIG'], **dict.fromkeys(cleared, ''))
         self.assertTrue((data / 'callback-marker.txt').is_file())
         self.assertFalse((self.fixture / 'own data данные').exists())

@@ -627,7 +627,6 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
     // standalone pack picker cannot change either one on the next launch.
     p.environment[L"PS2_PLAYER_MANIFEST_OWNS_PACKS"] = sources ? L"1" : L"0";
     p.args = {executable, game_data, L"--window", L"--memcard", p.card, L"--user-data", p.data, L"--no-record"};
-    p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }

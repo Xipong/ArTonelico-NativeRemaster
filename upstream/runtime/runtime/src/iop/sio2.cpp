@@ -57,7 +57,7 @@ constexpr std::size_t kCardBytes = static_cast<std::size_t>(kPageBytes) * kPages
 struct Card {
     bool present = false;
     bool looked = false;  // the card file was looked at (once per run: a game resets the IOP several times while it boots)
-    std::string file;     // the file this run reads and writes: the one given with --memcard, or the fresh card beside it
+    std::string file;     // the file this run reads and writes: the one given with --memcard
     std::string crash_file;  // where the card goes after a crash (never over `file`)
     os::FileLock owner;      // "<--memcard file>.lock", held for the whole run: no second run uses the same card
     // Set only when the previous on-disk card has a verified or newly published backup.
@@ -230,7 +230,7 @@ std::uint8_t xor_of(const std::uint8_t *p, std::size_t n) {
     return v;
 }
 
-// "<folder>/<name>.<tag><extension>" beside a card file: gow2.ps2 -> gow2.fresh.ps2
+// "<folder>/<name>.<tag><extension>" beside a card file: card.ps2 -> card.crash.ps2
 std::string beside(const std::string &card, const char *tag) {
     const std::filesystem::path p = os::path(card);
     std::filesystem::path name = p.stem();
@@ -605,24 +605,16 @@ bool no_card_history(const std::filesystem::path &card) {
     return !error;
 }
 
-// A card file that is there but cannot be used is never taken as a blank card: the game would offer to format it, and the
-// formatted card would then be written over the file and the saves in it would be gone. When the file is damaged (the wrong size,
-// pages that do not fit their ECC, or 0 bytes while backups exist) and a good backup exists, the backup takes its place and the
-// damaged file is kept beside it. A damaged file of the right size with no backup is still used (a page cut in half when a run
-// ended loses one save, not the card; mcman reports that page to the game), after a copy of it was put aside. Anything else that
-// cannot be used is left exactly as it is, and the run uses a fresh card beside it ("<name>.fresh.ps2", loaded if an earlier run
-// made it), so the game can still save. A second run with the same --memcard gets no card at all: two runs would each write their
-// own card over the other's saves.
+// Only mount the requested path under its lock. An invalid image needs a
+// verified backup. Otherwise leave the slot empty and the original untouched.
 void load_card() {
     Card &c = g_card;
     if (c.present || c.looked || g_options.memcard_path.empty()) return;
     std::lock_guard<std::mutex> hold(c.lock);
     c.looked = true;
     const std::string &named = g_options.memcard_path;
-    const std::string fresh = beside(named, "fresh");
-    bool pc_default = false;
     const auto target = os::path(named);
-    pc_default = os::env("PS2_PC_DEFAULT_CARD") == "1" && !g_options.user_data_dir.empty() && target.is_absolute() &&
+    const bool pc_default = !g_options.user_data_dir.empty() && target.is_absolute() &&
                  target == os::path(g_options.user_data_dir) / "card.ps2";
     if (pc_default && (!os::path_without_links(target) || !os::path_without_links(os::path(named + ".lock")))) {
         std::fprintf(stderr, "[mc] default PC card or lock path cannot be used safely; no card is mounted: %s\n", named.c_str());
@@ -636,16 +628,12 @@ void load_card() {
             std::fprintf(stderr, "[mc]          Two runs would write their saves over each other's, so this run has no card in slot 1.\n");
             return;
         }
-        if (pc_default) {
-            std::fprintf(stderr, "[mc] cannot lock the default PC card; no card is mounted: %s (%s)\n", named.c_str(), why.c_str());
-            return;
-        }
-        std::fprintf(stderr, "[mc] note: cannot make the lock file %s.lock (%s); the card is used without it.\n", named.c_str(), why.c_str());
+        std::fprintf(stderr, "[mc] cannot lock the card; no card is mounted: %s (%s)\n", named.c_str(), why.c_str());
+        return;
     }
     std::vector<std::uint8_t> data;
     c.file = named;
     CardFile got = read_card_file(named, data, why);
-    bool damaged_mount=false;
     if (pc_default && got == CardFile::missing) {
         if (!os::path_without_links(target) || !no_card_history(target)) {
             std::fprintf(stderr, "[mc] default card is missing, but its path or neighboring card files need attention; no card is created: %s\n", named.c_str());
@@ -659,45 +647,24 @@ void load_card() {
         got = CardFile::good;
         std::fprintf(stderr, "[mc] created an empty formatted PC card: %s\n", named.c_str());
     }
-    const bool has_backups = !list_backups(named).empty();
-    if ((got == CardFile::damaged && (has_backups || data.size() == kCardBytes)) || (got == CardFile::empty && has_backups)) {
-        std::fprintf(stderr, "[mc] warning: the memory card %s is damaged: %s.\n", named.c_str(), got == CardFile::empty ? "the file is empty" : why.c_str());
-        std::vector<std::uint8_t> restored;
-        if (restore_backup(named, got == CardFile::empty, restored)) {
-            data.swap(restored);
-            got = CardFile::good;
-        } else if (got == CardFile::damaged && data.size() == kCardBytes) {
-            damaged_mount=true;
-            const std::string aside = keep_damaged(named, why);
-            if (!aside.empty())
-                std::fprintf(stderr, "[mc]          There is no good backup, so it is used as it is; a copy of it is kept as %s.\n", aside.c_str());
-            else
-                std::fprintf(stderr, "[mc]          There is no good backup, so it is used as it is (no copy of it could be made: %s).\n", why.c_str());
-            got = CardFile::good;
-        } else if (got == CardFile::empty) {
-            got = CardFile::missing;
-        }
-    }
-    if (got == CardFile::damaged) got = CardFile::unusable;  // the wrong size, and no backup to go back to
     if (got == CardFile::unusable) {
-        std::fprintf(stderr, "[mc] warning: %s cannot be used as a memory card: %s.\n", named.c_str(), why.c_str());
-        std::fprintf(stderr, "[mc]          It is left exactly as it is. This run uses the card %s instead, so saves go there.\n", fresh.c_str());
-        c.file = fresh;
-        got = read_card_file(fresh, data, why);
-        if (got == CardFile::unusable || got == CardFile::damaged) {
-            std::fprintf(stderr, "[mc] warning: %s cannot be used either: %s. No card is in slot 1; nothing is written.\n", fresh.c_str(), why.c_str());
+        std::fprintf(stderr, "[mc] cannot read %s (%s); no card is mounted\n", named.c_str(), why.c_str());
+        return;
+    }
+    if (got == CardFile::damaged || (got == CardFile::empty && !list_backups(named).empty())) {
+        if (!restore_backup(named, got == CardFile::empty, data)) {
+            std::fprintf(stderr, "[mc] damaged card %s (%s) could not be restored; no card is mounted\n",
+                         named.c_str(), got == CardFile::empty ? "empty file" : why.c_str());
             return;
         }
-    } else if (exists(fresh)) {
-        std::fprintf(stderr, "[mc] note: there is also %s, a card made on a run when %s could not be used; its saves are not on this card.\n", fresh.c_str(),
-                     named.c_str());
+        got = CardFile::good;
     }
     c.crash_file = beside(c.file, "crash");
     if (exists(c.crash_file))
         std::fprintf(stderr, "[mc] note: %s holds the card as it was when the program crashed on an earlier run; %s is the last card written normally.\n",
                      c.crash_file.c_str(), c.file.c_str());
     if (got != CardFile::good) data.assign(kCardBytes,0xff);
-    c.data=card::Image(std::move(data),!damaged_mount);
+    c.data = card::Image(std::move(data), true);
     c.present = true;
     std::fprintf(stderr, "[mc] card in slot 1: %s%s\n", c.file.c_str(), got == CardFile::good ? "" : " (new, unformatted)");
 }
