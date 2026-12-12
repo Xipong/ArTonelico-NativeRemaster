@@ -681,6 +681,7 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_MaterialColorLocal = 20,
     At1VkShaderProgram_DepthImport = 21,
     At1VkShaderProgram_EffectProjection = 22,
+    At1VkShaderProgram_RasterScreenPair = 23,
     /* SDK-only conformance programs; not present in the shipped registry. */
     At1VkShaderProgram_FixtureComputeStep = 1000,
     At1VkShaderProgram_FixtureComputeGrouped = 1001,

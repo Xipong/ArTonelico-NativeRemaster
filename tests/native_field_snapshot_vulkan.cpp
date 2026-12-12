@@ -9,12 +9,24 @@ namespace {
 std::string_view requested_field_path="device";
 unsigned raw_folds{},raster_folds{},ordered_passes{},gathers{};
 unsigned transfer_images{};
+bool separate_screen{};
+unsigned paired_inputs{};
 std::uint64_t restored_seed_bytes{};
 void observe_seed_read(const At1VkTexelCopyTextureInfo *sources,unsigned count,const At1VkExtent3D *extent) {
     for(unsigned i=0;i<count;++i)
         if(at1VkTextureGetUsage(sources[i].texture)==(At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst))
             restored_seed_bytes+=std::uint64_t(extent->width)*extent->height*extent->depthOrArrayLayers*4;
 }
+}
+extern "C" At1VkBool __real_at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName);
+extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatureName feature) {
+    return !(separate_screen && feature==At1VkFeatureName_OrderedColorAttachmentRead) &&
+        __real_at1VkDeviceHasFeature(device,feature);
+}
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,const At1VkRenderPassDescriptor *,std::uint32_t);
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *pass,std::uint32_t count) {
+    paired_inputs+=count==2;
+    return __real_at1VkEncoderBeginColorInputsPass(encoder,pass,count);
 }
 extern "C" At1VkBool __real_at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice);
 extern "C" At1VkBool __wrap_at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device) {
@@ -268,12 +280,13 @@ Ink ink(unsigned i) {
     return {128,i%2 ? 78u : 128u,i%2 ? 120u : 64u,alpha[i%8],(i%5==3 ? 58u : 64u+i%4)};
 }
 
-void run_field(const char *output,std::string_view route,bool sparse,bool varied) {
+void run_field(const char *output,std::string_view route,bool sparse,bool varied,bool battle) {
+    separate_screen=battle && route=="separate";
     need(init(nullptr) && g_scale==1,"headless field initialization");
     hw::scene_extent(w,h,w,h);
-    seed_native_planes(PSMCT24,PSMZ16S,[](unsigned){return initial_raw_z;});
+    seed_native_planes(PSMCT24,battle ? PSMZ16 : PSMZ16S,[](unsigned){return initial_raw_z;});
     auto state0=state(0,PSMCT24);
-    state0.ctx[0].zbuf=0x0a000000u;
+    state0.ctx[0].zbuf=battle ? 0x02000000u : 0x0a000000u;
     state0.ctx[0].test=0x30000u;
     state0.prim=3;
     std::array<Vertex,3> seed{};
@@ -359,14 +372,17 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             if (filter==3) c.tex0&=~(1ull<<34);
             else c.tex0|=1ull<<34;
         }
-        c.test=0x50000u | (1u<<12) | (aref(i)<<4) | (5u<<1) | 1u;
+        // Interleave flat textured, GREATER and sloping untextured
+        // writers across the independent D32 and raw integer backdrop.
+        const bool greater=battle && i%4==0;
+        c.test=(greater ? 0x70000u : 0x50000u) | (1u<<12) | (aref(i)<<4) | (5u<<1) | 1u;
         auto s=ink(i);
         if (varied && i==0) { s.a=0; s.z=82; } // first pixel requires a zero-alpha depth write
         const auto left=i==0 ? 2u : 4u;
         std::array<Vertex,3> v{};
         for (unsigned j=0;j<v.size();++j) {
             v[j].x=16*(left+(j==1 ? 16 : 0)); v[j].y=16*(4+(j==2 ? 16 : 0));
-            v[j].z=s.z+(j==1 ? 16 : 0); v[j].u=v[j].v=8; v[j].q=1;
+            v[j].z=s.z+(j==1 && !(battle && textured(i)) ? 16 : 0); v[j].u=v[j].v=8; v[j].q=1;
             if (varied && textured(i)) {
                 constexpr std::array<unsigned,4> u{8,24,16,16},vcoord{8,8,16,8};
                 v[j].u=u[filter]; v[j].v=vcoord[filter]; v[j].q=2;
@@ -416,8 +432,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 if (varied && i==0) { s.a=0; s.z=82; }
                 const auto left=i==0 ? 2u : 4u;
                 if (x<left || (2*(x-left)+1)+(2*(y-4)+1)>=32) continue;
-                const auto source_z=s.z+x-left;
-                if (source_z<z) continue;
+                const auto source_z=s.z+(battle && textured(i) ? 0u : x-left);
+                if (source_z<z || (battle && i%4==0 && source_z==z)) continue;
                 const auto filter=varied ? (i/2)%4 : 0u;
                 const auto sample=[&](unsigned shift) {
                     const auto channel=[&](unsigned i){return (varied_texels[i]>>shift)&255u;};
@@ -742,6 +758,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         std::printf("FIELD_PIPELINES ordered=%u gathers=%u raw_folds=%u raster_folds=%u\n",
                     ordered_passes,gathers,raw_folds,raster_folds);
     }
+    if (battle && hw::g_gpu.screen_pair_layout) need(paired_inputs,"ordered Screen pair exercised");
+    if (battle && separate_screen) need(!paired_inputs,"separate Screen reads retained");
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"field independent plane output");
@@ -762,12 +780,13 @@ int main(int argc,char **argv) try {
         ps2::renderer::gpu::run_regional_depth_export();
         return 0;
     }
-    if (argc<4 || argc>5)throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied [raw|raster]");
+    if (argc<4 || argc>5)throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied|battle [raw|raster]");
     if (argc==5) {
         requested_field_path=argv[4];
         if (requested_field_path!="raw" && requested_field_path!="raster")throw std::runtime_error("invalid Field depth source");
     }
     if(std::string_view(argv[2])!="grouped" && std::string_view(argv[2])!="separate")throw std::runtime_error("invalid command ordering");
-    ps2::renderer::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
+    const std::string_view material=argv[3];
+    ps2::renderer::gpu::run_field(argv[1],argv[2],material=="sparse",material=="varied" || material=="battle",material=="battle");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

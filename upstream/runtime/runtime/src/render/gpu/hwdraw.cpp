@@ -12,6 +12,22 @@ bool scene_init(Context &ctx) {
     if (!prepare_field_inputs(fixed,interlock)) return false;
     prepare_map_inputs(ctx,fixed);
     prepare_sprite_inputs(ctx,fixed);
+    // The pair is the same ordered RGBA/R32 target already used by World,
+    // with the ordinary Screen material layout in front of it. Interlock
+    // and devices without framebuffer fetch retain the snapshot path.
+    if (g_gpu.local_color_pl && g_gpu.map_ordered_local && g_gpu.map_ordered_target_layout) {
+        g_gpu.screen_pair_layout=make_raster_layout(ctx,{g_gpu.render_layout,g_gpu.map_ordered_target_layout});
+        g_gpu.screen_pair_module=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterScreenPair);
+        if (!g_gpu.screen_pair_layout || !g_gpu.screen_pair_module) return false;
+        Look pair;
+        pair.native_compose=pair.zwrite=true;
+        pair.ztest=1;
+        pair.mask=7;
+        for (const bool sloped:{false,true}) {
+            pair.sloped_depth=sloped;
+            build_pipeline(pair,false,PipelineUse::Collect,WorldPath::none,true);
+        }
+    }
     // Field and ordered-map programs used to occupy a serial tail after
     // the compiler lanes had joined. Submit their signatures to those same
     // bounded lanes, then publish only cheap immutable material instances.
@@ -547,6 +563,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);
     release(g_gpu.local_screen_module,at1VkShaderModuleRelease);
+    release(g_gpu.screen_pair_module,at1VkShaderModuleRelease);
+    release(g_gpu.screen_pair_layout,at1VkPipelineLayoutRelease);
     release(g_gpu.effect_projection_module,at1VkShaderModuleRelease);
     release(g_gpu.raster_utility_module,at1VkShaderModuleRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);

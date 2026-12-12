@@ -752,7 +752,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     z.view=actual.depth;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=0;
-    bool live_scope=false;
+    bool live_scope=false,paired_scope=false;
     const auto pass_descriptor=[&](bool clear_pass,bool snapshot_feedback=false,Box area={}) {
         if (source_raster && source_raster->render_area.area()) area=source_raster->render_area;
         colors[0].loadOp=clear_pass && (!source_raster || source_raster->clear_color) ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
@@ -778,6 +778,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         if (stats) ++stats->passes;
         if (source_raster && g_memlog) ++memlog::interval.sub_passes;
+        if (paired_scope && local) return at1VkEncoderBeginColorInputsPass(encoder,&desc,2);
         return local ? at1VkEncoderBeginColorInputPass(encoder,&desc) : at1VkEncoderBeginRenderPass(encoder,&desc);
     };
     const auto end_pass=[](At1VkRenderPass &rp) {
@@ -846,7 +847,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     RasterRecorder raster;
     bool local_scope=false,ordered_scope=false;
-    const auto finish_pass=[&] { raster.finish();local_scope=false;ordered_scope=false;live_scope=false; };
+    const auto finish_pass=[&] { raster.finish();local_scope=false;ordered_scope=false;live_scope=paired_scope=false; };
     const bool color_readable=g_gpu.local_color_pl && (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_InputAttachment);
     const bool color_ordered=!color_readable && g_gpu.sprite_ordered_pipeline &&
         (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_StorageBinding);
@@ -1022,6 +1023,28 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (box.area()) suffix_area=snapshot::unite(suffix_area,box);
     }
     std::size_t bounded_pass_end=0;
+    // A single, static, destination-local CT24/Z16 triangle can read both
+    // attachments in raster order. No source feedback, destination-alpha
+    // test, alternate chart or conditional shader-side depth write.
+    // FB_ONLY keeps its two draws: the RGB draw cannot modify either Z
+    // plane; the depth draw tests the same incoming Z without reading RGB
+    // for coverage. A failed alpha test leaves even off-grid D32 intact.
+    const bool paired_supported=g_gpu.screen_pair_layout && color_readable &&
+        target.supports_ordered_feedback(actual.color,actual.depth);
+    // The frozen-read frontier and the draw must agree on every potential
+    // pair. A runtime D32 proof may only narrow this set at emission time.
+    const auto paired_screen=[&](const Draw &draw) {
+        const auto &run=draw.run;
+        const auto &look=run.look;
+        if (!paired_supported || !draw.destination || draw.self_source || draw.source || draw.material || run.effect ||
+            run.vertices!=3 || run.shapes!=1 || !look.native_compose || !look.zwrite || !look.ztest ||
+            look.hardware_z || look.live_exact_depth || look.fused_afail || look.direct_color || look.mask!=7 ||
+            look.scene_rgba8 || look.reads_fork_alpha || look.ct24_sprite || look.ct24_depth_sprite || look.solid_screen ||
+            look.surface_rgb || look.captured_band || (look.two_pass && run.snapshot_afail!=1)) return false;
+        const auto &w=setup_for(draw);
+        return w[3]==PSMCT24 && w[6]==PSMZ16 && w[23]==0xffffu && w[4]==0 &&
+            !w[raster_word::source_flags] && !w[raster_word::attachment] && !(w[0]&128u);
+    };
     // A single Screen triangle or six-vertex cell touches each sample at most once.
     // Its destination is the current pixel in primitive order. No frozen plane
     // is needed for the integer blend, channel mask or destination alpha test.
@@ -1050,7 +1073,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (count && color_ordered && !sprite_spans.empty() && j>=sprite_spans.front().first) break;
             const auto *selected=effect_at(*draw);
             const auto &run=selected ? selected->run : draw->run;
-            if (count && (first.self_source || draw->self_source || local_screen(*draw,run,run.look))) break;
+            if (count && (first.self_source || draw->self_source || local_screen(*draw,run,run.look) ||
+                    paired_screen(*draw))) break;
             const bool color=draw->destination;
             const bool depth=!run.look.live_exact_depth && scene_copy_exact_depth(run.look) &&
                 !flat_attachment_compare(run,paired_depth,destination_bound);
@@ -1329,8 +1353,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.fused_afail=true;
             look.two_pass=false;
         }
-        const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z && !look.live_exact_depth;
-        const bool local=!under && ((color_readable && sprites) || local_screen(draw,run,look) || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
+        const bool paired=!under && !ordered && !look.hardware_z && paired_screen(draw);
+        const bool exact_depth=!paired && scene_copy_exact_depth(look) && !look.hardware_z && !look.live_exact_depth;
+        const bool local=!under && (paired || (color_readable && sprites) || local_screen(draw,run,look) || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
             (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[raster_word::attachment]));
         const bool snapshots=(draw.destination && !local && !ordered && !under) || exact_depth;
         const auto draw_bounds=sampled[n];
@@ -1450,7 +1475,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         if (!snapshots && stats && stats->snapshot)
             stats->snapshot(i,0,look.live_exact_depth ? 3u : look.hardware_z ? 1u : 0u);
-        if (raster && (local_scope!=local || ordered_scope!=ordered || live_scope!=look.live_exact_depth)) finish_pass();
+        if (raster && (paired_scope!=paired || local_scope!=local || ordered_scope!=ordered || live_scope!=look.live_exact_depth)) finish_pass();
         if (look.live_exact_depth && (!replay_depth.integer || replay_depth.integer_pending())) {
             finish_pass();
             replay_depth.ensure_integer(encoder,width,height,actual.depth,
@@ -1462,6 +1487,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (!raster) {
             const auto area=snapshots && frontier_area.area() ? frontier_area :
                 suffix_area.area() ? suffix_area : sprites ? sprites->area : Box{};
+            paired_scope=paired;
             local_scope=local;
             ordered_scope=ordered;
             live_scope=look.live_exact_depth;
@@ -1469,7 +1495,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 throw std::runtime_error("Cannot begin retained Screen pass");
             bounded_pass_end=snapshots && frontier_area.area() ? copied_until : sprites ? sprites->end : 0;
         }
-        const auto color_group=local || ordered ? bind_color() : nullptr;
+        const auto color_group=paired ? target.bind_ordered_feedback(actual.color,actual.depth) :
+            local || ordered ? bind_color() : nullptr;
         if ((local || ordered) && !color_group) throw std::runtime_error("Cannot create ordered Screen color descriptor");
         const auto at=run.first_vertex;
         ++n;
@@ -1527,9 +1554,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         std::size_t region_count=0;
         const bool clipped=damage.area() || snapshots;
         if (clipped) for_replay(draw_bounds,[&](Box part) {regions[region_count++]=part;});
-        const RasterPipelines prepared{g_gpu.sprite_ordered_pipeline};
+        const RasterPipelines prepared=paired ? RasterPipelines{pipeline_for(look,false,WorldPath::none,true),
+                look.two_pass ? pipeline_for(look,true,WorldPath::none,true) : nullptr} :
+            RasterPipelines{g_gpu.sprite_ordered_pipeline};
         raster.vertices(selected ? selected->buffer : vb);
-        const auto recorded=raster.record({run,shader,bind,count,ordered ? &prepared : nullptr,color_group,
+        const auto recorded=raster.record({run,shader,bind,count,(ordered || paired) ? &prepared : nullptr,color_group,
                                           std::span(regions).first(region_count),clipped,selected ? selected->first_instance : 0u});
         if (stats) stats->draws+=recorded;
         raw_depth_write(run,draw_bounds);

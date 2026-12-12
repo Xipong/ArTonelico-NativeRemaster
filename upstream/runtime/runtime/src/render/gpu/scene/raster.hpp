@@ -316,6 +316,8 @@ struct Gpu {
     const char *pc_depth_entry{};
     PcPipelineCache pc_pipelines;
     bool pc_dual_source{};
+    At1VkPipelineLayout screen_pair_layout{};
+    At1VkShaderModule screen_pair_module{};
 };
 extern Gpu g_gpu;
 
