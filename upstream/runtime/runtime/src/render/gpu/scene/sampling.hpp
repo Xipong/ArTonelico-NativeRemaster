@@ -403,8 +403,16 @@ struct PhysicalPrefixCache {
         };
         std::size_t seen_worlds=0,known_world_end=opening_end,confirmed=first_world;
         screen_count=first_world;
+        // A visual model trial may otherwise sample and retain thousands of
+        // poses twice to discover a common opening of only a few draws. Bound
+        // the speculative operand + pose working set. A submitted capture,
+        // physical reader or non-model room still gets its complete proof.
+        constexpr auto trial_worlds=std::max<std::size_t>(minimum_worlds,
+            (128u<<10)/(sizeof(Operand)+sizeof(WorldModelUniform)));
+        const bool model_trial=visual && (*opening)->source.object.program;
         auto i=first_world;
         for(;i<actions.size();++i) {
+            if(model_trial && !cached && !alternate && seen_worlds>=trial_worlds)break;
             const auto *draw=std::get_if<OwnedScene::Draw>(&actions[i]);
             std::optional<PhysicalWorldObservation> sampled;
             if(draw) {
@@ -442,6 +450,10 @@ struct PhysicalPrefixCache {
             }
             prepare(i);
             const auto *before=comparable && i<previous->end() ? &previous->actions[i] : nullptr;
+            // Once the opening is confirmed, neither a Screen nor a World
+            // mismatch can extend the ordered prefix. Leave the suffix to
+            // the normal draw loop, without even retaining the mismatch.
+            if(model_trial && confirmed>first_world && !previous_probe && before && !matches(*before))break;
             if(draw)key->actions.emplace_back(std::in_place_type<Screen>,scene,*draw);
             else {
                 const auto *model=before ? std::get_if<PhysicalWorldOperand>(before) : nullptr;
