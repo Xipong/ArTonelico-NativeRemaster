@@ -389,6 +389,12 @@ RasterVertex floor_vertex(uint vertex_index, float clip_z) {
 
 // HiP triangle lists, strips and fans use the immutable WorldMeshPack order.
 // The pose carries that topology alongside its existing geometry flags.
+vec3 unlit_triangle_row(mat4 chart,uint row,vec3 x,vec3 y,vec3 z) {
+    precise vec3 sum=x*chart[0][row];
+    sum=sum+y*chart[1][row];
+    sum=sum+z*chart[2][row];
+    return sum+vec3(chart[3][row]);
+}
 RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bool compact) {
     uint triangle=vertex/3u,corner=vertex%3u;
     uint mesh_flags=uint(world_view.xy_kind.z);
@@ -400,28 +406,28 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
     uvec3 indices=uvec3(topology==5u ? 0u : base,base+1u,base+2u);
     uint source_index=indices[corner];
     precise mat4 chart=world_unlit_chart(world_model.camera);
-    precise vec4 a=model_product(chart,vec4(world_local_vec4(indices.x*4u).xyz,1.0));
-    precise vec4 b=model_product(chart,vec4(world_local_vec4(indices.y*4u).xyz,1.0));
-    precise vec4 c=model_product(chart,vec4(world_local_vec4(indices.z*4u).xyz,1.0));
-    precise vec3 inverse=vec3(model_reciprocal(a.w),model_reciprocal(b.w),model_reciprocal(c.w));
-    precise vec3 p=a.xyz*inverse.x;
-    precise vec3 q=b.xyz*inverse.y;
-    precise vec3 r=c.xyz*inverse.z;
+    vec3 a=world_local_vec4(indices.x*4u).xyz;
+    vec3 b=world_local_vec4(indices.y*4u).xyz;
+    vec3 c=world_local_vec4(indices.z*4u).xyz;
+    precise vec3 x=vec3(a.x,b.x,c.x),y=vec3(a.y,b.y,c.y),z_input=vec3(a.z,b.z,c.z);
+    precise vec3 w=unlit_triangle_row(chart,3u,x,y,z_input);
+    precise vec3 inverse=vec3(model_reciprocal(w.x),model_reciprocal(w.y),model_reciprocal(w.z));
+    precise vec3 sx=unlit_triangle_row(chart,0u,x,y,z_input)*inverse;
+    precise vec3 sy=unlit_triangle_row(chart,1u,x,y,z_input)*inverse;
     uint program=world_model.info.x;
     uint primitive_flags=topology | (topology==4u ? (triangle&1u)<<8u : 0u);
-    if(!projected_model_visible(primitive_flags,program,vec3(a.w,b.w,c.w),p.xy,q.xy,r.xy)) {
+    if(!projected_model_visible(primitive_flags,program,w,vec2(sx.x,sy.x),vec2(sx.y,sy.y),vec2(sx.z,sy.z))) {
         RasterVertex rejected=empty_raster_vertex();
         rejected.pos=vec4(-2.0,-2.0,-1.0,1.0);
         return rejected;
     }
-    precise vec3 gs=(corner==0u?p:(corner==1u?q:r));
-    uvec2 fixed_xy=uvec2(model_fixed(gs.x,4u),model_fixed(gs.y,4u))&uvec2(65535u);
+    uvec2 fixed_xy=uvec2(model_fixed(sx[corner],4u),model_fixed(sy[corner],4u))&uvec2(65535u);
     precise vec2 logical=(vec2(fixed_xy)-world_view.xy_kind.xy)/16.0;
-    // Use the very same wrapped GS codes for the interpolated delta and
-    // its upper bound. Equal integer codes produce a constant zero delta
-    // even when each corner's projected floating-point Z/W differs.
-    uvec3 codes=(uvec3(model_fixed(max(p.z,0.0),4u),model_fixed(max(q.z,0.0),4u),
-        model_fixed(max(r.z,0.0),4u))>>4u)&16777215u;
+    // The visibility test needs only XY/W. Project depth only for accepted
+    // triangles, preserving the original per-corner product and rounding.
+    precise vec3 depth=unlit_triangle_row(chart,2u,x,y,z_input)*inverse;
+    uvec3 codes=(uvec3(model_fixed(max(depth.x,0.0),4u),model_fixed(max(depth.y,0.0),4u),
+        model_fixed(max(depth.z,0.0),4u))>>4u)&16777215u;
     uint origin=codes.x,z=codes[corner];
 
     uint flags=setups[setup];

@@ -49,7 +49,7 @@ void main() {
         a=world_local[sources.x];b=world_local[sources.y];c=world_local[sources.z];
         precise vec3 w=project_row(3);
         precise vec3 inv=vec3(1.0)/w;
-        precise vec3 x=project_row(0)*inv,y=project_row(1)*inv,zrow=project_row(2)*inv;
+        precise vec3 x=project_row(0)*inv,y=project_row(1)*inv;
         precise vec3 lo=(x-vec3(2048.0))*model.clip.x,hi=(y-vec3(2048.0))*model.clip.y;
         precise vec3 zw=vec3(model.clip.z)-w,limit=vec3(abs(model.clip.w));
         if(!all(lessThanEqual(abs(lo),limit)) || !all(lessThanEqual(abs(hi),limit)) ||
@@ -59,6 +59,7 @@ void main() {
             if(((data.y&8u)!=0u ? -area:area)<0.0) {gl_Position=vec4(-2.0,-2.0,-1.0,1.0);return;}
         }
         xy=uvec2(ivec2(vec2(x[corner],y[corner])*16.0))&uvec2(65535u);
+        precise vec3 zrow=project_row(2)*inv;
         uvec3 codes=(uvec3(ivec3(max(zrow,vec3(0.0))*16.0))>>4u)&uvec3(0xffffffu);
         origin=codes.x;z=codes[corner];
         maximum=all(equal(codes,uvec3(origin))) ? min(origin,65535u) : 65535u;
