@@ -143,29 +143,27 @@ void exercise_image_ordinals(At1VkDevice device) {
             group.images.push_back({static_cast<std::uint16_t>(j*257u),author::Image::Rgba{j==255?wider:tex},1,false});
             prepared[i]={static_cast<std::uint16_t>(j*257u),materials[j==255]->group()};
         }
-        group.passes.emplace_back(author::Clear{});
         for(unsigned half=0;half<2;++half) {
             const int l=16*side*half/2,r=16*side*(half+1)/2;
             const std::array<author::SpriteVertex,4> corners{{{l,0,1,0,0},{r,0,1,16,0},
                 {l,16*side,1,0,16},{r,16*side,1,16,16}}};
             group.passes.emplace_back(author::ImageQuad{0,static_cast<std::uint16_t>(half?0:65535),corners,{},{}});
         }
-        std::array<std::size_t,2> indices{};
-        auto plan=gpu::SceneRenderer::compile_direct(group,std::span(&target,1),prepared,indices);assert(plan);
+        auto plan=gpu::SceneRenderer::compile(group,std::span(&target,1),prepared);assert(plan);
         assert(renderer.prepare_instances(*plan,painter.materials()));
         const auto size=plan->vertices.size()*sizeof(gpu::Vertex);
         auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT;bd.size=size;bd.usage=At1VkBufferUsage_Vertex;bd.memory=At1VkMemory_Upload;
         const auto vertices=at1VkDeviceCreateBuffer(device,&bd);assert(vertices);
         std::memcpy(at1VkBufferHostPointer(vertices),plan->vertices.data(),size);at1VkBufferFlush(vertices,0,bd.size);
-        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
+        const auto encoder=begin_black(device,painter,target);
         assert(plan->record(painter,encoder,vertices));
         read_pixels(device,color,encoder,blue,red);
         at1VkEncoderRelease(encoder);at1VkBufferRelease(vertices);
         auto missing=group;
         std::get<author::ImageQuad>(missing.passes.back()).image=65534;
-        assert(!gpu::SceneRenderer::compile_direct(missing,std::span(&target,1),prepared,indices));
+        assert(!gpu::SceneRenderer::compile(missing,std::span(&target,1),prepared));
         auto duplicate=group;duplicate.images.back().ordinal=duplicate.images.front().ordinal;
-        assert(!gpu::SceneRenderer::compile_direct(duplicate,std::span(&target,1),prepared,indices));
+        assert(!gpu::SceneRenderer::compile(duplicate,std::span(&target,1),prepared));
     }
 }
 
@@ -613,6 +611,15 @@ void exercise_sprite_identity(At1VkDevice device) {
     // supplies its exact material and draw order before the event boundary.
     verify(*right,birth+tick_ns/2,{{1,indexed_red},{3,indexed_green}});
     verify(*right,birth+tick_ns,{{2,indexed_green},{2,indexed_red}});
+
+    // A replacement uses the preceding distinct tick, while the retained
+    // recording still interpolates toward the original right-hand pose.
+    auto replacement=std::make_shared<at1::hse_source::Pose>(*right_pose);
+    replacement->parts[1].x+=2;
+    const auto revised=prepare(replacement,1);assert(revised);
+    verify(*revised,birth+tick_ns/2,{{2,indexed_red},{3,indexed_green}});
+    verify(*right,birth+tick_ns/2,{{1,indexed_red},{3,indexed_green}});
+    assert(prepare(right_pose,1));
 
     auto missing=std::make_shared<at1::hse_source::Pose>(*right_pose);
     missing->parts.erase(missing->parts.begin());missing->parts.front().x=132;

@@ -358,13 +358,6 @@ bool EffectPlan::record(const Painter &painter, At1VkEncoder encoder, At1VkBuffe
     return painter.encode_ordered(encoder,buffer,static_cast<std::uint32_t>(vertices.size()),batches);
 }
 
-bool SceneRenderer::accepts_direct(const Group &source) {
-    return !source.passes.empty() && std::holds_alternative<Clear>(source.passes.front()) &&
-        std::ranges::all_of(std::span(source.passes).subspan(1),[](const auto &pass) {
-            return std::holds_alternative<MeshDraw>(pass) || std::holds_alternative<ImageQuad>(pass);
-        });
-}
-
 bool SceneRenderer::rectangular_coverage(const SurfaceDraw &draw) noexcept {
     if (draw.resident) return draw.resident->transform.rectangle && draw.resident->wave[3]<=0.f;
     return std::ranges::all_of(draw.quads,[](const auto &quad) {
@@ -372,14 +365,10 @@ bool SceneRenderer::rectangular_coverage(const SurfaceDraw &draw) noexcept {
     });
 }
 
-static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &source,
+std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        hse_geometry::Trig trig, std::span<std::size_t> author_indices={},
-        std::span<const EffectSnapshot> snapshots={},
-        std::optional<std::span<const EffectPlan::Sprite>> previous_sprites={}) {
-    const bool complete_direct=!author_indices.empty();
-    if (complete_direct && (source.passes.size()>author_indices.size()+1 || !SceneRenderer::accepts_direct(source)))
-        return {}; // at most one index per authorized direct author
+        hse_geometry::Trig trig,std::span<const EffectSnapshot> snapshots,
+        std::optional<std::span<const EffectPlan::Sprite>> previous_sprites) {
     constexpr unsigned position_bits=8;
     constexpr unsigned position_count=1u<<position_bits;
     if (!source.valid_pass_count() ||
@@ -388,9 +377,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     for (unsigned i=0;i<targets.size();++i) {
         const auto &clip=source.surfaces[i].clip;
         const auto &t=targets[i];
-        // Direct compilation extracts only pose geometry and draw metadata.
-        // Its eventual destination owns the attachments at sample recording.
-        if (!clip.width || !clip.height || (!complete_direct && (!t.color || !t.depth)) ||
+        if (!clip.width || !clip.height || !t.color || !t.depth ||
             !t.width || !t.height || !t.depth_max || !(t.x_scale>0.f && t.x_scale<=1.f) || (i && (!t.sampled || t.x_scale!=1.f))) return std::nullopt;
         for (unsigned j=0;j<i;++j)
             if (t.color==targets[j].color || t.depth==targets[j].depth) return std::nullopt;
@@ -452,14 +439,14 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     std::optional<unsigned> snapshot_quad;
     plan.batches.reserve(source.passes.size());
     std::array<bool,32> ready{}, read{};
-    ready[0]=!complete_direct;
+    ready[0]=true;
     unsigned previous=targets.size();
     const auto push=[&](unsigned index, Rect rect, At1VkLoadOp load, At1VkColor clear) -> ScenePass & {
         previous=index;
         const auto &dest=targets[index];
         return plan.batches.emplace_back(ScenePass{{dest.color,dest.depth,load,clear,rect},{}});
     };
-    std::size_t author_index=0, emitted=0;
+    std::size_t author_index=0;
     // Keep authored layers disjoint from ordinary pass indices. Several
     // layers can display the same HSE record, even on the same tick.
     const auto sprite_author=[&](std::uint32_t layer) {
@@ -477,11 +464,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         const unsigned count=plan.vertices.size()-first;
         if (!count) return;
         auto &b=draw_batch(index,rect);
-        if (!complete_direct && !b.draws.empty() && b.draws.back().sprite_index==UINT32_MAX && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
+        if (!b.draws.empty() && b.draws.back().sprite_index==UINT32_MAX && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
             b.draws.back().backdrop==backdrop &&
             b.draws.back().first+b.draws.back().count==first) b.draws.back().count+=count;
         else b.draws.push_back({material,first,count,paint,policy,backdrop});
-        if (complete_direct) author_indices[emitted++]=author_index;
     };
     for (;author_index<source.passes.size();++author_index) {
         const auto &entry=source.passes[author_index];
@@ -572,7 +558,6 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                 auto &batch=draw_batch(index,*clipped);
                 Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
                 batch.draws.push_back(std::move(item));
-                if(complete_direct)author_indices[emitted++]=author_index;
                 continue;
             }
             const auto first=plan.vertices.size();
@@ -726,22 +711,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             if (!quad.culled && !append_quad(plan,quad.vertices,clip,size,dest,draw.material.tint,true)) return std::nullopt;
         emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy);
     }
-    if (plan.batches.empty() || (plan.vertices.empty() && plan.sprites.empty() && !complete_direct)) return std::nullopt;
+    if (plan.batches.empty() || (plan.vertices.empty() && plan.sprites.empty())) return std::nullopt;
     return plan;
-}
-
-std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &source,
-        std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        hse_geometry::Trig trig,std::span<const EffectSnapshot> snapshots,
-        std::optional<std::span<const EffectPlan::Sprite>> previous_sprites) {
-    return compile_scene_impl(source,targets,images,trig,{},snapshots,previous_sprites);
-}
-
-std::optional<EffectPlan> SceneRenderer::compile_direct(const effect_author::Group &source,
-        std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        std::span<std::size_t> author_indices, hse_geometry::Trig trig) {
-    if (author_indices.empty()) return {};
-    return compile_scene_impl(source,targets,images,trig,author_indices);
 }
 
 } // namespace at1::vulkan_scene

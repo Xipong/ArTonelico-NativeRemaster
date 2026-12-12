@@ -79,16 +79,8 @@ public:
         hse_geometry::Trig trig = {}, std::span<const EffectSnapshot> snapshots = {},
         std::optional<std::span<const EffectPlan::Sprite>> previous_sprites = {});
 
-    // A complete direct scene begins with its own clear and contains only
-    // mesh/quad authors. Retain each emitted author's exact index for motion
-    // tracking instead of inferring identities from material coincidences.
-    static bool accepts_direct(const effect_author::Group &source);
     // Any surviving primitive covers each pixel at most once per logical draw.
     static bool rectangular_coverage(const effect_author::SurfaceDraw &) noexcept;
-    static std::optional<EffectPlan> compile_direct(const effect_author::Group &source,
-        std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        std::span<std::size_t> author_indices, hse_geometry::Trig trig = {});
-
 private:
     friend class EffectRenderer;
     // One prepare operation owns the append ranges until this batch ends.
