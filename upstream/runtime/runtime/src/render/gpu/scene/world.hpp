@@ -13,6 +13,7 @@ struct SurfaceLayout {
     std::uint32_t color_format{},depth_format{};
     std::uint32_t logical_w{},logical_h{},width{},height{},scale{1},x_projection{};
     bool color{},depth{};
+    bool operator==(const SurfaceLayout &) const = default;
     bool valid() const noexcept {return color_resource && depth_resource && logical_w && logical_h && width && height;}
     auto key() const noexcept {return std::pair{color_resource,depth_resource};}
 };

@@ -296,7 +296,11 @@ struct LOp {
     std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
     std::uint16_t snapshot_probe = 0;
     At1VkDescriptorSet canvas_group = nullptr;
+    // Single draws stay inline. Only runs own an earlier contiguous prefix.
     std::shared_ptr<WorldInstance> world;
+    std::size_t world_first{};
+    std::uint32_t world_count{};
+    template<class F> void for_each_world(F visit) const;
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const std::vector<std::uint32_t>> rgb24;
@@ -378,12 +382,24 @@ struct SceneWork {
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;
+    std::vector<std::shared_ptr<WorldInstance>> world_draws;
     std::size_t planned_clears{}, device_work_end{};
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
-        auto operator<=>(const WorldResourceKey &) const = default;
+        bool operator==(const WorldResourceKey &) const = default;
     };
-    WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
+    using WorldKey=std::pair<std::uint64_t,std::uint64_t>;
+    struct WorldHash {
+        std::size_t operator()(WorldKey key) const noexcept {
+            const std::array words{key.first,key.second};
+            return XXH3_64bits(words.data(),sizeof(words));
+        }
+        std::size_t operator()(WorldResourceKey key) const noexcept {
+            const std::array words{key.lifetime,key.resource,key.variant};
+            return XXH3_64bits(words.data(),sizeof(words));
+        }
+    };
+    WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh,WorldHash> world_resources;
     struct WorldInstancePool;
     struct WorldState {
         std::uint64_t resource{};
@@ -403,7 +419,7 @@ struct SceneWork {
         // admission neither scans nor evicts the live source backlog.
         std::shared_ptr<WorldInstancePool> instances;
     };
-    std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
+    std::unordered_map<WorldKey,WorldState,WorldHash> world_states;
     // Index immutable replacements independently of mutable world instances.
     // Only actual material/history leases keep their GPU allocations alive.
     struct WorldImageKey {
@@ -430,7 +446,7 @@ struct SceneWork {
         std::uint64_t seen{};
         std::int64_t resource_since{};
     };
-    std::map<std::pair<std::uint64_t,std::uint64_t>,VisualRosterEntry> visual_roster;
+    std::unordered_map<WorldKey,VisualRosterEntry,WorldHash> visual_roster;
     struct CanvasRosterEntry {
         OwnedScene::Canvas canvas;
         std::size_t ordinal{};
@@ -637,6 +653,11 @@ struct SceneWork {
     std::uint64_t cap_bytes = 768ull << 20;
 };
 extern SceneWork LV;
+template<class F> inline void LOp::for_each_world(F visit) const {
+    if (world_count>1)
+        for (const auto &node:std::span(LV.world_draws).subspan(world_first,world_count-1)) visit(node);
+    visit(world);
+}
 
 extern NativeDepthSync native_depth_sync;
 

@@ -94,6 +94,7 @@ public:
     }
     // Render owner only. Count exact published seals, not frame IDs (which
     // may restart after a load), and never inspect producer-private storage.
+    std::uint64_t consumed_pictures() const noexcept { return consumed_pictures_; }
     std::uint64_t pending_pictures() const noexcept {
         return pictures_.load(std::memory_order_acquire) - consumed_pictures_;
     }

@@ -99,10 +99,14 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         SampledModelCamera model_camera;
         WorldValue transient;
         WorldModelUniform transient_model;
+        const scene_source::WorldModelState *last_program{};
+        const WorldModelUniform *last_model{};
+        std::optional<std::uint64_t> last_model_key;
         void clear() noexcept {
             if(!++observation) {world_indices.clear();observation=1;}
             worlds.clear();models.clear();
             model_camera={};transient.clear();
+            last_program=nullptr;last_model=nullptr;last_model_key.reset();
         }
         std::size_t capacity_bytes() const noexcept {
             return world_indices.capacity()*sizeof(Index)+worlds.capacity()*sizeof(WorldValue)+
@@ -117,6 +121,7 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
     ~Execution() override;
     const WorldValue &world(std::size_t action,bool sample_pose=true,bool retain=true) const;
     const WorldModelUniform &model(const WorldValue &) const;
+    std::uint64_t world_visual_key(const WorldValue &,const WorldModelUniform &) const noexcept;
     const EffectValue &effect(const std::shared_ptr<const screen_source::EffectGeometry> &) const;
     std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(
         const ::at1::vulkan_scene::VisualScene &,const ::at1::vulkan_scene::VisualTarget &) const override;
@@ -221,12 +226,6 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     if(auto observed=physical_world_observation(execution,action,target,room_outside))return observed->retain(prior);
     return {};
 }
-
-// The display content key describes numeric inputs only. Feed one packed
-// record to the existing bulk digest; source pointers, optional storage and
-// padding from the C++ WorldDraw never enter the identity.
-std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sample,
-        const WorldModelUniform *program) noexcept;
 
 // A discrete scene often repaints the same room before its actors and HUD.
 // A capture owns the exact three attachment planes at the prefix boundary.
@@ -368,7 +367,8 @@ struct PhysicalPrefixCache {
         auto cached=ready(*this),alternate=ready(other);
         if(!cached)cached=std::exchange(alternate,{});
         if(alternate && alternate->key==cached->key)alternate.reset();
-        const bool comparable=same_start(previous);
+        const bool same_opening=same_start(previous);
+        const bool comparable=same_opening && previous->end()>first_world;
 
         // A successful restore borrows immutable operands. Build a new key
         // only after the last submitted candidate fails, copying its already
@@ -387,6 +387,16 @@ struct PhysicalPrefixCache {
             } else for(std::size_t i=0;i<first_world;++i)
                 key->actions.emplace_back(std::in_place_type<Screen>,scene,std::get<OwnedScene::Draw>(actions[i]));
         };
+        // When the clear, seed or leading Screen changes every frame, a
+        // full World key can never match on the next turn. Keep just the
+        // opening until it repeats. A submitted capture still takes priority.
+        if(previous && !same_opening && !cached) {
+            prepare(first_world);
+            key->finish();
+            previous=std::move(key);
+            previous_probe=true;
+            return {};
+        }
         const auto restore=[&](const CaptureLease &capture) {
             ++restores;
             return Selection{capture->key,capture->planes,false};

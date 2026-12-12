@@ -279,11 +279,16 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         // Leave the last shown drawable and its pointer/UI receipt alone.
         // Keep g_picture's source identity until normal replacement, even
         // for a repeated token, so the existing ACK is retired exactly once.
-        if (successor_queued && !g_present_capture.armed()) {
+        // Only a physical reader can force a color copy on the next write.
+        // Keep a logical endpoint available for the deadline even if the
+        // next seal needs several source turns. Prefetch WSI independently.
+        if (successor_queued && visual::output->has_source() && !g_present_capture.armed()) {
             auto &output=*visual::output;
             ++visual::superseded_selections;
             visual::superseded_source_colors+=output.has_source();
             output.discard_selection();
+        } else if (!g_present_inflight.load(std::memory_order_acquire)) {
+            surface_worker->acquire(g_surface);
         }
         return PictureAdmission::pending;
     }

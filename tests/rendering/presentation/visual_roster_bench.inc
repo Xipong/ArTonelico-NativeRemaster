@@ -69,6 +69,29 @@ void visual_roster_bench(unsigned count,unsigned warmup,unsigned samples) {
             need(world.object->source.object.instance==expected[i],"cross-room roster ordering");
         }
     }
+    // Two paints of one owner cannot account for another missing owner.
+    // A retired UI piece keeps its ordinal alongside the absent World draw.
+    {
+        OwnedScene a,b;
+        a.continuity=b.continuity=3;
+        const auto first=original[0],missing=original[1];
+        OwnedScene::Canvas canvas;
+        canvas.owner={::at1::native_ui::VisualProducer::party,23,1};
+        a.actions.emplace_back(first);
+        a.actions.emplace_back(missing);
+        a.actions.emplace_back(canvas);
+        a.publish_events(0);
+        b.actions.emplace_back(first);
+        b.actions.emplace_back(first);
+        b.publish_events(event);
+        need(b.actions.size()==4,"duplicate paint did not suppress retirement");
+        const auto &prior=std::get<OwnedScene::World>(b.actions[1]);
+        const auto &ui=std::get<OwnedScene::Canvas>(b.actions[2]);
+        need(!prior.authored && prior.select(event-1).node==missing.get() && !prior.select(event).node,
+            "missing owner retires at the publication boundary");
+        need(!ui.authored && ui.owner==canvas.owner && ui.events && !ui.events->empty(),
+            "retained canvas keeps its event history and ordinal");
+    }
     run(0,false,true);
     for(unsigned i=0;i<warmup;++i)run(i,false,false);
     for(unsigned i=0;i<samples;++i)run(i,true,false);

@@ -290,11 +290,11 @@ int run_window(const std::function<int()> &emulate,
         const auto t0=g_waits.on ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         const auto mode=g_render_window.load(std::memory_order_acquire);
         const bool exact_or_interactive=drain_diagnostic_sources || mode!=WindowMode::animating;
-        const auto pending=ps2::pending_source_pictures();
-        const bool allow_record=source_catchup.allow_visual(pending,exact_or_interactive);
+        const auto [pending,consumed]=ps2::source_queue_progress();
+        const bool allow_record=source_catchup.allow_visual(pending,consumed,exact_or_interactive);
         const auto service=service_gpu_presentation(mode,trace_slow || trace_prior ? present_trace.get() : nullptr,
             allow_record,!allow_record && pending>=2 && !exact_or_interactive);
-        if (service.admitted) source_catchup.admitted();
+        if (service.admitted) source_catchup.admitted(consumed);
         // A cap that cannot currently admit a picture must not keep slicing
         // the mandatory source tape. During recovery keep the full bounded
         // source slice even when a periodic visual attempt has been offered.

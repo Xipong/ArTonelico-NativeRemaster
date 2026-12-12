@@ -86,7 +86,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if (!packed_particle) packed_particle=pack_world_particle_parameters(state);
         return *packed_particle;
     };
-    std::optional<Box> write_footprint;
+    // The rigid vertex path consumes this exact precomposed chart. Its
+    // conservative box already covers depth export, suffix and color damage.
+    // Avoid projecting the same mesh again for each of those consumers.
+    std::optional<Box> write_footprint=native ? rigid_footprint : std::nullopt;
     const auto write_bounds=[&] {
         if (!write_footprint) {
             if (sampled_program.info[1]) {
@@ -105,7 +108,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const Box scissor{s[0],s[1],s[2],s[3]};
         const bool content=content_bounds && *content_bounds;
         if(content && (paint.writes&scene_snapshot_batch::color)) {
-            const auto footprint=particle ? std::optional{write_bounds()} :
+            const auto footprint=particle || (native && rigid_footprint) ? std::optional{write_bounds()} :
                 projected_triangle_writes(node,sample_camera,state,sampled_program);
             if(footprint)write_footprint=*footprint;
             if (!footprint)content_bounds->reset();
@@ -402,13 +405,26 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
-        const bool paired_depth=indirect && unlit_model && can_share_paired_roster(z) && depth_mask==0xffffu && !pc.passes[0].dual_source &&
+        // Interlock adapters lack input attachments, but a normal Z16
+        // draw can still write identical R32 and D32 in a single pass.
+        // Never allocate or reconcile raw depth merely to enable this.
+        const bool keep_pair=indirect && unlit_model && g_gpu.map_interlock_mrt && g_gpu.pc_dual_source &&
+            z.exact_float_view && z.z16_range && !z.integer_pending() && !z.deferred_integer_clear &&
+            world_pass.continues_map_depth(encoder,color,z.integer,depth_view);
+        const bool paired_depth=indirect && unlit_model && (keep_pair || can_share_paired_roster(z)) &&
+            depth_mask==0xffffu && !pc.passes[0].dual_source &&
             !pc.passes[0].alpha_only && pc.passes[0].color_mask==7u && pc.depth==pc_material::DepthCompare::greater_equal &&
             (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
                 : pc.premultiply==pc_material::Premultiply::none) &&
             repeat_modulate_material(*node.material,pc) && target.supports_ordered_feedback(color,depth_view);
-        if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth)) throw std::runtime_error("Cannot prepare World material pipelines");
+        // The ordered model route consumes neither standalone gate pipeline.
+        const bool defer_gates=unlit_model && paint.paired_coverage;
+        const auto prepare_pipelines=[&] {
+            if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines,paired_depth))
+                throw std::runtime_error("Cannot prepare World material pipelines");
+        };
+        if(!defer_gates)prepare_pipelines();
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -461,10 +477,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 if(!world_pass.close(world_split_depth))throw std::runtime_error("Cannot close World pass before paired depth");
                 depth.ensure_integer(encoder,target.w,target.h,depth_view);
             }
-            attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
-            if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
             attachments.exact=z.integer;
-            prepare_vertices();
+            if (!keep_pair) {
+                attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
+                if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
+                prepare_vertices();
+            }
         }
         if (paired_depth && paint.literal) {
             auto &literal=pc_plan.paired_literal;
@@ -481,6 +499,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
+            // Interlock publishes only the region reached by this mesh.
+            if (paint.paired_coverage && rigid_footprint)paint.bounds=*rigid_footprint;
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
                     color,depth_view,draw_count,instances,physical,write_bounds,bind_direct,uploads.materials,regions,prepare_vertices,
@@ -492,6 +512,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 return *folded;
             }
         }
+        if(defer_gates)prepare_pipelines();
         bind_direct();
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");

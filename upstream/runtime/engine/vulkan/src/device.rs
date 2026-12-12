@@ -210,7 +210,7 @@ pub(crate) struct Device {
     pub completed: std::sync::atomic::AtomicU64,
     pub state: Mutex<commands::QueueState>,
     pub submission: Mutex<commands::SubmitState>,
-    pub pass_timing: Option<u32>,
+    pub pass_timing: Option<pass_timing::Timing>,
     pub uploads: Mutex<commands::UploadBatch>,
     pub encoder_pool: commands::EncoderPool,
     // The allocator's ash::Device is non-owning. Free its blocks before the
@@ -351,6 +351,7 @@ impl Drop for Device {
                 timing.destroy(&self.raw);
             }
             commands::destroy_pool(&self.encoder_pool, self);
+            drop(self.pass_timing.take()); // release recycled query pools before VkDevice
             if let Some(cache) = self.pipeline_cache.get_mut().take() {
                 self.raw.destroy_pipeline_cache(cache.raw, None);
             }
@@ -1065,7 +1066,7 @@ unsafe fn open_device(
         completed: Default::default(),
         state: Default::default(),
         submission: Mutex::new(commands::SubmitState::new(timing, detail.is_some())),
-        pass_timing: detail,
+        pass_timing: detail.map(pass_timing::Timing::new),
         uploads: Mutex::new(commands::UploadBatch::default()),
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),

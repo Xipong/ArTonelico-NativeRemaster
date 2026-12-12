@@ -256,11 +256,12 @@ impl PooledEncoder {
         }
         device.raw.begin_command_buffer(self.command, &vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
-        self.detail = device.pass_timing.map(|capacity| {
+        self.detail = device.pass_timing.as_ref().map(|config| {
+            let capacity = config.capacity;
             let capacity = if self.packet.deferred {
                 capacity.min(self.packet.timing_query_count())
             } else { capacity };
-            pass_timing::RecorderTiming::new(device.raw.clone(), capacity, device.vk_features.pipeline_statistics_query != 0)
+            pass_timing::RecorderTiming::new(device.raw.clone(), config, capacity, device.vk_features.pipeline_statistics_query != 0)
         });
         Ok(())
     }

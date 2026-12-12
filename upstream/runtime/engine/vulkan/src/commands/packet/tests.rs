@@ -206,7 +206,10 @@ fn detailed_timing_keeps_immediate_deferred_and_cancelled_lists_distinct() {
             At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "timed fill").unwrap();
         let target = Arc::as_ptr(&buffer).cast_mut().cast();
         let mut indices = Vec::new();
-        for deferred in [false, true] {
+        // Alternate capacities beyond the old 64-list readback threshold.
+        // Every submitted scope must survive successive resets and reuse.
+        for round in 0..132 {
+            let deferred = round % 2 == 1;
             let cancelled = if deferred { at1VkBeginDeferredEncoding(handle) } else { at1VkBeginEncoding(handle) };
             transfer::at1VkEncoderClearBuffer(cancelled, target, 0, 4);
             at1VkEncoderRelease(cancelled);

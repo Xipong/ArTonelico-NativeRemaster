@@ -48,7 +48,8 @@ SampledWorld sample_world_into(OwnedScene::Execution::WorldValue &selected,std::
         const auto held=[](const auto &state) {
             return !state || ((!state->object || state->object->held()) && (!state->actor || state->actor->held()));
         };
-        preparation.held_local=!source.animation && !source.program && source.space!=scene_source::WorldSpace::particle &&
+        preparation.held_local=!source.animation && source.space!=scene_source::WorldSpace::particle &&
+            (!source.program || !source.program->skin || !source.program->skin->animated()) &&
             !source.visual_updates && !source.placement_updates && held(source.visual) && held(source.placement_visual) &&
             equal_raster_bytes(static_cast<const scene_source::WorldPose &>(source),result.pose);
     }
@@ -125,7 +126,9 @@ const OwnedScene::Execution::WorldValue &OwnedScene::Execution::world(std::size_
     value.sampled.emplace(sample_world_into(value,time_ns,physical));
     ++sampled_work.world_evaluations;
     const auto &sampled=*value.sampled;
-    value.source_program=sampled.program && !sampled.program->uv && &sampled.pose==&value.node->source.object;
+    // A held local pose can still receive a new camera product or gloss eye.
+    value.source_program=sampled.program && !sampled.program->uv && !sampled.camera_driven &&
+        &sampled.pose==&value.node->source.object;
     return value;
 }
 
@@ -135,11 +138,29 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
     // constants; pointer identity admits the cached material proof.
     if(!value.sample().program || value.source_program)return value.node->program_state();
     auto &work=workspace();
-    if(!value.model || &value==&work.transient) {
-        ++sampled_work.model_evaluations;
-        auto &model=(&value==&work.transient) ? work.transient_model : work.models.emplace_back();
-        model=world_model_uniform(value.sample().model(),time_ns,&work.model_camera);
-        value.model=&model;
+    if(!value.model) {
+        const auto inputs=value.sample().model();
+        const auto *program=inputs.program;
+        // HiP publishes one immutable coefficient block per section. The
+        // sampled pose can differ for every mesh, but only the camera product
+        // and gloss eye vary in this block without skin, joint or UV inputs.
+        const bool shared=!program->uv && !program->joint && !program->skin && !inputs.normal && !inputs.skin;
+        const bool transient=&value==&work.transient;
+        const auto *last=work.last_model;
+        // A retained observation must never borrow the overwriteable suffix.
+        if(shared && work.last_program==program && (transient || last!=&work.transient_model) &&
+           equal_raster_bytes(last->camera,inputs.camera ? work.model_camera.get(*inputs.camera) : program->camera) &&
+           equal_raster_bytes(last->eye,inputs.camera && (program->program==3 || program->program==4) ?
+                inputs.camera->eye : program->eye)) {
+            value.model=last;
+        } else {
+            ++sampled_work.model_evaluations;
+            auto &model=transient ? work.transient_model : work.models.emplace_back();
+            model=world_model_uniform(inputs,time_ns,&work.model_camera);
+            value.model=&model;
+            work.last_program=shared ? program : nullptr;
+            work.last_model=&model;work.last_model_key.reset();
+        }
     }
     return *value.model;
 }
@@ -358,8 +379,9 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
     return ::at1::vulkan_scene::VisualReuse{paint->sample.content,camera.result()};
 }
 
-std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sample,
-        const WorldModelUniform *program) noexcept {
+std::uint64_t OwnedScene::Execution::world_visual_key(const WorldValue &value,const WorldModelUniform &model) const noexcept {
+    const auto &node=*value.node;
+    const auto &sample=*value.sampled;
     struct Inputs {
         std::array<std::uint64_t,7> resources;
         scene_source::Matrix local;
@@ -370,8 +392,17 @@ std::uint64_t world_visual_key(const WorldInstance &node,const SampledWorld &sam
     static_assert(sizeof(Inputs)==7*8+3*64+sizeof(scene_source::WorldPose)+4);
     const auto &author=sample.author;
     const auto &geometry=*node.source.object.geometry;
-    const auto program_key=!program ? 0 : node.program && program==&node.program->state ?
-        node.program->content : XXH3_64bits(program,sizeof(*program));
+    // Only numeric inputs enter the content key. A transient block can be
+    // overwritten at the same address, so model() resets its digest on fill.
+    std::uint64_t program_key{};
+    if(sample.program) {
+        if(node.program && &model==&node.program->state)program_key=node.program->content;
+        else if(&model==storage->last_model) {
+            auto &key=storage->last_model_key;
+            if(!key)key=XXH3_64bits(&model,sizeof(model));
+            program_key=*key;
+        } else program_key=XXH3_64bits(&model,sizeof(model));
+    }
     const Inputs inputs{
         {author.resource,author.lifetime,author.instance,geometry.revision,geometry.variant,
          node.sampled_surface ? node.sampled_surface.generation : 0,program_key},

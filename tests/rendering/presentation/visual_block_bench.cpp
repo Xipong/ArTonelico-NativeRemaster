@@ -287,7 +287,13 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
         need(scene->seed && scene->seed->color,"retain the captured Field surface");
     }
     queue_actors();
-    for(const auto &op:LV.ops)if(op.world)scene->actions.emplace_back(OwnedScene::World{op.world});
+    // Build the same observer against packed and individual source tapes.
+    const auto copy_world=[&](const auto &node) { scene->actions.emplace_back(OwnedScene::World{node}); };
+    const auto copy_op=[&](const auto &op) {
+        if constexpr (requires { op.for_each_world(copy_world); }) op.for_each_world(copy_world);
+        else copy_world(op.world);
+    };
+    for(const auto &op:LV.ops)if(op.world)copy_op(op);
     for(auto &op:LV.ops) {
         op.picture=1;op.picture_layout=layout_id;op.motion_epoch=LV.motion_epoch;
     }

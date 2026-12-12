@@ -10,7 +10,7 @@ layout(pixel_interlock_ordered) in;
 layout(early_fragment_tests) in;
 layout(rgba8,set=2,binding=0) coherent uniform image2D map_live_color;
 layout(r32ui,set=2,binding=1) coherent uniform uimage2D map_live_depth;
-layout(set=2,binding=2) uniform texture2D map_raster_depth;
+#include "raster_map_pretest.glsl"
 void main() {
     // Ordered map feedback accepts only three-vertex World primitives.
     RasterVertex frag=raster_fragment();
@@ -32,15 +32,7 @@ void main() {
 #ifndef AT1_MAP_READ_ONLY_DEPTH
     bool accepts_depth=false;
 #endif
-    // D32 is stable and no greater than live R32 for the whole GEQUAL run.
-    // Unlike the coarse vertex bound this exact test rejects hidden sloped
-    // fragments before texture filtering, without reading mutable R32 early.
-    // Flat primitives already get a tight hardware test. Only spend a sampled
-    // D32 read when that bound has more than its usual 32-code headroom.
-    // This is a work heuristic: skipping the pretest always keeps live R32.
-    float source_z=float(z)*(1.0/16777216.0);
-    bool coarse_bound=frag.pos.z>source_z+(64.0/16777216.0);
-    if(!coarse_bound || source_z>=texelFetch(map_raster_depth,at,0).r) {
+    if(map_may_pass(frag.pos.z,z,at)) {
 #ifdef AT1_MAP_REPEAT_OVER
         // The immutable repeat-over route already proves MODULATE/TCC, CT24,
         // unmasked RGB and source-over. Reuse its exact level-zero taps and

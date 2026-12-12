@@ -6,6 +6,7 @@ namespace ps2::renderer::gpu::hw {
 namespace live {
 
 LOp &push_op(LOp::Kind kind, Gen *g);
+void append_world(Gen &target,std::uint64_t layout,std::shared_ptr<WorldInstance> instance);
 
 void reset_physical_prefix() noexcept;
 
