@@ -7,6 +7,12 @@
 #define AT1_FIXTURE_ABORT_MMIO
 #include "../fixtures/ee_ram_only.hpp"
 
+namespace ps2::iop {
+std::uint8_t g_ram[kRamSize]{};
+std::uint32_t read32(std::uint32_t p) { return ram32(p); }
+void write32(std::uint32_t p, std::uint32_t v) { set_ram32(p,v); }
+}
+
 int main() {
     using namespace ps2;
     constexpr auto capture=0x1000000u,descriptor=0x2000u;
@@ -31,12 +37,21 @@ int main() {
     g_server_order[19]={123};
     g_iop_binds[42]={19,567,true};
     g_boot_end=80;g_ee_dma_done=90;
+    constexpr auto client=0x100u, result=0x800u, pool=0x1000u;
+    g_packets.base=pool;
+    std::uint32_t record{};
+    for (unsigned i=0; i<kIopRpcPacketCount; ++i) {
+        const auto packet=g_packets.begin(client+i*8, i==2 ? result : 0, record);
+        assert(packet==pool+i*kIopRpcPacketSize && record==((i<<16)|5u));
+        assert(iop::read32(client+i*8)==packet && iop::read32(packet+24)==i+1);
+    }
     state::Writer saved;
     sif::state(saved);
     active_host(17)->active=false;
     assert(!active_host(17));
     g_guest_servers.clear();g_server_order.clear();g_iop_binds.clear();
     g_boot_end=g_ee_dma_done=0;
+    g_packets={};
     state::Reader restored(saved.out.data(),saved.out.size());
     sif::state(restored);
     restored.require_end();
@@ -45,4 +60,18 @@ int main() {
     assert(endpoint && endpoint->sd==123 && endpoint->buf==77);
     assert(g_iop_binds.at(42).deadline==567 && g_iop_binds.at(42).reported);
     assert(g_boot_end==80 && g_ee_dma_done==90);
+
+    // A stale client and an unaligned address must leave the ring full.
+    iop::write32(client+4,0);
+    g_packets.complete_client(client);
+    g_packets.complete(pool+4);
+    assert(!g_packets.begin(0x600,0,record));
+    g_packets.complete(result);
+    constexpr auto packet=pool+2*kIopRpcPacketSize;
+    assert(iop::read32(packet+16)==0 && iop::read32(packet+24)==0);
+    assert(g_packets.begin(0x600,0,record)==packet);
+    g_packets.complete_client(client+8);
+    g_packets.complete(pool);
+    assert(g_packets.begin(0x608,0,record)==pool);
+    assert(g_packets.begin(0x610,0,record)==pool+kIopRpcPacketSize);
 }
