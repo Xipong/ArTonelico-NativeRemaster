@@ -257,6 +257,20 @@ public:
     // The writer and all users of the revision belong to the EE owner.
     // Zero invalidates a lease when its allocation or RAM epoch ends.
     struct InputRevision { std::uint64_t value{1}; };
+    // A snapshot is valid only for this allocation and this exact write.
+    // Re-reading a dirty but still live input needs no new range binding.
+    struct InputSnapshot {
+        std::shared_ptr<const InputRevision> revision;
+        std::uint64_t sampled{};
+        InputSnapshot()=default;
+        explicit InputSnapshot(std::shared_ptr<const InputRevision> input):revision(std::move(input)) {
+            if(!revision)throw std::runtime_error("Invalid World source range");
+            sample();
+        }
+        bool bound() const noexcept {return revision && revision->value;}
+        bool changed() const noexcept {return !bound() || sampled!=revision->value;}
+        void sample() noexcept {sampled=revision ? revision->value : 0;}
+    };
     struct InputChange { bool pending{}; };
 private:
     // A source allocation can have distinct decoded types and input contexts.

@@ -103,6 +103,21 @@ inline std::shared_ptr<const scene_source::WorldGeometry> direct_geometry(unsign
             return true;
         });
 }
+// A retained batch and a resumed individual draw must identify the
+// very same mesh. Floor instances have no per-context transform owner.
+inline void bind_field_mesh(scene_source::WorldDraw &draw,unsigned record,unsigned context,
+                            std::shared_ptr<const scene_source::WorldGeometry> geometry) {
+    draw.geometry=std::move(geometry);
+    draw.resource=(0x46ull<<56)|(record+16);
+    draw.instance=(0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
+    draw.source.version=scene_source::qmap_version;
+    draw.source.kind=scene_source::qmap_quad;
+}
+inline unsigned field_tint(unsigned record) {
+    unsigned tint=0;
+    for(unsigned i=0;i<4;++i)tint|=(ld32(record+4*i)&255u)<<(8*i);
+    return tint;
+}
 using FloorPlanes=std::array<scene_source::Vector,scene_source::floor_clip_capacity>;
 inline FloorPlanes floor_planes(unsigned count,unsigned origins,unsigned normals,bool authored) {
     if (count>scene_source::floor_clip_capacity ||
@@ -171,59 +186,51 @@ inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
 }
 inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     scene_source::WorldDraw draw;
-    draw.geometry=direct_geometry(record,false);
-    draw.resource=(0x46ull<<56)|(record+16);draw.instance=(0x46ull<<56)|record;
+    bind_field_mesh(draw,record,0,direct_geometry(record,false));
     draw.lifetime=at1_geometry::world_resources.lifetime(record+16);
-    draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::qmap_quad;
     std::memcpy(&draw.source.camera,ram_access_range(c.r[29].w[0]+64,sizeof draw.source.camera),sizeof draw.source.camera);
     std::memcpy(draw.model.data(),ram_access_range(c.r[29].w[0],sizeof draw.model),sizeof draw.model);
     draw.frame=draw.source.camera.sample;draw.anchor={0,0,0,1};
-    draw.space=scene_source::WorldSpace::world;draw.tint=0;
+    draw.space=scene_source::WorldSpace::world;draw.tint=field_tint(record);
     draw.floor_plane_count=ld32(c.r[29].w[0]+304);
     if (draw.floor_plane_count>draw.floor_planes.size()) throw std::runtime_error("Invalid saved floor clipping planes");
     std::memcpy(draw.floor_planes.data(),ram_access_range(c.r[29].w[0]+320,draw.floor_plane_count*16),draw.floor_plane_count*16);
-    for(unsigned i=0;i<4;++i)draw.tint|=(ld32(record+4*i)&255u)<<(8*i);
     return draw;
 }
 // The game still uses virtual credits to schedule callbacks. Consume the
 // eliminated array and depth traversals in batches up to the next event.
-inline unsigned clock_steps(const Cpu &c,unsigned remaining,unsigned cost) {
-    const auto through_budget=c.budget<0 ? 1u : unsigned(c.budget)/cost+1;
-    return std::min(remaining,through_budget);
-}
-
-inline bool consume_model_clock(Cpu &c,unsigned &remaining,unsigned cost,unsigned continuation) {
+// Commit the cursor before checking for preemption. At a range boundary
+// there can still be a selected model or depth callback to resume.
+inline bool advance_clock(Cpu &c,unsigned remaining,unsigned cost,unsigned continuation,auto commit) {
     while(remaining) {
-        const auto steps=clock_steps(c,remaining,cost);
+        const auto steps=std::min(remaining,c.budget<0 ? 1u : unsigned(c.budget)/cost+1);
         remaining-=steps;
         c.budget-=int(cost*steps);
-        if(remaining && pause(c,continuation))return false;
+        if(commit(steps) && pause(c,continuation))return false;
     }
     return true;
+}
+inline bool consume_model_clock(Cpu &c,unsigned &remaining,unsigned cost,unsigned continuation) {
+    return advance_clock(c,remaining,cost,continuation,[&](unsigned steps){return remaining-=steps;});
 }
 
 inline bool advance_depth_clock(Cpu &c,at1_model_collection::Pass &pass,unsigned continuation) {
     const auto limit=pass.cursor<pass.entries.size() ? pass.entries[pass.cursor].depth+1 :
         at1_model_collection::depth_count;
-    while(pass.next_depth<limit) {
-        const auto steps=clock_steps(c,limit-pass.next_depth,5);
+    if(limit<=pass.next_depth)return true;
+    return advance_clock(c,limit-pass.next_depth,5,continuation,[&](unsigned steps) {
         pass.next_depth+=steps;
-        c.budget-=int(5*steps);
-        if(pass.more() && pause(c,continuation))return false;
-    }
-    return true;
+        return pass.more();
+    });
 }
 
 inline bool seek_model_phase(Cpu &c,at1_model_collection::Pass &pass,at1_model_collection::CollectionPhase phase,
                              unsigned cost,unsigned continuation,at1_model_collection::Model **selected=nullptr) {
     const auto target=at1_model_collection::registry.next(pass.models,pass.ordinal,phase,selected);
-    while(pass.ordinal<target) {
-        const auto steps=clock_steps(c,target-pass.ordinal,cost);
+    return advance_clock(c,target-pass.ordinal,cost,continuation,[&](unsigned steps) {
         pass.ordinal+=steps;
-        c.budget-=int(cost*steps);
-        if(pass.ordinal<pass.models.count && pause(c,continuation))return false;
-    }
-    return true;
+        return pass.ordinal<pass.models.count;
+    });
 }
 
 inline at1_model_transform::Projection model_projection(Cpu &c,unsigned address,
@@ -712,24 +719,22 @@ inline void author_fields(Cpu &c,unsigned pc,unsigned depth) {
             [[fallthrough]];
         case 0x15a3fc:
             st32(sp+44,ld32(sp+44)-1); c.budget-=4; pc=0x15a9e0; continue;
-        case 0x15a5dc: {
-            st32(c.r[18].w[0],c.r[16].w[0]); st32(sp+44,ld32(sp+44)+1);
-            const auto record=detail::field_record(c); set32(c.r[18],record);
+        case 0x15a5dc: case 0x15a680: {
+            // The centre and right slices advance by the preceding width.
+            const bool last=pc==0x15a680;
+            st32(c.r[18].w[0],c.r[16].w[0]);
+            st32(sp+44,ld32(sp+44)+1);
+            const auto record=detail::field_record(c);
+            set32(c.r[last ? 19 : 18],record);
             detail::init_field(record,ld32(sp+20));
-            set32(c.r[17],ld32(sp+36)+c.r[17].w[0]);
-            detail::field_args(c,record,c.r[22].w[0]+20,c.r[16].w[0],c.r[17].w[0],
-                               ld32(sp+40),c.r[20].w[0],ld32(c.r[16].w[0]+20)); c.budget-=45;
-            if(!detail::invoke(c,0x15b7f8,0x15a680,depth)) return;
-            pc=0x15a680; continue;
-        }
-        case 0x15a680: {
-            st32(c.r[18].w[0],c.r[16].w[0]); st32(sp+44,ld32(sp+44)+1);
-            const auto record=detail::field_record(c); set32(c.r[19],record);
-            detail::init_field(record,ld32(sp+20)); set32(c.r[17],c.r[17].w[0]+c.r[20].w[0]);
-            detail::field_args(c,record,c.r[22].w[0]+40,c.r[16].w[0],c.r[17].w[0],
-                               ld32(sp+40),c.r[21].w[0],ld32(c.r[16].w[0]+20)); c.budget-=45;
-            if(!detail::invoke(c,0x15b7f8,0x15a9e0,depth)) return;
-            pc=0x15a9e0; continue;
+            const auto left=last ? c.r[17].w[0]+c.r[20].w[0] : ld32(sp+36)+c.r[17].w[0];
+            set32(c.r[17],left);
+            detail::field_args(c,record,c.r[22].w[0]+(last ? 40 : 20),c.r[16].w[0],left,
+                               ld32(sp+40),c.r[last ? 21 : 20].w[0],ld32(c.r[16].w[0]+20));
+            c.budget-=45;
+            pc=last ? 0x15a9e0 : 0x15a680;
+            if(!detail::invoke(c,0x15b7f8,pc,depth))return;
+            continue;
         }
         case 0x15a9e0: {
             st32(detail::field_record(c),detail::field_source(c));
@@ -951,19 +956,7 @@ inline constexpr FieldDirect decor_strip{0x155eb8,0x155f40,0x155f80,0x155fcc,0x1
 inline constexpr FieldDirect backdrop_strip{0x15611c,0x156264,0x1562a4,0x1562f0,0x156310,0x15642c,0x156430,128,17,16,true};
 
 namespace detail {
-struct FieldInput {
-    std::shared_ptr<const at1_geometry::WorldResources::InputRevision> revision;
-    std::uint64_t accepted{};
-    bool changed() const noexcept {
-        return !revision || !revision->value || revision->value!=accepted;
-    }
-    FieldInput()=default;
-    explicit FieldInput(std::shared_ptr<const at1_geometry::WorldResources::InputRevision> next)
-        :revision(std::move(next)) {
-        if(!revision)throw std::runtime_error("Invalid environment source range");
-        accepted=revision->value;
-    }
-};
+using FieldInput=at1_geometry::WorldResources::InputSnapshot;
 struct FieldRecordInput;
 struct FieldPoseInput;
 struct FieldTextureInput;
@@ -983,16 +976,14 @@ struct FieldPoseValue {
     scene_source::Basis billboard;
     scene_source::WorldSpace space;
 
-    explicit FieldPoseValue(unsigned context)
-        :model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}},anchor{0,0,0,1},billboard{} {
-        if(ld32(context+1156)) {
+    explicit FieldPoseValue(unsigned context,bool floor=false)
+        :model(hip_pose::identity),anchor(hip_pose::origin),billboard{},space(scene_source::WorldSpace::world) {
+        if(floor)model=field_camera::floor_pose.model;
+        else if(ld32(context+1156)) {
             space=scene_source::WorldSpace::billboard;
             std::memcpy(anchor.data(),ram_access_range(context+64,sizeof anchor),sizeof anchor);
             std::memcpy(billboard.data(),ram_access_range(context+336,sizeof billboard),sizeof billboard);
-        } else {
-            space=scene_source::WorldSpace::world;
-            std::memcpy(model.data(),ram_access_range(context+16,sizeof model),sizeof model);
-        }
+        } else std::memcpy(model.data(),ram_access_range(context+16,sizeof model),sizeof model);
     }
     bool operator==(const FieldPoseValue &) const =default;
     bool matches(const scene_source::WorldDraw &prior) const noexcept {
@@ -1042,13 +1033,13 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     if(record_dirty) {
         geometry=direct_geometry(record,fixed);
         if(!geometry)throw std::runtime_error("Invalid authored environment mesh");
-        tint=0;
-        for(unsigned i=0;i<4;++i)tint|=(ld32(record+4*i)&255u)<<(8*i);
+        tint=field_tint(record);
         const auto handle_at=fixed ? 144u : 340u;
         slot=std::int16_t(ld16(record+handle_at));
         ctx=ld8(record+(fixed ? 147u : 338u));
         if(ctx>1)throw std::runtime_error("Invalid environment material context");
-        record_input=FieldInput(resources.watch_input<FieldRecordInput>(record,fixed ? 148u : 342u));
+        if(!placement.record.bound())
+            record_input=FieldInput(resources.watch_input<FieldRecordInput>(record,fixed ? 148u : 342u));
     }
     if(record_dirty || !material_proof || placement.material_proof!=material_proof)
         prim=field_primitive(fixed,ctx);
@@ -1057,10 +1048,11 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
         if(!field_camera::span(context,1160))throw std::runtime_error("Invalid environment pose");
         pose.emplace(context);
         const bool billboard=pose->space==scene_source::WorldSpace::billboard;
-        pose_input=FieldInput(billboard ?
-            resources.watch_input<FieldPoseInput>(context+64,1096,
-                {{context+64,16},{context+336,48},{context+1156,4}}) :
-            resources.watch_input<FieldPoseInput>(context+16,1144,{{context+16,64},{context+1156,4}}));
+        if(!placement.pose.bound() || previous.space!=pose->space)
+            pose_input=FieldInput(billboard ?
+                resources.watch_input<FieldPoseInput>(context+64,1096,
+                    {{context+64,16},{context+336,48},{context+1156,4}}) :
+                resources.watch_input<FieldPoseInput>(context+16,1144,{{context+16,64},{context+1156,4}}));
         if(prior && pose->matches(previous))pose.reset();
     }
 
@@ -1088,12 +1080,8 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
        panorama_edge!=previous.panorama_edge || surface!=previous.material || tex0!=previous.tex0 ||
        image!=previous.image_source || palette!=previous.palette_source) {
         auto draw=std::make_shared<scene_source::WorldDraw>(previous);
-        draw->geometry=std::move(geometry);
-        draw->resource=(0x46ull<<56)|(record+16);
-        draw->instance=(0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
+        bind_field_mesh(*draw,record,context,std::move(geometry));
         draw->lifetime=lifetime;
-        draw->source.version=scene_source::qmap_version;
-        draw->source.kind=scene_source::qmap_quad;
         draw->panorama_edge=panorama_edge;draw->tint=tint;draw->prim=prim;
         draw->material=std::move(surface);draw->tex0=tex0;
         draw->image_source=image;draw->palette_source=palette;
@@ -1102,8 +1090,10 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
         placement.source=std::move(draw);
     }
     // A failed resolution leaves the old version and its witnesses intact.
-    if(record_dirty)placement.record=std::move(record_input);
-    if(pose_dirty)placement.pose=std::move(pose_input);
+    if(record_input.bound())placement.record=std::move(record_input);
+    if(pose_input.bound())placement.pose=std::move(pose_input);
+    placement.record.sample();
+    placement.pose.sample();
     if(uses_surface || update_texture) {
         placement.texture=std::move(texture_input);placement.palette=std::move(palette_input);
         placement.glyph_proof=slot==0 ? revision(Proof::glyph_upload) : 0;
@@ -1131,14 +1121,10 @@ struct Placement {
 struct FrameState {
     detail::FieldPoseValue pose;
     detail::FloorPlanes planes{};
-    unsigned plane_count{},tint{};
+    unsigned plane_count{};
 
-    FrameState(unsigned context,bool floor):pose(context),tint(ld32(stage_tint)) {
+    FrameState(unsigned context,bool floor):pose(context,floor) {
         if(floor) {
-            pose.space=scene_source::WorldSpace::world;
-            pose.model=field_camera::floor_pose.model;
-            pose.anchor={0,0,0,1};
-            pose.billboard={};
             plane_count=ld32(context+1152);
             planes=detail::floor_planes(plane_count,context+1024,context+1088,true);
         }
@@ -1147,6 +1133,7 @@ struct FrameState {
     bool operator==(const FrameState &) const =default;
 };
 struct DrawState {
+    unsigned tint{};
     std::vector<unsigned> inherited_tints;
     std::shared_ptr<const at1_geometry::WorldPlacementRoster> draws;
     std::shared_ptr<at1_geometry::WorldResources::InputChange> inputs;
@@ -1155,7 +1142,7 @@ struct DrawState {
     std::uint64_t texture_revision{},material_revision{};
 };
 struct Roster {
-    unsigned owner{},base{},end{};
+    unsigned base{},end{};
     std::vector<Placement> placements;
     std::map<std::tuple<unsigned,Role,unsigned>,DrawState> by_context;
 };
@@ -1164,18 +1151,16 @@ struct MaterialRowInput;
 struct TextureInput;
 
 class StageLists {
+    // Layer, floor and decor rosters live and retire together. Their source
+    // order is also address order inside the owning stage allocation.
+    struct Stage {
+        std::vector<Roster> rosters;
+        std::vector<unsigned> depth_switches;
+    };
+    std::map<unsigned,Stage> stages_;
 public:
-    void clear() noexcept {
-        rosters_.clear();
-        stages_.clear();
-    }
-
-    void retire(unsigned stage) noexcept {
-        if(auto it=stages_.find(stage);it!=stages_.end()) {
-            for(auto base:it->second.bases)rosters_.erase(base);
-            stages_.erase(it);
-        }
-    }
+    void clear() noexcept {stages_.clear();}
+    void retire(unsigned stage) noexcept {stages_.erase(stage);}
 
     void publish(unsigned stage) {
         constexpr unsigned layers_at=source_globals+layer_count_offset;
@@ -1183,27 +1168,27 @@ public:
             throw std::runtime_error("Invalid stage environment storage");
         const auto layers=ld32(stage+layers_at);
         if(layers>max_layers)throw std::runtime_error("Invalid authored stage layer count");
-        std::vector<Roster> imported;
-        imported.reserve(layers+2u);
-        for(unsigned i=0;i<layers;++i)
-            imported.push_back(import(stage,stage+i*layer_bytes+roster_offset,RosterKind::layer));
-        imported.push_back(import(stage,stage+visual_floor_offset,RosterKind::floor));
-        imported.push_back(import(stage,stage+decor_offset,RosterKind::decor));
-        retire(stage);
-        auto &owner=stages_[stage];
-        owner.depth_switches.reserve(layers);
-        for(unsigned i=0;i<layers;++i)
-            owner.depth_switches.push_back(ld32(stage+i*layer_bytes+layer_depth_switch));
-        for(auto &roster:imported) {
-            owner.bases.push_back(roster.base);
-            rosters_.insert_or_assign(roster.base,std::move(roster));
+        Stage next;
+        next.rosters.reserve(layers+2u);
+        next.depth_switches.reserve(layers);
+        for(unsigned i=0;i<layers;++i) {
+            const auto layer=stage+i*layer_bytes;
+            next.rosters.push_back(import(stage,layer+roster_offset,RosterKind::layer));
+            next.depth_switches.push_back(ld32(layer+layer_depth_switch));
         }
+        next.rosters.push_back(import(stage,stage+visual_floor_offset,RosterKind::floor));
+        next.rosters.push_back(import(stage,stage+decor_offset,RosterKind::decor));
+        stages_.insert_or_assign(stage,std::move(next));
     }
 
     Roster *find(unsigned address) {
-        auto it=rosters_.upper_bound(address);
-        if(it==rosters_.begin())return nullptr;
-        auto &roster=(--it)->second;
+        auto at=stages_.upper_bound(address);
+        if(at==stages_.begin())return nullptr;
+        auto &owner=(--at)->second;
+        auto &rosters=owner.rosters;
+        auto pos=std::ranges::upper_bound(rosters,address,{},&Roster::base);
+        if(pos==rosters.begin())return nullptr;
+        auto &roster=*--pos;
         return address<=roster.end && (address-roster.base)%record_bytes==0 ? &roster : nullptr;
     }
 
@@ -1289,7 +1274,7 @@ private:
         static_assert(decor_offset+decor_capacity*record_bytes==source_globals+25664);
         const auto capacity=kind==RosterKind::decor ? decor_capacity : layer_capacity;
         Roster roster;
-        roster.owner=stage;roster.base=roster.end=base;
+        roster.base=roster.end=base;
         while(roster.placements.size()<capacity) {
             if(!field_camera::span(roster.end,4))
                 throw std::runtime_error("Invalid authored stage roster end");
@@ -1323,11 +1308,6 @@ private:
         return roster;
     }
 
-    struct Owner {
-        std::vector<unsigned> bases,depth_switches;
-    };
-    std::map<unsigned,Owner> stages_;
-    std::map<unsigned,Roster> rosters_;
 };
 
 inline StageLists stage_lists;
@@ -1354,8 +1334,7 @@ inline unsigned roster_end(unsigned address) {
 inline scene_source::PanoramaEdge edge(unsigned mesh) {
     if(!panorama_roster)return scene_source::PanoramaEdge::none;
     const auto *roster=stage_lists.find(panorama_roster);
-    if(!roster || roster->base!=roster->owner+roster_offset ||
-       mesh<roster->base+16 || mesh>=roster->end || (mesh-roster->base-16)%record_bytes)
+    if(!roster || mesh<roster->base+16 || mesh>=roster->end || (mesh-roster->base-16)%record_bytes)
         return scene_source::PanoramaEdge::none;
     return roster->placements[(mesh-roster->base-16)/record_bytes].panorama;
 }
@@ -1383,14 +1362,9 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
         const auto ctx=ld8(record+(item.fixed ? 147u : 338u));
         if(ctx>1)throw std::runtime_error("Invalid stage material context");
         auto &draw=draws.emplace_back();
-        draw.geometry=detail::direct_geometry(record,item.fixed);
+        detail::bind_field_mesh(draw,record,role==Role::floor ? 0 : context,detail::direct_geometry(record,item.fixed));
         if(!draw.geometry)throw std::runtime_error("Invalid stage geometry");
-        draw.resource=(0x46ull<<56)|(record+16);
-        draw.instance=role==Role::floor ? (0x46ull<<56)|record :
-            (0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
         draw.lifetime=resources.lifetime(record+16);
-        draw.source.version=scene_source::qmap_version;
-        draw.source.kind=scene_source::qmap_quad;
         draw.prim=detail::field_primitive(item.fixed,ctx);
         draw.tint=ld32(item.descriptor+28);
         if(!draw.tint)version.inherited_tints.push_back(unsigned(draws.size()-1));
@@ -1427,6 +1401,7 @@ inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned st
     auto &version=roster.by_context[{context,role,start}];
     const auto material=source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::field_material);
     const auto texture=at1_tim2_transfer::descriptor_revision;
+    const auto count=roster.placements[start].resident_run;
     std::shared_ptr<StageDraws> storage;
     if(!version.draws || version.inputs->pending ||
        version.material_revision!=material || version.texture_revision!=texture) {
@@ -1438,32 +1413,35 @@ inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned st
         next.texture_revision=texture;
         next.material_revision=material;
         storage=std::make_shared<StageDraws>();
-        const auto placements=std::span(roster.placements).subspan(start,roster.placements[start].resident_run);
+        const auto placements=std::span(roster.placements).subspan(start,count);
         if(!bind_static_placements(*storage,next,placements,role,context))return false;
         version=std::move(next);
     }
     const FrameState state(context,floor);
-    if(!version.state || *version.state!=state) {
-        // The last immutable roster already owns every resolved mesh and
-        // material. On a pose change copy it once and replace only frame
-        // inputs. Explicit tints stay fixed even when equal to the old fade.
+    const bool pose_changed=!version.state || *version.state!=state;
+    const auto tint=ld32(stage_tint);
+    if(pose_changed || tint!=version.tint) {
         if(!storage) {
             storage=std::make_shared<StageDraws>();
-            storage->reserve(version.draws->size());
+            storage->reserve(count);
             for(const auto &prior:*version.draws)storage->push_back(*prior);
         }
-        for(auto index:version.inherited_tints)(*storage)[index].tint=state.tint;
+        // Every member uses the same camera. A fade changes only RGBA
+        // on previously validated placements, never pose or clipping.
+        for(auto index:version.inherited_tints)(*storage)[index].tint=tint;
         auto draws=std::make_shared<at1_geometry::WorldPlacementRoster>();
-        draws->reserve(storage->size());
+        draws->reserve(count);
         for(auto &draw:*storage) {
             state.pose.apply(draw);
             draw.floor_planes=state.planes;
             draw.floor_plane_count=state.plane_count;
-            if(!scene_source::valid(draw,camera->get()))throw std::runtime_error("Invalid stage placement");
+            if((pose_changed || draws->empty()) && !scene_source::valid(draw,camera->get()))
+                throw std::runtime_error("Invalid stage placement");
             draws->emplace_back(storage,&draw);
         }
         version.draws=std::move(draws);
         version.state=state;
+        version.tint=tint;
     }
     constexpr auto clamp=at1_qmap_material::AddressMode::clamp_to_edge;
     if(!at1_qmap_material::sampler_matches(context,clamp))
@@ -1681,28 +1659,24 @@ inline void locate(Cpu &c,Entry entry) {
         r[2].d[0]=r[cursor].d[0];
         c.pc=r[31].w[0];
     };
-    const auto yielded=[&](std::uint32_t resume) {
-        if(c.budget>=0 || !preempt(c)) return false;
-        c.pc=resume|kUnwind;
-        return true;
+    const auto skip_records=[&](unsigned cursor,unsigned resume) {
+        do {
+            const Record record{r[cursor].w[0]};
+            const auto count=record.count_word();
+            set32(r[5],r[5].w[0]-1);
+            set32(r[2],Record::sized_record_bytes(count));
+            set32(r[cursor],record.next(count));
+            c.budget-=7;
+            if(!r[5].d[0])return returned(cursor);
+        } while(!detail::pause(c,resume));
     };
     if(entry==Entry::block || entry==Entry::next_block) {
         if(entry==Entry::block) {
             set32(r[4],r[4].w[0]+16);
             c.budget-=2;
-            if(r[5].sd[0]<=0) return returned(4);
+            if(r[5].sd[0]<=0)return returned(4);
         }
-        do {
-            const Record record{r[4].w[0]};
-            const auto count=record.count_word();
-            set32(r[5],r[5].w[0]-1);
-            set32(r[2],Record::sized_record_bytes(count));
-            set32(r[4],record.next(count));
-            c.budget-=7;
-            if(!r[5].d[0]) break;
-            if(yielded(0x33b7d8)) return;
-        } while(true);
-        return returned(4);
+        return skip_records(4,0x33b7d8);
     }
     const auto mesh_begin=[&] {
         // A section header carries two quadword spans. The second contains
@@ -1722,17 +1696,7 @@ inline void locate(Cpu &c,Entry entry) {
             if(r[5].sd[0]<=0) return returned(6);
             --c.budget;
         }
-        do {
-            const Record record{r[6].w[0]};
-            const auto count=record.count_word();
-            set32(r[5],r[5].w[0]-1);
-            set32(r[2],Record::sized_record_bytes(count));
-            set32(r[6],record.next(count));
-            c.budget-=7;
-            if(!r[5].d[0]) break;
-            if(yielded(0x33b8b0)) return;
-        } while(true);
-        return returned(6);
+        return skip_records(6,0x33b8b0);
     }
     if(entry==Entry::section) {
         set32(r[6],r[4].w[0]+16);
@@ -1765,16 +1729,16 @@ inline void locate(Cpu &c,Entry entry) {
                 set32(r[6],record.next(count));
                 c.budget-=8;
                 if(!r[3].d[0]) break;
-                if(yielded(0x33b840)) return;
+                if(detail::pause(c,0x33b840)) return;
             } while(true);
-            c.budget-=2;
-        } else c.budget-=2;
+        }
+        c.budget-=2;
         r[8].d[0]=r[4].d[0];
         r[2].d[0]=r[8].sd[0]<r[5].sd[0];
         c.budget-=3;
         if(!r[2].d[0]) return returned(6);
         set32(r[9],Record{r[6].w[0]}.count_word());
-        if(yielded(0x33b810)) return;
+        if(detail::pause(c,0x33b810)) return;
     }
 }
 

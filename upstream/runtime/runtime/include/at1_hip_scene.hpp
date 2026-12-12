@@ -188,24 +188,19 @@ inline void decode_material(scene_source::WorldMaterial &material,std::span<cons
 // resource. Keep the exact source leases that can change that choice, separate
 // from pose data and the geometry owner's layout/vertex leases.
 struct MaterialInputs {
-    struct Source {
-        std::shared_ptr<const at1_geometry::WorldResources::InputRevision> revision;
-        std::uint64_t snapshot{};
-    };
     struct Texture {
         unsigned address{};
         std::uint64_t revision{};
     };
     // Section and Shape selectors, plus up to two selected material records.
-    std::array<Source,4> sources{};
+    std::array<at1_geometry::WorldResources::InputSnapshot,4> sources{};
     std::shared_ptr<const at1_geometry::WorldResources::InputChange> index_layout;
     std::array<Texture,2> textures{};
     unsigned source_count{},texture_count{};
     std::uint64_t bindings=hip_textures::material_binding_revision;
 
     void watch(const std::shared_ptr<const at1_geometry::WorldResources::InputRevision> &revision) {
-        if (!revision) throw std::runtime_error("HiP material source lease is unavailable");
-        sources[source_count++]={revision,revision->value};
+        sources[source_count++]=at1_geometry::WorldResources::InputSnapshot(revision);
     }
     void watch(unsigned address,unsigned bytes) {
         watch(at1_geometry::world_resources.watch_input<MaterialInputs>(address,bytes));
@@ -217,10 +212,7 @@ struct MaterialInputs {
     }
     bool unchanged() {
         if (!source_count || (index_layout && index_layout->pending)) return false;
-        for (unsigned i=0;i<source_count;++i) {
-            const auto &source=sources[i];
-            if (source.revision->value!=source.snapshot) return false;
-        }
+        for(unsigned i=0;i<source_count;++i)if(sources[i].changed())return false;
         if (bindings!=hip_textures::material_binding_revision) {
             for (unsigned i=0;i<texture_count;++i) {
                 const auto &source=textures[i];

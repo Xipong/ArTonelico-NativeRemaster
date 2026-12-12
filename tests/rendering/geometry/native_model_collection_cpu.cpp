@@ -701,7 +701,52 @@ void check_depth_bucket_quantization() {
     }
 }
 
+static void shape_record_resumes() {
+    using namespace at1_scene_lists::hip_shape;
+    constexpr unsigned base=0x1870000;
+    for(bool mesh:{false,true}) {
+        // The section flag must not contribute to its mesh offset.
+        st32(base+28,1);
+        st32(base+32,0x8001);
+        const auto first=base+(mesh ? 80 : 16);
+        st32(first+4,3);
+        st32(first+28+4,7);
+        st32(first+28+44+4,0);
+        auto cpu=start(stack,3,0,base);
+        slice=true;
+        locate(cpu,mesh ? Entry::mesh : Entry::block);
+        require(cpu.pc==((mesh ? 0x33b8b0u : 0x33b7d8u)|kUnwind) &&
+                cpu.r[mesh ? 6 : 4].w[0]==first+28 && cpu.r[5].w[0]==2 &&
+                cpu.budget==(mesh ? -17 : -9),"HiP record cursor or first yield changed");
+        slice=false;
+        cpu.budget=16;
+        locate(cpu,mesh ? Entry::next_mesh : Entry::next_block);
+        require(cpu.pc==done && cpu.r[2].w[0]==first+88 && !cpu.r[5].d[0] && cpu.budget==0,
+                "HiP record resume skipped a descriptor or changed its clock");
+    }
+}
+
+static void live_range_selection() {
+    using namespace at1_model_collection;
+    Registry live;
+    const ModelRange first{objects,6},nested{object(2),2};
+    live.publish(object(0)+16,DrawClass::foreground,99);
+    live.publish(object(4),DrawClass::foreground,100);
+    require(live.next(first,0,CollectionPhase::foreground)==4 && !live.find(objects),
+            "off-stride model leaked into the range");
+    live.publish(object(2),DrawClass::foreground,101);
+    require(live.next(first,0,CollectionPhase::foreground)==2,"new model missed by a live range");
+    live.publish(object(2),DrawClass::overlay,102);
+    require(live.next(first,0,CollectionPhase::foreground)==4 &&
+            live.next(nested,0,CollectionPhase::ordered)==0,"reclassification or nested range lost");
+    live.retire(object(2));
+    require(!live.find(object(2)) && live.next(first,0,CollectionPhase::ordered)==first.count,
+            "retired model remained visible on range resume");
+}
+
 int main() try {
+    shape_record_resumes();
+    live_range_selection();
     constexpr unsigned transform=0x1800000, unrelated=transform+64;
     const auto initial=at1_model_transform::identity;
     std::memcpy(g_ram+transform,&initial,sizeof initial);

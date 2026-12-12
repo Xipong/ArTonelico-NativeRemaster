@@ -69,14 +69,12 @@ inline bool store(unsigned at, const Matrix &m) {
     return changed;
 }
 
-struct Watch {
+struct Watch : Resources::InputSnapshot {
     unsigned at{}, bytes{};
-    std::shared_ptr<const Resources::InputRevision> revision;
-    std::uint64_t sampled{};
 
     template<class Tag> bool bind(unsigned source, unsigned size,
             std::span<const std::pair<Word,unsigned>> ranges={}) {
-        if (at==source && bytes==size && revision && revision->value) return false;
+        if (at==source && bytes==size && bound()) return false;
         extent(source,size);
         auto lease=at1_geometry::world_resources.watch_input<Tag>(source,size,ranges);
         if (!lease) throw std::runtime_error("HiP pose could not bind its resource");
@@ -86,8 +84,6 @@ struct Watch {
         sampled=0;
         return true;
     }
-    bool changed() const { return revision && revision->value!=sampled; }
-    void sample() { if (revision) sampled=revision->value; }
 };
 
 template<class T> const T &owner(unsigned at, unsigned bytes) {
@@ -181,7 +177,7 @@ template<class Table>
 std::shared_ptr<const Table> pose_table(unsigned block,unsigned stride,unsigned header_offset) {
     auto &resources=at1_geometry::world_resources;
     auto table=resources.get_attachment<Table>(block,0).first;
-    if(table && table->layout.revision && !table->layout.changed())return table;
+    if(table && !table->layout.changed())return table;
     extent(block,block_header);
     const auto count=row_count(block);
     const auto bytes=extent(block,block_header+std::uint64_t(stride)*count);
@@ -1235,7 +1231,7 @@ struct BlendTransform {
 struct BlendInverseInput {};
 inline scene_source::WorldAnimationBinding blend_animation(unsigned at) {
     const auto value=at1_geometry::world_resources.get_attachment<BlendTransform>(address(at),0).first;
-    return value && value->output.revision && !value->output.changed() ? value->binding :
+    return value && !value->output.changed() ? value->binding :
         scene_source::WorldAnimationBinding{};
 }
 inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joint,unsigned inverse_bind) {
@@ -1245,7 +1241,7 @@ inline void update_blend_matrix(unsigned destination,unsigned clips,unsigned joi
     const auto inverse_changed=entry.inverse_input.bind<BlendInverseInput>(inverse_bind,sizeof(Matrix)) ||
                                entry.inverse_input.changed();
     const auto revision=pose->exact->joint_revision(joint);
-    if(!inverse_changed && entry.output.revision && !entry.output.changed() &&
+    if(!inverse_changed && !entry.output.changed() &&
        entry.clips==clips && entry.joint==joint && entry.joint_revision==revision) {
         // A new visual interval can retain the same exact endpoint. Keep its
         // animation binding current without repeating matrix work or writes.
@@ -1490,7 +1486,7 @@ struct Attachment {
     mutable Watch clip_source;
     bool valid() const {
         return joints && clips && joint_lifetime==at1_geometry::world_resources.lifetime(joints) &&
-            clip_source.revision->value;
+            clip_source.bound();
     }
     void bind(unsigned joint_header,unsigned clip_header) const {
         joint_channels(joint_header);
