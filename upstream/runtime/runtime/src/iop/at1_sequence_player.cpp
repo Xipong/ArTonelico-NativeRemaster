@@ -53,7 +53,7 @@ bool Player::play_midi(unsigned channel, std::uint64_t now) {
     }
     source.midi.start(next_quantum(now));
     midi_playing_ |= 1u << channel;
-    schedule_changed_ = true;
+    deadline_ = 0;
     return true;
 }
 
@@ -74,7 +74,7 @@ int Player::play_effect(unsigned channel, unsigned group, unsigned track, std::u
     source.loaded_effects |= 1u << handle;
     source.running_effects |= 1u << handle;
     effect_playing_ |= 1u << channel;
-    schedule_changed_ = true;
+    deadline_ = 0;
     return int(handle);
 }
 
@@ -160,9 +160,8 @@ void Player::effect_note(unsigned port_id, unsigned handle, const EffectNote &no
 void Player::play_note(unsigned port, unsigned handle, unsigned program, unsigned note,
                        unsigned gain, unsigned pan, std::uint64_t now) {
     if (program >= 128 || note >= 128) return;
-    actions_.push_back({next_quantum(now), port, handle, program, note, level(gain), level(pan),
+    queue({next_quantum(now), port, handle, program, note, level(gain), level(pan),
                         Action::start_note});
-    schedule_changed_ = true;
 }
 
 void Player::move_note(unsigned port_id, unsigned handle, unsigned program, unsigned note,
@@ -171,9 +170,8 @@ void Player::move_note(unsigned port_id, unsigned handle, unsigned program, unsi
     if(program >= 128 || note >= 128) return;
     // A direct note starts on a synth boundary. Its modulation belongs in
     // the same ordered stream, including commands issued before key-on.
-    actions_.push_back({next_quantum(now),port_id,handle,program,note,level(gain),level(pan),
+    queue({next_quantum(now),port_id,handle,program,note,level(gain),level(pan),
                         Action::move_note,duration,pan_controller});
-    schedule_changed_=true;
 }
 
 void Player::begin_note_ramp(const TimedAction &action) {
@@ -197,7 +195,6 @@ void Player::begin_note_ramp(const TimedAction &action) {
                                      gain_delta, gain_ticks);
 
         last_ramp_quantum_ = std::max(last_ramp_quantum_, at - 1 + gain_ticks);
-        schedule_changed_ = true;
         if (pan_controller != 12 && pan_controller != 13) return;
 
         const auto target_pan = int(level(pan));
@@ -211,22 +208,20 @@ void Player::begin_note_ramp(const TimedAction &action) {
 
 void Player::stop_note(unsigned port, unsigned handle, unsigned program, unsigned note, std::uint64_t now) {
     if (program >= 128 || note >= 128) return;
-    actions_.push_back({next_quantum(now), port, handle, program, note, 0, 0, Action::stop_note});
-    schedule_changed_ = true;
+    queue({next_quantum(now), port, handle, program, note, 0, 0, Action::stop_note});
 }
 
 void Player::stop_midi_at(unsigned port_id, std::uint64_t now) {
     if (!port(port_id).midi.active) return;
     cancel_midi(port_id);
-    actions_.push_back({next_quantum(now), port_id, 0, 0, 0, 0, 0, Action::stop_midi});
+    queue({next_quantum(now), port_id, 0, 0, 0, 0, 0, Action::stop_midi});
 }
 
 void Player::release_port_notes_at(unsigned port_id, std::uint64_t now) {
     // The port command changes ADSR2 immediately. The next synth quantum
     // delivers the pending key-off to the prepared voices.
     voices_.prepare_port_release(port_id);
-    actions_.push_back({next_quantum(now), port_id, 0, 0, 0, 0, 0, Action::release_port});
-    schedule_changed_ = true;
+    queue({next_quantum(now), port_id, 0, 0, 0, 0, 0, Action::release_port});
 }
 
 void Player::stop_port(unsigned port_id, bool immediate) {
@@ -242,11 +237,7 @@ void Player::release_port_notes(unsigned port_id) {
     if (std::erase_if(actions_, [=](const auto &action) {
             return action.port == port_id && action.action < Action::group_gain;
         }))
-        schedule_changed_ = true;
-    release_voices(port_id);
-}
-
-void Player::release_voices(unsigned port_id) {
+        deadline_ = 0;
     voices_.prepare_port_release(port_id);
     voices_.release_prepared_port(port_id);
 }
@@ -259,7 +250,7 @@ void Player::stop_midi(unsigned port_id, bool immediate) {
 void Player::cancel_midi(unsigned port_id) {
     port(port_id).midi.active = false;
     midi_playing_ &= ~(1u << port_id);
-    schedule_changed_ = true;
+    deadline_ = 0;
 }
 
 void Player::release_midi_voices(unsigned port_id, bool immediate) {
@@ -272,7 +263,7 @@ void Player::stop_effect(unsigned port_id, bool immediate) {
     auto &source = port(port_id);
     source.loaded_effects = source.running_effects = 0;
     effect_playing_ &= ~(1u << port_id);
-    schedule_changed_ = true;
+    deadline_ = 0;
     voices_.stop([=](const NoteVoice &voice) {
         return voice.port == port_id && voice.source == VoiceSource::effect;
     }, immediate);
@@ -285,7 +276,7 @@ void Player::stop_effect(unsigned port_id, unsigned handle, bool immediate) {
     source.loaded_effects &= ~(1u << handle);
     source.running_effects &= ~(1u << handle);
     if (!source.running_effects) effect_playing_ &= ~(1u << port_id);
-    schedule_changed_ = true;
+    deadline_ = 0;
     if (running) {
         voices_.stop([=](const NoteVoice &voice) {
             return voice.port == port_id && voice.source == VoiceSource::effect && voice.handle == handle;
@@ -303,14 +294,12 @@ void Player::set_group_gain(unsigned port_id, unsigned gain) {
 }
 
 void Player::set_group_gain_at(unsigned port_id, unsigned gain, std::uint64_t now) {
-    actions_.push_back({next_quantum(now), port_id, 0, 0, 0, std::min(gain, 256u), 0, Action::group_gain});
-    schedule_changed_ = true;
+    queue({next_quantum(now), port_id, 0, 0, 0, std::min(gain, 256u), 0, Action::group_gain});
 }
 
 void Player::set_midi_channel_gain_at(unsigned port_id, unsigned channel, unsigned gain, std::uint64_t now) {
     if (channel >= port(port_id).channels.size()) return;
-    actions_.push_back({next_quantum(now), port_id, 0, channel, 0, gain, 0, Action::channel_gain});
-    schedule_changed_ = true;
+    queue({next_quantum(now), port_id, 0, channel, 0, gain, 0, Action::channel_gain});
 }
 
 void Player::set_midi_channel_gain(unsigned port_id, unsigned channel, unsigned gain) {
@@ -461,11 +450,14 @@ void Player::apply(const TimedAction &action) {
 }
 
 void Player::advance(std::uint64_t through) {
-    if (through <= last_quantum_) return;
-    const auto previous_quantum=last_quantum_;
+    // A changed schedule needs a fresh deadline without advancing the clock.
+    // On playback, compute the next boundary while the track is already open.
+    const auto previous_quantum = last_quantum_;
+    const bool advancing = through > previous_quantum;
+    auto next = no_deadline;
     last_quantum_ = through;
-    const auto actions_done = std::find_if(actions_.begin(), actions_.end(),
-                                           [=](const auto &action) { return action.due > through; });
+    const auto actions_done = !advancing ? actions_.begin() :
+        std::find_if(actions_.begin(), actions_.end(), [=](const auto &action) { return action.due > through; });
     for (auto it = actions_.begin(); it != actions_done; ++it) {
         if (it->action >= Action::stop_midi) apply(*it);
     }
@@ -473,8 +465,10 @@ void Player::advance(std::uint64_t through) {
         const auto id = std::countr_zero(playing);
         auto &source = ports_[id];
         const auto &track = banks_.get(source.midi_sequence).sequences.midi.value();
-        source.midi.advance(track, source.midi_speed, through,
-                            [&](const MidiEvent &event) { midi_event(id, event); });
+        if (advancing)
+            source.midi.advance(track, source.midi_speed, through,
+                                [&](const MidiEvent &event) { midi_event(id, event); });
+        if (source.midi.active) next = std::min(next, source.midi.deadline(track, source.midi_speed));
     }
     for (auto playing = effect_playing_; playing; playing &= playing - 1) {
         const auto id = std::countr_zero(playing);
@@ -483,12 +477,17 @@ void Player::advance(std::uint64_t through) {
         for (auto effects = source.running_effects; effects; effects &= effects - 1) {
             const auto handle = std::countr_zero(effects);
             auto &effect = source.effects[handle];
-            effect.advance(sequence, source.effect_gain, source.effect_pan, 127, 64,
-                           through,
-                           [&](const EffectNote &event, unsigned gain, int pan) {
-                               effect_note(id, handle, event, gain, pan);
-                           });
-            if (!effect.active) source.running_effects &= ~(1u << handle);
+            if (advancing) {
+                effect.advance(sequence, source.effect_gain, source.effect_pan, 127, 64, through,
+                               [&](const EffectNote &event, unsigned gain, int pan) {
+                                   effect_note(id, handle, event, gain, pan);
+                               });
+                if (!effect.active) {
+                    source.running_effects &= ~(1u << handle);
+                    continue;
+                }
+            }
+            next = std::min(next, effect.deadline(sequence));
         }
         if (!source.running_effects) effect_playing_ &= ~(1u << id);
     }
@@ -498,37 +497,18 @@ void Player::advance(std::uint64_t through) {
     // Gain ramps advance only after the ordered start/move/stop events
     // have established their owners. A move at key-on therefore contributes
     // its first gain step to the very first rendered quantum.
-    if(previous_quantum<last_ramp_quantum_)advance_note_ramps(through);
+    if (advancing && previous_quantum < last_ramp_quantum_) advance_note_ramps(through);
     actions_.erase(actions_.begin(), actions_done);
-    schedule_changed_ = true;
-}
-
-std::uint64_t Player::next_deadline() {
-    if (!schedule_changed_) return deadline_;
-    auto next = last_quantum_ < last_ramp_quantum_ ? last_quantum_ + 1 : no_deadline;
+    if (last_quantum_ < last_ramp_quantum_) next = std::min(next, last_quantum_ + 1);
     if (!actions_.empty()) next = std::min(next, actions_.front().due);
-    for (auto playing = midi_playing_; playing; playing &= playing - 1) {
-        const auto &port = ports_[std::countr_zero(playing)];
-        const auto &track = banks_.get(port.midi_sequence).sequences.midi.value();
-        next = std::min(next, port.midi.deadline(track, port.midi_speed));
-    }
-    for (auto playing = effect_playing_; playing; playing &= playing - 1) {
-        const auto &port = ports_[std::countr_zero(playing)];
-        const auto &bank = banks_.get(port.effect_sequence).sequences;
-        for (auto running = port.running_effects; running; running &= running - 1) {
-            const auto &effect = port.effects[std::countr_zero(running)];
-            next = std::min(next, effect.deadline(bank));
-        }
-    }
     if (next <= last_quantum_) throw std::runtime_error("Nonadvancing EzMIDI deadline");
     deadline_ = next;
-    schedule_changed_ = false;
-    return next;
 }
 
 void Player::render(std::uint64_t cycles, spu2::SequenceBus output, std::size_t frames) {
     while (frames) {
-        const auto deadline = next_deadline();
+        if (!deadline_) advance(last_quantum_);
+        const auto deadline = deadline_;
         if (deadline == no_deadline) {
             voices_.render(banks_, output, frames);
             return;

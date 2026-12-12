@@ -84,7 +84,7 @@ public:
         last_quantum_ = last_ramp_quantum_ = 0;
         midi_playing_ = effect_playing_ = 0;
         next_handle_ = 0;
-        schedule_changed_ = true;
+        deadline_ = 0;
     }
 
     Port &port(unsigned channel) {
@@ -128,7 +128,7 @@ public:
         for (auto &action : actions_) action.state(stream);
         if (stream.loading()) {
             midi_playing_ = effect_playing_ = 0;
-            schedule_changed_ = true;
+            deadline_ = 0;
             for (unsigned id = 0; id < ports_.size(); ++id) {
                 if (ports_[id].midi.active) midi_playing_ |= 1u << id;
                 if (ports_[id].running_effects) effect_playing_ |= 1u << id;
@@ -167,14 +167,16 @@ private:
     std::uint64_t next_quantum(std::uint64_t now) const {
         return std::max(last_quantum_, quantum(now)) + 1;
     }
+    void queue(TimedAction action) {
+        actions_.push_back(action);
+        deadline_ = 0;
+    }
     void advance(std::uint64_t through);
     void apply(const TimedAction &action);
     void begin_note_ramp(const TimedAction &action);
     void cancel_midi(unsigned port);
     void release_midi_voices(unsigned port, bool immediate);
-    void release_voices(unsigned port);
     void set_midi_channel_gain(unsigned port, unsigned channel, unsigned gain);
-    std::uint64_t next_deadline();
     void midi_event(unsigned port, const MidiEvent &event);
     void effect_note(unsigned port, unsigned handle, const EffectNote &note, unsigned gain, int pan);
     void note_off(unsigned port, unsigned channel, unsigned note);
@@ -191,8 +193,7 @@ private:
     std::uint64_t origin_{}, last_quantum_{}, last_ramp_quantum_{};
     std::uint32_t midi_playing_{}, effect_playing_{};
     unsigned next_handle_{};
-    std::uint64_t deadline_ = no_deadline;
-    bool schedule_changed_ = true;
+    std::uint64_t deadline_{}; // zero requests a rescan before the next render
 };
 
 }
