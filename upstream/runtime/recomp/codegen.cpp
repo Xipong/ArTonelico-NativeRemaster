@@ -12,6 +12,8 @@
 #include <format>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <array>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -62,24 +64,8 @@ std::string offset(std::int32_t imm) {
     return "";
 }
 
-class Layout {
-public:
-    Layout(const Program &p, std::uint32_t bits) : bits_(bits) {
-        origin_ = p.base & ~(size() - 1);
-        count_ = ((p.end - origin_) + size() - 1) >> bits;
-    }
-
-    std::uint32_t size() const { return 1u << bits_; }
-    std::uint32_t origin() const { return origin_; }
-    std::uint32_t count() const { return count_; }
-    std::uint32_t unit_of(std::uint32_t a) const { return (a - origin_) >> bits_; }
-    std::uint32_t base_of(std::uint32_t u) const { return origin_ + (u << bits_); }
-
-private:
-    std::uint32_t bits_;
-    std::uint32_t origin_{};
-    std::uint32_t count_{};
-};
+constexpr unsigned kUnitBits = 14;
+constexpr unsigned kUnitSize = 1u << kUnitBits;
 
 struct UnitRow {
     std::uint32_t base;
@@ -94,18 +80,18 @@ class Generator {
 public:
     Generator(const Image &image, const Program &program, const CodegenOptions &options)
         : image_(image), p_(program), options_(options),
-          layout_(p_, options.unit_bits), ids_(layout_.count()), has_code_(layout_.count()) {}
+          origin_(p_.base & ~(kUnitSize - 1)), units_(unit_of(p_.end + kUnitSize - 1)) {}
 
     std::vector<UnitRow> run() {
         add_required_entries();
         assign_ids();
         std::vector<UnitRow> rows;
-        for (std::uint32_t u = 0; u < layout_.count(); ++u)
-            if (has_code_[u]) {
+        for (std::uint32_t u = 0; u < units_.size(); ++u)
+            if (units_[u]) {
                 write_unit(u);
-                rows.push_back({layout_.base_of(u), layout_.size(), unit_name(u), table_name(u)});
+                rows.push_back({origin_ + u * kUnitSize, kUnitSize, unit_name(u), table_name(u)});
             }
-        if (unserved_ && !options_.quiet)
+        if (unserved_)
             std::fprintf(stderr, "eerecomp: note: %zu branch targets of the program had no label in their unit and leave through the dispatcher\n", unserved_);
         return rows;
     }
@@ -124,11 +110,11 @@ public:
                "    c.pc = pc; if (depth <= kMaxDepth) route(c, 0, depth);\n};\n"
             << fixture_units_.str()
             << "void route(Cpu &c, std::uint32_t, std::uint32_t depth) {\n"
-               "    if (!(c.pc & 3u)) switch (c.pc >> " << options_.unit_bits << ") {\n";
+               "    if (!(c.pc & 3u)) switch (c.pc >> " << kUnitBits << ") {\n";
         for (const auto &row : rows)
             out << std::format("    case {}: if (auto entry = {}[(c.pc - {}) >> 2]) "
                                "[[clang::musttail]] return {}(c, entry, depth); break;\n",
-                               row.base >> options_.unit_bits, row.table, hex(row.base), row.function);
+                               row.base >> kUnitBits, row.table, hex(row.base), row.function);
         out << "    }\n    ::" << plan.boundary << "(c, c.pc, depth);\n}\n}\n"
             << "void " << name << "(ps2::Cpu &c, std::uint32_t pc = 0, std::uint32_t depth = 0) {\n"
             << "    c.pc = pc ? pc : " << hex(first) << "; group_" << name << "::route(c, 0, depth);\n}\n}\n";
@@ -143,7 +129,7 @@ private:
         return std::format("{}ull", i.uimm());
     }
 
-    Insn at(std::uint32_t a) const { return decode(*image_.word(a), a); }
+    Insn at(std::uint32_t a) const { return {a, *image_.word(a), p_.op(a)}; }
 
     // The instruction at a that is executed there even if analysis never walked it: a branch in a delay slot sends
     // the fetch to the target of the branch before it, which can be the first instruction of unwalked code.
@@ -155,52 +141,97 @@ private:
         return Insn{a, 0, Invalid};
     }
 
+    // One slot per aligned PC in an active unit. Direct branches need a local
+    // label, whereas calls and cross-unit edges also need a stable entry ID.
+    struct Slot {
+        std::uint16_t id{};
+        bool label{};
+        bool delay{};
+    };
+    struct Unit {
+        std::array<Slot, kUnitSize / 4> slots;
+        std::vector<std::pair<std::uint32_t, std::uint16_t>> entries;
+    };
+    std::uint32_t unit_of(std::uint32_t pc) const { return (pc - origin_) >> kUnitBits; }
+    Unit &unit_at(std::uint32_t pc) {
+        auto &unit = units_[unit_of(pc)];
+        if (!unit) unit = std::make_unique<Unit>();
+        return *unit;
+    }
+    static unsigned offset_of(std::uint32_t pc) { return (pc & (kUnitSize - 1)) / 4; }
+    Slot &slot(std::uint32_t pc) { return unit_at(pc).slots[offset_of(pc)]; }
+    const Slot &lookup(std::uint32_t pc) const { return units_[unit_of(pc)]->slots[offset_of(pc)]; }
     void add_entry(std::uint32_t pc) {
-        if (p_.is_code(pc)) ids_[layout_.unit_of(pc)].try_emplace(pc, 0);
+        if (p_.is_code(pc)) slot(pc).id = 1;
     }
 
     void add_required_entries() {
+        for (auto pc : p_.entries) add_entry(pc);
         for (std::uint32_t a = p_.base; a < p_.end; a += 4) {
             if (!p_.is_code(a)) continue;
-            const auto unit = layout_.unit_of(a);
-            has_code_[unit] = true;
+            const auto unit = unit_of(a);
+            unit_at(a);
+            const auto target = [&](std::uint32_t t) {
+                if (!p_.is_code(t)) return;
+                if (unit_of(t) == unit) slot(t).label = true;
+                else add_entry(t);
+            };
+            if (unit_of(a + 4) != unit) add_entry(a + 4);
+            const Flow fl = flow(p_.op(a));
+            if (fl == Flow::None || fl == Flow::Stop) continue;
             const Insn i = at(a);
-            const Flow fl = flow(i.op);
-            if (fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump || i.op == Jal) {
-                const std::uint32_t t = i.branch_target_of();
-                if (layout_.unit_of(t) != unit) add_entry(t);
-            }
-            const std::uint32_t next = a + 4;
-            if (layout_.unit_of(next) != unit) add_entry(next);
-            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != unit) add_entry(a + 8);
-            if (has_delay_slot(i.op) && p_.is_code(a + 4) && complex_slot(at(a + 4))) {
+            if (fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump) target(i.branch_target_of());
+            if (i.op == Jal && unit_of(i.branch_target_of()) != unit) add_entry(i.branch_target_of());
+            if (unit_of(a + 8) != unit) add_entry(a + 8);
+            if (!p_.is_code(a + 4)) continue;
+            if (complex_slot(at(a + 4))) {
                 reach_of(i);
-                for (const std::uint32_t t : reached_)
-                    if (layout_.unit_of(t) != unit) add_entry(t);
-                for (const std::uint32_t t : called_)
-                    add_entry(t);
-                for (const std::uint32_t t : resumes_)
-                    add_entry(t);
+                for (auto t : reached_) target(t);
+                for (auto t : called_) add_entry(t);
+                for (auto t : resumes_) add_entry(t);
             }
+            // An independently entered delay slot also starts a path to the
+            // next instruction, including the slot of an unconditional jump.
+            if (unit_of(a + 8) == unit) slot(a + 4).delay = true;
         }
+        const auto mark = [&](std::uint32_t pc) { if (p_.is_code(pc)) slot(pc).label = true; };
+        const auto mark_call = [&](std::uint32_t pc, const NativeCall &call) {
+            if (call.event == NativeEvent::Replace || call.event == NativeEvent::Owner) mark(pc);
+            mark(call.result == NativeResult::CallTrue ? call.resume : call.target);
+            for (auto target : call.targets) mark(target);
+        };
+        for (const auto &[pc, calls] : options_.native_plan.calls)
+            for (const auto &call : calls) mark_call(pc, call);
+        for (const auto &[pc, range] : options_.native_plan.ranges)
+            if (range.owner) mark_call(pc, *range.owner);
     }
 
     void assign_ids() {
-        for (auto pc : p_.entries) add_entry(pc);
-        for (auto &unit : ids_) {
-            std::uint16_t next = 0;
-            for (auto &[pc, id] : unit) id = ++next;
+        std::uint32_t base = origin_;
+        for (auto &unit : units_) {
+            if (unit) {
+                std::uint32_t pc = base;
+                bool after_slot = false;
+                for (auto &s : unit->slots) {
+                    if (s.id) {
+                        s.id = static_cast<std::uint16_t>(unit->entries.size() + 1);
+                        unit->entries.emplace_back(pc, s.id);
+                    }
+                    s.label |= s.id || after_slot;
+                    after_slot = s.delay && s.label;
+                    pc += 4;
+                }
+            }
+            base += kUnitSize;
         }
     }
 
     std::uint16_t id_of(std::uint32_t a) const {
-        const auto &unit = ids_[layout_.unit_of(a)];
-        const auto it = unit.find(a);
-        if (it == unit.end()) throw std::runtime_error(std::format("no entry for {:08X}", a));
-        return it->second;
+        if (p_.is_code(a) && lookup(a).id) return lookup(a).id;
+        throw std::runtime_error(std::format("no entry for {:08X}", a));
     }
 
-    bool in_unit(std::uint32_t a) const { return a >= base_ && a < base_ + layout_.size(); }
+    bool in_unit(std::uint32_t a) const { return a - base_ < kUnitSize; }
 
     const NativeRange *native_range(std::uint32_t pc) const {
         return options_.native_plan.range_at(pc);
@@ -212,45 +243,13 @@ private:
 
     bool live_entry(std::uint32_t pc) const {
         const auto range = native_range(pc);
-        return !range || range->trap || replacement(pc);
+        return !range || range->trap || range->owner || event_at(options_.native_plan, pc, NativeEvent::Replace);
     }
 
     void write_unit(std::uint32_t u) {
-        base_ = layout_.base_of(u);
-        labels_.clear();
-        for (const auto &[a, id] : ids_[u]) labels_.insert(a);
-        const std::uint32_t end = base_ + layout_.size();
-        for (std::uint32_t a = base_; a < end; a += 4) {
-            if (!p_.is_code(a)) continue;
-            const Insn i = at(a);
-            const Flow fl = flow(i.op);
-            if (fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump) {
-                const std::uint32_t t = i.branch_target_of();
-                if (in_unit(t) && p_.is_code(t)) labels_.insert(t);
-            }
-            if (has_delay_slot(i.op) && p_.is_code(a + 4) && complex_slot(at(a + 4))) {
-                reach_of(i);
-                for (const std::uint32_t t : reached_)
-                    if (in_unit(t) && p_.is_code(t)) labels_.insert(t);
-            }
-            if (has_delay_slot(i.op) && labels_.count(a + 4) && in_unit(a + 8)) labels_.insert(a + 8);
-        }
-        for (const auto &[pc, calls] : options_.native_plan.calls) {
-            for (const auto &call : calls) {
-                if (call.event == NativeEvent::Replace && in_unit(pc)) labels_.insert(pc);
-                const auto target = call.result == NativeResult::CallTrue ? call.resume : call.target;
-                if (target && in_unit(target)) labels_.insert(target);
-                for (auto target : call.targets) if (in_unit(target)) labels_.insert(target);
-            }
-        }
-        for (const auto &[pc, range] : options_.native_plan.ranges) {
-            if (!range.owner) continue;
-            if (in_unit(pc)) labels_.insert(pc);
-            if (range.owner->target && in_unit(range.owner->target)) labels_.insert(range.owner->target);
-            for (auto target : range.owner->targets) if (in_unit(target)) labels_.insert(target);
-        }
-        label_after_slots();
-
+        base_ = origin_ + u * kUnitSize;
+        const std::uint32_t end = base_ + kUnitSize;
+        const auto &entries = units_[u]->entries;
         out_.str({});
         if (!options_.fixture_plan) native_headers_.clear();
         for (const auto &[pc, includes] : options_.native_plan.includes)
@@ -259,19 +258,19 @@ private:
         if (!options_.fixture_plan) out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
         if (options_.fixture_plan) {
             out_ << "constexpr auto " << table_name(u) << " = [] { std::array<std::uint16_t, "
-                 << layout_.size() / 4 << "> ids{};\n";
-            for (const auto &[a, id] : ids_[u])
+                 << kUnitSize / 4 << "> ids{};\n";
+            for (const auto &[a, id] : entries)
                 if (live_entry(a)) out_ << "    ids[" << ((a - base_) >> 2) << "] = " << id << ";\n";
             out_ << "    return ids; }();\n";
         } else {
-            out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
+            out_ << "const std::uint16_t " << table_name(u) << "[" << (kUnitSize / 4) << "] = {";
             // Ordered entries need explicit holes only up to the last live
             // slot. C++ zero-initializes the remaining fixed-size array.
             std::size_t next = 0;
             const auto emit = [&](std::uint16_t id) {
                 out_ << (next++ % 32 ? " " : "\n    ") << id << ",";
             };
-            for (const auto &[a, id] : ids_[u]) {
+            for (const auto &[a, id] : entries) {
                 if (!live_entry(a)) continue;
                 while (next < ((a - base_) >> 2)) emit(0);
                 emit(id);
@@ -280,7 +279,7 @@ private:
         }
         out_ << "void " << unit_name(u) << "(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n";
         out_ << "dispatch_entry:\n    switch (entry) {\n";
-        for (const auto &[a, id] : ids_[u])
+        for (const auto &[a, id] : entries)
             if (live_entry(a)) out_ << "    case " << id << "u: goto " << label(a) << ";\n";
         if (options_.fixture_plan) out_ << "    default: throw std::runtime_error(\"invalid bounded entry\");\n    }\n";
         else out_ << "    default: bad_entry(c, " << hex(base_) << "); return;\n    }\n";
@@ -293,7 +292,7 @@ private:
                 falls = skip = false;
                 continue;
             }
-            const bool labelled = labels_.count(a) != 0;
+            const bool labelled = lookup(a).label;
             if (skip && !labelled) {
                 skip = false;
                 continue;
@@ -350,7 +349,7 @@ private:
                 control(i, ds);
                 falls = !complex_slot(ds) && fl != Flow::Jump && fl != Flow::JumpRegister;
                 skip = true;
-                if (falls && (labels_.count(a + 4) || !in_unit(a + 4))) {
+                if (falls && (!in_unit(a + 4) || lookup(a + 4).label)) {
                     if (in_unit(a + 8) && p_.is_code(a + 8) && have_label(a + 8)) line("goto " + label(a + 8) + ";");
                     else if (in_unit(a + 8) && p_.is_code(a + 8)) leave_by_dispatch(a + 8);
                     else exit_to(a + 8);
@@ -367,19 +366,6 @@ private:
         std::string includes = native_traps_ ? "#include <stdexcept>\n" : "";
         for (const auto &header : native_headers_) includes += "#include \"" + header + "\"\n";
         write_generated(ps2::os::path(options_.output) / std::format("{}.cpp", unit_name(u)), includes + out_.str());
-    }
-
-    // Branches skip separately addressable delay slots. Each added label
-    // follows the slot that required it, so one forward scan closes the chain.
-    void label_after_slots() {
-        const std::uint32_t end = base_ + layout_.size();
-        for (std::uint32_t a = base_; a < end; a += 4) {
-            if (!p_.is_code(a) || !p_.is_code(a + 4) || !labels_.count(a + 4) || labels_.count(a + 8) || !in_unit(a + 8) || !p_.is_code(a + 8)) continue;
-            const Insn i = at(a);
-            const Flow fl = flow(i.op);
-            if (!has_delay_slot(i.op) || fl == Flow::Jump || fl == Flow::JumpRegister || complex_slot(at(a + 4))) continue;
-            labels_.insert(a + 8);
-        }
     }
 
     void line(const std::string &text) {
@@ -507,16 +493,14 @@ private:
     void exit_to(std::uint32_t a) {
         flush();
         if (p_.is_code(a)) {
-            line(std::format("[[clang::musttail]] return {}(c, {}u, depth);", unit_name(layout_.unit_of(a)), id_of(a)));
+            line(std::format("[[clang::musttail]] return {}(c, {}u, depth);", unit_name(unit_of(a)), id_of(a)));
         } else {
             line(std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", hex(a)));
         }
     }
 
-    // The last line of defence against a goto to a label that the unit does not have, which the C++ compiler rejects and so
-    // stops the build of the whole game (issue #55): code of this unit that no scan of write_unit labelled leaves through the
-    // dispatcher, like any address the translation does not serve. Which one does shows in the note generate() prints.
-    bool have_label(std::uint32_t a) const { return labels_.count(a) != 0 && live_entry(a); }
+    // A direct goto requires a live label in this unit.
+    bool have_label(std::uint32_t a) const { return lookup(a).label && live_entry(a); }
 
     std::string unserved(std::uint32_t t) {
         ++unserved_;
@@ -540,14 +524,14 @@ private:
             return check + unserved(t);
         }
         if (p_.is_code(t))
-            return check + std::format("[[clang::musttail]] return {}(c, {}u, depth);", unit_name(layout_.unit_of(t)), id_of(t));
+            return check + std::format("[[clang::musttail]] return {}(c, {}u, depth);", unit_name(unit_of(t)), id_of(t));
         return std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", hex(t));
     }
 
     std::string guest_call(std::uint32_t target, std::uint32_t resume) {
         auto invoke = p_.is_code(target) ?
             std::format("if (depth < kMaxDepth) {}(c, {}u, depth + 1u); else {{ c.pc = {}; return false; }}",
-                        unit_name(layout_.unit_of(target)), id_of(target), hex(target)) :
+                        unit_name(unit_of(target)), id_of(target), hex(target)) :
             std::format("call(c, {}, depth + 1u);", hex(target));
         return invoke + " return c.pc == " + hex(resume) + ";";
     }
@@ -556,7 +540,7 @@ private:
         std::string invoke;
         if (p_.is_code(t))
             invoke = std::format("if (depth < kMaxDepth) {}(c, {}u, depth + 1u); else {{ c.pc = {}; return; }}",
-                                 unit_name(layout_.unit_of(t)), id_of(t), hex(t));
+                                 unit_name(unit_of(t)), id_of(t), hex(t));
         else
             invoke = std::format("call(c, {}, depth + 1u);", hex(t));
         return invoke + std::format(" if (c.pc != {}) [[unlikely]] return;", hex(ret));
@@ -642,7 +626,7 @@ private:
             break;
         case Next::Indirect:
             line(std::format("c.pc = {0}; if ({0} - {1} < {2}u) {{ entry = {3}[({0} - {1}) >> 2]; if (entry) goto dispatch_entry; }} [[clang::musttail]] return dispatch(c, 0u, depth);",
-                             n.var, hex(base_), layout_.size(), table_name(layout_.unit_of(base_))));
+                             n.var, hex(base_), kUnitSize, table_name(unit_of(base_))));
             break;
         case Next::IndirectCall:
             line(std::format("c.pc = {0}; call(c, {0}, depth + 1u); if (c.pc != {1}) [[unlikely]] return;", n.var, hex(n.ret)));
@@ -749,7 +733,7 @@ private:
         if (options_.probes.count(a) || options_.probes.count(a + 4)) return 0;
         int counts = 0;
         for (std::uint32_t p = t; p < a; p += 4) {
-            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p)) return 0;
+            if (!p_.is_code(p) || (p != t && lookup(p).label) || options_.probes.count(p)) return 0;
             const Insn s = at(p);
             if (s.word == 0u) continue;
             if ((s.op != Addiu && s.op != Addi) || s.rs() != x || s.rt() != x || s.simm() != -1) return 0;
@@ -813,7 +797,7 @@ private:
                 line(std::format("{{ const std::uint32_t t = {}; {} c.pc = t; return; }}", w(31), slot));
             } else {
                 line(std::format("{{ const std::uint32_t t = {}; {} c.pc = t; if (t - {} < {}u) {{ entry = {}[(t - {}) >> 2]; if (entry) goto dispatch_entry; }} [[clang::musttail]] return dispatch(c, 0u, depth); }}",
-                                 w(i.rs()), slot, hex(base_), layout_.size(), table_name(layout_.unit_of(base_)), hex(base_)));
+                                 w(i.rs()), slot, hex(base_), kUnitSize, table_name(unit_of(base_)), hex(base_)));
             }
             break;
         case Flow::CallRegister: {
@@ -853,7 +837,7 @@ private:
     bool vu0_flags_unseen(const Insn &i) {
         if (vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
-            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) ||
+            if (!in_unit(a) || !p_.is_code(a) || lookup(a).label || options_.probes.count(a) ||
                     options_.native_plan.calls.count(a)) return false;
             next = at(a);
             return flow(next.op) == Flow::None;
@@ -1196,11 +1180,9 @@ private:
     const Image &image_;
     const Program &p_;
     const CodegenOptions &options_;
-    Layout layout_;
-    std::vector<std::map<std::uint32_t, std::uint16_t>> ids_;
-    std::vector<bool> has_code_;
+    const std::uint32_t origin_;
+    std::vector<std::unique_ptr<Unit>> units_;
     std::uint32_t base_{};
-    std::set<std::uint32_t> labels_;
     std::set<std::string> native_headers_;
     bool native_traps_{};
     bool flags_dead_{};  // the instruction simple() is writing sets vector-unit flags that nothing can see (vu0_flags_unseen)
@@ -1233,7 +1215,7 @@ void generate(const Image &image, const Program &program, const CodegenOptions &
         for (const auto boundary : {first, range.end})
             if (program.is_code(boundary - 4) &&
                     !(boundary == first ? options.native_plan.range_at(boundary - 4) : options.native_plan.range_at(boundary)) &&
-                    has_delay_slot(decode(*image.word(boundary - 4), boundary - 4).op))
+                    has_delay_slot(program.op(boundary - 4)))
                 throw std::runtime_error("native plan range splits a delay slot: " + hex(boundary));
         if (range.owner) calls[first].push_back(*range.owner);
     }
@@ -1244,10 +1226,10 @@ void generate(const Image &image, const Program &program, const CodegenOptions &
         for (const auto &call : bindings) {
             if (image.word(pc) != call.word)
                 throw std::runtime_error("native plan opcode mismatch: " + hex(pc));
-            if (call.event == NativeEvent::After && flow(decode(call.word, pc).op) != Flow::None)
+            if (call.event == NativeEvent::After && flow(program.op(pc)) != Flow::None)
                 throw std::runtime_error("native plan after event requires a simple instruction: " + hex(pc));
             if (call.event == NativeEvent::Instruction &&
-                    (flow(decode(call.word, pc).op) != Flow::None || ++instructions > 1 ||
+                    (flow(program.op(pc)) != Flow::None || ++instructions > 1 ||
                      call.budget || call.condition_register < 32 ||
                      (call.result != NativeResult::Continue && call.result != NativeResult::Word &&
                       call.result != NativeResult::FloatWord)))
@@ -1260,7 +1242,7 @@ void generate(const Image &image, const Program &program, const CodegenOptions &
                 if ((!backedge && instruction.op != Jal) || !slot || !live(pc + 8) || ++native_calls > 1 ||
                     flow(decode(*slot, pc + 4).op) != Flow::None || call.result != NativeResult::Continue ||
                     call.budget || call.condition_register < 32 ||
-                    (program.is_code(pc - 4) && has_delay_slot(decode(*image.word(pc - 4), pc - 4).op)))
+                    (program.is_code(pc - 4) && has_delay_slot(program.op(pc - 4))))
                     throw std::runtime_error("native call requires one direct call with an ordinary delay slot: " + hex(pc));
             }
             const auto loaded = std::count_if(call.arguments.begin(), call.arguments.end(),
@@ -1319,12 +1301,10 @@ void generate(const Image &image, const Program &program, const CodegenOptions &
     }
     if (!options.native_plan.ranges.empty()) {
         for (std::uint32_t pc = program.base; pc < program.end; pc += 4) {
-            if (!program.is_code(pc) || options.native_plan.range_at(pc)) continue;
-            const auto instruction = decode(*image.word(pc), pc);
-            const auto kind = flow(instruction.op);
+            const auto kind = flow(program.op(pc));
             if (kind != Flow::Branch && kind != Flow::BranchLikely && kind != Flow::Jump && kind != Flow::Call) continue;
-            if (event_at(options.native_plan, pc, NativeEvent::Call)) continue;
-            const auto target = instruction.branch_target_of();
+            if (options.native_plan.range_at(pc) || event_at(options.native_plan, pc, NativeEvent::Call)) continue;
+            const auto target = Insn{pc, *image.word(pc), program.op(pc)}.branch_target_of();
             const auto retired = options.native_plan.range_at(target);
             if (retired && !retired->trap && !replacement_at(options.native_plan, target))
                 throw std::runtime_error("source transfer enters removed native continuation: " + hex(pc));
@@ -1347,13 +1327,13 @@ void generate(const Image &image, const Program &program, const CodegenOptions &
                 group.entries.insert(first);
                 for (auto pc = first; pc < end; pc += 4) {
                     if (!source.is_code(pc)) continue;
-                    group.code[(pc - group.base) / 4] = 1;
+                    group.code[(pc - group.base) / 4] = source.op(pc);
                     if (source.entries.contains(pc)) group.entries.insert(pc);
                 }
             }
             for (const auto &[first, end] : ranges)
                 if (group.is_code(end - 4) && !group.is_code(end) && !options.native_plan.range_at(end - 4) &&
-                    has_delay_slot(decode(*image.word(end - 4), end - 4).op))
+                    has_delay_slot(group.op(end - 4)))
                     throw std::runtime_error("fixture range splits a delay slot: " + hex(end));
             Generator(image, group, options).write_fixture(output, name, group.base);
         }
@@ -1362,27 +1342,31 @@ void generate(const Image &image, const Program &program, const CodegenOptions &
     }
     std::ostringstream header, table;
     header << "#pragma once\n\n#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";
-    table << "#include \"units.hpp\"\n\nnamespace gen {\n\n";
+    table << "#include \"units.hpp\"\n#include <iterator>\n\nnamespace gen {\n\n";
     const auto rows = Generator(image, program, options).run();
     std::set<std::string> kept;
     table << "const ps2::UnitInfo kUnits[] = {\n";
+    if (rows.empty()) throw std::runtime_error("no reachable EE instructions");
+    auto next = rows.front().base;
     for (const auto &r : rows) {
+        for (; next < r.base; next += kUnitSize) table << "    {},\n";
+        next += kUnitSize;
         kept.insert(r.function + ".cpp");
         header << "void " << r.function << "(ps2::Cpu &c, std::uint32_t entry, std::uint32_t depth);\n";
         header << "extern const std::uint16_t " << r.table << "[];\n";
         table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(r.base), r.size, r.function, r.table);
     }
     header << "}\n";
-    table << "};\n\n}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, " << rows.size() << "u); }\n";
+    table << "};\n\n}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, std::size(gen::kUnits)); }\n";
     write_generated(ps2::os::path(options.output) / "units.hpp", header.str());
     write_generated(ps2::os::path(options.output) / "table.cpp", table.str());
     // Remove stale generated units before the build enumerates this directory.
-    static const std::regex unit_file("(m_.*_)?unit_[0-9A-F]{4}\\.cpp");
+    static const std::regex unit_file("unit_[0-9A-F]{4}\\.cpp");
     for (const auto &entry : fs::directory_iterator(ps2::os::path(options.output))) {
         const std::string file = entry.path().filename().string();
         if (std::regex_match(file, unit_file) && !kept.contains(file)) fs::remove(entry.path());
     }
-    if (!options.quiet) std::printf("%zu units written to %s\n", rows.size(), options.output.c_str());
+    std::printf("%zu units written to %s\n", rows.size(), options.output.c_str());
 }
 
 }

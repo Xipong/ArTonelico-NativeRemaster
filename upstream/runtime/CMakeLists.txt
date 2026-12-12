@@ -225,8 +225,7 @@ add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
 target_include_directories(ps2drawsetuptest PRIVATE runtime/include runtime/src)
 
 # invalid native data mounts, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
-at1_runtime_test(ps2discinputtest tests/disc_input.cpp recomp/elf.cpp)
-target_include_directories(ps2discinputtest PRIVATE recomp)
+at1_runtime_test(ps2discinputtest tests/disc_input.cpp)
 # bad guest pointers and sizes at the IOP's libraries and the SIF cut or refused, no game needed: ninja ps2iopboundstest
 at1_runtime_test(ps2iopboundstest tests/iop_bounds.cpp)
 # the IOP interpreter's decode table against the interpreter before it, and code that changes under it (no game needed): ninja ps2iopdecodetest

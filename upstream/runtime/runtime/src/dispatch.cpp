@@ -2,21 +2,19 @@
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 
-#include <algorithm>
+#include <span>
 #include <bit>
 #include <cstdio>
 #include <fstream>
 #include <set>
-#include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace ps2 {
 
 namespace {
 
-// Each slot in the single ELF directory owns its dispatch metadata.
-std::vector<UnitInfo> g_index;
+// The generated directory lives for the lifetime of the program.
+std::span<const UnitInfo> g_index;
 std::uint32_t g_origin = 0;
 unsigned g_unit_shift = 0;
 std::set<std::uint32_t> g_misses;
@@ -48,25 +46,10 @@ void record_miss(std::uint32_t pc) {
 }
 
 void register_units(const UnitInfo *units, std::uint32_t count) {
-    if (!count) {
-        g_index.clear();
-        return;
-    }
-    const auto [first, last] = std::minmax_element(units, units + count,
-                                                  [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
-    const auto origin = first->base, stride = first->size;
-    // Codegen emits uniform power-of-two units, with holes for unserved ranges.
-    if (!std::has_single_bit(stride)) throw std::invalid_argument("invalid EE AOT unit size");
-    const auto shift = std::countr_zero(stride);
-    std::vector<UnitInfo> index(((last->base - origin) >> shift) + std::size_t{1});
-    for (const auto *u = units; u != units + count; ++u) {
-        const auto offset = u->base - origin;
-        if (u->size != stride || (offset & (stride - 1))) throw std::invalid_argument("inconsistent EE AOT unit layout");
-        index[offset >> shift] = *u;
-    }
-    g_index = std::move(index);
-    g_origin = origin;
-    g_unit_shift = shift;
+    g_index = {units, count};
+    if (!count) return;
+    g_origin = units->base;
+    g_unit_shift = std::countr_zero(units->size);
 }
 
 bool has_code(std::uint32_t pc) {

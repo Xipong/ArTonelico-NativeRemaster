@@ -31,9 +31,10 @@ int main() {
             add_ph(6 + i, 0, 0x01E00000u, 0u, 0x8000u, 7u);       // 50 overlay headers sharing one 32 KiB slot (2 x 16 KiB units)
 
         const auto img = recomp::Image::load(elf);
-        check(img.segments().size() == 2 && img.segments()[0].address == 0x00100000u &&
-              img.segments()[1].address == 0x00200000u && img.segments()[1].bytes.size() == 0x3000u,
-              "Image::load: skips scratchpad/out-of-RAM headers and merges overlapping zero-file-size BSS segments");
+        check(img.segments().size() == 1 && img.segments()[0].address == 0x00100000u &&
+              img.segments()[0].bytes.size() == 0x20 && img.word(0x10001c) == 0u &&
+              !img.word(0x10001d) && !img.executable(0x100020) && !img.word(0x200000),
+              "only complete, file-backed EE words participate in translation");
     }
     // Local safety guards: fail before allocation/copy, not host overflow.
     for (int variant = 0; variant < 3; ++variant) {

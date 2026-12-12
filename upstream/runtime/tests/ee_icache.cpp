@@ -21,8 +21,8 @@ int main(int argc, char **argv) {
     const std::uint32_t first[] = {0x03E00008, 0x24020001}; // jr ra; addiu v0, zero, 1
     const std::uint32_t second[] = {0x03E00008, 0x24020002};
     const std::uint16_t entries[] = {1, 0};
-    const ps2::UnitInfo units[] = {{base, 8, before, entries}, {base + 16, 8, after, entries}};
-    ps2::register_units(units, 2);
+    const ps2::UnitInfo units[] = {{base, 8, before, entries}, {}, {base + 16, 8, after, entries}};
+    ps2::register_units(units, 3);
     if (!ps2::has_code(base) || ps2::has_code(base+4) || ps2::has_code(base+8) ||
         ps2::has_code(base-4) || !ps2::has_code(base+16) || ps2::has_code(base+24)) return 4;
     std::memcpy(ps2::g_ram + base, first, sizeof first);

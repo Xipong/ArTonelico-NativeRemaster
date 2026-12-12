@@ -97,15 +97,14 @@ int main(int argc, char **argv) {
         const Image image = Image::load(elf_path);
         const auto entries = entries_path.empty() ? std::vector<std::uint32_t>{} : read_entries(entries_path);
         const Program program = analyse(image, entries, search);
-        const auto code = static_cast<std::size_t>(std::count(program.code.begin(), program.code.end(), 1u));
+        const auto code = program.code.size() - std::count(program.code.begin(), program.code.end(), Op::Invalid);
         std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu\n",
                     code, code * 4 / 1024, program.functions.size(), program.entries.size(), program.rejected.size());
         if (!program.indexed_tables.empty())
             std::printf("proved %zu indexed jump tables\n", program.indexed_tables.size());
         if (stats) {
             std::map<Op, std::size_t> histogram;
-            for (std::uint32_t pc = program.base; pc < program.end; pc += 4)
-                if (program.is_code(pc)) ++histogram[decode(*image.word(pc), pc).op];
+            for (auto op : program.code) if (op != Op::Invalid) ++histogram[op];
             for (const auto &[op, count] : histogram) std::printf("%10zu %s\n", count, name(op));
             for (const auto &[site, slots] : program.indexed_tables) {
                 std::printf("indexed-table %08X", site);

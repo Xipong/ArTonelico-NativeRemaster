@@ -5,7 +5,6 @@
 
 #include <cstring>
 #include <fstream>
-#include <iterator>
 #include <stdexcept>
 
 namespace recomp {
@@ -23,9 +22,11 @@ T read(std::span<const std::uint8_t> data, std::size_t offset) {
 }
 
 Image Image::load(const std::string &path) {
-    std::ifstream file(ps2::os::path(path), std::ios::binary);
-    if (!file) throw std::runtime_error("cannot open " + path);
-    const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(file), {}};
+    std::ifstream file(ps2::os::path(path), std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() < 0) throw std::runtime_error("cannot open " + path);
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(file.tellg()));
+    if (!file.seekg(0).read(reinterpret_cast<char *>(data.data()), data.size()))
+        throw std::runtime_error("cannot read " + path);
     return load(data);
 }
 
@@ -59,31 +60,14 @@ Image Image::load(std::span<const std::uint8_t> data) {
         const auto filesz = read<std::uint32_t>(data, ph + 16), memsz = read<std::uint32_t>(data, ph + 20);
         const auto flags = read<std::uint32_t>(data, ph + 24);
         if (std::uint64_t(offset) + filesz > data.size()) throw std::runtime_error("segment outside the file");
-        // An executable segment with no file contents is a code window: the
-        // game rewrites it at runtime, so it holds no code to translate here
-        // and any call into it walks to the images the game puts there.
-        if (!filesz && (flags & 1u)) continue;
-        if (!filesz && !memsz) continue;
-        // Segments outside the 32 MiB of main memory (the scratchpad at
-        // 0x70000000, or an empty marker at 0x03000000..0x04000000) hold no
-        // main-memory code or data for the static translator.
+        // Static analysis can only consume file-backed EE words. Runtime
+        // allocation and zeroing of BSS belong to the game loader.
         if (vaddr >= 0x02000000u) continue;
         if (filesz > memsz || memsz > 0x02000000u - vaddr)
             throw std::runtime_error("segment exceeds main-memory extent");
-        if (!filesz) {
-            bool merged = false;
-            for (auto &existing : image.segments_) {
-                if (!existing.executable && existing.initialized_size == 0 && existing.address == vaddr) {
-                    if (memsz > existing.bytes.size()) existing.bytes.resize(memsz);
-                    merged = true;
-                    break;
-                }
-            }
-            if (merged) continue;
-        }
-        Segment segment{vaddr, std::vector<std::uint8_t>(memsz), (flags & 1u) != 0, filesz};
-        std::memcpy(segment.bytes.data(), data.data() + offset, filesz);
-        image.segments_.push_back(std::move(segment));
+        if (!filesz) continue;
+        const auto bytes = data.subspan(offset, filesz);
+        image.segments_.push_back({vaddr, {bytes.begin(), bytes.end()}, (flags & 1u) != 0});
     }
 
     const auto shstrndx = read<std::uint16_t>(data, 50);
@@ -120,12 +104,11 @@ Image Image::load(std::span<const std::uint8_t> data) {
     return image;
 }
 
-std::optional<std::uint32_t> Image::word(std::uint32_t address, bool initialized_only) const {
+std::optional<std::uint32_t> Image::word(std::uint32_t address) const {
     for (const auto &segment : segments_) {
         if (address < segment.address) continue;
         const std::size_t offset = address - segment.address;
         if (std::uint64_t(offset) + 4 <= segment.bytes.size()) {
-            if (initialized_only && offset + 4 > segment.initialized_size) return std::nullopt;
             std::uint32_t value;
             std::memcpy(&value, segment.bytes.data() + offset, 4);
             return value;
@@ -137,7 +120,7 @@ std::optional<std::uint32_t> Image::word(std::uint32_t address, bool initialized
 bool Image::executable(std::uint32_t address) const {
     // Only the initialized ELF bytes can contain translated instructions.
     for (const auto &segment : segments_)
-        if (segment.executable && address >= segment.address && address - segment.address < segment.initialized_size)
+        if (segment.executable && address >= segment.address && std::uint64_t(address - segment.address) + 4 <= segment.bytes.size())
             return true;
     return false;
 }

@@ -1,7 +1,6 @@
 #include "analysis.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <deque>
 #include <map>
 #include <format>
@@ -15,7 +14,7 @@ constexpr std::size_t kTentativeLimit = 16384;
 
 class Explorer {
 public:
-    Explorer(const Image &image, Program &program) : image_(image), p_(program) {}
+    Explorer(const Image &image, Program &program) : image_(image), p_(program), seen_(program.code.size()) {}
 
     bool valid_target(std::uint32_t address) const {
         return (address & 3u) == 0 && address >= p_.base && address < p_.end && image_.executable(address);
@@ -36,32 +35,44 @@ public:
         }
     }
 
+    // Revisit only these sites when new code extends their search windows.
+    // The candidate bitmap still determines admission order.
+    std::vector<Insn> constants, jumps;
+
     bool tentative(std::uint32_t start) {
-        std::deque<std::uint32_t> pending{start};
-        std::set<std::uint32_t> seen;
-        while (!pending.empty()) {
-            std::uint32_t pc = pending.front();
-            pending.pop_front();
+        // A candidate is tested once, then admitted or rejected permanently.
+        // Its aligned start + 1 uniquely tags this walk without clearing seen_.
+        std::size_t count = 0;
+        const auto visit = [&](std::uint32_t pc) {
+            auto &tag = seen_[(pc - p_.base) >> 2];
+            if (tag == start + 1) return false;
+            tag = start + 1;
+            ++count;
+            return true;
+        };
+        pending_.assign(1, start);
+        for (std::size_t i = 0; i < pending_.size(); ++i) {
+            std::uint32_t pc = pending_[i];
             while (true) {
                 if (!valid_target(pc)) return false;
-                if (p_.is_code(pc) || seen.count(pc)) break;
-                if (seen.size() > kTentativeLimit) return false;
-                seen.insert(pc);
+                if (p_.is_code(pc) || !visit(pc)) break;
+                if (count > kTentativeLimit + 1) return false;
                 const Insn insn = decode(*image_.word(pc), pc);
                 if (insn.op == Op::Invalid) return false;
                 const Flow f = flow(insn.op);
                 if (f == Flow::Stop) break;
                 if (f == Flow::None) { pc += 4; continue; }
-                if (!valid_target(pc + 4) || decode(*image_.word(pc + 4), pc + 4).op == Op::Invalid) return false;
-                if (has_delay_slot(decode(*image_.word(pc + 4), pc + 4).op)) return false;
-                seen.insert(pc + 4);
+                if (!valid_target(pc + 4)) return false;
+                const auto slot = decode(*image_.word(pc + 4), pc + 4).op;
+                if (slot == Op::Invalid || has_delay_slot(slot)) return false;
+                visit(pc + 4);
                 if (f == Flow::Branch || f == Flow::BranchLikely || f == Flow::Jump) {
                     // An external tail jump ends the block, like a call.
                     if (!valid_target(insn.branch_target_of())) {
                         if (f == Flow::Jump) break;
                         return false;
                     }
-                    pending.push_back(insn.branch_target_of());
+                    pending_.push_back(insn.branch_target_of());
                 }
                 if (f == Flow::Jump || f == Flow::JumpRegister) break;
                 pc += 8;
@@ -75,12 +86,12 @@ private:
         while (valid_target(pc) && !p_.is_code(pc)) {
             const Insn insn = decode(*image_.word(pc), pc);
             if (insn.op == Op::Invalid) return;
-            mark(pc);
+            mark(insn);
             const Flow f = flow(insn.op);
             if (f == Flow::Stop) return;
             if (insn.op == Op::Syscall) p_.entries.insert(pc + 4);
             if (f == Flow::None) { pc += 4; continue; }
-            if (valid_target(pc + 4) && decode(*image_.word(pc + 4), pc + 4).op != Op::Invalid) mark(pc + 4);
+            if (valid_target(pc + 4)) mark(decode(*image_.word(pc + 4), pc + 4));
             switch (f) {
             case Flow::Branch:
             case Flow::BranchLikely:
@@ -111,22 +122,30 @@ private:
         if (!p_.is_code(target)) queue_.push_back(target);
     }
 
-    void mark(std::uint32_t pc) { p_.code[(pc - p_.base) >> 2] = 1; }
+    void mark(const Insn &insn) {
+        auto &op = p_.code[(insn.pc - p_.base) >> 2];
+        if (op != Op::Invalid) return;
+        op = insn.op;
+        if (op == Op::Lui) constants.push_back(insn);
+        if (op == Op::Jr && insn.rs() != 31) jumps.push_back(insn);
+    }
 
     const Image &image_;
     Program &p_;
     std::deque<std::uint32_t> queue_;
+    std::vector<std::uint32_t> seen_, pending_;
 };
 
-void address_constants(const Image &image, const Program &p, const auto &candidate) {
-    for (std::uint32_t pc = p.base; pc < p.end; pc += 4) {
-        if (!p.is_code(pc)) continue;
-        const Insn lui = decode(*image.word(pc), pc);
-        if (lui.op != Op::Lui) continue;
+void address_constants(const Image &image, const Program &p, Explorer &sites, const auto &candidate) {
+    // Only an unreached word can extend a search in a later round.
+    std::erase_if(sites.constants, [&](const Insn &lui) {
+        const auto pc = lui.pc;
         const bool saved = (lui.rt() >= 16 && lui.rt() <= 23) || lui.rt() == 30;
         std::uint32_t stop = pc + (saved ? 1024 : 160);
-        for (std::uint32_t next = pc + 4; next < stop && p.is_code(next); next += 4) {
-            const Insn insn = decode(*image.word(next), next);
+        for (std::uint32_t next = pc + 4; next < stop; next += 4) {
+            const auto op = p.op(next);
+            if (op == Op::Invalid) return false;
+            const Insn insn{next, *image.word(next), op};
             if ((insn.op == Op::Addiu || insn.op == Op::Ori) && insn.rs() == lui.rt()) {
                 const std::uint32_t high = lui.uimm() << 16;
                 candidate(insn.op == Op::Addiu ? high + static_cast<std::uint32_t>(insn.simm()) : high | insn.uimm());
@@ -135,15 +154,16 @@ void address_constants(const Image &image, const Program &p, const auto &candida
             const Flow f = flow(insn.op);
             if (f == Flow::Jump || f == Flow::JumpRegister || f == Flow::Stop) stop = std::min(stop, std::max(pc + 40, next + 8));
         }
-    }
+        return true;
+    });
 }
 
 std::uint32_t constant_in(const Image &image, const Program &p, std::uint32_t from, std::uint32_t reg) {
     for (std::uint32_t pc = from - 4; from - pc <= 64 && p.is_code(pc); pc -= 4) {
-        const Insn low = decode(*image.word(pc), pc);
+        const Insn low{pc, *image.word(pc), p.op(pc)};
         if ((low.op != Op::Addiu && low.op != Op::Ori) || low.rt() != reg || low.rs() != reg) continue;
         for (std::uint32_t at = pc - 4; pc - at <= 64 && p.is_code(at); at -= 4) {
-            const Insn lui = decode(*image.word(at), at);
+            const Insn lui{at, *image.word(at), p.op(at)};
             if (lui.op != Op::Lui || lui.rt() != reg) continue;
             const std::uint32_t high = lui.uimm() << 16;
             return low.op == Op::Addiu ? high + static_cast<std::uint32_t>(low.simm()) : high | low.uimm();
@@ -155,19 +175,17 @@ std::uint32_t constant_in(const Image &image, const Program &p, std::uint32_t fr
 
 std::uint32_t scale_of(const Image &image, const Program &p, std::uint32_t from, std::uint32_t reg) {
     for (std::uint32_t pc = from - 4; from - pc <= 64 && p.is_code(pc); pc -= 4) {
-        const Insn insn = decode(*image.word(pc), pc);
+        const Insn insn{pc, *image.word(pc), p.op(pc)};
         if (insn.op == Op::Sll && insn.rd() == reg) return std::clamp<std::uint32_t>(insn.sa(), 2, 6);
     }
     return 2;
 }
 
-void computed_branches(const Image &image, const Program &p, const auto &candidate) {
-    for (std::uint32_t pc = p.base; pc < p.end; pc += 4) {
-        if (!p.is_code(pc)) continue;
-        const Insn jr = decode(*image.word(pc), pc);
-        if (jr.op != Op::Jr || jr.rs() == 31) continue;
+void computed_branches(const Image &image, const Program &p, const Explorer &sites, const auto &candidate) {
+    for (const auto &jr : sites.jumps) {
+        const auto pc = jr.pc;
         for (std::uint32_t at = pc - 4; pc - at <= 64 && p.is_code(at); at -= 4) {
-            const Insn add = decode(*image.word(at), at);
+            const Insn add{at, *image.word(at), p.op(at)};
             if ((add.op != Op::Addu && add.op != Op::Daddu) || add.rd() != jr.rs()) continue;
             const std::uint32_t regs[2] = {add.rs(), add.rt()};
             for (int i = 0; i < 2; ++i) {
@@ -196,7 +214,7 @@ struct IndexedIngress {
     explicit IndexedIngress(const Image &image) {
         const auto [begin, end] = image.text();
         for (std::uint32_t pc = begin; pc < end; pc += 4) {
-            const auto word = image.word(pc, true);
+            const auto word = image.word(pc);
             if (!word) continue;
             const auto insn = decode(*word, pc);
             const auto f = flow(insn.op);
@@ -206,13 +224,9 @@ struct IndexedIngress {
         }
         // A literal pointer is an alternate entry even if another direct edge has
         // already registered the address and thus hidden it from Program::weak.
-        for (const auto &segment : image.segments()) {
-            for (std::size_t at = 0; at + 4 <= segment.initialized_size; at += 4) {
-                std::uint32_t word;
-                std::memcpy(&word, segment.bytes.data() + at, 4);
-                if (!(word & 3u) && word >= begin && word < end) pointers.insert(word);
-            }
-        }
+        image.each_word([&](std::uint32_t word) {
+            if (!(word & 3u) && word >= begin && word < end) pointers.insert(word);
+        });
     }
 
     bool alternate_entry(const Program &p, std::uint32_t pc) const {
@@ -262,8 +276,8 @@ std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedI
     for (std::uint32_t pc = guard.pc + 4; pc <= delay.pc; pc += 4)
         if (ingress.alternate_entry(p, pc)) return 0;
 
-    const auto before_word = guard.pc >= text_begin + 8 ? image.word(guard.pc - 8, true) : std::nullopt;
-    const auto bound_word = image.word(guard.pc - 4, true);
+    const auto before_word = guard.pc >= text_begin + 8 ? image.word(guard.pc - 8) : std::nullopt;
+    const auto bound_word = image.word(guard.pc - 4);
     if (!bound_word || (!before_word && guard.pc != text_begin + 4)) return 0;
     const auto before = before_word ? decode(*before_word, guard.pc - 8) : Insn{};
     const auto bound = decode(*bound_word, guard.pc - 4);
@@ -294,7 +308,7 @@ std::uint32_t indexed_bound(const Image &image, const Program &p, const IndexedI
         const auto f = flow(pred.op);
         if ((f != Flow::Branch && f != Flow::BranchLikely && f != Flow::Jump) ||
             (pred.pc >= guard.pc && pred.pc <= delay.pc) || pred.pc + 4 >= text_end) return 0;
-        const auto word = image.word(pred.pc + 4, true);
+        const auto word = image.word(pred.pc + 4);
         if (!word) return 0;
         const auto n = unsigned_bound(decode(*word, pred.pc + 4), index, offset);
         if (!n || (count && n != count)) return 0;
@@ -313,7 +327,7 @@ std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Progra
     Insn insns[9];
     for (unsigned k = 0; k < 9; ++k) {
         const auto pc = jr_pc - 28u + 4u * k;
-        const auto word = image.word(pc, true);
+        const auto word = image.word(pc);
         if (!word) return {};
         insns[k] = decode(*word, pc);
     }
@@ -351,10 +365,10 @@ std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Progra
     if ((table & 3u) || end > (std::uint64_t{1} << 32) || (table < text_end && end > text_begin)) return {};
     std::vector<std::uint32_t> targets;
     for (std::uint32_t k = 0; k < count; ++k) {
-        const auto target = image.word(table + 4u * k, true);
+        const auto target = image.word(table + 4u * k);
         if (!target || (*target & 3u) || *target < text_begin || *target >= text_end ||
             (*target >= guard.pc && *target <= delay.pc) || !image.executable(*target)) return {};
-        const auto code = image.word(*target, true);
+        const auto code = image.word(*target);
         if (!code || decode(*code, *target).op == Op::Invalid) return {};
         targets.push_back(*target);
     }
@@ -381,7 +395,8 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
         p.end = std::max<std::uint32_t>(p.end, segment.address + static_cast<std::uint32_t>(segment.bytes.size()));
     }
     p.end &= ~3u;
-    p.code.assign((p.end - p.base) >> 2, 0);
+    if (p.end <= p.base) throw std::runtime_error("no executable EE words");
+    p.code.resize((p.end - p.base) >> 2);
 
     Explorer explorer(image, p);
     explorer.strong(image.entry(), true);
@@ -392,10 +407,10 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
 
     std::uint32_t text_begin = p.end, text_end = p.base;
     for (std::uint32_t pc = p.base; pc < p.end; pc += 4) {
-        if (p.is_code(pc)) {
-            text_begin = std::min(text_begin, pc);
-            text_end = pc + 4;
-        }
+        if (p.is_code(pc)) {text_begin = pc; break;}
+    }
+    for (std::uint32_t pc = p.end; pc > p.base; pc -= 4) {
+        if (p.is_code(pc - 4)) {text_end = pc; break;}
     }
     if (image.text().second > image.text().first) {
         text_begin = std::min(text_begin, image.text().first);
@@ -411,12 +426,10 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
             candidates[(address - p.base) >> 2] = true;
     };
     frame_starts(image, text_begin, text_end, candidate);
-    for (const auto &segment : image.segments())
-        for (std::size_t offset = 0; offset + 4 <= segment.bytes.size(); offset += 4)
-            candidate(*image.word(segment.address + static_cast<std::uint32_t>(offset)));
+    image.each_word(candidate);
     for (int round = 0; round < 8; ++round) {
-        address_constants(image, p, candidate);
-        computed_branches(image, p, candidate);
+        address_constants(image, p, explorer, candidate);
+        computed_branches(image, p, explorer, candidate);
         std::size_t added = 0;
         for (std::size_t index = 0; index < candidates.size(); ++index) {
             if (!candidates[index]) continue;
@@ -424,9 +437,8 @@ Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra
             const auto target = p.base + static_cast<std::uint32_t>(index * 4);
             if (p.entries.count(target) || p.rejected.count(target)) continue;
             if (p.is_code(target) || explorer.tentative(target)) {
-                p.entries.insert(target);
+                explorer.strong(target, false);
                 p.weak.insert(target);
-                if (!p.is_code(target)) explorer.strong(target, false);
                 ++added;
             } else {
                 p.rejected.insert(target);
@@ -465,9 +477,7 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
     for (;;) {
         if (search.discover_indexed_jump_tables) {
             for (std::uint32_t pc = text_begin; pc < text_end; pc += 4) {
-                if (!program.is_code(pc) || tables.count(pc)) continue;
-                const auto word = image.word(pc, true);
-                if (!word || decode(*word, pc).op != Op::Jr) continue;
+                if (program.op(pc) != Op::Jr || tables.contains(pc)) continue;
                 auto proved = indexed_jump_targets(image, program, ingress, pc);
                 if (proved.empty()) continue;
                 tables.emplace(pc, std::move(proved));

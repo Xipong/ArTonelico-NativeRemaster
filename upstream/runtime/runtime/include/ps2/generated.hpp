@@ -21,6 +21,8 @@ struct UnitInfo {
     const std::uint16_t *entries;
 };
 
+// Borrow a static, address-ordered directory of equal power-of-two units.
+// Missing units occupy empty slots. The directory must outlive dispatch.
 void register_units(const UnitInfo *units, std::uint32_t count);
 
 void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth);

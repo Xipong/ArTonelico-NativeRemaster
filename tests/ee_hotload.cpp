@@ -47,10 +47,10 @@ void append_digit(ps2::Cpu &c, unsigned, unsigned) {
 }
 
 void check_nested_guest_calls(ps2::Cpu &c) {
-    static constexpr std::uint16_t entries[]{1};
+    static constexpr std::uint16_t entries[4]{1};
     constexpr unsigned base0=0x1100000, first_call=0xd0;
-    const ps2::UnitInfo units[]={{base0,4,append_digit,entries},{base0+16,4,append_digit,entries},
-                                 {base0+32,4,append_digit,entries}};
+    static constexpr ps2::UnitInfo units[]={{base0,16,append_digit,entries},{base0+16,16,append_digit,entries},
+                                 {base0+32,16,append_digit,entries}};
     ps2::register_units(units, std::size(units));
     for (unsigned i = 0; i < std::size(units); ++i) {
         const auto base = units[i].base;
