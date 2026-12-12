@@ -1425,7 +1425,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 native.width=c.native_width;native.height=c.native_height;
                 native.native_image=bind_native_image(native.setup.data(),program.mip_top,source_image);
                 native.replacement=hd_replacement(image,0,0,2,2);
-                hw::scene_position(g_commands.size());hw::scene_world_draw(native);
+                hw::scene_position(g_commands.size());hw::scene_world_draw(std::move(native));
             } else for(unsigned i=0;i<instances;++i) {
                 object.instance=first+i;
                 if(affine)object.tint=tint_for(i);

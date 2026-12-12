@@ -374,7 +374,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::vector<visual_state::CameraBinding> camera_sources;
     std::uint64_t roster_revision{};
     bool events_published{},fixed_lifetimes{};
-    bool authored_only() const noexcept {return fixed_lifetimes && !events_published;}
+    // A fresh fixed-rate author publishes one immutable tape, not a second
+    // copy of it and not another cross-publication object roster.
+    std::optional<std::int64_t> authored_frame_ns;
+    bool authored_only() const noexcept {return authored_frame_ns || (fixed_lifetimes && !events_published);}
     // A fixed source can later enter the live roster. Preserve the fixed
     // recording's action order and membership while the source is promoted.
     std::shared_ptr<const OwnedScene> fixed_publication;
@@ -529,7 +532,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         geometry_current=false;
         effect_upload.reset();effect_ordinals.clear();
         fixed_publication.reset();
-        fixed_lifetimes=false;
+        authored_frame_ns.reset();fixed_lifetimes=false;
     }
     static bool same_setup(std::span<const std::uint32_t,kHwSetup> stored,const std::uint32_t *words,unsigned source_mode) {
         return stored[raster_word::attachment]==source_mode && std::equal(stored.begin(),stored.begin()+raster_word::attachment,words) &&

@@ -44,6 +44,7 @@ struct DisplaySource {
     std::uint32_t width{},height{};
     bool movie_observed=false;
     bool projected_scene=false;
+    bool authored_only{};
 };
 
 // Published after all native pipelines and resources are ready.

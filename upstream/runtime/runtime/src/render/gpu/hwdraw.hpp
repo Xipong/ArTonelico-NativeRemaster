@@ -192,7 +192,7 @@ struct SceneWorldDraw {
 };
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
-void scene_world_draw(SceneWorldDraw);
+void scene_world_draw(SceneWorldDraw &&);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.
@@ -365,7 +365,8 @@ bool append_authored_scene(const SceneAttachment &target,std::shared_ptr<const :
 void scene_visual_reset() noexcept;
 void scene_visual_audit(std::uint64_t picture) noexcept;
 void scene_close_visual_roster(std::int64_t game_time_ns);
-[[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns);
+[[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns,
+                                                               bool authored_only=false);
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,
 // target generation and canonical command position. The callback owns pass

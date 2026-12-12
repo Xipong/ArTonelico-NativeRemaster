@@ -81,7 +81,7 @@ void scene_visual_reset() noexcept {
     for (auto &bank:std::views::values(native_targets)) if (bank.gen) reset(*bank.gen);
     for (auto &old:LV.retired) reset(*old);
     LV.visual_geometry.clear();LV.visual_compositions.clear();
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_revision=0;LV.visual_roster_chart={};
+    LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_revision=0;LV.visual_roster_chart={};
     LV.closed_roster_revision=0;
     LV.visual_roster_end.reset();
 }
@@ -128,7 +128,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->topology.clear();native->geometry_current=false;native->seed.reset();
     native->source_depth_initialized=false;native->authored_depth_actions=false;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;
-    native->roster_revision=0;
+    native->authored_frame_ns.reset();native->roster_revision=0;
     native->continuity=LV.motion_epoch;native->picture=0;
     native->paint_owner.lifetime.reset();
     native->layout_generation=draw.picture_layout;

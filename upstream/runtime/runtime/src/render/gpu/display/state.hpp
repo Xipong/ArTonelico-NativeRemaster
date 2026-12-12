@@ -190,6 +190,7 @@ struct PreparedSource {
     hw::SceneTexture texture;
     std::optional<hw::VisualPublication> visual;
     std::uint64_t layout{};
+    bool authored_only{};
 };
 
 extern std::optional<PreparedSource> prepared_source;

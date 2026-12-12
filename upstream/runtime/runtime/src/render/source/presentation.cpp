@@ -1,6 +1,7 @@
 #include "picture.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_world_map_timing.hpp"
 #include "../at1_fmv_subtitle_source.hpp"
 #include "../../../../host/presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
@@ -18,6 +19,7 @@ namespace ps2::renderer {
 using namespace source;
 
 static std::uint32_t last_source_frame;
+static constexpr unsigned kAuthoredMapSource=16u;
 
 namespace at1_fmv {
 const subtitles::Movie *active_subtitles(unsigned record, unsigned picture, unsigned rate) noexcept {
@@ -139,7 +141,8 @@ void post_present() {
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
-        const auto flags = queued_aspect | (content.movie_packet ? 4u : 0u) | (content.projected_scene ? 8u : 0u);
+        const auto flags = queued_aspect | (content.movie_packet ? 4u : 0u) | (content.projected_scene ? 8u : 0u) |
+            (world_map_timing::active() ? kAuthoredMapSource : 0u);
         auto &ring=queue::render();
         ring.seal(std::make_unique<SealedPicture>(std::move(picture), flags));
         observed_work_end=ring.producer_work_end();
@@ -174,7 +177,8 @@ gpu::SourceProgress consume_picture(const queue::Header &h, bool surface, const 
     }
     if(surface && gpu::has_surface() && picture.scanout) {
         const auto &scan=picture.scanout;
-        const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0,(h.arg1&8u)!=0};
+        const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0,(h.arg1&8u)!=0,
+                                     (h.arg1&kAuthoredMapSource)!=0};
         const auto aspect=h.arg1&3u;
         source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
                                                   picture.next_scene_aspect,picture.cameras,picture.timing,deadline);

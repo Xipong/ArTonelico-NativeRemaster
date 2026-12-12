@@ -702,7 +702,7 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         (native ? 0u : unsigned(Change::native_inputs));
 }
 
-void scene_world_draw(SceneWorldDraw draw) {
+void scene_world_draw(SceneWorldDraw &&draw) {
     using namespace live;
     const auto &object=draw.object;
     if (draw_trace::current) [[unlikely]] ++draw_trace::current->source_objects;
@@ -936,7 +936,10 @@ void scene_world_draw(SceneWorldDraw draw) {
     // The previous source is still the instance's draw here.
     const auto program=source_world_program(object,parameters.program);
     const auto &program_state=program->state;
-    if(pooled) {
+    // A returned instance may never have reached a sampler (most distant
+    // HiP parts or a superseded scene). There is no proof to invalidate.
+    if(pooled && (instance->preparations.visual.has_readers() ||
+                  (instance->preparations.physical && instance->preparations.physical->has_readers()))) {
         const auto changes=world_publication_changes(*instance,draw,mesh,skin_prefix,parameters.material.get(),
             surface,program_state,scissor);
         // The reference pose binds to its first sampled viewport. A kept

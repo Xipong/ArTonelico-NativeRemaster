@@ -316,6 +316,7 @@ void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned hei
 
 void publish_shared_depth() {
     if (!SC.target().valid || !SC.target().depth || !SC.target().gen || !SC.target().gen->depth_owner) return;
+    LV.reset_depth_write_proof();
     for (auto &bank:retained_scenes())
         if (bank.owned() && bank.gen && bank.gen->depth_owner==SC.target().gen->depth_owner)
             bank.depth=true;
@@ -326,6 +327,11 @@ void publish_depth_write(bool depth) {
     const auto &writer=*SC.target().gen;
     writer.depth_owner->checkpoint_z={};
     writer.depth_owner->last_writer_color=writer.color_resource;
+    // A second write still updates the authoritative color and snapshot,
+    // but no retained plane became current since the previous invalidation.
+    const auto &prior=LV.invalidated_depth_owner;
+    if(!prior.owner_before(writer.depth_owner) && !writer.depth_owner.owner_before(prior))return;
+    LV.invalidated_depth_owner=writer.depth_owner;
     for(auto &bank:retained_scenes()) if(bank.owned() && bank.gen) {
         const auto &other=*bank.gen;
         if(other.depth_owner->resource==writer.depth_owner->resource &&
@@ -787,6 +793,7 @@ void admit_saved_color(std::uint64_t resource) {
     auto &op=push_op(LOp::SurfaceRestore,g.get());
     op.surface=it->second;
     auto &bank=native_targets.at(resource);
+    LV.reset_depth_write_proof();
     bank.gen=std::move(g);bank.depth=same_z;bank.valid=bank.awaiting_source=true;
     saved_colors.erase(it);
 }
@@ -866,6 +873,7 @@ Gen *demand_chart(Gen &old) {
     old.obsolete_extent=true;
     LV.retired.push_back(std::move(owner));
     owner=std::move(next);
+    LV.reset_depth_write_proof();
     depth_valid=true;
     // Only the new physical plane represents this chart from here on.
     // An idle sibling keeps its color and picks up current Z on demand.
@@ -961,6 +969,7 @@ void scene_bind_target(const SceneBatch &b,live::LOp **color_init) {
                 std::to_string(bool(shared_depth)) + ")");
         }
     }
+    LV.reset_depth_write_proof();
     SC.target().valid=SC.target().depth=true;
     SC.target().triangles=SC.target().rgba8_draws=SC.target().sprites=SC.target().canvases=0;
     SC.target().wide_clear=false;

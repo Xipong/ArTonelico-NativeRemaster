@@ -33,7 +33,7 @@ void queue_image_layer(const Recipe &item,const std::shared_ptr<const ::at1::hd:
     draw.replacement=gpu::hd_replacement(replacement,0,0,2,2);
     need(bool(draw.replacement),"construct a valid scaled transition image");
     hw::scene_position(static_cast<std::uint32_t>(gpu::g_commands.size()));
-    hw::scene_world_draw(draw);
+    hw::scene_world_draw(std::move(draw));
 }
 
 void unpainted_images() {

@@ -182,7 +182,7 @@ void scene_close_visual_roster(std::int64_t game_ns) {
         entry.canvas.events=OwnedScene::canvas_event(entry.canvas.events,{},{},game_ns);
 }
 
-std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns) {
+std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns,bool authored_only) {
     if(game_ns<0)throw std::invalid_argument("Visual publication requires authored game time");
     auto &sealed=live::LV.sealed_motion;
     if (!sealed || !picture || !layout || sealed->picture!=picture || sealed->layout!=layout) return {};
@@ -192,7 +192,16 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
     if (!scene.picture) scene.picture=picture;
-    if(!scene.events_published) {
+    // The full-rate map already authored this exact simulation step.
+    // Bind only a fresh composition, never turn a previously live or
+    // dormant bank into a new snapshot at the later selector's timestamp.
+    if (authored_only && !sealed->fixed_sample_ns && !scene.events_published &&
+        !scene.authored_frame_ns && scene.picture==picture) {
+        scene.authored_frame_ns=game_ns;
+        scene_close_visual_roster(game_ns);
+    }
+    if (scene.authored_frame_ns) sealed->fixed_sample_ns=scene.authored_frame_ns;
+    if(!scene.events_published && !scene.authored_frame_ns) {
         if(!sealed->fixed_sample_ns)scene.publish_events(game_ns);
         else if(!scene.fixed_lifetimes) {
             // Bind even unregistered physical actions before a reader gets the
@@ -212,7 +221,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // only when the complete tape starts at its own clear. A materialized
     // seed can contain pixels from an independently authored scene time.
     sealed->source_pixels_sample_invariant=scene.geometry->raster_only && !scene.seed;
-    if (sealed->fixed_sample_ns) {
+    if (sealed->fixed_sample_ns && !scene.authored_frame_ns) {
         if (!scene.fixed_publication) {
             auto snapshot=live::acquire_composition();
             snapshot->capture_fixed(scene);

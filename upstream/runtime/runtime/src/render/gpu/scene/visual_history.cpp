@@ -186,7 +186,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     const bool resumes=bool(std::exchange(LV.visual_roster_end,std::nullopt));
     const bool continuing=LV.visual_roster_chart==next_chart && LV.visual_roster_revision;
     if (LV.visual_roster_chart!=next_chart) {
-        LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart=next_chart;
+        LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart=next_chart;
     }
     const auto revision=roster_revision=++LV.visual_roster_revision;
     const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
@@ -205,11 +205,17 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             ((!x.program && !y.program) || (x.program && y.program && x.program->program==y.program->program));
     };
     std::size_t seen_worlds=0;
+    auto &next_order=LV.visual_order_next;
+    next_order.clear();
     for(std::size_t i=0;i<actions.size();++i) if(auto *world=std::get_if<World>(&actions[i])) {
         const auto &object=world->object->source.object;
         const decltype(LV.visual_roster)::key_type key{object.lifetime,object.instance};
-        const auto prior=LV.visual_roster.find(key);
-        const bool known=prior!=LV.visual_roster.end();
+        auto *prior=next_order.size()<LV.visual_order.size() ? LV.visual_order[next_order.size()] : nullptr;
+        if(!prior || prior->first!=key) {
+            const auto found=LV.visual_roster.find(key);
+            prior=found==LV.visual_roster.end() ? nullptr : &*found;
+        }
+        const bool known=prior!=nullptr;
         if(!known || prior->second.seen!=revision)++seen_worlds;
         const bool new_birth=known && object.birth_time.epoch &&
             object.birth_time.time_ns>=0 &&
@@ -275,7 +281,8 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             }
         }
         if(known)prior->second={*world,i,revision,since};
-        else LV.visual_roster.emplace(key,SceneWork::VisualRosterEntry{*world,i,revision,since});
+        else prior=&*LV.visual_roster.emplace(key,SceneWork::VisualRosterEntry{*world,i,revision,since}).first;
+        next_order.push_back(prior);
     }
     else if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
         if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");
@@ -292,6 +299,10 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         entry.ordinal=i;
         entry.seen=revision;
     }
+    // Only current occurrences survive into the next order. Older
+    // pointers must not be used by or after the absence sweep.
+    LV.visual_order.swap(next_order);
+    next_order.clear();
     std::vector<RetiredAction> retiring;
     // A moving camera normally republishes every object. Count distinct
     // owners above so a repeated paint cannot hide a missing owner.
@@ -890,7 +901,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     effect_ordinals=source.effect_ordinals;effect_upload.reset();
     held_vertices.clear(); held_setups.clear(); topology.clear();
     roster_revision=0;
-    events_published=false; fixed_lifetimes=true; fixed_publication.reset();
+    events_published=false; fixed_lifetimes=true; authored_frame_ns.reset(); fixed_publication.reset();
     paint_owner.lifetime=source.paint_owner.lifetime;
     paint_owner.submitted_output.reset();
 }

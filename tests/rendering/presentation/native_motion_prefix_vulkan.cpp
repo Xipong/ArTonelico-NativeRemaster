@@ -1842,7 +1842,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             auto saved_canvas=std::move(LV.canvas_roster);
             const auto saved_chart=LV.visual_roster_chart;
             const auto saved_revision=LV.visual_roster_revision;
-            LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+            LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
             before->publish_events(100);
             after->publish_events(200);
             need(room_paint(*before,nullptr,100)==exact_before,"first HSE composition must match the exact raster");
@@ -3013,7 +3013,7 @@ void scene_fork_liveness_fixture() {
             draw.object=std::move(world);draw.setup=setup;
             draw.color_resource=fixture_color;draw.depth_resource=fixture_depth;
             draw.width=width;draw.height=height;
-            scene_world_draw(draw);
+            scene_world_draw(std::move(draw));
         } else {
             emit(next,{0,0,width,height},next_color,0,mode==Case::prefix ? 2 : 1);
         }
