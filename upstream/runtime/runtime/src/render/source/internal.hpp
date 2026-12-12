@@ -46,8 +46,6 @@ inline bool gpu_on() { return gpu::initialized; }
 
 void install_consumers();
 void finish_field_placements();
-void reset_source_rooms();
-void reset_render_rooms();
 void start_ui_storage();
 void print_ui_storage_stats();
 std::uint64_t graphics_world_epoch();

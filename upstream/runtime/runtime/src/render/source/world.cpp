@@ -20,7 +20,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -58,35 +57,7 @@ struct FieldPlacementRun {
     std::size_t count=1;
     std::optional<std::uint64_t> frame;
     unsigned owner{};
-    CameraView visual; // detached value resolves once at ordered consumption
 };
-// A field registration owns all room geometry. Switching a room only indexes
-// this immutable directory. Camera samples and multibinding segment tables
-// keep their own revisions in the original command order.
-struct RoomSelection {
-    std::shared_ptr<const at1_geometry::WorldRoomDirectory> directory;
-    std::shared_ptr<const scene_source::Camera> camera;
-    std::shared_ptr<const scene_source::VisualWorldState> visual;
-    unsigned room{};
-    std::shared_ptr<const at1_geometry::WorldRoomRoster> textures;
-};
-using RoomSection=std::pair<unsigned,unsigned>;
-struct SourceRoomSelection {
-    std::uint64_t scene{};
-    std::weak_ptr<const at1_geometry::WorldRoomDirectory> directory;
-    std::weak_ptr<const scene_source::Camera> camera;
-    std::weak_ptr<const scene_source::VisualWorldState> visual;
-    std::map<RoomSection,std::weak_ptr<const at1_geometry::WorldRoomRoster>> textures;
-} g_source_room;
-struct RenderRoomSelection {
-    RoomSelection selected;
-    std::map<RoomSection,std::shared_ptr<const at1_geometry::WorldRoomRoster>> textures;
-    void bind(const RoomSelection &next) {
-        if(selected.directory!=next.directory)textures.clear();
-        selected={next.directory,next.camera,next.visual,0,{}};
-        if(next.textures)textures[{next.room,next.textures->segment}]=next.textures;
-    }
-} g_render_room;
 scene_source::VisualTime visual_time() noexcept {
     return {scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
 }
@@ -195,13 +166,17 @@ struct QueuedScreenRun {
 struct QueuedWorldCamera {
     using Borrowed=std::shared_ptr<field_camera::PendingMatrixCamera>;
     std::variant<CameraView,Borrowed> view;
-    CameraView resolve(const scene_source::Camera &authored) const {
-        if(auto borrowed=std::get_if<Borrowed>(&view))return (*borrowed)->resolve(authored);
-        return render_camera_view(authored,std::get<CameraView>(view));
+    // Resolve once on the render thread, including across partial turns.
+    CameraView &resolve(const scene_source::Camera &authored) {
+        if(auto borrowed=std::get_if<Borrowed>(&view))view=(*borrowed)->resolve(authored);
+        auto &state=std::get<CameraView>(view);
+        if(!state)state=field_camera::detached_visual_snapshot(authored);
+        return state;
     }
 };
-QueuedWorldCamera queue_world_camera(const scene_source::Camera &camera,CameraView state,
-                                     field_camera::Publication *entry) {
+QueuedWorldCamera queue_world_camera(const scene_source::Camera &camera) {
+    field_camera::Publication *entry=nullptr;
+    auto state=source_camera_view(camera,&entry);
     if(state && entry && entry->first_matrix && entry->draw_state==state &&
        !std::memcmp(&entry->camera,&camera,sizeof camera)) {
         auto receipt=entry->pending_matrix.lock();
@@ -212,11 +187,6 @@ QueuedWorldCamera queue_world_camera(const scene_source::Camera &camera,CameraVi
         return {std::move(receipt)};
     }
     return {std::move(state)};
-}
-QueuedWorldCamera queue_world_camera(const scene_source::Camera &camera) {
-    field_camera::Publication *owner=nullptr;
-    auto visual=source_camera_view(camera,&owner);
-    return queue_world_camera(camera,std::move(visual),owner);
 }
 
 // Emulation-only cursor. The ordered marker owns the run until retirement.
@@ -377,7 +347,7 @@ bool submit_world_placement_batch(Cpu &,unsigned,
                                   const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
                                   const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
     if (!scene_producer() || !roster || roster->empty() || !camera) return false;
-    return submit_field_placements({camera,{},roster,roster->size(),frame,0,{}},world_stamp());
+    return submit_field_placements({camera,{},roster,roster->size(),frame,0},world_stamp());
 }
 
 void finish_field_placements() {
@@ -425,7 +395,7 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
         extend_field_placements(pending,instance);
         return true;
     }
-    return submit_field_placements({camera,instance,{},1,frame,owner,{}},stamp,coalesce);
+    return submit_field_placements({camera,instance,{},1,frame,owner},stamp,coalesce);
 }
 
 bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
@@ -446,7 +416,6 @@ bool has_material_bindings(const scene_source::WorldMaterial &source) {
             return c.fields&(C::texture|C::first_mips|C::second_mips);
         });
 }
-
 
 struct QueuedPrimitive {
     authored_scene::transport::Stamp stamp;
@@ -495,32 +464,30 @@ struct QueuedActor : QueuedFieldPlacements {
     scene_source::WorldActorPose pose;
     scene_source::VisualTime time;
 };
-struct QueuedRoomSelection {
-    QueuedWorldCamera camera;
-    RoomSelection value;
-    // A standalone roster has no directory. It supplies its own visibility view.
-    std::shared_ptr<const scene_source::RoomVisibility> visibility;
+// A roster already owns its geometry and exact texture revision. The FIFO
+// pins just this segment, even when a room is replaced before consumption.
+struct RoomDraw {
+    Stamp stamp;
+    std::shared_ptr<const scene_source::Camera> camera;
+    QueuedWorldCamera visual;
+    scene_source::WorldRoomView view;
 };
-// Geometry bindings change only when the registry or camera changes. An ordered
-// range carries the values selected by the source at this particular draw.
-struct RoomRange {
-    authored_scene::transport::Stamp stamp;
-    unsigned room,segment,first,count;
-    scene_source::Basis billboard;
-    std::uint32_t rgba;
-    float fog;
-    bool authored_alpha;
-    std::optional<at1_geometry::WorldRoomRoster::Binding> binding;
-    // The first user owns the binding change and shares its epoch.
-    std::unique_ptr<QueuedRoomSelection> selection;
+struct RoomRange : RoomDraw {
+    std::shared_ptr<const at1_geometry::WorldRoomRoster> roster;
+    unsigned count;
     std::size_t next{};
 };
+// Ordered lighting and fog can split a multi-texture room into individual
+// draws. A single tile must not pin the whole table through every CLUT edit.
+struct RoomTile : RoomDraw {
+    at1_geometry::WorldRoomRoster::Binding binding;
+};
+constexpr unsigned room_tile_marker=0xfffffffbu;
 struct QueuedModelBatch {
     authored_scene::transport::Stamp stamp;
     QueuedWorldCamera camera;
     at1_geometry::WorldModelBatch draws;
     scene_source::VisualTime time;
-    CameraView visual;
     std::size_t next{};
 };
 constexpr unsigned model_batch_marker=0xfffffffdu;
@@ -599,7 +566,7 @@ bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry:
                         const scene_source::WorldActorPose &pose) {
     if (!scene_producer() || !roster || roster->empty() || !camera || !scene_source::valid(pose)) return false;
     return submit_world_work(0,QueuedActor{{world_stamp(),queue_world_camera(*camera),
-        {camera,{},roster,roster->size(),frame,0,{}}},pose,visual_time()});
+        {camera,{},roster,roster->size(),frame,0}},pose,visual_time()});
 }
 
 bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
@@ -608,7 +575,7 @@ bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
     if(!draws.has_geometry())draws.animation.reset();
     auto camera=draws.has_geometry() ? queue_world_camera(draws.camera) : QueuedWorldCamera{};
     return submit_world_work(model_batch_marker,QueuedModelBatch{
-        world_stamp(),std::move(camera),std::move(draws),visual_time(),{}});
+        world_stamp(),std::move(camera),std::move(draws),visual_time()});
 }
 
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
@@ -619,48 +586,18 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
     return true;
 }
 
-bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomDirectory> &directory,
-                       unsigned room,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &roster,
+bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &roster,
                        const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,
                        unsigned count,const scene_source::WorldRoomView &view) {
     if(!scene_producer() || !roster || !camera || first>roster->size() || !count ||
        count>roster->size()-first || !scene_source::finite(view.billboard))return false;
     finish_field_placements();
-    const auto stamp=world_stamp();
-    RoomRange range{stamp,room,roster->segment,first,count,view.billboard,view.rgba,view.fog,view.authored_alpha,{},{}};
-    if(!directory || room>=directory->size() || !roster->segments ||
-       (*directory)[room]!=roster->segments || view.visibility!=roster->room) {
-        range.selection=std::make_unique<QueuedRoomSelection>(QueuedRoomSelection{
-            queue_world_camera(*camera),{{},camera,{},room,roster},view.visibility});
-        post_fifo_payload({queue::kWorldScene,0,room_range_marker},std::move(range));
-        return true;
-    }
-    field_camera::Publication *camera_owner=nullptr;
-    const auto visual=source_camera_view(*camera,&camera_owner);
-    const bool new_directory=g_source_room.scene!=stamp.scene || g_source_room.directory.lock()!=directory;
-    if(new_directory)g_source_room.textures.clear();
-    const RoomSection section{room,roster->segment};
-    std::shared_ptr<const at1_geometry::WorldRoomRoster> textures;
-    if(count==1 || roster->bindings.size()==1) {
-        const auto index=roster->room->placement(first).binding;
-        range.binding=roster->bindings[index].value();
-    } else {
-        // Install each immutable multi-texture table once per room version.
-        if(g_source_room.textures[section].lock()!=roster)textures=roster;
-    }
-    const bool rebind=new_directory || g_source_room.camera.lock()!=camera || g_source_room.visual.lock()!=visual || textures;
-    if(rebind) {
-        range.selection=std::make_unique<QueuedRoomSelection>(QueuedRoomSelection{
-            queue_world_camera(*camera,visual,camera_owner),{directory,camera,{},room,textures},{}});
-    }
-    post_world_operand(room_range_marker,std::move(range));
-    if(rebind) {
-        g_source_room.scene=stamp.scene;
-        g_source_room.directory=directory;
-        g_source_room.camera=camera;
-        g_source_room.visual=visual;
-        if(textures)g_source_room.textures[section]=roster;
-    }
+    RoomDraw draw{world_stamp(),camera,queue_world_camera(*camera),view};
+    draw.view.member=first;
+    if(count==1 && view.visibility==roster->room) {
+        const auto slot=roster->room->placement(first).binding;
+        post_world_operand(room_tile_marker,RoomTile{std::move(draw),roster->bindings.at(slot).value()});
+    } else post_world_operand(room_range_marker,RoomRange{std::move(draw),roster,count});
     return true;
 }
 
@@ -902,7 +839,7 @@ Delivery consume_preparation(unsigned marker,SourceDeadline deadline) {
 Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadline) {
     if(header.arg0)throw std::logic_error("invalid world marker");
     const auto marker=header.arg1;
-    if(marker && marker<field_placements_marker)return consume_preparation(marker,deadline);
+    if(marker && marker<room_tile_marker)return consume_preparation(marker,deadline);
     auto &ring=queue::render();
     const auto stamp=graphics_world_stamp();
     const auto deliver=[&](auto &item,auto visit) {
@@ -922,40 +859,32 @@ Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadl
         auto &work=actor ? static_cast<QueuedFieldPlacements &>(*actor) : world_operand<QueuedFieldPlacements>(ring,stamp);
         return deliver(work,[&](QueuedFieldPlacements &item,bool raster) {
             auto &run=item.run;
-            if(!run.visual && (raster || actor)) {
-                run.visual=item.camera.resolve(*run.camera);
-                if(actor)run.visual=g_visual_owners.actor(*run.schedule->front(),run.visual,actor->pose,
-                    *run.frame,actor->time,stamp.scene);
+            if(actor && !item.next) {
+                auto &state=item.camera.resolve(*run.camera);
+                state=g_visual_owners.actor(*run.schedule->front(),state,actor->pose,*run.frame,actor->time,stamp.scene);
             }
+            const auto visual=raster ? item.camera.resolve(*run.camera) : nullptr;
             return placements(item,run.count,run.frame.has_value(),[&](auto i) {
                 const auto &instance=run.schedule ? (*run.schedule)[i] : run.first;
                 draw_field_placement(*instance,*run.camera,run.frame.value_or(run.camera->sample),raster,
-                                     actor ? &actor->pose : nullptr,nullptr,run.visual);
+                                     actor ? &actor->pose : nullptr,nullptr,visual);
             });
         });
     }
+    if(marker==room_tile_marker)return deliver(world_operand<RoomTile>(ring,stamp),[&](RoomTile &tile,bool raster) {
+        if(trace){++trace->placement_rosters;++trace->placement_roster_draws;}
+        const auto &member=tile.view.visibility->placement(tile.view.member);
+        const auto &camera=*tile.camera;
+        draw_field_placement(at1_geometry::WorldRoomRoster::placement(member,tile.binding),camera,camera.sample,
+                             raster,nullptr,&tile.view,raster ? tile.visual.resolve(camera) : nullptr);
+        return Delivery::delivered;
+    });
     if(marker==room_range_marker)return deliver(world_operand<RoomRange>(ring,stamp),[&](RoomRange &range,bool raster) {
-        if(range.selection && !range.selection->value.visual) {
-            auto &selection=*range.selection;
-            auto &value=selection.value;
-            if(value.directory || raster)value.visual=selection.camera.resolve(*value.camera);
-            if(value.directory) {
-                g_render_room.bind(value);
-                range.selection.reset();
-            }
-        }
-        const auto &binding=range.selection ? range.selection->value : g_render_room.selected;
-        const auto &segment=range.selection ? binding.textures->room : binding.directory->at(range.room)->at(range.segment);
-        const auto *textures=range.selection ? binding.textures.get() :
-            range.binding ? nullptr : g_render_room.textures.at({range.room,range.segment}).get();
-        scene_source::WorldRoomView view{range.billboard,range.rgba,range.authored_alpha,range.fog,
-            range.selection ? range.selection->visibility : segment};
-        return placements(range,range.count,true,[&](auto i) {
-            view.member=range.first+unsigned(i);
-            const auto &member=segment->placement(view.member);
-            const auto &texture=textures ? textures->bindings.at(member.binding).value() : *range.binding;
-            draw_field_placement(at1_geometry::WorldRoomRoster::placement(member,texture),*binding.camera,
-                binding.camera->sample,raster,nullptr,&view,binding.visual);
+        const auto &camera=*range.camera;
+        const auto visual=raster ? range.visual.resolve(camera) : nullptr;
+        return placements(range,range.count,true,[&](auto) {
+            draw_field_placement((*range.roster)[range.view.member],camera,camera.sample,raster,nullptr,&range.view,visual);
+            ++range.view.member;
         });
     });
     const auto batch=[&](auto &work,std::size_t count,auto draw) {
@@ -965,7 +894,7 @@ Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadl
         return draw_members(count,work.next,deadline,draw);
     };
     if(marker==model_batch_marker)return deliver(ring.front_operand<QueuedModelBatch>(),[&](QueuedModelBatch &item,bool raster) {
-        if(item.draws.has_geometry() && !item.visual)item.visual=item.camera.resolve(item.draws.camera);
+        const auto visual=item.draws.has_geometry() ? item.camera.resolve(item.draws.camera) : nullptr;
         return batch(item,item.draws.size(),[&](auto i) {
             auto draw=item.draws[unsigned(i)];
             if(draw.material_only) {
@@ -973,7 +902,7 @@ Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadl
                     scene_source::VisualWorldState{{},{},{},std::make_shared<const visual_state::CameraCurve>(
                         scene_source::Camera{},scene_source::Camera{},true)});
                 draw.placement_visual=empty;
-            } else draw.placement_visual=item.visual;
+            } else draw.placement_visual=visual;
             g_visual_owners.publish(draw,item.time,stamp.scene);
             draw_world(draw,raster);
         });
@@ -1008,7 +937,6 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
     if(!queue::producing())throw std::logic_error("world retirement crossed its source owner");
     finish_field_placements();
     g_field_schedules.retire(begin,bytes);
-    g_source_room={};
     post_fifo_payload({queue::kWorldRetire,begin,bytes},visual_time());
 }
 
@@ -1070,9 +998,6 @@ bool queue_surface(const ::at1::surface_resources::Turn &turn) {
     return queue::producing() && submit_world_work(surface_marker,turn);
 }
 
-void reset_source_rooms() { g_source_room = {}; }
-void reset_render_rooms() { g_render_room = {}; }
-
 void install_consumers() {
     at1_geometry::world_submit.store(submit_world_geometry,std::memory_order_release);
     at1_geometry::world_batch_submit.store(submit_world_batch,std::memory_order_release);
@@ -1110,7 +1035,6 @@ void consume_world_epoch() {
 void consume_world_retire(const queue::Header &h) {
     const auto &retired=queue::render().front_operand<scene_source::VisualTime>();
     g_visual_owners.retire(h.arg0,h.arg1);
-    g_render_room={};
     gpu::retire_world_geometry(h.arg0,h.arg1,retired);
 }
 

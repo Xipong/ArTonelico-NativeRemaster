@@ -36,7 +36,6 @@ static void init_for_window(const WindowTarget *target) {
 
 static void soft_reset() {
     g_state={};
-    reset_render_rooms();
     g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
@@ -50,7 +49,6 @@ static void render_reset() {
 }
 
 void reset() {
-    reset_source_rooms();
     session_timing::session.clear_image();
     g_native_display_control.reset();
     ::at1::surface_resources::reset();
@@ -60,7 +58,6 @@ void reset() {
 }
 
 void reset_source_surfaces() {
-    reset_source_rooms();
     session_timing::session.clear_image();
     g_native_display_control.reset();
     if(queue::active())queue::render().post_boundary({queue::kSoftReset, 0, 0});

@@ -391,18 +391,16 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
     }
     scene_source::WorldRoomView view;
     std::memcpy(view.billboard.data(),ram_access_range(context+336,sizeof view.billboard),sizeof view.billboard);
-    view.visibility=segment.visibility;
     for(unsigned i=0;i<4;++i)view.rgba|=(ld32(0xc265d0+4*i)&255u)<<(8*i);
     view.authored_alpha=ld32(0xc265dc)==128;
     const auto ambient=ld32(0x58eba8);
     const bool active_lights=segment.lighting && !field_light::inactive();
     const auto start=entry.member;
-    const auto stop=segment.effects.next(start,unsigned(segment.tiles.size()));
+    const auto &tile=segment.tiles[start];
     unsigned count=1;
     auto charge=segment.costs[start+1]-segment.costs[start];
-    const bool batch=!ambient && !active_lights && start!=stop;
+    const bool batch=!ambient && !active_lights && tile.fog()>>24==255;
     if(!batch) {
-        const auto &tile=segment.tiles[start];
         const auto light=active_lights && tile.kind<2 ? room_light() : RoomLight{};
         if(tile.kind<2)charge=charge+light.cost[tile.kind]-field_light::inactive_light_costs[tile.kind];
         auto fog=room_fog(c,tile,light);
@@ -418,14 +416,17 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
         }
     }
     const auto &roster=segment.bind(c,ld32(context),start);
+    view.visibility=roster->room;
     if(batch) {
-        const auto limit=segment.pending_textures.next(start+1,stop);
+        // Binding resolves the first tile. Later fog changes and unbound
+        // textures share one stop list, regardless of which changed last.
+        const auto limit=segment.boundaries.next(start+1,unsigned(segment.tiles.size()));
         const auto available=segment.costs[start]+unsigned(std::max(c.budget,0));
         const auto end=std::upper_bound(segment.costs.begin()+start+1,segment.costs.begin()+limit,available);
         count=unsigned(end-(segment.costs.begin()+start));
         charge=segment.costs[start+count]-segment.costs[start];
     }
-    if(!submit(c,at1_field_rooms::rooms.visual_directory(),c.r[17].w[0],roster,*camera,start,count,view))
+    if(!submit(c,roster,*camera,start,count,view))
         throw std::runtime_error("room Qmap submission failed");
     c.budget-=int(charge)-4; // 1B02D8 charges the final cursor step.
     set32(c.r[16],slot+48*(count-1));

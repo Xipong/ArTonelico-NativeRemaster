@@ -1549,7 +1549,6 @@ void materials() {
 void room_ranges() {
     using Roster=at1_geometry::WorldRoomRoster;
     auto &ring = start_emulation(1024);
-    auto directory=std::make_shared<at1_geometry::WorldRoomDirectory>();
     std::vector<std::shared_ptr<const Roster>> rosters;
     for(unsigned i=0;i<3;++i) {
         std::vector<scene_source::RoomPlacement> placements(2);
@@ -1558,13 +1557,8 @@ void room_ranges() {
         placements[1].binding=unsigned(i!=0);
         auto r=std::make_shared<Roster>();
         r->room=std::make_shared<const scene_source::RoomVisibility>(std::move(placements));
-        auto segments=std::make_shared<at1_geometry::WorldRoomSegments>();
-        r->segments=segments;
-        r->segment=0;
         r->bindings.push_back(Roster::Binding{10+i,{},{}});
         if(i)r->bindings.push_back(Roster::Binding{20+i,{},{}});
-        segments->push_back(r->room);
-        directory->push_back(segments);
         rosters.push_back(std::move(r));
     }
     scene_source::Camera camera;
@@ -1580,7 +1574,7 @@ void room_ranges() {
         scene_source::WorldRoomView view{};
         view.visibility=rosters[section]->room;
         view.fog=float(i);
-        assert(at1_geometry::world_room_submit.load()(ee,directory,section,rosters[section],lease,0,2,view));
+        assert(at1_geometry::world_room_submit.load()(ee,rosters[section],lease,0,2,view));
     };
     for(unsigned i=0;i<900;++i) {
         if(i==150) {
@@ -1616,11 +1610,10 @@ void room_ranges() {
            gpu::room_draws.size()==1802 && gpu::room_draws.back().fog==902.f);
 
     // Queue distinct camera versions while graphics is stopped. A subsequent
-    // scene change must discard the old directory and all its draws.
+    // scene change must discard the old segment and all its draws.
     queue::role()=queue::Role::Emulation;
-    auto pending_directory=std::make_shared<at1_geometry::WorldRoomDirectory>();
-    pending_directory->push_back(rosters[1]->segments);
-    std::weak_ptr<const at1_geometry::WorldRoomDirectory> retired_directory=pending_directory;
+    auto pending_roster=std::make_shared<Roster>(*rosters[1]);
+    std::weak_ptr<const Roster> retired_roster=pending_roster;
     scene_source::Matrix view{};
     const auto new_camera=[&](unsigned i) {
         ++fixture_frame;
@@ -1631,14 +1624,14 @@ void room_ranges() {
     scene_source::WorldRoomView aperture{};
     aperture.visibility=rosters[1]->room;
     for(unsigned i=0;i<512;++i)
-        assert(submit_room(ee,directory,1,rosters[1],new_camera(i),0,2,aperture));
+        assert(submit_room(ee,rosters[1],new_camera(i),0,2,aperture));
     const auto tail_camera=new_camera(512);
     ring.flush();
     std::promise<void> started;
     auto next=std::async(std::launch::async,[&] {
         queue::role()=queue::Role::Emulation;
         started.set_value();
-        const bool ok=submit_room(ee,pending_directory,0,rosters[1],tail_camera,0,2,aperture);
+        const bool ok=submit_room(ee,pending_roster,tail_camera,0,2,aperture);
         ring.flush();
         return ok;
     });
@@ -1647,13 +1640,13 @@ void room_ranges() {
     ps2::renderer::advance_world_epoch();
     process_until_not_busy(1000);
     assert(next.get());
-    pending_directory.reset();
+    pending_roster.reset();
     process_until_not_busy(1000);
     assert(ring.empty() && gpu::room_draws.size()==1802);
-    assert(retired_directory.expired()); // no stale render-side selection
+    assert(retired_roster.expired()); // no stale render-side selection
     queue::role()=queue::Role::Emulation;
     aperture.fog=903;
-    assert(submit_room(ee,directory,1,rosters[1],new_camera(513),0,2,aperture));
+    assert(submit_room(ee,rosters[1],new_camera(513),0,2,aperture));
     ring.flush();
     process_until_not_busy(1000);
     assert(ring.empty() && gpu::room_draws.size()==1804 && gpu::room_draws.back().fog==903.f &&
@@ -1673,7 +1666,7 @@ void room_ranges() {
         originals.push_back(key);
         const auto lease=std::make_shared<const scene_source::Camera>(key);
         aperture.fog=float(i);
-        assert(submit_room(ee,directory,1,rosters[1],lease,0,2,aperture));
+        assert(submit_room(ee,rosters[1],lease,0,2,aperture));
     }
     assert(gpu::retained_cameras.empty());
     ring.flush();
@@ -1688,8 +1681,8 @@ void room_ranges() {
         assert(draw.instance==100+j && draw.tex0==(j ? 99u : 11u) && draw.fog==float(i));
     }
 
-    // Queued replacement tables own real capacity. A camera-only rebind
-    // and draws using the same installed version must not reserve it again.
+    // Queued replacement tables own real capacity. Camera changes and
+    // repeated draws of one immutable table must not reserve it again.
     queue::role()=queue::Role::Emulation;
     const auto first_pending=gpu::room_draws.size();
     const auto make_table=[&](unsigned value) {
@@ -1700,16 +1693,15 @@ void room_ranges() {
     };
     const auto table_a=make_table(200),table_b=make_table(201),table_c=make_table(202);
     aperture.fog=1000;
-    assert(submit_room(ee,directory,1,table_a,lease,0,2,aperture));
+    assert(submit_room(ee,table_a,lease,0,2,aperture));
     aperture.fog=1001;
-    assert(submit_room(ee,directory,1,table_b,lease,0,2,aperture));
+    assert(submit_room(ee,table_b,lease,0,2,aperture));
     auto next_camera=std::make_shared<const scene_source::Camera>(*lease);
     aperture.fog=1002;
-    assert(submit_room(ee,directory,1,table_b,next_camera,0,2,aperture));
-    // Re-selecting a still queued immutable table is an ordered rebind,
-    // but does not allocate another copy of that capacity.
+    assert(submit_room(ee,table_b,next_camera,0,2,aperture));
+    // Reusing a queued immutable table does not copy its capacity.
     aperture.fog=1003;
-    assert(submit_room(ee,directory,1,table_a,next_camera,0,2,aperture));
+    assert(submit_room(ee,table_a,next_camera,0,2,aperture));
     ring.flush();
 
     std::promise<void> replaces_full;
@@ -1718,7 +1710,7 @@ void room_ranges() {
         auto requested=aperture;
         requested.fog=1004;
         replaces_full.set_value();
-        const auto accepted=submit_room(ee,directory,1,table_c,next_camera,0,2,requested);
+        const auto accepted=submit_room(ee,table_c,next_camera,0,2,requested);
         ring.flush();
         return accepted;
     });
@@ -1733,6 +1725,16 @@ void room_ranges() {
         assert(draw.instance==100+j && draw.tex0==(j ? versions[i] : 11u) && draw.fog==1000.f+i);
     }
 
+    // One tile retains only its selected texture, even with a large table.
+    queue::role()=queue::Role::Emulation;
+    auto isolated=make_table(777);
+    std::weak_ptr<const Roster> unused_table=isolated;
+    assert(submit_room(ee,isolated,next_camera,1,1,aperture));
+    isolated.reset();
+    assert(unused_table.expired());
+    ring.flush();
+    process_until_not_busy(1000);
+    assert(ring.empty() && gpu::room_draws.back().instance==101 && gpu::room_draws.back().tex0==777);
 }
 
 void model_batch_contract() {
@@ -2335,7 +2337,7 @@ void shared_placement_inputs() {
         }
     }
 
-    // A non-directory room range retains immutable geometry independently
+    // A room range retains immutable geometry independently
     // of texture edits. 600 distinct binding tables must fit while the
     // renderer is stopped, and each draw must use exactly its own table.
     queue::role()=queue::Role::Emulation;
@@ -2353,7 +2355,7 @@ void shared_placement_inputs() {
         auto table=i ? std::make_shared<Roster>(*room) : room;
         if(i)table->bindings[1]->tex0=20+i;
         view.visibility=table->room;view.fog=float(i);
-        assert(at1_geometry::world_room_submit.load()(ee,{},0,table,camera,0,2,view));
+        assert(at1_geometry::world_room_submit.load()(ee,table,camera,0,2,view));
     }
     const auto visibility=room->room;
     room.reset();
@@ -2401,7 +2403,7 @@ void shared_placement_inputs() {
         assert(submit_part(ee,0,first,lease,false));
         assert(submit_part(ee,0,first,lease,true));
         assert(submit_part(ee,0,second,lease,true));
-        assert(submit_room(ee,{},0,room,lease,0,2,aperture));
+        assert(submit_room(ee,room,lease,0,2,aperture));
         if(!i) {
             ++fixture_frame;
             matrix[3][0]=42.f;
