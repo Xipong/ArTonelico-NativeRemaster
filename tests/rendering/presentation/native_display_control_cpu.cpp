@@ -1295,7 +1295,7 @@ void saturated_source_edges() {
             ring.post({queue::kImageRetire, 0, 0, i});
         assert(!ring.try_post({queue::kReset, 0, 0}));
         ps2::post_present();
-        ps2::renderer::vblank(true);
+        ps2::renderer::vblank();
         assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::presented);
         assert(gpu::retirements.size() == turn * ring.capacity());
         assert(pointer_receipts.back() == std::make_pair(native_pointer_source(epoch, fixture_frame), false));
@@ -1343,7 +1343,7 @@ void stalled_presentation() {
         colors[n&1]=turn.present_color().value;
         publish(turn);
         ps2::post_present();
-        ps2::renderer::vblank(true);
+        ps2::renderer::vblank();
     };
     queue::role()=queue::Role::Emulation;
     const auto first=fixture_frame;
@@ -2629,12 +2629,14 @@ void shared_open_placement_runs() {
 // Keep the queue producer on this thread. The state request blocks until
 // the independent render consumer has taken the transfer in FIFO order.
 void transfer_state(state::Stream &stream) {
+    const auto expected_waits=gpu::idle_waits+unsigned(stream.loading());
     auto consumer=std::async(std::launch::async,[] {
         while(queue::render().empty())std::this_thread::yield();
         consume_queue();
     });
     ps2::renderer::state(stream);
     consumer.get();
+    assert(gpu::idle_waits==expected_waits);
 }
 void saved_state() {
     display::Owner owner;

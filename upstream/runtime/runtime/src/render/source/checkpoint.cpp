@@ -112,7 +112,7 @@ void render_state(const CheckpointRequest &request) {
     // Saving reads ordered host state and surface_state joins the producing
     // submission for missing planes. A restore also replaces live owners.
     if (s.loading()) {
-        flush_and_wait();
+        if(gpu_on())gpu::wait_idle();
         g_render_frame=request.source_frame;
         last_draw_seal=g_render_frame;
         draw_trace::source_frame.reset();
@@ -145,7 +145,7 @@ void serve_state(const void *payload) {
         g_state_error = std::current_exception();
     }
     g_state_done.fetch_add(1, std::memory_order_release);
-    queue::notify(g_state_done);
+    g_state_done.notify_one();
 }
 
 void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
@@ -157,7 +157,7 @@ void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
     const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&request);
     const hitch_history::Scope wait("render-state-transfer","ee",frame_count(),seen);
     queue::render().post_boundary({queue::kState, 0, 0, target});
-    while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
+    g_state_done.wait(seen,std::memory_order_acquire);
     if (g_state_error) std::rethrow_exception(g_state_error);
 }
 

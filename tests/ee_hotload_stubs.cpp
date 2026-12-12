@@ -74,10 +74,9 @@ void state(ps2::state::Stream&) {}
 }
 namespace ps2 {
 namespace renderer {
-void vblank(bool){std::abort();}
+void vblank(){std::abort();}
 DisplayPicture display_picture(){std::abort();}
 bool display(const DisplayPicture&,std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
-void flush_and_wait(){std::abort();}
 void profile_frame_boundary(std::uint64_t,std::uint64_t){std::abort();}
 }
 std::uint64_t primitives_drawn(){std::abort();}

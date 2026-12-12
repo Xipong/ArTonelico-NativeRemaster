@@ -6,7 +6,6 @@
 #include "ps2/at1_hitch_history.hpp"
 
 #include <algorithm>
-#include <climits>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -62,47 +61,21 @@ void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeou
     syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAIT_PRIVATE, seen, timeout_ms < 0 ? nullptr : &limit, nullptr, 0);
 }
 
-void futex_wake(std::atomic<std::uint32_t> &word, int count) {
-    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, count, nullptr, nullptr, 0);
+void notify_ring_waiter(std::atomic<std::uint32_t> &word) {
+    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
 }
 #elif defined(_WIN32)
 void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeout_ms) {
     WaitOnAddress(&word, &seen, sizeof seen, timeout_ms < 0 ? INFINITE : static_cast<DWORD>(timeout_ms));
 }
 
-void futex_wake(std::atomic<std::uint32_t> &word, int count) {
-    if (count == 1) WakeByAddressSingle(&word);
-    else WakeByAddressAll(&word);
-}
-#endif
-
-// Each ring-private ticket has one dedicated owner waiting on it. Keep
-// broadcast behavior for the public completion-ticket API below.
 void notify_ring_waiter(std::atomic<std::uint32_t> &word) {
-#if defined(__linux__) || defined(_WIN32)
-    futex_wake(word, 1);
-#else
-    word.notify_one();
-#endif
+    WakeByAddressSingle(&word);
 }
-
-}
-
-
-void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen) {
-#if defined(__linux__) || defined(_WIN32)
-    futex_wait(value, seen, -1);
 #else
-    value.wait(seen);
+void notify_ring_waiter(std::atomic<std::uint32_t> &word) { word.notify_one(); }
 #endif
-}
 
-void notify(std::atomic<std::uint32_t> &value) {
-#if defined(__linux__) || defined(_WIN32)
-    futex_wake(value, INT_MAX);
-#else
-    value.notify_all();
-#endif
 }
 
 Ring &render() { return g_render; }
