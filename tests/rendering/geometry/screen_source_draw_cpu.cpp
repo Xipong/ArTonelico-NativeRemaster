@@ -76,19 +76,18 @@ void check_screen_source() {
     using ContextValues=scene_source::WorldMaterialContext;
     Cpu cpu{};
     auto &ring=queue::render();
-    ring.start(64);
-    queue::role()=queue::Role::Emulation;
     const auto drain=[&](std::string_view refusal={}) {
+        const auto end=ring.producer_work_end();
         ring.flush();
         assert(!ring.empty());
         try {
-            assert(render_pending(false,{},1000)==Rendered::idle);
+            assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
             assert(refusal.empty());
         } catch(const std::runtime_error &error) {
             if(refusal.empty() || !std::string_view(error.what()).starts_with(refusal))throw;
             // render_pending retires a marker only after successful delivery.
             // Discard just the deliberately refused draw before the next case.
-            assert(!ring.empty() && ring.consumed_work()+1==ring.producer_work_end());
+            assert(!ring.empty() && ring.consumed_work()+1==end);
             ring.pop();
         }
         assert(ring.empty());
@@ -112,6 +111,14 @@ void check_screen_source() {
     c.blend_value=0x44;c.test_value=0x50001;
     g_state.ctx[1].native_color=77;g_state.ctx[1].native_depth=99;
     g_state.ctx[1].native_width=640;g_state.ctx[1].native_height=448;
+
+    // Neither an inactive queue nor the render owner may bypass the FIFO.
+    assert(!screen_source::submit.load()(cpu,draw));
+    ring.start(64);
+    queue::role()=queue::Role::Render;
+    assert(!screen_source::submit.load()(cpu,draw));
+    queue::role()=queue::Role::Emulation;
+    assert(gpu::rendered.empty() && !ring.producer_work_end());
     assert(submit(draw));
     auto first=gpu::rendered.back();
     assert(first.material.ctx[1].native_color==77 && first.material.ctx[1].native_depth==99);
