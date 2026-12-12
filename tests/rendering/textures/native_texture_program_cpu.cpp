@@ -124,7 +124,7 @@ static bool same(const std::optional<hw::qmap_alpha_support::AtlasFootprint> &a,
 static void atlas() {
     // The last texel is 1023. A QMap cell ending at UV 1024 still owns
     // both horizontal edges, even when it touches the bottom of the atlas.
-    std::array<std::uint32_t,60> setup{};
+    std::array<std::uint32_t,44> setup{};
     setup[0]=2u|16u|16384u;
     setup[14]=0x13;
     setup[15]=10u|(10u<<8);

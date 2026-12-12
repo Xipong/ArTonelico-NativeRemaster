@@ -59,7 +59,7 @@ int main(int argc, char **argv) try {
         std::array<std::uint32_t,8> header{};
         read(input,header.data(),header.size());
         const auto [setup_words,arena_words,format,width,height,texture_words,pixels,workgroups]=header;
-        require(setup_words>=60 && arena_words>0 && format>=1 && format<=5,"invalid texture fixture descriptor");
+        require(setup_words>=44 && arena_words>0 && format>=1 && format<=5,"invalid texture fixture descriptor");
         std::vector<std::uint32_t> setup(setup_words),arena(arena_words),image(texture_words);
         read(input,setup.data(),setup.size());
         read(input,arena.data(),arena.size());

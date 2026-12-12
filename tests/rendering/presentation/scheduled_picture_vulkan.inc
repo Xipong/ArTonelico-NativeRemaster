@@ -111,7 +111,7 @@ static void source_raster_upload_retry() {
     auto &source=hw::live::LV;
     need(source.ops.empty() && source.vertices.empty() && source.setups.empty(),"empty source before raster upload");
     source.vertices.resize(3);
-    source.setups.resize(kSetupWords);
+    source.setups.resize(hw::internal::kHwSetup);
     const auto bytes=source.vertices.size()*sizeof(source.vertices.front())+source.setups.size()*sizeof(std::uint32_t);
     hw::ensure_source_raster_upload();
     need(source.vbuf && source.sbuf,"allocate source raster buffers");
@@ -122,7 +122,7 @@ static void source_raster_upload_retry() {
         try { hw::ensure_source_raster_upload(); }
         catch (const std::runtime_error &) { refused=true; }
         rejected_upload=nullptr;
-        need(refused && !source.source_raster_uploaded && source.setups.size()==kSetupWords,
+        need(refused && !source.source_raster_uploaded && source.setups.size()==hw::internal::kHwSetup,
              "failed raster upload cannot publish a partial pair");
         AdmissionWork work;
         AdmissionMeasure measure(work);

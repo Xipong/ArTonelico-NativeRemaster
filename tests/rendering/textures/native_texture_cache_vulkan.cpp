@@ -843,7 +843,7 @@ void bc_admission() {
                     pixels(f.gpu,gated->texture)==expected && gated->alpha==hw::pc_material::alpha_range(expected),
                     "expanded BC pixels and their material alpha bounds must be exact");
         }
-        std::array<std::uint32_t,60> setup{};
+        std::array<std::uint32_t,44> setup{};
         for(unsigned tfx=0;tfx<4;++tfx) for(auto gate : {64u,8u|1024u}) {
             setup[7]=(tfx<<20)|5u;
             for(const auto texture_flags : {0u,2u,8192u,2u|8192u}) {

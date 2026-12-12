@@ -1507,7 +1507,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             for(unsigned i=1;i<4;++i)mixed->actions.emplace_back(OwnedScene::World{node});
             OwnedScene::RasterSetup setup{};
             setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
-            setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=91;
+            setup[7]=1u<<8;setup[23]=0xffffu;setup[32]=91;
             OwnedScene::Draw tile{};
             tile.run.look.zwrite=true;tile.run.look.mask=7;
             tile.run.shapes=1;tile.run.vertices=6;
@@ -1602,7 +1602,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             const auto tile=[&](OwnedScene &scene,Quad box,unsigned color,unsigned z) {
                 OwnedScene::RasterSetup setup{};
                 setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
-                setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=z;
+                setup[7]=1u<<8;setup[23]=0xffffu;setup[32]=z;
                 OwnedScene::Draw draw{};
                 draw.run.look.zwrite=true;draw.run.look.mask=7;
                 draw.run.shapes=1;draw.run.vertices=6;

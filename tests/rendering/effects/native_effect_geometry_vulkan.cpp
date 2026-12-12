@@ -86,7 +86,7 @@ std::shared_ptr<OwnedScene> admit_many(std::span<const Draw> draws,bool motion,b
     for(const auto &run:std::span(LV.runs).subspan(first_run)) {
         const auto si=LV.vertices[run.first_vertex].si&0x3fffffffu;
         const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
-        OwnedScene::Draw captured{run,si,{},false,run.look.native_compose && !setup[51]};
+        OwnedScene::Draw captured{run,si,{},false,run.look.native_compose && !setup[35]};
         scene->hold_draw(captured,setup,std::span(LV.vertices).subspan(run.first_vertex,run.vertices));
     }
     if(motion || draws.size()==1)

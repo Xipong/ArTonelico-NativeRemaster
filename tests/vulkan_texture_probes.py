@@ -16,6 +16,13 @@ def words(*value):
     return struct.pack(f'<{len(value)}I', *value)
 
 
+def replacement_setup(width, height, fmt, scale=1):
+    setup = [0] * 44
+    setup[15] = (width - 1).bit_length() | ((height - 1).bit_length() << 8)
+    setup[37:] = [width * scale, height * scale, 0, 0, width, height, fmt]
+    return setup
+
+
 def probe_input(setup, arena, fmt, width, height, payload, pixels, workgroups):
     return (words(len(setup) // 4, len(arena) // 4, fmt, width, height,
                   len(payload) // 4, pixels, workgroups) + setup + arena + payload)

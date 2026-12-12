@@ -4,7 +4,7 @@ static void canvas_overwrite_planning() {
     using namespace live;
     const auto first_vertex=LV.vertices.size(),first_run=LV.runs.size(),first_setup=LV.setups.size();
     LV.setups.resize(first_setup+2*kHwSetup);
-    LV.setups[first_setup+48]=37;
+    LV.setups[first_setup+32]=37;
     for(unsigned n=0;n<2;++n) {
         LV.vertices.push_back({.r=35,.g=69,.b=103,.si=std::uint32_t(first_setup/kHwSetup+n)});
         auto &run=LV.runs.emplace_back();run.first_vertex=first_vertex+n;run.look.mask=7;
