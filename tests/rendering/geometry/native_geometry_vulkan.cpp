@@ -278,6 +278,42 @@ void indexed_atlas_kicks() {
     }
     std::cout<<"PASS resident world material: source camera, arbitrary/cell UV, rectangle alpha, both contexts, immutable palettes, exact depth\n";
 }
+void qmap_coplanar_strips() {
+    constexpr unsigned width=64,height=32;
+    native_scene_extent(width,height,width,height,false);
+    ::at1::camera::publish_x_scale(1.f);
+    ++color_owner;++depth_owner;
+    auto state=target(width,height);
+    state.ctx[0].zbuf=(0x2000u/32)|(2ull<<24); // writable Z16
+    state.ctx[0].test=0x50000u; // GEQUAL
+    publish_target(state);
+    stock_clear(state,width,height);
+
+    // Both strips lie on z = 200.125 + 0.375*y. Only the first has
+    // integer endpoints. The second must win every tie in the overlap.
+    const auto strip=[&](unsigned id,float top,U color) {
+        auto object=world_shape(id,scene_source::WorldTopology::strip,
+            {{4,top},{60,top},{4,top+16},{60,top+16}},color);
+        object.prim=4;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+        for(unsigned i=0;i<4;++i)
+            mesh->vertices[i].local[2]=2.f*(200.125f+0.375f*(top+16*(i/2)));
+        object.geometry=mesh;
+        draw_world_geometry(state,object);
+    };
+    strip(0xa40001,5,0x800000ffu);
+    strip(0xa40002,4,0x8000ff00u);
+    flush_all();
+    hw::scene_picture({color_owner,width,height,1});
+    const auto color=color_pixels(width*4);
+    const auto depth=exact_depth();
+    for(unsigned y=5;y<20;++y)for(unsigned x=5;x<59;++x) {
+        const auto i=y*width+x;
+        need((color[i]&0xffffffu)==0xff00u,"coplanar Qmap strip lost a scanline");
+        need(depth[i]==unsigned(200.125f+0.375f*(y+0.5f)),"Qmap strip rounded depth before interpolation");
+    }
+    std::cout<<"PASS coplanar Qmap strips preserve GEQUAL order and pixel depth\n";
+}
 void world_z32_compare_ceiling() {
     constexpr unsigned width=64,height=32,color_bp=0x3b00,depth_bp=0x3c00;
     constexpr U near_z=0x01000020u,far_z=0x00fffffeu,source_z=0x00ffffffu;
@@ -462,6 +498,7 @@ int run(const char *folder) {
     for(unsigned scale:{1u,2u})world_surface_pixels(scale);
     world_offscreen_surface_pixels();
     indexed_atlas_kicks();
+    qmap_coplanar_strips();
     world_z32_compare_ceiling();
     world_attachment_materials();
     return 0;

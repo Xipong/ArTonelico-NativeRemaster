@@ -600,7 +600,20 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     }
     VIn pose=empty_input();
     pose.pos=xy;
-    pose.z=float(int(vertex_z)-int(z_origin));
+    // Qmap ground strips can overlap on the same plane with different
+    // vertex spacing. Truncating each endpoint before interpolation makes
+    // their GEQUAL order alternate by one depth code across scanlines.
+    // Keep the fractional part in the existing origin-relative varying.
+    // The fragment still floors once and applies the material depth mask.
+    bool qmap_strip=(uint(world_view.xy_kind.z)&8u)!=0u && topology==4u &&
+        world_view.source_count==4u && !rectangle && first.w>0.0 &&
+        first.w==second.w && first.w==third.w;
+    if(qmap_strip && (first.z!=second.z || first.z!=third.z)) {
+        precise float z=clamp(source.clip.z*inverse_w,0.0,16777215.0);
+        pose.z=z-float(z_origin);
+    } else {
+        pose.z=float(int(vertex_z)-int(z_origin));
+    }
     pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
     pose.si=((setups[world_setup_base+25u]&1048576u)!=0u?MATERIAL_AF:0u);
     if(!rectangle && !world_uniform_rgba() && (setups[world_setup_base]&(F_ATE|1u))==(F_ATE|1u) && (setups[world_setup_base+7u]&7u)>1u) {
