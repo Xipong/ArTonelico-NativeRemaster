@@ -35,6 +35,7 @@ MODULES=(
  'tools/aot_stage.py','tools/game_source_bindings.py',
  'upstream/runtime/runtime/include/at1_resource_lifecycle_source.hpp',
  'upstream/runtime/runtime/include/at1_texture_manager.hpp',
+ 'upstream/runtime/runtime/include/at1_image_source.hpp',
  'upstream/runtime/runtime/include/at1_tim2_transfer.hpp',
  'upstream/runtime/runtime/include/at1_frame_finish_source.hpp',
  'upstream/runtime/runtime/include/at1_game_cadence.hpp',

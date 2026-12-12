@@ -13,7 +13,7 @@
 #include <optional>
 #include <vector>
 #include <type_traits>
-#include "ps2/ram_address.hpp"
+#include "at1_image_source.hpp"
 #include "at1_world_normal_prefix.hpp"
 #include "at1_independent_uv.hpp"
 
@@ -301,27 +301,6 @@ struct WorldMaterialValues : WorldMaterialGlobals {
     }
 };
 inline constexpr std::uint64_t material_texture_fields=~(0xfffffull|(0x3fffull<<37)|(7ull<<61));
-// Authored image owner, independent of render-side texture placement.
-// This handle selects the immutable upload revision at the ordered render
-// boundary; it never certifies that a reused source allocation is unchanged.
-// Zero means the source author has not supplied an image owner.
-struct ImageSource {
-    std::uint64_t object{};
-    std::uint32_t part{},bank{};
-    bool operator==(const ImageSource &) const = default;
-    explicit operator bool() const { return object!=0; }
-};
-// A material selects both an uploaded palette asset and its source layout.
-// Values are captured by its author before queueing; retained draws never
-// consult a mutable CLUT slot or the source descriptor again.
-struct PaletteSource {
-    enum class Order : std::uint32_t { linear,index4,index8 };
-    ImageSource image{};
-    std::uint32_t first{},count{},row{},column{};
-    Order order{Order::linear};
-    bool operator==(const PaletteSource &) const = default;
-    explicit operator bool() const { return bool(image); }
-};
 struct WorldMaterial;
 struct WorldMaterialSource {
     virtual ~WorldMaterialSource()=default;

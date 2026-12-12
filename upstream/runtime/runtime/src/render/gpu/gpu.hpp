@@ -19,7 +19,7 @@
 
 namespace at1::hd { struct Image; }
 namespace ps2::screen_source { struct CaptionPaint; struct EffectGeometry; }
-namespace ps2::at1_tim2_transfer { struct Publications; struct SourceIdentity; struct Upload; }
+namespace ps2::at1_tim2_transfer { struct Publications; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }

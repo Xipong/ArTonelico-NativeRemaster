@@ -3,6 +3,7 @@
 // Source-owned images and immutable palette values. The transfer adapter
 // resolves placement and aliases before publishing these resources: neither
 // their identity nor their samples depend on an address in graphics memory.
+#include "../../../include/at1_image_source.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -29,18 +30,14 @@
 
 namespace ps2::renderer::gpu::hw::native_image {
 
-struct SourceKey {
-    std::uint64_t object{};
-    std::uint32_t part{}, bank{};
-    auto operator<=>(const SourceKey &) const = default;
-};
+using scene_source::ImageSource;
 
 struct Upload {
     std::uint32_t width{}, height{}, format{};
     bool operator==(const Upload &) const = default;
 };
 struct SavedImage {
-    SourceKey source;
+    ImageSource source;
     Upload layout;
     std::vector<std::uint8_t> pixels;
 };
@@ -74,7 +71,7 @@ inline std::uint32_t read_texel(const std::uint8_t *data) noexcept {
 }
 
 struct Image {
-    std::uint64_t id{}, revision{};
+    std::uint64_t revision{};
     std::uint32_t width{}, height{}, format{};
     std::shared_ptr<const ImagePixels> pixels;
     // Logical aliases keep the first active publication of these pixels alive.
@@ -162,12 +159,11 @@ inline std::uint64_t publication_revision() {
 }
 
 struct Palette {
-    std::uint64_t id{};
     const std::uint64_t revision=publication_revision();
     Palette()=default;
     // A copy may be edited before publication. It cannot inherit the original
     // immutable identity or a link to the original interned colors.
-    Palette(const Palette &other):id(other.id),entries(other.entries),valid(other.valid) {}
+    Palette(const Palette &other):entries(other.entries),valid(other.valid) {}
     std::array<std::uint32_t, 512> entries{};
     std::bitset<512> valid;
     // A decoded texture can retain interned colors without retaining the
@@ -177,7 +173,7 @@ struct Palette {
 
 // A patch is expressed in source-image coordinates. Linear rows also cover
 // CSM2 after its source origin has been resolved at the transfer boundary.
-enum class PaletteOrder { linear, csm1_4, csm1_8 };
+using PaletteOrder=scene_source::PaletteSource::Order;
 struct PalettePatch {
     std::uint32_t first{}, count{}, source_x{}, source_y{};
     PaletteOrder order{PaletteOrder::linear};
@@ -209,7 +205,7 @@ class Registry {
         // revocation token only on its first actual binding.
         std::shared_ptr<const char> receipt;
     };
-    std::map<SourceKey, PublishedImage> images_;
+    std::map<ImageSource, PublishedImage> images_;
     struct InternedPalette {
         std::weak_ptr<const Palette> contents;
         std::weak_ptr<const Palette> publication;
@@ -224,8 +220,6 @@ class Registry {
         }
     };
     std::unordered_map<std::size_t,std::vector<InternedPalette>> palettes_;
-    std::uint64_t next_id_{1};
-    std::uint64_t image_generation_{1};
     unsigned palette_insertions_{};
 
     // Transfers can retire a source and immediately republish its pixels
@@ -258,14 +252,6 @@ class Registry {
         pixel_bytes_+=bytes;
     }
 
-    static std::uint64_t take(std::uint64_t &next) {
-        if (!next) throw std::overflow_error("Native image identity exhausted");
-        return next++;
-    }
-    void change_images() {
-        if (image_generation_==UINT64_MAX) throw std::overflow_error("Native image generation exhausted");
-        ++image_generation_;
-    }
     static constexpr std::size_t block_bytes=64u<<10;
     enum class Match { different, equal, partial };
     static Match compare(const Image &image,Upload layout,std::span<const std::uint8_t> bytes,
@@ -289,11 +275,10 @@ class Registry {
     }
 
     template<class BeforeChange>
-    void invalidate(SourceKey key,BeforeChange before_change) {
+    void invalidate(ImageSource key,BeforeChange before_change) {
         const auto found=images_.find(key);
         if (found==images_.end()) return;
         before_change();
-        change_images();
         images_.erase(found);
     }
 
@@ -301,8 +286,7 @@ public:
     Registry() = default;
     Registry(const Registry &) = delete;
     Registry &operator=(const Registry &) = delete;
-    std::uint64_t image_generation() const noexcept {return image_generation_;}
-    std::shared_ptr<const Image> find(SourceKey key) const {
+    std::shared_ptr<const Image> find(ImageSource key) const {
         const auto found = images_.find(key);
         return found == images_.end() ? nullptr : found->second.image;
     }
@@ -310,21 +294,20 @@ public:
         std::shared_ptr<const Image> image;
         SourceReceipt receipt;
     };
-    Observation observe(SourceKey key) {
+    Observation observe(ImageSource key) {
         const auto found=images_.find(key);
         if(found==images_.end())return {};
         auto &value=found->second;
         if(!value.receipt)value.receipt=std::make_shared<const char>(0);
         return {value.image,SourceReceipt{value.receipt}};
     }
-    void release(SourceKey key) { invalidate(key,[] {}); }
+    void release(ImageSource key) { invalidate(key,[] {}); }
     bool release_object(std::uint64_t object) {return release_object_ordered(object,[] {});}
     template<class BeforeChange> bool release_object_ordered(std::uint64_t object, BeforeChange before_change) {
         const auto first=object ? images_.lower_bound({object,0,0}) : images_.begin();
         if(first==images_.end() || (object && first->first.object!=object))return false;
         const auto last=object ? images_.upper_bound({object,UINT32_MAX,UINT32_MAX}) : images_.end();
         before_change();
-        change_images();
         images_.erase(first,last);
         return true;
     }
@@ -336,7 +319,7 @@ public:
         bool changed=false;
         for(auto it=images_.begin();it!=images_.end();) {
             if(!matches(it->first)) {++it;continue;}
-            if(!changed) {before_change();change_images();changed=true;}
+            if(!changed) {before_change();changed=true;}
             it=images_.erase(it);
         }
         return changed;
@@ -357,13 +340,11 @@ public:
                 throw std::invalid_argument("invalid saved native image");
     }
     void clear() {
-        if (!images_.empty()) change_images();
         images_.clear(); palettes_.clear(); palette_insertions_ = 0;
         pixel_order_.clear(); pixel_history_.clear(); pixel_bytes_=0;
-        // Retained consumers can outlive a reset; never reuse their IDs.
     }
 
-    std::shared_ptr<const Image> upload(SourceKey key, Upload upload, std::span<const std::uint8_t> bytes,
+    std::shared_ptr<const Image> upload(ImageSource key, Upload upload, std::span<const std::uint8_t> bytes,
                                         std::vector<std::uint32_t> *owned_words=nullptr) {
         return upload_ordered(key,upload,bytes,[] {},owned_words);
     }
@@ -371,7 +352,7 @@ public:
     // Recorded draws must keep the previous revision. A byte-identical
     // publication needs no ordering barrier because it creates no new value.
     template<class BeforeChange>
-    std::shared_ptr<const Image> upload_ordered(SourceKey key, Upload upload,
+    std::shared_ptr<const Image> upload_ordered(ImageSource key, Upload upload,
                                                std::span<const std::uint8_t> bytes, BeforeChange before_change,
                                                std::vector<std::uint32_t> *owned_words=nullptr) {
         auto publication=begin_upload(key,upload,bytes,std::move(before_change),owned_words);
@@ -382,7 +363,7 @@ public:
     // The caller retains the immutable input and the FIFO head until completion.
     // Each pass compares, hashes, copies or expands at most one block before yielding.
     template<class BeforeChange>
-    Publication begin_upload(SourceKey key,Upload upload,std::span<const std::uint8_t> bytes,
+    Publication begin_upload(ImageSource key,Upload upload,std::span<const std::uint8_t> bytes,
                              BeforeChange before_change,std::vector<std::uint32_t> *owned_words=nullptr,
                              std::vector<std::uint8_t> *owned_bytes=nullptr) {
         const auto bits=bits_per_sample(upload.format);
@@ -407,7 +388,6 @@ public:
         before_change();
         auto value=std::make_shared<Image>();
         value->width=upload.width;value->height=upload.height;value->format=upload.format;
-        value->id=previous ? previous->id : take(next_id_);
         value->revision=publication_revision();
         std::size_t hash=0;
         const auto whole=bytes.size()-unsigned(odd_nibble);
@@ -467,7 +447,6 @@ public:
             value->pixels=std::move(pixels);
             remember_pixels(hash,value);
         }
-        change_images();
         images_.insert_or_assign(key,PublishedImage{value,{}});
         co_return value;
     }
@@ -495,7 +474,6 @@ public:
         if (++palette_insertions_ == 64) { prune_palettes(); palette_insertions_ = 0; }
         auto value = std::make_shared<Palette>();
         value->entries = std::move(canonical); value->valid = valid;
-        value->id = take(next_id_);
         value->contents=value;
         auto &entry=palettes_[hash].emplace_back(InternedPalette{value,{}});
         return entry.publish(value);
@@ -505,9 +483,9 @@ public:
                                               const Image &source, PalettePatch patch) {
         if (!source.pixels || !palette_format(source.format) || !source.width || !source.height || !source.complete() ||
             patch.first >= 512 || !patch.count || patch.count > 512 ||
-            (patch.order == PaletteOrder::csm1_4 && patch.count != 16) ||
-            (patch.order == PaletteOrder::csm1_8 && patch.count != 256) ||
-            (patch.order != PaletteOrder::linear && patch.order != PaletteOrder::csm1_4 && patch.order != PaletteOrder::csm1_8))
+            (patch.order == PaletteOrder::index4 && patch.count != 16) ||
+            (patch.order == PaletteOrder::index8 && patch.count != 256) ||
+            (patch.order != PaletteOrder::linear && patch.order != PaletteOrder::index4 && patch.order != PaletteOrder::index8))
             return {};
         std::array<std::uint32_t, 512> entries{};
         std::bitset<512> valid;
@@ -515,7 +493,7 @@ public:
         for (unsigned k = 0; k < patch.count; ++k) {
             std::uint64_t x = patch.source_x, y = patch.source_y;
             if (patch.order == PaletteOrder::linear) x += k;
-            else if (patch.order == PaletteOrder::csm1_4) { x += k & 7u; y += k >> 3u; }
+            else if (patch.order == PaletteOrder::index4) { x += k & 7u; y += k >> 3u; }
             else {
                 const auto j = (k & ~0x18u) | ((k & 8u) << 1u) | ((k & 16u) >> 1u);
                 x += j & 15u; y += j >> 4u;

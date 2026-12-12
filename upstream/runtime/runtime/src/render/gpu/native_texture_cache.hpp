@@ -64,7 +64,7 @@ struct SampledUpload {
         std::span<const std::uint32_t> words;
         std::shared_ptr<const texture_program::Pixels> program;
     };
-    using Key=std::variant<native_image::Texture::DecodedKey,TextureReplacementKey>;
+    using Key=std::variant<native_image::Texture::Key,TextureReplacementKey>;
     SampledStorageLayout layout;
     Key key;
     std::array<Level,7> levels;
@@ -198,8 +198,8 @@ class TextureDecoder {
             return std::ranges::none_of(lower_mips,[](const auto &mip){return mip.expired();});
         }
     };
-    std::map<native_image::Texture::DecodedKey,OwnedEntry> owned_;
-    native_image::Texture::DecodedKey owned_cursor_{};
+    std::map<native_image::Texture::Key,OwnedEntry> owned_;
+    native_image::Texture::Key owned_cursor_{};
     using HdImage=std::shared_ptr<const ::at1::image::Data>;
     std::map<ReplacementKey,OwnedEntry> replacements_;
     ReplacementKey replacement_cursor_{};
@@ -226,7 +226,7 @@ class TextureDecoder {
         entry.prepared.reset();entry.prepared_charge=0;
     }
     static std::uint64_t preparation_charge(const OwnedEntry &entry,const DecodedTexture &value) noexcept {
-        auto bytes=std::uint64_t(sizeof(OwnedEntry)+sizeof(native_image::Texture::DecodedKey)+4*sizeof(void *)+
+        auto bytes=std::uint64_t(sizeof(OwnedEntry)+sizeof(native_image::Texture::Key)+4*sizeof(void *)+
             sizeof(DecodedTexture)+sizeof(SampledUpload));
         bytes+=entry.lower_mips.capacity()*sizeof(entry.lower_mips.front());
         bytes+=value.atlas_opacity.retention_charge();
@@ -253,7 +253,7 @@ class TextureDecoder {
         // Native sources have a distinct logical publication. Replacement
         // keys currently observe their borrowed payload itself, so retaining
         // that recipe would make its retirement observation self-owning.
-        if(!std::holds_alternative<native_image::Texture::DecodedKey>(value->upload->key))return;
+        if(!std::holds_alternative<native_image::Texture::Key>(value->upload->key))return;
         const auto charge=preparation_charge(entry,*value);
         if(charge>prepared_budget)return;
         while(oldest_prepared_ && prepared_bytes_+charge>prepared_budget) {
@@ -445,11 +445,11 @@ public:
         for(unsigned i=0;i<source.levels;++i)
             if(!source.images[i] || !source.images[i]->complete())
                 throw std::runtime_error("Missing native sampled image level");
-        const auto key=source.decoded_key();
+        const auto key=source.key(native_image::Texture::Identity::pixels);
         if(auto value=reuse(owned_,key,source,sample))return value;
         if(!sample)prune(owned_,owned_cursor_,false);
         const hitch_history::Scope prepare("texture-prepare","graphics",tail_trace::source_frame,
-            source.images[0]->id,std::uint64_t(source.width)*source.height);
+            source.images[0]->revision,std::uint64_t(source.width)*source.height);
         const auto mip_extent=1u<<(source.levels-1);
         auto width=source.width,height=source.height;
         if(source.levels>1) {
@@ -568,7 +568,7 @@ public:
         auto &upload=*value->upload;
         const auto *replacement=std::get_if<ReplacementKey>(&upload.key);
         auto &entry=replacement ? replacements_.at(*replacement) :
-            owned_.at(std::get<native_image::Texture::DecodedKey>(upload.key));
+            owned_.at(std::get<native_image::Texture::Key>(upload.key));
         // Sampling, including a failed/cancelled upload, cannot leave GPU or
         // expanded mip storage pinned by the independent recipe cache.
         upload.sampling_started=true;

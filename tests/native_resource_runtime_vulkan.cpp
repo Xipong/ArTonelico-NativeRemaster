@@ -643,7 +643,7 @@ void checkpoint() {
     // One bank is revoked by the producer while the renderer still owns the
     // preceding version. Other banks of the same object retain admission.
     using namespace ps2::at1_tim2_transfer;
-    const SourceIdentity main_image{object,0,0},revoked{object+320,0,0},bank{object+320,1,3};
+    const ps2::scene_source::ImageSource main_image{object,0,0},revoked{object+320,0,0},bank{object+320,1,3};
     publish({revoked.object,0,0},PSMCT32,8,4,changed);
     publish({bank.object,1,3},PSMCT32,8,4,original);
     Publications receipts;

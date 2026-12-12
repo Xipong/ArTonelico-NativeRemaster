@@ -64,7 +64,8 @@ RESOURCE_PROJECT_ADAPTERS = (
     'native/at1_battle_admission.hpp', 'native/at1_battle_admission_source.hpp',
     'native/at1_surface_resources.hpp', 'native/at1_sha256.hpp',
 )
-RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_scene_source.hpp',
+RESOURCE_RUNTIME_ADAPTERS = ('upstream/runtime/runtime/include/at1_image_source.hpp',
+                             'upstream/runtime/runtime/include/at1_scene_source.hpp',
                              'upstream/runtime/runtime/include/at1_field_rooms.hpp',
                              'upstream/runtime/runtime/include/at1_qmap_material.hpp',
                              'upstream/runtime/runtime/include/at1_room_qmap.hpp',

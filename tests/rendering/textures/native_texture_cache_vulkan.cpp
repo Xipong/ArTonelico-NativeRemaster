@@ -538,22 +538,20 @@ void native_leases() {
     expect(f.gpu,f.sample(fresh)->texture,0);
     expect(f.gpu,handle,0x80446688u);
 
-    // Direct CLUT publications can have the same or no explicit ID. Neither
-    // another palette nor an absent CLUT may reuse their sampled pixels.
+    // Each direct CLUT publication must sample its own immutable colors.
     auto indexed=f.indexed(88,1,1,0,{});
-    const auto direct=[&](unsigned id,unsigned color) {
+    const auto direct=[&](unsigned color) {
         auto palette=std::make_shared<source::Palette>();
-        palette->id=id;
         palette->valid.set(0);
         palette->entries[0]=color;
         indexed.palette=palette;
         return f.sample(indexed);
     };
-    const auto first=direct(1,0x80112233u);
-    expect(f.gpu,direct(2,0x80445566u)->texture,0x80445566u);
-    const auto unnumbered=direct(0,0x80778899u);
+    const auto first=direct(0x80112233u);
+    expect(f.gpu,direct(0x80445566u)->texture,0x80445566u);
+    const auto unnumbered=direct(0x80778899u);
     std::weak_ptr<const source::Palette> retired=indexed.palette;
-    expect(f.gpu,direct(0,0x80998877u)->texture,0x80998877u);
+    expect(f.gpu,direct(0x80998877u)->texture,0x80998877u);
     require(retired.expired(),"texture cache retained a direct CLUT publication");
     expect(f.gpu,unnumbered->texture,0x80778899u);
     indexed.palette.reset();

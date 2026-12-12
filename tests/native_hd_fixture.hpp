@@ -118,7 +118,7 @@ inline Source source(unsigned format,unsigned tw,unsigned th,std::uint64_t clamp
         source.texture.palette_format=cpsm;
         source.texture.palette=registry.load_palette({},*palette_source,
             {source.texture.palette_first,count,0,0,csm?owned::PaletteOrder::linear:
-             count==16?owned::PaletteOrder::csm1_4:owned::PaletteOrder::csm1_8});
+             count==16?owned::PaletteOrder::index4:owned::PaletteOrder::index8});
         check(bool(source.texture.palette),"native palette publication failed");
     }
     return source;

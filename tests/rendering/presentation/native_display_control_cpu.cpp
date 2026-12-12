@@ -1110,8 +1110,8 @@ void queued_images() {
     };
     constexpr unsigned slash=(battle_stats_slash_v*256+battle_stats_slash_u+8);
     constexpr unsigned clut=atlas_ram+256*128;
-    const auto image=SourceIdentity{atlas};
-    const auto bank=[&](unsigned i){return SourceIdentity{atlas,1,i};};
+    const auto image=ps2::scene_source::ImageSource{atlas};
+    const auto bank=[&](unsigned i){return ps2::scene_source::ImageSource{atlas,1,i};};
     const auto upload_bank=[&](unsigned i) {
         const RamUpload pal{{bank(i),16,16,0,{}},clut,1024};
         assert(pal.publish(ee,0));

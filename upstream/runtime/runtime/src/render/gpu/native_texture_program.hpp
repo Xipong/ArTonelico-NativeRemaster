@@ -244,7 +244,7 @@ private:
 
 public:
     Pixels(const native_image::Image &source,unsigned width,unsigned height)
-        :source_{source.id,source.revision,source.width,source.height,source.format,source.pixels,{}},
+        :source_{source.revision,source.width,source.height,source.format,source.pixels,{}},
          width_(width),height_(height),columns_((width+tile-1)/tile) {
         if(!width || !height || width>source.width || height>source.height || !source.complete())
             throw std::runtime_error("Incomplete native image program");

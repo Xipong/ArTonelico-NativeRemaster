@@ -32,40 +32,40 @@ static void lifetime() {
         owner.release_object(13);
         equals(decode(*image,nullptr,0,false,2,1),{0x80123456,0x80654321},"retired movie lost its retained frame");
     }
-    const SourceKey source{42, 3, 5};
+    const ImageSource source{42, 3, 5};
     std::vector<std::uint8_t> payload{4, 3, 2, 1, 0xff, 0xfe, 0xfd, 0xfc};
     const auto old = owner.upload(source, {2, 1, 0}, payload);
     const auto original_save = owner.snapshot();
-    check(old && old->id && old->revision, "source did not publish an image identity");
+    check(old && old->revision, "source did not publish an image identity");
     check(owner.find(source) == old, "published resource cannot be found");
     check(owner.upload(source, {2, 1, 0}, payload) == old, "unchanged source was allocated again");
     payload[0] = 9;
     const auto changed = owner.upload(source, {2, 1, 0}, payload);
-    check(changed && changed != old && changed->id == old->id && changed->revision != old->revision,
+    check(changed && changed != old && changed->revision != old->revision,
           "changed contents did not publish a version of the same resource");
     equals(decode(*old, nullptr, 0, false, 2, 1), {0x01020304u, 0xfcfdfeffu}, "old draw lost its retained samples");
     equals(decode(*changed, nullptr, 0, false, 2, 1), {0x01020309u, 0xfcfdfeffu}, "new draw read stale samples");
     const auto other_part = owner.upload({42, 4, 5}, {2, 1, 0}, payload);
     const auto other_bank = owner.upload({42, 3, 6}, {2, 1, 0}, payload);
     const auto other_object = owner.upload({43, 3, 5}, {2, 1, 0}, payload);
-    check(other_part->id != changed->id && other_bank->id != changed->id && other_object->id != changed->id &&
-          other_part->id != other_bank->id, "independent authored resources share an identity");
+    check(other_part->revision != changed->revision && other_bank->revision != changed->revision && other_object->revision != changed->revision &&
+          other_part->revision != other_bank->revision, "independent authored resources share an identity");
     check(other_part->pixels==changed->pixels && other_bank->pixels==changed->pixels &&
           old->pixels!=changed->pixels, "logical aliases did not share exactly the same immutable texels");
     Texture original,alias;
     original.images[0]=changed; alias.images[0]=other_part;
     original.width=alias.width=2;original.height=alias.height=1;
-    check(original.key()!=alias.key() && original.decoded_key()==alias.decoded_key(),
+    check(original.key()!=alias.key() && original.key(Texture::Identity::pixels)==alias.key(Texture::Identity::pixels),
           "decoded allocation identity crossed logical lifetime or missed equal pixels");
     --alias.width;
-    check(original.decoded_key()!=alias.decoded_key(),"two distinct crops shared a decoded allocation");
+    check(original.key(Texture::Identity::pixels)!=alias.key(Texture::Identity::pixels),"two distinct crops shared a decoded allocation");
     owner.release(source);
     check(!owner.find(source), "released resource stayed live");
     const auto reloaded = owner.upload(source, {2, 1, 0}, payload);
-    check(reloaded->id != old->id, "new source lifetime reused an old identity");
+    check(reloaded->revision != old->revision, "new source lifetime reused an old identity");
     owner.clear();
     const auto reset = owner.upload(source, {2, 1, 0}, payload);
-    check(reset->id != reloaded->id && reset->id != old->id, "reset reused a retained identity");
+    check(reset->revision != reloaded->revision && reset->revision != old->revision, "reset reused a retained identity");
     equals(decode(*old, nullptr, 0, false, 2, 1), {0x01020304u, 0xfcfdfeffu}, "reset modified a retained old frame");
     const auto saved=owner.snapshot();
     check(original_save.size()==1 && original_save.front().pixels==
@@ -75,7 +75,7 @@ static void lifetime() {
 
 static void padding() {
     Registry owner;
-    const SourceKey key{11};
+    const ImageSource key{11};
     std::vector<std::uint8_t> payload{0x21, 0x43, 0xa5, 0x77, 0x88};
     const auto first = owner.upload(key, {5, 1, 0x14}, payload);
     const auto first_save = owner.snapshot();
@@ -91,7 +91,7 @@ static void padding() {
     const auto reshaped = owner.upload(key, {1, 5, 0x14}, payload);
     check(next->pixels!=first->pixels && reshaped->pixels!=next->pixels,
           "a hash match hid a meaningful nibble or row-stride change");
-    check(reshaped != next && reshaped->id == next->id && reshaped->revision != next->revision,
+    check(reshaped != next && owner.find(key)==reshaped && reshaped->revision != next->revision,
           "changed resource shape reused the old version");
     const std::vector<std::uint8_t> rgb{1, 2, 3, 4, 5, 6, 9};
     const auto rgb_image = owner.upload({12}, {2, 1, 1}, rgb);
@@ -134,7 +134,7 @@ static void palette_inheritance() {
     std::array<std::uint32_t, 256> colors{};
     for (unsigned i = 0; i < colors.size(); ++i) colors[i] = 0x72000000 | i;
     const auto source = owner.upload({55}, {16, 16, 0}, words(colors));
-    const auto full = owner.load_palette(parent, *source, {0, 256, 0, 0, PaletteOrder::csm1_8});
+    const auto full = owner.load_palette(parent, *source, {0, 256, 0, 0, PaletteOrder::index8});
     check(full && full->valid.all(), "palette load lost inherited validity");
     check(full->entries[0] == 0x72000000 && full->entries[7] == 0x72000007 &&
           full->entries[8] == 0x72000010 && full->entries[15] == 0x72000017 &&
@@ -142,9 +142,9 @@ static void palette_inheritance() {
           "CSM1 palette entry exchange changed visible colors");
     for (unsigned i = 256; i < 512; ++i) check(full->entries[i] == initial[i], "full lower load erased inherited upper entries");
     check(parent->entries == initial, "palette load mutated the parent's retained colors");
-    check(owner.load_palette(parent, *source, {0, 256, 0, 0, PaletteOrder::csm1_8}) == full,
+    check(owner.load_palette(parent, *source, {0, 256, 0, 0, PaletteOrder::index8}) == full,
           "identical immutable palette allocated again");
-    const auto partial = owner.load_palette(full, *source, {496, 16, 4, 2, PaletteOrder::csm1_4});
+    const auto partial = owner.load_palette(full, *source, {496, 16, 4, 2, PaletteOrder::index4});
     check(partial && partial->entries[496] == 0x72000024 && partial->entries[503] == 0x7200002b &&
           partial->entries[504] == 0x72000034 && partial->entries[511] == 0x7200003b,
           "partial CSM1 patch sampled the wrong source rectangle");
@@ -153,12 +153,12 @@ static void palette_inheritance() {
     check(wrapped && wrapped->entries[508] == 0x72000073 && wrapped->entries[511] == 0x72000076 &&
           wrapped->entries[0] == 0x72000077 && wrapped->entries[3] == 0x7200007a &&
           wrapped->entries[4] == partial->entries[4], "CSM2 row or wrapped palette destination changed");
-    check(!owner.load_palette(full, *source, {0, 16, 0, 0, PaletteOrder::csm1_8}), "accepted incomplete CSM1 8-bit palette");
+    check(!owner.load_palette(full, *source, {0, 16, 0, 0, PaletteOrder::index8}), "accepted incomplete CSM1 8-bit palette");
     check(!owner.load_palette(full, *source, {0, 16, 15, 15, PaletteOrder::linear}), "accepted palette source beyond its image");
     check(!owner.load_palette(full, *source, {0, 16, 0xffffffffu, 0, PaletteOrder::linear}), "palette coordinate overflow accepted");
     check(!owner.load_palette(full, *source, {0, 16, 0, 0, static_cast<PaletteOrder>(9)}), "unknown palette order accepted");
     check(full->entries[8] == 0x72000010, "refused palette update changed an existing lease");
-    const auto new_bank = owner.load_palette({}, *source, {32, 16, 0, 0, PaletteOrder::csm1_4});
+    const auto new_bank = owner.load_palette({}, *source, {32, 16, 0, 0, PaletteOrder::index4});
     const std::vector<std::uint8_t> one{0};
     const auto indexed = owner.upload({56}, {1, 1, 0x14}, one);
     equals(decode(*indexed, new_bank.get(), 0, false, 1, 1, 0, 32), {0x72000000},
@@ -217,7 +217,7 @@ static void indexed_colors() {
     }
     entries[1] = 0x22334455;
     const auto updated = owner.intern_palette(entries, std::bitset<512>{}.set());
-    check(updated->id != palette->id && updated->revision != palette->revision, "changed palette reused old identity");
+    check(updated->revision != palette->revision, "changed palette reused old identity");
     check(owner.upload({88}, {4, 1, 0x13}, four) == image, "palette update replaced unchanged indices");
     equals(decode(*image, updated.get(), 0, false, 4, 1),
            {0x81000000, 0x22334455, 0x81000002, 0x81000003}, "new material did not see palette update");
@@ -264,7 +264,7 @@ static void indexed_colors() {
 
 static void invalidity() {
     Registry owner;
-    const SourceKey key{0};
+    const ImageSource key{0};
     const std::vector<std::uint8_t> one{0};
     const auto image = owner.upload(key, {1, 1, 0x13}, one);
     check(image != nullptr, "valid zero-valued source key was refused");
@@ -285,7 +285,7 @@ static void invalidity() {
     check(!decode(*image, palette.get(), 0, false, 0, 1), "zero extent accepted");
     check(!owner.upload(key, {2, 1, 0}, one) && !owner.find(key), "truncated replacement left old binding live");
     const auto rebound = owner.upload(key, {1, 1, 0x13}, one);
-    check(rebound->id != image->id, "invalidated source reused stale lifetime");
+    check(rebound->revision != image->revision, "invalidated source reused stale lifetime");
     check(!owner.upload({9}, {0xffffffffu, 0xffffffffu, 0}, one), "overflowing source extent accepted");
     check(!owner.upload(key, {1, 1, 0x7f}, one) && !owner.find(key), "unknown storage format retained old binding");
     check(!owner.upload({9}, {0, 1, 0}, one), "zero-size upload accepted");
@@ -294,13 +294,13 @@ static void invalidity() {
     equals(decode(*image, palette.get(), 0, false, 1, 1), {0xff123456}, "palette interning reclaimed a retained material");
     owner.clear();
     const auto after_reset = owner.intern_palette(palette->entries, palette->valid);
-    check(after_reset->id != palette->id, "palette reset reused a retained identity");
+    check(after_reset->revision != palette->revision, "palette reset reused a retained identity");
     equals(decode(*image, palette.get(), 0, false, 1, 1), {0xff123456}, "palette reset invalidated a retained frame");
 }
 
 static void ordered_upload() {
     Registry owner;
-    constexpr SourceKey key{1,0,0};
+    constexpr ImageSource key{1,0,0};
     constexpr Upload layout{1,1,0x14};
     std::array<std::uint8_t,2> bytes{0xa4,0xff};
     const auto first=owner.upload(key,layout,bytes);
@@ -314,7 +314,7 @@ static void ordered_upload() {
           "unobservable transfer padding closed an ordered draw batch");
     bytes[0]=0xf5;
     const auto second=owner.upload_ordered(key,layout,bytes,before_change);
-    check(barriers==1 && first->sample(0)==4 && second->sample(0)==5 && second->id==first->id,
+    check(barriers==1 && first->sample(0)==4 && second->sample(0)==5 && owner.find(key)==second,
           "changed contents were not published after the ordering barrier");
 
     const auto unrelated=owner.upload({2,0,0},layout,bytes);
@@ -326,7 +326,7 @@ static void ordered_upload() {
           "retiring a missing object closed an ordered draw batch");
     check(owner.release_object_ordered(1,before_retire) && barriers==2 && !owner.find(key) &&
           owner.find({2,0,0})==unrelated && second->sample(0)==5,"retirement crossed an owner or invalidated a recorded lease");
-    check(!owner.release_if_ordered([](SourceKey source){return source.object==1;},before_retire) && barriers==2,
+    check(!owner.release_if_ordered([](ImageSource source){return source.object==1;},before_retire) && barriers==2,
           "empty filtered retirement closed an ordered draw batch");
     const auto before_reject=[&] {
         ++barriers;
@@ -338,7 +338,7 @@ static void ordered_upload() {
 
 static void resumable_upload() {
     Registry owner;
-    constexpr SourceKey key{77};
+    constexpr ImageSource key{77};
     constexpr Upload layout{1025,513,0x14};
     const auto count=layout.width*layout.height;
     std::vector<std::uint8_t> bytes((count+1)/2,0x21);
@@ -368,7 +368,7 @@ static void resumable_upload() {
 
 static void publication_receipts() {
     Registry owner;
-    const SourceKey source{42,3,5};
+    const ImageSource source{42,3,5};
     auto bytes=words(std::array{0x80010203u,0x80405060u});
     const auto old=owner.upload(source,{2,1,0},bytes);
     const auto observed=owner.observe(source);

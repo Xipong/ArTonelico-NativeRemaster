@@ -459,7 +459,7 @@ void native_working_set(const Path &root) {
     check(c.lookup_native(f.a.request,anchor)==expected[0],"republished content lost its override");
     for (unsigned i=0;i<64;++i) {
         auto alias=publish(5001+i,f.a.bytes);
-        check(alias.images[0]->id!=anchor.images[0]->id && alias.images[0]->pixels==anchor.images[0]->pixels,
+        check(alias.images[0]->revision!=anchor.images[0]->revision && alias.images[0]->pixels==anchor.images[0]->pixels,
               "alias fixture did not publish the same pixels under a fresh identity");
         cache_probe::Scope observe(0);
         check(c.lookup_native(f.a.request,alias)==expected[0],"alias selected different replacement bytes");

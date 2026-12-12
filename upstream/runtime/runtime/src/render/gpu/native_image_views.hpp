@@ -4,22 +4,10 @@
 
 namespace ps2::renderer::gpu::hw::native_image {
 
-struct PaletteSelection {
-    SourceKey image{};
-    std::uint32_t first{},count{},column{},row{};
-    PaletteOrder order{PaletteOrder::linear};
-    bool operator==(const PaletteSelection &) const =default;
-    PalettePatch patch() const noexcept {
-        // Every sampled view starts at its own zero entry. The source bank
-        // and CSM2 origin have already been selected by the author.
-        return first<512 ? PalettePatch{0,count,column,row,order} : PalettePatch{};
-    }
-};
-
 struct TextureSelection {
-    SourceKey image{};
-    PaletteSelection palette{};
-    std::array<SourceKey,6> mips{};
+    ImageSource image{};
+    scene_source::PaletteSource palette{};
+    std::array<ImageSource,6> mips{};
     std::uint32_t width{},height{},format{},palette_format{},levels{1},texa{};
     bool aem{};
     bool operator==(const TextureSelection &) const =default;
@@ -54,7 +42,7 @@ private:
     struct Set { std::array<Entry,4> ways; unsigned next{}; };
     std::array<Set,32> selections_{};
     std::map<Texture::Key,std::weak_ptr<const Texture>> images_;
-    using PaletteKey=std::array<std::uint64_t,7>;
+    using PaletteKey=std::array<std::uint64_t,6>;
     struct PaletteView {
         std::weak_ptr<const Image> source;
         std::shared_ptr<const Palette> palette;
@@ -69,7 +57,7 @@ private:
         const auto variant=selection.image.bank+17u*selection.palette.first+5u*selection.palette.image.bank;
         return selections_[((hash>>32)^variant)&(selections_.size()-1)];
     }
-    std::shared_ptr<const Image> observe(SourceKey key,Dependencies &dependencies) {
+    std::shared_ptr<const Image> observe(ImageSource key,Dependencies &dependencies) {
         ++work_.source_reads;
         auto value=registry_.observe(key);
         if(value.image)dependencies.sources[dependencies.count++]=std::move(value.receipt);
@@ -103,13 +91,14 @@ public:
     const Work &work() const noexcept { return work_; }
 
     std::shared_ptr<const Palette> palette(const std::shared_ptr<const Image> &image,
-                                          const PaletteSelection &selection) {
-        if(!image)return {};
-        const PaletteKey key{image->id,image->revision,selection.first,selection.count,
+                                          const scene_source::PaletteSource &selection) {
+        if(!image || selection.first>=512)return {};
+        const PaletteKey key{image->revision,selection.first,selection.count,
                              selection.row,selection.column,std::uint32_t(selection.order)};
         if(const auto found=palettes_.find(key);found!=palettes_.end())return found->second.palette;
         ++work_.palette_builds;
-        auto value=registry_.load_palette({},*image,selection.patch());
+        // Source column and row already select the bank. Sampling starts at zero.
+        auto value=registry_.load_palette({},*image,{0,selection.count,selection.column,selection.row,selection.order});
         if(value)palettes_.emplace(key,PaletteView{image,value});
         return value;
     }

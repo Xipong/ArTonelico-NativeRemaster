@@ -85,7 +85,7 @@ int main(int argc,char **argv) {
         auto indexed=hdtest::image(registry,r,indices);
         const auto palette_source=registry.upload({1,1,0},{16,16,PSMCT16},palette);
         indexed.palette_format=PSMCT16;
-        indexed.palette=registry.load_palette({},*palette_source,{0,256,0,0,owned::PaletteOrder::csm1_8});
+        indexed.palette=registry.load_palette({},*palette_source,{0,256,0,0,owned::PaletteOrder::index8});
         check(bool(indexed.palette),"original converter produced an invalid native palette");
         for (unsigned i=0;i<256;++i)
             check(rgb555(indexed.palette->entries[i])==rgb555(ld16(src+20+i*2)),"native palette reorder differs from original TIM RGB555");

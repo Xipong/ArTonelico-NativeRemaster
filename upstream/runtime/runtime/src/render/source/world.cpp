@@ -272,7 +272,7 @@ FieldSchedules g_field_schedules;
 
 struct ImageUploadWork {
     gpu::hw::native_image::Publication publication; // ordered render consumer
-    at1_tim2_transfer::SourceIdentity source;
+    scene_source::ImageSource source;
     std::uint32_t width,height,format;
     // The FIFO owns the very allocation admitted by the image registry.
     // Store CT32 natively aligned so borrowed guest memory needs only this copy.

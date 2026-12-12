@@ -85,7 +85,7 @@ void latch(owned::Registry &registry,owned::Texture &texture,unsigned cpsm,
     const auto source=registry.upload({2,0,0},{width,height,cpsm},packed(cpsm,rows));
     texture.palette_format=cpsm;texture.palette_first=first;
     texture.palette=registry.load_palette({},*source,{first,count,0,0,
-        csm?owned::PaletteOrder::linear:count==16?owned::PaletteOrder::csm1_4:owned::PaletteOrder::csm1_8});
+        csm?owned::PaletteOrder::linear:count==16?owned::PaletteOrder::index4:owned::PaletteOrder::index8});
 }
 void indexed() {
     unsigned cases=0;

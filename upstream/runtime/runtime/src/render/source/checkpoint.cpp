@@ -61,7 +61,7 @@ void world_material_state(ps2::state::Stream &s) {
     for(auto &binding:g_world_material_bindings) {
         const auto image_state=[&](auto &image) {
             s.pod(image.object);s.pod(image.part);s.pod(image.bank);
-            if(s.loading() && !at1_tim2_transfer::SourceIdentity{image.object,image.part,image.bank}.valid())
+            if(s.loading() && !image.valid())
                 throw std::runtime_error("invalid native material image state");
         };
         for(auto *image:{&binding.image,&binding.palette.image}) {

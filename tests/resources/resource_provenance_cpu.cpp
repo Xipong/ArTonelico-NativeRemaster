@@ -48,7 +48,7 @@ Material publish(const Bytes &bytes,unsigned owner=1) {
             std::span(bytes).subspan(16+header+count,clut));
         check(bool(source),"TIM2 palette source incomplete");
         result.texture.palette=registry.load_palette({},*source,{0,eight?256u:16u,0,0,
-            eight?owned::PaletteOrder::csm1_8:owned::PaletteOrder::csm1_4});
+            eight?owned::PaletteOrder::index8:owned::PaletteOrder::index4});
     }
     return result;
 }

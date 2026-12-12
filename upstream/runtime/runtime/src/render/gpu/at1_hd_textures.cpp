@@ -780,7 +780,7 @@ std::uint64_t native_texa(const owned_image::Texture &texture) {
 bool native_shape(const Request &r,const owned_image::Texture &texture) {
     const auto tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
     const auto &image=texture.images[0];
-    return texture.levels==1 && image && image->id && image->revision &&
+    return texture.levels==1 && image && image->revision &&
         image->format==((r.tex0>>20)&63u) && tw<=10 && th<=10 &&
         texture.width>=(1u<<tw) && texture.height>=(1u<<th) &&
         image->width>=texture.width && image->height>=texture.height &&
