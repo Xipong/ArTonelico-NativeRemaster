@@ -382,20 +382,42 @@ bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a
             scene.setup_for(draw)[3]==PSMCT24;
     };
     if (a.run.effect || b.run.effect || !raw(a) || !raw(b))return false;
-    const auto *v=scene.raster_vertices().data()+a.run.first_vertex;
-    const float left=std::min({v[0].x,v[1].x,v[2].x}),right=std::max({v[0].x,v[1].x,v[2].x});
-    const float top=std::min({v[0].y,v[1].y,v[2].y}),bottom=std::max({v[0].y,v[1].y,v[2].y});
-    if (!(0<=left && left<right && right<=scene.logical_w && 0<=top && top<bottom && bottom<=scene.logical_h))return false;
-    const auto corners=[&](const OwnedScene::Draw &draw) {
+    namespace snap=scene_snapshot_batch;
+    const auto triangle=[&](const OwnedScene::Draw &draw) {
+        snap::Footprint shape{{0,0,scene.width,scene.height},{},true};
+        unsigned k=0;
+        for (const auto &v:std::span(scene.raster_vertices()).subspan(draw.run.first_vertex,3)) {
+            shape.inside&=v.x>=0 && v.x<=scene.logical_w && v.y>=0 && v.y<=scene.logical_h &&
+                v.z>=0 && v.z<=1;
+            shape.xy[k++]={double(v.x)*scene.width/scene.logical_w,double(v.y)*scene.height/scene.logical_h};
+        }
+        return shape;
+    };
+    const auto first=triangle(a),second=triangle(b);
+    if (!first.inside || !second.inside) return false;
+    // The guard bands around projected coordinates can touch even for
+    // disjoint triangles. Identical Screen axes map monotonically through
+    // the viewport. Top-left ownership excludes a common boundary sample.
+    for (auto axis:{&snap::Point::x,&snap::Point::y}) {
+        const auto [u,v]=std::ranges::minmax(first.xy,{},axis);
+        const auto [s,t]=std::ranges::minmax(second.xy,{},axis);
+        if (v.*axis<=s.*axis || t.*axis<=u.*axis) return true;
+    }
+    const auto corners=[&](const snap::Triangle &tri) {
+        const auto [left,right]=std::ranges::minmax(first.xy,{},&snap::Point::x);
+        const auto [top,bottom]=std::ranges::minmax(first.xy,{},&snap::Point::y);
         unsigned mask=0;
-        for(const auto &p:std::span(scene.raster_vertices()).subspan(draw.run.first_vertex,3)) {
-            if ((p.x!=left && p.x!=right) || (p.y!=top && p.y!=bottom) || !(p.z>=0 && p.z<=1))return 0u;
-            mask|=1u<<(unsigned(p.x==right)+2u*unsigned(p.y==bottom));
+        for(const auto &p:tri) {
+            if ((p.x!=left.x && p.x!=right.x) || (p.y!=top.y && p.y!=bottom.y))return 0u;
+            mask|=1u<<(unsigned(p.x==right.x)+2u*unsigned(p.y==bottom.y));
         }
         return mask;
     };
-    const auto first=corners(a),second=corners(b),edge=first&second;
-    return (first|second)==15 && (edge==0b1001 || edge==0b0110);
+    const auto x=corners(first.xy),y=corners(second.xy),edge=x&y;
+    if ((x|y)==15 && (edge==0b1001 || edge==0b0110)) return true;
+    for (const auto &shape:{first,second})for (const auto &p:shape.xy)
+        if (!(p.x>1 && p.x+1<scene.width && p.y>1 && p.y+1<scene.height))return false;
+    return snap::disjoint(first,second);
 }
 
 // Between observations, later full-color writes at greater Z cover all the

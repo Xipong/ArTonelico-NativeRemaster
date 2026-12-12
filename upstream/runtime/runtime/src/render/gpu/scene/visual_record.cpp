@@ -1064,7 +1064,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if (!snapshot::snapshot_conflict(boxes[k],writes[k],box,reads)) continue;
                 const auto &previous=std::get<Draw>(actions[i+k]);
                 if (!adjacent_screen_strips(*this,previous,*draw) &&
-                    !(k+1==count && adjacent_screen_triangles(*this,previous,*draw))) {
+                    !adjacent_screen_triangles(*this,previous,*draw)) {
                     ordered=false;break;
                 }
             }

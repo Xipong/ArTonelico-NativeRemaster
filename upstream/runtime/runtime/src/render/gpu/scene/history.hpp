@@ -47,9 +47,8 @@ struct ScreenSpriteRect {
 bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b);
 
 // Raw Screen triangles use the same xy expression and clip w=1 in vs and
-// vs_depth. Complementary halves of an unclipped axis-aligned rectangle
-// therefore share one invariant edge, including samples exactly on it.
-// Axis alignment keeps the halves disjoint after subpixel rounding as well.
+// vs_depth. Test physical coverage rather than the padded copy boxes.
+// Keep clipped/effect geometry on the conservative rectangle path.
 bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b);
 
 bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,const HeldCanvasInk &ink,
