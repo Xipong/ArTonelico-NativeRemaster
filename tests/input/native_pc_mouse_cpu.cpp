@@ -438,6 +438,15 @@ int main() {
         page::write<std::uint32_t>(rootlabel+48,0);
         seal();check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
         draw();seal();
+        click(1);update();
+        check(page::read<std::uint16_t>(owner+b.selected_offset)==7 && !page::host_take(request));
+        draw();seal();
+        const auto warning=page::pointer_shown.page->model.exit;
+        check(warning==U"  Выйти без сохранения?");
+        click(1);update();
+        check(page::host_take(request)&&request.command==page::Command::quit_to_desktop);
+        check(page::host_complete(request,host,false));update();
+        draw();seal();
         click(0);update();check(page::host_take(request)&&request.command==page::Command::begin);
         check(page::read<std::uint32_t>(h+12)==2 && page::read<std::uint32_t>(owner)==h+page::child_offset);
         check(page::host_complete(request,host,true));update();
