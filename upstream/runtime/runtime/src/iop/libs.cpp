@@ -1,7 +1,6 @@
 #include "kernel.hpp"
 
 #include "hw.hpp"
-#include "native_memory.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -14,8 +13,6 @@
 #include <map>
 #include <vector>
 
-// Guest pointers and sizes that reach past the end of a memory. Real games never pass such values; a bad call or a damaged module
-// may. These helpers are shared by the IOP's files (sif.cpp, io.cpp, cdvd.cpp, cdvdfsv.cpp, spu2.cpp declare them where they use them).
 namespace ps2::iop {
 
 // The first few are said with what was done about them, so a game that does it in a loop does not flood the log.
@@ -27,25 +24,9 @@ void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const
                      static_cast<unsigned long long>(size), outcome, n == 7 ? " (further ones are not shown)" : "");
 }
 
-namespace {
-bool ram_fits(std::uint32_t a, std::uint64_t n) { return (phys(a) & (kRamSize - 1)) + n <= kRamSize; }
-}
-
-// Writes n bytes into IOP memory at the masked address: one memcpy as before when they fit, else byte by byte round the 2 MiB
-// (the RAM is mirrored), so a string or a block near the end never lands past g_ram.
 void put_ram(const char *what, std::uint32_t dst, const void *data, std::size_t n) {
-    if (ram_fits(dst, n)) { std::memcpy(ram_ptr(dst), data, n); return; }
-    bad_span(what, dst, n, "written round to the start");
-    const auto *bytes = static_cast<const std::uint8_t *>(data);
-    for (std::size_t i = 0; i < n; ++i) *ram_ptr(dst + static_cast<std::uint32_t>(i)) = bytes[i];
-}
-
-// The same for a fill. More than the whole memory is cut to 2 MiB (after one round every byte has the value anyway).
-void fill_ram(const char *what, std::uint32_t dst, std::uint8_t value, std::uint64_t n) {
-    if (ram_fits(dst, n)) { std::memset(ram_ptr(dst), value, static_cast<std::size_t>(n)); return; }
-    bad_span(what, dst, n, "written round to the start");
-    n = std::min<std::uint64_t>(n, kRamSize);
-    for (std::uint32_t i = 0; i < n; ++i) *ram_ptr(dst + i) = value;
+    if (!ram_fits(dst, n)) bad_span(what, dst, n, "written round to the start");
+    copy_to_iop_ram(dst, static_cast<const std::uint8_t *>(data), n);
 }
 
 }
@@ -59,7 +40,7 @@ constexpr int kErrorUnknownSema = -408;
 constexpr int kErrorUnknownEvent = -409;
 
 void copy_ram_string(const char *what, std::uint32_t dst, std::uint32_t src) {
-    const auto length = native_memory::find({g_ram, kRamSize}, phys(src) & (kRamSize - 1), 4096, 0);
+    const auto length = ram_string_length(src, 4096);
     if (ram_fits(src, length) && ram_fits(dst, length + 1)) {
         // The old temporary captured the source before any destination store.
         // One memmove preserves that snapshot even for overlapping RAM aliases;
@@ -69,7 +50,7 @@ void copy_ram_string(const char *what, std::uint32_t dst, std::uint32_t src) {
         return;
     }
     // Wrapped source/destination ranges need a snapshot across both pieces.
-    const std::string snapshot = ram_string(src, 4096);
+    const std::string snapshot = ram_bytes(src, length);
     put_ram(what, dst, snapshot.c_str(), snapshot.size() + 1);
 }
 
@@ -135,55 +116,94 @@ struct Alarm {
 
 std::map<int, Sema> g_semas;
 std::map<int, EventFlag> g_events;
-std::vector<int> g_vblank_start_waiters, g_vblank_end_waiters;
+std::array<std::vector<int>, 2> g_vblank_waiters;
 std::map<std::uint64_t, Alarm> g_alarms;
 std::uint64_t g_next_alarm = 1;
 int g_next_object = 1;
 std::uint32_t g_next_hard_timer = 1;
 
-void signal_sema(Cpu &c, int id, bool from_interrupt) {
-    auto it = g_semas.find(id);
-    if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
-    Sema &s = it->second;
-    c.r[2] = 0;
-    if (!s.waiters.empty()) {
-        const int t = s.waiters.front();
-        s.waiters.pop_front();
-        if (Thread *th = thread(t)) wake(*th, 0);
-        if (!from_interrupt) reschedule();
-    } else if (s.count < s.max || s.max <= 0) {
-        ++s.count;
+Thread *target_thread(Cpu &c) {
+    auto *t = thread(static_cast<int>(arg(c, 0)));
+    c.r[2] = t ? 0u : static_cast<std::uint32_t>(kErrorUnknownThread);
+    return t;
+}
+
+template<class T>
+T *object(Cpu &c, std::map<int, T> &objects, int missing) {
+    const auto it = objects.find(static_cast<int>(arg(c, 0)));
+    c.r[2] = it == objects.end() ? static_cast<std::uint32_t>(missing) : 0u;
+    return it == objects.end() ? nullptr : &it->second;
+}
+
+// Only publish a waiter after block accepted the call. A guest interrupt
+// handler can run with a current thread but cannot put it to sleep.
+Thread *queue_wait(Cpu &c, WaitKind kind, int id, auto &queue) {
+    block(c, kind, id);
+    Thread *t = current();
+    if (!t || in_interrupt() || !t->waiting(kind, id)) return nullptr;
+    queue.push_back(t->id);
+    return t;
+}
+
+void unlink_waiter(const Thread &t) {
+    if (t.status != kWait) return;
+    if (t.wait == kWaitSema) {
+        if (auto it = g_semas.find(t.wait_id); it != g_semas.end()) std::erase(it->second.waiters, t.id);
+    } else if (t.wait == kWaitEvent) {
+        if (auto it = g_events.find(t.wait_id); it != g_events.end()) std::erase(it->second.waiters, t.id);
+    } else if (t.wait == kWaitVblank && (t.wait_id == 0 || t.wait_id == 1)) {
+        std::erase(g_vblank_waiters[t.wait_id], t.id);
     }
 }
 
-bool event_matches(const EventFlag &e, std::uint32_t bits, std::uint32_t mode) {
-    return (mode & 1u) ? (e.bits & bits) != 0 : (e.bits & bits) == bits;
+// Saved queues can still contain IDs of terminated or restarted threads.
+Thread *waiter(int tid, WaitKind kind, int id) {
+    auto *t = tid ? thread(tid) : nullptr;
+    return t && t->waiting(kind, id) ? t : nullptr;
 }
 
-void event_take(EventFlag &e, std::uint32_t bits, std::uint32_t mode, std::uint32_t result_ptr) {
+void delete_object(Cpu &c, auto &objects, WaitKind kind, int missing) {
+    auto entry = objects.extract(static_cast<int>(arg(c, 0)));
+    c.r[2] = entry ? 0u : static_cast<std::uint32_t>(missing);
+    if (!entry) return;
+    for (int tid : entry.mapped().waiters)
+        if (Thread *t = waiter(tid, kind, entry.key())) wake(*t, static_cast<std::uint32_t>(-425));
+    if (kind == kWaitSema) reschedule();
+}
+
+// wake() makes the thread ready and requests a switch. The kernel defers
+// the switch while in an interrupt, so both export variants share a handler.
+constexpr auto signal_sema = [](Cpu &c) {
+    auto *s = object(c, g_semas, kErrorUnknownSema);
+    if (!s) return;
+    while (!s->waiters.empty()) {
+        Thread *t = waiter(s->waiters.front(), kWaitSema, static_cast<int>(arg(c, 0)));
+        s->waiters.pop_front();
+        if (t) return wake(*t, 0);
+    }
+    if (s->count < s->max || s->max <= 0) ++s->count;
+};
+
+bool take_event(EventFlag &e, std::uint32_t bits, std::uint32_t mode, std::uint32_t result_ptr) {
+    if ((mode & 1u) ? !(e.bits & bits) : (e.bits & bits) != bits) return false;
     if (result_ptr) write32(result_ptr, e.bits);
     if (mode & 0x10u) e.bits &= ~bits;
     if (mode & 0x20u) e.bits = 0;
+    return true;
 }
 
-void set_event(Cpu &c, int id, std::uint32_t bits, bool from_interrupt) {
-    auto it = g_events.find(id);
-    if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
-    EventFlag &e = it->second;
-    e.bits |= bits;
-    c.r[2] = 0;
-    for (auto w = e.waiters.begin(); w != e.waiters.end();) {
-        Thread *t = thread(*w);
-        if (t && event_matches(e, t->event_bits, t->event_mode)) {
-            event_take(e, t->event_bits, t->event_mode, t->event_result);
-            wake(*t, 0);
-            w = e.waiters.erase(w);
-            if (!from_interrupt) reschedule();
-        } else {
-            ++w;
-        }
-    }
-}
+constexpr auto set_event = [](Cpu &c) {
+    auto *e = object(c, g_events, kErrorUnknownEvent);
+    if (!e) return;
+    e->bits |= arg(c, 1);
+    std::erase_if(e->waiters, [&](int tid) {
+        Thread *t = waiter(tid, kWaitEvent, static_cast<int>(arg(c, 0)));
+        if (!t) return true;
+        if (!take_event(*e, t->event_bits, t->event_mode, t->event_result)) return false;
+        wake(*t, 0);
+        return true;
+    });
+};
 
 struct HardTimer {
     std::uint32_t compare = 0, handler = 0, common = 0, source = 1, prescale = 1;
@@ -243,9 +263,16 @@ void fire_alarm(std::uint64_t key) {
     if (const auto again = call_guest(alarm.handler, alarm.arg)) arm_alarm(alarm, again);
 }
 
+// Preserve guest word stores, including watchpoints and MMIO.
+void write_words(std::uint32_t p, auto... words) {
+    for (auto value : {static_cast<std::uint32_t>(words)...}) {
+        write32(p, value);
+        p += 4;
+    }
+}
+
 void write_clock(std::uint32_t p, std::uint64_t cycles) {
-    write32(p, static_cast<std::uint32_t>(cycles));
-    write32(p + 4, static_cast<std::uint32_t>(cycles >> 32));
+    write_words(p, cycles, cycles >> 32);
 }
 
 std::uint64_t read_clock(std::uint32_t p) {
@@ -259,15 +286,13 @@ void install_sysmem() {
 }
 
 void install_loadcore() {
-    def("loadcore", 5, "FlushDcache", [](Cpu &c) { c.r[2] = 0; });
+    def("loadcore", 5, "FlushDcache", fixed_result<0>);
     def("loadcore", 6, "RegisterLibraryEntries", [](Cpu &c) {
         const std::uint32_t table = arg(c, 0);
-        char raw[9] = {};
-        std::memcpy(raw, ram_ptr(table + 12), 8);
-        register_library(raw, table);
+        register_library(ram_string(table + 12, 8), table);
         c.r[2] = 0;
     });
-    def("loadcore", 7, "ReleaseLibraryEntries", [](Cpu &c) { c.r[2] = 0; });
+    def("loadcore", 7, "ReleaseLibraryEntries", fixed_result<0>);
 }
 
 void install_intrman() {
@@ -297,24 +322,11 @@ void install_intrman() {
     def("intrman", 23, "QueryIntrContext", [](Cpu &c) { c.r[2] = in_interrupt() ? 1u : 0u; });
 }
 
-// thbase, the IOP thread manager. The export numbers and names are those of ps2sdk's thread manager
-// (iop/system/threadman/src/exports.tab, AFL-2.0): 3 GetThreadmanData, 4 CreateThread ... 41 GetSystemStatusFlag, and from export
-// version 1.2 on (iop/system/threadman/include/xthbase.h) 42 GetThreadCurrentPriority, 43 GetSystemTimeLow, 44 ReferSystemStatus,
-// 45 ReferThreadRunStatus, 46 GetThreadStackFreeSize, 47 GetThreadmanIdList. Argument layouts, constants and error codes come from
-// ps2sdk's thbase.h, xthbase.h, kerr.h and thbase.c; where ps2sdk only has a stub or keeps no such statistics, the comment says so.
-
-// The wait types of ps2sdk thbase.h (TSW_*) for the wait kinds of this kernel.
+// ps2sdk thbase.h (AFL-2.0) TSW_* values match WaitKind through EVENT.
+// Internal waits such as VBlank and RPC appear as sleep to the guest.
 int sdk_wait_type(WaitKind kind) {
-    switch (kind) {
-    case kWaitNone: return 0;
-    case kWaitSleep: return 1;
-    case kWaitDelay: return 2;
-    case kWaitSema: return 3;
-    case kWaitEvent: return 4;
-    default: return 1;  // the waits this kernel uses inside its own libraries (vblank, SIF RPC): a sleep as far as a game can tell
-    }
+    return kind <= kWaitEvent ? kind : kWaitSleep;
 }
-
 
 void install_thbase() {
     def("thbase", 4, "CreateThread", [](Cpu &c) {
@@ -322,54 +334,34 @@ void install_thbase() {
         c.r[2] = static_cast<std::uint32_t>(create_thread(read32(p + 8), read32(p + 12), static_cast<int>(read32(p + 16)), c.r[28], read32(p), read32(p + 4)));
     });
     def("thbase", 5, "DeleteThread", [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        c.r[2] = delete_thread(t->id) ? 0u : static_cast<std::uint32_t>(-414);
+        if (auto *t = target_thread(c); t && !delete_thread(t->id)) c.r[2] = static_cast<std::uint32_t>(-414);
     });
     def("thbase", 6, "StartThread", [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        start_thread(t->id, arg(c, 1));
-        c.r[2] = 0;
+        if (auto *t = target_thread(c)) {
+            unlink_waiter(*t);
+            start_thread(t->id, arg(c, 1));
+        }
     });
     def("thbase", 8, "ExitThread", exit_thread);
     def("thbase", 10, "TerminateThread", [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (t && t != current()) {
+        if (auto *t = target_thread(c); t && t != current()) {
+            unlink_waiter(*t);
             t->status = kDormant;
             t->wait = kWaitNone;
         }
-        c.r[2] = t ? 0u : static_cast<std::uint32_t>(kErrorUnknownThread);
     });
     def("thbase", 14, "ChangeThreadPriority", [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        int prio = static_cast<int>(arg(c, 1));
-        if (prio == 0) prio = t->init_priority;
-        t->priority = prio;
-        reschedule();
-        c.r[2] = 0;
+        if (auto *t = target_thread(c)) {
+            const int prio = static_cast<int>(arg(c, 1));
+            t->priority = prio ? prio : t->init_priority;
+            reschedule();
+        }
     });
     def("thbase", 20, "GetThreadId", [](Cpu &c) { c.r[2] = current() ? static_cast<std::uint32_t>(current()->id) : 0u; });
     def("thbase", 22, "ReferThreadStatus", [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        const std::uint32_t p = arg(c, 1);
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        if (p) {
-            write32(p + 0, t->attr);
-            write32(p + 4, t->option);
-            write32(p + 8, static_cast<std::uint32_t>(t->status));
-            write32(p + 12, t->entry);
-            write32(p + 16, t->stack);
-            write32(p + 20, t->stack_size);
-            write32(p + 24, t->gp);
-            write32(p + 28, static_cast<std::uint32_t>(t->init_priority));
-            write32(p + 32, static_cast<std::uint32_t>(t->priority));
-            write32(p + 36, t->status == kWait ? static_cast<std::uint32_t>(sdk_wait_type(t->wait)) : 0u);
-            write32(p + 40, static_cast<std::uint32_t>(t->wait_id));
-            write32(p + 44, static_cast<std::uint32_t>(t->wakeups));
-        }
-        c.r[2] = 0;
+        if (auto *t = target_thread(c); t && arg(c, 1))
+            write_words(arg(c, 1), t->attr, t->option, t->status, t->entry, t->stack, t->stack_size, t->gp,
+                        t->init_priority, t->priority, t->status == kWait ? sdk_wait_type(t->wait) : 0, t->wait_id, t->wakeups);
     });
     def("thbase", 24, "SleepThread", [](Cpu &c) {
         Thread *t = current();
@@ -378,23 +370,21 @@ void install_thbase() {
         block(c, kWaitSleep, 0);
     });
     def("thbase", 26, "iWakeupThread", [](Cpu &c) {
-        Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
-        if (t->status == kWait && t->wait == kWaitSleep) {
-            wake(*t, 0);
-            reschedule();
-        } else {
-            ++t->wakeups;
+        if (auto *t = target_thread(c)) {
+            if (t->waiting(kWaitSleep)) wake(*t, 0);
+            else ++t->wakeups;
         }
-        c.r[2] = 0;
     });
     def("thbase", 33, "DelayThread", [](Cpu &c) {
-        Thread *t = current();
         c.r[2] = 0;
-        if (!t) return;
-        const int id = t->id;
+        Thread *t = current();
+        if (!t || in_interrupt()) return;
         block(c, kWaitDelay, 0);
-        schedule(now() + std::max<std::uint64_t>(1, usec_to_cycles(arg(c, 0))), Job{kJobDelayWake, static_cast<std::uint32_t>(id)});
+        // ready() assigns a fresh order on every restart. A pending delay
+        // belongs only to the execution that scheduled it.
+        const Job job{kJobDelayWake, static_cast<std::uint32_t>(t->id), static_cast<std::uint32_t>(t->order),
+                      static_cast<std::uint32_t>(t->order >> 32)};
+        schedule(now() + std::max<std::uint64_t>(1, usec_to_cycles(arg(c, 0))), job);
     });
     def("thbase", 34, "GetSystemTime", [](Cpu &c) { write_clock(arg(c, 0), now()); c.r[2] = 0; });
     def("thbase", 36, "iSetAlarm", [](Cpu &c) {
@@ -428,24 +418,14 @@ void install_thsemap() {
         g_semas[id] = Sema{static_cast<int>(read32(p + 8)), static_cast<int>(read32(p + 12)), read32(p), read32(p + 4), {}};
         c.r[2] = static_cast<std::uint32_t>(id);
     });
-    def("thsemap", 5, "DeleteSema", [](Cpu &c) {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
-        for (int t : it->second.waiters)
-            if (Thread *th = thread(t)) wake(*th, static_cast<std::uint32_t>(-425));
-        g_semas.erase(it);
-        reschedule();
-        c.r[2] = 0;
-    });
-    def("thsemap", 6, "SignalSema", [](Cpu &c) { signal_sema(c, static_cast<int>(arg(c, 0)), false); });
-    def("thsemap", 7, "iSignalSema", [](Cpu &c) { signal_sema(c, static_cast<int>(arg(c, 0)), true); });
+    def("thsemap", 5, "DeleteSema", [](Cpu &c) { delete_object(c, g_semas, kWaitSema, kErrorUnknownSema); });
+    def("thsemap", 6, "SignalSema", signal_sema);
+    def("thsemap", 7, "iSignalSema", signal_sema);
     def("thsemap", 8, "WaitSema", [](Cpu &c) {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
-        c.r[2] = 0;
-        if (it->second.count > 0) { --it->second.count; return; }
-        it->second.waiters.push_back(current() ? current()->id : 0);
-        block(c, kWaitSema, it->first);
+        if (auto *s = object(c, g_semas, kErrorUnknownSema)) {
+            if (s->count > 0) --s->count;
+            else queue_wait(c, kWaitSema, static_cast<int>(arg(c, 0)), s->waiters);
+        }
     });
 }
 
@@ -456,51 +436,26 @@ void install_thevent() {
         g_events[id] = EventFlag{read32(p + 8), read32(p), read32(p + 4), {}};
         c.r[2] = static_cast<std::uint32_t>(id);
     });
-    def("thevent", 5, "DeleteEventFlag", [](Cpu &c) {
-        auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
-        for (int t : it->second.waiters)
-            if (Thread *th = thread(t)) wake(*th, static_cast<std::uint32_t>(-425));
-        g_events.erase(it);
-        c.r[2] = 0;
-    });
-    def("thevent", 6, "SetEventFlag", [](Cpu &c) { set_event(c, static_cast<int>(arg(c, 0)), arg(c, 1), false); });
-    def("thevent", 7, "iSetEventFlag", [](Cpu &c) { set_event(c, static_cast<int>(arg(c, 0)), arg(c, 1), true); });
+    def("thevent", 5, "DeleteEventFlag", [](Cpu &c) { delete_object(c, g_events, kWaitEvent, kErrorUnknownEvent); });
+    def("thevent", 6, "SetEventFlag", set_event);
+    def("thevent", 7, "iSetEventFlag", set_event);
     auto clear = [](Cpu &c) {
-        auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
-        it->second.bits &= arg(c, 1);
-        c.r[2] = 0;
+        if (auto *e = object(c, g_events, kErrorUnknownEvent)) e->bits &= arg(c, 1);
     };
     def("thevent", 8, "ClearEventFlag", clear);
     def("thevent", 9, "iClearEventFlag", clear);
     def("thevent", 10, "WaitEventFlag", [](Cpu &c) {
-        auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
-        EventFlag &e = it->second;
-        c.r[2] = 0;
-        if (event_matches(e, arg(c, 1), arg(c, 2))) {
-            event_take(e, arg(c, 1), arg(c, 2), arg(c, 3));
-            return;
+        auto *e = object(c, g_events, kErrorUnknownEvent);
+        if (!e || take_event(*e, arg(c, 1), arg(c, 2), arg(c, 3))) return;
+        if (auto *t = queue_wait(c, kWaitEvent, static_cast<int>(arg(c, 0)), e->waiters)) {
+            t->event_bits = arg(c, 1);
+            t->event_mode = arg(c, 2);
+            t->event_result = arg(c, 3);
         }
-        Thread *t = current();
-        if (!t) return;
-        t->event_bits = arg(c, 1);
-        t->event_mode = arg(c, 2);
-        t->event_result = arg(c, 3);
-        e.waiters.push_back(t->id);
-        block(c, kWaitEvent, it->first);
     });
     def("thevent", 13, "ReferEventFlagStatus", [](Cpu &c) {
-        auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
-        const std::uint32_t p = arg(c, 1);
-        write32(p + 0, it->second.attr);
-        write32(p + 4, it->second.option);
-        write32(p + 8, 0);
-        write32(p + 12, it->second.bits);
-        write32(p + 16, static_cast<std::uint32_t>(it->second.waiters.size()));
-        c.r[2] = 0;
+        if (auto *e = object(c, g_events, kErrorUnknownEvent))
+            write_words(arg(c, 1), e->attr, e->option, 0, e->bits, e->waiters.size());
     });
 }
 
@@ -522,7 +477,7 @@ void install_sysclib() {
         if (std::uint64_t{phys(left)} + count <= 0x00800000u &&
             std::uint64_t{phys(right)} + count <= 0x00800000u) {
             c.r[2] = static_cast<std::uint32_t>(native_memory::compare({g_ram, kRamSize},
-                phys(left) & (kRamSize - 1), phys(right) & (kRamSize - 1), count));
+                ram_offset(left), ram_offset(right), count));
             return;
         }
         for (std::uint32_t i = 0; i < arg(c, 2); ++i) {
@@ -550,14 +505,18 @@ void install_sysclib() {
         }
         c.r[2] = arg(c, 0);
     });
-    def("sysclib", 17, "bzero", [](Cpu &c) { fill_ram("sysclib bzero", arg(c, 0), 0, arg(c, 1)); });
+    def("sysclib", 17, "bzero", [](Cpu &c) {
+        const auto dst = arg(c, 0), size = arg(c, 1);
+        if (!ram_fits(dst, size)) bad_span("sysclib bzero", dst, size, "written round to the start");
+        ram_chunks(dst, std::min(size, kRamSize), [](auto *out, auto n) { std::memset(out, 0, n); });
+    });
     def("sysclib", 19, "sprintf", [](Cpu &c) {
         const std::string s = format(c, arg(c, 1), 2);
         put_ram("sysclib sprintf", arg(c, 0), s.c_str(), s.size() + 1);
         c.r[2] = static_cast<std::uint32_t>(s.size());
     });
     def("sysclib", 20, "strcat", [](Cpu &c) {
-        const auto length = native_memory::find({g_ram, kRamSize}, phys(arg(c, 0)) & (kRamSize - 1), 4096, 0);
+        const auto length = ram_string_length(arg(c, 0), 4096);
         copy_ram_string("sysclib strcat", arg(c, 0) + static_cast<std::uint32_t>(length), arg(c, 1));
         c.r[2] = arg(c, 0);
     });
@@ -566,12 +525,11 @@ void install_sysclib() {
         c.r[2] = arg(c, 0);
     });
     def("sysclib", 27, "strlen", [](Cpu &c) {
-        c.r[2] = static_cast<std::uint32_t>(native_memory::find({g_ram, kRamSize},
-            phys(arg(c, 0)) & (kRamSize - 1), 65536, 0));
+        c.r[2] = static_cast<std::uint32_t>(ram_string_length(arg(c, 0), 65536));
     });
     def("sysclib", 29, "strncmp", [](Cpu &c) {
         c.r[2] = static_cast<std::uint32_t>(native_memory::compare_strings({g_ram, kRamSize},
-            phys(arg(c, 0)) & (kRamSize - 1), phys(arg(c, 1)) & (kRamSize - 1),
+            ram_offset(arg(c, 0)), ram_offset(arg(c, 1)),
             std::min<std::uint32_t>(arg(c, 2), 4096)));
     });
     def("sysclib", 30, "strncpy", [](Cpu &c) {
@@ -580,7 +538,7 @@ void install_sysclib() {
         if (n > kRamSize) { bad_span("sysclib strncpy", dst, n, "cut to 2 MiB"); n = kRamSize; }
         // Only the first n source bytes can reach the capped destination. RAM
         // scans have no side effects, so a larger requested limit needs no read.
-        const auto length = native_memory::find({g_ram, kRamSize}, phys(src) & (kRamSize - 1), n, 0);
+        const auto length = ram_string_length(src, n);
         if (!g_watch_hi && std::uint64_t{phys(dst)} + n <= 0x00800000u &&
             ram_fits(dst, n) && ram_fits(src, length)) {
             std::memmove(ram_ptr(dst), ram_ptr(src), length);
@@ -588,7 +546,7 @@ void install_sysclib() {
         } else {
             // Keep watched/MMIO stores and wrapped overlap on the original
             // snapshot route. Unlike strcpy, strncpy has always used write8.
-            const std::string snapshot = ram_string(src, n);
+            const std::string snapshot = ram_bytes(src, length);
             for (std::uint32_t i = 0; i < n; ++i)
                 write8(dst + i, i < snapshot.size() ? static_cast<std::uint8_t>(snapshot[i]) : 0);
         }
@@ -612,18 +570,12 @@ void install_stdio() {
 }
 
 void install_vblank() {
-    def("vblank", 4, "WaitVblankStart", [](Cpu &c) {
+    auto wait = [](Cpu &c, int edge) {
         c.r[2] = 0;
-        if (!current()) return;
-        g_vblank_start_waiters.push_back(current()->id);
-        block(c, kWaitVblank, 0);
-    });
-    def("vblank", 5, "WaitVblankEnd", [](Cpu &c) {
-        c.r[2] = 0;
-        if (!current()) return;
-        g_vblank_end_waiters.push_back(current()->id);
-        block(c, kWaitVblank, 1);
-    });
+        queue_wait(c, kWaitVblank, edge, g_vblank_waiters[edge]);
+    };
+    def("vblank", 4, "WaitVblankStart", [wait](Cpu &c) { wait(c, 0); });
+    def("vblank", 5, "WaitVblankEnd", [wait](Cpu &c) { wait(c, 1); });
 }
 
 void install_timrman() {
@@ -634,7 +586,11 @@ void install_timrman() {
         t.line = arg(c, 1) == 16 ? 4 + (g_irq_timers_16++ % 3) : 14 + (g_irq_timers_32++ % 3);
         c.r[2] = g_next_hard_timer++;
     });
-    def("timrman", 6, "FreeHardTimer", [](Cpu &c) { c.r[2] = 0; });
+    def("timrman", 6, "FreeHardTimer", [](Cpu &c) {
+        g_hard_timers.erase(arg(c, 0));
+        g_timer_allocations.erase(arg(c, 0));
+        c.r[2] = 0;
+    });
     def("timrman", 20, "SetTimerHandler", [](Cpu &c) {
         HardTimer &t = g_hard_timers[arg(c, 0)];
         t.compare = arg(c, 1);
@@ -681,22 +637,23 @@ void install_dmacman() {
         write32(dma_register(ch, 2), 0x01000200u | (g_dma_direction[ch] & 1u));
         c.r[2] = 1;
     });
-    def("dmacman", 33, "sceSetDMAPriority", [](Cpu &c) { c.r[2] = 1; });
-    def("dmacman", 34, "sceEnableDMAChannel", [](Cpu &c) { c.r[2] = 1; });
-    def("dmacman", 35, "sceDisableDMAChannel", [](Cpu &c) { c.r[2] = 1; });
+    def("dmacman", 33, "sceSetDMAPriority", fixed_result<1>);
+    def("dmacman", 34, "sceEnableDMAChannel", fixed_result<1>);
+    def("dmacman", 35, "sceDisableDMAChannel", fixed_result<1>);
 }
 
 void install_misc() {
-    for (std::uint32_t i : {4u, 5u}) def("secrman", i, "secrman", [](Cpu &c) { c.r[2] = 0; });
-    def("secrman", 6, "SecrAuthCard", [](Cpu &c) { c.r[2] = 1; });
+    for (std::uint32_t i : {4u, 5u}) def("secrman", i, "secrman", fixed_result<0>);
+    def("secrman", 6, "SecrAuthCard", fixed_result<1>);
 }
 
 }
 
 void vblank_edge(bool start) {
-    auto &waiters = start ? g_vblank_start_waiters : g_vblank_end_waiters;
+    const int edge = start ? 0 : 1;
+    auto &waiters = g_vblank_waiters[edge];
     for (int id : waiters)
-        if (Thread *t = thread(id)) wake(*t, 0);
+        if (Thread *t = waiter(id, kWaitVblank, edge)) wake(*t, 0);
     if (!waiters.empty()) reschedule();
     waiters.clear();
 }
@@ -704,8 +661,8 @@ void vblank_edge(bool start) {
 void install_libraries() {
     g_semas.clear();
     g_events.clear();
-    g_vblank_start_waiters.clear();
-    g_vblank_end_waiters.clear();
+    for (auto &queue : g_vblank_waiters) queue.clear();
+    std::fill_n(g_dma_direction, std::size(g_dma_direction), 0u);
     g_alarms.clear();
     g_hard_timers.clear();
     g_timer_allocations.clear();
@@ -716,8 +673,9 @@ void install_libraries() {
     register_job(kJobHardTimer, [](const Job &j) { fire_hard_timer(j.a, j.b | (static_cast<std::uint64_t>(j.c) << 32)); });
     register_job(kJobAlarm, [](const Job &j) { fire_alarm(j.a | (static_cast<std::uint64_t>(j.b) << 32)); });
     register_job(kJobDelayWake, [](const Job &j) {
-        Thread *th = thread(static_cast<int>(j.a));
-        if (th && th->wait == kWaitDelay) wake(*th, 0);
+        auto *t = waiter(static_cast<int>(j.a), kWaitDelay, 0);
+        const auto order = j.b | (std::uint64_t{j.c} << 32);
+        if (t && (!order || order == t->order)) wake(*t, 0);
     });
     install_sysmem();
     install_loadcore();
@@ -746,8 +704,7 @@ void libs_state(ps2::state::Stream &s) {
     // Retail saves have four empty object maps here (mailboxes, fixed and variable pools, heaps).
     for (unsigned map = 0; map < 4; ++map) s.count(0, 0);
     s.count(0, 0);  // retail modules install no IOP VBlank handlers
-    s.vec(g_vblank_start_waiters);
-    s.vec(g_vblank_end_waiters);
+    for (auto &queue : g_vblank_waiters) s.vec(queue);
     s.map(g_alarms);
     s.map(g_hard_timers);
     s.fields(g_next_alarm, g_next_object);

@@ -10,11 +10,6 @@
 
 #include <cstdio>
 
-namespace ps2::iop {
-// libs.cpp: a guest size that reaches past the end of memory is said there (rate-limited).
-void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-}
-
 namespace ps2::iop::kernel {
 
 namespace {

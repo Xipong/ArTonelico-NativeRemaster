@@ -29,11 +29,6 @@
 #define AT1_SPU2_INPUT_SSE2 1
 #endif
 
-namespace ps2::iop {
-// libs.cpp: a guest address that reaches past the end of memory is said there (rate-limited).
-void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-}
-
 namespace ps2::iop::spu2 {
 
 namespace {

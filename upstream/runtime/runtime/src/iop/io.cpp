@@ -148,11 +148,6 @@ void reset() {
 
 }
 
-namespace ps2::iop {
-// libs.cpp: a guest size that reaches past the end of memory is said (rate-limited), and a fill stays inside the IOP's memory.
-void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-}
-
 namespace ps2::iop::kernel {
 
 namespace {
