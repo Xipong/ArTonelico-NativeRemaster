@@ -59,12 +59,13 @@ struct Event {
     std::uint64_t at;
     std::uint64_t seq;
     Job job;
-    std::function<void()> action;
     bool operator>(const Event &o) const { return at != o.at ? at > o.at : seq > o.seq; }
 };
 
+JobHandler g_jobs[kJobCount] = {};
+
 // Hardware events stay eligible inside CpuSuspendIntr. Masking interrupts
-// changes which head is visible; it never moves or copies pending callbacks.
+// changes which head is visible without moving pending jobs.
 class Events {
     using Heap = std::vector<Event>;
     Heap hardware_, software_;
@@ -104,16 +105,16 @@ public:
         if (event && event->at < slice->end) g_slice_shortened = true;
     }
 
-    template<class F>
-    void consume_through(const std::uint64_t &now, F consume) {
+    void consume_through(const std::uint64_t &now) {
         for (;;) {
             // A callback can change the interrupt mask before the next job.
             auto &heap = software_first(preemption_allowed()) ? software_ : hardware_;
             if (heap.empty() || heap.front().at > now) return;
             std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
-            Event due = std::move(heap.back());
+            const Job job = heap.back().job;
             heap.pop_back();
-            consume(std::move(due));
+            const cost::Timer job_time(cost::kIopJobs);
+            g_jobs[job.kind](job);
         }
     }
 
@@ -123,16 +124,11 @@ public:
             s.fields(event.at, event.seq, event.job);
         };
         if (s.saving()) {
-            // Preserve historical (cycle, sequence) wire order. No callback
-            // or heap needs to be copied or drained to encode these records.
+            // Keep (cycle, sequence) wire order without draining either heap.
             std::vector<Event *> ordered;
             ordered.reserve(count);
-            for (Heap *heap : {&hardware_, &software_}) {
-                for (auto &event : *heap) {
-                    if (!event.job.kind) throw std::runtime_error("an IOP event cannot be saved");
-                    ordered.push_back(&event);
-                }
-            }
+            for (Heap *heap : {&hardware_, &software_})
+                for (auto &event : *heap) ordered.push_back(&event);
             std::sort(ordered.begin(), ordered.end(), [](const Event *a, const Event *b) { return *b > *a; });
             for (Event *event : ordered) transfer(*event);
         } else {
@@ -140,7 +136,9 @@ public:
             for (std::uint32_t i = 0; i < count; ++i) {
                 Event event{};
                 transfer(event);
-                restored.heap_for(event.job).push_back(std::move(event));
+                if (event.job.kind >= kJobCount || !g_jobs[event.job.kind])
+                    throw std::runtime_error("unknown scheduled IOP job");
+                restored.heap_for(event.job).push_back(event);
             }
             for (Heap *heap : {&restored.hardware_, &restored.software_})
                 std::make_heap(heap->begin(), heap->end(), std::greater<Event>{});
@@ -419,19 +417,11 @@ std::uint64_t now() {
 
 std::uint64_t usec_to_cycles(std::uint64_t usec) { return usec * 36864u / 1000u; }
 
-void schedule(std::uint64_t at, std::function<void()> action) {
-    g_events.push(Event{at, ++g_event_seq, Job{}, std::move(action)});
-}
-
-namespace {
-JobHandler g_jobs[kJobCount] = {};
-}
-
 void register_job(std::uint32_t kind, JobHandler handler) { g_jobs[kind] = handler; }
 std::vector<Job> scheduled_movie_reads() {return g_events.movie_reads();}
 
 void schedule(std::uint64_t at, const Job &job) {
-    g_events.push(Event{at, ++g_event_seq, job, nullptr});
+    g_events.push(Event{at, ++g_event_seq, job});
 }
 
 Thread *current() {
@@ -772,11 +762,7 @@ void run(std::uint64_t ee_cycles) {
         // switching wait for CpuResumeIntr. The SPU2 and the DMA controller, however, keep
         // running: a game that enters a critical section to wait for a voice transfer or a
         // DMA to finish (Dynasty Warriors 4 does, polling a voice's NAX) must not deadlock.
-        g_events.consume_through(g_now, [](Event &&due) {
-            const cost::Timer job_time(cost::kIopJobs);
-            if (due.job.kind) g_jobs[due.job.kind](due.job);
-            else due.action();
-        });
+        g_events.consume_through(g_now);
         deliver_interrupts();
         if (g_switch && preemption_allowed()) do_switch();
         // A software job held by CpuSuspendIntr must not hide an earlier

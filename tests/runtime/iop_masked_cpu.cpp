@@ -112,8 +112,10 @@ int main(int argc, char **) {
     for (bool preempt : {false, true}) {
         interrupt_state(true);
         const auto start = now();
-        std::uint64_t delivered = 0;
-        schedule(start, [&] { delivered = now(); });
+        static std::uint64_t delivered;
+        delivered = 0;
+        register_job(kJobFsvComplete, [](const Job &) { delivered = now(); });
+        schedule(start, Job{kJobFsvComplete});
         const auto other = preempt ? create_thread(entry, 0x400, 4, 0, 0, 0) : 0;
         if (preempt) start_thread(other, 0);
         g_cpu.pc = entry + 0xf0; // four NOPs before CpuResumeIntr
