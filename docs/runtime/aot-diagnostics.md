@@ -19,7 +19,7 @@ Choose base addresses from the game and state under investigation; the runtime
 does not assume addresses for a particular title.
 
 These variables are for the source-built diagnostic host linked with the
-game's prepared AOT modules. The shipping PLAYER launcher removes inherited
+game's translated ELF. The shipping PLAYER launcher removes inherited
 `PS2_*` variables, so setting them before `ArTonelico.exe` does not enable this
 capture. The diagnostic host accepts an installed `game-data` directory; it no
 longer opens an ISO. Use an isolated game directory and memory card.
@@ -41,7 +41,7 @@ build/diagnostic/ps2run.exe game-data `
 ```
 
 The environment variables select passive capture points only. They do not
-compile the captured image or change the registered AOT modules. The PLAYER
+compile the captured image or change the static dispatch table. The PLAYER
 has no runtime EE/VU compiler or loadable-code cache.
 
 ## Static EE translation

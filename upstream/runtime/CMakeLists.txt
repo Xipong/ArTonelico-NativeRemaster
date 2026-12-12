@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(ps2-native-recomp CXX)
 
 # Only clang builds the project (Clang, AppleClang, llvm-mingw): the vector units use clang builtins such as
-# __builtin_elementwise_min and __builtin_reduce_or (ps2/vu_ops.hpp) that GCC and MSVC lack. Stop here with a clear message
+# __builtin_elementwise_min and __builtin_reduce_or (ps2/vu.hpp) that GCC and MSVC lack. Stop here with a clear message
 # instead of hundreds of compile errors later. The source-build driver selects clang++.
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "ps2-native-recomp needs clang++ (Clang, AppleClang, llvm-mingw), but the C++ compiler "

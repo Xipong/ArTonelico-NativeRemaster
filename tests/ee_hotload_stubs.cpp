@@ -12,8 +12,7 @@
 #include <cstdlib>
 #include "fixtures/ee_device_boundaries.hpp"
 namespace ps2 {
-// This ELF fixture uses physical RAM only; address translation is not replaced
-// with a guessed alias map or exercised by the dispatch-cache observer.
+// This ELF fixture uses physical RAM only.
 std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); return a; }
 
 }
