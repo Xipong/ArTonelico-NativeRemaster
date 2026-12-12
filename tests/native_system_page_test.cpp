@@ -797,14 +797,15 @@ int main(int argc, char **argv) {
             desktop_input::HostEnvironment env{};
             env.published=env.focused=true;env.viewport_revision=1;
             desktop_input::pointer_bridge().publish_environment(env);
-            saw_exit_label=saw_exit_confirmation=false;
-            frames={{16,7},{8192,7},{0,7},{16384,7},{0,7},{16384,7}};
-            wrapper(true);
-            if(exit_requests || !saw_exit_label || !saw_exit_confirmation)
-                std::cerr << "System exit witness: requests=" << exit_requests << " label=" << saw_exit_label
-                          << " confirmation=" << saw_exit_confirmation << '\n';
-            check(!exit_requests && saw_exit_label && saw_exit_confirmation,
-                  "first System confirmation did not draw the warning or Cancel emitted quit");
+            for(bool jp:{false,true}) {
+                japanese=jp;
+                saw_exit_label=saw_exit_confirmation=false;
+                frames={{16,7},{8192,7},{0,7},{16384,7},{0,7},{16384,7}};
+                wrapper(true);
+                check(!exit_requests && saw_exit_label && saw_exit_confirmation,
+                      jp?"Japanese exit label or warning was not rendered":"Russian exit label or warning was not rendered");
+            }
+            japanese=false;
             frames={{16,7},{8192,7},{0,7},{8192,7},{0,7},{16384,7}};
             wrapper(true);
             check(exit_requests==1,"second System confirmation did not emit exactly one quit");
