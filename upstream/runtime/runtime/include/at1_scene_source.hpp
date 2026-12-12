@@ -119,7 +119,7 @@ struct Qmap {
 };
 inline constexpr std::uint32_t qmap_version=1;
 inline constexpr std::uint64_t field_qmap_resource=0x51ull<<56;
-inline constexpr std::uint32_t qmap_quad=1, actor_strip=2, qmap_rectangle=3;
+inline constexpr std::uint32_t qmap_quad=1, actor_strip=2, qmap_rectangle=3, actor_sprite=4;
 inline bool finite(const Vector &v) noexcept {
     for(const auto f:v) if(!std::isfinite(f))return false;
     return true;
@@ -137,7 +137,7 @@ inline bool valid(const Camera &camera) noexcept {
 inline bool valid(const Qmap &q,const Camera *sample=nullptr) noexcept {
     if(!q.version)return true;
     const auto &c=sample ? *sample : q.camera;
-    return q.version==qmap_version && (q.kind==qmap_quad || q.kind==actor_strip || q.kind==qmap_rectangle) &&
+    return q.version==qmap_version && (q.kind==qmap_quad || q.kind==actor_strip || q.kind==qmap_rectangle || q.kind==actor_sprite) &&
            finite(q.local) && valid(c);
 }
 

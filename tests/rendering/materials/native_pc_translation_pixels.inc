@@ -64,7 +64,58 @@ void shared_actor_placement() {
     std::puts("PASS PC actor placement: source RGBA and depth match explicit parts after translation, mirroring and fade.");
 }
 
+void actor_filter_pixels() {
+    initialize(PSMCT32);
+    Layer layer;
+    layer.x=layer.y=8;layer.w=layer.h=4;layer.linear=true;
+    layer.image=at1_tim2_transfer::kNativeSourceBit|0x4143544654ull;
+    layer.texels={0x80000000u,0x80f0f0f0u,0x80000000u,0x80f0f0f0u};
+    auto sprite=recipe(layer,PSMCT32,1);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*sprite.source.geometry);
+    mesh->topology=scene_source::WorldTopology::rectangle;
+    mesh->count=2;mesh->vertices[1]=mesh->vertices[4];mesh->vertices[1].uv={2,2};
+    sprite.source.geometry=mesh;
+    sprite.source.space=scene_source::WorldSpace::billboard;
+    sprite.state.prim=sprite.source.prim=0x156;
+    const auto check=[&](unsigned kind,unsigned left,unsigned right) {
+        sprite.source.source.kind=kind;
+        const auto pixels=render({sprite});
+        const auto channel=[&](unsigned x){return int(pixels.color[9*width+x]&255u);};
+        need(std::abs(channel(9)-int(left))<=1 && std::abs(channel(10)-int(right))<=1,
+             "actor shoulders and ordinary billboard filtering must stay distinct");
+    };
+    // Two pixels per texel. At half a pixel from the boundary the
+    // integrated ramp contributes 0.20 / 4 = 5% of the adjacent texel.
+    check(scene_source::qmap_rectangle,60,180);
+    check(scene_source::actor_sprite,12,228);
+    check(scene_source::qmap_rectangle,60,180);
+    sprite.state.ctx[0].tex1=0;
+    check(scene_source::actor_sprite,0,240);
+
+    // Mirrored indexed strip, as used for palette-backed character parts.
+    const auto image=layer.image+1;
+    const std::array<std::uint8_t,4> indices{0,1,0,1};
+    std::array<unsigned,256> entries{layer.texels[0],layer.texels[1]};
+    gpu::publish_image({{image,0,0},2,2,PSMT8,indices});
+    gpu::publish_image({{image+1,0,0},256,1,PSMCT32,
+        {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
+    sprite=recipe(layer,PSMCT32,2);
+    mesh=std::make_shared<scene_source::WorldGeometry>(*sprite.source.geometry);
+    mesh->topology=scene_source::WorldTopology::strip;
+    mesh->count=4;mesh->vertices[3]=mesh->vertices[4];
+    for(auto &vertex:mesh->vertices)vertex.uv={2-2*vertex.uv[0],2*vertex.uv[1]};
+    sprite.source.geometry=mesh;
+    sprite.source.space=scene_source::WorldSpace::billboard;
+    sprite.state.prim=sprite.source.prim=0x154;
+    sprite.source.image_source={image,0,0};
+    sprite.source.palette_source={{image+1,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+    sprite.state.ctx[0].tex0|=std::uint64_t(PSMT8)<<20;
+    check(scene_source::actor_sprite,228,12);
+    std::puts("PASS actor filtering: rounded 2x shoulders, point shadow, map control and mirrored indexed strip");
+}
+
 void instance_motion() {
+    actor_filter_pixels();
     shared_actor_placement();
     constexpr float displacement=12.f;
     constexpr unsigned normal_alpha=128,faded_alpha=64;
