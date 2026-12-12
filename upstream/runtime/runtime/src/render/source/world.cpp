@@ -320,7 +320,7 @@ void draw_field_placement(Draw &&instance,const scene_source::Camera &camera,
     if (raster) {
         auto publication=std::forward<Draw>(instance);
         publication.placement_visual=std::move(visual);
-        const auto &binding=g_world_material_bindings[(instance.prim>>9)&1u];
+        const auto &binding=g_world_material_bindings[(publication.prim>>9)&1u];
         gpu::draw_world_geometry(g_state,std::move(publication),&camera,frame,actor,room,binding.surface);
     }
 }
@@ -351,18 +351,23 @@ Stamp graphics_world_stamp() {
     return authored_scene::source_stamp(graphics_world_epoch());
 }
 
+// Reject inactive and off-thread calls before touching source cameras,
+// copying image data or extending any unpublished operand.
+bool scene_producer() {
+    return gpu_on() && queue::producing();
+}
+
 template<class T>
 bool submit_world_work(unsigned marker,T &&owned) {
-    if(!queue::producing())return false;
     finish_field_placements();
     post_fifo_payload({queue::kWorldScene,0,marker},std::forward<T>(owned));
     return true;
 }
 
-bool submit_field_placements(FieldPlacementRun run,bool extend=false);
+bool submit_field_placements(FieldPlacementRun run,Stamp stamp,bool extend=false);
 
 bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source) {
-    if (!gpu_on() || !scene_source::valid(source)) return false;
+    if (!scene_producer() || !scene_source::valid(source)) return false;
     auto publication=source;
     VisualOwners::capture_camera(publication);
     return submit_world_work(0,WorldDrawSubmission{world_stamp(),std::move(publication),visual_time()});
@@ -371,13 +376,13 @@ bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source)
 bool submit_world_placement_batch(Cpu &,unsigned,
                                   const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
                                   const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
-    if (!gpu_on() || !roster || roster->empty() || !camera) return false;
-    return submit_field_placements(FieldPlacementRun{camera,{},roster,roster->size(),frame,0,{}});
+    if (!scene_producer() || !roster || roster->empty() || !camera) return false;
+    return submit_field_placements({camera,{},roster,roster->size(),frame,0,{}},world_stamp());
 }
 
 void finish_field_placements() {
+    if(!g_field_placements.ring)return;
     auto pending=std::exchange(g_field_placements,{});
-    if (!pending.ring) return;
     if (pending.writable) g_field_schedules.remember(std::move(pending.writable));
     pending.ring->finish_deferred(pending.receipt);
 }
@@ -399,12 +404,10 @@ void extend_field_placements(PendingFieldPlacements &pending,const FieldPlacemen
         auto edited=std::make_shared<FieldPlacementRun::Schedule>();
         if (run.schedule) edited->assign(run.schedule->begin(),run.schedule->begin()+run.count);
         else edited->push_back(run.first);
-        edited->push_back(instance);
         run.schedule=edited;
         pending.writable=std::move(edited);
-    } else {
-        pending.writable->push_back(instance);
     }
+    pending.writable->push_back(instance);
     ++run.count;
 }
 
@@ -413,20 +416,16 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
                               std::optional<std::uint64_t> frame={},unsigned owner=0) {
     // The author validates the instance at replacement and leases the matching
     // camera publication independently.
-    if (!gpu_on() || !instance || !camera) return false;
-    if (!coalesce)
-        return submit_field_placements({camera,instance,{},1,frame,owner,{}});
-    if (!queue::producing()) return false;
-    auto &ring=queue::render();
+    if (!scene_producer() || !instance || !camera) return false;
     const auto stamp=world_stamp();
     auto &pending=g_field_placements;
-    if (pending.ring==&ring && pending.stamp==stamp && ring.can_extend(pending.receipt) &&
+    if (coalesce && pending.ring==&queue::render() && pending.stamp==stamp && pending.ring->can_extend(pending.receipt) &&
         pending.run->camera==camera && pending.run->owner==owner && pending.run->frame==frame &&
         pending.run->count<256) {
         extend_field_placements(pending,instance);
         return true;
     }
-    return submit_field_placements({camera,instance,{},1,frame,owner,{}},true);
+    return submit_field_placements({camera,instance,{},1,frame,owner,{}},stamp,coalesce);
 }
 
 bool submit_world_placement(Cpu &,unsigned,const std::shared_ptr<const scene_source::WorldDraw> &instance,
@@ -588,10 +587,8 @@ void post_world_operand(unsigned marker,T draw) {
 
 // A field publication owns its camera and visited instance leases. It never
 // allocates a full WorldDraw or screen canvas just to retain a placement.
-bool submit_field_placements(FieldPlacementRun run,bool extend) {
-    if(!queue::producing())return false;
+bool submit_field_placements(FieldPlacementRun run,Stamp stamp,bool extend) {
     finish_field_placements();
-    const auto stamp=world_stamp();
     auto [queued,receipt]=defer_world_operand(field_placements_marker,
         QueuedFieldPlacements{stamp,queue_world_camera(*run.camera),std::move(run)});
     auto &ring=queue::render();
@@ -605,13 +602,13 @@ bool submit_field_placements(FieldPlacementRun run,bool extend) {
 bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
                         const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame,
                         const scene_source::WorldActorPose &pose) {
-    if (!gpu_on() || !roster || roster->empty() || !camera || !scene_source::valid(pose)) return false;
+    if (!scene_producer() || !roster || roster->empty() || !camera || !scene_source::valid(pose)) return false;
     return submit_world_work(0,QueuedActor{{world_stamp(),queue_world_camera(*camera),
         {camera,{},roster,roster->size(),frame,0,{}}},pose,visual_time()});
 }
 
 bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
-    if(!gpu_on() || !draws.size() ||
+    if(!scene_producer() || !draws.size() ||
        (draws.has_geometry() && (!scene_source::valid(draws.camera) || !scene_source::finite(draws.model))))return false;
     if(!draws.has_geometry())draws.animation.reset();
     auto camera=draws.has_geometry() ? queue_world_camera(draws.camera) : QueuedWorldCamera{};
@@ -621,7 +618,7 @@ bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
 
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
                            const scene_source::Camera &camera,std::uint64_t frame) {
-    if(!gpu_on() || !lease || !frame || !scene_source::valid(camera) || !queue::producing())return false;
+    if(!scene_producer() || !lease || !frame || !scene_source::valid(camera))return false;
     finish_field_placements();
     post_world_operand(retained_batch_marker,QueuedRetainedBatch{world_stamp(),lease,queue_world_camera(camera),camera,frame});
     return true;
@@ -631,9 +628,8 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
                        unsigned room,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &roster,
                        const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,
                        unsigned count,const scene_source::WorldRoomView &view) {
-    if(!gpu_on() || !roster || !camera || first>roster->size() || !count ||
+    if(!scene_producer() || !roster || !camera || first>roster->size() || !count ||
        count>roster->size()-first || !scene_source::finite(view.billboard))return false;
-    if(!queue::producing())return false;
     finish_field_placements();
     const auto stamp=world_stamp();
     RoomRange range{stamp,room,roster->segment,first,count,view.billboard,view.rgba,view.fog,view.authored_alpha,{},{}};
@@ -687,7 +683,6 @@ void submit_screen_operand(T &&value,bool replace_prefix,queue::Type type=queue:
 // the unpublished material is still intact at its original ordered position.
 template<class T>
 bool submit_screen_resource(T &owned,scene_source::WorldMaterialValues &values) {
-    if(!queue::producing())return false;
     finish_field_placements();
     auto *prefix=pending_material(owned.stamp);
     if(prefix) {
@@ -721,8 +716,7 @@ void submit_movie_column(QueuedPrimitive column,bool replace_prefix,bool last) {
 }
 
 bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
-    if(!gpu_on() || !valid_screen(source))return false;
-    if (!queue::producing()) return false;
+    if(!scene_producer() || !valid_screen(source))return false;
     const auto &hud=source.hud;
     const bool inline_hud=!hud || (!source.paint && at1::hud_source::same_sprite(hud->first,hud->second));
     const bool inline_effect=!source.effect_geometry || (!hud && !source.linear_cell && !source.paint);
@@ -759,7 +753,7 @@ bool submit_screen(Cpu &cpu,const screen_source::Draw &source) {
 }
 
 bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &source) {
-    if(!gpu_on() || !queue::producing())return false;
+    if(!scene_producer())return false;
     // A binding holding an offscreen allocation keeps its ordered resource
     // lease. Image and palette identifiers alone are immutable values.
     if(source.surface_lease) {
@@ -786,22 +780,22 @@ bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &source) {
 }
 
 bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
-    if (!gpu_on() || !value) return false;
+    if (!scene_producer() || !value) return false;
     return submit_world_work(uv_marker,value);
 }
 
 bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source) {
-    if(!gpu_on() || !source.valid())return false;
+    if(!scene_producer() || !source.valid())return false;
     return submit_world_work(image_marker,ImageUploadWork{source});
 }
 
 bool submit_image_snapshot(Cpu &,unsigned,const at1_tim2_transfer::Upload &layout,OwnedRamSnapshot &&pixels) {
-    if(!gpu_on())return false;
+    if(!scene_producer())return false;
     return submit_world_work(image_marker,ImageUploadWork{layout,std::move(pixels)});
 }
 
 bool submit_movie_pixels(Cpu &,unsigned,const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> &&rgba) {
-    if(!gpu_on() || !source.valid())return false;
+    if(!scene_producer() || !source.valid())return false;
     return submit_world_work(image_marker,ImageUploadWork{source,std::move(rgba)});
 }
 
@@ -837,17 +831,17 @@ void render_backdrop_surface(const SurfaceUploadWork &surface) {
 }
 
 bool submit_band_image(const ::at1::display_resources::BandImage &image) {
-    if(!gpu_on() || !image.valid())return false;
+    if(!scene_producer() || !image.valid())return false;
     return submit_world_work(band_marker,image);
 }
 
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
-    if(!gpu_on() || !source.valid())return false;
+    if(!scene_producer() || !source.valid())return false;
     return submit_world_work(backdrop_marker,source);
 }
 
 bool submit_screen_run(Cpu &,screen_source::TriangleRun run) {
-    if(!gpu_on())return false;
+    if(!scene_producer())return false;
     if(!valid_screen_run(run))return false;
     // Each validated topology has a finite source footprint. A caller may
     // have reused an over-reserved vector, including an empty inactive one.
@@ -1074,8 +1068,12 @@ void consume_screen_primitive(const queue::Header &header) {
                   plain ? work.stamp : authored_scene::transport::Stamp{}};
     }
 }
-bool queue_display(const ::at1::display_resources::Turn &turn) { return submit_world_work(display_marker,turn); }
-bool queue_surface(const ::at1::surface_resources::Turn &turn) { return submit_world_work(surface_marker,turn); }
+bool queue_display(const ::at1::display_resources::Turn &turn) {
+    return queue::producing() && submit_world_work(display_marker,turn);
+}
+bool queue_surface(const ::at1::surface_resources::Turn &turn) {
+    return queue::producing() && submit_world_work(surface_marker,turn);
+}
 
 void reset_source_rooms() { g_source_room = {}; }
 void reset_render_rooms() { g_render_room = {}; }
