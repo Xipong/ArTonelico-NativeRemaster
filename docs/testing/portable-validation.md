@@ -25,6 +25,28 @@ fixtures подготовьте [рабочие каталоги](../../SOURCE-B
 данными. Если меняется сам драйвер, общие объектные файлы можно подготовить один раз,
 как в [сценариях выбора цели](../../tests/test_items_target_desktop.py).
 
+Для изолированной функции EE подключите [ee_slice.hpp](../../tests/fixtures/ee_slice.hpp).
+Он предоставляет RAM и scratchpad, а попытка обратиться к устройству или
+передать управление планировщику прерывает тест. После проверки исходного ELF
+загрузите сегмент через `ee_fixture::load_retail_payload`. Для проверок заголовка,
+таблиц и идентичности файла нужен исходный образ целиком.
+
+Если действие должно пройти через ядро, используйте [desktop_kernel](../../tests/conftest.py)
+и [DESKTOP_PREAMBLE](../../tests/items_kernel_sources.py). В одном запуске pytest
+тесты с одинаковыми флагами разделяют объектные файлы обработчиков. Каждый сценарий
+получает отдельный процесс и собственную память. Для нового режима оптимизации
+или санитайзеров собирайте соответствующий набор объектов отдельно.
+
+При заданных `AT1_ELF` и `AT1_GENERATED` следующий набор проверяет отмену,
+подтверждение и замену цели. В WSL выполняйте его через `scripts/agent-storage run`
+из общей рабочей папки с `scripts/agent-python` в PATH.
+
+```sh
+agent-python -B -m pytest -p no:cacheprovider --basetemp="$AGENT_OBJ_DIR/pytest" \
+  tests/test_items_list_cancel.py tests/test_shop_choice_desktop.py \
+  tests/test_items_confirmation_desktop.py tests/test_items_target_desktop.py
+```
+
 | Симптом | Где наблюдать результат |
 | --- | --- |
 | Команда в бою меняется под мышью | [Ввод и селектор](../../tests/input/test_battle_desktop_pointer.py) разделяют наведение, поворот и подтверждение |
