@@ -85,6 +85,14 @@ bool advance_unshown_source(scene_source::Frame source,::at1::camera::AspectRati
     return true;
 }
 
+bool can_defer_writer(scene_source::Frame source,::at1::camera::AspectRatio next_aspect) {
+    // A changed projection or an encounter transition can consume work from
+    // both banks while preparing the source. Keep its original boundary.
+    const auto &base=encounter::retirements;
+    return initialized && !prepared_source && g_hardware_scene_aspect==next_aspect &&
+        g_scene_logical_w==640 && g_scene_logical_h==448 && base.frame!=source.token;
+}
+
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     // No source image exists for this marker. Retire the older pending receipt
     // before acknowledging the blank source; it cannot re-admit stale UI.

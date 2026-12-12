@@ -112,6 +112,9 @@ public:
     struct Revision {
         enum Phase { open, reading, retiring, compact };
         std::atomic<Phase> phase{open};
+        // Also report overwrites of a selected writer. Only its reader knows
+        // whether that writer is still entirely behind the scanout boundary.
+        std::atomic<std::uint64_t> replaced_at{UINT64_MAX};
         std::uint64_t ordinal{};
         virtual ~Revision()=default;
         virtual void release_visuals()=0;
@@ -166,6 +169,17 @@ public:
     void seal(std::unique_ptr<Picture> picture);
     Picture *front_picture() const noexcept {
         return serving_picture_;
+    }
+    // Consumer only. A selected color can precede its independent writer
+    // suffix. Keep the work cursor unchanged through all retries of the seal.
+    template<class Independent>
+    void select_before_writer(Header &header,std::uint64_t through,Independent independent) {
+        if(through!=consumed_pictures_+1 || through>pictures_.load(std::memory_order_acquire))return;
+        auto *next=source_history_.consumer_at(consumed_pictures_).get();
+        if(next->clock.revision==clock_seen_ && independent(*next,next->after_work)) {
+            serving_picture_=next;
+            header=next->header;
+        }
     }
     void post(Header message);
     // Reserve the ordered marker for a producer-owned run. Its payload can

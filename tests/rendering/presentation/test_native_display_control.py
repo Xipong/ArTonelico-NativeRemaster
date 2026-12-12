@@ -51,7 +51,8 @@ def test_source_draws(renderer, scenario):
     check(renderer, scenario)
 
 
-@pytest.mark.parametrize("scenario", ["latest-scene", "exact-scene", "scene-residency"])
+@pytest.mark.parametrize("scenario", ["latest-scene", "exact-scene", "scene-residency",
+                                      "scene-every-tick", "scene-half-rate", "writer-dependencies"])
 def test_scene_demand(renderer, scenario):
     check(renderer, scenario)
 

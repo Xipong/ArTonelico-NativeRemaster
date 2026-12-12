@@ -185,7 +185,9 @@ void Ring::seal(std::unique_ptr<Picture> picture) {
     } else {
         {
             std::lock_guard lock(selection_);
-            for(auto &old:replaced_)if(old->ordinal>pinned_) {
+            for(auto &old:replaced_) {
+                old->replaced_at.store(sealed_pictures_+1,std::memory_order_relaxed);
+                if(old->ordinal<=pinned_)continue;
                 auto phase=Revision::open;
                 old->phase.compare_exchange_strong(phase,Revision::retiring,std::memory_order_acq_rel);
             }

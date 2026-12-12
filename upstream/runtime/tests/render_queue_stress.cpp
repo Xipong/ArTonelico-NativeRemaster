@@ -574,10 +574,25 @@ void check_live_scene_selection() {
                 const auto phase=bank.acquire();
                 if(phase==Ring::Revision::retiring) {std::this_thread::yield();continue;}
                 if(phase==Ring::Revision::compact) {
-                    if(bank.value || h.arg0+2>through)std::abort();
+                    if(bank.value || h.arg0+2>through || bank.replaced_at.load()!=h.arg0+2)std::abort();
                     ++retired;
                 } else {
                     if(bank.value!=h.arg0)std::abort();
+                    if(h.arg0==through) {
+                        // A selected source can retry while the producer wraps
+                        // both pages. Popping it must leave the writer intact.
+                        const auto work=ring.consumed_work();
+                        ring.select_before_writer(h,through,[&](const Ring::Picture &p,std::uint64_t end) {
+                            return p.header.arg0==through && end==work+1;
+                        });
+                        if(h.type!=kPresent || h.arg0!=through)std::abort();
+                        std::this_thread::yield();
+                        if(!ring.peek(h) || h.type!=kPresent || h.arg0!=through)std::abort();
+                        ring.pop();
+                        if(!ring.peek(h) || h.type!=kWorldScene || h.arg0!=through ||
+                           ring.consumed_work()!=work || &bank!=ring.front_operand<std::shared_ptr<Bank>>().get() ||
+                           bank.value!=through)std::abort();
+                    }
                     ++live;
                 }
             } else if(h.type!=kPresent || h.arg0!=ring.consumed_pictures()+1)std::abort();

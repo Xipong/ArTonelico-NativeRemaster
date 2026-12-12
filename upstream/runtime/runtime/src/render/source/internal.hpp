@@ -57,7 +57,8 @@ extern bool state_only;
 extern std::uint64_t replaced_turns;
 struct SceneReuse {std::uint64_t layers{},indices{},sprites{};};
 extern SceneReuse scene_reuse; // producer only, read after joining EE
-Delivery consume_world_geometry(const queue::Header &,SourceDeadline);
+void select_scanout(queue::Header &,std::uint64_t through);
+Delivery consume_world_geometry(const queue::Header &,SourceDeadline,std::uint64_t through);
 void consume_screen_primitive(const queue::Header &);
 void consume_native_ui(const queue::Header &);
 
@@ -73,7 +74,7 @@ void apply_world_material(const scene_source::WorldMaterial &);
 void load_world_palette(const scene_source::PaletteSource &);
 void bind_field_placement_texture(const scene_source::WorldDraw &, bool);
 void bind_world(const scene_source::WorldDraw &,bool raster);
-void draw_world(scene_source::WorldDraw, bool raster = true, const scene_source::Camera *camera = nullptr,
+void draw_world(scene_source::WorldDraw &&, bool raster = true, const scene_source::Camera *camera = nullptr,
                 std::optional<std::uint64_t> frame = {}, std::shared_ptr<const scene_source::VisualWorldState> visual = {});
 
 bool valid_native_display(const ::at1::display_resources::Turn &);

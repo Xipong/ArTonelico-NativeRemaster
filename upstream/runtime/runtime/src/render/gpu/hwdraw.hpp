@@ -192,7 +192,7 @@ struct SceneWorldDraw {
 };
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
-void scene_world_draw(SceneWorldDraw);
+void scene_world_draw(SceneWorldDraw &&);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.

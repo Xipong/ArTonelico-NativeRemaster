@@ -174,6 +174,8 @@ bool read_surface_color(std::uint64_t color,std::vector<std::uint32_t>&,unsigned
 bool surface_available=true;
 unsigned blanks{};
 bool has_surface(){return surface_available;}
+bool stable_projection=true;
+bool can_defer_writer(scene_source::Frame,::at1::camera::AspectRatio){return stable_projection;}
 std::vector<at1::hud_source::FrameRoster> received_hud;
 void finish_source_hud(const at1::hud_source::FrameRoster &hud,bool) {received_hud.push_back(hud);}
 std::vector<std::uint32_t> unshown;
@@ -404,7 +406,7 @@ void process_until_not_busy(double budget_ms) {
     while (ps2::renderer::render_pending(false, {}, budget_ms) == Rendered::busy) {}
 }
 
-void scene_residency() {
+void scene_residency(unsigned interval=0) {
     auto &ring=start_emulation(4,true);
     ring.use_live_scene();
     reset_source_timeline(fixture_frame);
@@ -443,6 +445,35 @@ void scene_residency() {
     };
     using Clock=std::chrono::steady_clock;
     const auto start=Clock::now();
+    if(interval) {
+        // The same EE load with a drawable every tick or every other tick.
+        // Include the last pending writer in both the measurement and counts.
+        unsigned callbacks{};
+        for(unsigned n=1;n<=ticks;++n) {
+            write(n);
+            if(n%interval)continue;
+            const auto through=ps2::pin_latest_scene();
+            const auto receive=[&](const DisplayPicture &image) {
+                ++callbacks;
+                assert(image.native_color==gpu::scanned.native_color && gpu::presented_source.token==n);
+            };
+            while(ps2::renderer::render_pending(true,receive,1000,{through,false})==Rendered::busy) {}
+            assert(callbacks==n/interval);
+            if(n>1) {
+                assert(gpu::drawn.frame==n-1 && gpu::raster.fogcol==79);
+                assert(gpu::raster.ctx[0].native_color==gpu::scanned.native_color);
+            }
+        }
+        drain_commands();
+        const auto elapsed=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+        const unsigned writers=interval==1 ? ticks : ticks/interval+1;
+        assert(gpu::publications==writers);
+        assert(gpu::world_calls==writers*objects*rows && screen.size()==writers*objects);
+        assert(gpu::drawn.frame==ticks && screen.back()==79 && ring.empty());
+        std::printf("interval=%u callbacks=%u clears=%u world=%u screen=%zu elapsed_us=%lld\n",
+            interval,callbacks,gpu::publications,gpu::world_calls,screen.size(),static_cast<long long>(elapsed));
+        return;
+    }
     for(unsigned n=1;n<=ticks;++n)write(n);
     const auto built=Clock::now();
     const auto markers=ring.producer_work_end();
@@ -466,19 +497,98 @@ void scene_residency() {
             if(result==Rendered::presented)break;
             assert(result==Rendered::busy);
         }
-        assert(gpu::drawn.frame==through && gpu::raster.fogcol==79 && screen.back()==79);
+        assert(gpu::drawn.frame==through-1 && gpu::raster.fogcol==79 && screen.back()==79);
     };
     const auto ready=Clock::now();
     consume(ticks);
     const auto drawn=Clock::now();
-    assert(callbacks==1 && gpu::world_calls==2*objects*rows && screen.size()==2*objects);
+    assert(callbacks==1 && gpu::world_calls==objects*rows && screen.size()==objects);
     assert(ring.pending_pictures()==4);
     std::printf("ticks=%u markers=%llu held=%lld producer_us=%lld consumer_us=%lld\n",
         ticks,static_cast<unsigned long long>(markers),static_cast<long long>(held),
         static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(built-start).count()),
         static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(drawn-ready).count()));
     consume(unsigned(ps2::pin_latest_scene()));
-    assert(callbacks==2 && !ring.pending_pictures() && gpu::world_calls==4*objects*rows);
+    assert(callbacks==2 && !ring.pending_pictures() && gpu::world_calls==2*objects*rows);
+    drain_commands();
+    assert(gpu::drawn.frame==ticks+4 && gpu::world_calls==3*objects*rows);
+}
+
+void writer_dependencies() {
+    auto &ring=start_emulation(4,true);
+    ring.use_live_scene();
+    reset_source_timeline(fixture_frame);
+    display::Owner owner;
+    auto resources=owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    const auto write=[&](unsigned n) {
+        queue::role()=queue::Role::Emulation;
+        fixture_frame=n;
+        publish(owner.turn(n,{true,0x80000000u+n,0}));
+        if(n==8) {
+            draw(0);
+            retire(108); // A barrier splits the independent suffix.
+        }
+        if(!(n&1)) {
+            scene_source::WorldMaterial fog;
+            fog.values.fields=scene_source::WorldMaterialValues::fog_color;
+            fog.values.fog_color_value=n;
+            publish(fog);
+        }
+        draw(0);
+        ps2::post_present();
+        ps2::renderer::vblank();
+    };
+    const auto run=[&](std::uint64_t through,bool maintenance=false) {
+        for(unsigned attempt=0;attempt<500;++attempt) {
+            auto result=ps2::renderer::render_pending(true,{},0,{through,maintenance});
+            if(result!=Rendered::busy)return result;
+        }
+        std::abort();
+    };
+    write(1);write(2);
+    gpu::source_progress=gpu::SourceProgress::waiting_gpu;
+    assert(run(ps2::pin_latest_scene())==Rendered::waiting_gpu);
+    assert(gpu::world_calls==1 && gpu::drawn.frame==1);
+    write(3);write(4);
+    gpu::source_progress=gpu::SourceProgress::complete;
+    assert(run(2)==Rendered::presented && gpu::world_calls==1);
+    assert(run(ps2::pin_latest_scene())==Rendered::presented);
+    assert(gpu::world_calls==2 && gpu::drawn.frame==3 && gpu::raster.fogcol==2);
+    // A one-tick request must now draw the exact writer kept for this color.
+    write(5);
+    assert(run(ps2::pin_latest_scene())==Rendered::presented);
+    assert(gpu::world_calls==3 && gpu::drawn.frame==4 && gpu::raster.fogcol==4);
+    // Even an unsealed readback must see all prior draws with no drawable.
+    queue::role()=queue::Role::Emulation;
+    auto capture=at1_native_capture_source::issue.load()({resources,resources->colors[1],0,1});
+    assert(capture && ring.observation_pending());
+    assert(run(0,true)==Rendered::waiting);
+    assert(run(0,true)==Rendered::waiting_gpu);
+    assert(run(0,true)==Rendered::idle);
+    assert(gpu::world_calls==4 && gpu::drawn.frame==5 && capture->published());
+    // Changing the projection needs both colors complete before sealing.
+    gpu::stable_projection=false;
+    write(6);write(7);
+    assert(run(ps2::pin_latest_scene())==Rendered::presented);
+    assert(gpu::drawn.frame==7 && gpu::world_calls==6 && gpu::raster.fogcol==6);
+    gpu::stable_projection=true;
+    write(8);
+    assert(run(ps2::pin_latest_scene())==Rendered::presented);
+    assert(gpu::world_calls==7 && gpu::retirements==std::vector<std::uint64_t>{108});
+    assert(gpu::raster.fogcol==6);
+    write(9);write(10);
+    assert(run(ps2::pin_latest_scene())==Rendered::presented);
+    assert(gpu::world_calls==8 && gpu::drawn.frame==9 && gpu::raster.fogcol==8);
+    // A replacement outside the pinned prefix cannot erase the selected color.
+    write(11);
+    const auto pinned=ps2::pin_latest_scene();
+    write(12);
+    assert(run(pinned)==Rendered::presented);
+    assert(gpu::world_calls==9 && gpu::drawn.frame==10 && gpu::raster.fogcol==10);
+    assert(run(ps2::pin_latest_scene())==Rendered::presented);
+    assert(gpu::world_calls==10 && gpu::drawn.frame==11);
+    drain_commands();
+    assert(gpu::world_calls==11 && gpu::drawn.frame==12 && gpu::raster.fogcol==12);
 }
 
 void latest_scene(bool exact) {
@@ -2952,6 +3062,9 @@ int main(int argc,char **argv) {
 #ifdef AT1_RETAIL_EFFECT_LEAF
     if(std::string_view(argv[1])=="retail-effect") {retail_effect_batch();return 0;}
 #endif
+    if (std::string_view(argv[1])=="scene-every-tick") {scene_residency(1);return 0;}
+    if (std::string_view(argv[1])=="scene-half-rate") {scene_residency(2);return 0;}
+    if (std::string_view(argv[1])=="writer-dependencies") {writer_dependencies();return 0;}
     if (std::string_view(argv[1])=="scene-residency") {scene_residency();return 0;}
     if (std::string_view(argv[1])=="latest-scene") {latest_scene(false);return 0;}
     if (std::string_view(argv[1])=="exact-scene") {latest_scene(true);return 0;}

@@ -107,6 +107,7 @@ bool has_surface();
 void finish_source_hud(const at1::hud_source::FrameRoster &,bool wide);
 bool advance_unshown_source(scene_source::Frame,::at1::camera::AspectRatio);
 bool scene_requested();
+bool can_defer_writer(scene_source::Frame,::at1::camera::AspectRatio);
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // Resume the ordered source seal. Only a completed seal publishes the immutable picture.
 SourceProgress publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,

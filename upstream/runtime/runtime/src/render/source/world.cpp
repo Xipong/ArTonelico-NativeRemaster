@@ -336,6 +336,7 @@ struct ImageUploadWork {
 struct DisplayState {
     ::at1::display_resources::Turn turn;
     std::shared_ptr<queue::Ring::Revision> revision;
+    bool deferred{};
 };
 bool state_only{};
 std::uint64_t replaced_turns{};
@@ -573,7 +574,7 @@ constexpr unsigned room_range_marker=0xffffffffu;
 // readback, ...). No slot, publication or wake per model, tile or sprite.
 constexpr unsigned layer_marker=7;
 struct SceneLayer;
-struct LiveBank final:queue::Ring::Revision {
+struct LiveBank final:queue::Ring::Revision,std::enable_shared_from_this<LiveBank> {
     std::vector<std::weak_ptr<SceneLayer>> layers;
     std::uint64_t receipt{};
     void release_visuals() override;
@@ -812,6 +813,19 @@ struct SceneLayer {
     MaterialChanges changes;
     std::size_t next{};
     std::size_t pattern{};
+    std::shared_ptr<LiveBank> writer;
+    enum class Use { fresh, deferred, drawing } use=Use::fresh;
+    bool independent() const {
+        // Only ordinary display geometry and sprites. Canvas, effect, HUD
+        // and pointer proofs have to be resolved before source selection.
+        const auto &t=columns->tables;
+        return std::get<std::vector<QueuedHudPrimitive>>(t).empty() &&
+               std::get<std::vector<QueuedEffectPrimitive>>(t).empty() &&
+               std::get<std::vector<QueuedScreenDraw>>(t).empty() &&
+               std::get<std::vector<QueuedScreenRun>>(t).empty() &&
+               std::get<std::vector<QueuedUi>>(t).empty() &&
+               std::get<std::vector<QueuedNumbers>>(t).empty();
+    }
     SceneLayer(std::shared_ptr<ScenePool> owner,Stamp value)
         : pool(std::move(owner)),stamp(value),columns(pool->take()) {}
     ~SceneLayer() {pool->put(std::move(columns));}
@@ -832,6 +846,7 @@ std::pair<T *,std::uint64_t> retain_component(LiveBank &bank,queue::Header heade
     if(!view || view->stamp!=value.stamp) {
         auto layer=std::make_shared<SceneLayer>(scene_pool(),value.stamp);
         view=layer.get();
+        view->writer=bank.shared_from_this();
         view->pattern=view->pool->next_pattern();
         ++scene_reuse.layers;
         bank.layers.emplace_back(layer);
@@ -1170,7 +1185,43 @@ bool submit_screen_run(Cpu &,screen_source::TriangleRun run) {
     return submit_screen_resource(queued,queued.run.draw.material);
 }
 
-Delivery consume_preparation(unsigned marker,SourceDeadline deadline) {
+// Inspect the suffix only after acquiring its seal. The display marker may
+// already be visible while EE is still appending layers to the same bank.
+void select_scanout(queue::Header &header,std::uint64_t through) {
+    auto &ring=queue::render();
+    if((header.arg1!=display_marker && header.arg1!=layer_marker) ||
+       !g_native_display_render || g_native_surface)return;
+    ring.select_before_writer(header,through,[&](const queue::Ring::Picture &seal,std::uint64_t end) {
+        const auto &picture=static_cast<const SealedPicture &>(seal).value;
+        if(!picture.scanout || (seal.header.arg1&4u) || picture.hud.pointer || picture.hud.party.count ||
+           !gpu::has_surface() || !gpu::can_defer_writer(picture.source,picture.next_scene_aspect))return false;
+        if(header.arg1==display_marker) {
+            // Complete display turn. The preceding writer owns the visible
+            // color. No upload, retirement or other work may lie in between.
+            auto &state=ring.front_operand<DisplayState>();
+            auto *bank=static_cast<LiveBank *>(state.revision.get());
+            if(!bank || bank->ordinal!=through || end!=ring.consumed_work()+2 ||
+               state.turn.resources!=g_native_display_render->resources ||
+               state.turn.present_color()!=g_native_display_render->draw_color() ||
+               state.turn.present_color().value!=picture.scanout.native_color ||
+               bank->acquire()!=queue::Ring::Revision::reading ||
+               bank->receipt!=end || bank->layers.size()!=1)return false;
+            const auto view=bank->layers.front().lock();
+            if(!view || !view->independent())return false;
+            state.deferred=true;
+        } else {
+            // Ordered work split the turn. Only its final layer is movable.
+            auto &view=*ring.front_operand<LayerLease>();
+            if(state_only || view.writer->ordinal!=through || end!=ring.consumed_work()+1 ||
+               view.use!=SceneLayer::Use::fresh || !view.columns || !view.independent() ||
+               picture.scanout.native_color!=g_native_display_render->present_color().value)return false;
+            view.use=SceneLayer::Use::deferred;
+        }
+        return true;
+    });
+}
+
+Delivery consume_preparation(unsigned marker,SourceDeadline deadline,std::uint64_t through) {
     auto &ring=queue::render();
     switch(marker) {
     case uv_marker: gpu::prepare_world_uv(ring.front_operand<std::shared_ptr<scene_source::WorldUvValue>>()); break;
@@ -1188,6 +1239,10 @@ Delivery consume_preparation(unsigned marker,SourceDeadline deadline) {
         const auto phase=state.revision ? state.revision->acquire() : queue::Ring::Revision::reading;
         if(phase==queue::Ring::Revision::retiring)return Delivery::partial;
         state_only=phase==queue::Ring::Revision::compact;
+        if(state.deferred && state.revision->replaced_at.load(std::memory_order_relaxed)<=through) {
+            state.revision->release_visuals();
+            state_only=true;
+        }
         if(state_only) {
             ++replaced_turns;
             // Do not interpolate a synthetic path across keys we did not sample.
@@ -1306,7 +1361,9 @@ Delivery draw_component(Input &ring,unsigned marker,SourceDeadline deadline) {
         const auto visual=raster ? item.visual.resolve(item.camera) : nullptr;
         const auto &draws=item.batch->draws();
         return batch(item,draws.size(),[&](auto i) {
-            if(raster)draw_world(*draws[i],true,&item.camera,item.frame,visual);
+            // Retained rows are immutable. Fork just the row that will be
+            // patched with this sample's camera and inherited bindings.
+            if(raster)draw_world(scene_source::WorldDraw(*draws[i]),true,&item.camera,item.frame,visual);
             else bind_world(*draws[i],false);
         });
     });
@@ -1419,12 +1476,24 @@ void consume_screen_primitive(const queue::Header &header) {
     auto &ring=queue::render();
     draw_primitive(ring,header,ring.front_sequence());
 }
-Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadline) {
+Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadline,std::uint64_t through) {
     if(header.arg0)throw std::logic_error("invalid world marker");
     auto &ring=queue::render();
     const auto marker=header.arg1;
-    if(marker==layer_marker)return draw_layer(*ring.front_operand<LayerLease>(),deadline);
-    if(marker && marker<room_tile_marker)return consume_preparation(marker,deadline);
+    if(marker==layer_marker) {
+        auto &view=*ring.front_operand<LayerLease>();
+        using Use=SceneLayer::Use;
+        // A later pin can skip a writer that was protected by the earlier
+        // selection. Never discard work on an exact drain or halfway through
+        // a model batch, even when the row cursor is still zero.
+        if(view.use==Use::deferred && view.writer->replaced_at.load(std::memory_order_relaxed)<=through) {
+            view.strip();
+            g_visual_owners.current({},0);
+        }
+        view.use=Use::drawing;
+        return draw_layer(view,deadline);
+    }
+    if(marker && marker<room_tile_marker)return consume_preparation(marker,deadline,through);
     return draw_component(ring,marker,deadline);
 }
 void retire_world_geometry(std::uint32_t begin,unsigned bytes) {

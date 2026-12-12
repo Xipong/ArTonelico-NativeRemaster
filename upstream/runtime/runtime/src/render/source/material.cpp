@@ -187,7 +187,7 @@ void bind_world(const scene_source::WorldDraw &draw,bool raster) {
     }
 }
 
-void draw_world(scene_source::WorldDraw draw,bool raster,const scene_source::Camera *camera,
+void draw_world(scene_source::WorldDraw &&draw,bool raster,const scene_source::Camera *camera,
                 std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
     bind_world(draw,raster);
     if(!raster || draw.material_only)return;

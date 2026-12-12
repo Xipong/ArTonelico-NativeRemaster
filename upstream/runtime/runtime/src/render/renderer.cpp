@@ -141,6 +141,8 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         // independent of source publication frequency.
         const auto now = n == 1 ? start : std::chrono::steady_clock::now();
         if (n > 1 && now>=deadline) return Rendered::busy;
+        if(h.type==queue::kWorldScene && request.through && surface && !request.maintenance)
+            select_scanout(h,request.through);
         bool presented = false;
         auto delivery=Delivery::delivered;
         auto source_progress=gpu::SourceProgress::complete;
@@ -171,7 +173,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             consume_screen_primitive(h);
             break;
         case queue::kWorldScene:
-            delivery=consume_world_geometry(h,deadline);
+            delivery=consume_world_geometry(h,deadline,request.through);
             break;
         case queue::kRestoreDisplay:
             apply_native_surface({{},h.arg0,{},{},false,true});
