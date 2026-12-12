@@ -4,7 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
-#include "../runtime/include/native_input_geometry.hpp"
+#include "native_input_geometry.hpp"
 
 namespace desktop_input {
 enum class SurfaceKind { none, dialogue, menu };

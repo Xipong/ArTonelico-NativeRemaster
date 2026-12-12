@@ -168,7 +168,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped);
 std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
                                                               unsigned width,unsigned height) noexcept;
 void scene_display_target(const SceneBatch &);
-void scene_clear_offscreen_rgba5551(const SceneBatch &,std::uint32_t rgba);
+void scene_clear_offscreen_color(const SceneBatch &,std::uint32_t rgba);
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
                          ::at1::display_resources::RasterLease raster={},

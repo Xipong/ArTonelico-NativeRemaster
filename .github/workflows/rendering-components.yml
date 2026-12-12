@@ -70,6 +70,7 @@ jobs:
         id: scope
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          FULL_PR: ${{ contains(github.event.pull_request.body || '', '[full-ci]') }}
         run: |
           if [[ -z "$PR_BASE" ]]; then
             { echo 'code=true'; echo 'full=true'; } >> "$GITHUB_OUTPUT"
@@ -86,7 +87,8 @@ jobs:
           docs_only = bool(paths) and all(p.endswith('.md') for p in paths)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               print('code=' + str(not docs_only).lower(), file=out)
-              print('full=false', file=out)
+              # Explicit opt-in; ordinary PRs retain the existing smoke scope.
+              print('full=' + os.environ['FULL_PR'], file=out)
           PY_SCOPE
 
   components:

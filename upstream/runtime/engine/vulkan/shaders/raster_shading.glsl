@@ -55,7 +55,7 @@ Shaded native_shaded(uint b, ivec4 rgba, uvec4 previous, bool keep_alpha, bool k
     uvec4 result_value=uvec4(uvec3(rgb),alpha);
     if (raster.bmode==5u) {
         uint mask=setups[b+4u]|((keep_alpha)?(0xff000000u):(0u));
-        result_value=native_frame_merge(result_value,previous,mask,frame_format);
+        result_value=native_frame_merge(result_value,previous,mask,frame_format,setups[b+1u]!=0u);
     }
     float stored_alpha = native_alpha_fail_depth && native_color_mode == 1u ? 1.0 : float(result_value.a)/255.0;
     return Shaded(vec4(vec3(result_value.rgb)/255.0, stored_alpha), keep_depth);

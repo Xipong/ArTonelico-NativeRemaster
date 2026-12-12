@@ -303,10 +303,10 @@ void sorted_effect_pixels() {
     }
     need(planes()==reference,"render-owned depth order changed RGBA, raw Z or Vulkan depth");
 }
-void offscreen_surface() {
+void offscreen_surface(bool full_rgb=false) {
     reset();
     namespace target=at1::surface_resources;
-    auto lease=target::create(0x179ba8,1,{32,16,resources::ColorFormat::rgba5551,
+    auto lease=target::create(0x179ba8,1,{32,16,full_rgb ? resources::ColorFormat::rgb8_alpha1 : resources::ColorFormat::rgba5551,
         resources::DepthFormat::unsigned32});
     const target::Turn turn{lease,3,{0,0,32,16},{true,0,0},true,false};
     ps2::renderer::render_surface(turn);
@@ -314,7 +314,7 @@ void offscreen_surface() {
     ps2::screen_source::Draw fill;
     fill.count=2;fill.material.contexts[0].fields=source::WorldMaterialContext::test;
     fill.material.contexts[0].test_value=0x30000;
-    constexpr U color=0x80785028u;
+    const U color=full_rgb ? 0x807b552fu : 0x80785028u;
     for(auto &v:fill.vertices){v.rgba=color;v.q=1.f;}
     fill.vertices[0].x=(2048-16)*16;fill.vertices[0].y=(2048-8)*16;
     fill.vertices[1].x=(2048+16)*16;fill.vertices[1].y=(2048+8)*16;
@@ -389,7 +389,7 @@ void offscreen_surface() {
     // changes the resulting rings.
     auto other=target::create(0x179ba9,1,lease->spec);
     ps2::renderer::render_surface({other,3,turn.viewport,turn.clear,true,false});
-    constexpr U other_color=0x8038a0d8u;
+    const U other_color=full_rgb ? 0x803da3dfu : 0x8038a0d8u;
     for(auto &v:fill.vertices)v.rgba=other_color;
     ps2::renderer::render_screen(fill);
     ps2::renderer::g_state=material;
@@ -486,7 +486,7 @@ void offscreen_surface() {
     partial.texture=composite.texture;partial.lease=lease;
     strip::save(7,std::move(partial));
     ps2::renderer::render_surface(turn);
-    constexpr U second=0x8030b868u;
+    const U second=full_rgb ? 0x8035bf6du : 0x8030b868u;
     for(auto &v:fill.vertices)v.rgba=second;
     ps2::renderer::render_screen(fill);
     target::retire(lease->object);
@@ -513,6 +513,89 @@ void offscreen_surface() {
     composite.vertices[1].x=(resume_x+32)*16;composite.vertices[1].y=(resume_y+16)*16;
     ps2::renderer::render_screen(composite);
     rectangle(pixels(),std::vector<U>(32*16,second),resume_x,resume_y,32,16);
+}
+
+// Real render-owner regression, not a byte-array substitute for rasterization.
+// Exercise the same physical chart at the default and fractional density.
+void offscreen_full_rgb_gradient() {
+    namespace target=at1::surface_resources;
+    using C=source::WorldMaterialContext;
+    constexpr U sw=256,sh=16;
+    for(U percent:{100u,125u}) {
+        reset();
+        flush_until(PresentationClock::time_point::max());wait_idle();
+        native_scene_extent(width*percent/100,height*percent/100,width,height,false);
+        const auto lease=target::create(0x179ba800ull+percent,1,
+            {sw,sh,resources::ColorFormat::rgb8_alpha1,resources::DepthFormat::unsigned32});
+        ps2::renderer::render_surface({lease,3,{0,0,sw,sh},{true,0,0},true,false});
+        ps2::screen_source::Draw fill;
+        fill.count=2;fill.material.contexts[0].fields=C::test;
+        fill.material.contexts[0].test_value=0x30000;
+        const auto rect=[&](U x,U y,U w,U h,U rgba) {
+            for(auto &v:fill.vertices){v.rgba=rgba;v.q=1.f;}
+            fill.vertices[0].x=(2048-sw/2+x)*16;
+            fill.vertices[1].x=(2048-sw/2+x+w)*16;
+            fill.vertices[0].y=(2048-sh/2+y)*16;
+            fill.vertices[1].y=(2048-sh/2+y+h)*16;
+            ps2::renderer::render_screen(fill);
+        };
+        for(U x=0;x<sw;++x)rect(x,0,1,sh,0x80000000u|x*0x010101u);
+        fill.blend=true;
+        auto &ctx=fill.material.contexts[0];
+        ctx.fields|=C::blend;
+        constexpr U equations[]{0x44u,0x48u,0x42u};
+        for(U i=0;i<3;++i) {
+            ctx.blend_value=equations[i]; // source-over, additive, reverse subtract
+            rect(0,(i+1)*4,sw,4,0x40030303u);
+        }
+        const auto value=[](U x,U band) -> U {
+            switch(band) {
+            case 0:return x;
+            case 1:return (x+3)/2;
+            case 2:return std::min(255u,x+1);
+            default:return x>=2 ? x-2 : 0u;
+            }
+        };
+        const auto get=[&](std::uint64_t id,U w,U h) {
+            flush_until(PresentationClock::time_point::max());wait_idle();
+            const auto view=hw::scene_read_color(id);
+            std::vector<U> rgba;
+            need(view && view.width==w && view.height==h &&
+                 read_native_surface_pixels(view.color,w,h,At1VkTextureAspect_All,rgba),
+                 "fractional native RGB surface unavailable");
+            return rgba;
+        };
+        const U pw=sw*percent/100,ph=sh*percent/100;
+        const auto native=get(lease->color.value,pw,ph);
+        const auto center=[&](U n){return (2*n+1)*percent/200;};
+        for(U band=0;band<4;++band)for(U x=0;x<sw;++x)
+            equal(native[std::size_t(center(band*4+1))*pw+center(x)],
+                  (band==0 ? 0x80000000u : 0u)|value(x,band)*0x010101u,
+                  "native RGB write/blend or one-bit alpha changed");
+        // Distinct TA0/TA1 and AEM make it observable if the native surface
+        // accidentally bypasses the author's packed-alpha sampler policy.
+        ps2::renderer::g_state=material;
+        ps2::renderer::g_state.texa=0xbe00008031ull;
+        ps2::screen_source::Draw composite;
+        composite.count=2;composite.textured=true;composite.surface_lease=lease;
+        for(auto &v:composite.vertices){v.rgba=0x80808080u;v.q=1.f;}
+        composite.vertices[0].x=32*16;composite.vertices[1].x=(32+sw)*16;
+        composite.vertices[1].u=sw*16;composite.vertices[1].v=sh*16;
+        for(U i=0;i<2;++i) {
+            composite.texture={tex0(i ? PSMCT16S : PSMCT16,8,4),{},{},lease->color.value};
+            const U y=32+24*i;
+            composite.vertices[0].y=y*16;composite.vertices[1].y=(y+sh)*16;
+            ps2::renderer::render_screen(composite);
+        }
+        const U dw=width*percent/100,dh=height*percent/100;
+        const auto got=get(surfaces->colors[1].value,dw,dh);
+        for(U i=0;i<2;++i)for(U band=0;band<4;++band)for(U x=0;x<sw;++x) {
+            const U v=value(x,band),a=band==0 ? 0xbeu : (v&248u) ? 0x31u : 0u;
+            equal(got[std::size_t(center(32+24*i+band*4+1))*dw+center(32+x)],
+                  (a<<24)|v*0x010101u,"native CT16/16S sample lost RGB or TEXA/AEM");
+        }
+        std::printf("PASS full native RGB gradient, blends, TEXA and CT16/16S at %u%%\n",percent);
+    }
 }
 
 void formats() {
@@ -762,7 +845,7 @@ int main(int argc,char **argv) {
         else need(init(nullptr),"headless native GPU initialization failed");
         if(name=="queued-ui")queued_ui_sampling();
         else if(name=="sorted-effect")sorted_effect_pixels();
-        else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
+        else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen"){offscreen_surface();offscreen_surface(true);offscreen_full_rgb_gradient();}else if(name=="formats")formats();else if(name=="palettes")palettes();
         else if(name=="lifetime")lifetime();else if(name=="palette-lifetime")palette_lifetime();
         else if(name=="surfaces")surface_materials();
         else if(name=="pabe")pabe_material_pixels();

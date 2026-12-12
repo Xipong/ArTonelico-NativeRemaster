@@ -8,6 +8,9 @@ namespace ps2::renderer::gpu::hw {
 // Only the first 25 shader words come from the source material. Native
 // charts and per-primitive parameters are appended by the drawing owner.
 inline constexpr unsigned kSceneRasterWords = 25;
+// Native surface layout metadata, not a guest PSM. CT16/16S materials
+// continue to classify and execute with their original PSM.
+inline constexpr unsigned kNativeFullRgb = 0x100u;
 
 // The GPU setup is the source program followed immediately by the draw's
 // sampling chart, depth, composition and optional replacement descriptor.
@@ -26,7 +29,7 @@ static_assert(count==44);
 // its named fields at the CPU boundary and the upload layout contiguous.
 struct SceneRasterState {
     enum Word : unsigned {
-        draw_flags = 0, target_width = 2, color_psm = 3, color_write_mask = 4,
+        draw_flags = 0, full_rgb_target = 1, target_width = 2, color_psm = 3, color_write_mask = 4,
         depth_psm = 6, test_blend_sample_modes = 7, alpha_reference = 8,
         blend_fixed_alpha = 9, scissor_x = 10, scissor_y = 11,
         texture_psm = 14, texture_log2_extent = 15, palette_offset = 16,

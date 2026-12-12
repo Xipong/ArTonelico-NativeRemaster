@@ -926,7 +926,7 @@ void scene_bind_target(const SceneBatch &b,live::LOp **color_init) {
     SC.target().awaiting_source=false;
     SC.target().valid=SC.target().depth=false;
     auto formats=*binding;
-    formats.color_format=b.color_format;
+    formats.color_format=(binding->color_format&kNativeFullRgb) ? binding->color_format : b.color_format;
     formats.depth_format=b.depth_format;
     SC.target().gen=allocate_target(formats,chart,depth_source,b.trace_display_bank ? b.input_source : 0);
     const bool shared_depth=!SC.target().gen->surface_layout.depth;
@@ -968,7 +968,7 @@ void scene_bind_target(const SceneBatch &b,live::LOp **color_init) {
 
 void scene_display_target(const SceneBatch &target) {scene_bind_target(target);}
 
-void scene_clear_offscreen_rgba5551(const SceneBatch &target,std::uint32_t rgba) {
+void scene_clear_offscreen_color(const SceneBatch &target,std::uint32_t rgba) {
     using namespace live;
     if(!SC.on)throw std::runtime_error("Offscreen clear requires the native renderer");
     LOp *initialize=nullptr;
@@ -980,9 +980,9 @@ void scene_clear_offscreen_rgba5551(const SceneBatch &target,std::uint32_t rgba)
     g.surface_layout.color=true;
     g.surface_layout.depth=false;
     auto &clear=initialize ? *initialize : push_op(LOp::Draw,&g);
-    // CT16 stores the high five RGB bits and the GS alpha bit in RGBA8.
-    // The full offscreen viewport covers the native attachment at any density.
-    clear.clear_rgba=rgba&0x80f8f8f8u;
+    // Both layouts retain the authored alpha bit; only the legacy packed
+    // layout discards the low three RGB bits.
+    clear.clear_rgba=rgba&((g.surface_layout.color_format&kNativeFullRgb) ? 0x80ffffffu : 0x80f8f8f8u);
     clear.clear_color=true;
 }
 

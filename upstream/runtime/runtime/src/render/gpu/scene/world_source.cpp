@@ -764,6 +764,7 @@ void scene_world_draw(SceneWorldDraw draw) {
             image->exact_alpha==(draw.replacement.image->format==3 && replacement_requires_exact_alpha(setup)) : !image;
     }();
     const auto surface_projection=surface ? scene_x_projection(surface.x_scale) : 0u;
+    const bool full_rgb_target=bool(SC.target().gen->surface_layout.color_format&kNativeFullRgb);
     const auto same_surface_chart=[&] {
         if (!parameters.material) return false;
         const auto &words=parameters.material->setup;
@@ -780,7 +781,9 @@ void scene_world_draw(SceneWorldDraw draw) {
     // Material geometry reads topology, UV and position rows, never the
     // independently selected skin prefix. Preserve the canonical mesh proof
     // instead of rebuilding these operands for equivalent lazy snapshots.
-    const bool same_material=known_setup && same_image && same_surface_chart && parameters.material->native_image==draw.native_image &&
+    const bool same_material=known_setup && same_image && same_surface_chart &&
+        parameters.material->setup[SceneRasterState::full_rgb_target]==unsigned(full_rgb_target) &&
+        parameters.material->native_image==draw.native_image &&
         parameters.material_projection==projection && parameters.material_mip_policy==draw.mip_policy &&
         parameters.material_geometry==mesh->source && parameters.material_atlas_cell==object.atlas_cell &&
         parameters.material_qmap==qmap && parameters.material_authored_chart==authored_chart &&
@@ -790,6 +793,7 @@ void scene_world_draw(SceneWorldDraw draw) {
         look.sloped_depth=true; // source integer Z is evaluated after GPU projection
         std::array<std::uint32_t,kHwSetup> words{};
         std::ranges::copy(material_setup,words.begin());
+        words[SceneRasterState::full_rgb_target]=full_rgb_target;
         words[raster_word::sloped_depth]=1;
         const auto modes=setup[7];
         const auto a=(modes>>12)&3u,b=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;

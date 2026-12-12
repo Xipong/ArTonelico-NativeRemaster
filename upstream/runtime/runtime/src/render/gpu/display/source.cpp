@@ -779,7 +779,7 @@ void publish_target(const hw::SceneSurfaceBinding &target,
     const auto left=unsigned(viewport.left),top=unsigned(viewport.top);
     const auto right=left+viewport.width-1,bottom=top+viewport.height-1;
     setup[Raster::draw_flags]=2048u|(depth_write ? 512u : 0u);
-    setup[Raster::target_width]=target.width;setup[Raster::color_psm]=target.color_format;
+    setup[Raster::target_width]=target.width;setup[Raster::color_psm]=target.color_format&~hw::kNativeFullRgb;
     setup[Raster::depth_psm]=target.depth_format;setup[Raster::test_blend_sample_modes]=1u<<8;
     setup[Raster::scissor_x]=left|(right<<16);setup[Raster::scissor_y]=top|(bottom<<16);setup[Raster::maximum_depth]=65535u;setup[Raster::texture_color_mask]=~0u;
     rectangle.geometry=hw::ScenePrimitive::Rectangle{{float(left),float(top)},{float(viewport.width),float(viewport.height)}};
@@ -789,7 +789,7 @@ void publish_target(const hw::SceneSurfaceBinding &target,
     clear.primitives={&rectangle,value.enabled ? 1u : 0u};
     clear.materials={&material,1};
     clear.width=target.width;clear.height=target.height;
-    clear.color_format=target.color_format;clear.depth_format=target.depth_format;
+    clear.color_format=setup[Raster::color_psm];clear.depth_format=target.depth_format;
     clear.zte=clear.zwrite=depth_write;
     clear.minx=int(left);clear.miny=int(top);clear.maxx=int(right);clear.maxy=int(bottom);
     clear.frame=render_source_frame();clear.input_source=source;
@@ -797,9 +797,9 @@ void publish_target(const hw::SceneSurfaceBinding &target,
     clear.initialize_surfaces=initializing;
     clear.trace_display_bank=trace_bank;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    if(value.enabled && !target.display_chart && !depth_write && target.color_format==PSMCT16 &&
+    if(value.enabled && !target.display_chart && !depth_write && clear.color_format==PSMCT16 &&
        viewport==::at1::display_resources::Viewport{0,0,target.width,target.height}) {
-        hw::scene_clear_offscreen_rgba5551(clear,value.rgba);
+        hw::scene_clear_offscreen_color(clear,value.rgba);
         return;
     }
     {
@@ -843,7 +843,8 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     const auto &r=*turn.resources;
     using C=::at1::display_resources::ColorFormat;
     using D=::at1::display_resources::DepthFormat;
-    const auto color=r.spec.color==C::rgba8 ? PSMCT32 : r.spec.color==C::rgb8 ? PSMCT24 : PSMCT16;
+    const unsigned color=r.spec.color==C::rgb8_alpha1 ? unsigned(PSMCT16)|hw::kNativeFullRgb :
+        r.spec.color==C::rgba8 ? PSMCT32 : r.spec.color==C::rgb8 ? PSMCT24 : PSMCT16;
     const auto depth=r.spec.depth==D::unsigned32 ? PSMZ32 : r.spec.depth==D::unsigned24 ? PSMZ24 : PSMZ16S;
     const hw::SceneSurfaceBinding binding{r.color.value,r.depth.value,color,depth,r.spec.width,r.spec.height,false};
     hw::scene_surface_binding(binding);

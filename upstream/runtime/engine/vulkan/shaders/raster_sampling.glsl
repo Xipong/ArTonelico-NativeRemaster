@@ -442,22 +442,35 @@ uvec4 native_byte_frame_merge(uvec4 value, uvec4 previous, uint mask, uint forma
     return (value&~lanes)|(previous&lanes);
 }
 
-uvec4 native_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format) {
+// Preserve authored high-bit FBMSK and alpha. A fully masked RGB lane
+// retains all eight bits; otherwise its new low bits belong to the incoming color.
+uvec4 native_frame_merge(uvec4 value, uvec4 previous, uint mask, uint format, bool full_rgb) {
     if (format==2u || format==10u) {
         uvec4 masks=uvec4(mask&255u,(mask>>8u)&255u,(mask>>16u)&255u,mask>>24u);
         uint packed_mask=native_pack16(masks);
         uint packed_value=(native_pack16(value)&~packed_mask)|(native_pack16(previous)&packed_mask);
-        return uvec4((packed_value&31u)<<3u,((packed_value>>5u)&31u)<<3u,((packed_value>>10u)&31u)<<3u,((packed_value>>15u)&1u)<<7u);
+        uvec4 result=uvec4((packed_value&31u)<<3u,((packed_value>>5u)&31u)<<3u,((packed_value>>10u)&31u)<<3u,((packed_value>>15u)&1u)<<7u);
+        if (full_rgb) {
+            uvec3 low_mask=uvec3(equal(masks.rgb&uvec3(248u),uvec3(248u)))*7u;
+            result.rgb|=(value.rgb&(uvec3(7u)&~low_mask))|(previous.rgb&low_mask);
+        }
+        return result;
     }
     return native_byte_frame_merge(value,previous,mask,format);
 }
 
 vec4 native_surface_pixel(Tex tex, uint b, ivec2 pixel) {
     uvec4 value=uvec4(roundEven(texelFetch(src_tex,pixel,int(0))*255.0));
-    uint format=setups[b+31u]&15u;
+    uint storage=setups[b+31u];
+    uint format=storage&15u;
     uint raw=value.r|(value.g<<8u)|(value.b<<16u)|(value.a<<24u);
     if (format==2u || format==10u) { raw=native_pack16(value); }
-    return unpack(convert(tex,raw));
+    vec4 decoded=unpack(convert(tex,raw));
+    // Apply the original TA0/TA1 and AEM decision before filtering without
+    // discarding native RGB precision on a rendered surface read.
+    if ((storage&0x100u)!=0u && (tex.tpsm==2u || tex.tpsm==10u))
+        decoded.rgb=vec3(value.rgb); // unpack() and filtering use byte values.
+    return decoded;
 }
 
 vec4 native_surface_tap(Tex tex, uint b, vec2 uv) {
