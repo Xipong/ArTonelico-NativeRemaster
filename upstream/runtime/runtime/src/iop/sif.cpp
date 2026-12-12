@@ -116,7 +116,6 @@ struct Server {
 
 struct Request {
     Call call;
-    std::uint32_t size;
     std::vector<std::uint8_t> data;
 };
 
@@ -155,9 +154,6 @@ std::deque<std::vector<std::uint8_t>> g_outgoing;
 // 0x80000000 in the tag's count word): the EE's channel 5 stops after that transfer and raises its interrupt (CIS5), the same as for
 // every command packet, which sceSifSendCmd sends with INT_O. ERT, SPR, BSN and TAG only mean something on the EE side.
 constexpr std::uint32_t kSifDmaIntO = 0x4u;
-// Guest endpoints live only in g_guest_servers. A SID selects the first
-// remaining endpoint in registration order. A copied "active" Server would
-// outlive its removal and direct new binds to a retired address.
 // Guest registration can retire a boot endpoint. Keep its callback available
 // for a checkpoint taken before that registration, including a failed load's rollback.
 struct HostEndpoint {
@@ -169,8 +165,9 @@ HostEndpoint *active_host(std::uint32_t id) {
     auto it = g_hle_servers.find(id);
     return it != g_hle_servers.end() && it->second.active ? &it->second : nullptr;
 }
-std::map<std::uint32_t, Server> g_guest_servers;
-std::map<std::uint32_t, std::vector<std::uint32_t>> g_server_order;
+// Only the movie service remains guest-owned in normal play. Store each
+// endpoint once, in the order that selects the first live binding per SID.
+std::vector<Server> g_guest_servers;
 std::map<std::uint32_t, PendingBind> g_binds;
 std::map<std::uint32_t, Call> g_held_calls;
 std::deque<Call> g_hle_replies;
@@ -385,29 +382,30 @@ void deliver_request(std::uint32_t queue) {
 }
 
 const Server *first_guest_server(std::uint32_t sid) {
-    const auto order = g_server_order.find(sid);
-    if (order != g_server_order.end()) {
-        for (const std::uint32_t sd : order->second) {
-            const auto server = g_guest_servers.find(sd);
-            if (server != g_guest_servers.end() && server->second.sid == sid) return &server->second;
-        }
-    }
-    return nullptr;
+    const auto it = std::ranges::find(g_guest_servers, sid, &Server::sid);
+    return it == g_guest_servers.end() ? nullptr : &*it;
 }
 
-void remove_endpoint(std::uint32_t sd) {
-    auto entry = g_guest_servers.extract(sd);
-    if (!entry) return;
-    if (auto it = g_server_order.find(entry.mapped().sid); it != g_server_order.end()) {
-        std::erase(it->second, sd);
-        if (it->second.empty()) g_server_order.erase(it);
+auto endpoint_at(std::uint32_t sd) {
+    return std::ranges::find(g_guest_servers, sd, &Server::sd);
+}
+
+void register_endpoint(const Server &server) {
+    const auto prev = endpoint_at(server.sd);
+    if (prev != g_guest_servers.end()) {
+        if (prev->sid == server.sid) {
+            *prev = server;
+            return;
+        }
+        g_guest_servers.erase(prev);
     }
+    g_guest_servers.push_back(server);
 }
 
 // The server id behind a call's endpoint: a module's own server has the address of its struct as endpoint, a built-in one sid ^ kServerXor
 // (0x2CACACAF is 0x80000003, the IOP heap). 0 when no server of ours has it. A log that shows the endpoint only has to be decoded by hand.
 std::uint32_t server_id_of_endpoint(std::uint32_t endpoint) {
-    if (const auto guest = g_guest_servers.find(endpoint); guest != g_guest_servers.end()) return guest->second.sid;
+    if (const auto guest = endpoint_at(endpoint); guest != g_guest_servers.end()) return guest->sid;
     if (active_host(endpoint ^ kServerXor)) return endpoint ^ kServerXor;
     return 0;
 }
@@ -443,7 +441,7 @@ void bind(const Bind &packet) {
 }
 
 void call(const Call &c) {
-    const auto guest = g_guest_servers.find(c.server_data);
+    const auto guest = endpoint_at(c.server_data);
     if (guest == g_guest_servers.end()) {
         const std::uint32_t sid = c.server_data ^ kServerXor;
         auto *host = active_host(sid);
@@ -463,8 +461,8 @@ void call(const Call &c) {
         }
         return;
     }
-    const Server &s = guest->second;
-    Request request{c, c.send_size, {}};
+    const Server &s = *guest;
+    Request request{c, {}};
     if (s.buf) {
         if (c.send_size > std::numeric_limits<std::uint32_t>::max() - 15u) {
             std::fprintf(stderr, "[sif] reject RPC fn %u: send size 0x%08X overflows alignment\n", c.rpc_number, c.send_size);
@@ -496,8 +494,8 @@ void command(std::uint32_t src) {
         std::uint32_t words[14];
         std::memcpy(words, ee_ptr(src,sizeof words), sizeof words);
         if (h.cid == 0x8000000Au) {
-            const auto endpoint = g_guest_servers.find(words[13]);
-            const std::uint32_t iop_buffer = endpoint == g_guest_servers.end() ? 0u : endpoint->second.buf;
+            const auto endpoint = endpoint_at(words[13]);
+            const std::uint32_t iop_buffer = endpoint == g_guest_servers.end() ? 0u : endpoint->buf;
             const bool guest_buffer = iop_buffer != 0;
             const std::uint32_t sid = server_id_of_endpoint(words[13]);
             char server[32] = "unknown server";
@@ -667,13 +665,13 @@ using iop::kernel::fixed_result;
 // Copy the request into the server buffer and return through the RPC completion stub.
 void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request) {
     const std::uint32_t server = request.call.server_data;
-    const auto endpoint = g_guest_servers.find(server);
+    const auto endpoint = endpoint_at(server);
     if (endpoint == g_guest_servers.end()) {
         std::fprintf(stderr, "[sif] queued call %u lost endpoint 0x%08X\n", request.call.rpc_number, server);
         reply_call(request.call);
         return;
     }
-    const Server &s = endpoint->second;
+    const Server &s = *endpoint;
     if (s.buf && !request.data.empty()) {
         iop::watch_copy("RPC data", s.buf, 0, static_cast<std::uint32_t>(request.data.size()), 0);
         iop::put_ram("RPC data", s.buf, request.data.data(), request.data.size());
@@ -682,7 +680,7 @@ void start_request(iop::Cpu &c, iop::kernel::Thread &t, const Request &request) 
     g_held_calls[server] = request.call;
     c.r[4] = request.call.rpc_number;
     c.r[5] = s.buf;
-    c.r[6] = request.size;
+    c.r[6] = request.call.send_size;
     c.r[31] = g_finish_stub;
     c.pc = s.func;
     c.npc = c.pc + 4;
@@ -881,14 +879,7 @@ void install_iop_side() {
     });
     def("sifcmd", 17, "sceSifRegisterRpc", [](iop::Cpu &c) {
         const std::uint32_t sd = arg(c, 0), id = arg(c, 1);
-        Server s;
-        s.sd = sd;
-        s.sid = id;
-        s.func = arg(c, 2);
-        s.buf = arg(c, 3);
-        s.cfunc = arg(c, 4);
-        s.cbuf = arg(c, 5);
-        s.queue = arg(c, 6);
+        const Server s{sd, id, arg(c, 2), arg(c, 3), arg(c, 4), arg(c, 5), arg(c, 6)};
         // PS2SDK's SifRpcServerData_t is 68 bytes. Its trailing fields are
         // rid (+52), link (+56), next (+60), and base (+64).
         iop::write32(sd + 56, 0);
@@ -913,11 +904,7 @@ void install_iop_side() {
                 tail = next;
             }
         }
-        if (auto prev = g_guest_servers.find(sd); prev != g_guest_servers.end() && prev->second.sid != id)
-            remove_endpoint(sd);
-        g_guest_servers[sd] = s;
-        auto &registered = g_server_order[id];
-        if (std::find(registered.begin(), registered.end(), sd) == registered.end()) registered.push_back(sd);
+        register_endpoint(s);
         if (auto *host = active_host(id)) host->active = false;
         if (iop::kernel::g_trace_modules) std::fprintf(stderr, "[sif] server 0x%08X registered (func 0x%08X buf 0x%08X)\n", id, s.func, s.buf);
         complete_pending_bind(id);
@@ -949,7 +936,7 @@ void install_iop_side() {
         c.r[2] = 0;
     });
     def("sifcmd", 24, "sceSifRemoveRpc", [](iop::Cpu &c) {
-        remove_endpoint(arg(c, 0));
+        if (auto it = endpoint_at(arg(c, 0)); it != g_guest_servers.end()) g_guest_servers.erase(it);
         c.r[2] = 0;
     });
     def("sifcmd", 25, "sceSifRemoveRpcQueue", [](iop::Cpu &c) { g_queue_threads.erase(arg(c, 0)); c.r[2] = 0; });
@@ -1128,7 +1115,6 @@ void reset() {
     g_outgoing.clear();
     g_hle_servers.clear();
     g_guest_servers.clear();
-    g_server_order.clear();
     g_binds.clear();
     g_iop_binds.clear();
     g_held_calls.clear();
@@ -1229,8 +1215,8 @@ void dump() {
         if (!list.empty()) std::fprintf(stderr, "[sif] queue 0x%08X has %zu requests\n", queue, list.size());
     for (const auto &[id, b] : g_binds) std::fprintf(stderr, "[sif] bind to 0x%08X is waiting\n", id);
     std::fprintf(stderr, "[sif] %zu packets wait for the EE (processed %d)\n", g_outgoing.size(), g_processed ? 1 : 0);
-    for (const auto &[sd, server] : g_guest_servers)
-        std::fprintf(stderr, "[sif] RPC server 0x%08X endpoint 0x%08X function 0x%08X\n", server.sid, sd, server.func);
+    for (const auto &server : g_guest_servers)
+        std::fprintf(stderr, "[sif] RPC server 0x%08X endpoint 0x%08X function 0x%08X\n", server.sid, server.sd, server.func);
 }
 
 void complete_call(std::uint32_t id) {
@@ -1266,16 +1252,17 @@ void state(ps2::state::Stream &s) {
         if (saved_id != id) throw std::runtime_error("HLE RPC server mismatch");
         s.pod(host.active);
     }
-    s.keyed_map(g_guest_servers, [&s](std::uint32_t sd, Server &server) {
-        if (s.loading()) server.sd = sd;
-        s.fields(server.sid, server.func, server.buf, server.queue, server.cfunc, server.cbuf);
-    });
-    s.map(g_server_order, [&s](std::vector<std::uint32_t> &order) { s.vec(order); });
+    s.vec(g_guest_servers);
+    if (s.loading()) {
+        std::set<std::uint32_t> endpoints;
+        for (const auto &server : g_guest_servers)
+            if (!endpoints.insert(server.sd).second) throw std::runtime_error("duplicate SIF endpoint");
+    }
     s.map(g_binds);
     s.map(g_held_calls);
     s.map(g_requests, [&s](std::deque<Request> &queue) {
         s.deque(queue, [&s](Request &r) {
-            s.fields(r.call, r.size);
+            s.pod(r.call);
             s.vec(r.data);
         });
     });

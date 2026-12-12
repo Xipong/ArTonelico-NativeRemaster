@@ -32,9 +32,9 @@ int main() {
     // Restore both kinds of endpoint and the original pending deadlines.
     using namespace ps2::sif;
     g_hle_servers[17]={[](auto...){return true;}};
-    auto &guest=g_guest_servers[123];
-    guest.sd=123;guest.sid=19;guest.buf=77;
-    g_server_order[19]={123};
+    register_endpoint({123,19,0,66});
+    register_endpoint({321,19,0,88});
+    register_endpoint({123,19,0,77}); // retain priority on an in-place update
     g_iop_binds[42]={19,567,true};
     g_boot_end=80;g_ee_dma_done=90;
     constexpr auto client=0x100u, result=0x800u, pool=0x1000u;
@@ -49,7 +49,7 @@ int main() {
     sif::state(saved);
     active_host(17)->active=false;
     assert(!active_host(17));
-    g_guest_servers.clear();g_server_order.clear();g_iop_binds.clear();
+    g_guest_servers.clear();g_iop_binds.clear();
     g_boot_end=g_ee_dma_done=0;
     g_packets={};
     state::Reader restored(saved.out.data(),saved.out.size());
@@ -58,6 +58,10 @@ int main() {
     assert(active_host(17) && active_host(17)->invoke(0,0,0,0,0));
     const auto *endpoint=first_guest_server(19);
     assert(endpoint && endpoint->sd==123 && endpoint->buf==77);
+    register_endpoint({123,20,0,99});
+    assert(first_guest_server(19)->sd==321 && first_guest_server(20)->buf==99);
+    register_endpoint({123,19,0,77});
+    assert(!first_guest_server(20) && first_guest_server(19)->sd==321);
     assert(g_iop_binds.at(42).deadline==567 && g_iop_binds.at(42).reported);
     assert(g_boot_end==80 && g_ee_dma_done==90);
 
