@@ -22,16 +22,15 @@ struct Evaluation {
     Matrix view{}, projection{}, world_to_screen{};
 };
 
-inline Matrix multiply(const Matrix &a, const Matrix &b) noexcept {
-    Matrix result{};
-    for (unsigned column=0;column!=4;++column)
-        for (unsigned row=0;row!=4;++row) {
-            float v=a[0][row]*b[column][0];
-            v=v+a[1][row]*b[column][1];
-            v=v+a[2][row]*b[column][2];
-            result[column][row]=v+a[3][row]*b[column][3];
-        }
+inline Vector multiply_column(const Matrix &m,const Vector &p) noexcept {
+    Vector result;
+    for(unsigned row=0;row<4;++row)
+        result[row]=m[0][row]*p[0]+m[1][row]*p[1]+m[2][row]*p[2]+m[3][row]*p[3];
     return result;
+}
+
+inline Matrix multiply(const Matrix &a, const Matrix &b) noexcept {
+    return {multiply_column(a,b[0]),multiply_column(a,b[1]),multiply_column(a,b[2]),multiply_column(a,b[3])};
 }
 
 inline Matrix view_from_pose(const Basis &axes, const Vector &eye, const Vector &bias) noexcept {

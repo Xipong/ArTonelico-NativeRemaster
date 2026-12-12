@@ -123,7 +123,7 @@ void curves() {
 void cubic_publication_without_reader_join() {
     // Suspend the first builder after observing an unprepared interval.
     // EE must publish the same value before the graphics owner resumes.
-    CubicIntervalCache cache(2);
+    ps2::scene_source::DeferredResult<Vector[]> cache[2];
     std::latch computing(1),resume(1);
     const Vector *graphics=nullptr;
     const auto build=[] {
@@ -132,22 +132,22 @@ void cubic_publication_without_reader_join() {
         return value;
     };
     std::thread render([&] {
-        graphics=cache.get(0,[&] {
+        graphics=cache[0].acquire([&] {
             computing.count_down();
             resume.wait();
             return build();
         });
     });
     computing.wait();
-    const auto *ee=cache.get(0,build);
+    const auto *ee=cache[0].acquire(build);
     resume.count_down();
     render.join();
     if(ee!=graphics || ee[0]!=Vector{1,2,3,4})
         throw std::runtime_error("competing cubic readers did not retain the same immutable interval");
-    const auto *reused=cache.get(0,[]()->std::unique_ptr<Vector[]> {
+    const auto *reused=cache[0].acquire([]()->std::unique_ptr<Vector[]> {
         throw std::runtime_error("published interval rebuilt");
     });
-    if(reused!=ee || cache.get(1,build)==ee)
+    if(reused!=ee || cache[1].acquire(build)==ee)
         throw std::runtime_error("cubic cache did not keep separate interval ownership");
 
     for(const auto mode:{Interpolation::hermite,Interpolation::bezier}) {
@@ -192,7 +192,7 @@ void sparse_visual_channel_ownership() {
         throw std::runtime_error("unchanged source prepared dense visual ownership");
 
     auto change=channels.rows[17].local;
-    change.translation[0]+=11;change.scale[0]+=3;
+    change.translation[0]+=11;change.scale[0]+=3;change.euler[2]=.5f;
     channels.replace(17,change);
     change=channels.rows[count-1].local;
     change.translation[1]-=5;
@@ -227,18 +227,15 @@ void sparse_visual_channel_ownership() {
         std::nullopt,previous,begin,{},std::move(sparse));
 
     // The queued immutable pose must survive the next Anime callback.
-    for(auto joint=channels.first_edit;joint!=~0u;joint=channels.rows[joint].next_edit) {
-        auto local=channels.rows[joint].local;
-        const auto &anime=channels.clip_sample[joint];
-        const auto &keyed=clip->keyed_channels(joint);
-        if(keyed[0])local.translation=anime.translation;
-        if(keyed[1])local.euler=anime.euler;
-        if(keyed[2])local.scale=anime.scale;
-        channels.apply_animation(joint,local);
-    }
+    for(auto joint=channels.first_edit;joint!=~0u;joint=channels.rows[joint].next_edit)
+        channels.apply_animation(joint,*clip);
     channels.first_edit=~0u;channels.clip_sample_revision=channels.revision;
     if(channels.visual_ownership().size()!=0)
         throw std::runtime_error("next Anime callback left a stale visual owner");
+    if(channels.rows[6].local.euler[2]!=.75f || channels.rows[17].local.euler[2]!=.5f ||
+       channels.rows[17].local.translation!=channels.clip_sample[17].translation ||
+       channels.rows[17].local.scale!=channels.clip_sample[17].scale)
+        throw std::runtime_error("repeated Anime frame overwrote script edits or missed keyed channels");
 
     // An untouched non-reflexive floating key still has the same owner as
     // under the original full comparison (NaN != NaN). The source need not

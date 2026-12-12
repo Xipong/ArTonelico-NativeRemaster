@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -14,21 +15,26 @@ namespace ps2::scene_source {
 // A reader never waits for a writer of derived immutable data. If a reader
 // pauses before publication, another may finish and publish the same result.
 template<class T> class DeferredResult {
-    mutable std::atomic<const T *> result_{};
-    static_assert(std::atomic<const T *>::is_always_lock_free);
+    using Pointer=const std::remove_extent_t<T> *;
+    mutable std::atomic<Pointer> result_{};
+    static_assert(std::atomic<Pointer>::is_always_lock_free);
 public:
     DeferredResult()=default;
     DeferredResult(const DeferredResult&)=delete;
     DeferredResult &operator=(const DeferredResult&)=delete;
-    ~DeferredResult() {delete result_.load(std::memory_order_relaxed);}
-    const T *ready() const noexcept {return result_.load(std::memory_order_acquire);}
-    template<class Build> const T &get(Build build) const {
-        if(const auto *known=ready())return *known;
-        auto next=std::make_unique<const T>(build());
-        const T *expected=nullptr;
+    ~DeferredResult() {std::default_delete<const T>{}(result_.load(std::memory_order_relaxed));}
+    Pointer ready() const noexcept {return result_.load(std::memory_order_acquire);}
+    // Keep an array or an already allocated result in its original allocation.
+    template<class Build> Pointer acquire(Build build) const {
+        if(const auto *known=ready())return known;
+        std::unique_ptr<const T> next=build();
+        Pointer expected=nullptr;
         if(result_.compare_exchange_strong(expected,next.get(),std::memory_order_acq_rel,std::memory_order_acquire))
-            return *next.release();
-        return *expected;
+            return next.release();
+        return expected;
+    }
+    template<class Build> const T &get(Build build) const {
+        return *acquire([&] {return std::make_unique<const T>(build());});
     }
 };
 
