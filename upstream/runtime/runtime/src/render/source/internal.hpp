@@ -16,6 +16,8 @@
 #include <optional>
 #include <span>
 
+namespace ps2::at1_geometry { class WorldBatchLease; }
+
 namespace ps2::renderer {
 extern std::uint64_t g_render_frame;
 void serve_state();
@@ -76,6 +78,10 @@ void bind_field_placement_texture(const scene_source::WorldDraw &, bool);
 void bind_world(const scene_source::WorldDraw &,bool raster);
 void draw_world(scene_source::WorldDraw &&, bool raster = true, const scene_source::Camera *camera = nullptr,
                 std::optional<std::uint64_t> frame = {}, std::shared_ptr<const scene_source::VisualWorldState> visual = {});
+
+void draw_retained_world(const at1_geometry::WorldBatchLease &,std::size_t row,
+                         const scene_source::Camera &,std::uint64_t frame,
+                         std::shared_ptr<const scene_source::VisualWorldState>);
 
 bool valid_native_display(const ::at1::display_resources::Turn &);
 bool submit_native_display(const ::at1::display_resources::Turn &);

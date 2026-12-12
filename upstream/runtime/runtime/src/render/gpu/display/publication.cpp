@@ -24,7 +24,7 @@ void stage_visual_publication() {
     if (!prepared_source || !prepared_source->layout) return;
     auto &source=*prepared_source;
     source.visual=hw::take_visual_scene(source.picture.frame,std::exchange(source.layout,0),
-                                       source.picture.publication.time_ns);
+                                       source.picture.publication.time_ns,source.authored_only);
 }
 
 bool scene_audit_includes(std::uint64_t frame) {
@@ -148,6 +148,7 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
 void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::Frame publication,
                     int aspect_override,::at1::camera::AspectRatio next_scene_aspect,
                     const visual_state::CameraFrame &cameras) {
+    next.authored_only=src.authored_only;
     auto &picture=next.picture;
     const auto frame=std::uint64_t(publication.token);
     const auto source=native_pointer_source(publication.epoch,publication.token);

@@ -1363,7 +1363,7 @@ Delivery draw_component(Input &ring,unsigned marker,SourceDeadline deadline) {
         return batch(item,draws.size(),[&](auto i) {
             // Retained rows are immutable. Fork just the row that will be
             // patched with this sample's camera and inherited bindings.
-            if(raster)draw_world(scene_source::WorldDraw(*draws[i]),true,&item.camera,item.frame,visual);
+            if(raster)draw_retained_world(*item.batch,i,item.camera,item.frame,visual);
             else bind_world(*draws[i],false);
         });
     });

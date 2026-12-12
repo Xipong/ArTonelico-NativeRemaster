@@ -141,15 +141,18 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
     if(!value.model) {
         const auto inputs=value.sample().model();
         const auto *program=inputs.program;
-        // HiP publishes one immutable coefficient block per section. The
-        // sampled pose can differ for every mesh, but only the camera product
-        // and gloss eye vary in this block without skin, joint or UV inputs.
-        const bool shared=!program->uv && !program->joint && !program->skin && !inputs.normal && !inputs.skin;
+        // A full-rate map section publishes many rigid meshes from the same
+        // joint. Compare their resolved normal instead of expanding identical
+        // coefficients; other scenes and physical readers keep their route.
+        const bool exact_map=!physical && scene.authored_frame_ns.has_value();
+        const bool shared=!program->uv && !program->skin && !inputs.skin &&
+            (exact_map || (!program->joint && !inputs.normal));
         const bool transient=&value==&work.transient;
         const auto *last=work.last_model;
         // A retained observation must never borrow the overwriteable suffix.
         if(shared && work.last_program==program && (transient || last!=&work.transient_model) &&
            equal_raster_bytes(last->camera,inputs.camera ? work.model_camera.get(*inputs.camera) : program->camera) &&
+           (!exact_map || equal_raster_bytes(last->normal,inputs.normal ? *inputs.normal : program->normal_matrix())) &&
            equal_raster_bytes(last->eye,inputs.camera && (program->program==3 || program->program==4) ?
                 inputs.camera->eye : program->eye)) {
             value.model=last;
@@ -286,6 +289,15 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
 #ifdef _WIN32
     if(at1_input_response::enabled())return {};
 #endif
+    // A repeat at the exact authored endpoint has no live memberships,
+    // cameras or resource history to re-evaluate. paint_for proved the
+    // tape's write generation; reusable excludes external draw operands.
+    if(!physical && this==old && authored_frame_ns==time && paint->time==time && geometry_current && !source_raster) {
+        if(scene_trace::observing())
+            scene_trace::graphics(scene_trace::Stage::reuse,
+                {scene_trace::ns(time),scene_trace::ns(paint->time),picture,old->picture,target.generation(),paint->sample.content});
+        return paint->sample;
+    }
     // Compare the ordered action stream. For raw draws the previous scene
     // lease keeps the vertex/setup bytes and decoded texture generation live.
     const bool shared_geometry=geometry_current && old->geometry_current && geometry && geometry==old->geometry;

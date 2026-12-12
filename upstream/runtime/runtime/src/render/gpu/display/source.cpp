@@ -674,12 +674,12 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &context) 
     return hw::scene_room_viewport(context.native_color,context.native_depth,context.native_width,context.native_height);
 }
 
-void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw object,const scene_source::Camera *camera,
+static void emit_world_geometry(const MaterialState &state,scene_source::WorldDraw &&object,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     hw::SceneWorldDraw draw{std::move(object)};
     const auto &source=draw.object;
-    if (!initialized || !scene_source::valid(source,camera))
+    if (!initialized)
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
     flush_all();
@@ -736,6 +736,21 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     hw::scene_world_draw(std::move(draw));
 
+}
+
+void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw &&draw,const scene_source::Camera *camera,
+                         std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
+                         const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
+    if (!scene_source::valid(draw,camera)) throw std::logic_error("invalid persistent scene submission");
+    emit_world_geometry(state,std::move(draw),camera,frame,actor,room,texture_surface);
+}
+
+void draw_retained_world_geometry(const MaterialState &state,scene_source::WorldDraw &&draw,
+                                  const scene_source::Camera &camera,std::uint64_t frame,std::uint64_t texture_surface) {
+    // The ordered render command can replace textures or resolve a joint,
+    // but just the original row/camera proof is needed for draw admission.
+    assert(scene_source::valid(draw,&camera));
+    emit_world_geometry(state,std::move(draw),&camera,frame,nullptr,nullptr,texture_surface);
 }
 
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {

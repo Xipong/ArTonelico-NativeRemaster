@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_frame_finish_source.hpp"
+#include "at1_world_map_timing.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
@@ -180,6 +181,14 @@ inline void increment_campaign() noexcept {
     if(clock.campaign_ticks<max_ticks)++clock.campaign_ticks;
 }
 
+inline void account_campaign_picture(const Finish &current) noexcept {
+    // Map pictures now close every field, but preserve the duration of a
+    // campaign tick. No extra snapshot state: the VBlank number is saved.
+    const bool map_picture=current.display==world_map_timing::graphics
+        && current.invocation.return_pc==0x13cd58u && world_map_timing::active();
+    if(!map_picture || (clock.edge&1u)==0)increment_campaign();
+}
+
 inline void campaign(Cpu &c,unsigned pc) {
     frame_finish_source::authenticate();
     switch(pc) {
@@ -245,8 +254,9 @@ inline void finish(Cpu &c,unsigned pc,unsigned depth) {
         pc=0x106a98;
     }
     if(pc==0x106a98) {
-        increment_campaign();
-        set32(c.r[4],ld32(find_current()->display+72));
+        const auto &current=*find_current();
+        account_campaign_picture(current);
+        set32(c.r[4],ld32(current.display+72));
         c.budget-=13;
         // The game owns movie/resource updates even on an ordinary finish.
         if(!invoke(c,0x1028b8,0x106aa8,depth))return;

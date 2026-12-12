@@ -24,7 +24,7 @@ void visual_roster_bench(unsigned count,unsigned warmup,unsigned samples) {
         return t.tv_sec*1'000'000'000LL+t.tv_nsec;
     };
     const auto run=[&](unsigned sample,bool measure,bool inspect) {
-        LV.visual_roster.clear();
+        LV.clear_visual_roster();
         OwnedScene first,second;
         first.continuity=second.continuity=1;
         for(const auto &object:original)first.actions.emplace_back(object);
@@ -96,6 +96,6 @@ void visual_roster_bench(unsigned count,unsigned warmup,unsigned samples) {
     for(unsigned i=0;i<warmup;++i)run(i,false,false);
     for(unsigned i=0;i<samples;++i)run(i,true,false);
     run(0,false,true);
-    LV.visual_roster.clear();
+    LV.clear_visual_roster();
     std::printf("ROSTER_ACCEPT published=%u retiring=%u action_bytes=%zu\n",count,count/2,sizeof(OwnedScene::Action));
 }

@@ -755,6 +755,7 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         throw std::runtime_error("World target lease allocation failed");
     SC.target().gen->requires_visual_scene=true;
     SC.target().gen->surface_layout.color=access.color; SC.target().gen->surface_layout.depth=access.depth;
+    const auto *adjacent=LV.world_states.last;
     auto &parameters=LV.world_states.admit(instance_key,previous);
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
@@ -908,17 +909,31 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         if (!parameters.material || parameters.material->setup!=words || !same_image ||
             parameters.material->native_image!=draw.native_image || parameters.material->atlas_taps!=atlas_taps ||
             parameters.material->qmap_geometry!=qmap_geometry) {
-            auto material=std::make_shared<WorldMaterial>();
-            material->setup=words; material->look=look;
-            material->authored=raster;
-            material->atlas_taps=atlas_taps;
-            material->qmap_chart=qmap_chart;
-            material->qmap_geometry=qmap_geometry;
-            if (!material->authored.pose_dependent())
-                material->visual_plans.variants[0].material=pc_material::compile(material->authored);
-            material->native_image=draw.native_image;
-            material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
-            parameters.material=std::move(material);
+            // A plain HiP material has no geometry-dependent alpha chart or
+            // mutable surface. Adjacent rows can retain one exact owner instead
+            // of keeping separate decoded setup, image and pipeline templates.
+            // Per-draw alpha/depth proof still selects the physical/visual plan.
+            const auto *adjacent_material=adjacent!=&parameters && adjacent ? adjacent->material.get() : nullptr;
+            if (adjacent_material && object.program && !authored_chart && !qmap && !surface && draw.native_image &&
+                !draw.replacement && !object.atlas_cell && !atlas_taps && !qmap_chart &&
+                !adjacent_material->replacement && !adjacent_material->atlas_taps && !adjacent_material->qmap_chart && !adjacent_material->qmap_geometry &&
+                adjacent_material->native_image==draw.native_image && adjacent_material->setup==words && adjacent_material->look==look &&
+                adjacent_material->look.fused_afail==look.fused_afail && adjacent_material->look.hardware_z==look.hardware_z &&
+                adjacent_material->look.live_exact_depth==look.live_exact_depth && adjacent_material->look.reads_fork_alpha==look.reads_fork_alpha) {
+                parameters.material=adjacent->material;
+            } else {
+                auto material=std::make_shared<WorldMaterial>();
+                material->setup=words; material->look=look;
+                material->authored=raster;
+                material->atlas_taps=atlas_taps;
+                material->qmap_chart=qmap_chart;
+                material->qmap_geometry=qmap_geometry;
+                if (!material->authored.pose_dependent())
+                    material->visual_plans.variants[0].material=pc_material::compile(material->authored);
+                material->native_image=draw.native_image;
+                material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
+                parameters.material=std::move(material);
+            }
         }
         parameters.admission_look=admission;
         parameters.material_setup=material_setup;
@@ -929,14 +944,32 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         parameters.material_projection=projection;
         parameters.static_texture=draw.static_texture;
     }
-    if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
-    auto [instance,pooled]=parameters.instances->acquire(object.resource);
+    const auto id=object.program ? object.program->program : 0u;
+    const bool rigid=object.animation && (id==6 || id==7 || id==9 || id==10) &&
+        !object.program->skin && !object.program->uv && !surface && !draw.room_visibility &&
+        object.space==scene_source::WorldSpace::world && !object.floor_plane_count &&
+        object.panorama_edge==scene_source::PanoramaEdge::none;
+    const auto acquire=[&] {
+        if(rigid) {
+            // These draws already publish a new animated pose lease. Keep
+            // mesh, material and program residency, not a second per-object
+            // owner to recycle the independently retained publication.
+            parameters.instances.reset();
+            return std::pair{std::make_shared<WorldInstance>(),false};
+        }
+        if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
+        return parameters.instances->acquire(object.resource);
+    };
+    auto [instance,pooled]=acquire();
     decltype(instance->skin_prefix) skin_prefix=object.program && object.program->program==5 ?
         mesh->skin_at(*object.geometry) : nullptr;
     // The previous source is still the instance's draw here.
     const auto program=source_world_program(object,parameters.program);
     const auto &program_state=program->state;
-    if(pooled) {
+    // A returned instance may never have reached a sampler (most distant
+    // HiP parts or a superseded scene). There is no proof to invalidate.
+    if(pooled && (instance->preparations.visual.has_readers() ||
+                  (instance->preparations.physical && instance->preparations.physical->has_readers()))) {
         const auto changes=world_publication_changes(*instance,draw,mesh,skin_prefix,parameters.material.get(),
             surface,program_state,scissor);
         // The reference pose binds to its first sampled viewport. A kept

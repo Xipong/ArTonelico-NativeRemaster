@@ -129,7 +129,7 @@ static void hse_chart_events() {
     const auto saved_revision=LV.visual_roster_revision;
     const auto saved_closed=std::exchange(LV.closed_roster_revision,0);
     const auto saved_end=std::exchange(LV.visual_roster_end,std::nullopt);
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     const auto part=[](std::uint64_t instance,std::uint64_t revision,float x,float u,std::uint8_t alpha) {
         auto value=std::make_shared<WorldInstance>();
         value->source.object.instance=instance;value->source.object.lifetime=1;
@@ -195,7 +195,7 @@ static void hse_chart_events() {
              sample.author.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
     }
 
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     auto guest=std::make_shared<WorldInstance>(*new_head);
     guest->source.object.actor_local_revision=0;
     auto label=std::make_shared<HeldCanvasInk>();
@@ -288,7 +288,7 @@ static void hse_chart_events() {
             now.bounds==old.bounds && bool(piece.sample(800))==(i<2),
             "interleaved canvas owners retain independent piece histories");
     }
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    LV.clear_visual_roster();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     physical_world_operands();
     LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
     LV.visual_roster_chart=saved_chart;LV.visual_roster_revision=saved_revision;
@@ -679,6 +679,29 @@ static void retained_sprite_damage_pixels() {
         scene->actions.emplace_back(far);
         return scene;
     };
+    {
+        auto source=with_canvas(15,near);
+        source->continuity=LV.motion_epoch;
+        const auto full=paint(*source,nullptr,false,1);
+        for (auto &action:source->actions)
+            if (auto *canvas=std::get_if<OwnedScene::Canvas>(&action))canvas->events.reset();
+        auto bank=make_gen(width,height,width,height);
+        bank->motion=source;
+        bank->requires_visual_scene=true;
+        LOp seal{};
+        seal.g=bank.get();seal.picture=80;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
+        publish_visual_scene(seal);
+        const auto authored=take_visual_scene(seal.picture,layout,1,true);
+        need(authored && authored->fixed_sample_ns==1 && authored->scene==source &&
+             source->authored_only() && !source->events_published,
+             "an exact authored step retains the fresh tape without rebuilding live events");
+        need(paint(*source,nullptr,false,1)==full,"exact authored selection preserves Screen color and depth");
+        ++seal.picture;
+        publish_visual_scene(seal);
+        const auto repeat=take_visual_scene(seal.picture,layout,2,false);
+        need(repeat && repeat->fixed_sample_ns==1 && repeat->scene==authored->scene,
+             "later selection cannot retime a previously authored tape");
+    }
     {
         auto source=with_canvas(15,near);
         source->continuity=LV.motion_epoch;

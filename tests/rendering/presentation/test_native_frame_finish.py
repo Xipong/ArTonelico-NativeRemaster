@@ -37,6 +37,6 @@ def cadence(tmp_path_factory):
     return build_probe(binary, elf, Path(__file__).with_name('native_frame_finish_cpu.cpp'))
 
 
-@pytest.mark.parametrize('case', ['cadence', 'suspend', 'guards', 'event'])
+@pytest.mark.parametrize('case', ['cadence', 'suspend', 'guards', 'event', 'world-map'])
 def test_native_frame_finish(cadence, case):
     check_case(cadence, case, timeout=60)

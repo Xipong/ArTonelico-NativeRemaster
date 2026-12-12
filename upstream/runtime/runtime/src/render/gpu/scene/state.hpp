@@ -468,7 +468,18 @@ struct SceneWork {
         std::uint64_t seen{};
         std::int64_t resource_since{};
     };
-    std::unordered_map<WorldKey,VisualRosterEntry,WorldHash> visual_roster;
+    using VisualRoster=std::unordered_map<WorldKey,VisualRosterEntry,WorldHash>;
+    VisualRoster visual_roster;
+    // The usual publication visits the preceding roster in order. Checked
+    // hints are not owners and cannot outlive this roster or affect retirement.
+    std::vector<VisualRoster::value_type *> visual_order,visual_order_next;
+    void clear_visual_roster() {
+        visual_order.clear();visual_order_next.clear();visual_roster.clear();
+    }
+    // A competing physical plane does not become valid between adjacent
+    // World writes unless a bank has a new depth publication.
+    std::weak_ptr<SceneDepth> invalidated_depth_owner;
+    void reset_depth_write_proof() {invalidated_depth_owner.reset();}
     struct CanvasRosterEntry {
         OwnedScene::Canvas canvas;
         std::size_t ordinal{};

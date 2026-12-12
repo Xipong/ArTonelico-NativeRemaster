@@ -800,6 +800,9 @@ struct WorldDrawPreparation {
     std::shared_ptr<WorldPreparedNative> prepared_native;
     std::optional<bool> held_local;
     bool pending_source_pose{true};
+    bool has_readers() const noexcept {
+        return !pending_source_pose || uniform || held_local || panorama || source_pc_proof || prepared_native;
+    }
     void republish(unsigned changes=all_inputs);
 };
 struct WorldDrawPreparations {

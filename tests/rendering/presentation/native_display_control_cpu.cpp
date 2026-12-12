@@ -138,7 +138,7 @@ bool select_palette(const scene_source::PaletteSource &palette) {
 }
 std::vector<std::uint64_t> retirements;
 void retire_images(std::span<const std::uint64_t> objects){retirements.insert(retirements.end(),objects.begin(),objects.end());}
-void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw,const scene_source::Camera *camera,
+void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw &&draw,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     ++world_calls;
@@ -163,6 +163,12 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
         actor_draws.push_back(drawn);
     }
 }
+void draw_retained_world_geometry(const MaterialState &state,scene_source::WorldDraw &&draw,
+                                  const scene_source::Camera &camera,std::uint64_t frame,std::uint64_t texture_surface) {
+    assert(scene_source::valid(draw,&camera));
+    draw_world_geometry(state,std::move(draw),&camera,frame,nullptr,nullptr,texture_surface);
+}
+
 std::uint64_t readback_color{};
 bool read_surface_color(std::uint64_t color,std::vector<std::uint32_t>&,unsigned &width,unsigned &height) {
     assert(published);
@@ -2027,6 +2033,11 @@ void room_ranges() {
     assert(ring.empty() && gpu::room_draws.back().instance==101 && gpu::room_draws.back().tex0==777);
 }
 
+struct TestModelJoint final : scene_source::WorldJointPose {
+    scene_source::JointMatrices value{};
+    const scene_source::JointMatrices &matrices() const override {return value;}
+};
+
 void model_batch_contract() {
     using Block=at1_geometry::WorldModelMeshes;
     using Batch=at1_geometry::WorldModelBatch;
@@ -2092,21 +2103,53 @@ void model_batch_contract() {
     ring.flush();
     process_until_not_busy(0);
     assert(gpu::drawn.resource==459 && gpu::drawn.material==material && gpu::drawn.frame==9);
+
+    // The seal validates the row, not a future camera or a lazy joint result.
+    auto joint=std::make_shared<TestModelJoint>();
+    joint->value.world=scene_source::WorldPose{}.model;
+    auto program=std::make_shared<scene_source::WorldModelState>();
+    program->program=6;program->joint=joint;
+    auto part=*row;
+    part.program=program;
+    auto retained=std::make_shared<const Retained>(Retained::Draws{
+        std::make_shared<const scene_source::WorldDraw>(part)});
+    const auto post=at1_geometry::world_retained_submit.load();
+    queue::role()=queue::Role::Emulation;
+    auto invalid_camera=camera;
+    invalid_camera.projection[1][2]=std::numeric_limits<float>::quiet_NaN();
+    const auto before=ring.producer_position();
+    assert(!post(ee,0,retained,invalid_camera,10) && ring.producer_position()==before);
+    auto view=camera;
+    view.projection[1][2]=7.f;
+    assert(post(ee,0,retained,view,10));
+    ring.flush();
+    view=invalid_camera;
+    joint->value.world[3][0]=42.f;
+    process_until_not_busy(0);
+    assert(ring.empty() && gpu::drawn.frame==10 && gpu::drawn.source.camera.projection[1][2]==7.f &&
+           gpu::drawn.model[3][0]==42.f && retained->draws().front()->model==part.model);
+
+    queue::role()=queue::Role::Emulation;
+    assert(post(ee,0,retained,camera,11));
+    ring.flush();
+    joint->value.world[3][0]=std::numeric_limits<float>::quiet_NaN();
+    bool refused=false;
+    try {process_until_not_busy(0);} catch(const std::runtime_error &) {
+        refused=true;
+        if(!ring.empty())ring.pop(); // discard the failed command before the next fixture
+    }
+    assert(refused && gpu::drawn.frame==10 && ring.empty());
 }
 
 void model_batch_motion() {
     using Block=at1_geometry::WorldModelMeshes;
     using Batch=at1_geometry::WorldModelBatch;
-    struct Joint final : scene_source::WorldJointPose {
-        scene_source::JointMatrices value{};
-        const scene_source::JointMatrices &matrices() const override { return value; }
-    };
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
     constexpr auto hip=std::uint64_t{1}<<63;
     const auto block=std::make_shared<const Block>(0,17,std::vector<Block::Mesh>{
         {hip|100,geometry,0},{hip|200,geometry,0},{hip|300,geometry,0}});
-    auto joint=std::make_shared<Joint>();
+    auto joint=std::make_shared<TestModelJoint>();
     joint->value.world=scene_source::WorldPose{}.model;
     joint->value.world[3][0]=12.f;
     auto distinct=std::make_shared<scene_source::WorldModelState>();
