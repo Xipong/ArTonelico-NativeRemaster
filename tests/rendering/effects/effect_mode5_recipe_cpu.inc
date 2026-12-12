@@ -55,11 +55,9 @@ static void mode5_cpu_test() {
     auto input=mode5_snapshot();
     auto res=resources(); mode5_tim(res);
     auto src=source(res);
-    auto in=recipe::read_mode5(input.effect,input.actor);
+    auto in=recipe::read_input(recipe::Author::mode5,input.effect,input.actor);
     assert(in && in->count==3 && in->actor.image_slots[0]==11);
-    auto plan=recipe::plan_mode5(*in,true);
-    assert(plan);
-    auto group=recipe::Compiler::compile(*in,src);
+    auto group=compile_effect(*in,src);
     assert(group && group->images.size()==1);
     unsigned waves=0,sprites=0,projected=0;
     const auto &paint=std::get<model::HseDraw>(group->passes[1]);
@@ -75,24 +73,24 @@ static void mode5_cpu_test() {
     assert(waves==4 && sprites==2);
     assert(projected>sprites && "wave bands are resident instances, not CPU-projected vertices");
     auto missing=src; missing.projection.reset();
-    assert(!recipe::Compiler::compile(*in,missing));
+    assert(!compile_effect(*in,missing));
     auto invalid=*in; invalid.actor.material.rgba[3]=128;
-    assert(!recipe::Compiler::compile(invalid,src)); // direct projected HSE requires the live matrix
+    assert(!compile_effect(invalid,src)); // direct projected HSE requires the live matrix
     auto direct=src;
     direct.hse_projection=recipe::Source::HseProjection{*src.projection,true};
-    const auto direct_group=recipe::Compiler::compile(invalid,direct);
+    const auto direct_group=compile_effect(invalid,direct);
     assert(direct_group && std::ranges::any_of(direct_group->passes,
         [](const auto &pass){return std::holds_alternative<model::ImageQuad>(pass);}));
     invalid=*in; invalid.flags|=std::uint64_t{1}<<13;
-    assert(!recipe::Compiler::compile(invalid,src));
+    assert(!compile_effect(invalid,src));
     invalid=*in; invalid.layers[0].alpha=65;
-    assert(!recipe::Compiler::compile(invalid,src)); // doubled alpha exceeds native material
+    assert(!compile_effect(invalid,src)); // doubled alpha exceeds native material
     invalid=*in; invalid.actor.flags&=~32u;
-    assert(!recipe::Compiler::compile(invalid,src));
+    assert(!compile_effect(invalid,src));
     res.atlas.reset();
-    assert(!recipe::Compiler::compile(*in,src));
+    assert(!compile_effect(*in,src));
     put(input.effect,20,17u);
-    assert(!recipe::read_mode5(input.effect,input.actor));
+    assert(!recipe::read_input(recipe::Author::mode5,input.effect,input.actor));
 }
 
 #ifdef AT1_RECIPE_RETAIL
@@ -202,10 +200,10 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         put(input.effect,256,std::uint64_t{0x1000000000000017}|flags);
         std::memcpy(g_ram+owner,input.effect.data(),input.effect.size());
         std::memcpy(g_ram+actor,input.actor.data(),input.actor.size());
-        auto state=recipe::read_mode5(input.effect,input.actor);
+        auto state=recipe::read_input(recipe::Author::mode5,input.effect,input.actor);
         assert(state);
         const auto before=std::vector<std::uint8_t>(g_ram+owner,g_ram+owner+264);
-        auto compiled=recipe::Compiler::compile(*state,src);
+        auto compiled=compile_effect(*state,src);
         assert(std::memcmp(before.data(),g_ram+owner,before.size())==0);
         auto c = retail_cpu(src, flags);
         set32(c.r[4],owner);
@@ -213,13 +211,13 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         bind_source_camera(c,src,owner);
         st32(0xd01850+1156,1);
         const auto memory_before_bind=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
-        auto bound=binding::bind_mode5(c,{src.scene,src.scissor},session);
+        auto bound=binding::bind_author(binding::Author::mode5,c,{src.scene,src.scissor},session);
         assert(std::memcmp(memory_before_bind.data(),g_ram,kRamSize)==0);
         assert(bound.value.has_value()==compiled.has_value());
         if (bound.value) {
             assert(bound.refusal==binding::Refusal::none);
-            if (!compiled->passes.empty()) mode5_compare(*compiled,bound.value->group);
-            compiled=std::move(bound.value->group);
+            if (!compiled->passes.empty()) mode5_compare(*compiled,*bound.value);
+            compiled=std::move(*bound.value);
         }
         AuthorCapture observed{res};
         {

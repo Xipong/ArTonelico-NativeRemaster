@@ -96,9 +96,9 @@ inline std::optional<HsePartInstance> projected_hse_instance(const hse_source::P
 inline bool retain_image(model::Group &group,const Source &source,std::uint16_t ordinal) {
     if (std::ranges::find(group.images,ordinal,&model::Image::ordinal)!=group.images.end()) return true;
     auto image=source.image(source.resources,ordinal);
-    if (!image || image->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height)
+    if (!image.pixels || image.pixels->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height)
         return false;
-    group.images.push_back({ordinal,std::move(image)});
+    group.images.push_back({ordinal,std::move(image.pixels),image.generation});
     return true;
 }
 
@@ -119,10 +119,9 @@ inline bool append_projected_hse(model::Group &group,const Actor &actor,Source &
         if (!scaled) return false;
         source.hse_projection->matrix=*scaled;
         source.projection=*scaled;
-        if(source.hse_projection->world) {
-            auto &model=source.hse_projection->world->model;
+        if(source.world) {
+            auto &model=source.world->model;
             for(unsigned row=0;row<4;++row) { model[0][row]*=actor.sx;model[1][row]*=actor.sy; }
-            source.world=source.hse_projection->world;
         }
     }
     for (const auto &part:pose->parts) {
@@ -137,21 +136,11 @@ inline bool append_projected_hse(model::Group &group,const Actor &actor,Source &
         // index (the preceding parts may have been clipped or filtered).
         draw.motion_part=source.hse_motion.part_id(actor.animation,part.offset);
         if (draw.motion_part) draw.motion_lifetime=source.hse_motion.lifetime;
-        model::ImageQuad::Source instance;
-        instance.motion_layer=actor.motion_layer;
+        auto instance=*surface_source(source,actor);
         instance.local_part=(std::uint64_t(actor.animation)<<32) | part.offset;
         instance.x=local->x;instance.y=local->y;instance.uv16=local->uv16;
         instance.rectangle=local->rectangle;
-        if(const auto &world=source.hse_projection->world) {
-            instance.model=world->model;instance.view=world->view;instance.projection=world->projection;
-            instance.billboard=world->billboard;
-            instance.authored_clip=source.hse_projection->matrix;
-        } else {
-            // Standalone source users may supply a complete authored chart;
-            // runtime owners always publish the separate world camera above.
-            for(unsigned i=0;i<4;++i)instance.model[i][i]=instance.view[i][i]=1;
-            instance.projection=*source.projection;
-        }
+        if (source.world) instance.authored_clip=source.hse_projection->matrix;
         draw.source=instance;
         group.passes.emplace_back(std::move(draw));
     }

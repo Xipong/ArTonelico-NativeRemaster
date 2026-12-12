@@ -16,7 +16,7 @@
 
 namespace ps2::at1_effect_graph_cut {
 // Authenticate the live source writer that produced an alternative.
-enum class Author { wave, mode5, plain, layered };
+using ::at1::effect_recipe::Author;
 inline constexpr std::uint64_t observed_flags=0x6464445444460f80ULL;
 inline constexpr std::uint64_t wave_tag=0x60ab400000008001ULL, wave_regs=0xffffffffff535361ULL;
 inline constexpr std::uint64_t hse_quad_regs=0xffffff4343434316ULL;

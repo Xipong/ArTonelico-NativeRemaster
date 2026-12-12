@@ -68,21 +68,20 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         (*src.projection)[3][0]=flags==0x1700 ? 1000.f : 2048.f;
         std::memcpy(g_ram+owner,input.effect.data(),input.effect.size());
         std::memcpy(g_ram+actor,input.actor.data(),input.actor.size());
-        const auto state=recipe::read_plain(input.effect,input.actor);
+        const auto state=recipe::read_input(recipe::Author::plain,input.effect,input.actor);
         assert(state);
-        const auto plan=recipe::plan_plain(*state,src.scene_output);
-        const auto compiled=recipe::compile_plain(*state,src);
+        const auto compiled=compile_effect(*state,src);
         if (!scene_output) {
-            assert(plan && !compiled);
+            assert(!compiled);
             assert(std::memcmp(g_ram+owner,input.effect.data(),input.effect.size())==0);
             assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
             continue;
         }
         if ((flags&0x400) && alpha && !(actor_flags&0x20)) {
-            assert(plan && !compiled); // the screen-space author is not the admitted projected owner
+            assert(!compiled); // the screen-space author is not the admitted projected owner
             continue;
         }
-        if (!plan || !compiled) {
+        if (!compiled) {
             std::fprintf(stderr,"plain unexpectedly refused mode=%u flags=%x alpha=%u scene=%u actorflags=%x phase=%d\n",
                          mode,flags,unsigned(alpha),unsigned(scene_output),actor_flags,phase);
             std::abort();
@@ -98,20 +97,20 @@ static void plain_retail_test(Resources &res,recipe::Source src,
             set32(source_call.r[7],std::bit_cast<std::uint32_t>(phase)); set32(source_call.r[29],sp-16);
             st64(sp-8,0x130448);
             bind_source_camera(source_call,src,owner);
-            const auto bound=at1_effect_recipe_binding::bind_plain(source_call,{src.scene,src.scissor},session);
+            const auto bound=at1_effect_recipe_binding::bind_author(at1_effect_recipe_binding::Author::plain,source_call,{src.scene,src.scissor},session);
             assert(bound.value);
-            equal_plain_group(bound.value->group,*compiled);
+            equal_plain_group(*bound.value,*compiled);
             auto wrong=source_call; set32(wrong.r[4],owner);
-            assert(at1_effect_recipe_binding::bind_plain(wrong,{src.scene,src.scissor},session).refusal==
+            assert(at1_effect_recipe_binding::bind_author(at1_effect_recipe_binding::Author::plain,wrong,{src.scene,src.scissor},session).refusal==
                    at1_effect_recipe_binding::Refusal::call);
             if (alpha && mode==0 && flags==0x500 && phase==17) {
                 at1_native_effect_assets::Session missing;
-                assert(!at1_effect_recipe_binding::bind_plain(source_call,{src.scene,src.scissor},missing).value);
+                assert(!at1_effect_recipe_binding::bind_author(at1_effect_recipe_binding::Author::plain,source_call,{src.scene,src.scissor},missing).value);
             }
             if (alpha==83 && mode==0 && flags==0x500 && phase==17) {
                 for (const auto [offset,expected]:{std::pair{0u,128u},std::pair{4u,128u},std::pair{8u,1u}}) {
                     st32(0xc26520+offset,0);
-                    assert(!at1_effect_recipe_binding::bind_plain(source_call,{src.scene,src.scissor},session).value);
+                    assert(!at1_effect_recipe_binding::bind_author(at1_effect_recipe_binding::Author::plain,source_call,{src.scene,src.scissor},session).value);
                     st32(0xc26520+offset,expected);
                 }
             }
@@ -125,7 +124,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         }
         assert(c.pc==0x130448 && c.r[29].w[0]==sp);
         auto expected=input.effect;
-        if (plan->publish_middle_alpha) put(expected,256,*plan->publish_middle_alpha);
+        if (mode==0 && (flags&0x400)) put(expected,256,alpha);
         assert(std::memcmp(g_ram+owner,expected.data(),expected.size())==0);
         assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
         ++cases;
@@ -146,13 +145,13 @@ static void plain_retail_test(Resources &res,recipe::Source src,
     // Without that input it must refuse before committing a partial group.
     for (const std::uint32_t mode:{0u,6u,7u}) {
         Snapshot input; put(input.effect,20,mode); put(input.actor,119,std::uint8_t{128});
-        auto state=recipe::read_plain(input.effect,input.actor); assert(state);
-        assert(!recipe::compile_plain(*state,src));
+        auto state=recipe::read_input(recipe::Author::plain,input.effect,input.actor); assert(state);
+        assert(!compile_effect(*state,src));
         if (mode!=0) {
             put(input.actor,119,std::uint8_t{83}); put(input.effect,256,std::uint64_t{0x2500});
-            state=recipe::read_plain(input.effect,input.actor); assert(state);
-            const auto plan=recipe::plan_plain(*state,true); assert(plan && plan->force_live_alpha==128);
-            assert(!recipe::compile_plain(*state,src));
+            state=recipe::read_input(recipe::Author::plain,input.effect,input.actor); assert(state);
+            assert(recipe::plan(*state).front().op==recipe::Op::direct);
+            assert(!compile_effect(*state,src));
         }
     }
     assert(cases && visible && empty && culled);
@@ -184,9 +183,8 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         src.scene_output=true; (*src.projection)[3][0]=2048.f;
         std::memcpy(g_ram+owner,input.effect.data(),input.effect.size());
         std::memcpy(g_ram+actor,input.actor.data(),input.actor.size());
-        const auto state=recipe::read_layered(input.effect,input.actor); assert(state);
-        const auto plan=recipe::plan_layered(*state,true); assert(plan);
-        const auto compiled=recipe::compile_layered(*state,src);
+        const auto state=recipe::read_input(recipe::Author::layered,input.effect,input.actor); assert(state);
+        const auto compiled=compile_effect(*state,src);
         if (!compiled) {
             std::fprintf(stderr,"layered refusal mode=%u subtype=%u flags=%x blend=%u\n",mode,subtype,flags,blend);
             std::abort();
@@ -197,13 +195,13 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         auto source_call=c;
         set32(source_call.r[29],sp-16); st64(sp-8,0x130448);
         bind_source_camera(source_call,src,owner);
-        const auto bound=at1_effect_recipe_binding::bind_layered(source_call,{src.scene,src.scissor},session);
+        const auto bound=at1_effect_recipe_binding::bind_author(at1_effect_recipe_binding::Author::layered,source_call,{src.scene,src.scissor},session);
         assert(bound.value);
-        equal_plain_group(bound.value->group,*compiled);
+        equal_plain_group(*bound.value,*compiled);
         if (mode==1 && subtype==2 && flags==0x500 && blend==1) {
             for (const auto [offset,expected]:{std::pair{0u,128u},std::pair{4u,128u},std::pair{8u,1u}}) {
                 st32(0xc26520+offset,0);
-                assert(!at1_effect_recipe_binding::bind_layered(source_call,{src.scene,src.scissor},session).value);
+                assert(!at1_effect_recipe_binding::bind_author(at1_effect_recipe_binding::Author::layered,source_call,{src.scene,src.scissor},session).value);
                 st32(0xc26520+offset,expected);
             }
         }
@@ -216,7 +214,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         }
         assert(c.pc==0x130448 && c.r[29].w[0]==sp);
         auto expected=input.effect;
-        if (plan->publish_middle_alpha) put(expected,256,*plan->publish_middle_alpha);
+        if (flags&0x400) put(expected,256,recipe::detail::middle_alpha(*state));
         assert(std::memcmp(g_ram+owner,expected.data(),expected.size())==0);
         assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
         if (compiled->passes.empty()) { assert(!observed.group); continue; }
@@ -240,24 +238,24 @@ static void plain_retail_test(Resources &res,recipe::Source src,
     Snapshot guarded;
     put(guarded.effect,20,1u); put(guarded.effect,40,1u);
     src.scene_output=true;
-    const auto guarded_input=recipe::read_layered(guarded.effect,guarded.actor);
-    assert(guarded_input && recipe::compile_layered(*guarded_input,src));
+    const auto guarded_input=recipe::read_input(recipe::Author::layered,guarded.effect,guarded.actor);
+    assert(guarded_input && compile_effect(*guarded_input,src));
     for (const auto blend:{2u,0x103u}) {
         auto bad=*guarded_input;
-        bad.blend_word=blend; bad.blend=static_cast<std::uint8_t>(blend);
-        assert(!recipe::compile_layered(bad,src));
+        bad.blend_word=blend;
+        assert(!compile_effect(bad,src));
     }
     auto bad=*guarded_input; bad.actor.material.alpha_test=1;
-    assert(!recipe::compile_layered(bad,src));
+    assert(!compile_effect(bad,src));
     const auto original_resource=res.bytes;
     put(res.bytes,48+28+20,8u); // the selected cel's first part has a source fade
-    assert(!recipe::compile_layered(*guarded_input,src));
+    assert(!compile_effect(*guarded_input,src));
     res.bytes=original_resource;
     // The produced mask owns overlapping parts; a conservative geometric
     // overlap refusal would reject an ordinary valid HSE composition.
     res.bytes[44]=2; res.bytes[45]=0;
     auto overlap=*guarded_input; overlap.actor.cel=0;
-    const auto accepted=recipe::compile_layered(overlap,src);
+    const auto accepted=compile_effect(overlap,src);
     assert(accepted);
     const auto &paint=std::get<model::HseDraw>(accepted->passes[1]);
     assert(paint.pose->parts.size()==2 && paint.material.blend==model::Material::Blend::source_over_replace_alpha);

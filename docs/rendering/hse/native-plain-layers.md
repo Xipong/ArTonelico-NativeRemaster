@@ -7,7 +7,7 @@
 | Ответственность | Владелец |
 | --- | --- |
 | Классификация семейств | `engine/include/at1/effect_modes.hpp` |
-| План слоёв и surface consumers | `engine/include/at1/effect_plain_recipe.hpp` |
+| План слоёв и surface consumers | `engine/include/at1/effect_recipe.hpp` |
 | Прямая float-геометрия HSE | `engine/include/at1/effect_hse_projected.hpp` |
 | Точная тригонометрия ограниченного HSE-домена | `engine/include/at1/effect_trig.hpp` |
 | Исходные камеры и проекция | `engine/effect_projection.cpp` |

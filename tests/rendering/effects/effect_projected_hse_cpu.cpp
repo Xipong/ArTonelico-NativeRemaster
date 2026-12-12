@@ -1,4 +1,4 @@
-#include "at1/effect_plain_recipe.hpp"
+#include "at1/effect_recipe_compiler.hpp"
 #include "at1/effect_trig.hpp"
 #include "effect_projected_hse_retail.inc"
 
@@ -11,6 +11,9 @@
 namespace {
 using namespace ps2;
 namespace recipe=at1::effect_recipe;
+static auto compile_effect(const recipe::Input &input,recipe::Source source) {
+    return recipe::compile(recipe::plan(input),input.author,(input.flags&0x200)!=0,source);
+}
 namespace model=at1::effect_author;
 namespace hse=at1::hse_source;
 namespace geom=at1::hse_geometry;
@@ -41,8 +44,8 @@ struct Resources {
     static auto get_pose(void *p,const recipe::Actor &) -> std::shared_ptr<const hse::Pose> {
         return std::make_shared<const hse::Pose>(static_cast<Resources *>(p)->pose);
     }
-    static auto get_image(void *p,std::uint16_t) -> std::shared_ptr<const hse::IndexedImage> {
-        return static_cast<Resources *>(p)->image;
+    static auto get_image(void *p,std::uint16_t) -> recipe::Source::Atlas {
+        return {static_cast<Resources *>(p)->image,1};
     }
 };
 
@@ -130,9 +133,10 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
     group.surfaces.push_back({source.scene});
     assert(recipe::detail::append_projected_hse(group,actor,source,{}, {nullptr,trig}));
     assert(group.passes.size()==gen::packets.size());
-    recipe::PlainInput input;
+    recipe::Input input{};
+    input.author=recipe::Author::plain;
     input.mode=0; input.flags=(1u<<8)|(1u<<10); input.actor=actor;
-    const auto compiled=recipe::compile_plain(input,initial);
+    const auto compiled=compile_effect(input,initial);
     assert(compiled && compiled->passes.size()==group.passes.size() && compiled->surfaces.size()==1);
     for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row) {
         assert(std::bit_cast<std::uint32_t>((*source.projection)[col][row])==c.vu0.vf[20+col].w[row]);
@@ -222,10 +226,12 @@ bool compare_world(effect_test::Mode5Witness &pixels, const Matrix &model, float
     recipe::Source source{{1728*16,1824*16,640,448},true,{},authored,&resources,
                           Resources::get_pose,Resources::get_image};
     const recipe::Source::HseProjection::World world{model,view,projection,true};
-    source.hse_projection=recipe::Source::HseProjection{authored,true,world};
-    recipe::PlainInput input;
+    source.hse_projection=recipe::Source::HseProjection{authored,true};
+    source.world=world;
+    recipe::Input input{};
+    input.author=recipe::Author::plain;
     input.mode=0;input.flags=(1u<<8)|(1u<<10);input.actor=actor;
-    const auto native=recipe::compile_plain(input,source);
+    const auto native=compile_effect(input,source);
     assert(native && native->passes.size()==1);
     auto retail=*native;
     auto &quad=std::get<model::ImageQuad>(retail.passes.front());
