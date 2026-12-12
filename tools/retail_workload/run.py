@@ -32,9 +32,9 @@ def checked_build(directory):
     receipt = json.loads((directory / 'build-receipt.json').read_text())
     if sha256(directory / 'ps2run') != receipt['binary_sha256']:
         raise ValueError(f'Executable differs from build receipt in {directory}')
-    if receipt.get('cursor_storage') != 'embedded' and tree_files(directory / 'assets/cursors') != receipt['cursor_assets']:
-        raise ValueError(f'Cursor assets differ from build receipt in {directory}')
-    if 'font_assets' in receipt and tree_files(directory / 'assets/fonts') != receipt['font_assets']:
+    if receipt.get('cursor_storage') != 'embedded':
+        raise ValueError(f'Expected an embedded cursor in {directory}')
+    if not receipt.get('font_assets') or tree_files(directory / 'assets/fonts') != receipt['font_assets']:
         raise ValueError(f'Font assets differ from build receipt in {directory}')
     return receipt
 
@@ -411,7 +411,7 @@ def main():
         parser.error('Use an installed native game-data tree and an output directory outside it')
     args.out.mkdir(parents=True, exist_ok=False)
     builds = [checked_build(directory) for directory in (args.before,args.after)]
-    for key in ('generated','compiler_version','software_adapter_probe','observer','cursor_assets'):
+    for key in ('generated','compiler_version','software_adapter_probe','observer','cursor_assets','font_assets','physical_planes_patch'):
         if builds[0][key] != builds[1][key]:
             raise ValueError(f'Mismatched build input: {key}')
     args.software = builds[0]['software_adapter_probe']

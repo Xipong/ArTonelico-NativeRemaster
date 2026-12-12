@@ -9,9 +9,74 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from overlay import GPU, WORKER, gpu_owners, install, transform, window_owners
-from gpu_overlay import DISPLAY, transform_display
-from run import wsi_accounting
+from overlay import HEADER, OWNERS, PACING, install
+from gpu_overlay import DEVICE, PRESENTATION
+from run import checked_build, wsi_accounting
+from build import sha256, tree_files, write_json
+
+
+def copy_owners(tree):
+    for path in (*OWNERS, 'native/at1_sha256.hpp'):
+        dest = tree / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / path, dest)
+
+
+class OverlayTest(unittest.TestCase):
+    sample = ('const auto sample_host=PresentationClock::now();\n'
+              '    const auto sample=visual::clock.sample(sample_host,!exact_time);')
+
+    def test_workload_requires_the_delivered_fonts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'ps2run').write_bytes(b'fixture')
+            fonts = root / 'assets/fonts'
+            fonts.mkdir(parents=True)
+            face = fonts / 'label.ttf'
+            face.write_bytes(b'font')
+            receipt = dict(binary_sha256=sha256(root / 'ps2run'), cursor_storage='embedded',
+                           font_assets=tree_files(fonts))
+            write_json(root / 'build-receipt.json', receipt)
+            self.assertEqual(checked_build(root), receipt)
+            face.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'Font assets'):
+                checked_build(root)
+
+    def test_visual_clock_consumes_the_same_post_acquire_instant(self):
+        for software in (False, True):
+            with self.subTest(software=software), tempfile.TemporaryDirectory() as tmp:
+                tree = Path(tmp)
+                copy_owners(tree)
+                install(tree, software)
+                source = (tree / PRESENTATION).read_text()
+                self.assertIn(self.sample.replace('const auto sample=', 'auto sample='), source)
+                self.assertLess(source.index('sample.time_ns = recorded.game_ns;'),
+                                source.index('output.sample_time(sample.time_ns)'))
+                guard = '' if software else '!target && '
+                self.assertIn(f'software_probe = {guard}std::getenv', (tree / DEVICE).read_text())
+
+    def test_incompatible_owner_fails_before_writing(self):
+        for mode in ('moved', 'duplicate', 'old clock'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                tree = Path(tmp)
+                copy_owners(tree)
+                owner = tree / PRESENTATION
+                source = owner.read_text()
+                if mode == 'moved':
+                    owner.write_text(source.replace(self.sample, ''))
+                    device = tree / DEVICE
+                    device.write_text(device.read_text() + self.sample)
+                elif mode == 'duplicate':
+                    pacing = tree / PACING
+                    pacing.write_text(pacing.read_text() + 'g_pipe->frame(started);')
+                else:
+                    owner.write_text(source.replace(self.sample, 'const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);'))
+                before = {path: (tree / path).read_bytes() for path in OWNERS}
+                with self.assertRaisesRegex(ValueError, 'Unsupported owner'):
+                    install(tree, True)
+                self.assertFalse((tree / HEADER).exists())
+                for path, content in before.items():
+                    self.assertEqual((tree / path).read_bytes(), content)
 
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
@@ -35,10 +100,7 @@ class RetailClockTest(unittest.TestCase):
     def test_worker_observer_returns_only_the_owned_unpresented_acquisition(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
-            for path in (WORKER, 'native/at1_sha256.hpp', *window_owners(ROOT), *gpu_owners(ROOT)):
-                dest = tree / path
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ROOT / path, dest)
+            copy_owners(tree)
             install(tree, False)
             example = tree / 'worker.cpp'
             example.write_text(r'''
@@ -85,30 +147,10 @@ int main() {
             self.assertEqual([event['reason'] for event in observed['wsi_returns']], ['configure', 'cancelled', 'shutdown'])
             self.assertEqual([event['acquisition'] for event in observed['wsi_returns']], [2, 3, 4])
 
-    def test_visual_clock_consumes_the_same_post_acquire_instant(self):
-        owners = {path: (ROOT / path).read_text() for path in gpu_owners(ROOT)}
-        presentation = DISPLAY / 'presentation.cpp'
-        source = owners[presentation]
-        def observed(text):
-            return transform_display(owners | {presentation: text}, False, transform)[presentation]
-        saved = 'const auto sample_host=PresentationClock::now();'
-        sample = 'const auto sample=visual::clock.sample(sample_host,!exact_time);'
-        self.assertIn(saved + '\n    ' + sample, source)
-        self.assertIn(sample.removeprefix('const '), observed(source))
-        inline = sample.replace('sample_host', 'PresentationClock::now()')
-        historical = source.replace(saved + '\n    ' + sample, inline)
-        self.assertIn(inline.removeprefix('const '), observed(historical))
-        with self.assertRaisesRegex(ValueError, 'Unsupported gpu owner'):
-            observed(source.replace(saved, 'const auto sample_host=unknown_clock();'))
-
     def test_record_and_replay_observes_real_callback_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
-            # Exercise the installed header location used by both game owners.
-            for path in (WORKER, 'native/at1_sha256.hpp', *window_owners(ROOT), *gpu_owners(ROOT)):
-                dest = tree / path
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ROOT / path, dest)
+            copy_owners(tree)
             install(tree, False)
             example = tree / 'example.cpp'
             example.write_text(r"""

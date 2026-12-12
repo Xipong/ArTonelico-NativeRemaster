@@ -74,7 +74,7 @@ class RetailPlaneCapture(unittest.TestCase):
             self.assertIn('gpu::surface_state(s,true);', (tree / PLANE_OWNERS[1]).read_text())
 
     def test_physical_depth_must_be_present_once_per_shared_allocation(self):
-        def make(raw, version=61):
+        def make(raw, version=62):
             data = bytearray(struct.pack('<8sIQ8sI', b'QAPLANES', version, 1440, b'surfaces', 2))
             for color in (1, 2):
                 data.extend(struct.pack('<QQIIIIB', color, 3, 1, 58, 2, 1, 1))
@@ -90,7 +90,7 @@ class RetailPlaneCapture(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / 'planes.bin'
             words = struct.pack('<II', 0, 0x800000)
-            for version in range(57, 62):
+            for version in range(57, 63):
                 capture.write_bytes(make(struct.pack('<I', 2) + words, version))
                 result = inspect(capture)
                 self.assertEqual(set(result['colors']), {1, 2})
