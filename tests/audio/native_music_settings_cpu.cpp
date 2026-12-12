@@ -4,6 +4,9 @@
 using namespace at1_player_settings;
 int main(int argc,char**argv){
  assert(argc==2);const auto file=fs::path(argv[1])/"player-settings.ini";
+ // The final output trim is a launch option only.
+ assert(!ini_key("master_volume"));
+ assert(audio_environment(Settings{{"master_volume","25"}}).at("PS2_MASTER_VOLUME")=="25");
  // The installed soundtrack path is canonical UTF-8, not an ANSI path or a
  // filename stem. Selecting the original soundtrack keeps the installed pack.
  const std::string path="music-pack/Музыка 音楽/album manifest.txt";

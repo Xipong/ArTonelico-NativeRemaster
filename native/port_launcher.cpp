@@ -519,7 +519,7 @@ Plan plan(const W &root, const W &executable, Settings settings, const Diagnosti
         }
     }
     // Native headings are opt-in with the Russian locale, independently of the
-    // dialogue font. An older PLAYER without this optional catalog keeps sprites.
+    // dialogue font. Current packages may ship without translated headings.
     const bool labels_explicit = settings.count(L"native_labels_package") && !settings[L"native_labels_package"].empty();
     require(!labels_explicit || sources || (p.language == L"ru-opening"),
             "native_labels_package requires language=ru-opening");

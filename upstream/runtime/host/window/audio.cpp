@@ -372,7 +372,7 @@ void initialize_audio(int buffer_frames, bool muted) {
     ps2sound::PipeConfig config;
     const std::string stretch = ps2::os::env("PS2_AUDIO_STRETCH"), stretch_max = ps2::os::env("PS2_AUDIO_STRETCH_MAX");
     config.stretch = stretch != "0";
-    // Compatibility trim for an explicitly configured final output level.
+    // Apply the final output trim for this launch only.
     // The game owns BGM/SE; the PC preview never reads or writes this trim.
     if (const auto volume = ps2::os::env("PS2_MASTER_VOLUME"); !volume.empty()) try {
         config.master_volume = at1_player_settings::master_volume(volume);

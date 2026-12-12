@@ -50,7 +50,7 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
     return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
 }
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> player_keys{"textures","music_pack","resource_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
 inline bool ini_key(const std::string &key) {
     static const std::set<std::string> startup_keys{
         "user_data", "text_package", "ui_text_package", "text_edits", "battle_text",
@@ -269,7 +269,7 @@ struct Video {
     int render_percent=default_render_percent;
     bool widescreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
-    int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
+    int audio_mode=-1; // -1 leaves the audio mode untouched; 0 adaptive, 1 direct
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
     std::optional<std::string> texture_pack, music_pack; // persisted paths; nullopt leaves the current setting alone
     std::string audio_device; // requested next-start output, never a live callback handle

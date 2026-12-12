@@ -65,20 +65,13 @@ std::string trim(std::string_view s) {
     return std::string(s.substr(a, b - a));
 }
 
-// Keep aliases readable for existing keys.ini files. An editor resolves
-// the same names so a late alias cannot shadow the newly saved binding.
+// The editor and parser use exactly the action names written by the menu.
 int action_number(const std::string &name) {
-    static const auto actions = [] {
-        std::map<std::string, int> values{{"jump", Cross}, {"x", Cross}, {"pause", Start}, {"keycard", Help}};
-        for (int action = 0; action < ActionCount; ++action) values.emplace(kInfo[action].name, action);
-        return values;
-    }();
-    std::string normalized = trim(name);
-    for (char &ch : normalized)
-        ch = ch == ' ' || ch == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    auto found = actions.find(normalized);
-    if (found == actions.end()) found = actions.find(squash(name));
-    return found == actions.end() ? -1 : found->second;
+    auto key = trim(name);
+    for (char &ch : key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    for (int action = 0; action < ActionCount; ++action)
+        if (key == kInfo[action].name) return action;
+    return -1;
 }
 
 // every name a key or mouse button may be written with, squashed (lower case, letters and digits only) -> input

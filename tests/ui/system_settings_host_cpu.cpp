@@ -534,12 +534,10 @@ void recovery_scenario(const std::filesystem::path &directory) {
     assert(send(C::cancel) && send(C::begin) && send(C::audio));
     assert(send(C::audio_output,-1) && send(C::apply) && !page::snapshot.preview);
     assert(at1_player_settings::read_player(g_settings.path).at("audio_device")=="Наушники 音楽");
-    auto edited=at1_player_settings::read_player(g_settings.path);
-    edited["master_volume"]="65";at1_player_settings::atomic_ini(g_settings.path,edited);
     pipe.request_volume(25);
     assert(send(C::cancel) && send(C::begin) && send(C::audio) && send(C::background_audio));
     assert(send(C::apply) && send(C::apply) && pipe.volume_requested()==25);
-    assert(at1_player_settings::read_player(g_settings.path).at("master_volume")=="65");
+    assert(!at1_player_settings::read_player(g_settings.path).contains("master_volume"));
     assert(send(C::cancel));
     g_settings.boot.language=g_settings.current.language=at1_player_settings::Language::japanese;
     assert(send(C::begin) && send(C::advanced) && !send(C::language));
