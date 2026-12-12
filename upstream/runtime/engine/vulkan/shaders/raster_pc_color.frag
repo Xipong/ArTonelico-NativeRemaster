@@ -26,4 +26,7 @@ void main() {
 #ifdef AT1_WRITE_D32
     gl_FragDepth=pc_world_depth(frag,b);
 #endif
+    // Discard missed point and line samples after the last setup read.
+    // Lavapipe 25.2 can dereference a null descriptor after an early discard.
+    if (frag.line_info.x<0.0) { discard; }
 }
