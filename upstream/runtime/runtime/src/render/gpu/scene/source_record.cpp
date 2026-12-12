@@ -121,9 +121,10 @@ static std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
     return texture;
 }
 
-static bool source_needs_decode(const std::uint32_t *setup,bool replacement) {
-    if(!(setup[0]&2u) || replacement) return false;
-    return !(setup[41]&(8u|4096u|4194304u));
+static bool source_needs_decode(const std::uint32_t *setup) {
+    // Surface views, including all self-feedback reads, sample the native
+    // image directly. Only an owned guest image can require a decode.
+    return (setup[0]&2u) && !(setup[41]&(8u|4096u|4194304u));
 }
 namespace internal {
 
@@ -154,7 +155,7 @@ struct SnapshotCensus {
         const auto bytes=std::uint64_t(w)*h*4;
         const auto color_bytes=planes&1u ? bytes : 0u, z_bytes=planes&2u ? bytes : 0u;
         rgb+=color_bytes; depth+=z_bytes;
-        const unsigned source=(draw.src ? (draw.src_frozen ? 2u : 1u) : 0u) |
+        const unsigned source=(draw.src ? (draw.src==draw.g ? 2u : 1u) : 0u) |
             (unsigned(run.look.scene_rgba8)<<2);
         const unsigned state=run.look.mask | (unsigned(run.look.zwrite)<<4) | (unsigned(run.look.two_pass)<<5) |
             (unsigned(run.look.sloped_depth)<<6) | (unsigned(run.look.native_compose)<<7) |
@@ -196,8 +197,7 @@ struct SnapshotCensus {
 class SceneEncodeTime {
     using Clock=tail_trace::Clock;
 public:
-    enum Phase { texture_proof, texture_cache, texture_import, material_bind, raster,
-                 memory_import, snapshot, publish, phase_count };
+    enum Phase { material_bind, raster, snapshot, phase_count };
 private:
     struct Measure {
         Clock::duration total{}, longest{};
@@ -230,8 +230,7 @@ public:
         Scope(const Scope &)=delete;
     };
     void report(std::uint64_t frame) const {
-        constexpr const char *names[]{"scene-host-texture-proof","scene-host-texture-cache","scene-host-texture-import",
-            "scene-host-material-bind","scene-host-raster","scene-host-memory-import","scene-host-snapshot","scene-host-publish"};
+        constexpr const char *names[]{"scene-host-material-bind","scene-host-raster","scene-host-snapshot"};
         static_assert(std::size(names)==phase_count);
         for (unsigned i=0;i<phase_count;++i) {
             const auto &m=phases_[i];
@@ -361,9 +360,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     if (scene_before(upto)) scene_commit_party(false);
     if (!scene_plan_until(upto,scene_data.rows,deadline))return false;
     WorldGeometryReads geometry_reads(enc);
-    // Immutable native-density/decoded operands live through all writers
-    // of the source primitive batch, including command-buffer boundaries.
-    auto &frozen_sources=LV.frozen_sources;
     if (enc) draw_trace::watch(enc);
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
@@ -403,16 +399,20 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     const auto prepare_raster=[&] {
         ensure_source_raster_upload();source_bindings.begin_source(LV.render_gen);
     };
-    const auto image_source=[&](const std::uint32_t *setup) -> const native_image::Texture & {
-        const auto address=reinterpret_cast<std::uintptr_t>(setup);
-        const auto begin=reinterpret_cast<std::uintptr_t>(LV.setups.data());
-        if(address>=begin && address<begin+LV.setups.size()*4) {
-            const auto index=(address-begin)/(kHwSetup*4);
-            if(index<LV.material_sources.size())
-                if(const auto *image=std::get_if<native_image::TextureLease>(&LV.material_sources[index]))
-                    return **image;
+    const auto raster_texture=[](const Run &run,std::uint32_t si,const std::uint32_t *setup,
+                                 At1VkEncoder upload) -> std::shared_ptr<DecodedTexture> {
+        // Retained draws only publish a recipe. The first recorder that
+        // samples the image owns the upload.
+        if (run.look.scene_rgba8) {
+            const auto &image=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources.at(si));
+            const bool exact=replacement_requires_exact_alpha(setup);
+            return upload ? native_texture_decoder.acquire_replacement(image,exact,upload)
+                          : native_texture_decoder.prepare_replacement(image,exact);
         }
-        throw std::runtime_error("Textured native draw has no owned image or surface");
+        if (!source_needs_decode(setup)) return {};
+        const auto *image=std::get_if<native_image::TextureLease>(&LV.material_sources.at(si));
+        if (!image || !*image) throw std::runtime_error("Textured native draw has no owned image or surface");
+        return upload ? native_texture_decoder.acquire(**image,upload) : native_texture_decoder.prepare(**image);
     };
     const auto texture_setup=[](const Run &run) {
         if (run.first_vertex>=LV.vertices.size())
@@ -440,12 +440,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
            !fork_alpha_group && Clock::now()>=deadline)break;
         if (!enc && !scene_has_logical_prefix(upto)) break;
         const LOp &op = LV.ops[LV.cursor++];
-        if (op.after!=LV.frozen_frontier) {
-            // Frozen decodes belong to the original primitive batch even
-            // when neighboring scene markers share a command encoder.
-            frozen_sources.clear();
-            LV.frozen_frontier=op.after;
-        }
         if (op.g) switch (op.kind) {
         case LOp::SceneFork:
             // Color COW transfers the recipe only if its physical depth
@@ -638,7 +632,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     const auto &copy=LV.ops[at], &draw=LV.ops[at+1];
                     if(copy.kind!=LOp::SourceCopy || copy.snapshot_consumer_distance!=1 ||
                        copy.g!=op.g || copy.after!=op.after || draw.kind!=LOp::Draw || draw.after!=op.after ||
-                       draw.g!=op.g || draw.src!=op.g || !draw.src_frozen || draw.run_count!=1 ||
+                       draw.g!=op.g || draw.src!=op.g || draw.run_count!=1 ||
                        draw.clear || draw.clear_color || draw.clear_depth || draw.motion_marked ||
                        draw.motion_clear || draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z ||
                        draw.destination_snapshot || draw.initialize_replaced_color || !rect(draw).area() ||
@@ -650,19 +644,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     reads[members]=read;
                     writes[members++]=rect(draw);
                 }
-                // An additional consumer without its own source event can
-                // require a decoded continuation of the last frozen image.
-                for(auto at=begin+2*members;members>1 && at<LV.ops.size() && LV.ops[at].after==op.after;++at) {
-                    const auto &next=LV.ops[at];
-                    if(next.kind==LOp::SourceCopy && next.g==op.g)break;
-                    if(next.kind==LOp::Draw && next.src==op.g && next.src_frozen)members=0;
-                }
                 if(members>1) {
                     snapshot_group_end=begin+2*members;
                     batch::emit_copy_regions(std::span(reads).first(members),[&](batch::Rect read){emit_copy(read,0);});
                     if(trace_copies){++snapshot_groups;snapshot_shapes+=members;}
-                    // Every admitted chart samples the frozen surface directly.
-                    frozen_sources.erase(op.g->id);
                     break;
                 }
             }
@@ -672,24 +657,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // source-side observer. Draw-owned reads are planned by the program.
                 if (op.copy_color) emit_copy(rect(op),1,op.copy_exact_depth);
                 else if (op.copy_exact_depth) emit_copy(rect(op),2);
-            }
-            if (op.kind==LOp::SourceCopy) {
-                auto &frozen=frozen_sources[op.g->id];
-                frozen.clear();
-                for(auto at=LV.cursor;at<LV.ops.size() && LV.ops[at].after==op.after;++at) {
-                    const auto &next=LV.ops[at];
-                    if(next.kind==LOp::SourceCopy && next.g==op.g) break;
-                    if(next.kind!=LOp::Draw || next.src!=op.g || !next.src_frozen) continue;
-                    for(unsigned ri=0;ri<next.run_count;++ri) {
-                        const auto &run=LV.runs[next.run_first+ri];
-                        const auto si=LV.vertices.at(run.first_vertex).si&0x3fffffffu;
-                        if(std::size_t(si)*kHwSetup+kHwSetup>LV.setups.size())
-                            throw std::runtime_error("Frozen native source descriptor is out of range");
-                        const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
-                        if(!source_needs_decode(setup,run.look.scene_rgba8) || frozen.contains(si)) continue;
-                        frozen.emplace(si,native_texture_decoder.acquire(image_source(setup),enc));
-                    }
-                }
             }
             break;
         }
@@ -885,7 +852,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             g.requires_visual_scene=true;
             auto &node=*op.world;
             auto &material=*node.material;
-            if(!material.native_image && !material.replacement && source_needs_decode(material.setup.data(),false)) {
+            if(!material.native_image && !material.replacement && source_needs_decode(material.setup.data())) {
                 throw std::runtime_error("World material has no owned image");
             }
             motion_prefix_before_draw(enc,op);
@@ -959,13 +926,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 for (unsigned index=0;index<op.run_count;++index) {
                     const auto &run=LV.runs[op.run_first+index];
                     const auto [si,setup]=texture_setup(run);
-                    // This op publishes a recipe. Only a physical or visual
-                    // recorder that samples it needs the Vulkan image.
-                    std::shared_ptr<DecodedTexture> texture;
-                    if (run.look.scene_rgba8) {
-                        const auto &image=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources[si]);
-                        texture=native_texture_decoder.prepare_replacement(image,replacement_requires_exact_alpha(setup));
-                    } else if (source_needs_decode(setup,false)) texture=native_texture_decoder.prepare(image_source(setup));
+                    auto texture=raster_texture(run,si,setup,nullptr);
                     const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
                     const bool destination=run.look.native_compose && !setup[51];
                     scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices,
@@ -1004,7 +965,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (draw.src!=op.src) return false;
                 // The first draw resolved this external color before opening the
                 // pass. Consecutive readers leave it untouched while writing g.
-                return !draw.src || (!draw.src_frozen && !draw.reads_fork_alpha && !draw.initialize_replaced_color &&
+                return !draw.src || (draw.src!=draw.g && !draw.reads_fork_alpha && !draw.initialize_replaced_color &&
                     !draw.sampled_color && !draw.src->visual_dirty && draw.src->color &&
                     draw.src->color!=g.color && draw.src->color_resource!=g.color_resource);
             };
@@ -1024,7 +985,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (next.kind!=LOp::Draw || next.after!=op.after || next.g!=op.g ||
                         next.clear || next.clear_color || next.clear_depth || next.initialize_replaced_color ||
                         next.motion_seed || next.motion_reset_color || next.motion_reset_z ||
-                        (paired ? next.src!=op.src || next.src_frozen || next.sampled_color || next.reads_fork_alpha : !shares_source(next)) ||
+                        (paired ? next.src!=op.src || (next.src && next.src==next.g) || next.sampled_color || next.reads_fork_alpha : !shares_source(next)) ||
                         !same_planes(next.surface_layout,op.surface_layout) || run_count>=max_group_ops || next.run_count>max_group_ops-run_count)
                         break;
                     if (next.motion_marked && !op.motion_marked &&
@@ -1079,7 +1040,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 op.clear || op.clear_color || op.initialize_replaced_color,op.clear || op.clear_depth};
             // Source admission already proved the frozen sprites' destination
             // rectangles. Preserve that load/store footprint in the executor.
-            if (op.src_frozen && op.rect[2] && op.rect[3] &&
+            if (op.src && op.src==op.g && op.rect[2] && op.rect[3] &&
                 !op.clear && !op.clear_color && !op.clear_depth && !op.initialize_replaced_color) {
                 auto &area=program.source_raster->render_area;
                 for (const auto *draw:std::span(ordered).first(op_count))
@@ -1102,22 +1063,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             for (const auto *draw:std::span(ordered).first(op_count)) for (unsigned n=0;n<draw->run_count;++n) {
                 const auto &run=LV.runs[draw->run_first+n];
                 const auto [si,setup]=texture_setup(run);
-                std::shared_ptr<DecodedTexture> texture;
                 const bool guest_band=draw->sampled_color && draw->sampled_color.grid==::at1::display_resources::RasterGrid::guest;
-                if (guest_band) texture=guest_band_texture(enc,draw->sampled_color,setup);
-                else if (run.look.scene_rgba8) {
-                    const auto &replacement=std::get<std::shared_ptr<const ::at1::image::Data>>(LV.material_sources[si]);
-                    texture=native_texture_decoder.acquire_replacement(replacement,replacement_requires_exact_alpha(setup),enc);
-                } else if (source_needs_decode(setup,false)) {
-                    if (draw->src && draw->src_frozen) {
-                        const auto source=frozen_sources.find(draw->src->id);
-                        if (source==frozen_sources.end() || !source->second.contains(si))
-                            throw std::runtime_error("Native feedback has no frozen decoded source");
-                        texture=source->second.at(si);
-                    } else texture=native_texture_decoder.acquire(image_source(setup),enc);
-                }
+                auto texture=guest_band ? guest_band_texture(enc,draw->sampled_color,setup)
+                                        : raster_texture(run,si,setup,enc);
                 const auto source=draw->sampled_color && !guest_band ? draw->sampled_color.raster->color :
-                    draw->src ? (draw->src_frozen ? draw->src->source_snapshot : draw->src->color) : nullptr;
+                    draw->src ? (draw->src==draw->g ? draw->src->source_snapshot : draw->src->color) : nullptr;
                 OwnedScene::Draw command{run,si,std::move(texture),false,run.look.native_compose && !setup[51],false,source};
                 command.full_depth_overwrite=draw->full_exact_depth_write && draw->run_count==1 && !run.effect;
                 if (draw->reads_fork_alpha) {
@@ -1211,7 +1161,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                             continue;
                         }
                         if (!g.motion || draw.clear || draw.clear_color || draw.clear_depth ||
-                            draw.sampled_color || (draw.src && (draw.src!=draw.g || !draw.src_frozen))) {
+                            draw.sampled_color || (draw.src && draw.src!=draw.g)) {
                             g.motion.reset(); continue;
                         }
                         auto &t=*g.motion;

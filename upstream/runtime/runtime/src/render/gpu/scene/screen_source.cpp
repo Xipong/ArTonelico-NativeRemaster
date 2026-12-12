@@ -1001,7 +1001,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         draw.surface_layout.depth=run.look.zwrite;
         wrote_depth|=run.look.zwrite;
         draw.src=native_source;
-        draw.src_frozen=feedback;
         draw.sampled_color=band;
         draw.destination_snapshot=run.look.native_compose && (scene_copy_exact_depth(run.look) || !w[51]);
         draw.backdrop=backdrop_draw;

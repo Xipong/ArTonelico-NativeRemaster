@@ -289,7 +289,6 @@ struct LOp {
     bool ui_canvas = false; // authored color-only ink, independent of packed source memory
     std::uint32_t rect[4] = {};
     bool clear = false;
-    bool src_frozen = false;
     bool destination_snapshot = false;
     std::uint8_t snapshot_consumer_distance{}; // Copy/SourceCopy to its owning Draw
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
@@ -380,8 +379,6 @@ struct SceneWork {
     std::vector<Run> runs;
     std::vector<LOp> ops;
     std::size_t planned_clears{}, device_work_end{};
-    std::uint32_t frozen_frontier=~0u;
-    std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
         auto operator<=>(const WorldResourceKey &) const = default;

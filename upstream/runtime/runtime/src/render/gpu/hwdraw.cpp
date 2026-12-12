@@ -386,7 +386,7 @@ void scene_submitted() {
     for (auto &bank:std::views::values(native_targets)) recycle_source_snapshot(bank.gen.get());
     for (auto &old:LV.retired) recycle_source_snapshot(old.get());
     LV.ops.clear();
-    LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
+    LV.planned_clears=LV.device_work_end=0;
     LV.authored.clear();
     LV.sealed_colors.clear();
     LV.cursor = 0;
@@ -523,7 +523,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
         release(op.canvas_group,at1VkDescriptorSetRelease);
     }
     LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
-    LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
+    LV.planned_clears=LV.device_work_end=0;
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};LV.world_vertex_pages={};LV.effect_camera_pages={};
