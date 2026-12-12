@@ -84,12 +84,8 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
         if (!members) { ++i; ++n; continue; }
         auto &dest=ordered || transient || waves.empty() || accepted_pixels>max_samples-waves.back().pixels
             ? waves.emplace_back() : waves.back();
-        dest.batches.push_back({i,dest.shapes.size(),members,accepted,{}});
-        if (dest.shapes.empty())dest.shapes.reserve(members);
-        for (auto box:sampled.subspan(n,members)) {
-            dest.shapes.push_back({box.x,box.y,box.w,box.h,ordered ? 0u : static_cast<std::uint32_t>(dest.pixels)});
-            dest.pixels+=box.area();
-        }
+        dest.batches.push_back({i,n,dest.size(),members,dest.pixels,accepted,{}});
+        dest.pixels+=accepted_pixels;
         i+=members; n+=members;
     }
     return waves;
@@ -798,18 +794,24 @@ void OwnedScene::prepare_source() const {
             std::vector<std::uint32_t> words;
             const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
             unsigned binding_index=0;
-            const auto append=[&](std::span<const std::array<std::uint32_t,8>> shapes,scene_snapshot_batch::Rect bounds={}) {
+            const auto append=[&](std::span<const HeldFieldWave::Batch> batches,std::size_t count) {
                 const auto offset=(words.size()*4+alignment-1)/alignment*alignment;
                 words.resize(offset/4);
-                words.insert(words.end(),{static_cast<std::uint32_t>(shapes.size()),0,0,0,bounds.x,bounds.y,bounds.w,bounds.h});
-                for(const auto &shape:shapes)words.insert(words.end(),shape.begin(),shape.end());
+                const auto box=batches.size()==1 ? batches.front().bounds : scene_snapshot_batch::Rect{};
+                words.insert(words.end(),{static_cast<std::uint32_t>(count),0,0,0,box.x,box.y,box.w,box.h});
+                for(const auto &batch:batches) {
+                    auto pixel=static_cast<std::uint32_t>(batch.pixel_offset);
+                    for(auto r:std::span(candidate->bounds).subspan(batch.raster,batch.count)) {
+                        words.insert(words.end(),{r.x,r.y,r.w,r.h,pixel,0,0,0});
+                        pixel+=static_cast<std::uint32_t>(r.area());
+                    }
+                }
                 return HeldFieldWave::Binding{offset,words.size()*4-offset,binding_index++};
             };
             for(auto &wave:candidate->fields) {
-                wave.binding=append(wave.shapes,source_raster ? wave.batches.front().bounds : scene_snapshot_batch::Rect{});
+                wave.binding=append(wave.batches,wave.size());
                 for(auto &batch:wave.batches)
-                    batch.binding=source_raster ? wave.binding :
-                        append(std::span(wave.shapes).subspan(batch.first,batch.count),batch.bounds);
+                    batch.binding=wave.batches.size()==1 ? wave.binding : append({&batch,1},batch.count);
             }
             // Batch offsets and the action plan above are still calculated
             // for this roster. The serialized storage range can be shared

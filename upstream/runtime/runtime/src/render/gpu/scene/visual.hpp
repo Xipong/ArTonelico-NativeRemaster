@@ -12,9 +12,16 @@ struct HeldFieldWave {
         std::size_t offset{}, size{};
         unsigned index{};
     };
-    struct Batch { std::size_t action, first, count; Box bounds; Binding binding; };
+    // Shapes are contiguous both in the tape and in its raster bounds.
+    // The fold arena starts at pixel_offset within this wave.
+    struct Batch {
+        std::size_t action,raster,first,count;
+        std::uint64_t pixel_offset;
+        Box bounds;
+        Binding binding;
+    };
     std::vector<Batch> batches;
-    std::vector<std::array<std::uint32_t,8>> shapes;
+    std::size_t size() const { return batches.empty() ? 0 : batches.back().first+batches.back().count; }
     std::uint64_t pixels{};
     Binding binding;
 };
@@ -213,8 +220,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 return false;
             for (std::size_t i=0;i<prefix_waves;++i) {
                 const auto &a=fields[i], &b=other.fields[i];
-                if (a.shapes!=b.shapes || !std::ranges::equal(a.batches,b.batches,[](const auto &x,const auto &y) {
-                    return x.action==y.action && x.first==y.first && x.count==y.count && x.bounds==y.bounds;
+                if (!std::ranges::equal(a.batches,b.batches,[](const auto &x,const auto &y) {
+                    return x.action==y.action && x.raster==y.raster && x.count==y.count && x.bounds==y.bounds;
                 })) return false;
             }
             return true;
@@ -242,9 +249,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 !append(std::span(source_setups).first(prefix_setups)) ||
                 !append(std::span(source_vertices).first(prefix_vertices))) return {};
             for (const auto &wave:std::span(fields).first(prefix_waves)) {
-                if (!append(wave.shapes) || !append(std::array{wave.batches.size()})) return {};
+                if (!append(std::array{wave.batches.size()})) return {};
                 for (const auto &batch:wave.batches)
-                    if (!append(std::array{batch.action,batch.first,batch.count}) ||
+                    if (!append(std::array{batch.action,batch.raster,batch.count}) ||
                         !append(std::array{batch.bounds})) return {};
             }
             saved_prefix=bytes;

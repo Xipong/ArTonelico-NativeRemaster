@@ -1320,8 +1320,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &wave=waves[wave_index];
             scene_snapshot_batch::DisjointRects publication;
             if(g_gpu.field_ordered) {
-                for(const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
-                    publication.include({shape[0],shape[1],shape[2],shape[3]});
+                for(const auto box:sampled.subspan(batch->raster,batch->count)) publication.include(box);
                 // The live R32 input needs only the cells the ordered pass can
                 // read. Preserve pending D32 authority in the untouched gaps.
                 for(const auto region:publication.parts())
@@ -1365,7 +1364,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     if (!bind_field(wave.binding))throw std::runtime_error("Cannot bind Field gather metadata");
                     at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*sizeof(std::uint32_t));
                     std::size_t next_batch=0;
-                    record_field_gather(encoder,width,height,field_binding,field_offset,inputs.get(),raster_depth,vb,wave.shapes.size(),
+                    record_field_gather(encoder,width,height,field_binding,field_offset,inputs.get(),raster_depth,vb,wave.size(),
                         [&](unsigned index) {
                             while(index>=wave.batches[next_batch].first+wave.batches[next_batch].count)++next_batch;
                             const auto &b=wave.batches[next_batch];
@@ -1381,10 +1380,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             ++field_groups;field_members+=batch->count;
             if (stats) {
                 stats->passes+=1+unsigned(g_gpu.field_ordered || !batch_index);
-                stats->draws+=g_gpu.field_ordered ? batch->count+publication.parts().size() : 1+(!batch_index ? wave.shapes.size() : 0);
+                stats->draws+=g_gpu.field_ordered ? batch->count+publication.parts().size() : 1+(!batch_index ? wave.size() : 0);
                 if(!g_gpu.field_ordered)
-                    for (const auto &shape:std::span(wave.shapes).subspan(batch->first,batch->count))
-                        stats->field_bytes+=std::uint64_t(shape[2])*shape[3]*8;
+                    for (const auto box:sampled.subspan(batch->raster,batch->count))
+                        stats->field_bytes+=box.area()*8;
                 if (stats->snapshot) for (unsigned slot=0;slot<batch->count;++slot)
                     stats->snapshot(i+slot,0,0);
             }
