@@ -1,12 +1,8 @@
 """Execute live HiP source initialization and reject every retired SDK entry."""
-import os
-from pathlib import Path
-from rendering.geometry.geometry_probe import check_sdk
 import re
 
-import pytest
-
-ROOT=Path(__file__).resolve().parents[3]
+from rendering.geometry.geometry_probe import check_sdk, sdk_oracle
+from retail_render_probe import retail_inputs
 
 
 RETIRED = {
@@ -25,7 +21,7 @@ def extract(raw,elf,out):
     from native_compilation_fixture import planned_sources
     from aot_stage import source_block as block
     import instrument_authored_effect_units as effects
-    from aot_slices import unit_file
+    from aot_slices import pc_labels, unit_file
     from native_screen_plan import TEXTURE_EVICTION_RANGE, TEXTURE_TOUCH_SITES
     # Keep movie and menu callbacks independent of optional fastboot/input.
     sources = {name: (raw / name).read_text() for name in (*RETIRED, 'unit_0083.cpp')}
@@ -42,15 +38,11 @@ def extract(raw,elf,out):
         'original_menu_exit':block(sources['unit_0083.cpp'],0x30c34c,0x30c378),
         'native_menu_exit':block(changed['unit_0083.cpp'],0x30c34c,0x30c378),
     }
-    retired={}
-    for name,spans in RETIRED.items():
-        body=''.join(block(changed[name],lo,hi) for lo,hi in spans)
+    for name, spans in RETIRED.items():
+        body = ''.join(block(changed[name], lo, hi) for lo, hi in spans)
         if body:
-            key='retired_'+name[5:9]
-            parts[key]=body;retired[key]=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
-    body=block(changed['unit_0003.cpp'],*TEXTURE_EVICTION_RANGE)
-    parts['retired_texture_eviction']=body
-    retired['retired_texture_eviction']=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
+            parts['retired_' + name[5:9]] = body
+    parts['retired_texture_eviction'] = block(changed['unit_0003.cpp'], *TEXTURE_EVICTION_RANGE)
     # A resumed retail call may land at its original return PC. That is
     # not a second ingress into the native readiness path.
     resumes = {}
@@ -61,25 +53,14 @@ def extract(raw,elf,out):
         suffix = source[source.index(f'L_{label}:\n'):]
         resumes[label] = re.split(r'^L_[0-9A-F]{8}:', suffix[1:], maxsplit=1, flags=re.M)[0]
     parts['retired_texture_resume'] = ''.join('L' + span for span in resumes.values())
-    retired['retired_texture_resume'] = list(resumes)
-    calls=sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,',''.join(parts.values()))))
-    lines=['namespace proof {']+[f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in calls]+['}',
-           'namespace extracted {using namespace ps2;using namespace proof;']
-    for name,body in parts.items():
-        labels=re.findall(r'^L_([0-9A-F]{8}):$',body,re.M)
-        lines += [f'void {name}(Cpu &c,unsigned pc){{[[maybe_unused]]constexpr unsigned depth=0;',
-                  'switch(pc){'+''.join(f'case 0x{pc}u:goto L_{pc};' for pc in labels)+
-                  'default:throw std::runtime_error("unexpected SDK source entry");}',body,'}']
-    lines += ['struct Retired {void (*run)(Cpu&,unsigned);unsigned pc;};','constexpr Retired retired[]{']
-    for name,labels in retired.items():lines.extend(f'{{{name},0x{pc}u}},' for pc in labels)
-    lines += ['};','}']
-    out.write_text('\n'.join(lines)+'\n')
+    assert pc_labels(parts['retired_texture_resume']) == list(resumes)
+    calls = sorted(set(re.findall(r'\b(unit_[0-9A-F]{4})\(c,', ''.join(parts.values()))))
+    sdk_oracle(out, parts, (f'void {name}(ps2::Cpu&,unsigned,unsigned);' for name in calls), 'SDK')
     # These are focused source excerpts. The screen stage separately verifies
     # every generated unit after all its source owners have composed.
 
 
 def test_native_sdk_source_lifecycle(tmp_path):
-    raw,elf=os.environ.get('AT1_GENERATED'),os.environ.get('AT1_ELF')
-    if not raw or not elf:pytest.skip('requires pinned retail AT1_ELF and raw AT1_GENERATED')
-    extract(Path(raw),Path(elf),tmp_path/'native_sdk_oracle.inc')
+    raw, elf = retail_inputs()
+    extract(raw, elf, tmp_path / 'native_sdk_oracle.inc')
     check_sdk(tmp_path, 'native_sdk_retirement', 'PASS native SDK source lifecycle', elf)

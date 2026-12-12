@@ -7,23 +7,21 @@ bounded stubs, never replacements for a geometry or packet-producing consumer.
 from __future__ import annotations
 import hashlib
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import struct
-import subprocess
 import pytest
 from native_compilation_fixture import compilation
 from retail_test_inputs import private_path
 
-ROOT = Path(__file__).resolve().parents[3]
+from native_fixture_build import NativeProgram, ROOT, WARNINGS, run_native
+from rendering.geometry.geometry_probe import INCLUDES, WIDESCREEN
 
 
 def test_actual_common_named_balloon_resource_closure(tmp_path):
     elf = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
     baseline = private_path('generated/retail-2f0a3fe2', 'AT1_GENERATED')
-    include = ROOT/'upstream/runtime/runtime/include'
     if elf is None or baseline is None or not elf.is_file() or not baseline.is_dir():
         pytest.skip('private exact retail ELF/AOT required; no game data downloaded')
     product = compilation('widescreen', raw=baseline, elf=elf)
@@ -123,15 +121,12 @@ void unit_0001(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unexp
     main.write_text(harness)
     cxx = shlex.split(os.environ.get('CXX', '')) or [shutil.which('clang++')]
     assert cxx[0], 'Clang is required for the generated VU consumer'
-    binary = tmp_path/'named-consumers'
-    result = subprocess.run([*cxx,'-std=c++20', '-iquote', ROOT / 'tests','-O1','-Wall','-Wextra','-Werror',
-        '-Wno-unused-label','-Wno-unused-parameter','-I'+str(ROOT/'native'),'-I'+str(include),
-        '-I'+str(ROOT/'upstream/runtime/engine/include'),
-        str(ROOT/'native/at1_widescreen.cpp'),str(slices),str(main),'-o',str(binary)],capture_output=True,text=True,timeout=120)
-    assert result.returncode == 0, result.stderr
-    actual = subprocess.run([str(binary),str(elf)],capture_output=True,text=True,timeout=30)
-    assert actual.returncode == 0, actual.stderr
-    assert 'PASS common named balloon' in actual.stdout
+    program = NativeProgram(
+        (WIDESCREEN, slices, main), INCLUDES,
+        ('-iquote', ROOT / 'tests', '-O1', *WARNINGS, '-Wno-unused-label', '-Wno-unused-parameter'),
+        compiler=shlex.join(cxx), compiler_env=None,
+    )
+    run_native(program.build(tmp_path / 'named-consumers', jobs=1), elf, expect=('PASS common named balloon:',))
 
 
 TEXT_AUXILIARY_PINS = {

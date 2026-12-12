@@ -1,37 +1,25 @@
 """Private original projector and packet writers; no embedded retail code."""
 import hashlib
 import os
-from pathlib import Path
-from rendering.geometry.geometry_probe import ASAN, visibility_probe
-from native_fixture_build import run_native
 import re
-import sys
 
-import pytest
+from rendering.geometry.geometry_probe import ASAN, retarget_boundary, visibility_inputs, visibility_probe
+from native_fixture_build import run_native
 from native_compilation_fixture import assert_raw_mutations_rejected, compilation, planned_sources
-
-ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_original_actor_visibility_and_packets(tmp_path):
-    generated = os.environ.get('AT1_GENERATED')
-    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-    if not generated or not elf.is_file():
-        pytest.skip('exact original AT1_ELF and raw AT1_GENERATED required')
-    sys.path.insert(0, str(ROOT / 'tools'))
-    from aot_stage import ELF_SIZE, ELF_SHA256
+    generated, elf, data = visibility_inputs()
     from ui_source_oracle import wide_features
     from aot_stage import source_block as block
     import instrument_authored_effect_units as effects
     import instrument_hse_transform as hse_transform
     import instrument_hse_pose as hse_pose
-    data = elf.read_bytes()
-    assert len(data) == ELF_SIZE and hashlib.sha256(data).hexdigest() == ELF_SHA256
-    product = compilation('widescreen', raw=Path(generated), elf=elf)
+    product = compilation('widescreen', raw=generated, elf=elf)
     raw = {n: product.original[n].decode() for n in ('unit_0009.cpp', 'unit_000A.cpp')}
-    _, observed = wide_features(raw=Path(generated), elf=elf)
+    _, observed = wide_features(raw=generated, elf=elf)
     modified = {n: observed[n].decode() for n in raw}
-    native = planned_sources(Path(generated), elf, ('widescreen', 'resource'))
+    native = planned_sources(generated, elf, ('widescreen', 'resource'))
     motion = {n: native[n] for n in modified}
     mutations = []
     for owner, source in raw.items():
@@ -50,13 +38,14 @@ def test_original_actor_visibility_and_packets(tmp_path):
     output = 'namespace original_projector { using namespace ps2; void run(Cpu &c) {\n' + projector + '} }\n'
     raw_scale=raw['unit_0009.cpp'].split('L_00127ABC:\n',1)[1]
     raw_scale=hse_transform.SCALE_START+raw_scale.split(hse_transform.SCALE_START,1)[1].split('L_00127BE8:\n',1)[0]
-    identity=effects.body((Path(generated)/'unit_0090.cpp').read_text(),0x341f68,0x341f90)
+    math = (generated / 'unit_0090.cpp').read_text()
+    identity = effects.body(math, 0x341f68,0x341f90)
     raw_scale=re.sub(r'if \(depth < kMaxDepth\) unit_0090\(c, 165u, depth \+ 1u\); else \{ c.pc = 0x00341F68u; return; \}',
                      'identity(c);',raw_scale)
     output+=('namespace original_hse_transform { using namespace ps2; static void identity(Cpu &c) {\n'+identity+
              '} void run(Cpu &c) {\n'+raw_scale+'\nL_00127BE8: return; } }\n')
     field_unit='unit_002D.cpp'
-    raw_field=(Path(generated)/field_unit).read_text()
+    raw_field=(generated/field_unit).read_text()
     from game_source_bindings import ElfImage
     update_begin, update_end = 0x1b427c, 0x1b4400
     update_elf = 'c93e71e4c67f5aca55ee2afaea3974a4b449da3913223d218907d84eaa965360'
@@ -66,15 +55,13 @@ def test_original_actor_visibility_and_packets(tmp_path):
         mutations.append((field_unit, changed.encode()))
     for name,text in (('original_actor_update',raw_field),('native_actor_update',updated_field)):
         tick=block(text,update_begin,update_end)
-        tick=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                    r'ps2::observe_actor_update(c, \1);',tick)
+        tick = retarget_boundary(tick, 'ps2::observe_actor_update')
         output+='namespace '+name+' { using namespace ps2; void run(Cpu &c) {\n'+tick+'} }\n'
     native_field=hse_transform.instrument_unit(field_unit,raw_field)
-    copy_128=effects.body((Path(generated)/'unit_0090.cpp').read_text(),0x341ef0,0x341f00)
+    copy_128 = effects.body(math, 0x341ef0,0x341f00)
     for name,text in (('original_field_billboard',raw_field),('native_field_billboard',native_field)):
         field=hse_pose.scope(text,0x1b5034,0x1b52c0)
-        field=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                     r'boundary(c, \1);',field)
+        field = retarget_boundary(field, 'boundary')
         output+=('namespace '+name+' { using namespace ps2;\nvoid copy_position(Cpu &c) {\n'+copy_128+
                  '} void boundary(Cpu &c,unsigned pc) {\n'
                  'if(pc==0x341ef0)copy_position(c);\n'
@@ -83,12 +70,11 @@ def test_original_actor_visibility_and_packets(tmp_path):
                  'void run(Cpu &c) {\n'+field+'} }\n')
     mutations.append((field_unit, raw_field.replace('L_001B5034:\n','L_001B5034:\n    // drift\n').encode()))
     for unit,(entry,stop,_,_,source,_) in hse_transform.PRIVATE_PRODUCERS.items():
-        original=(Path(generated)/unit).read_text()
+        original=(generated/unit).read_text()
         native=hse_transform.instrument_unit(unit,original)
         for variant,text in (('original',original),('native',native)):
             body=hse_pose.scope(text,entry,stop)
-            body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                        r'boundary(c, \1);',body)
+            body = retarget_boundary(body, 'boundary')
             output+=(f'namespace {variant}_{source} {{ using namespace ps2;\n'
                      'void boundary(Cpu &c,unsigned pc) {\n'
                      'if(pc==0x341f68)original_hse_transform::identity(c);\n'
@@ -97,13 +83,12 @@ def test_original_actor_visibility_and_packets(tmp_path):
         mutations.append((unit, original.replace(f'L_{entry:08X}:\n',f'L_{entry:08X}:\n    // drift\n').encode()))
     battle_unit='unit_0036.cpp'
     pc,first,last,_=hse_transform.SHARED_PRODUCERS[battle_unit][0]
-    battle_source=(Path(generated)/battle_unit).read_text()
+    battle_source=(generated/battle_unit).read_text()
     start=battle_source.index(first,battle_source.index(f'\nL_{pc:08X}:\n'))
     battle_basis=battle_source[start:battle_source.index(last,start)]
     assert hashlib.sha256(battle_basis.encode()).hexdigest() == '627620f04979d562c2e17df5bde050ff7284413ea6b4b6ee1f6d7404af72e060'
     output+=('namespace original_hse_basis { using namespace ps2; void publish(Cpu &c) {\n'+battle_basis+'} }\n')
-    sys.path[:0]=[str(ROOT/'tests'),str(ROOT/'tests/rendering/effects')]
-    from test_effect_projected_hse import retail_trig_slices
+    from rendering.effects.test_effect_projected_hse import retail_trig_slices
     pose=hse_pose.scope(raw['unit_0009.cpp'],0x127ca4,0x127e40)
     pose+=hse_pose.scope(raw['unit_000A.cpp'],0x128080,0x128144)
     pose+=hse_pose.scope(raw['unit_000A.cpp'],0x12832c,0x1284f8)
@@ -117,7 +102,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
              '\nL_00128724: c.pc=0; return; } }\n')
     authored = {n: effects.graph_unit(n, text) for n, text in motion.items()}
     authored = {n: hse_transform.instrument_unit(n,text) for n,text in authored.items()}
-    ready = planned_sources(Path(generated), elf, ('widescreen', 'resource', 'texture_readiness'))
+    ready = planned_sources(generated, elf, ('widescreen', 'resource', 'texture_readiness'))
     warm = {name: ready[name] for name in motion}
     authored = {name: hse_pose.instrument_unit(name,text) for name,text in authored.items()}
     motion = {name: hse_pose.instrument_unit(name,hse_transform.instrument_unit(name,text)) for name,text in motion.items()}
@@ -145,8 +130,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
             body += '    return;\n'
         body = re.sub(r'\[\[clang::musttail\]\] return unit_(\w+)\(c, (\d+)u, depth\);',
                       lambda m: 'goto ' + entries[m[1], int(m[2])] + ';', body)
-        body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                      r'material_call(c, \1);', body)
+        body = retarget_boundary(body, 'material_call')
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         output += ('namespace ' + name + ' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {' +
@@ -154,12 +138,11 @@ def test_original_actor_visibility_and_packets(tmp_path):
                    'default:throw std::runtime_error("unknown actor continuation");}\n' + body + '} }\n')
     for name,text in (('original_hse',raw['unit_0009.cpp']),('resident_hse',authored['unit_0009.cpp'])):
         body=text[text.index('L_00126328:\n'):text.index('L_00126F18:\n')]
-        body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                    r'material_call(c, \1);',body)
+        body = retarget_boundary(body, 'material_call')
         output+=('namespace '+name+' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
                  ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x126328,0x12670c,0x126784))+
                  'default:throw std::runtime_error("unknown HSE continuation");}\n'+body+'} }\n')
-    surface=effects.graph_unit('unit_001E.cpp',(Path(generated)/'unit_001E.cpp').read_text())
+    surface=effects.graph_unit('unit_001E.cpp',(generated/'unit_001E.cpp').read_text())
     output+='namespace resident_surface { using namespace ps2; void run(Cpu &c) { switch(c.pc) {\n'
     for pc in (0x17b454,0x17b6cc,0x17bb2c,0x17bf44):
         hook=surface.split(f'\nL_{pc:08X}:\n',1)[1].splitlines()[0]
@@ -167,8 +150,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         output+=f'case 0x{pc:08X}: {{ '+hook.replace(',depth)',',0)')+' break; }\n'
     output+='} throw std::runtime_error("surface entered retired vertex writer"); } }\n'
     body=effects.body(surface,0x17b1dc,0x17b348)
-    body=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                r'material_call(c, \1);',body)
+    body = retarget_boundary(body, 'material_call')
     output+=('namespace resident_clear { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
              ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x17b1dc,))+
              'default:throw std::runtime_error("unknown clear continuation");}\n'+body+'} }\n')
@@ -177,7 +159,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
     camera_fit = '    ps2::at1_widescreen::session().fit_battle_camera(c);\n'
     assert battle_hooked.count(camera_fit) == 1
     mutations.append(('unit_0033.cpp', battle_hooked.replace(camera_fit, '', 1).encode()))
-    copy_view = (Path(generated) / 'unit_000B.cpp').read_text()
+    copy_view = (generated / 'unit_000B.cpp').read_text()
     copy_view = copy_view.split('L_0012CA6C:\n', 1)[1].split('\nL_', 1)[0]
     for name, source in (('original_battle_view', battle_source), ('native_battle_view', battle_hooked)):
         body = source.split('L_001CEF34:\n', 1)[1].split('L_001CF088:\n', 1)[0]
@@ -187,6 +169,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         output += ('namespace ' + name + ' { using namespace ps2; void copy_view(Cpu &c) {\n' +
                    copy_view + '} void run(Cpu &c) {\n' + body + '} }\n')
     (tmp_path / 'actor_visibility_aot.inc').write_text(output)
-    assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(generated), elf=elf)
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=generated, elf=elf)
     binary = visibility_probe(tmp_path, 'actor', os.environ.get('CXX', 'clang++'))
-    run_native(binary, elf, environment=ASAN, timeout=None)
+    run_native(binary, elf, environment=ASAN, timeout=None,
+               expect=('PASS original actor projector/3 packet arms:', 'source coordinates and motion identity retained'))

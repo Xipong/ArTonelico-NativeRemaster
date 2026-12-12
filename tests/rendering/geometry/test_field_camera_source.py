@@ -3,13 +3,14 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
-import sys
 
-import pytest
+from native_compilation_fixture import assert_raw_mutations_rejected, compilation, planned_sources
+from native_fixture_build import NativeProgram, WARNINGS, run_native
+from rendering.geometry.geometry_probe import HERE, RUNTIME
+from retail_render_probe import retail_inputs
+from aot_stage import source_block as block
 
-ROOT = Path(__file__).resolve().parents[3]
+FLAGS = ('-O2', '-ffp-contract=off', *WARNINGS, '-fsanitize=undefined', '-fno-sanitize-recover=all')
 PINS = {
     'unit_0028.cpp': '0e84783bcd2a8d255eb2c9222270406e547a2bfe0de5a6f331208bda2795adef',
     'unit_0026.cpp': 'fcdbb323da891072978335a2d07d61eec5c947581fc41e73618e6b2c54276a05',
@@ -19,9 +20,6 @@ PINS = {
 
 
 def battle_stage_binding(tmp_path, elf_path, generated):
-    sys.path.insert(0, str(ROOT / 'tools'))
-    from native_compilation_fixture import compilation
-    from aot_stage import source_block as block
     root = Path(generated)
     battle = (root / 'unit_0033.cpp').read_bytes()
     assert hashlib.sha256(battle).hexdigest() == '7a0ff5939e6923045bbe64f95e980a34c955c22cbb183f610118477a3561f29c'
@@ -51,46 +49,40 @@ def battle_stage_binding(tmp_path, elf_path, generated):
 
 
 def test_field_world_projection_consumer(tmp_path):
-    target = tmp_path / 'field-world-projection'
     elf, generated = os.environ.get('AT1_ELF'), os.environ.get('AT1_GENERATED')
-    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
-               '-ffp-contract=off', '-Wall', '-Wextra', '-Werror',
-               '-fsanitize=undefined', '-fno-sanitize-recover=all',
-               '-I', str(ROOT / 'native'), '-I', str(ROOT / 'upstream/runtime/runtime/include'),
-               str(ROOT / 'tests/rendering/geometry/field_world_projection_cpu.cpp'), '-o', str(target)]
+    includes = ('native', RUNTIME)
+    flags = FLAGS
     if elf and generated:
         battle_stage_binding(tmp_path, elf, generated)
-        command.extend(('-I', str(tmp_path), '-Wno-unused-label'))
-    subprocess.run(command, check=True, timeout=90)
-    subprocess.run([target, *([elf] if elf else [])], check=True, timeout=30)
+        includes += (tmp_path,)
+        flags += ('-Wno-unused-label',)
+    program = NativeProgram((HERE / 'field_world_projection_cpu.cpp',), includes, flags,
+                            compiler='g++', timeout=90)
+    markers = ['typed world matrix matches original composer; per-object basis, stale sample, watcher and cut guards pass']
+    if elf:
+        markers.append('battle stage decor: 278 retail placements and full author capacity, ordered draws and lifetime PASS')
+    run_native(program.build(tmp_path / 'field-world-projection'), *((elf,) if elf else ()), expect=markers)
 
 
 def test_floor_camera_rejects_changed_source_register_loads(tmp_path):
-    units = os.environ.get('AT1_GENERATED')
-    elf = os.environ.get('AT1_ELF')
-    if not units or not elf:
-        pytest.skip('requires raw AT1_GENERATED and AT1_ELF')
-    sys.path.insert(0, str(ROOT / 'tools'))
-    from native_compilation_fixture import assert_raw_mutations_rejected
+    units, elf = retail_inputs()
     mutations = []
     for owner, entry in (('unit_000C.cpp', 0x1300b4), ('unit_0037.cpp', 0x1ddc88)):
-        before = (Path(units) / owner).read_text()
+        before = (units / owner).read_text()
         label = f'L_{entry:08X}:\n'
         changed = before.replace(label+'    ld128(', label+'    ld32(', 1)
         assert changed != before
         mutations.append((owner, changed.encode()))
-    assert_raw_mutations_rejected(tmp_path, mutations, raw=Path(units), elf=Path(elf))
+    assert_raw_mutations_rejected(tmp_path, mutations, raw=units, elf=elf)
 
 
 def test_field_camera_pose_matches_raw_constructor(tmp_path):
-    elf, generated = os.environ.get('AT1_ELF'), os.environ.get('AT1_GENERATED')
-    if not elf or not generated:
-        pytest.skip('requires exact retail AT1_ELF and raw AT1_GENERATED')
-    assert hashlib.sha256(Path(elf).read_bytes()).hexdigest() == (
+    generated, elf = retail_inputs()
+    assert hashlib.sha256(elf.read_bytes()).hexdigest() == (
         '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
     units = {}
     for name, digest in PINS.items():
-        data = (Path(generated) / name).read_bytes()
+        data = (generated / name).read_bytes()
         assert hashlib.sha256(data).hexdigest() == digest, name
         units[name] = data.decode()
 
@@ -125,13 +117,12 @@ def test_field_camera_pose_matches_raw_constructor(tmp_path):
 
     # Keep both real writers and their target setter, with the production
     # hooks in place at the two continuations seen in the Viola trace.
-    sys.path.insert(0, str(ROOT / 'tools'))
-    from native_compilation_fixture import compilation, planned_sources
-    field = planned_sources(Path(generated), Path(elf), ('resource',))['unit_0028.cpp']
-    product = compilation('resource', raw=Path(generated), elf=Path(elf))
+    field = planned_sources(generated, elf, ('resource',))['unit_0028.cpp']
+    product = compilation('resource', raw=generated, elf=elf)
+    compiled = product.files['unit_0028.cpp'].decode()
     for first, last in ((0x1a271c, 0x1a27c4), (0x1a3024, 0x1a30d0), (0x1a31a4, 0x1a3264)):
         assert span('unit_0028.cpp', first, last, instrumented=field) == span(
-            'unit_0028.cpp', first, last, instrumented=product.files['unit_0028.cpp'].decode())
+            'unit_0028.cpp', first, last, instrumented=compiled)
     for pc in (0x1a271c, 0x1a3024):
         label = f'L_{pc:08X}:\n'
         prefix, body = field.split(label, 1)
@@ -156,14 +147,10 @@ def test_field_camera_pose_matches_raw_constructor(tmp_path):
                'void retail_field_camera(Cpu &c,unsigned entry,unsigned depth=0) {switch(entry){' +
                dispatch + 'default:std::abort();}\n' + camera + '}\n')
     (tmp_path / 'retail_camera.inc').write_text(oracle)
-    target = tmp_path / 'field-camera'
-    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
-               '-ffp-contract=off', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
-               '-fsanitize=undefined', '-fno-sanitize-recover=all',
-               '-I', str(tmp_path), '-I', str(ROOT / 'native'), '-I', str(ROOT / 'upstream/runtime/runtime/include'),
-               str(ROOT / 'tests/rendering/geometry/field_camera_source_cpu.cpp'), '-o', str(target)]
-    subprocess.run(command, check=True, timeout=90)
-    result = subprocess.run([str(target), elf], text=True, capture_output=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert 'raw field camera: 2048 field and 128 battle source poses, exact publication and lifetime guards PASS' in result.stdout
-    assert 'raw field focus probe: exact guest matrices, finalized visual endpoints PASS' in result.stdout
+    program = NativeProgram(
+        (HERE / 'field_camera_source_cpu.cpp',), (tmp_path, 'native', RUNTIME),
+        (*FLAGS, '-Wno-unused-label'), compiler='g++', timeout=90,
+    )
+    run_native(program.build(tmp_path / 'field-camera'), elf,
+               expect=('raw field camera: 2048 field and 128 battle source poses, exact publication and lifetime guards PASS',
+                       'raw field focus probe: exact guest matrices, finalized visual endpoints PASS'))

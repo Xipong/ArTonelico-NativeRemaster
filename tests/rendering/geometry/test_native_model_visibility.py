@@ -7,7 +7,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import hashlib
 import os
 import re
-from rendering.geometry.geometry_probe import ASAN, INCLUDES, RUNTIME, visibility_probe
+from rendering.geometry.geometry_probe import (
+    ASAN, INCLUDES, RUNTIME, retarget_boundary, visibility_inputs, visibility_probe,
+)
 from native_fixture_build import NativeProgram, SANITIZERS, WARNINGS, run_native
 
 import pytest
@@ -19,15 +21,8 @@ ROOT = Path(__file__).resolve().parents[3]
 @pytest.fixture(scope='module')
 def original_model_fixture(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('model-visibility')
-    generated = os.environ.get('AT1_GENERATED')
-    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-    if not generated or not elf.is_file():
-        pytest.skip('exact original AT1_ELF and raw AT1_GENERATED required')
-    sys.path.insert(0, str(ROOT / 'tools'))
-    from aot_stage import ELF_SIZE, ELF_SHA256
+    generated, elf, _ = visibility_inputs()
     from ui_source_oracle import wide_features
-    data = elf.read_bytes()
-    assert len(data) == ELF_SIZE and hashlib.sha256(data).hexdigest() == ELF_SHA256
     digests = {
         '000B': 'b6c23368c56f38da1cb84d37ff4d67877edf98459dc3f5b5b7e473c1d6b4ca63',
         '0013': 'ce623e1d01a25512be22aeb23c4b2774e3eb6bac43f83266ed9111de565487a1',
@@ -40,9 +35,9 @@ def original_model_fixture(tmp_path_factory):
         '008F': '66949b3070f70fe2a51d3e153eb876fed487a55cf537596688a10027421aab10',
         '0090': 'ae198ac183e15997398b67c3f275fcdd839e0113dd6f8b20307d9c7aaf9909c9',
     }
-    raw = {unit: (Path(generated) / f'unit_{unit}.cpp').read_text() for unit in digests}
+    raw = {unit: (generated / f'unit_{unit}.cpp').read_text() for unit in digests}
     for unit, digest in digests.items(): assert hashlib.sha256(raw[unit].encode()).hexdigest() == digest
-    _, transformed = wide_features(raw=Path(generated), elf=elf)
+    _, transformed = wide_features(raw=generated, elf=elf)
 
     def span(unit, start, end):
         text = raw[unit]
@@ -176,8 +171,7 @@ def original_model_fixture(tmp_path_factory):
         invoke = 'attachment_call' if name in (
             'native_attachment', 'native_joint_face', 'native_joint_advance','native_model_bounds',
             'original_model_camera','native_model_camera') else 'model_call'
-        body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                      rf'{invoke}(c, \1);', body)
+        body = retarget_boundary(body, invoke)
         body = body.replace('[[clang::musttail]] return unit_0093(c, 11u, depth);',
                             'model_call(c, 0x0034C158u); return;')
         body = body.replace('[[clang::musttail]] return unit_0090(c, 162u, depth);',
@@ -221,26 +215,24 @@ def original_model_fixture(tmp_path_factory):
     for name, start, end in (('original_rebuild', 0x150a24, 0x151134),
                              ('original_triangle_order', 0x1511f0, 0x15181c)):
         body = span('0014', start, end)
-        body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
-                      r'rebuild_call(c, \1);', body)
+        body = retarget_boundary(body, 'rebuild_call')
         assert not re.search(r'\bdepth\b', body)
         output += 'namespace ' + name + ' { using namespace ps2; void run(Cpu &c) {\n'+body+'} }\n'
     (tmp_path / 'model_visibility_aot.inc').write_text(output)
-    sys.path.insert(0, str(ROOT / 'tests'))
     from native_model_shape_extract import write_shape_aot
-    write_shape_aot(Path(generated), tmp_path / 'shape_packet_aot.inc')
+    write_shape_aot(generated, tmp_path / 'shape_packet_aot.inc')
     return visibility_probe(tmp_path, 'model', 'g++'), elf
 
 
-def _run_model(fixture, *args):
-    run_native(*fixture, *args, environment=ASAN, timeout=None)
+def _run_model(fixture, marker, *args):
+    run_native(*fixture, *args, environment=ASAN, timeout=None, expect=(f'{marker} checks PASS (ASan/UBSan)',))
 
 
 def test_original_model_cull_and_callers(original_model_fixture):
-    _run_model(original_model_fixture)
+    _run_model(original_model_fixture, 'original model AOT visibility')
 
 
-def _run_assets(fixture, tmp_path, assets, *args):
+def _run_assets(fixture, tmp_path, marker, assets, *args):
     rpk = os.environ.get('AT1_RPK')
     if not rpk:
         pytest.skip('set AT1_RPK for retail HiP models')
@@ -254,18 +246,18 @@ def _run_assets(fixture, tmp_path, assets, *args):
             path = tmp_path / name
             path.write_bytes(decompress_lzr(data))
             paths.append(path)
-    _run_model(fixture, *args, *paths)
+    _run_model(fixture, marker, *args, *paths)
 
 
 def test_retail_animated_appearance_and_mesh(original_model_fixture, tmp_path):
-    _run_assets(original_model_fixture, tmp_path, (
+    _run_assets(original_model_fixture, tmp_path, 'retail animated resource', (
         ('holse_cloud_03n_va_uv.bin', 0x4acdd000, 23978, '91cd1b9c1da18b066ebfc4d56f131b68013a1e651ac171efb8493e43a6fd6612'),
         ('nearth_03_uv.bin', 0x4958a000, 36424, 'f1d9c6869f5aa936fc580a2ffe482a54b7b3d542988e7c1c54efcdd92f6d722f'),
     ), '--appearance')
 
 
 def test_inventory_grathnode_rebuild(original_model_fixture, tmp_path):
-    _run_assets(original_model_fixture, tmp_path, (
+    _run_assets(original_model_fixture, tmp_path, 'retail Inventory constructor and native publication', (
         ('blue.bin', 1363105792, 3681, '9e2b48c2c8a1a32bf6e3567b827fe5ba12014b7357b6c7f71ec6d172c2c58ac7'),
         ('green.bin', 1363109888, 3676, 'ceac3a558564f9946c67c7f976a684c075b4d46728dc91cbfaf68e850b3ce526'),
         ('purple.bin', 1363113984, 3680, 'aabe634a2afe698b48de21f3e415fba8ff6ea6b2b159c748ab721f311cd47d36'),
@@ -274,7 +266,7 @@ def test_inventory_grathnode_rebuild(original_model_fixture, tmp_path):
 
 
 def test_original_auv_material(original_model_fixture, tmp_path):
-    _run_assets(original_model_fixture, tmp_path, (
+    _run_assets(original_model_fixture, tmp_path, 'retail HiP UV author and phase', (
         ('uvtest.bin', 0x4d5ef000, 50220, 'ac416ac983c78fc89207fa14a26490bd8e9bc6bc0d61a78c485337400b8e3e5e'),
         ('uvtest.auv', 0x4d5ee800, 35, '75078e38496467cb9683bf3c86813a87cb4d265d445d56c76db98814118d42bc'),
     ))
@@ -284,10 +276,11 @@ test_native_model_collection_across_resumes = NativeProgram(
     (Path(__file__).with_name('native_model_collection_cpu.cpp'),), INCLUDES,
     ('-mavx2', '-O2', *WARNINGS, *SANITIZERS), compiler='g++', compiler_env='AT1_VISIBILITY_CXX',
     timeout=None,
-).test(environment=ASAN, timeout=None)
+).test(environment=ASAN, timeout=None,
+       expect=('Native model collection, callback resume, thread interleave, and checkpoints PASS',))
 
 
 test_sparse_depth_bucket_order = NativeProgram(
     (Path(__file__).with_name('depth_buckets_cpu.cpp'),), (RUNTIME,),
     ('-O2', *WARNINGS, *SANITIZERS), compiler='g++', compiler_env='AT1_VISIBILITY_CXX', timeout=None,
-).test(timeout=None)
+).test(timeout=None, expect=('Sparse depth bucket order PASS',))

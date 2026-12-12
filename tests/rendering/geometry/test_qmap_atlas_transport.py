@@ -2,9 +2,6 @@
 import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
-import sys
 
 import pytest
 
@@ -12,8 +9,19 @@ from native_compilation_fixture import compilation
 from aot_stage import source_block as block
 from aot_slices import pc_dispatch
 
-ROOT=Path(__file__).resolve().parents[3]
-RT=ROOT/'upstream/runtime/runtime'
+from native_fixture_build import ROOT, NativeProgram, run_native
+from rendering.geometry.geometry_probe import HERE, RUNTIME, build_with_owners
+
+INCLUDES = (RUNTIME, 'upstream/runtime/engine/include', 'native')
+FLAGS = ('-mavx2', '-fsanitize=address,undefined', '-fno-sanitize-recover=all')
+
+
+def qmap_inputs(*units):
+    raw = Path(os.environ.get('AT1_QMAP_AOT', os.environ.get('AT1_GENERATED', '')))
+    elf = Path(os.environ.get('AT1_QMAP_ELF', os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf')))
+    if not elf.is_file() or not all((raw / unit).is_file() for unit in units):
+        pytest.skip('requires exact retail ELF and raw AOT')
+    return raw, elf, compilation('resource', raw=raw, elf=elf)
 
 
 def decoded_item(source):
@@ -29,12 +37,7 @@ def decoded_item(source):
 
 
 def test_persistent_qmap_sources(tmp_path):
-    raw=Path(os.environ.get('AT1_QMAP_AOT',os.environ.get('AT1_GENERATED','')))
-    elf=Path(os.environ.get('AT1_QMAP_ELF',os.environ.get('AT1_ELF',str(ROOT/'game-data/boot.elf'))))
-    if not (raw/'unit_0017.cpp').is_file() or not elf.is_file():
-        pytest.skip('requires exact retail ELF and raw AOT')
-    sys.path.insert(0,str(ROOT/'tools'))
-    product = compilation('resource', raw=raw, elf=elf)
+    raw, elf, product = qmap_inputs('unit_0017.cpp')
     old = product.original['unit_0017.cpp'].decode()
     qmap = product.files['unit_0017.cpp'].decode()
     for name in ('unit_0016.cpp', 'unit_0017.cpp'):
@@ -50,8 +53,8 @@ def test_persistent_qmap_sources(tmp_path):
     oracle += ('template<auto unit_0017> void decoded_list(Cpu &c,unsigned depth) {\n' +
                block(qmap, 0x15f63c, 0x15f6dc) + '}\n')
     oracle+=wrap('retail_sprite_tail',block(old,0x15c000,0x15c33c))
-    sprite=(raw/'unit_0016.cpp').read_text()
-    sprite=sprite[sprite.index('L_0015BCB0:\n'):sprite.rfind('}\n\n}')]
+    sprite_unit = (raw / 'unit_0016.cpp').read_text()
+    sprite = sprite_unit[sprite_unit.index('L_0015BCB0:\n'):sprite_unit.rfind('}\n\n}')]
     sprite=sprite.replace('[[clang::musttail]] return unit_0017(c, 1u, depth);','return retail_sprite_tail(c,depth);')
     sprite=sprite.replace('[[clang::musttail]] return unit_0017(c, 14u, depth);',
                           'c.r[17].d[0]=ld64(c.r[29].w[0]+168);c.r[18].d[0]=ld64(c.r[29].w[0]+176);'
@@ -68,7 +71,7 @@ def test_persistent_qmap_sources(tmp_path):
     roster=roster.replace('unit_0017(c, 126u, depth + 1u)','retail_local_bounds(c,depth+1)')
     roster=roster.replace('unit_0017(c, 132u, depth + 1u)','admitted_local_item(c)')
     oracle+=wrap('retail_local_roster',roster)
-    setup=block((raw/'unit_0016.cpp').read_text(),0x159e0c,0x159fb4)
+    setup = block(sprite_unit, 0x159e0c, 0x159fb4)
     start=setup.index('    { const std::uint32_t t = c.r[15].w[0];')
     end=setup.index('\n',start)
     setup=setup[:start]+'''    if(c.r[15].w[0]!=0x159f38u)throw std::runtime_error("Qmap static mode target");
@@ -92,31 +95,20 @@ def test_persistent_qmap_sources(tmp_path):
         'unit_0030(c, 233u, depth + 1u)','retail_light_probe(c,depth+1)')
     oracle+=wrap('retail_quad_light',quad)
     (tmp_path/'retail_qmap_world_oracle.inc').write_text(oracle)
-    exe=tmp_path/'qmap-world'
-    compiler=[*shlex.split(os.environ.get('CXX','clang++')),'-std=c++20','-mavx2',
-              '-I'+str(RT/'include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),
-              '-I'+str(ROOT/'native'),'-I'+str(raw),'-I'+str(tmp_path),
-              '-fsanitize=address,undefined','-fno-sanitize-recover=all']
-    # Execute the complete generated owners and their real PC-to-entry tables.
-    # Unrelated guest routines need no implementation unless execution reaches them.
-    library=tmp_path/'qmap-owners.so'
-    subprocess.run([*compiler,'-O0','-fPIC','-shared',tmp_path/'unit_0016.cpp',
-                    tmp_path/'unit_0017.cpp','-o',library],check=True,timeout=120)
-    subprocess.run([*compiler,'-O1','-g',
-                    Path(__file__).with_name('qmap_corner_source_cpu.cpp'),library,
-                    '-Wl,--allow-shlib-undefined','-o',exe],check=True,timeout=120)
-    subprocess.run([str(exe),str(elf)],check=True,timeout=45)
+    exe = build_with_owners(
+        tmp_path / 'qmap-world', (tmp_path / 'unit_0016.cpp', tmp_path / 'unit_0017.cpp'),
+        (HERE / 'qmap_corner_source_cpu.cpp',), (*INCLUDES, raw.resolve(), tmp_path),
+        flags=FLAGS, probe_flags=('-g',),
+    )
+    run_native(exe, elf, timeout=45, expect=('persistent Qmap: five source formats, callbacks, checkpoints, '
+                                           '20 capture policies, 40 display aliases, camera reuse, '
+                                           'dirty geometry and allocation lifetimes passed',))
 
 
 def test_qmap_field_registry_projection_matches_retail(tmp_path):
-    raw=Path(os.environ.get('AT1_QMAP_AOT',os.environ.get('AT1_GENERATED','')))
-    elf=Path(os.environ.get('AT1_QMAP_ELF',os.environ.get('AT1_ELF',str(ROOT/'game-data/boot.elf'))))
-    if not (raw/'unit_002B.cpp').is_file() or not (raw/'unit_002C.cpp').is_file() or not elf.is_file():
-        pytest.skip('requires exact retail ELF and raw AOT')
-    sys.path.insert(0,str(ROOT/'tools'))
     import resource_profile as profile
-    image=profile.validate_elf(elf.read_bytes(),profile.load_profile())
-    product = compilation('resource', raw=raw, elf=elf)
+    raw, elf, product = qmap_inputs('unit_002B.cpp', 'unit_002C.cpp')
+    image = profile.validate_elf(elf.read_bytes(), profile.load_profile())
     projector=product.original['unit_002B.cpp'].decode()
     caller=product.original['unit_002C.cpp'].decode()
     owned=product.files['unit_002C.cpp'].decode()
@@ -175,11 +167,9 @@ def test_qmap_field_registry_projection_matches_retail(tmp_path):
     fixture+=block(screen,0x10ecdc,0x10ed04)+'}\n'
     (tmp_path/'retail_field_registry_projection.inc').write_text(fixture)
 
-    exe=tmp_path/'field-registry-projector'
-    command=shlex.split(os.environ.get('CXX','clang++'))+[
-        '-std=c++20','-mavx2','-O1','-g','-ffp-contract=off',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all',
-        '-I'+str(RT/'include'),'-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'native'),
-        '-I'+str(tmp_path),str(Path(__file__).with_name('field_registry_projection_cpu.cpp')),'-o',str(exe)]
-    subprocess.run(command,check=True,timeout=120)
-    subprocess.run([str(exe)],check=True,timeout=30)
+    program = NativeProgram(
+        (HERE / 'field_registry_projection_cpu.cpp',), (*INCLUDES, tmp_path),
+        (*FLAGS, '-O1', '-g', '-ffp-contract=off'), compiler='clang++',
+    )
+    run_native(program.build(tmp_path / 'field-registry-projector'),
+               expect=('retail Qmap field anchor projection: 512 rooms, changing layer/camera, unwind and RAM proof PASS',))
