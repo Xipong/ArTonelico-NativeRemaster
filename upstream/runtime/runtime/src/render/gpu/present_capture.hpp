@@ -4,6 +4,7 @@
 // pass, then publish only if this very image was accepted by SurfacePresent.
 #include <at1/vulkan.h>
 #include "ps2/os.hpp"
+#include "ps2/rgb.hpp"
 #include "ps2/presentation_blit.hpp"
 #include <algorithm>
 #include <array>
@@ -189,14 +190,8 @@ private:
             std::fprintf(file, "P6\n# native-vulkan-drawable source_frame=%llu source=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
                                static_cast<unsigned long long>(frame_), blit_.source_width, blit_.source_height, (width_ - blit_.target_width) / 2,
                                (height_ - blit_.target_height) / 2, blit_.target_width, blit_.target_height, blit_.options, width_, height_) > 0;
-        const auto red = bgra8(format_) ? 2 : 0, blue = 2 - red;
         for (std::size_t y = 0; ok && y < height_; ++y) {
-            const auto *source = pixels + y * stride_;
-            for (std::size_t x = 0; x < width_; ++x) {
-                row[3 * x] = source[4 * x + red];
-                row[3 * x + 1] = source[4 * x + 1];
-                row[3 * x + 2] = source[4 * x + blue];
-            }
+            pack_rgb(row.data(), pixels + y * stride_, width_, bgra8(format_));
             ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
         }
         return std::fclose(file) == 0 && ok;

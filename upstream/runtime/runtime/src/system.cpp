@@ -50,6 +50,7 @@
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
+#include "ps2/rgb.hpp"
 #include "ps2/state.hpp"
 #include "ps2/quick_file_worker.hpp"
 #include "ps2/system.hpp"
@@ -128,7 +129,7 @@ bool vblank_tick();
 void service();
 bool finish();
 void on_present(const renderer::DisplayPicture &picture);
-bool read_whole(const std::filesystem::path &file, std::vector<std::uint8_t> &out);
+template<class Buffer> bool read_whole(const std::filesystem::path &file, Buffer &out, std::size_t extra = 0);
 std::string card_note(const std::filesystem::path &state_file);
 }
 
@@ -152,8 +153,6 @@ struct Event {
 std::uint64_t g_base = 0;
 std::int64_t g_given = 0;
 std::vector<Event> g_events;
-// EE-owner only, invalidated before any mutation or checkpoint restore.
-Event *g_next_event = nullptr;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
 std::string g_halt_reason;
 std::uint64_t g_frames = 0; // EE owner and save-state stream
@@ -164,31 +163,19 @@ bool g_file_state_request = false;  // the request is for --save-state, not (onl
 bool g_resumed = false;
 std::atomic<std::uint32_t> g_video_options{0};
 
-Event *next_event() {
-    if (!g_next_event && !g_events.empty())
-        g_next_event = &*std::min_element(g_events.begin(), g_events.end(),
-            [](const Event &a, const Event &b) { return a.at < b.at; });
-    return g_next_event;
-}
-
 std::uint64_t next_event_time() {
-    const auto *event = next_event();
-    return event ? event->at : UINT64_MAX;
+    return g_events.empty() ? UINT64_MAX : g_events.front().at;
 }
 
 std::uint64_t run_due_events() {
     const cost::EeScope events_time(cost::kEeEvents);
     sync_iop();
-    for (;;) {
-        const std::uint64_t t = now();
-        Event *event = next_event();
-        if (!event) return UINT64_MAX;
-        if (event->at > t) return event->at;
-        auto action = std::move(event->action);
-        g_next_event = nullptr;
-        g_events.erase(g_events.begin() + (event - g_events.data()));
+    while (!g_events.empty() && g_events.front().at <= now()) {
+        auto action = std::move(g_events.front().action);
+        g_events.erase(g_events.begin());
         action();
     }
+    return next_event_time();
 }
 
 void refill(Cpu &c, std::uint64_t next) {
@@ -205,17 +192,14 @@ void dump_frame(const renderer::DisplayPicture &picture, std::uint32_t source_fr
     const tail_trace::Scope capture("render-seal-copy",source_frame);
     std::vector<std::uint32_t> rgba;
     std::uint32_t w = 0, h = 0;
-    if (!renderer::display(picture, rgba, w, h)) return;
+    if (!renderer::display(picture, rgba, w, h) || !w || !h || rgba.size() != std::uint64_t(w) * h) return;
     char name[32];
     std::snprintf(name, sizeof name, "/frame_%05u.ppm", source_frame);
     std::FILE *f = os::open(g_options.frames_dir + name, "wb");
     if (!f) return;
-    std::fprintf(f, "P6\n%u %u\n255\n", w, h);
-    for (std::uint32_t p : rgba) {
-        const std::uint8_t px[3] = {static_cast<std::uint8_t>(p), static_cast<std::uint8_t>(p >> 8), static_cast<std::uint8_t>(p >> 16)};
-        std::fwrite(px, 1, 3, f);
-    }
-    std::fclose(f);
+    const bool ok = std::fprintf(f, "P6\n%u %u\n255\n", w, h) > 0 &&
+                    std::fwrite(compact_rgb(rgba), 3, rgba.size(), f) == rgba.size();
+    if (std::fclose(f) != 0 || !ok) std::fprintf(stderr, "[capture] cannot write %s\n", name);
 }
 
 std::mutex g_pad_lock;
@@ -395,93 +379,6 @@ void report_load() {
 
 void vblank() {
     g_observed_frame.store(++g_frames, std::memory_order_relaxed);
-    // Offline EE cache preparation: capture only explicitly requested frames.
-    // Disabled for normal runs; the filenames retain the frame and address so
-    // a headless preparer can associate each image with the scripted input.
-    static const auto aot_capture = [] {
-        struct Config {
-            std::string dir;
-            std::vector<std::uint64_t> frames;
-            std::vector<std::uint32_t> bases;
-        } config;
-        config.dir = os::env("PS2_CAPTURE_AOT_DIR");
-        const std::string list = os::env("PS2_CAPTURE_AOT_FRAMES");
-        const std::string base_list = os::env("PS2_CAPTURE_AOT_BASES");
-        if (config.dir.empty() || list.empty() || base_list.empty()) return config;
-        const auto parse_list = [](const std::string &text, bool addresses, auto &output) {
-            std::size_t at = 0;
-            while (at < text.size()) {
-                const std::size_t next = text.find(',', at);
-                const std::string token = text.substr(at, next == std::string::npos ? next : next - at);
-                const char *digits = token.c_str();
-                int radix = 10;
-                if (addresses && token.size() > 2 && token[0] == '0' &&
-                    (token[1] == 'x' || token[1] == 'X')) {
-                    digits += 2;
-                    radix = 16;
-                }
-                char *end = nullptr;
-                const auto value = std::strtoull(digits, &end, radix);
-                if (end == digits || *end) { output.clear(); return false; }
-                output.push_back(value);
-                if (next == std::string::npos) break;
-                at = next + 1;
-            }
-            return !output.empty();
-        };
-        if (!parse_list(list, false, config.frames)) {
-            std::fprintf(stderr, "[aot-capture] invalid PS2_CAPTURE_AOT_FRAMES list\n");
-            return config;
-        }
-        std::vector<std::uint64_t> parsed_bases;
-        if (!parse_list(base_list, true, parsed_bases)) {
-            std::fprintf(stderr, "[aot-capture] invalid PS2_CAPTURE_AOT_BASES list\n");
-            config.frames.clear();
-            return config;
-        }
-        for (const auto base : parsed_bases) {
-            constexpr std::uint32_t unit = 0x4000u;
-            if (base == 0 || base > kRamSize - unit || base % unit != 0) {
-                std::fprintf(stderr, "[aot-capture] invalid EE RAM base: %llX\n",
-                             static_cast<unsigned long long>(base));
-                config.frames.clear();
-                config.bases.clear();
-                return config;
-            }
-            config.bases.push_back(static_cast<std::uint32_t>(base));
-        }
-        std::sort(config.frames.begin(), config.frames.end());
-        config.frames.erase(std::unique(config.frames.begin(), config.frames.end()), config.frames.end());
-        std::sort(config.bases.begin(), config.bases.end());
-        config.bases.erase(std::unique(config.bases.begin(), config.bases.end()), config.bases.end());
-        return config;
-    }();
-    if (!aot_capture.frames.empty() &&
-        std::binary_search(aot_capture.frames.begin(), aot_capture.frames.end(), g_frames)) {
-        std::error_code error;
-        std::filesystem::create_directories(aot_capture.dir, error);
-        if (error) std::fprintf(stderr, "[aot-capture] cannot create directory: %s\n", error.message().c_str());
-        else for (const std::uint32_t base : aot_capture.bases) {
-            constexpr std::uint32_t unit = 0x4000u, cap = 0x400000u;
-            std::uint32_t size = 0;
-            while (size < cap && base + size + unit <= kRamSize) {
-                const auto *block = ram_access_range(base + size, unit);
-                if (std::none_of(block, block + unit, [](std::uint8_t byte) { return byte != 0; })) break;
-                size += unit;
-            }
-            if (!size) continue;
-            char filename[80];
-            std::snprintf(filename, sizeof filename, "frame_%010llu_%08X.bin",
-                          static_cast<unsigned long long>(g_frames), base);
-            const auto path = (std::filesystem::path(aot_capture.dir) / filename).string();
-            if (std::FILE *file = os::open(path, "wb")) {
-                const auto written = std::fwrite(ram_access_range(base, size), 1, size, file);
-                std::fclose(file);
-                std::fprintf(stderr, "[aot-capture] frame %llu base %08X bytes %u written %zu\n",
-                             static_cast<unsigned long long>(g_frames), base, size, written);
-            } else std::fprintf(stderr, "[aot-capture] cannot write %s\n", path.c_str());
-        }
-    }
     report_load();
     time_frames();
     apply_presses();
@@ -555,9 +452,10 @@ void set_budget(Cpu &c, std::int64_t cycles) {
 }
 
 void schedule(int event, std::uint64_t at, std::function<void()> action) {
-    g_next_event = nullptr;
-    g_events.erase(std::remove_if(g_events.begin(), g_events.end(), [&](const Event &e) { return e.id == event; }), g_events.end());
-    g_events.push_back({event, at, std::move(action)});
+    std::erase_if(g_events, [event](const Event &e) { return e.id == event; });
+    // A replacement joins the end of its tick, including inside a callback.
+    const auto pos = std::ranges::upper_bound(g_events, at, {}, &Event::at);
+    g_events.insert(pos, Event{event, at, std::move(action)});
 }
 
 std::uint64_t scheduled_at(int event) {
@@ -730,12 +628,12 @@ void machine_state(state::Stream &s) {
     const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
     s.pod(g_options.pal);
     if (forced_rate) g_options.pal = forced_pal;  // --pal / --ntsc win over the state (a 50 Hz disc can be run at 60 Hz to see what a 60 Hz one asks)
-    if (s.loading()) g_next_event = nullptr;
     s.vec(g_events, [&s](Event &e) {
         s.pod(e.id);
         s.pod(e.at);
         if (s.loading()) e.action = event_action(e.id, e.at);
     });
+    if (s.loading()) std::ranges::stable_sort(g_events, {}, &Event::at);
     kernel::state(s);
     hw::state(s);
     dmac::state(s);
@@ -775,12 +673,20 @@ void machine_state(state::Stream &s) {
     s.tag("end");
 }
 
+// All saves run on the EE owner. Reserve once even for --save-state.
+void capture_checkpoint(state::Writer &w) {
+    static std::size_t hint = 48u << 20;
+    w.out.reserve(hint);
+    machine_state(w);
+    hint = w.out.size() + (1u << 20);
+}
+
 }
 
 bool save_state(const std::string &path) {
     try {
         state::Writer w;
-        machine_state(w);
+        capture_checkpoint(w);
         // temp file + rename: a crash, a kill or a full disk during the write keeps the state that was there before
         std::string why;
         if (!os::replace_file(path, w.out.data(), w.out.size(), &why)) throw std::runtime_error(why);

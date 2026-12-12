@@ -32,4 +32,17 @@ def test_replay_rejects_retired_pacing(clock_fixture, tmp_path, header):
     recording.write_text('ps2-inputs 1\n' + header + 'p1 0 0 128 128 128 128 0 0 1\ne 1\n')
     accepted = not header
     result = run(clock_fixture, 'accept' if accepted else 'reject', recording)
-    assert ('contains retired replay pacing' in result.stderr) != accepted
+    assert ('is not a recording of this program' in result.stderr) != accepted
+
+@pytest.mark.parametrize('version,header,accepted', [
+    ('1', 'check-every 15 slices 64', True),
+    ('10', 'check-every 15 slices 64', False),
+    ('1', 'check-every 15 slices 32', False),
+    ('1', 'check-every 60 slices 64', False),
+    ('1', '', False),
+])
+def test_checkpoint_schema(clock_fixture, tmp_path, version, header, accepted):
+    recording = tmp_path / 'inputs.txt'
+    recording.write_bytes((f'ps2-inputs {version}\r\n{header}\r\n'
+                           'p1 0 0 128 128 128 128 0 0 1\r\nh 15 aabbccdd\r\ne 15\r\n').encode())
+    run(clock_fixture, 'accept' if accepted else 'reject', recording)

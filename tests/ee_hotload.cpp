@@ -11,7 +11,12 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
-namespace ps2::quick { void save(); void load(); void finish(); }
+namespace ps2::quick {
+void save();
+void load();
+void finish();
+std::vector<std::uint8_t> make_png(const std::uint32_t *, std::uint32_t, std::uint32_t);
+}
 namespace fixture {
 extern bool fail_snapshot;
 extern bool text_cold_boot;
@@ -84,6 +89,11 @@ void check_input_reset() {
 }
 int main(int argc,char** argv) {
     if(argc!=2)return 2;
+    // The first stored DEFLATE block ends inside a pixel on the second row.
+    const std::vector<std::uint32_t> pixels(16000 * 2, 0x7f332211u);
+    const auto png = ps2::quick::make_png(pixels.data(), 16000, 2);
+    std::ofstream(std::string(argv[1]) + ".png", std::ios::binary)
+        .write(reinterpret_cast<const char *>(png.data()), png.size());
     ps2::hip_scene::reset_source(true); // the synthetic fixture starts with cold, zeroed source memory
     constexpr std::uint32_t base=0x1000000;
     // A single compiled entry reads the last data word of each restored image.

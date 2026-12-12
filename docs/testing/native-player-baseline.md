@@ -67,7 +67,9 @@ Compare pad inputs, 15-tick EE checkpoints, source/device PCM and the final memo
 
 ### Guest checkpoints in input recordings
 
-ps2-inputs 1 records registers, scratchpad, guest clock and rotating RAM slices. Pending GPU-owned bytes retain their receipt. VBlank orders hashes after pad events. Seekable files replace temporary end markers and pipes drain before periodic flush. Close resolves pending samples. Write/flush/close failure exits with 2. Playback stops at the first mismatch.
+The recorder writes `ps2-inputs 1` and `check-every 15 slices 64`. Each frame hashes registers, scratchpad, guest clock and one of 64 rotating RAM slices. Replays with checkpoints require that exact schedule. Input-only scripts may omit the schedule. Playback rejects other versions and the retired `pace` directive.
+
+Pending GPU-owned bytes retain their receipt. VBlank orders hashes after pad events. Seekable files replace temporary end markers and pipes drain before periodic flush. Close resolves pending samples. Write/flush/close failure exits with 2. Playback stops at the first mismatch.
 
 ## Timing in a separate run
 
