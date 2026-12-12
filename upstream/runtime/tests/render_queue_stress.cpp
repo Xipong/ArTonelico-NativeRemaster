@@ -536,6 +536,74 @@ void check_retyped_operands() {
     }
 }
 
+void check_live_scene_selection() {
+    struct Bank final:Ring::Revision {
+        unsigned value{};
+        void release_visuals() override {
+            value=0;
+            if(ordinal%31==0)std::this_thread::yield();
+        }
+    };
+    constexpr unsigned count=20000;
+    Ring ring;
+    ring.start(8,true);
+    ring.use_live_scene();
+    std::atomic<bool> pinned{};
+    std::thread writer([&] {
+        for(unsigned n=1;n<=count;++n) {
+            auto revision=std::make_shared<Bank>();
+            revision->value=n;
+            ring.write_scene(1,n%2,revision);
+            ring.prepare_operand<std::shared_ptr<Bank>>()=std::move(revision);
+            ring.post({kWorldScene,n,0});
+            ring.seal(std::make_unique<Ring::Picture>(n,0));
+            if(n==16)while(!pinned.load(std::memory_order_acquire))std::this_thread::yield();
+            if(n%97==0)std::this_thread::yield();
+        }
+    });
+    unsigned retired=0,live=0;
+    while(ring.consumed_pictures()<count) {
+        if(!pinned && ring.pending_pictures()<16) {std::this_thread::yield();continue;}
+        const auto through=ring.pin_latest();
+        pinned.store(true,std::memory_order_release);
+        while(ring.consumed_pictures()<through) {
+            Header h;
+            if(!ring.peek(h))std::abort();
+            if(h.type==kWorldScene) {
+                auto &bank=*ring.front_operand<std::shared_ptr<Bank>>();
+                const auto phase=bank.acquire();
+                if(phase==Ring::Revision::retiring) {std::this_thread::yield();continue;}
+                if(phase==Ring::Revision::compact) {
+                    if(bank.value || h.arg0+2>through || bank.replaced_at.load()!=h.arg0+2)std::abort();
+                    ++retired;
+                } else {
+                    if(bank.value!=h.arg0)std::abort();
+                    if(h.arg0==through) {
+                        // A selected source can retry while the producer wraps
+                        // both pages. Popping it must leave the writer intact.
+                        const auto work=ring.consumed_work();
+                        ring.select_before_writer(h,through,[&](const Ring::Picture &p,std::uint64_t end) {
+                            return p.header.arg0==through && end==work+1;
+                        });
+                        if(h.type!=kPresent || h.arg0!=through)std::abort();
+                        std::this_thread::yield();
+                        if(!ring.peek(h) || h.type!=kPresent || h.arg0!=through)std::abort();
+                        ring.pop();
+                        if(!ring.peek(h) || h.type!=kWorldScene || h.arg0!=through ||
+                           ring.consumed_work()!=work || &bank!=ring.front_operand<std::shared_ptr<Bank>>().get() ||
+                           bank.value!=through)std::abort();
+                    }
+                    ++live;
+                }
+            } else if(h.type!=kPresent || h.arg0!=ring.consumed_pictures()+1)std::abort();
+            ring.pop();
+        }
+    }
+    writer.join();
+    if(live+retired!=count || live<2 || retired<14 || !ring.empty())std::abort();
+    std::printf("live selection: %u pinned, %u retired\n",live,retired);
+}
+
 int check_pressure_journal() {
     if (!ps2::tail_trace::defer_slow_steps()) return 0;
     auto &ring=render();
@@ -571,6 +639,7 @@ int check_pressure_journal() {
 }  // namespace
 
 int main() {
+    check_live_scene_selection();
     check_source_frontier();
     check_elastic_frontier();
     check_refused_prepared_operand();

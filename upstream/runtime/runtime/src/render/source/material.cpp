@@ -86,7 +86,7 @@ void select_native_display(const ::at1::display_resources::Turn &turn,unsigned m
 void apply_native_display(const ::at1::display_resources::Turn &turn) {
     select_native_display(turn);
     g_native_display_render=turn;g_native_surface.reset();
-    if(gpu_on())gpu::publish_display(turn);
+    if(!state_only && gpu_on())gpu::publish_display(turn);
 }
 
 bool submit_native_surface(const ::at1::surface_resources::Turn &turn) {
@@ -162,8 +162,7 @@ void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool l
     }
 }
 
-void draw_world(scene_source::WorldDraw draw,bool raster,const scene_source::Camera *camera,
-                std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
+void bind_world(const scene_source::WorldDraw &draw,bool raster) {
     if (draw.material) apply_world_material(*draw.material);
     if (draw.material_only) return;
     const auto context=(draw.prim>>9)&1u;
@@ -186,7 +185,13 @@ void draw_world(scene_source::WorldDraw draw,bool raster,const scene_source::Cam
         else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
         if(palette)binding.palette=palette;
     }
-    if (!raster) return;
+}
+
+void draw_world(scene_source::WorldDraw &&draw,bool raster,const scene_source::Camera *camera,
+                std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
+    bind_world(draw,raster);
+    if(!raster || draw.material_only)return;
+    const auto &binding=g_world_material_bindings[(draw.prim>>9)&1u];
     if (draw.tex0 && !draw.material && !visual) {
         // A complete authored selection already matches the binding above.
         gpu::draw_world_geometry(g_state,std::move(draw),camera,frame);

@@ -702,7 +702,7 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
         (native ? 0u : unsigned(Change::native_inputs));
 }
 
-void scene_world_draw(SceneWorldDraw draw) {
+void scene_world_draw(SceneWorldDraw &&draw) {
     using namespace live;
     const auto &object=draw.object;
     if (draw_trace::current) [[unlikely]] ++draw_trace::current->source_objects;

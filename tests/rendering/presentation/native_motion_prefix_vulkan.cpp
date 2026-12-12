@@ -3013,7 +3013,7 @@ void scene_fork_liveness_fixture() {
             draw.object=std::move(world);draw.setup=setup;
             draw.color_resource=fixture_color;draw.depth_resource=fixture_depth;
             draw.width=width;draw.height=height;
-            scene_world_draw(draw);
+            scene_world_draw(std::move(draw));
         } else {
             emit(next,{0,0,width,height},next_color,0,mode==Case::prefix ? 2 : 1);
         }
