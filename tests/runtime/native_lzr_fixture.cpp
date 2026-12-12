@@ -441,9 +441,11 @@ static void deferred_batch_operands() {
                 "speculative batch observed a pending operand");
         equal_cpu(expected, c);
         require(at1_native_lzr::decode(c, at1_native_lzr::Continuation::Token) ==
-                    at1_native_lzr::Result::Complete && touched &&
+                    at1_native_lzr::Result::Complete &&
                 std::equal(stream.expected.begin(), stream.expected.end(), g_ram + kDestination),
-                "exact token engine did not observe its pending operand");
+                "exact token engine returned the wrong decoded bytes");
+        require(touched == (operand == kSource + 20) && !deferred_ram::pending.load(),
+                "LZR must read the source and supersede the destination without reading it");
     }
 }
 
