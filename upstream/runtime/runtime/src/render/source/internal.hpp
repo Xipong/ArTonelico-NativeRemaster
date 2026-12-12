@@ -66,7 +66,7 @@ void apply_world_globals(const scene_source::WorldMaterialGlobals &);
 void apply_world_material(const scene_source::WorldMaterial &);
 void load_world_palette(const scene_source::PaletteSource &);
 void bind_field_placement_texture(const scene_source::WorldDraw &, bool);
-void draw_world(const scene_source::WorldDraw &, bool raster = true, const scene_source::Camera *camera = nullptr,
+void draw_world(scene_source::WorldDraw, bool raster = true, const scene_source::Camera *camera = nullptr,
                 std::optional<std::uint64_t> frame = {}, std::shared_ptr<const scene_source::VisualWorldState> visual = {});
 
 bool valid_native_display(const ::at1::display_resources::Turn &);

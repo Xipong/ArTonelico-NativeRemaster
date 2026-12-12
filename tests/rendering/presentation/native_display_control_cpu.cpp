@@ -206,7 +206,9 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
 // These endpoints only satisfy registrations made by init_graphics.
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
-void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
+void retire_world_geometry(std::uint32_t begin,unsigned bytes,scene_source::VisualTime){
+    assert(observe_model_cameras && begin==300 && bytes==1);
+}
 bool check_pending_backdrop{};
 unsigned pending_bands{},pending_surfaces{};
 void publish_image(const at1_tim2_transfer::Upload &upload,std::vector<std::uint32_t> *words){
@@ -1804,6 +1806,72 @@ void model_batch_contract() {
     assert(gpu::drawn.resource==459 && gpu::drawn.material==material && gpu::drawn.frame==9);
 }
 
+void model_batch_motion() {
+    using Block=at1_geometry::WorldModelMeshes;
+    using Batch=at1_geometry::WorldModelBatch;
+    struct Joint final : scene_source::WorldJointPose {
+        scene_source::JointMatrices value{};
+        const scene_source::JointMatrices &matrices() const override { return value; }
+    };
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
+    constexpr auto hip=std::uint64_t{1}<<63;
+    const auto block=std::make_shared<const Block>(0,17,std::vector<Block::Mesh>{
+        {hip|100,geometry,0},{hip|200,geometry,0},{hip|300,geometry,0}});
+    auto joint=std::make_shared<Joint>();
+    joint->value.world=scene_source::WorldPose{}.model;
+    joint->value.world[3][0]=12.f;
+    auto distinct=std::make_shared<scene_source::WorldModelState>();
+    distinct->joint=joint;
+    auto &ring=queue::render();
+    gpu::observe_model_cameras=true;
+    const auto post=[&](float x,bool edited) {
+        queue::role()=queue::Role::Emulation;
+        ++fixture_frame;
+        auto model=scene_source::WorldPose{}.model;
+        model[3][0]=x;
+        scene_source::Camera camera;
+        camera.identity=7;camera.generation=8;camera.sample=fixture_frame;
+        Batch batch{block,11,0,0,camera,model,{}};
+        batch.append(0,{},{});
+        batch.append(1,edited ? distinct : nullptr,{});
+        batch.append(2,{},{});
+        assert(at1_geometry::world_batch_submit.load()(ee,0,std::move(batch)));
+        return scene_source::source_time_ns(ps2::now(),kEeClock);
+    };
+    const auto a=post(0,false);
+    const auto b=post(4,true);
+    at1_geometry::world_retire.load()(300,1);
+    const auto c=post(8,false);
+    ++fixture_frame;
+    auto model=scene_source::WorldPose{}.model;
+    model[3][0]=16;
+    scene_source::Camera camera;
+    camera.identity=7;camera.generation=8;camera.sample=fixture_frame;
+    Batch scalar{block,11,0,0,camera,model,{}};
+    scalar.append(0,{},{});
+    assert(at1_geometry::world_submit.load()(ee,0,scalar[0]));
+    const auto d=scene_source::source_time_ns(ps2::now(),kEeClock);
+    const auto e=post(24,false);
+    ring.flush();
+    process_until_not_busy(0); // retire and resume between individual members
+    assert(gpu::retained_cameras.size()==13);
+    const auto sample=[&](unsigned row,std::int64_t time) {
+        scene_source::WorldPose pose;
+        gpu::retained_cameras.at(row)->object->sample(pose,time);
+        return pose.model[3][0];
+    };
+    // A changed joint and a retired sibling must not inherit another
+    // mesh's interval just because all three now end at the same pose.
+    assert(std::abs(sample(6,(b+c)/2)-6.f)<1e-5f);
+    assert(std::abs(sample(7,(b+c)/2)-10.f)<1e-5f);
+    assert(sample(8,(b+c)/2)==8.f);
+    assert(std::abs(sample(4,(a+b)/2)-6.f)<1e-5f);
+    assert(std::abs(sample(9,(c+d)/2)-12.f)<1e-5f); // batch to scalar
+    assert(std::abs(sample(10,(d+e)/2)-20.f)<1e-5f); // scalar to batch
+    assert(sample(1,c)==0.f); // earlier immutable publication unchanged
+}
+
 void model_resource_accounting() {
     using Block=at1_geometry::WorldModelMeshes;
     using Batch=at1_geometry::WorldModelBatch;
@@ -2708,7 +2776,7 @@ int main(int argc,char **argv) {
 #endif
     if (std::string_view(argv[1])=="matrix-cameras") {matrix_camera_residency();return 0;}
     if (std::string_view(argv[1])=="model-resources") {model_resource_accounting();return 0;}
-    if (std::string_view(argv[1])=="model") {model_batch_contract();return 0;}
+    if (std::string_view(argv[1])=="model") {model_batch_contract();model_batch_motion();return 0;}
     if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}
     if (std::string_view(argv[1])=="retained-edits") {retained_parameter_edits();return 0;}
     if (std::string_view(argv[1])=="retained-direct") {retained_with_pending_direct_block();return 0;}

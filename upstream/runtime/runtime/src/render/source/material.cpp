@@ -162,7 +162,7 @@ void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool l
     }
 }
 
-void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_source::Camera *camera,
+void draw_world(scene_source::WorldDraw draw,bool raster,const scene_source::Camera *camera,
                 std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
     if (draw.material) apply_world_material(*draw.material);
     if (draw.material_only) return;
@@ -189,14 +189,13 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
     if (!raster) return;
     if (draw.tex0 && !draw.material && !visual) {
         // A complete authored selection already matches the binding above.
-        gpu::draw_world_geometry(g_state,draw,camera,frame);
+        gpu::draw_world_geometry(g_state,std::move(draw),camera,frame);
         return;
     }
-    auto resolved=draw;
-    if(camera)resolved.resolve_joint_model();
-    if(visual)resolved.placement_visual=std::move(visual);
-    resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
-    gpu::draw_world_geometry(g_state,std::move(resolved),camera,frame,nullptr,nullptr,binding.surface);
+    if(camera)draw.resolve_joint_model();
+    if(visual)draw.placement_visual=std::move(visual);
+    draw.image_source=binding.image;draw.palette_source=binding.palette;draw.mip_sources=binding.mips;
+    gpu::draw_world_geometry(g_state,std::move(draw),camera,frame,nullptr,nullptr,binding.surface);
 }
 
 // Decoded once from the authored material record, separately from local
