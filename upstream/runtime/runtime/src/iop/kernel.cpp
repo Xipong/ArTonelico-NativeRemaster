@@ -41,11 +41,16 @@ constexpr std::int64_t kSlice = 512;
 
 // Only the outer execute() advances the IOP clock. A nested HLE call can
 // schedule work for this slice, but must first return its guest result.
-std::uint64_t g_slice_end = 0;
 struct ActiveSlice {
-    explicit ActiveSlice(std::uint64_t end) { g_slice_end = end; }
+    static inline const ActiveSlice *current{};
+    const std::int64_t &remaining;
+    const std::uint64_t end;
+
+    ActiveSlice(std::uint64_t start, std::int64_t &budget) : remaining(budget), end(start + budget) {
+        current = this;
+    }
     ~ActiveSlice() {
-        g_slice_end = 0;
+        current = nullptr;
         g_slice_shortened = false;
     }
 };
@@ -93,9 +98,10 @@ public:
     }
 
     void reconsider_deadline() const {
-        if (!g_slice_end) return;
+        const auto *slice = ActiveSlice::current;
+        if (!slice) return;
         const auto *event = next(preemption_allowed());
-        if (event && event->at < g_slice_end) g_slice_shortened = true;
+        if (event && event->at < slice->end) g_slice_shortened = true;
     }
 
     template<class F>
@@ -402,7 +408,15 @@ void syscall(Cpu &c, std::uint32_t pc) {
 
 void set_status(Cpu &c, std::uint32_t value) { c.status = value; }
 
-std::uint64_t now() { return g_now; }
+std::uint64_t now() {
+    const auto *slice = ActiveSlice::current;
+    if (!slice) return g_now;
+    // The interpreter publishes its budget after charging the issuing
+    // instruction. Device latency starts at the beginning of that cycle.
+    const auto after = slice->end - slice->remaining;
+    return after > g_now ? after - 1 : g_now;
+}
+
 std::uint64_t usec_to_cycles(std::uint64_t usec) { return usec * 36864u / 1000u; }
 
 void schedule(std::uint64_t at, std::function<void()> action) {
@@ -732,6 +746,7 @@ void call_hle(Cpu &c, std::uint32_t id) {
 }
 
 void reset() {
+    kernel::g_ee_remainder = 0;
     hw::reset();
     kernel::boot();
 }
@@ -744,7 +759,7 @@ void soft_reset() {
     kernel::g_target = target;
 }
 
-std::uint64_t cycles() { return kernel::g_now; }
+std::uint64_t cycles() { return kernel::now(); }
 
 void run(std::uint64_t ee_cycles) {
     using namespace kernel;
@@ -780,7 +795,7 @@ void run(std::uint64_t ee_cycles) {
         const std::int64_t given = budget;
         {
             const cost::Timer exec_time(cost::kIopExec);
-            const ActiveSlice slice(g_now + given);
+            const ActiveSlice slice(g_now, budget);
             execute(g_cpu, budget);
         }
         if (cost::g_on) cost::g_exec_cycles += static_cast<std::uint64_t>(given - std::max<std::int64_t>(0, budget));

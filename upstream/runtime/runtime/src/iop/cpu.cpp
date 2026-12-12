@@ -226,12 +226,12 @@ void execute(Cpu &c, std::int64_t &budget_out) {
     // the block that just ended and which of its two successors it went to, so that one is found without the table next time
     std::uint32_t cur_at = 0, from_at = 0, from_slot = 0, from_generation = 0, at = 0;
 
-#define SAVE() (c.pc = next, c.npc = after)
+// GIVE_UP has already refunded any instructions following a mapped access.
+#define SAVE() (c.pc = next, c.npc = after, budget_out = budget)
 #define LOAD() (next = c.pc, after = c.npc, ++g_epoch)  // after every call out of the interpreter
 #define LEAVE()                                                                                                                  \
     do {                                                                                                                         \
         SAVE();                                                                                                                  \
-        budget_out = budget;                                                                                                     \
         return;                                                                                                                  \
     } while (0)
 #define DISPATCH()                                                                                                               \
@@ -521,7 +521,6 @@ op_hle:
     NEXT();
 op_bad:
     SAVE();
-    budget_out = budget;
     bad(c, pc, w);
     return;
 

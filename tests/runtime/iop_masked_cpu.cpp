@@ -19,6 +19,13 @@ void write32(std::uint32_t at, std::uint32_t) {
     if (at != 0x1f801000u) std::abort();
     kernel::schedule(kernel::now() + 65, kernel::Job{kernel::kJobDmaDone});
 }
+void hw::reset() {}
+void hw::soft_reset() {}
+void kernel::install_libraries() {}
+void kernel::install_io() {}
+void kernel::install_io_stubs() {}
+void kernel::install_cdvd() {}
+void kernel::install_sif() {}
 int hw::next_pending_interrupt() { return -1; }
 void hw::acknowledge_interrupt(unsigned) {}
 void hw::set_interrupt_mask(unsigned, bool) {}
@@ -30,6 +37,7 @@ void wake_game_audio(GameAudioEvent) {}
 int main(int argc, char **) {
     using namespace ps2::iop;
     using namespace ps2::iop::kernel;
+    reset();
     constexpr unsigned entry = 0x2000;
     set_ram32(entry, 0x08000000u | (entry >> 2)); // j entry
     set_ram32(entry + 4, 0x26100001u);            // addiu s0,s0,1 in delay slot
@@ -61,23 +69,36 @@ int main(int argc, char **) {
     static std::uint64_t dma_at;
     register_job(kJobDmaDone, [](const Job &) { dma_at = now(); });
     const auto issue = register_hle("fixture", 1, [](Cpu &) {
+        assert(ps2::iop::cycles() == now());
         schedule(now() + 32, Job{kJobDmaDone});
     });
-    set_ram32(entry + 0x200, (kHleOpcode << 26) | issue);
-    set_ram32(entry + 0x300, 0xad000000u); // sw zero,0(t0)
-    set_ram32(entry + 0x304, 0x08000000u | (entry >> 2));
+    constexpr unsigned hle = entry + 0x200, store = entry + 0x400, nested = entry + 0x600;
+    set_ram32(hle, (kHleOpcode << 26) | issue);
+    set_ram32(store, 0xad000000u); // sw zero,0(t0)
+    set_ram32(store + 4, 0x08000000u | (entry >> 2));
+    // The nested callback runs three NOPs but owns no additional guest time.
+    set_ram32(nested, (kHleOpcode << 26) | register_hle("fixture", 2, [](Cpu &) {
+        call_guest(hle - 3 * 4);
+    }));
+    bool correct = true;
+    struct Issue { unsigned pc, nops, delay; };
     for (bool masked : {true, false}) {
-        for (bool store : {false, true}) {
+        for (auto [pc, nops, delay] : {Issue{hle, 0, 32}, Issue{store, 0, 65},
+                                      Issue{hle, 100, 32}, Issue{store, 100, 65}, Issue{nested, 100, 32}}) {
             interrupt_state(masked);
             if (masked) reschedule();
             const auto start = now();
             dma_at = 0;
-            g_cpu.pc = entry + (store ? 0x300 : 0x200);
+            g_cpu.pc = pc - 4 * nops;
             g_cpu.npc = g_cpu.pc + 4;
             g_cpu.r[31] = entry;
             g_cpu.r[8] = 0x1f801000u;
             run(513 * kClockDivider);
-            assert(dma_at == start + (store ? 65 : 32));
+            if (dma_at != start + nops + delay) {
+                std::fprintf(stderr, "pc=%x masked=%d expected DMA +%u, got +%llu\n",
+                             pc, masked, nops + delay, static_cast<unsigned long long>(dma_at - start));
+                correct = false;
+            }
             assert(current()->id == original && interrupts_suspended() == masked);
             interrupt_state(false);
             run(2 * kClockDivider);
@@ -103,4 +124,20 @@ int main(int argc, char **) {
         assert(!interrupts_suspended() && current()->id == (preempt ? other : original));
         if (preempt) assert(g_cpu.r[16] == 16);
     }
+
+    // A soft reboot retains the divider phase. A cold boot starts at phase zero.
+    run(kClockDivider - 1);
+    const auto at = now();
+    soft_reset();
+    run(1);
+    assert(now() == at + 1);
+    run(kClockDivider - 1);
+    reset();
+    run(1);
+    if (now() != 0) {
+        std::fprintf(stderr, "cold boot after 7 EE cycles: expected 0 IOP cycles, got %llu\n",
+                     static_cast<unsigned long long>(now()));
+        correct = false;
+    }
+    return correct ? 0 : 1;
 }
