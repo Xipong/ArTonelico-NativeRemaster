@@ -40,6 +40,7 @@ constexpr Range envelope(const BoundRange (&ranges)[N]) noexcept {
     }
     return result;
 }
+#define AT1_SOURCE_LITERAL(proof, address, bytes, ...) AT1_SOURCE_WATCH(DATA, proof, address, bytes)
 inline constexpr BoundRange code_ranges[] = {
 #define AT1_SOURCE_CODE(proof, address, bytes) {{address, address + bytes}, Proof::proof},
 #define AT1_SOURCE_DATA(proof, address, bytes)
@@ -71,6 +72,7 @@ inline constexpr BoundRange data_ranges[] = {
 #undef AT1_SOURCE_CODE
 #undef AT1_SOURCE_DATA
 };
+#undef AT1_SOURCE_LITERAL
 inline constexpr bool covers_data(Proof proof, unsigned address, unsigned bytes) noexcept {
     for (const auto &range : data_ranges)
         if (range.proof == proof && range.span.begin <= address &&

@@ -17,7 +17,9 @@ struct Hash {
 inline constexpr Hash hashes[]{
 #define AT1_SOURCE_WATCH(kind, proof, address, bytes)
 #define AT1_SOURCE_HASH(kind, proof, address, bytes, expected) {Proof::proof, address, bytes, expected},
+#define AT1_SOURCE_LITERAL(proof, address, bytes, ...)
 #include "source_witnesses.inc"
+#undef AT1_SOURCE_LITERAL
 #undef AT1_SOURCE_HASH
 #undef AT1_SOURCE_WATCH
 };
@@ -43,20 +45,13 @@ struct Literal {
     std::array<std::uint64_t,4> words;
 };
 inline constexpr Literal literals[]{
-    {Proof::font_rectangle,0x58def0,16,{0x3003400000008001ull,0xfffffffffffff551ull}},
-    {Proof::ui_bar,0x94b430,16,{0x4400000000008001ull,0x5510}},
-    {Proof::ui_border,0x94b400,16,{0xa400000000008001ull,0x5555555510ull}},
-    {Proof::ui_strip,0x94b420,16,{0x6400000000008001ull,0x555510ull}},
-    {Proof::ui_stq,0x94b580,16,{0xd02a400000008001ull,0x5125125125126ull}},
-    {Proof::actor,0xa76e28,24,{0x60ab400000008001ull,0xa0aa400000008001ull,0xffffff5353535316ull}},
-    {Proof::ui_leaf,0x9680a8,32,{0xa0ba400000008001ull,0xffffff4343434316ull,
-                                0xa0ba400000008001ull,0xffffff4343434316ull}},
-    {Proof::glyph_record,0xa76eb0,16,{0xd03e400000008001ull,0xfff4124124124126ull}},
-    {Proof::ui_quad_texture,0x968090,24,{0xa0aa400000008001ull,0xffffff5353535316ull,0x4180000045000000ull}},
-    {Proof::ui_record_texture,0x94b530,16,{0x60ab400000008001ull,0xffffffffff535361ull}},
-    {Proof::surface_rectangle,0x94b540,16,{0x60ab400000008001ull,0xffffffffff535361ull}},
-    {Proof::surface_strip,0x94b570,16,{0xa0aa400000008001ull,0x5353535361ull}},
-    {Proof::surface_fan,0x40be20,16,{0xc400000000008001ull,0xf43434343610ull}},
+#define AT1_SOURCE_WATCH(kind, proof, address, bytes)
+#define AT1_SOURCE_HASH(kind, proof, address, bytes, expected)
+#define AT1_SOURCE_LITERAL(proof, address, bytes, ...) {Proof::proof,address,bytes,{__VA_ARGS__}},
+#include "source_witnesses.inc"
+#undef AT1_SOURCE_LITERAL
+#undef AT1_SOURCE_HASH
+#undef AT1_SOURCE_WATCH
 };
 static_assert([] {
     for(const auto &row:literals)
