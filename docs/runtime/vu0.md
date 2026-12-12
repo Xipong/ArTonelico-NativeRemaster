@@ -8,8 +8,9 @@ VU0 micro mode has an AOT compiler and an exact interpreter. Both use 4 KiB
 instruction and data memories, truncating arithmetic, architectural MAC/status
 flags and VI0. HiP rendering belongs to native scene owners and shaders;
 there is no VU1 interpreter, registry, code/data memory or XGKICK transport.
-The [native migration assessment](native-vu-assessment.md) records the current
-boundaries, remaining effect-owner candidates and executed validation.
+[Native execution boundaries](native-vu-assessment.md) describe the owners of the
+former VU effect work and the remaining VU0 execution. Historical measurements
+are linked there.
 
 VIF0 MPG invalidates only the changed 512-byte instruction pages. Cached entries
 whose reachable instructions are untouched retain their bindings. Unbounded
