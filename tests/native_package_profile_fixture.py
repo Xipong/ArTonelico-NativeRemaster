@@ -56,16 +56,12 @@ def install(test, port, project, put, json_put):
     test.addCleanup(restore_project_imports)
     build = port.build_helper()
     runtime = project / 'upstream/runtime'
-    mappings = port.package_native_sources()
-    direct = (*build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES,
-              *(p for p, path in mappings.items() if p == path))
-    for public in direct:
-        put(test.project, public, (project / public).read_bytes())
-    for public, staged in mappings.items():
+    inventory = build._NATIVE_SOURCES
+    for public in inventory.CANONICAL_SOURCES:
         data = (project / public).read_bytes()
         put(test.project, public, data)
-        if public != staged:
-            put(test.runtime, staged, data)
+        if public.startswith(inventory.RUNTIME_PREFIX):
+            put(test.runtime, public.removeprefix(inventory.RUNTIME_PREFIX), data)
     # These are public source dependencies, never an imported game or binary.
     for source in (project / 'tools').glob('*.py'):
         put(test.project, 'tools/' + source.name, source.read_bytes())
@@ -107,11 +103,11 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'runtime/src/kernel.cpp', '// invented setter boundary; not executed\n')
     put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
-        '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES)
+        '\n'.join(sorted({n for n in (*inventory.RUNTIME_MODULES, *build.ADX_SOURCES)
                           if n.endswith('.cpp')}
-                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in direct if public.endswith(".cpp")})) + '\n')
+                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in inventory.PROJECT_MODULES if public.endswith(".cpp")})) + '\n')
     put(test.runtime, 'engine/vulkan/build.rs', '// synthetic registry: raster_color.frag\n')
-    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
+    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in inventory.CANONICAL_SOURCES}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()
     test.native_receipt['font_assets'] = fonts.admit(test.project)
@@ -155,7 +151,7 @@ def install(test, port, project, put, json_put):
         else:
             record['native_plan'] = emitted
         if mode == 'ui_text':
-            modules = build.UI_INSTRUMENTATION_SOURCES
+            modules = build._NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES
             module_sources = {name: canonical[name] for name in modules}
             asset = put(generated, 'at1_ui_bindings.hpp', '// invented compiled UI operands\n')
             record.update(source_profile=profile,
@@ -202,8 +198,7 @@ def install(test, port, project, put, json_put):
                     put(test.runtime,name.removeprefix('upstream/runtime/'),data)
             record.update(format='at1-screen-unit-output-v1',module_sources=screen.module_sources(test.project))
         elif mode == 'texture_label':
-            modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
-                       'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
+            modules = (*build._NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')
             assets = [put(generated, name, '// invented caption binding\n') for name in
                       ('at1_texture_label_bindings.hpp', 'at1_texture_label_startup.hpp')]
             profile_sha = label_sources[build.TEXTURE_LABEL_PROFILE]['sha256']

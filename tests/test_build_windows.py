@@ -148,15 +148,7 @@ def write_compile_database(build, generated, include, compiler, flags=None):
 
 def stage_complete_native_runtime(runtime):
     original = ROOT / 'upstream/runtime'
-    mappings = {**module.native_profile_sources(), **module.DESKTOP_NATIVE_SOURCES,
-                **module.RECIPE_DESKTOP_NATIVE_SOURCES}
-    for public, staged in mappings.items():
-        if public == staged:
-            continue
-        target = runtime / staged
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((ROOT / public).read_bytes())
-    for name in (*module.ADX_SOURCES, *module._NATIVE_SOURCES.SCENE_CAMERA_HEADERS, 'CMakeLists.txt', 'host/game_data_boot.hpp',
+    for name in (*module._NATIVE_SOURCES.RUNTIME_MODULES, *module.ADX_SOURCES, *module._NATIVE_SOURCES.SCENE_CAMERA_HEADERS, 'CMakeLists.txt', 'host/game_data_boot.hpp',
                  *module._NATIVE_SOURCES.DISC_READ_RUNTIME_ADAPTERS, 'runtime/src/kernel.cpp',
                  'runtime/src/iop/sio2.cpp', 'runtime/src/iop/sio2.hpp',
                  'runtime/src/iop/card_filesystem.cpp', 'runtime/src/iop/card_filesystem.hpp',

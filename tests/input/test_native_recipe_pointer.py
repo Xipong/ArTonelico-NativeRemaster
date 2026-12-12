@@ -48,11 +48,11 @@ class RecipeTests(unittest.TestCase):
         if not (self.elf and self.elf.is_file() and self.generated and self.generated.is_dir()):
             self.skipTest('private exact-retail ELF/AOT unavailable')
         from native_compilation_fixture import compilation, compile_sources
-        from input_source_profiles import RECIPE_DESKTOP_SOURCES
+        from native_sources import DESKTOP_SOURCES
         output = self.out / 'recipe-instrumented'
         product = compilation('recipe_pointer', raw=self.generated, elf=self.elf)
         product.write(output)
-        self.assertTrue(set(RECIPE_DESKTOP_SOURCES) <= product.sources.keys())
+        self.assertTrue(set(DESKTOP_SOURCES) <= product.sources.keys())
         from items_kernel_sources import ITEMS_KERNEL_INCLUDES
         for name in ('unit_0071.cpp', 'unit_0005.cpp', 'unit_0007.cpp',
                      'unit_0010.cpp', 'unit_0084.cpp', 'unit_0085.cpp'):

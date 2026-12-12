@@ -26,7 +26,6 @@ SPEC.loader.exec_module(port)
 
 # Fixture staging follows the current producer. Delivery is independently
 # exercised by consumers compiled from the relocated SOURCE payload.
-HD_SOURCES = dict(port.HD_NATIVE_SOURCES)
 HD_NOTICE = 'licenses/runtime/xxhash-LICENSE.txt'
 
 
@@ -161,12 +160,6 @@ class ExportTests(unittest.TestCase):
             put(self.project, name, '// disc.at1layout' if name == 'native/port_launcher.cpp' else '// fixture')
         put(self.runtime, 'host/settings.hpp', '// fixture')
         put(self.runtime, 'host/quickmenu.hpp', '// fixture')
-        for name in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES):
-            public = 'native/' + name
-            put(self.project, public, 'invented native ' + name)
-            staged = port.runtime_native_path(name)
-            if public != staged:
-                put(self.runtime, staged, 'invented native ' + name)
         self.runtime_identity = self.bind_source(self.runtime, 'runtime-text-binding')
         put(self.nb, 'ArTonelico.exe', image(['SDL2.dll', 'KERNEL32.dll']))
         put(self.nb, 'SDL2.dll', image(['USER32.dll']))
@@ -213,7 +206,7 @@ class ExportTests(unittest.TestCase):
     def hd_stamp(self):
         return {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
                 'source_files': {name: port.digest(self.project / name)
-                                 for name in HD_SOURCES}}
+                                 for name in port.HD_NATIVE_SOURCES}}
 
     def hd_sources(self):
         """The shared fixture already stages the complete current profile."""
@@ -429,10 +422,8 @@ class ExportTests(unittest.TestCase):
         for source in (False, True):
             self.call(source=source)
             for name, mode in owners.items():
-                public, staged = 'native/' + name, port.runtime_native_path(name)
+                public = 'native/' + name
                 changes = {public: None} if source else {}
-                if source and public != staged:
-                    changes['upstream/runtime/' + staged] = None
                 with self.subTest(source=source, member=public):
                     if source:
                         # Honest membership omission with the canonical pin retained.
@@ -441,9 +432,6 @@ class ExportTests(unittest.TestCase):
                     def erase_evidence(manifest):
                         p = manifest['provenance']
                         p['canonical_native_sources'].pop(public)
-                        if public != staged:
-                            p['runtime_source']['source_files'].pop(staged)
-                            rebind_archive_runtime(manifest)
 
                     self.reject_rewritten(changes, 'archive complete native source inventory mismatch', erase_evidence)
             replacement = self.rewrite_archive({}, lambda m: m['provenance'].update(
@@ -474,11 +462,7 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(archive.read(template), (self.project / template).read_bytes())
             for name in ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp'):
                 self.assertIn('native/' + name, names)
-            for name in port.RU_NATIVE_FILES:
-                public, staged = 'native/' + name, port.runtime_native_path(name)
-                self.assertIn(public, names)
-                if public != staged:
-                    self.assertIn('upstream/runtime/' + staged, names)
+            self.assertLessEqual(set(port._NATIVE_SOURCES.CANONICAL_SOURCES), names)
             self.assertIn('localization/RU_OPENING.md', names)
             self.assertEqual(archive.read('SOURCE-BUILD.md'), (self.project / 'SOURCE-BUILD.md').read_bytes())
             self.assertFalse(any(n.startswith('upstream/gs/') for n in names))
@@ -791,8 +775,8 @@ class ExportTests(unittest.TestCase):
         builder = port.build_helper()
         groups = {
             'HD': builder.HD_NATIVE_SOURCES,
-            'resource/audio': builder.SLICE_NATIVE_SOURCES,
-            'component data': builder.GAME_DATA_NATIVE_SOURCES,
+            'resource/audio': builder._NATIVE_SOURCES.SLICE_NATIVE_SOURCES,
+            'component data': builder._NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES,
             'settings': {name: name for name in ('native/at1_player_settings.hpp',
                                                   'native/at1_pc_settings_model.hpp',
                                                   'native/at1_pc_settings_text.hpp')},
@@ -801,7 +785,8 @@ class ExportTests(unittest.TestCase):
             builder.validate_native_sources(self.runtime)
             for group, members in groups.items():
                 files = {self.project / name for name in members}
-                files.update(self.runtime / staged for name, staged in members.items() if name != staged)
+                files.update(self.runtime / name.removeprefix('upstream/runtime/') for name in members
+                             if name.startswith('upstream/runtime/'))
                 original = {path: path.read_bytes() for path in files}
                 try:
                     for path in files:
@@ -858,13 +843,6 @@ class ExportTests(unittest.TestCase):
         for name in port.build_helper().texture_label_tools():
             if name.startswith(('tools/', 'config/')):
                 put(self.project, name, (PROJECT / name).read_bytes())
-        for name in port.NAME_NATIVE_FILES:
-            data = (PROJECT / 'native' / name).read_bytes()
-            put(self.project, 'native/' + name, data)
-            staged = port.runtime_native_path(name)
-            if staged != 'native/' + name:
-                put(self.runtime, staged, data)
-        self.bind_source(self.runtime, 'runtime-text-binding')
         self.call(source=True)
         for member in ('tools/native_plan.py', 'tools/native_input_plan.py'):
             with self.subTest(missing=member):

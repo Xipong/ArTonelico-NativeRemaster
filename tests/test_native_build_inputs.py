@@ -97,15 +97,9 @@ def source_export(tmp_path, monkeypatch):
             shutil.rmtree(old)
             setattr(test, label, target)
         for name in ('tools/native_ui_plan.py', 'tools/game_source_bindings.py',
-                     'tools/source_tree_binding.py', 'tools/input_source_profiles.py',
+                     'tools/source_tree_binding.py', 'tools/native_sources.py',
                      'config/game-bindings/slps-25604-ui.json'):
             ep.put(test.project, name, (ROOT / name).read_bytes())
-        for name in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES):
-            data = (ROOT / 'native' / name).read_bytes()
-            ep.put(test.project, 'native/' + name, data)
-            staged = port.runtime_native_path(name)
-            if staged != 'native/' + name:
-                ep.put(test.runtime, staged, data)
         slice_tools = port.SLICE_TOOLS
         for name in (*slice_tools, *build.texture_label_source_files(ROOT)):
             ep.put(test.project, name, (ROOT / name).read_bytes())

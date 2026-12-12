@@ -69,19 +69,6 @@ RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
 
 READER_FILES = ('docs/player/README.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
-def source_filenames(mapping, *, excluding=()):
-    return tuple(Path(name).relative_to('native').as_posix()
-                 for name in mapping if Path(name).name not in excluding)
-
-
-TEXT_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXT_NATIVE_SOURCES)
-RU_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.RU_NATIVE_SOURCES)
-SYSTEM_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES,
-                                     excluding=('at1_battle_numbers_source.hpp',))
-NAME_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.NAME_NATIVE_SOURCES)
-# The HUD packet owner is bound by the complete runtime, not the label receipt.
-TEXTURE_LABEL_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES,
-                                             excluding=('at1_hud_source.hpp',))
 TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
 TEXTURE_LABEL_FONT_LICENSE = 'localization/ru-opening/typeface/OFL.txt'
 TEXTURE_LABEL_PLAYER_LICENSE = 'licenses/Days-One-OFL.txt'
@@ -92,16 +79,14 @@ CAPTION_RASTERIZER_NOTICE_SHA256 = '9407f57d550d1d36974de15c7aad3dbf21e59c4b3312
 NATIVE_LABEL_MAGIC = b'AT1LBL3\0'
 NATIVE_LABEL_BOUNDS = (84, 512 << 10)
 NATIVE_LABEL_PROVENANCE = 'at1-native-label-package-v3'
-BATTLE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.BATTLE_NATIVE_SOURCES)
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
-SLICE_NATIVE_FILES = source_filenames(_NATIVE_SOURCES.SLICE_NATIVE_SOURCES)
 SLICE_TOOLS = ('tools/native_graphics_plan.py', 'tools/native_scene_plan.py', 'tools/instrument_resource_units.py', 'tools/native_resource_plan.py', 'tools/native_field_plan.py', 'tools/native_audio_plan.py', 'tools/native_service_plan.py', 'tools/instrument_glyph_cache_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/native_plan.py',
                'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
                'tools/native_input_plan.py', 'tools/native_battle_plan.py',
-               'tools/input_source_profiles.py', 'tools/at1_iso_root.py', RPK_TOOL)
+               'tools/at1_iso_root.py', RPK_TOOL)
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
 
@@ -515,18 +500,11 @@ def caption_rasterizer_notice(header: bytes) -> bytes:
     return notice
 
 
-runtime_native_path = _NATIVE_SOURCES.runtime_native_path
-
-
-package_native_sources = _NATIVE_SOURCES.package_native_sources
-
-
 def validate_native_sources(args, bound: dict) -> dict:
     builder = build_helper()
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
-    mappings = package_native_sources()
-    result = builder.bind_native_sources(args.project, args.runtime_source, mappings)
-    for name in (*(staged for public, staged in mappings.items() if public != staged),
+    result = builder.bind_native_sources(args.project, args.runtime_source)
+    for name in (*_NATIVE_SOURCES.RUNTIME_MODULES,
                  *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS, *_NATIVE_SOURCES.SCENE_CAMERA_HEADERS):
         source = contained(args.runtime_source, name)
         if digest(source) != bound.get(name):
@@ -561,17 +539,13 @@ def native_compilation(args, native, payload):
     return record, binding(receipt)
 
 
-def system_hook_sources(record: dict, canonical: dict, bound: dict):
-    """Validate the UI module owner against canonical and runtime sources."""
+def system_hook_sources(record: dict, canonical: dict):
+    """Validate the UI module owner against the canonical project sources."""
     expected = {name: canonical.get(name) for name in _NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES}
     if (not isinstance(record.get('system_widgets'), dict)
             or any(not isinstance(value, str) or not SHA.fullmatch(value) for value in expected.values())
             or record.get('module_sources') != expected):
         fail('UI instrumentation module source binding mismatch')
-    for name in SYSTEM_NATIVE_FILES:
-        public, staged = 'native/' + name, runtime_native_path(name)
-        if staged != public and bound.get(staged) != canonical.get(public):
-            fail('System UI canonical/runtime source binding mismatch: ' + name)
 
 
 def verify_compilation_semantics(compilation, provenance, bound):
@@ -586,7 +560,7 @@ def verify_compilation_semantics(compilation, provenance, bound):
             or ui.get('input', {}).get('profile_sha256') != profile['sha256']
             or ui.get('input', {}).get('profile_id') != profile['id']):
         fail('UI source profile archive transform mismatch')
-    system_hook_sources(ui, canonical, bound)
+    system_hook_sources(ui, canonical)
     resource = provenance['resource_manifest']
     resource_helper = builder.resource_profile()
     selected = ('config/native-resource-package.json',) if 'config/native-resource-package.json' in resource['sources'] else ()
@@ -622,7 +596,7 @@ def verify_compilation_semantics(compilation, provenance, bound):
     label = stages['texture_label']
     label_sources = provenance['texture_label_source_files']
     profile_sha = label_sources[builder.TEXTURE_LABEL_PROFILE]['sha256']
-    modules = {**builder.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'native/at1_native_ui.hpp'}
+    modules = (*_NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')
     if (not builder.valid_texture_label_hooks(label)
             or label.get('module_sources') != {name: canonical[name] for name in modules}
             or label.get('profile_sha256') != profile_sha
@@ -984,13 +958,11 @@ class TextureBank:
         return {'size': size, 'sha256': bank_hash.hexdigest()}
 
 
-def add_texture_localization(payload,provenance,args,native,canonical):
+def add_texture_localization(payload,provenance,args,native):
     root=getattr(args,'texture_localization',None)
     if root is None:return
     if not args.player or native.get('elf_sha256')!=RESOURCE_ELF_SHA:
         fail('--texture-localization requires exact-retail native PLAYER')
-    if any(native.get('canonical_native_sources',{}).get(n)!=canonical.get(n) or n not in canonical for n in HD_NATIVE_SOURCES):
-        fail('texture localization native HD producer source binding missing')
     path=contained(root,'texture-localization.json')
     doc=texture_locale_manifest(path.read_bytes())
     payload.file(root,'texture-localization.json',TEXTURE_LOCALE_MANIFEST)
@@ -1038,8 +1010,7 @@ def prepare(args, archive=None):
         fail('PLAYER requires an embedded Windows startup receipt with component data support')
     bound = verified_source_files(runtime)
     canonical_sources = validate_native_sources(args, bound)
-    if args.player and any(native.get('canonical_native_sources', {}).get(name) != canonical_sources[name]
-            for name in (*build_helper().native_profile_sources(), *_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES)):
+    if args.player and native.get('canonical_native_sources') != canonical_sources:
         fail('complete native producer/source inventory mismatch')
     provenance: dict = {'build_profile': 'at1-native-pc-v1', 'runtime_source': runtime, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
@@ -1131,7 +1102,7 @@ def prepare(args, archive=None):
                 fail('launcher source binding drift: ' + name)
         provenance['producer_receipts']['runtime'] = binding(native_receipt)
         provenance['accepted_elf_sha256'] = native['elf_sha256']
-        add_texture_localization(payload,provenance,args,native,canonical_sources)
+        add_texture_localization(payload,provenance,args,native)
         if native_resources is not None:
             selected = provenance.get('resource_manifest', {}).get('package', {})
             if native['elf_sha256']!=selected.get('elf_sha256') or 'native_compilation' not in provenance:
@@ -1267,21 +1238,19 @@ def screen_source_paths(project=PROJECT):
     return paths
 
 
-def verify_native_profile(archive, manifest, names, required, bound, cmake, mappings):
+def verify_native_profile(archive, manifest, names, required, bound, cmake):
     provenance = manifest['provenance']
     if provenance.get('build_profile') != 'at1-native-pc-v1':
         fail('archive requires the complete native PC build profile')
     canonical = provenance.get('canonical_native_sources', {})
-    if not isinstance(canonical, dict) or set(canonical) != {*mappings, *_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES}:
+    if not isinstance(canonical, dict) or set(canonical) != set(_NATIVE_SOURCES.CANONICAL_SOURCES):
         fail('archive complete native source inventory mismatch')
     for public, value in canonical.items():
-        staged = mappings.get(public, public)
+        runtime_name = public.removeprefix(_NATIVE_SOURCES.RUNTIME_PREFIX)
         if (not isinstance(value, str) or not SHA.fullmatch(value)
-                or (staged != public and bound.get(staged) != value)):
+                or (runtime_name != public and bound.get(runtime_name) != value)):
             fail('archive canonical native source binding mismatch: ' + public)
         if manifest['kind'] == 'source':
-            if staged != public:
-                required.add('upstream/runtime/' + staged)
             required.add(public)
             if public in names and manifest['files'][public]['sha256'] != value:
                 fail('archive canonical native source binding mismatch: ' + public)
@@ -1310,7 +1279,7 @@ def verify_native_profile(archive, manifest, names, required, bound, cmake, mapp
                 if member in names and archive.read(member) != expected:
                     fail('archive UI layout generated header mismatch: ' + member)
         if cmake is not None and any(name.encode() not in cmake
-                for public, name in mappings.items() if public != name and name.endswith('.cpp')):
+                for name in _NATIVE_SOURCES.RUNTIME_MODULES if name.endswith('.cpp')):
             fail('archive native CMake consumer missing')
         required.update(native_compiler_tools())
         required.add('tools/instrument_hse_pose.py')
@@ -1463,7 +1432,6 @@ def verify_archive(path: Path) -> dict:
         # the native modules with feature-specific gates below. Rewriting a
         # ZIP's member hashes must not detach it from the reviewed inventory.
         bound = verified_source_files(provenance['runtime_source'])
-        mappings = package_native_sources()
         if kind == 'source':
             prefix = 'upstream/runtime/'
             expected = {prefix + name: value for name, value in bound.items()
@@ -1552,7 +1520,7 @@ def verify_archive(path: Path) -> dict:
             fail('font profile archive launcher source binding mismatch')
         cmake_path = 'upstream/runtime/CMakeLists.txt'
         cmake = archive.read(cmake_path) if kind == 'source' and cmake_path in names else None
-        compilation = verify_native_profile(archive, manifest, names, required, bound, cmake, mappings)
+        compilation = verify_native_profile(archive, manifest, names, required, bound, cmake)
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
         if any(PurePosixPath(n).suffix.casefold() == '.dds' for n in names - locale_names):
@@ -1651,7 +1619,7 @@ def verify_archive(path: Path) -> dict:
                 fail('archive component game data runtime consumer binding mismatch')
         else:
             required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt', *SOURCE_AGENT_DOCS}
-            required.update(('tools/native_sources.py', 'tools/input_source_profiles.py', 'tools/windows_toolchain.py'))
+            required.update(('tools/native_sources.py', 'tools/windows_toolchain.py'))
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE, *CAMPAIGN_TARGETS}
             authored_catalogs.update(n for n in build_helper().texture_label_tools() if n.startswith('localization/'))
             campaign = campaign_source_files(names.__contains__, archive.read)

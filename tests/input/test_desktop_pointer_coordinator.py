@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 sys.path.insert(0,str(ROOT/'tools'))
 from native_input_plan import DIALOGUE_UNITS, KEYBOARD_SITES, POINTER_SITES, POINTER_MENU_SITES, FIELD_SITES
-from input_source_profiles import DESKTOP_SOURCES
+from native_sources import DESKTOP_SOURCES
 from aot_slices import unit_file
 
 

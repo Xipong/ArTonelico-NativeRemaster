@@ -7,160 +7,114 @@ Former duplicate paths are rejected rather than populated.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 from pathlib import Path
 import sys
 
-def input_source_profiles():
-    # This driver is also imported by absolute path with no tools sys.path entry.
-    script = Path(__file__).with_name('input_source_profiles.py')
-    if not script.is_file() or script.is_symlink():
-        raise ValueError('input source profile helper missing/symlink')
-    spec = importlib.util.spec_from_file_location('_at1_input_source_profiles', script)
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
-    return helper
+
+def native(*names):
+    return tuple('native/' + name for name in names)
 
 
-_INPUT_SOURCE_PROFILES = input_source_profiles()
-DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('desktop')
-RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_desktop')
+DESKTOP_SOURCES = native(
+    'at1_ui_coordinates.hpp',
+    *(f'at1_{name}.{ext}' for name in (
+        'pointer', 'pointer_runtime', 'crafting_pointer', 'dialogue_pointer', 'recipe_pointer',
+        'items_pointer', 'items_categories', 'items_confirmation', 'items_target',
+    ) for ext in ('hpp', 'cpp')),
+    *('input/desktop/' + name for name in (
+        'coordinator.hpp', 'action_helpers.hpp', 'actions.cpp', 'battle.cpp', 'extras.cpp',
+        'field.cpp', 'inventory.cpp', 'lifecycle.cpp', 'menus.cpp', 'presentation.cpp',
+    )),
+    'at1_presentation_exchange.hpp', 'at1_presented_history.hpp', 'at1_presented_geometry.hpp',
+    'at1_source_ui.hpp', 'at1_ui_owner.hpp', 'at1_source_menu_registry.hpp', 'at1_menu_keyboard_sites.inc',
+    'at1_source_title_session.hpp', 'at1_title_source.hpp', 'at1_interaction_environment.hpp',
+    'at1_draw_evidence_buffer.hpp', 'at1_source_ram_view.hpp', 'at1_guest_source_ram.hpp',
+    'at1_source_item_list.hpp', 'at1_inventory_pointer.hpp', 'at1_list_pointer.hpp', 'at1_list_records.hpp',
+    'at1_extra_source.hpp', 'at1_source_media.hpp', 'at1_field_pointer.hpp',
+    'at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_floor_picker.hpp',
+    'at1_shop_pointer.hpp', 'at1_shop_pointer.cpp',
+)
 
+BATTLE_NATIVE_SOURCES = native('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 
-TEXT_NATIVE_SOURCES = {
-    'native/' + name: 'native/' + name
-    for name in ('at1_retail_elf.hpp', 'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
+TEXT_NATIVE_SOURCES = native('at1_retail_elf.hpp', 'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
                  'at1_text_overlay.cpp', 'at1_text_flow.hpp')
-}
 
-UI_TEXT_NATIVE_SOURCES = {
-    'native/' + name: 'native/' + name
-    for name in (
-        'at1_ui_text.hpp', 'at1_ui_text.cpp',
-        'ui/text/catalog.cpp', 'ui/text/source.cpp', 'ui/text/composed.cpp',
-        'ui/text/flow.cpp', 'ui/text/labels.cpp', 'ui/text/font.cpp',
-        'ui/text/dialogue.cpp', 'ui/text/state.cpp',
-        'ui/text/internal.hpp', 'ui/text/labels.hpp',
-    )
-}
+UI_TEXT_NATIVE_SOURCES = native(
+    'at1_ui_text.hpp', 'at1_ui_text.cpp',
+    'ui/text/catalog.cpp', 'ui/text/source.cpp', 'ui/text/composed.cpp',
+    'ui/text/flow.cpp', 'ui/text/labels.cpp', 'ui/text/font.cpp',
+    'ui/text/dialogue.cpp', 'ui/text/state.cpp',
+    'ui/text/internal.hpp', 'ui/text/labels.hpp',
+)
 
-RU_NATIVE_SOURCES = {
-    'native/' + name: 'native/' + name
-    for name in (
-        'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
-        'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-        'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
-    )
-}
-RU_NATIVE_SOURCES.update(UI_TEXT_NATIVE_SOURCES)
+RU_NATIVE_SOURCES = native(
+    'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
+    'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
+    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
+)
+RU_NATIVE_SOURCES += UI_TEXT_NATIVE_SOURCES
 
-SYSTEM_NATIVE_SOURCES = {
-    'native/' + name: 'native/' + name
-    for name in (
-        'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_image_data.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
-        'at1_window_ui.hpp', 'at1_encounter_hud_carry.hpp', 'at1_pc_settings_model.hpp', 'at1_settings_types.hpp',
-        'at1_source_menu_registry.hpp', 'at1_ui_owner.hpp',
-        'at1_battle_numbers_source.hpp', 'at1_dialogue_scene.hpp', 'at1_dialogue_anchor_intent.hpp',
-    )
-}
+SYSTEM_NATIVE_SOURCES = native(
+    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_image_data.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
+    'at1_window_ui.hpp', 'at1_encounter_hud_carry.hpp', 'at1_pc_settings_model.hpp', 'at1_settings_types.hpp',
+    'at1_source_menu_registry.hpp', 'at1_ui_owner.hpp',
+    'at1_battle_numbers_source.hpp', 'at1_dialogue_scene.hpp', 'at1_dialogue_anchor_intent.hpp',
+)
 
-UI_INSTRUMENTATION_SOURCES = {
-    'native/' + name: RU_NATIVE_SOURCES['native/' + name]
-    for name in ('at1_input_prompts.cpp', 'at1_input_prompts.hpp',
-                 'at1_text_layout.hpp', 'at1_help_layout.hpp')
-}
-UI_INSTRUMENTATION_SOURCES.update(UI_TEXT_NATIVE_SOURCES)
-UI_INSTRUMENTATION_SOURCES.update(SYSTEM_NATIVE_SOURCES)
+UI_INSTRUMENTATION_SOURCES = tuple(dict.fromkeys((
+    *native('at1_input_prompts.cpp', 'at1_input_prompts.hpp', 'at1_text_layout.hpp', 'at1_help_layout.hpp'),
+    *UI_TEXT_NATIVE_SOURCES, *SYSTEM_NATIVE_SOURCES,
+)))
+NAME_NATIVE_SOURCES = native('at1_name_text.hpp', 'at1_name_text.cpp')
 
-NAME_NATIVE_SOURCES = {
-    'native/at1_name_text.hpp': 'native/at1_name_text.hpp',
-    'native/at1_name_text.cpp': 'native/at1_name_text.cpp',
-}
+TEXTURE_LABEL_NATIVE_SOURCES = native(
+    'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
+    'at1_ui_layout_data.hpp',
+    'at1_battle_names.hpp', 'at1_pc_caption_font.hpp', 'at1_battle_commands.hpp', 'at1_map_captions.hpp',
+    'at1_caption_image.hpp', 'at1_result_captions.hpp', 'at1_enemy_name_captions.hpp',
+    'at1_caption_outline.hpp', 'stb_truetype.h', 'at1_sha256.hpp',
+    'at1_hud_source.hpp', 'at1_presented_geometry.hpp', 'at1_utf8.hpp',
+)
 
-TEXTURE_LABEL_NATIVE_SOURCES = {
-    'native/' + name: 'native/' + name
-    for name in (
-        'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
-        'at1_ui_layout_data.hpp',
-        'at1_battle_names.hpp', 'at1_pc_caption_font.hpp', 'at1_battle_commands.hpp', 'at1_map_captions.hpp',
-        'at1_caption_image.hpp', 'at1_result_captions.hpp', 'at1_enemy_name_captions.hpp',
-        'at1_caption_outline.hpp', 'stb_truetype.h', 'at1_sha256.hpp',
-        'at1_hud_source.hpp', 'at1_presented_geometry.hpp', 'at1_utf8.hpp',
-    )
-}
+# These files also belong to the runtime source manifest. A detached runtime
+# checkout must match the corresponding project paths byte for byte.
+RUNTIME_PREFIX = 'upstream/runtime/'
+HD_RUNTIME = (
+    *('runtime/src/render/gpu/' + name for name in (
+        'at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'display/source.cpp', 'display/source.hpp',
+        'display/state.hpp', 'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
+        'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')),
+    'runtime/src/render/at1_asset_input.hpp',
+    *('engine/vulkan/shaders/' + name for name in (
+        'raster_sampling.glsl', 'decoded_texture.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl')),
+)
+HD_NATIVE_SOURCES = tuple(RUNTIME_PREFIX + name for name in HD_RUNTIME)
+RUNTIME_MODULES = (*HD_RUNTIME, 'runtime/include/ps2/crc32.hpp',
+                    'runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_battle_hud.hpp',
+                    'runtime/include/at1_caption_geometry.hpp', 'runtime/include/at1_encounter_gauge.hpp',
+                    'runtime/include/at1_encounter_hud.hpp', 'runtime/include/at1_encounter_hud_assets.hpp')
 
-BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
-
-
-HD_NATIVE_SOURCES = {
-    'upstream/runtime/runtime/src/render/gpu/' + name: 'runtime/src/render/gpu/' + name
-    for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'display/source.cpp', 'display/source.hpp', 'display/state.hpp',
-                 'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
-                 'pcsx2_replacement_key.hpp', 'replacement_stream.hpp')
-}
-HD_NATIVE_SOURCES['upstream/runtime/runtime/src/render/at1_asset_input.hpp'] = 'runtime/src/render/at1_asset_input.hpp'
-for shader in ('raster_sampling.glsl', 'decoded_texture.glsl', 'indexed_sprite_cell.glsl', 'texture_address.glsl'):
-    relative = 'engine/vulkan/shaders/' + shader
-    HD_NATIVE_SOURCES['upstream/runtime/' + relative] = relative
-# World scene/camera producers owned by the runtime, not project adapters.
-SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',
-                        'runtime/include/at1_qmap_material.hpp',
-                        'runtime/include/at1_qmap_records.hpp',
-                        'runtime/include/at1_room_qmap.hpp',
-                        'runtime/include/at1_room_visibility.hpp',
-                        'runtime/include/at1_display_source.hpp',
-                        'runtime/include/at1_native_capture_source.hpp',
-                        'runtime/include/at1_backdrop_source.hpp',
-                        'runtime/include/at1_ui_texture_source.hpp',
-                        'runtime/include/at1_glyph_cache.hpp',
-                        'runtime/include/at1_field_camera.hpp',
-                        'runtime/include/at1_scene_source.hpp',
-                        'runtime/include/at1_screen_source.hpp',
-                        'runtime/include/at1_effect_geometry.hpp',
-                        'runtime/include/at1_effect_math.hpp',
-                        'runtime/include/at1_effect_camera.hpp',
-                        'runtime/include/at1_strip_math.hpp',
-                        'runtime/include/at1_ui_screen.hpp',
-                        'runtime/include/at1_ui_leaf_source.hpp',
-                        'runtime/include/at1_projected_source.hpp',
-                        'runtime/include/at1_projected_strip.hpp',
-                        'runtime/include/at1_texture_construction_source.hpp',
-                        'runtime/include/at1_screen_record_source.hpp',
-                        'runtime/include/at1_ribbon_source.hpp',
-                        'runtime/include/at1_callback_screen_source.hpp',
-                        'runtime/include/at1_geometry_record_source.hpp',
-                        'runtime/include/at1_animated_strip_source.hpp',
-                        'runtime/include/at1_mesh_source.hpp',
-                        'runtime/include/at1_surface_source.hpp',
-                        'runtime/include/at1_surface_geometry_source.hpp',
-                        'runtime/include/at1_effect_surface_source.hpp',
-                        'runtime/include/at1_capture_source.hpp',
-                        'runtime/include/at1_effect_graph_state.hpp',
-                        'runtime/include/at1_graphics_boot_source.hpp',
-                        'runtime/include/at1_graphics_sdk_source.hpp',
-                        'runtime/include/at1_frame_finish_source.hpp',
-                        'runtime/include/at1_game_cadence.hpp',
-                        'runtime/include/at1_resource_lifecycle_source.hpp',
-                        'runtime/include/at1_font_source.hpp',
-                        'runtime/include/at1_primitive_source.hpp',
-                        'runtime/include/at1_screen_material_source.hpp',
-                        'runtime/include/at1_scene_camera.hpp',
-                        'runtime/include/at1_model_collection.hpp',
-                        'runtime/include/at1_model_transform.hpp',
-                        'runtime/include/at1_hip_scene.hpp',
-                        'runtime/include/at1_depth_buckets.hpp',
-                        'runtime/include/at1_hip_game_pose.hpp',
-                        'runtime/include/at1_dynamic_blend.hpp',
-                        'runtime/include/at1_hip_textures.hpp')
+SCENE_CAMERA_HEADERS = tuple(f'runtime/include/at1_{name}.hpp' for name in (
+    'qmap_atlas', 'qmap_material', 'qmap_records', 'room_qmap', 'room_visibility',
+    'display_source', 'native_capture_source', 'backdrop_source', 'ui_texture_source', 'glyph_cache',
+    'field_camera', 'scene_source', 'screen_source', 'effect_geometry', 'effect_math', 'effect_camera',
+    'strip_math', 'ui_screen', 'ui_leaf_source', 'projected_source', 'projected_strip',
+    'texture_construction_source', 'screen_record_source', 'ribbon_source', 'callback_screen_source',
+    'geometry_record_source', 'animated_strip_source', 'mesh_source', 'surface_source',
+    'surface_geometry_source', 'effect_surface_source', 'capture_source', 'effect_graph_state',
+    'graphics_boot_source', 'graphics_sdk_source', 'frame_finish_source', 'game_cadence',
+    'resource_lifecycle_source', 'font_source', 'primitive_source', 'screen_material_source',
+    'scene_camera', 'model_collection', 'model_transform', 'hip_scene', 'depth_buckets',
+    'hip_game_pose', 'dynamic_blend', 'hip_textures',
+))
 AUDIO_PROJECT_ADAPTERS = (
     'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
     'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_guest_read.inc',
     'at1_audio_trace.inc', 'at1_adx_decoder.cpp', 'at1_mono_audio.hpp',
 )
 
-SLICE_NATIVE_SOURCES = {
-    'native/' + name: 'native/' + name
-    for name in (
+SLICE_NATIVE_SOURCES = native(
     'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
     'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
     'at1_leaf_wallet.hpp', 'at1_campaign_source.hpp',
@@ -182,7 +136,7 @@ SLICE_NATIVE_SOURCES = {
     'at1_battle_targets.hpp', 'at1_battle_targets_source.hpp',
     'at1_battle_initiative.hpp', 'at1_battle_initiative_source.hpp',
     'at1_battle_admission.hpp', 'at1_battle_admission_source.hpp',
-)}
+)
 
 DISC_READ_NATIVE_SOURCES = ('native/at1_movie_file.cpp', 'native/at1_movie_file.hpp',
                             'native/at1_movie_read_source.hpp',
@@ -217,14 +171,10 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp',
                'runtime/src/iop/native_lossless_reader.inc',
                'runtime/src/iop/native_lossless_manifest.inc',
                'runtime/src/iop/vendor/dr_flac.h')
-GAME_DATA_NATIVE_SOURCES = {
-    'native/at1_installed_rpk.hpp': 'native/at1_installed_rpk.hpp',
-    'native/at1_installed_file_source.hpp': 'native/at1_installed_file_source.hpp',
-    'native/at1_relative_file_win32.hpp': 'native/at1_relative_file_win32.hpp',
-    'native/at1_installed_stream.hpp': 'native/at1_installed_stream.hpp',
-    'native/at1_game_data_layout.hpp': 'native/at1_game_data_layout.hpp',
-    'native/at1_game_data_layout.cpp': 'native/at1_game_data_layout.cpp',
-}
+GAME_DATA_NATIVE_SOURCES = native(
+    'at1_installed_rpk.hpp', 'at1_installed_file_source.hpp', 'at1_relative_file_win32.hpp',
+    'at1_installed_stream.hpp', 'at1_game_data_layout.hpp', 'at1_game_data_layout.cpp',
+)
 
 HOST_SUPPORT_HEADERS = (
     'at1_sha256.hpp',
@@ -254,42 +204,17 @@ HOST_SUPPORT_HEADERS = (
 )
 
 
-def native_profile_sources() -> dict:
-    """Canonical modules required by the supported native PC build profile."""
-    return {
-        **TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES,
-        **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
-        **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
-        **{public: path for public, path in DESKTOP_NATIVE_SOURCES.items() if public == path},
-        'native/at1_widescreen.hpp': 'native/at1_widescreen.hpp',
-        'native/at1_fastboot.hpp': 'native/at1_fastboot.hpp',
-        'native/at1_save_phase_art.hpp': 'native/at1_save_phase_art.hpp',
-        'native/at1_fmv_subtitles.hpp': 'native/at1_fmv_subtitles.hpp',
-        'native/at1_geometry.hpp': 'native/at1_geometry.hpp',
-        'native/at1_scene_lists.hpp': 'native/at1_scene_lists.hpp',
-        **{'native/' + name: 'native/' + name for name in HOST_SUPPORT_HEADERS},
-        **{'upstream/runtime/runtime/include/' + name: 'runtime/include/' + name for name in (
-            'ps2/crc32.hpp',
-            'at1_authored_hud.hpp', 'at1_battle_hud.hpp', 'at1_caption_geometry.hpp',
-            'at1_encounter_gauge.hpp', 'at1_encounter_hud.hpp', 'at1_encounter_hud_assets.hpp')},
-        'native/at1_player_settings.hpp': 'native/at1_player_settings.hpp',
-    }
-
-
-def package_native_sources() -> dict[str, str]:
-    """The established receipt inventory for PLAYER and SOURCE."""
-    return {**native_profile_sources(), **DESKTOP_NATIVE_SOURCES,
-            **RECIPE_DESKTOP_NATIVE_SOURCES}
-
-
-DIRECT_NATIVE_SOURCES = ('native/at1_fastboot.cpp', 'native/at1_widescreen.cpp')
-
-
-_PACKAGE_PATHS = package_native_sources()
-
-
-def runtime_native_path(name: str) -> str:
-    return _PACKAGE_PATHS['native/' + name]
+# One receipt inventory across compilation, PLAYER packaging and SOURCE export.
+# Each owner declares dependencies once. Overlap between owners is intentional.
+PROJECT_MODULES = tuple(dict.fromkeys((
+    *TEXT_NATIVE_SOURCES, *RU_NATIVE_SOURCES, *SYSTEM_NATIVE_SOURCES, *NAME_NATIVE_SOURCES,
+    *TEXTURE_LABEL_NATIVE_SOURCES, *BATTLE_NATIVE_SOURCES, *GAME_DATA_NATIVE_SOURCES,
+    *SLICE_NATIVE_SOURCES, *DESKTOP_SOURCES, *native(*HOST_SUPPORT_HEADERS),
+    *native('at1_widescreen.hpp', 'at1_fastboot.hpp', 'at1_save_phase_art.hpp', 'at1_fmv_subtitles.hpp',
+            'at1_geometry.hpp', 'at1_scene_lists.hpp', 'at1_player_settings.hpp',
+            'at1_fastboot.cpp', 'at1_widescreen.cpp'),
+)))
+CANONICAL_SOURCES = PROJECT_MODULES + tuple(RUNTIME_PREFIX + name for name in RUNTIME_MODULES)
 
 
 def source_file(root: Path, name: str) -> Path:
@@ -304,9 +229,8 @@ def source_file(root: Path, name: str) -> Path:
 def check(root: Path, runtime: Path | None = None) -> list[str]:
     runtime = runtime or root / 'upstream/runtime'
     errors = []
-    sources = package_native_sources()
-    paths = [(root, name) for name in (*sources, *DIRECT_NATIVE_SOURCES)]
-    paths.extend((runtime, name) for name in SCENE_CAMERA_HEADERS)
+    paths = [(root, name) for name in CANONICAL_SOURCES]
+    paths.extend((runtime, name) for name in (*RUNTIME_MODULES, *SCENE_CAMERA_HEADERS))
     for directory, name in paths:
         try:
             source_file(directory, name)

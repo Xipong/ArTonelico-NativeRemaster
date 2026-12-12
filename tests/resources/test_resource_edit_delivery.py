@@ -65,9 +65,6 @@ def edited_delivery(tmp_path_factory):
         manifest = 'native/at1_resource_manifest.hpp'
         shutil.copyfile(edited/'native-resource-package.json', case.project/selection)
         shutil.copyfile(edited/'at1_resource_manifest.hpp', case.project/manifest)
-        mirror = build.SLICE_NATIVE_SOURCES[manifest]
-        if mirror != manifest:
-            shutil.copyfile(case.project/manifest, case.runtime/mirror)
         receipt = case.native_receipt
         receipt['canonical_native_sources'][manifest] = port.digest(case.project/manifest)
         receipt['resource_manifest'] = build.resource_manifest_binding(case.project)
