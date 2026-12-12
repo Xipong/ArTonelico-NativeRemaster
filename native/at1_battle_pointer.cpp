@@ -34,23 +34,28 @@ bool state(Ram r, Binding b, SelectorState &s) {
         s.count=n; s.selected=plan->ordinal(Order::ascending_x);
         s.horizontal_selected=plan->ordinal(Order::descending_z); s.target_kind=0;
         if (s.selected<0 || s.selected>=n || s.horizontal_selected<0 || s.horizontal_selected>=n) return false;
-        for (int i=0;i<n;++i) {
-            const int id=x[i];
-            if (id<0) return false;
-            unsigned actor=0;
-            for (unsigned slot=0;slot<23;++slot) {
-                const auto a=b.owner+0xdfee0+35904*slot;
-                if (r[a+35817] && r.s32(a+36)==id) { if (actor) return false; actor=a; }
-            }
-            if (!actor || r.s32(actor+32)!=1 || !r[actor+8] ||
+        // Observe each actor slot once, even when all eight targets are live.
+        // Each order must name exactly the same distinct actors.
+        unsigned matched=0;
+        for (unsigned slot=0;slot<23;++slot) {
+            const auto actor=b.owner+0xdfee0+35904*slot;
+            if (!r[actor+35817]) continue;
+            const auto id=r.s32(actor+36);
+            const auto it=std::find(x.begin(),x.end(),id);
+            if (it==x.end()) continue;
+            const auto ordinal=it-x.begin();
+            if (id<0 || (matched&(1u<<ordinal)) || r.s32(actor+32)!=1 || !r[actor+8] ||
                 !r[actor+35792] || !r[actor+35793] || r[actor+35815]) return false;
-            s.targets[i]={id,actor}; s.horizontal_ids[i]=z[i];
-            for (int j=0;j<i;++j) if (s.targets[j].id==id || s.horizontal_ids[j]==s.horizontal_ids[i]) return false;
+            matched|=1u<<ordinal;
+            s.targets[ordinal]={id,actor};
         }
         for (int i=0;i<n;++i) {
-            bool found=false;
-            for (int j=0;j<n;++j) found|=s.horizontal_ids[i]==s.targets[j].id;
-            if (!found) return false;
+            const auto it=std::find(x.begin(),x.end(),z[i]);
+            if (it==x.end()) return false;
+            const unsigned bit=1u<<(it-x.begin());
+            if (!(matched&bit)) return false;
+            matched^=bit;
+            s.horizontal_ids[i]=z[i];
         }
         return s.horizontal_ids[s.horizontal_selected]==s.targets[s.selected].id;
     }
@@ -155,11 +160,17 @@ bool Bridge::icon_enter(Ram r, IconCall d) {
         r.u32(d.item+16)!=staged_.sources[ordinal] || r[d.item+24]!=staged_.flags[ordinal]) return false;
     icon_ordinal_=ordinal; icon_stack_=d.stack-640; return true;
 }
+bool Bridge::matches_icon(Ram r, unsigned stack, unsigned primitive) const {
+    return drawing_ && icon_stack_ && std::uint64_t(stack)+144==icon_stack_ &&
+        primitive==icon_stack_ && r.range(stack,784) &&
+        r.u32(stack+64)==0x12de68 && r.u32(stack+104)==0x12ddec && r.u32(stack+128)==0x2ba488;
+}
+bool Bridge::highlights(Ram r, unsigned stack, unsigned primitive, int command) const {
+    return icon_stack_ && staged_.ids[icon_ordinal_]==command && staged_.flags[icon_ordinal_]==3 &&
+        matches_icon(r,stack,primitive);
+}
 bool Bridge::primitive_draw(Ram r, const PrimitiveDraw &d) {
-    if (!drawing_ || !icon_stack_ || std::uint64_t(d.stack)+144!=icon_stack_ ||
-        d.primitive!=icon_stack_ || !r.range(d.stack,784) ||
-        r.u32(d.stack+64)!=0x12de68 || r.u32(d.stack+104)!=0x12ddec ||
-        r.u32(d.stack+128)!=0x2ba488) return false;
+    if (!matches_icon(r,d.stack,d.primitive)) return false;
     Quad q{};
     for (int i=0;i<4;++i) {
         q.strip[i]={double(d.vertices[i][0])/16.0-1728,
@@ -273,6 +284,7 @@ Action Bridge::activate(Event e, const Snapshot &s, Binding live, Ram r, Update 
                  (u.pc!=0x2b9df4 || u.ring!=live.owner+ring_offset || r.u32(u.stack+16)!=0x1d0704)) return {};
     const int command_id=target ? 0 : s.ids[ordinal];
     const bool confirm = e.kind == EventKind::primary_down;
+    if (!confirm && target && current.selected==ordinal) return {};
     if (confirm) {
         pending_=s; pending_valid_=true; update_stack_=u.stack; pending_target_=ordinal;
     }
@@ -362,7 +374,12 @@ std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env,
     return navigation?(ordinal==-3?0x10u:0x40u):(cancelling?0x4000u:0x2000u);
 }
 std::uint32_t scoped_ring_read(Cpu&c,std::uint32_t original,std::uint32_t pc){return hooks.ring_navigation?hooks.ring_navigation(c,original,pc):original;}
-void set_hooks(Hooks h) { hooks=h;body_draw_observer=h.body_drawn;primitive_draw_observer=h.primitive_drawn; }
+void set_hooks(Hooks h) {
+    hooks=h;
+    body_draw_observer=h.body_drawn;
+    primitive_draw_observer=h.primitive_drawn;
+    highlight_icon=h.highlight_icon;
+}
 bool focus_target(Cpu &c, std::uint32_t continuation, std::uint32_t target, int id) {
     return hooks.target_focus && hooks.target_focus(c,continuation,target,id);
 }

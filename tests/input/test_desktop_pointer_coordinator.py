@@ -16,7 +16,7 @@ import pytest
 
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 from native_compilation_fixture import compilation, compile_until
-from sdl_host_build import sdl_flags
+from native_fixture_build import NativeProgram, WARNINGS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -172,11 +172,11 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     for entry,pc in [(1,0x2c4000),(3,0x2c400c),(4,0x2c4010)]:
         tabs=tabs.replace(f'[[clang::musttail]] return unit_0071(c, {entry}u, depth);',f'goto L_{pc:08X};')
     tail=(GENERATED/'unit_0071.cpp').read_bytes()
-    assert hashlib.sha256(tail).hexdigest()=='e44718855b43b5f703abe928de40c7d11d95526c46ced1ff2f830dcaa1a5e3c5'
+    assert hashlib.sha256(tail).hexdigest()=='eea6adf30f10041c0fb5c7f04641c263511e62f7d61b0fedc57a2bd2f63e067d'
     tabs+='\n'+part(tail.decode(),0x2c4000,0x2c401c)
     source+=wrap('status_tabs_native',tabs)
     slot_source=(GENERATED/'unit_0082.cpp').read_bytes()
-    assert hashlib.sha256(slot_source).hexdigest()=='0204c88621c6a6d7f6f464e7a82b821192a8304673200cc226dcaeab99af8b13'
+    assert hashlib.sha256(slot_source).hexdigest()=='22f21813a9b945732a7a2d502fdb5d83501dcad135c88cae979f84fee9510ea7'
     source=source.replace('void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){',
         'void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==327){if(c.r[4].w[0]!=5)throw std::runtime_error("unexpected slot preview");c.pc=c.r[31].w[0];return;}')
     source=source.replace('c.r[4].w[0]!=16)', 'c.r[4].w[0]!=16 && c.r[4].w[0]!=17 && c.r[4].w[0]!=18 && c.r[4].w[0]!=20)')
@@ -190,7 +190,7 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     source+='void shop_list(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0079(Cpu&c,std::uint32_t e,std::uint32_t d){if(e!=249)throw std::runtime_error("unselected Shop list");shop_list(c,0,d);}\n'
     source+='void install_slot_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0087(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==136){install_slot_hide(c,0,d);return;}throw std::runtime_error("unselected Shop preview refresh");}\n'
     shop_unit=(GENERATED/'unit_0079.cpp').read_bytes()
-    assert hashlib.sha256(shop_unit).hexdigest()=='e53e46665e2bb88e108adc6843139661d6957027c71cee98f68e763286fd5605'
+    assert hashlib.sha256(shop_unit).hexdigest()=='efb45c9d147e275110571f36f780827c6089e5ea87b84307622e1ca1c4a3fb56'
     source+=wrap('shop_list',part(shop_unit.decode(),0x2e62b0,0x2e62d4))
     source+=wrap('shop_generic',part((GENERATED/'unit_0010.cpp').read_text(),0x142294,0x142338))
     source+=wrap('shop_hide',part((GENERATED/'unit_0010.cpp').read_text(),0x14302c,0x14305c))
@@ -230,10 +230,10 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     source+='void unit_0021(Cpu&,std::uint32_t,std::uint32_t);void unit_0022(Cpu&,std::uint32_t,std::uint32_t);\n'
     for unit_id in ['0076']:source+=f'void unit_{unit_id}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unselected Cards game-data edge");}}\n'
     for i,lo,hi in [(1,0x2c67a0,0x2c68c4),(2,0x2c6974,0x2c69fc),(3,0x2c6aac,0x2c6b34),(4,0x2c6be4,0x2c6c6c)]:source+=wrap('cards_child_'+str(i),part((out/'unit_0071.cpp').read_text(),lo,hi))
-    card_source=(GENERATED/'unit_0072.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='02876c302ea9d7eab3e5a9da0d24a49fbd7cf81db0bc4ab44940ca6b6dba3518'
+    card_source=(GENERATED/'unit_0072.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='5a52c68f1c71d2065a4b8155dbeeb1076cc3a4734070ccb70629d4a07616d1b7'
     source+='void cards_detail_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==15)cards_detail_hide(c,0,d);else throw std::runtime_error("unselected Cards detail edge");}\n'
     source+=wrap('cards_detail_hide',part(card_source.decode(),0x2c8118,0x2c8134))
-    card_source=(GENERATED/'unit_007C.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='8ec5f17e3981cf9894a3ce0f6daa6df0a73c4214fbb978ae644c5e9cc9ea424b'
+    card_source=(GENERATED/'unit_007C.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='6c69e2a38f7d87268b740f8c9f3ff736ce7d3870c122522b3d76cfaba4164b56'
     source+='void cards_item_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_007C(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==156)cards_item_hide(c,0,d);else throw std::runtime_error("unselected Cards detail edge");}\n'
     source+=wrap('cards_item_hide',part(card_source.decode(),0x2f10e8,0x2f1104))
     for name,lo,hi in [('formation_root_selector',0x2c939c,0x2c93bc),('formation_party_selector',0x2c9d8c,0x2c9da8),('formation_support_selector',0x2ca540,0x2ca57c)]:
@@ -247,14 +247,14 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     for name,lo,hi in [('popup_initialize',0x11e6d4,0x11e7ac),('popup_size',0x11f3fc,0x11f420),('popup_cells',0x11f420,0x11f540),('popup_clear',0x11f3d0,0x11f3fc)]:source+=wrap(name,part((out/'unit_0007.cpp').read_text(),lo,hi))
     source+=wrap('popup_activate',part((out/'unit_006F.cpp').read_text(),0x2beb6c,0x2bebb8))
     title=(GENERATED/'unit_0074.cpp').read_bytes()
-    assert hashlib.sha256(title).hexdigest()=='6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab'
+    assert hashlib.sha256(title).hexdigest()=='4ae135de56dc9b2c809f7fb62b03a9ca18ae3027b33ed77d8569492857f8dc01'
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void title_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==116){title_fade(c,0,d);return;}')
     source+=wrap('title_fade',part((out/'unit_0007.cpp').read_text(),0x11e504,0x11e530))
     source+=wrap('title_stage_initialize',part(title.decode(),0x2d3a00,0x2d3a48))
     source+=wrap('title_choices_initialize',part(title.decode(),0x2d3a48,0x2d3bec))
     source+=wrap('title_selector_call',part(title.decode(),0x2d3c04,0x2d3c0c))
     extra=(GENERATED/'unit_0075.cpp').read_bytes()
-    assert hashlib.sha256(extra).hexdigest()=='864668269284fe1ff103b2bfacbf6dcb7b8511442f4fd1400062add87e5547a6'
+    assert hashlib.sha256(extra).hexdigest()=='5c97887a357af4fa91751d160db733100a556baea15117f2da4d6d87122c3cf6'
     source=source.replace('void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){',
         'void extra_popup_init(Cpu&,std::uint32_t,std::uint32_t);void extra_popup_bind(Cpu&,std::uint32_t,std::uint32_t);void extra_popup_position(Cpu&,std::uint32_t,std::uint32_t);void popup_activate(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==265){extra_popup_init(c,0,d);return;}if(e==268){popup_activate(c,0,d);return;}if(e==270){extra_popup_bind(c,0,d);return;}if(e==273){extra_popup_position(c,0,d);return;}')
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void popup_initialize(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==127){popup_initialize(c,0,d);return;}')
@@ -372,7 +372,7 @@ void gallery_native_image() {
     grath_adapt('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){',
         'void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==124){if(reyv_assert_child_suspended&&keyboard_lease_active())throw std::runtime_error("Reyvateil nested destination retained lease");++reyv_child_calls;reyv_next_stage=c.r[5].w[0];if(reyv_hold_stage4&&reyv_next_stage==4){c.pc=0x13cc38;return;}c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){','void reyv_popup_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==158){reyv_popup_fade(c,0,d);return;}')
-    grath_adapt('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==81){st16(c.r[4].w[0]+2,0);st16(c.r[4].w[0]+6,15);c.pc=c.r[31].w[0];return;}if(reyv_capture&&e==98){c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==81){st32(c.r[4].w[0],0);st16(c.r[4].w[0]+4,190);st16(c.r[4].w[0]+6,25);c.pc=c.r[31].w[0];return;}if(reyv_capture&&e==98){c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){','void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(reyv_capture&&(e==263||e==255)){c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){','void unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==361){if(reyv_assert_child_suspended&&keyboard_lease_active())throw std::runtime_error("Reyvateil Song Magic destination retained lease");++reyv_song_calls;reyv_song_actor=c.r[4].w[0];c.pc=c.r[31].w[0];return;}')
     grath_adapt('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){','void reyv_actor_bind(Cpu&,std::uint32_t,std::uint32_t);void reyv_actor_visibility(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==14){reyv_actor_bind(c,0,d);return;}if(reyv_capture&&e==29){reyv_actor_visibility(c,0,d);return;}')
@@ -392,7 +392,7 @@ void unit_0075(Cpu&c,std::uint32_t e,std::uint32_t){if(!reyv_capture)throw std::
     # endpoint are fixture boundaries; the retail magnitude test is not stubbed.
     field=(out/'unit_0030.cpp').read_text()
     field_math=(GENERATED/'unit_0002.cpp').read_bytes()
-    assert hashlib.sha256(field_math).hexdigest()=='14e4a1d45e66ec1df1aef4c3e7e66c874e1c5160f15ec4a9a070a81eac49acc5'
+    assert hashlib.sha256(field_math).hexdigest()=='55497fca3c28adde60c6d773469aea737b9abac1887add979cbbe88301922fe1'
     source=source.replace('void unit_0002(Cpu&c,std::uint32_t e,std::uint32_t){',
         'void field_stick_measure(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0002(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==52){field_stick_measure(c,0,d);return;}')
     source+='''
@@ -429,19 +429,10 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     image=bytearray(32*1024*1024);image[0x100000:0x100000+9938616]=data[0x1000:0x1000+9938616]
     ramfile=tmp_path/'ram.bin';ramfile.write_bytes(image)
     binary=tmp_path/'coordinator'
-    sdl, libs = sdl_flags()
-    flags = ['-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc,*sdl]
     sources = [ROOT / 'native' / (name + '.cpp') for name in PC_DESKTOP_LINK_MODULES]
     sources.extend([cpp, slices, runtime/'host/keymap.cpp'])
-
-    def compile_source(src):
-        obj = tmp_path / (src.stem + '.o')
-        checked([cxx, *flags, '-c', src, '-o', obj])
-        return obj
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        objects = list(pool.map(compile_source, sources))
-    checked([cxx, '-pthread', *objects, *libs, '-o', binary])
+    NativeProgram(tuple(sources), compiler=cxx, compiler_env=None, sdl=True,
+                  flags=('-O1', *WARNINGS, '-Wno-unused-label', '-Wno-unused-parameter', '-pthread', *inc)).build(binary)
     assert 'SDL mouse game route PASS' in checked([binary,ramfile,'sdl-mouse'])
     assert 'SDL field move and cancel PASS' in checked([binary,ramfile,'sdl-field'])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
@@ -450,10 +441,3 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
     assert 'source field input PASS' in checked([binary,ramfile,'field'])
     assert 'menu dispatch refusal PASS' in checked([binary,ramfile,'dispatch'])
     assert 'wide field menu artwork PASS' in checked([binary,ramfile,'menu-art',ELF])
-
-
-
-
-
-
-

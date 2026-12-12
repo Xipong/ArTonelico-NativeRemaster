@@ -37,9 +37,12 @@ void acknowledge_present(const DisplayReceipt &image, bool success, const Surfac
             static_cast<unsigned long long>(g?g->image:0),unsigned(bool(image.camera)));
     }
     if (const auto visible=image.visible; shown && visible) {
-        desktop_input::pointer_bridge().shown_scene(
-            native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
-            image.camera,image.viewport_matches ? image.geometry : desktop_input::GeometryReceipt{},1);
+        auto &pointer=desktop_input::pointer_bridge();
+        if (image.viewport_matches)
+            pointer.shown_scene(native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
+                                image.camera,image.geometry,1);
+        else
+            pointer.forget_scene(); // an incompatible successful image replaces both camera and UI hits
         // A tracked source publishes its image together with its ACK below.
         if (!image.ack_source) session_timing::session.image_visible(image.timing,completion.returned);
     }
@@ -389,7 +392,9 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
     work.retained_worlds+=image.sampling.retained_worlds;
     ++g_submits;
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,0,sample.time_ns,
-        camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
+        camera,receipts,g_picture.source_viewport_matches &&
+            (!g_picture.widescreen || g_picture.aspect==::at1::camera::requested_aspect()),
+        g_picture.side_balloon,g_picture.pointer_geometry,
         encode_begin,{}, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
             ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1, g_picture.timing,
         std::move(image.recording)};

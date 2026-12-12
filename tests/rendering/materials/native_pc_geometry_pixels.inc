@@ -53,6 +53,23 @@ void floor_clips() {
     Layer clipped=layer;clipped.x=24;clipped.w=28;clipped.y=12;clipped.h=16;
     oracle(render(recipes),std::span(&clipped,1),PSMCT32,"two-plane floor clip");
 
+    // The diagonal plane passes through two existing corners. Neither
+    // endpoint should be emitted a second time as an interpolated crossing.
+    initialize(PSMCT32);
+    source.source.floor_plane_count=1;
+    source.source.floor_planes[0]={1,2,0,-60};
+    {
+        const auto diagonal=queue(source);
+        const auto encoder=encode();
+        const auto triangle=read(encoder,SC.target().gen->color,SC.target().gen->depth);
+        need(diagonal->mesh->floor_clip && diagonal->mesh->floor_clip->count==3,
+             "floor plane through authored corners must emit one triangle");
+        check(triangle,[&](float x,float y) {
+            const bool inside=x>=4 && x<52 && y>=4 && y<28 && x+2*y>=60;
+            return std::pair{inside ? layer.color : background,inside ? layer.z : 0.f};
+        },"floor crossing through both authored endpoints");
+    }
+
     initialize(PSMCT32);
     layer.x=4;layer.w=32;layer.image=at1_tim2_transfer::kNativeSourceBit|0x5043471000ull;
     layer.texels={0x80472513u,0x80245983u,0x80624125u,0x80172d51u};

@@ -28,6 +28,24 @@ void revoke_gameplay_actions() {
     // Invalidate already transferred taps before a paused/menu frame can run.
     ps2::reset_native_input();
 }
+void suspend_gameplay(bool focus_lost) {
+    // set_focus(false) already retired the desktop owner. Menu transitions
+    // retain physical holds until release, but revoke the same queued actions.
+    if (!focus_lost) g_desktop.suppress();
+    for (auto &gate : g_port_gate) gate.suspend();
+    for (auto &buttons : g_pad_buttons) buttons.suppress();
+    revoke_gameplay_actions();
+    if (!focus_lost) return;
+    if (g_controls_capture >= 0) {
+        g_controls_capture = -1;
+        g_controls_note = at1::settings::StatusCode::binding_cancelled;
+    }
+    if (g_menu.capturing()) {
+        g_menu.stop_capture();
+        g_key_note = "Focus lost: binding unchanged.";
+        menu_paint();
+    }
+}
 at1_host_input::PortGate g_port_gate[2];
 // A new physical controller releases independently of the shared keyboard port.
 at1_host_input::PortGate g_connection_gate[2];
@@ -334,9 +352,11 @@ void push_stick(int dx, int dy, std::uint8_t &x, std::uint8_t &y) {
 // the keyboard and the mouse as the first controller
 void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, std::uint8_t &rx, std::uint8_t &ry) {
     if(g_controls_capture>=0)return;
-    const auto actions = desktop_input::resolve_actions(g_keys, g_desktop.sample(ps2::frames_run()));
+    const auto frame = ps2::frames_run();
+    const auto actions = desktop_input::resolve_actions(g_keys, g_desktop.sample(frame));
     const auto any = [&](int action) { return actions.down.test(action); };
-    const bool native_menu=desktop_input::keyboard_navigation().active(ps2::frames_run(),desktop_input::pointer_bridge().environment());
+    auto &keyboard = desktop_input::keyboard_navigation();
+    const bool native_menu = keyboard.fresh(frame) && keyboard.active(frame, desktop_input::pointer_bridge().environment());
     g_input_dispatcher.set_menu_navigation(g_keys,native_menu,SDL_GetTicks());
     pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(actions) : desktop_input::project_source_pad(actions);
     // two opposite keys together cancel each other
@@ -512,12 +532,9 @@ void poll() {
     show_speed();
     window_stage("window thread: starting a pass of poll()");
     const bool focused=g_window && SDL_GetKeyboardFocus()==g_window;
-    if(g_desktop.focused() && !focused) {
-        g_desktop.set_focus(false);
-        g_port_gate[0].suspend();g_port_gate[1].suspend();
-        for(auto &buttons:g_pad_buttons)buttons.suppress();
-        revoke_gameplay_actions();
-    } else g_desktop.set_focus(focused);
+    const bool lost_focus = g_desktop.focused() && !focused;
+    g_desktop.set_focus(focused);
+    if (lost_focus) suspend_gameplay(true);
     g_settings.tick(SDL_GetTicks(),g_desktop.focused(),set_player_video);
     service_system_settings();
 
@@ -535,6 +552,9 @@ void poll() {
         window_stage("handling a window event");
         const EventTimer event_timer{e.type};
         if ((desktop_input::desktop_event(e)||e.type==SDL_WINDOWEVENT) && !g_desktop.owns(e)) continue;
+        // Menu/capture handlers run before State::handle. Apply the same
+        // physical DOWN guard here so a repeated click can't activate a new page.
+        if (e.type == SDL_MOUSEBUTTONDOWN && g_desktop.mouse_held(e.button.button)) continue;
         if (e.type == SDL_WINDOWEVENT) {
             publish_window_mode();
             log_window_audio_event(e.window);
@@ -554,11 +574,7 @@ void poll() {
             g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 g_settings.tick(SDL_GetTicks(),false,set_player_video);
-                g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
-                revoke_gameplay_actions();
-                for (auto &buttons : g_pad_buttons) buttons.suppress();
-                if(g_controls_capture>=0){g_controls_capture=-1;g_controls_note=at1::settings::StatusCode::binding_cancelled;}
-                if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
+                suspend_gameplay(true);
             }
         }
         if (e.type == SDL_QUIT) {
@@ -566,7 +582,7 @@ void poll() {
             ps2::halt("window closed");
             close_menu("the window was closed");  // a game that waits for the menu must go on to see the halt
         }
-        const auto cursor_pad = g_pads[0] && !g_connection_gate[0].blocked() ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
+        const auto cursor_pad = controller_input(e) && !g_connection_gate[0].blocked() ? controller_id(g_pads[0]) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
         controller_button_event(e, g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || scripted_pads()));
         const bool menu_owned = system_controls_event(e) || menu_event(e);

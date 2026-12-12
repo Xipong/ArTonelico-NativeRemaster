@@ -828,24 +828,11 @@ void state(ps2::state::Stream &s) {
     s.size(g_bit);
     s.vec(g_out);
     s.size(g_out_pos);
-    s.pod(g_ctrl);
-    s.pod(g_result);
-    s.pod(g_command);
-    s.pod(g_last);
-    s.pod(g_busy);
-    s.pod(g_decoding);
-    s.pod(g_interrupt);
-    s.pod(g_starved);
-    s.pod(g_phase);
-    s.pod(g_qsc);
-    s.pod(g_count);
-    s.pod(g_first);
-    s.pod(g_intra_iq);
-    s.pod(g_nonintra_iq);
-    s.pod(g_vqclut);
-    s.pod(g_th0);
-    s.pod(g_th1);
-    s.pod(g_dc);
+    s.fields(g_ctrl, g_result, g_command, g_last);
+    s.fields(g_busy, g_decoding, g_interrupt, g_starved);
+    s.fields(g_phase, g_qsc, g_count, g_first);
+    s.fields(g_intra_iq, g_nonintra_iq, g_vqclut);
+    s.fields(g_th0, g_th1, g_dc);
 }
 
 }

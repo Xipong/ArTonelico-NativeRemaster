@@ -154,6 +154,8 @@ struct ImageQuad {
         bool rectangle{},billboard{};
         // Exact chart for a source tick, after the author's actor scale.
         std::optional<Matrix> authored_clip{};
+        std::uint32_t motion_layer{}; // zero outside layered recipes
+        std::uint64_t local_part{};   // actor-local record, not a lifetime witness
     };
     std::optional<Source> source{};
 };
@@ -223,6 +225,29 @@ struct Group {
     std::uint64_t generation{}; // witnessed reset/retirement generation of this effect instance
     std::int64_t time_ns{-1};
     std::uint64_t visual_epoch{};
+
+    // A projected HSE pose expands into one ImageQuad per part, while a
+    // surface paint retains the same pose as one HseDraw. Charge both as
+    // one author, with the same part bound. Never reorder or merge draws.
+    static constexpr unsigned max_parts=127;
+    bool valid_pass_count() const noexcept {
+        constexpr unsigned max_authors=128;
+        if (passes.size()<=max_parts) return !passes.empty();
+        if (passes.size()>max_authors*max_parts) return false;
+        unsigned authors=0, parts=0, previous=0;
+        for (const auto &pass:passes) {
+            const auto *quad=std::get_if<ImageQuad>(&pass);
+            const auto layer=quad && quad->source ? quad->source->motion_layer : 0;
+            if (layer && layer==previous) {
+                if (++parts>max_parts) return false;
+            } else {
+                if (++authors>max_authors) return false;
+                previous=layer;
+                parts=1;
+            }
+        }
+        return true;
+    }
 };
 
 } // namespace at1::effect_author

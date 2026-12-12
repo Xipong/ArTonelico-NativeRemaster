@@ -53,7 +53,7 @@ void scene_reset(bool source_replaced) {
         live::world_materials.reset();
         live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};live::LV.world_vertex_pages={};live::LV.effect_camera_pages={};
         live::world_parameters.reset();
-        live::world_floor_polygons.reset();live::world_floor_indices.reset();live::world_identity_roster.reset();live::world_single_pose_roster.reset();
+        live::world_floor_polygons.reset();live::world_floor_indices.reset();live::world_identity_roster.reset();
         live::world_camera_leases={};live::next_world_camera=live::last_world_camera=0;live::world_cameras.reset();
         live::world_models.reset();live::field_model_parameters={};
         for(auto &arena:live::world_uv_values)arena.reset();
@@ -531,7 +531,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     world_geometry_pages.reset(); world_index_streams={}; world_material_buffers.clear(); world_materials.reset();
     world_parameters.reset(); world_models.reset(); field_model_parameters={};
     world_camera_leases={}; next_world_camera=last_world_camera=0; world_cameras.reset();
-    world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset(); world_single_pose_roster.reset();
+    world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset();
     for (auto &arena:world_uv_values) arena.reset();
     world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset(); canvas_replay_params.reset();
     world_uv_releases.close();

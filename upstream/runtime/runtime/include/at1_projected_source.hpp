@@ -157,7 +157,8 @@ inline bool native_projector(Cpu &c,bool resume=false) {
 }
 inline void publish(Cpu &c,screen_source::Draw &draw) {
     require_source();
-    const auto node=projected_strip::projections.extract({projected_strip::context(),c.r[29].w[0]});
+    const auto stack=ram_address::offset(c.r[29].w[0]);
+    const auto node=projected_strip::projections.extract({projected_strip::context(),stack});
     if(node) {
         const auto &source=node.mapped();
         bool matches=source.coherent && source.count==draw.count && source.mask==(1u<<source.count)-1;

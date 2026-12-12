@@ -18,6 +18,10 @@ void Coordinator::battle_body_draw(const at1_battle_pointer::BodyDraw &draw, Sou
         battle_.body_draw(ram,draw);
 }
 
+bool Coordinator::battle_icon_hovered(unsigned stack,unsigned primitive,SourceRam ram) {
+    return hovered_command_>=0 && battle_.highlights(ram,stack,primitive,hovered_command_);
+}
+
 void Coordinator::battle_primitive_draw(const at1_battle_pointer::PrimitiveDraw &draw, SourceRam ram) {
     if(enabled_ && owner_==Owner::battle && battle_identity_.stage==at1_battle_pointer::Stage::command)
         battle_.primitive_draw(ram,draw);
@@ -143,6 +147,8 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRa
         battle_.body_enter(ram,{sites[index][0],c.r[5].w[0],sp});
     } else if (seam==Seam::draw_begin && b.stage==bp::Stage::command) {
         battle_collected_valid_=false;
+        if(hovered_command_>=0 && (!battle_presented_valid_ || native_pad_activity(ram) ||
+            battle_hover_epoch_!=transport_.hover_epoch())) hovered_command_=-1;
         if (c.r[5].w[0]==w) battle_.begin_draw(ram,b,collection_token_,
             ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
         else battle_.reset();
@@ -202,6 +208,14 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, SourceRa
                           action.target_id<0 || action.target_id!=image.targets[action.ordinal].id) :
                          (action.setter_pc!=0x2baa74 || action.ring!=w || action.command_id!=image.ids[action.ordinal] ||
                           image.flags[action.ordinal]!=3)) continue;
+            // A focus setter rotates the entire command carousel. Repeating it on
+            // motion would put another command under a nearly stationary cursor.
+            // Highlight the admitted icon in place until the next input instead.
+            if (!target && action.kind==bp::ActionKind::focus) {
+                hovered_command_=action.command_id;
+                battle_hover_epoch_=command.gesture;
+                return;
+            }
             try {
                 const bool done=target ? bp::focus_target(c,0x1e2704,action.ring,action.target_id) :
                                          kernel::set_battle_pointer_focus(c,0x2b9df4,w,action.ordinal);

@@ -49,11 +49,14 @@ static void verify_deadline_wait() {
     now = 0;
     assert(!host_simulation::try_wait_for_deadline(period, frequency, counter,
         [](std::int64_t) { return false; }, [] { assert(false); }));
-    bool slept=false;
-    host_simulation::wait_for_deadline_fallback(period, frequency, counter,
-        [&](std::uint32_t ms) { slept=true;assert(ms>0);now += ms * 10'000; },
-        [&] { now += 100; });
-    assert(slept && now >= period && now < period + 10'000);
+    for (const auto remaining : {period, std::uint64_t{22'500}}) {
+        now = period - remaining;
+        bool slept=false;
+        host_simulation::wait_for_deadline_fallback(period, frequency, counter,
+            [&](std::uint32_t ms) { slept=true;assert(ms>0);now += ms * 10'000; },
+            [&] { now += 100; });
+        assert(slept && now >= period && now < period + 10'000);
+    }
 }
 
 static void verify_independent_visual_clock() {
@@ -63,7 +66,7 @@ static void verify_independent_visual_clock() {
     constexpr std::uint64_t frequency=3'000'000,source_period=frequency/60;
     const auto origin=hp::Clock::time_point(seconds(10));
     const auto wall=[&](std::int64_t ns) {return origin+nanoseconds(ns);};
-    for(const int hz:{45,60,70,117,144,165,170,239,360}) {
+    for(const int hz:{40,45,60,70,90,117,120,144,165,170,239,240,360}) {
         Clock simulation;
         hp::Boundary display;
         hp::VisualClock visual;
@@ -106,7 +109,17 @@ static void verify_independent_visual_clock() {
         // and no list of intermediate poses to finish before the next image.
         assert(!display.begin(wall(9*second)));
         assert(display.begin(display.deadline()));
+        visual.publish(9,2*second,20*second,second/60);
+        assert(visual.sample(wall(10*second)).time_ns==5*second);
+        visual.publish(10,second,21*second,second/60);
+        assert(visual.sample(wall(11*second)).time_ns==second-second/60);
+        visual.reset();
+        assert(!visual.sample(wall(11*second)));
     }
+    hp::VisualClock future;
+    future.publish(3,second,11*second,second/60);
+    assert(future.sample(wall(second-second/120)).time_ns==second-second/60-second/120);
+    assert(future.sample(wall(second),false).time_ns==second);
 }
 
 int main() {

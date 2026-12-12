@@ -4,11 +4,7 @@ import json
 from pathlib import Path
 import struct
 
-
 from vulkan_texture_probes import BACKENDS, dispatch, probe_input, words
-
-
-
 
 
 def main():
@@ -63,6 +59,29 @@ def main():
                                   words(*payload), len(probes), len(probes)))
         cases.extend({'probe': name, 'format': fmt, 'painted': painted, 'bilinear': bilinear,
                       'expected': expected} for name, _, bilinear, expected in probes)
+
+    # Repeat over a 2x2 source at both power-of-two and odd HD scales.
+    # An alpha gate forces exact taps even on a full hardware-repeat view.
+    quadrants = (0x00102030, 0x40405060, 0x80708090, 0xffa0b0c0)
+    repeat = (
+        ('negative_x', (-0.25, 0.25), False, quadrants[1]),
+        ('negative_xy', (-2.25, -2.25), False, quadrants[3]),
+        ('negative_seam', (-2.0, 0.5), True, 0x20283848),
+        ('negative_corner', (-2.0, -2.0), True, 0x70586878),
+    )
+    for scale in (2, 3):
+        side = 2 * scale
+        payload = [quadrants[2 * (y // scale) + x // scale] for y in range(side) for x in range(side)]
+        setups = [0] * 60
+        setups[0], setups[7], setups[15] = 64 | 2 | 8192, 5, 1 | (1 << 8)
+        setups[53:60] = [side, side, 0, 0, 2, 2, 4]
+        probes = b''.join(struct.pack('<I2f', linear, *uv) for _, uv, linear, _ in repeat)
+        inputs.append(probe_input(words(*setups) + probes, words(0), 4, side, side,
+                                  words(*payload), len(repeat), len(repeat)))
+        cases.extend({'probe': name, 'format': 4, 'scale': scale, 'painted': False,
+                      'bilinear': linear, 'exact': True, 'expected': expected}
+                     for name, _, linear, expected in repeat)
+
     # A BC3 hardware interpolant between 128 and 127 may round upward.
     # Coverage and PABE require the integer decoded alpha of 127 even then.
     alpha_bits = 128 | (127 << 8) | sum(2 << (16 + 3*i) for i in range(16))

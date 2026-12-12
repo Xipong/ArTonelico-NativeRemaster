@@ -1,76 +1,37 @@
 """Ordered command and source ownership without a GPU or game assets."""
-import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 
-ROOT = Path(__file__).resolve().parents[3]
-RUNTIME = ROOT / 'upstream/runtime/runtime'
+from native_fixture_build import NativeProgram, SANITIZERS, WARNINGS, run_native
 
+RUNTIME = Path('upstream/runtime/runtime')
+QUEUE = RUNTIME / 'src/render/queue.cpp'
+HERE = Path(__file__).parent
+FLAGS = ('-O1', '-g1', *WARNINGS, '-pthread', *SANITIZERS)
 
-def test_ordered_render_journal(tmp_path):
-    binary = tmp_path / 'render-journal'
-    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
-               '-O1', '-g1', '-Wall', '-Wextra', '-Werror', '-pthread',
-               '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-               '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
-               str(RUNTIME / 'src/render/queue.cpp'),
-               str(RUNTIME.parent / 'tests/render_queue_stress.cpp'),
-               '-o', str(binary)]
-    build = subprocess.run(command, capture_output=True, text=True, timeout=120)
-    assert build.returncode == 0, build.stdout + build.stderr
-    run = subprocess.run([binary], capture_output=True, text=True, timeout=90,
-                         env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1:halt_on_error=1'))
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert 'PASS' in run.stdout
+test_ordered_render_journal = NativeProgram(
+    (QUEUE, RUNTIME.parent / 'tests/render_queue_stress.cpp'),
+    includes=(RUNTIME / 'include', RUNTIME / 'src'), flags=FLAGS, compiler='g++',
+).test(environment={'ASAN_OPTIONS': 'detect_leaks=1:halt_on_error=1'}, expect=('PASS',), timeout=90)
 
+test_ui_raster_spool = NativeProgram(
+    (HERE / 'ui_raster_spool_cpu.cpp',), includes=(RUNTIME / 'src',), flags=FLAGS, compiler='g++',
+).test(expect=('UI asynchronous raster spool PASS',), timeout=10)
 
-def test_ui_raster_spool(tmp_path):
-    binary = tmp_path / 'ui-raster-spool'
-    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
-               '-O1', '-g1', '-Wall', '-Wextra', '-Werror', '-pthread',
-               '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-               '-I' + str(RUNTIME / 'src'),
-               str(Path(__file__).with_name('ui_raster_spool_cpu.cpp')),
-               '-o', str(binary)]
-    build = subprocess.run(command, capture_output=True, text=True, timeout=120)
-    assert build.returncode == 0, build.stdout + build.stderr
-    run = subprocess.run([binary], capture_output=True, text=True, timeout=10)
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert 'UI asynchronous raster spool PASS' in run.stdout
-
-def test_capture_completion_owner(tmp_path):
-    binary = tmp_path / 'capture-completion'
-    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
-               '-O1', '-g1', '-Wall', '-Wextra', '-Werror', '-pthread',
-               '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-               '-I' + str(RUNTIME / 'src/render/gpu'),
-               str(Path(__file__).with_name('capture_completion_cpu.cpp')),
-               '-o', str(binary)]
-    build = subprocess.run(command, capture_output=True, text=True, timeout=120)
-    assert build.returncode == 0, build.stdout + build.stderr
-    run = subprocess.run([binary], capture_output=True, text=True, timeout=10)
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert 'Capture completion ownership PASS' in run.stdout
+test_capture_completion_owner = NativeProgram(
+    (HERE / 'capture_completion_cpu.cpp',), includes=(RUNTIME / 'src/render/gpu',), flags=FLAGS, compiler='g++',
+).test(expect=('Capture completion ownership PASS',), timeout=10)
 
 
 def test_authored_effect_cutover(tmp_path):
-    binary = tmp_path / 'scene-transport'
-    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
-               '-O1', '-g1', '-Wall', '-Wextra', '-Werror', '-pthread',
-               '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-               '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src/render'),
-               '-I' + str(RUNTIME.parent / 'engine/include'),
-               str(RUNTIME / 'src/render/queue.cpp'),
-               str(ROOT / 'tests/scene_transport_cpu.cpp'), '-o', str(binary)]
-    build = subprocess.run(command, capture_output=True, text=True, timeout=120)
-    assert build.returncode == 0, build.stdout + build.stderr
-    env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
+    binary = NativeProgram(
+        (QUEUE, 'tests/scene_transport_cpu.cpp'),
+        includes=(RUNTIME / 'include', RUNTIME / 'src/render', RUNTIME.parent / 'engine/include'),
+        flags=FLAGS, compiler='g++',
+    ).build(tmp_path / 'scene-transport')
     for trace in ('0', '20'):
-        run = subprocess.run([binary], capture_output=True, text=True, timeout=30,
-                             env=dict(env, AT1_HITCH_HISTORY_MS=trace))
-        assert run.returncode == 0, run.stdout + run.stderr
+        run = run_native(binary, environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1',
+                                              'AT1_HITCH_HISTORY_MS': trace})
         if trace == '0':
             assert not run.stdout
             continue

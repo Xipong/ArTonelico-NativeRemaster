@@ -12,8 +12,8 @@ class OriginalADXHeader(unittest.TestCase):
    s=source[source.index(f'L_{a:08X}:'):source.index(f'L_{b:08X}:')]
    self.assertEqual(hashlib.sha256(s.encode()).hexdigest(),pin)
    return s
-  version=part(0x39a980,0x39a9f8,'b86194af063159c1cc563f4b9130504c6cffecbcea931db8687c93de36fb397b')
-  loop=part(0x39abf8,0x39ae58,'eeb148f46d6f047ac8ce21e4642943489bf1b626914ec2f5447a5c26a3c21dfc')
+  version=part(0x39a980,0x39a9f8,'5d06723e0336102a6f10383dd6a23ce798522789a331a00ae1e5b7f70f739068')
+  loop=part(0x39abf8,0x39ae58,'5dcb96e98929edc54d7159c308040231ec62c93feebde5882127b4664dc147be')
   pre=r'''
 #include <array>
 #include <cassert>

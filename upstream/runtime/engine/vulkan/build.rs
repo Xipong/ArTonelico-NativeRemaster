@@ -143,6 +143,10 @@ const RASTER_FIELD_INPUT: Bindings = &[
     (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
     (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
 ];
+const RASTER_MAP_ORDERED: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
+];
 const RASTER_PAIRED_INPUT: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
     (2, 0, "INPUT_ATTACHMENT"), (2, 1, "INPUT_ATTACHMENT"),
@@ -271,7 +275,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("FieldSignedColor", &[
         shader("fs_field_signed_color", "field_signed_color.frag", &[
             (0, 0, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (0, 5, "SAMPLER"), (0, 7, "SAMPLED_IMAGE"), (0, 8, "SAMPLED_IMAGE"),
+            (0, 5, "SAMPLER"), (0, 8, "SAMPLED_IMAGE"),
             (2, 6, "INPUT_ATTACHMENT"),
         ]),
     ]),
@@ -300,29 +304,14 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (2, 9, "STORAGE_IMAGE"),
             (2, 10, "STORAGE_IMAGE"), (2, 11, "SAMPLED_IMAGE"),
         ]),
-        shader("fs_map_ordered", "raster_map_ordered.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
-        ]),
-        shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
-        ]).from_source("raster_map_ordered.frag", STOCK),
-        shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
-        ]).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),
-        shader("fs_map_ordered_read_only", "raster_map_ordered_read_only.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
-        ]).from_source("raster_map_ordered.frag", &[STOCK_LOD, "AT1_MAP_READ_ONLY_DEPTH"]),
+        shader("fs_map_ordered", "raster_map_ordered.frag", RASTER_MAP_ORDERED),
+        shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", STOCK),
+        shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),
+        shader("fs_map_ordered_read_only", "raster_map_ordered_read_only.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", &[STOCK_LOD, "AT1_MAP_READ_ONLY_DEPTH"]),
     ]),
     ("RasterMapLocal", &[
         shader("fs_pc_repeat_paired", "raster_pc_repeat_paired.frag", RASTER_PAIRED_INPUT),
-        shader("fs_map_local", "raster_map_local.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 0, "INPUT_ATTACHMENT"), (2, 1, "INPUT_ATTACHMENT"),
-        ]),
+        shader("fs_map_local", "raster_map_local.frag", RASTER_PAIRED_INPUT),
         shader("fs_map_local_stock", "raster_map_local_stock.frag", RASTER_PAIRED_INPUT)
             .from_source("raster_map_local.frag", STOCK),
         shader("fs_map_local_repeat_over", "raster_map_local_repeat_over.frag", RASTER_PAIRED_INPUT),
@@ -627,6 +616,22 @@ fn compile_shaders(profiles: &[Entry], shaders: &std::path::Path, out: &std::pat
     });
 }
 
+// Cargo reuses OUT_DIR when a profile disappears. Only retire files named by
+// this generator, after the new registry and all its binaries are complete.
+fn retire_unused_shaders(out: &std::path::Path, count: usize, extension: &str) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(out)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((stem, ext)) = name.to_str().and_then(|n| n.rsplit_once('.')) else { continue };
+        if !matches!(ext, "spv" | "be") { continue; }
+        let Some(id) = stem.strip_prefix("shader_").and_then(|s| s.parse::<usize>().ok()) else { continue };
+        if (id >= count || ext != extension) && stem == format!("shader_{id}") && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn build_shader_programs(root: &std::path::Path, jobs: Option<&jobserver::Client>) {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let shaders = root.join("shaders");
@@ -688,4 +693,6 @@ fn build_shader_programs(root: &std::path::Path, jobs: Option<&jobserver::Client
     }
     writeln!(generated, "fn prepared_program(program: At1VkShaderProgram) -> Option<&'static [PreparedEntry]> {{ match program {{ {arms} _ => None }} }}").unwrap();
     std::fs::write(out.join("shader_programs.rs"), generated).expect("write native shader registry");
+    retire_unused_shaders(&out, profiles.len(), if target_endian == "big" { "be" } else { "spv" })
+        .expect("remove obsolete shader binaries");
 }

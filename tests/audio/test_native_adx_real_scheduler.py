@@ -24,7 +24,7 @@ class RealScheduler(unittest.TestCase):
     records.append(' '.join(map(str,[member,*struct.unpack('>hhhh',h[24:32]),*coefficients]))+' '+stream.read(8*36).hex())
   def section(folder,unit,start,end):
    t=(folder/(unit+'.cpp')).read_text();return t[t.index(start):t.index(end,t.index(start))]
-  ranges=[('unit_00AB','L_003AC170:\n','L_003AC2E8:\n','416c34fd13840f2e8bda1252e15f358726bc6b9900e1fcbea68ac20cbd292ac4'),('unit_00AF','L_003BFDE8:\n','L_003BFFC8:\n','b853a982ecabcb523ac0b6f258a682c79680a988b1e2ef2be89ec451abe9ff97'),('unit_00B0','L_003C0390:\n','L_003C0748:\n','91f0ec674c18c713ee239de931108250728eabe74cc8aa06f49c4e2cd73fcd4d')]
+  ranges=[('unit_00AB','L_003AC170:\n','L_003AC2E8:\n','84af2eb750f161cbd12970b66c38b4f92b41e82205752112d4cd7c07ff1dcb0a'),('unit_00AF','L_003BFDE8:\n','L_003BFFC8:\n','385e7eaac4dd0c8d44bd614ef326fc2df2097c68600ca1dfd792fdc2dc4fe304'),('unit_00B0','L_003C0390:\n','L_003C0748:\n','0d36ce7dadf6f871a2d2fc04ae657c9c95780d34882a344354d75e57c61a557f')]
   for unit,start,end,pin in ranges:self.assertEqual(hashlib.sha256(section(raw,unit,start,end).encode()).hexdigest(),pin)
   with tempfile.TemporaryDirectory() as folder:
    folder=Path(folder);out=folder/'instrumented';compilation('audio',raw=raw,elf=elf).write(out);inc=''

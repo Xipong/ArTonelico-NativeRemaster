@@ -7,6 +7,7 @@ namespace desktop_input {
 class ButtonState {
 public:
     bool held() const { return held_; }
+    bool active() const { return held_ && !blocked_; }
     bool pulse() const { return pulse_; }
     std::uint64_t generation() const { return generation_; }
     void reset() { *this = {}; }

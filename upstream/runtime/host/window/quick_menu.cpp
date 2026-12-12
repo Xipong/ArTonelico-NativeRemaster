@@ -174,8 +174,8 @@ void menu_paint() {
     window_pixels(w, h);
     if (g_menu.is_open()) {
         quickmenu::Values v;
-        v.confirm_key=keyboard_policy::label(g_keys,keyboard_policy::Command::confirm);
-        v.cancel_key=keyboard_policy::label(g_keys,keyboard_policy::Command::cancel);
+        v.confirm_key=keyboard_policy::confirm_label(g_keys);
+        v.cancel_key=keymap::input_name(SDL_SCANCODE_ESCAPE);
         v.look = keymap::look_name(g_look);
         if (g_menu.on_keys_page()) {
             for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
@@ -197,10 +197,7 @@ void open_menu(const char *why) {
     g_key_note.clear();
     g_menu.open();
     sync_menu_stick();
-    g_desktop.suppress();
-    revoke_gameplay_actions();
-    for (auto &buttons : g_pad_buttons) buttons.suppress();
-    g_port_gate[0].suspend();g_port_gate[1].suspend();
+    suspend_gameplay(false);
     g_menu.set_key_rows(keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
@@ -217,14 +214,12 @@ void close_menu(const char *why) {
     if (!g_menu.is_open()) return;
     if(!g_settings.cancel(set_player_video)) { menu_paint(); return; }
     g_menu.close();
-    g_desktop.suppress();
-    revoke_gameplay_actions();
-    for (auto &buttons : g_pad_buttons) buttons.suppress();
-    g_port_gate[0].suspend();g_port_gate[1].suspend();
+    suspend_gameplay(false);
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
     refresh_cursor();
     std::fprintf(stderr, "[menu] the quick menu closes (%s) after %.1f s; the game goes on\n", why, (SDL_GetTicks() - g_menu_opened_ticks) / 1000.0);
     g_menu_hold.store(false, std::memory_order_release);
+    g_menu_hold.notify_one();
 }
 
 // On an ordinary close, retain the live machine and dirty card on failure.
@@ -343,7 +338,7 @@ bool menu_pointer_select(const SDL_Event &e) {
     if (!desktop_input::mouse_event_position(e,g_window,x,y)) return false;
     SDL_GetWindowSize(g_window, &ww, &wh);
     window_pixels(pw, ph);
-    return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
+    return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1), e.type == SDL_MOUSEMOTION);
 }
 
 // One semantic consumer for PC navigation, regardless of its physical device.
@@ -420,16 +415,10 @@ bool menu_event(const SDL_Event &e) {
             queue(A::menu);
             return true;
         }
-        using K = keyboard_policy::Command;
-        const auto edge = down ? E::press : E::release;
-        switch (keyboard_policy::command(g_keys, k, down && e.key.repeat != 0)) {
-        case K::up: queue(A::up, edge); return true;
-        case K::down: queue(A::down, edge); return true;
-        case K::left: queue(A::left, edge); return true;
-        case K::right: queue(A::right, edge); return true;
-        case K::confirm: queue(A::confirm, edge); return true;
-        case K::cancel: queue(A::cancel, edge); return true;
-        case K::none: break;
+        const auto action = keyboard_policy::command(g_keys, k, down && e.key.repeat != 0);
+        if (action != A::count) {
+            queue(action, down ? E::press : E::release);
+            return true;
         }
         if (down && !e.key.repeat && !handle_hotkey(k) && is_help_key(k)) queue(A::help);
         return true;
@@ -467,8 +456,8 @@ bool menu_event(const SDL_Event &e) {
         else if(e.button.button==SDL_BUTTON_RIGHT)queue(A::cancel,E::release);
         return true;
     case SDL_MOUSEWHEEL:
-        for (int n=0, remaining=desktop_input::wheel_vertical(e.wheel); remaining && n<16;
-             ++n, remaining += remaining>0 ? -1 : 1) move(remaining>0 ? -1 : 1);
+        for (int steps=g_desktop.wheel_steps(e.wheel); steps; steps += steps>0 ? -1 : 1)
+            move(steps>0 ? -1 : 1);
         return true;
     default: return false;
     }
@@ -507,10 +496,9 @@ void show_notice() {
     }
 }
 
-// PS2_HITCH_LOG=<ms>: SDL_PollEvent also pumps the system's messages and looks for controllers; say when it, or the handling of
-
 int key_card_state() { return g_card.state.load(); }
 bool menu_holding() { return g_menu_hold.load(std::memory_order_acquire); }
+void wait_for_menu_close() { g_menu_hold.wait(true, std::memory_order_acquire); }
 
 bool window_overlay_visible() { return g_menu.is_open() || g_overlay_on; }
 void set_speed_title(const std::string &title) { g_speed_title=title; refresh_title(); }

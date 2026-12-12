@@ -52,11 +52,18 @@ constexpr std::uint16_t kNumeroPair=0xf0a1; // private U+E060 wire code, not ret
 constexpr std::uint16_t ascii_pair(unsigned i){return std::uint16_t(0xf040+i+(i>=63));}
 int ascii_index(std::uint16_t pair){return pair>=0xf040&&pair<=0xf09f&&pair!=0xf07f?int(pair-0xf040-(pair>0xf07f)):-1;}
 bool virtual_pair(std::uint16_t pair){return ascii_index(pair)>=0||pair==kEllipsisPair||pair==kNumeroPair;}
+// Both the layout and the journal resolve these codes for every glyph.
+// Build the inverse from the same CP932 table, including the two Yo slots.
+constexpr auto russian_by_pair=[] {
+    std::array<std::int8_t,0x8491-0x8440+1> index{};
+    index.fill(-1);
+    for(int i=0;i<kRussianCount;++i)index[kRussian[i]-0x8440]=std::int8_t(i);
+    return index;
+}();
 int glyph_index(std::uint16_t pair){
     if(pair==kEllipsisPair)return kEllipsisIndex;
     if(pair==kNumeroPair)return kNumeroIndex;
-    auto ru=std::find(std::begin(kRussian),std::end(kRussian),pair);
-    if(ru!=std::end(kRussian))return int(ru-std::begin(kRussian));
+    if(pair>=0x8440 && pair<=0x8491)return russian_by_pair[pair-0x8440];
     auto i=ascii_index(pair);return i<0?-1:kRussianCount+i;
 }
 char32_t glyph_scalar(int i){return i==kNumeroIndex?U'№':i==kEllipsisIndex?U'…':i<kRussianCount?scalar(i):char32_t(0x20+i-kRussianCount);}
@@ -499,6 +506,19 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
     preflight(s.layout,255,target.grammar,s.d);return s;
 }
+std::uint32_t publish_layout(std::uint32_t slot,Slot &&planned,std::uint64_t owner) {
+    const auto index=(slot-0xc3fb98)/480;
+    const auto pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
+    const auto size=planned.layout.size();
+    require(index<slots.size() && size<=kLayoutStride && span(pointer,kLayoutStride),"derived slot slice bound");
+    copy_to_ram(pointer,planned.layout.data(),size);
+    fill_ram(pointer+std::uint32_t(size),0,kLayoutStride-size);
+    planned.generation=owner;
+    planned.pointer=pointer;
+    slots[index]=std::move(planned);
+    st8(slot+0x5e,255); // The validated layout owns all line breaks.
+    return pointer;
+}
 bool slot_metric_advance(Cpu &c,std::uint32_t pc) {
     auto text=pc==0x1321d4?c.r[17].w[0]:c.r[16].w[0];
     if(text<0xc3fbd8||text>=0xc40538||(text-0xc3fbd8)%480)return false;
@@ -583,6 +603,7 @@ dialogue::PortraitLink linked_portrait(std::uint32_t state,const anchor::Invocat
 // name minimum-height and tail placement, BEFORE list draw/pointer capture.
 // Move the complete native composition, never a text-only overlay or viewport.
 bool fit_balloon(Cpu &c) {
+    namespace source=::at1::ui_coordinates::source;
     if(config.mode!=Mode::present||!config.proportional)return false;
     const auto state=c.r[17].w[0],sp=c.r[29].w[0];
     if(state<0xc3fba8||state>=0xc40508||(state-0xc3fba8)%480)return false;
@@ -607,7 +628,7 @@ bool fit_balloon(Cpu &c) {
             equal_owned(owned.layout_proof,owned.pointer,owned.layout),"published dialogue safe-area binding drift; terminate session");
     constexpr unsigned frame=0x4177b0;
     const int w=int(ld32(sp+16)),h=int(ld32(sp+20));
-    require(w>0&&w<=640&&h>0&&h<=448&&ld32(frame+16)==unsigned(w)&&ld32(frame+20)==unsigned(h)&&
+    require(w>0&&w<=source::width&&h>0&&h<=source::height&&ld32(frame+16)==unsigned(w)&&ld32(frame+20)==unsigned(h)&&
             ld32(frame)==0x410dd0&&ld16(frame+12)==14&&ld32(frame+9*48)==0,
             "translated balloon cannot fit native safe area / common body drift");
     int left=0,top=0,right=w,bottom=h;
@@ -617,7 +638,7 @@ bool fit_balloon(Cpu &c) {
     // Header frame and name ink are inside the unchanged original 116x24 name
     // region. Include that region even for short bodies; never guess from text.
     if(std::int16_t(ld16(frame+48+8))>=0){
-        require(ld32(frame+48)==0x410d80&&ld16(frame+48+12)==25,"native name frame drift");
+        require(ld32(frame+48)==0x410d80&&ld16(frame+48+12)==25&&ld32(frame+64)<=source::width,"native name frame drift");
         include(std::int16_t(ld16(frame+52)),std::int16_t(ld16(frame+54)),int(ld32(frame+64)),27);
     }
     if(std::int16_t(ld16(frame+96+8))>=0){
@@ -626,7 +647,8 @@ bool fit_balloon(Cpu &c) {
                 ld16(0x40ff80+name*20+10)==116&&ld16(0x40ff80+name*20+12)==24,"native name image drift");
         include(std::int16_t(ld16(frame+100)),std::int16_t(ld16(frame+102)),116,24);
     }
-    std::optional<::at1::dialogue_scene::Rect> actor_tip, rigid;
+    std::optional<dialogue::Rect> actor_tip;
+    dialogue::Rect rigid;
     for(unsigned i=3;i<=7;++i){
         auto rec=frame+i*48;if(std::int16_t(ld16(rec+8))<0)continue;
         // Native kind3 (116710 -> 114788 -> 113e98) reverses U, not the
@@ -641,58 +663,47 @@ bool fit_balloon(Cpu &c) {
                 !ld16(resource+16)&&!ld16(resource+18),"native tail sprite drift");
         const int x=std::int16_t(ld16(rec+4)),y=std::int16_t(ld16(rec+6));
         const int w=ld16(resource+10),h=ld16(resource+12);
-        if (i==7) {actor_tip={{x,y,x+w,y+h}};rigid={{left,top,right,bottom}};}
+        if (i==7) {actor_tip={{x,y,x+w,y+h}};rigid={left,top,right,bottom};}
         include(x,y,w,h);
     }
     // Record8 is an unrelated optional text label, not a portrait. The common
     // named body has no portrait record: authored splash/foreground stays put.
     if(std::int16_t(ld16(frame+8*48+8))>=0)return false;
-    constexpr int safe_left=8,safe_top=8,safe_right=632,safe_bottom=440;
-    require(right-left<=safe_right-safe_left&&bottom-top<=safe_bottom-safe_top,
+    constexpr int margin=dialogue::edge_margin;
+    require(right-left<=source::width-2*margin && bottom-top<=source::height-2*margin,
             "translated balloon decoration exceeds native safe area; pagination/layout required");
     const int x=std::int32_t(c.r[6].w[0]),y=std::int32_t(c.r[7].w[0]);
-    // int64 prevents malformed anchor overflow; only a minimal translation.
-    const auto dx=std::clamp<std::int64_t>(x,safe_left-left,safe_right-right)-x;
-    const auto dy=std::clamp<std::int64_t>(y,safe_top-top,safe_bottom-bottom)-y;
-    c.r[6].sd[0]=std::int32_t(std::int64_t(x)+dx);c.r[7].sd[0]=std::int32_t(std::int64_t(y)+dy);
-    auto origin=c.r[19].w[0];
-    st32(origin,std::uint32_t(std::int64_t(std::int32_t(ld32(origin)))+dx));
-    st32(origin+4,std::uint32_t(std::int64_t(std::int32_t(ld32(origin+4)))+dy));
-    // The safe area applies from the first visible frame. Only a proven
-    // portrait may additionally move the whole composition during the fade.
-    if (draw_scope && (!chrome_only || portrait)) {
-        const auto scale=::at1::camera::active_x_scale();
-        const auto baseline_x=std::int32_t(c.r[6].w[0]),baseline_y=std::int32_t(c.r[7].w[0]);
-        std::optional<anchor::Plan> plan;
+    const int bx=std::clamp(x,margin-left,source::width-margin-right);
+    const int by=std::clamp(y,margin-top,source::height-margin-bottom);
+    const auto at_root=[&](dialogue::Rect r) {
+        return dialogue::Rect{r.left+bx,r.top+by,r.right+bx,r.bottom+by};
+    };
+    dialogue::Placement placement{at_root({left,top,right,bottom}),x,bx};
+    const auto scale=::at1::camera::active_x_scale();
+    const int portrait_dx=dialogue::portrait_offset(placement,scale,portrait);
+
+    // Fades have no ink draw to move the chrome at scene submission.
+    // Apply each delta once to the complete composition and its text pen.
+    const int root_x=bx+(chrome_only ? portrait_dx : 0);
+    const auto origin=c.r[19].w[0];
+    c.r[6].sd[0]=root_x;
+    c.r[7].sd[0]=by;
+    if(root_x!=x)st32(origin,ld32(origin)+std::uint32_t(root_x)-std::uint32_t(x));
+    if(by!=y)st32(origin+4,ld32(origin+4)+std::uint32_t(by)-std::uint32_t(y));
+    if(!draw_scope || chrome_only)return false;
+
+    std::optional<anchor::Plan> plan;
+    if(author_current && actor_tip && !phase && !ld32(state+16)) {
         const auto descriptor_dx=std::int32_t(ld32(c.r[15].w[0]+12));
         const auto layout_x=std::int32_t(ld32(sp+32));
-        if(author_current && actor_tip && rigid && !ld8(state+3) && !ld32(state+16) &&
-            std::int64_t(layout_x)+descriptor_dx==x) {
-            const auto origin=[&](::at1::dialogue_scene::Rect r) {
-                return ::at1::dialogue_scene::Rect{r.left+baseline_x,r.top+baseline_y,r.right+baseline_x,r.bottom+baseline_y};
-            };
-            plan=actor_source.prepare(balloon_draw,{origin(*rigid),origin(*actor_tip),x,baseline_x,actor_tip->left,
+        if(std::int64_t(layout_x)+descriptor_dx==x)
+            plan=actor_source.prepare(balloon_draw,{at_root(rigid),at_root(*actor_tip),x,bx,actor_tip->left,
                 std::int32_t(ld32(state+32)),std::int32_t(ld32(state+40)),descriptor_dx},scale);
-        }
-        dialogue::Placement placement{
-            {baseline_x+left,baseline_y+top,baseline_x+right,baseline_y+bottom},x,baseline_x};
-        if (plan)portrait={};
-        const int portrait_dx=dialogue::portrait_offset(placement,scale,portrait);
-        if (chrome_only) {
-            // During the authored fade the parent draws only this frame and
-            // tail. Place both at the completed portrait's anchor before the
-            // list runs, so opacity and reveal width cannot change the dock.
-            if (portrait_dx) {
-                c.r[6].sd[0]=baseline_x+portrait_dx;
-                st32(origin,std::uint32_t(std::int32_t(ld32(origin))+portrait_dx));
-            }
-            return false;
-        }
-        if (portrait_dx)placement.original_x=baseline_x+portrait_dx;
-        else portrait={};
-        dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
-            portrait);
     }
+    if(!plan && portrait_dx)placement.original_x=bx+portrait_dx;
+    else portrait={};
+    dialogue::begin(slot,caller,context,placement,bool(plan),plan ? plan->body_dx : 0,plan ? plan->tip_dx : 0,
+        portrait);
     return false;
 }
 void parse_source(EventSource &c) {
@@ -897,7 +908,7 @@ bool ensure_external_text_blob(Cpu &c,std::uint32_t pc,std::string &error){
         return false;
     }
     require(span(base,config.blob.size())&&(base&15)==0,"checked heap returned invalid blob");
-    for(std::size_t i=0;i<config.blob.size();++i)st8(base+std::uint32_t(i),config.blob[i]);
+    copy_to_ram(base,config.blob.data(),config.blob.size());
     config.guest_blob=base;config.blob_proof={};
     require(equal_owned(config.blob_proof,base,config.blob),"immutable text pool publication drift");return true;
 }
@@ -906,7 +917,7 @@ std::uint32_t external_text_address(std::uint32_t offset,std::size_t bytes){
     for(const auto &[start,size]:config.external_ranges)if(offset>=start&&offset-start<=size&&bytes<=size-(offset-start)){
         const auto pointer=config.guest_blob+offset;
         if(!span(pointer,bytes))return 0;
-        for(std::size_t i=0;i<bytes;++i)if(ld8(pointer+std::uint32_t(i))!=config.blob[offset+i])return 0;
+        if(std::memcmp(ram_access_range(pointer,bytes),config.blob.data()+offset,bytes))return 0;
         return pointer;
     }
     return 0;
@@ -944,12 +955,9 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
     // From this point, never catch a fatal partial allocator execution.
     if(!ensure_external_text_blob(c,0x13f2e8,error))return false;
     require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable UI dialogue pool drift; cold process restart required");
-    const auto index=(slot-0xc3fb98)/480;
-    const auto pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
-    require(span(pointer,kLayoutStride),"derived UI slot span bound");
-    for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
-    planned.generation=++generation;planned.pointer=pointer;slots[index]=std::move(planned);
-    st8(slot+0x5e,255);c.r[16].sd[0]=pointer;published=pointer;return true;
+    published=publish_layout(slot,std::move(planned),++generation);
+    c.r[16].sd[0]=published;
+    return true;
 }
 void report(){
     at1_ui_text::report();
@@ -1089,13 +1097,11 @@ bool publish_dialogue(Cpu &c) {
         ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}
     require(equal_owned(config.blob_proof,config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
     auto index=(slot-0xc3fb98)/480;auto pointer=config.guest_blob+t.blob_offset;
-    if(config.proportional){
-        pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
-        require(span(pointer,kLayoutStride),"derived slot slice bound");
-        for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
-        planned.generation=selection.source.generation;planned.pointer=pointer;slots[index]=std::move(planned);
-        st8(slot+0x5e,255); // admitted <=254 pairs per hard-break run; no native autowrap
-    }else{slots[index].generation=selection.source.generation;slots[index].pointer=pointer;}
+    if(config.proportional)pointer=publish_layout(slot,std::move(planned),selection.source.generation);
+    else {
+        slots[index].generation=selection.source.generation;
+        slots[index].pointer=pointer;
+    }
     // Fixed mode changes only s0; proportional also publishes this T+30=255.
     // Native next instruction stores the owned pointer, then
     // the original measure/preload/typewriter/draw/count consume this pointer.
@@ -1112,7 +1118,7 @@ bool glyph_leaf(Cpu &c) {
     const auto &tile=config.tiles[owned];
     const auto dst=kCache+0x100+(slot/21)*24*256+(slot%21)*12;
     if(!span(dst,23*256+12)){++stats.refusals;return false;}
-    for(unsigned y=0;y<24;++y)for(unsigned x=0;x<12;++x)st8(dst+y*256+x,tile[y*12+x]);
+    for(unsigned y=0;y<24;++y)copy_to_ram(dst+y*256,tile.data()+y*12,12);
     st8(kDirty,1);++stats.glyphs;
     auto budget=std::int64_t(c.budget)-2601;c.budget=std::int32_t(std::max(budget,std::int64_t(std::numeric_limits<std::int32_t>::min())));
     c.pc=ra;if(c.budget<0&&preempt(c))c.pc=ra|kUnwind;return true;

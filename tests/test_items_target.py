@@ -3,10 +3,13 @@
 Executes exact type14 geometry producer and original stage-0 actor mapping.
 GS submission/effect endpoints are recording boundaries, not simulated gameplay.
 """
-import hashlib,os,shlex,subprocess,tempfile
+import hashlib, os
 from pathlib import Path
+from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
+TARGET_PIN='cd859e252c945a2e8abea3770454e007020b05dea1b6b4a69808e63cb71794af'
+
 def source_parts():
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  src={u:(raw/f'unit_{u}.cpp').read_text() for u in ('0005','0006','008A')}
@@ -68,16 +71,6 @@ int main(int argc,char**argv){try{
 '''
  return prefix,bodies,end
 
-def main():
- prefix,bodies,end=source_parts()
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'target.cpp';p.write_text(prefix+bodies+end);exe=d/'target'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(p),str(ROOT/'native/at1_items_target.cpp'),'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=120)
-  subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
-TARGET_PIN='63b457cd709320491467f222e4b1a3130e812852436750a6e15ec3606f480b0d'
-
 def test_items_target(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
+ prefix,bodies,end=source_parts()
+ run_items_kernel(prefix+bodies+end, os.environ['AT1_ELF'], optimization='-O1', owners=(ROOT/'native/at1_items_target.cpp',))

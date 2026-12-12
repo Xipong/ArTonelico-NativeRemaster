@@ -297,9 +297,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             constexpr std::array<std::uint32_t,(floor_polygon_capacity-2)*3> vertices{};
             world_floor_indices=resident_buffer(std::span<const std::uint32_t>(vertices),At1VkBufferUsage_Vertex,"world floor fan");
         }
-    } else if(held)uniform=world_source_parameters(node,preparation,packed_chart,panel,field_chart!=nullptr).slice;
+    } else if(held) {
+        // A moving HiP camera changes the packed chart of every rigid part.
+        // Stream those slices in the encoder's shared page until a chart
+        // repeats. A later draw may retain only its own immutable allocation.
+        if(triangle_chart && preparation.uploaded_chart &&
+           std::memcmp(&*preparation.uploaded_chart,triangle_chart,sizeof(*triangle_chart))) {
+            preparation.uniform={};
+            preparation.uploaded_chart=*triangle_chart;
+        } else uniform=world_source_parameters(node,preparation,packed_chart,panel,field_chart!=nullptr).slice;
+    }
     auto program_uniform=world_source_program(node,program);
-    const bool dirty_state=!clipped && !held;
+    const bool dirty_state=!uniform.buffer;
     const bool dirty_program=!program_uniform.buffer;
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
@@ -377,14 +386,26 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         paint.camera_page=camera->slice.buffer;
         paint.setup_words=setup_words;
     }
+    using MaterialLease=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
+    MaterialLease material_lease(nullptr,at1VkDescriptorSetRelease);
+    const bool resident=!node.sampled_surface && node.sampled_texture()==material.texture;
+    const auto bind_material=[&](const SceneBindingKey &binding) {
+        bool hit=false;
+        const auto create=[&]{return create_scene_material_group(binding);};
+        auto &bindings=dynamic_parameters ? uploads.materials : transient_bindings;
+        const auto group=resident && !destination && !exact ?
+            world_scene_bindings().get(binding,sampled_texture,create,hit) : bindings.get(binding,create,hit);
+        world_pass.binding_audit.record(hit);
+        if(!group)throw std::runtime_error("Cannot bind World material");
+        // Later snapshot and gather lookups can evict this descriptor.
+        at1VkDescriptorSetAddRef(group);
+        return group;
+    };
     const auto prepare_vertices=[&] {
         if (!g_gpu.paired_vertex_layout) return;
         paint.literal=uploads.prepare_vertices(node,*triangle_chart,program,setup_words,setup,uniform_texel);
         if (!paint.literal) return;
-        // The same resources the World material set may retain across recordings.
-        const bool resident=!node.sampled_surface && node.sampled_texture()==node.material->texture;
-        const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
-        uploads.bind_vertices(paint,key,state,*triangle_chart,program,resident ? &texture : nullptr);
+        uploads.bind_vertices(paint,key,state,*triangle_chart,program,resident ? &sampled_texture : nullptr);
     };
 #ifdef _WIN32
     bool observe_rgb=false;
@@ -427,18 +448,16 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             paint.cull=!raster_clips_quad && node.mesh->unit_w && !clipped && !state.parameters[2] &&
                 state.xy_kind[3]<2.f && path==WorldPath::field;
         }
-        bool hit=false;
-        auto &recording_bindings=dynamic_parameters ? uploads.materials : transient_bindings;
-        if(!node.sampled_surface && node.sampled_texture()==node.material->texture) {
-            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
-            paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
-        } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
-        world_pass.binding_audit.record(hit);
-        if(!paint.material) throw std::runtime_error("Cannot bind World material");
-        at1VkDescriptorSetAddRef(paint.material);
-        const std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>
-            material_lease(paint.material,at1VkDescriptorSetRelease);
+        // A paired roster reads the whole setup page. Build a single-draw
+        // descriptor only if we actually record the ordinary material path.
+        const auto bind_direct=[&] {
+            if(!paint.material) {
+                material_lease.reset(bind_material(key));
+                paint.material=material_lease.get();
+            }
+        };
         if(held && !sample.program && !clipped) {
+            bind_direct();
             if(!preparation.prepared_native)preparation.prepared_native=std::make_shared<WorldPreparedNative>();
             preparation.prepared_native->prepare(paint,pc,key,draw_count,instances);
         }
@@ -463,7 +482,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 true,false,true,false,true,false,PairedMaterial::ordinary,true);
             paint.pipelines[0]=literal;
             if(!paint.pipelines[0] || !world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,
-                    attachments.local_inputs,paint,true))throw std::runtime_error("Cannot draw prepared World vertices");
+                    attachments.local_inputs,paint))throw std::runtime_error("Cannot draw prepared World vertices");
             own_raster(paint);
             if(paint.writes&scene_snapshot_batch::depth) depth.native_write(true,depth_mask);
 #ifdef _WIN32
@@ -474,7 +493,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
-                    color,depth_view,draw_count,instances,physical,write_bounds,uniform,uploads.materials,coverage->regions,prepare_vertices,
+                    color,depth_view,draw_count,instances,physical,write_bounds,bind_direct,uploads.materials,coverage->regions,prepare_vertices,
                     [&]() -> const WorldMaterialPlan & {return pc_plan;},initialize)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
@@ -483,6 +502,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 return *folded;
             }
         }
+        bind_direct();
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");
         if(initialize)(*initialize)(paired_depth);
@@ -527,12 +547,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // The authored scissor and fragment derivatives stay unchanged.
         if(ordered_targets && !g_gpu.map_ordered_local && !interlock_color_only)
             paint.bounds=rigid_footprint ? *rigid_footprint : write_bounds();
-        bool hit=false;
-        paint.material=transient_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
-        world_pass.binding_audit.record(hit);
-        if (!paint.material) throw std::runtime_error("Cannot bind World material");
+        const auto bind_ordered=[&] {
+            bool hit=false;
+            paint.material=transient_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
+            world_pass.binding_audit.record(hit);
+            if (!paint.material) throw std::runtime_error("Cannot bind World material");
+        };
         paint.count=draw_count;
         if (field_input) {
+            bind_ordered();
             paint.pipelines[0]=g_gpu.field_ordered_read_only;
             paint.writes=scene_snapshot_batch::color;
             world_pass.audit_object(node,depth,pc,&paint,paint.count,1,"ordered_field_color");
@@ -542,11 +565,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
         if(interlock_color_only) {
+            bind_ordered();
             acquire_raw_depth();
             paint.pipelines[0]=g_gpu.field_color_interlock;
             paint.writes=scene_snapshot_batch::color;
             world_pass.audit_object(node,depth,pc,&paint,paint.count,1,"field_ordered_color_interlock");
-            if(!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint,false,false))
+            if(!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint,false))
                 throw std::runtime_error("Cannot record Interlock field color");
             own_raster(paint);
             return true;
@@ -561,9 +585,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const bool roster=g_gpu.map_ordered_local && repeat_over && routes.repeat_roster && can_share_paired_roster(depth);
         if (roster) {
             prepare_vertices();
-            if (!prepare_local_roster(paint,node,uniform,uploads.materials,pc_plan,PairedMaterial::signed_over))
+            if (!prepare_local_roster(paint,node,uploads.materials,pc_plan,PairedMaterial::signed_over))
                 throw std::runtime_error("Cannot bind paired World composition");
         } else {
+            bind_ordered();
             paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ? stock_pipeline :
                 field_feedback_material ? g_gpu.field_feedback_ordered :
                 unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
@@ -573,7 +598,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             field_feedback_material ? "field_ordered_feedback" : roster ? "map_ordered_paired" : repeat_over ?
                 (g_gpu.map_ordered_local ? "map_ordered_local_repeat_over" : "map_ordered_interlock_repeat_over") : stock ?
                 "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
-        if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint,roster)) throw std::runtime_error("Cannot record World ordered map attachment pass");
+        if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);
         depth.native_write(true,depth_mask);
         return true;
@@ -612,22 +637,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         else prepare(pipeline_for(look,false,path),look,false,0,step);
     }
     if (!valid) throw std::runtime_error("Cannot resolve World raster pipeline");
-    auto &recording_bindings=dynamic_parameters ? uploads.materials : transient_bindings;
-    using MaterialLease=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
-    MaterialLease material_lease(nullptr,at1VkDescriptorSetRelease),gather_material(nullptr,at1VkDescriptorSetRelease);
-    const auto bind_material=[&](const SceneBindingKey &binding) {
-        bool hit=false;
-        At1VkDescriptorSet material{};
-        if (!node.sampled_surface && !destination && !exact && node.sampled_texture()==node.material->texture) {
-            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
-            material=world_scene_bindings().get(binding,texture,[&]{return create_scene_material_group(binding);},hit);
-        } else material=recording_bindings.get(binding,[&]{return create_scene_material_group(binding);},hit);
-        world_pass.binding_audit.record(hit);
-        if (!material) throw std::runtime_error("Cannot bind World material");
-        // Keep the exact resource views alive through subsequent cache lookups.
-        at1VkDescriptorSetAddRef(material);
-        return material;
-    };
+    MaterialLease gather_material(nullptr,at1VkDescriptorSetRelease);
     const auto bind_snapshots=[&] {
         if (material_lease) return;
         auto binding=key;

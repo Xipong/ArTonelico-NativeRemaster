@@ -175,6 +175,19 @@ struct Run {
     // recorder needs a list because it can mix triangles and quads.
     std::vector<std::uint8_t> counts;
     std::shared_ptr<const struct EffectRaster> effect;
+
+    void append_shapes(unsigned added,unsigned count) {
+        assert((count==3 || count==6) && added%count==0);
+        // A whole line has the same six-vertex stride. Store individual
+        // boundaries only when a two-pass run mixes triangles and quads.
+        if(look.two_pass && shapes) {
+            if(counts.empty() && vertices!=shapes*count)
+                counts.assign(shapes,static_cast<std::uint8_t>(vertices/shapes));
+            if(!counts.empty())counts.insert(counts.end(),added/count,static_cast<std::uint8_t>(count));
+        }
+        vertices+=added;
+        shapes+=added/count;
+    }
 };
 
 // Fixed-function Z uses the depth attachment, not the R32Uint shadow.

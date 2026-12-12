@@ -175,7 +175,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
     e, f, writer, hse_writer, projected = map(unit, (0x1E, 0x1F, 4, 9, 0x16))
     producer = (units/'unit_0015.cpp').read_text('ascii')
     projection_entry = body(producer, 0x157FC8)
-    assert sha256(projection_entry.encode('ascii')).hexdigest() == 'da2b1bfae547588c782f653a1e13f7c8497f755176679f36407ba57da21b5b57'
+    assert sha256(projection_entry.encode('ascii')).hexdigest() == 'aaa2bb6f7991d841e55d48bb90096e53b0bd1ad1a08946bede58c3d5bb0919db'
     trace = (ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp').read_text('ascii')
     harness = trace[:trace.index('\nstatic void typed_test()')]
     hse_tail = ('L_00126410:\nL_00126EDC:\nL_00126EE0:\nL_00126EE4:\n'
@@ -214,7 +214,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
         # mode-5 continuation. Read its packed vertices after the author runs.
         unit_9 = (units/'unit_0009.cpp').read_text('ascii')
         unit_a = (units/'unit_000A.cpp').read_bytes()
-        assert sha256(unit_a).hexdigest() == '8d528cccc6833abaae878ccb6eeadb0a86068796f5fef5a7930f662890de675b'
+        assert sha256(unit_a).hexdigest() == 'd0e1186aef174c554088356ce582ae8417abe828d6f39f4a055401b57c5cae02'
         unit_a = unit_a.decode('ascii')
         actor = body(unit_9,0x127a0c).replace('L_00127A58:\n','L_00127A58:\n    collect_projected_hse();\n')
         actor = actor.replace('L_00127F08:\n','L_00127F08:\n    capture_projected_hse(c,2);\n')
@@ -256,7 +256,7 @@ def test_wave_author_finishes_before_graphics_across_yield(tmp_path):
     authenticate_elf(Path(elf).read_bytes())
     original = (Path(generated)/'unit_001F.cpp').read_text('ascii')
     source = body(original,0x17e5f0,0x17e7ac)
-    assert sha256(source.encode('ascii')).hexdigest() == '7a3dcc25677347dca50ca2eb698160658ba8f53669137bbc8ada7a6e6375c557'
+    assert sha256(source.encode('ascii')).hexdigest() == '0b5336dbeb78d8a63cdf1fff965299a918f34d83d922ab569d0482262fa87962'
     (tmp_path/'hse_wave_prologue.inc').write_text(
         'void prologue(Cpu &c,unsigned depth=0) {\n'
         '    if(c.pc==0x17e64c)goto L_0017E64C;\n'

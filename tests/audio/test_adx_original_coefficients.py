@@ -10,8 +10,8 @@ def original_coefficients(generated,elf):
   text=(Path(generated)/f'unit_{unit}.cpp').read_text();text=text[text.index(f'L_{start:08X}:'):text.index(f'L_{end:08X}:')]
   if hashlib.sha256(text.encode()).hexdigest()!=pin:raise ValueError('original source drift')
   return text
- builder=part('00A6',0x39a578,0x39a6d8,'99d30b87901e3be962a3fbb7671fd073526e5e98dd3185b413de9fca61b67ca9')
- cosine=part('00B2',0x3cae98,0x3caf48,'b5e428e89eaa454fdda5096c7c325bbf40d5204732fefb78e51f2cfb192a62b3')
+ builder=part('00A6',0x39a578,0x39a6d8,'4d82ed2c3a5bb167bef99ab0510203eed858241502bf609aa45eb0d107df7745')
+ cosine=part('00B2',0x3cae98,0x3caf48,'d37ca4d361ce7f3587999c06a25ef982556eba5a797804ea1e4210a9507b1f22')
  polynomial=part('00B3',0x3cf198,0x3cf2e8,'b6c0e169a680ff28814c281748e2e11e0ff29f141511e551de73e98a469c292e')
  table=None;ph=struct.unpack_from('<I',boot,28)[0];width,count=struct.unpack_from('<HH',boot,42)
  for i in range(count):

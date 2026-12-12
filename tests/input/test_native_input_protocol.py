@@ -1,10 +1,5 @@
 """Pointer actions and context retirement."""
-from pathlib import Path
-import os
-import shlex
-import subprocess
-ROOT=Path(__file__).resolve().parents[2]
-HOST=ROOT/'upstream/runtime/host'
+from native_fixture_build import NativeProgram, WARNINGS, run_native
 
 
 def test_pointer_commands_roundtrip_and_retire_on_context_change(tmp_path):
@@ -76,8 +71,5 @@ int main() {
     assert(!bridge.submit(delayed.back(), 41));
 }
 ''')
-    binary = tmp_path / 'protocol'
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
-                    '-Wall', '-Wextra', '-Werror', '-pthread', '-I' + str(HOST),
-                    str(source), '-o', str(binary)], check=True, timeout=30)
-    subprocess.run([str(binary)], check=True, timeout=10)
+    program = NativeProgram((source,), ('upstream/runtime/host',), (*WARNINGS, '-pthread'), compiler='g++', timeout=30)
+    run_native(program.build(tmp_path/'protocol'), timeout=10)

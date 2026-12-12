@@ -257,8 +257,7 @@ void state(ps2::state::Stream &s) {
         if (fd < kFirstFile || fd >= kFileLimit) throw std::runtime_error("invalid file descriptor");
         s.str(f.name, max_path);
         auto size = static_cast<std::uint32_t>(f.source.size);
-        s.pod(size);
-        s.pod(f.position);
+        s.fields(size, f.position);
         if (s.loading()) {
             if (f.name != romver_name && device_of(f.name) != "cdrom")
                 throw std::runtime_error("invalid checkpoint file name");

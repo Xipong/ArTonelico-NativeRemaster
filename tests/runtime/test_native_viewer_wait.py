@@ -25,9 +25,9 @@ void unit_0001(Cpu&c,unsigned e,unsigned d){assert(e==285);++waits;c.pc=c.r[31].
 void unit_008F(Cpu&c,unsigned e,unsigned){assert(e==132);c.pc=c.r[31].w[0];}
 void unit_0093(Cpu&c,unsigned e,unsigned){assert(e==9||e==11);set32(c.r[2],0);c.pc=c.r[31].w[0];}
 '''
-    body = source_unit(generated/'unit_0001.cpp','0001',0x106aa8,0x106b50,'3c4aad47c384eb924d84dd27b0a88753f8d36972445bc8bd2980bed65642e468')
+    body = source_unit(generated/'unit_0001.cpp','0001',0x106aa8,0x106b50,'73084430985b3d6638d14c89b0873c59df3ed9adb4c1055534ce12a97afc91cc')
     source += body.replace('void unit_0001(', 'void original_wait(', 1)
-    source += source_unit(generated/'unit_0090.cpp','0090',0x343570,0x343600,'1d1a1f44d02ac04199544e4b62d0fcd7fc2ed0c6505abf393b082c5fd166f68b')
+    source += source_unit(generated/'unit_0090.cpp','0090',0x343570,0x343600,'4e60247d337259e8f59e3a12aabe5517aab5e0fe134d90e1db6e8aefdb7b0fbf')
     source += '''}
 int main(){using namespace ps2;
  for(unsigned target:{0u,1u,2u,3u})for(unsigned elapsed:{0u,1u,261u,262u,263u,524u,1024u}){

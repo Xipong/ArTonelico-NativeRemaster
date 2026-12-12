@@ -2,6 +2,7 @@
 """Build the selected revision and its benchmark observer in a new worktree."""
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -42,6 +43,11 @@ def qa_owner(tree, path):
 
 def install_qa_patch(tree, patch):
     text = patch.read_text()
+    if patch == PLANE_PATCH:
+        capture = PLANE_OWNERS[-1]
+        source = (tree / qa_owner(tree, capture)).read_text()
+        if 'if(slot==1 && sources[index].omit_raw)' in source:
+            text = text.replace('if(slot==1 && source.omit_raw)', 'if(slot==1 && sources[index].omit_raw)')
     if patch == FONT_PATCH and (tree / FONT_MODULE).is_file():
         # Font helpers now have their own TU, while their shared state has a
         # separate owner. Retain the old hunk only for historical comparisons.
@@ -69,12 +75,38 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
 
 
+def renderer_archive(tree, sdk, target_dir, jobs):
+    # Load the selected revision's builder even when comparing two revisions
+    # in the same interpreter. Only the static archive is linked into ps2run.
+    spec = importlib.util.spec_from_file_location('workload_vulkan', tree / 'tools/build_vulkan.py')
+    vulkan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vulkan)
+    sources = vulkan.source_binding(tree)
+    if sdk is None:
+        static = vulkan.build(project=tree, target_dir=target_dir, jobs=jobs)
+        if vulkan.source_binding(tree) != sources:
+            raise ValueError('Vulkan sources changed during the workload build')
+        receipt = {'implementation': 'at1-vulkan', 'target': None, 'sources': sources,
+                   'cargo_lock_sha256': sources['upstream/runtime/engine/vulkan/Cargo.lock'],
+                   'library_sha256': sha256(static)}
+    else:
+        sdk = sdk.resolve()
+        static = sdk / 'lib/libat1_vulkan.a'
+        receipt = json.loads((sdk / 'build-receipt.json').read_text())
+        if receipt['sources'] != sources:
+            raise ValueError('Vulkan SDK was not built from the selected revision')
+        if sha256(static) != receipt['library_sha256']:
+            raise ValueError('Vulkan library differs from its native build receipt')
+    return static, receipt
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=REPO)
     parser.add_argument('--revision', required=True)
     parser.add_argument('--generated', type=Path, required=True, help='Prepared retail AOT sources and instrumentation receipts')
     parser.add_argument('--out', type=Path, required=True, help='New directory for the worktree, build and receipt')
+    parser.add_argument('--vulkan-target-dir', type=Path, help='Shared Cargo cache (default: REPO/build/vulkan-target)')
     parser.add_argument('--sdk', type=Path, help='Existing native Vulkan SDK with a matching full source receipt')
     parser.add_argument('--sdl2-dir', type=Path, help='Directory containing SDL2Config.cmake, when outside the CMake search path')
     parser.add_argument('--software', action='store_true', help='Allow the software Vulkan adapter in the benchmark window')
@@ -89,7 +121,7 @@ def main():
     if args.jobs < 1 or not generated.is_dir() or not list(generated.glob('*.cpp')):
         parser.error('Provide generated retail C++ sources and a positive job count')
     out.mkdir(parents=True, exist_ok=False)
-    tree, build, sdk = out / 'tree', out / 'build', out / 'sdk'
+    tree, build = out / 'tree', out / 'build'
     revision = subprocess.check_output(['git', '-C', repo, 'rev-parse', '--verify',
                                         '--end-of-options', args.revision + '^{commit}'], text=True).strip()
     tree_sha = subprocess.check_output(['git','-C',repo,'rev-parse',revision + '^{tree}'], text=True).strip()
@@ -109,22 +141,7 @@ def main():
         install_qa_patch(tree, PLANE_PATCH)
     if args.freetype_labels:
         install_qa_patch(tree, FONT_PATCH)
-    generator = tree / 'tools/build_vulkan.py'
-    if args.sdk:
-        sdk = args.sdk.resolve()
-    else:
-        subprocess.run([sys.executable, generator, '--project', tree, '--sdk', sdk,
-                        '--target-dir', out / 'cargo-target', '--jobs', str(args.jobs)], check=True)
-    static = sdk / 'lib/libat1_vulkan.a'
-    if not static.is_file():
-        raise RuntimeError('Expected the native Vulkan SDK archive for the Linux target')
-    sdk_receipt = json.loads((sdk / 'build-receipt.json').read_text())
-    sys.path.insert(0, str(tree / 'tools'))
-    from build_vulkan import source_binding
-    if sdk_receipt['sources'] != source_binding(tree):
-        raise ValueError('Vulkan SDK was not built from the selected revision')
-    if sha256(static) != sdk_receipt['library_sha256']:
-        raise ValueError('Vulkan library differs from its native build receipt')
+    static, sdk_receipt = renderer_archive(tree, args.sdk, args.vulkan_target_dir or repo / 'build/vulkan-target', args.jobs)
     inputs = tree_files(generated)
     settings = ['-DCMAKE_BUILD_TYPE=Release', f'-DPS2_GENERATED={generated}', f'-DAT1_VULKAN_LIBRARY={static}']
     if args.sdl2_dir:
@@ -133,6 +150,8 @@ def main():
     subprocess.run(['cmake', '--build', build, '--target', 'ps2run', '--parallel', str(args.jobs)], check=True)
     if tree_files(generated) != inputs:
         raise ValueError('AOT inputs changed during the native build')
+    if sha256(static) != sdk_receipt['library_sha256']:
+        raise ValueError('Vulkan archive changed during the native build')
     exe = out / 'ps2run'
     shutil.copy2(build / 'ps2run', exe)
     embedded_cursors = (tree / 'upstream/runtime/cmake/embed-cursors.cmake').is_file()

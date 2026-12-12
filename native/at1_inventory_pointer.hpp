@@ -25,6 +25,7 @@ protected:
 public:
     using Parent::Parent;
     Binding binding() const { return this->live_; }
+    auto list_address() const { return this->live_.owner+sites.widget_offset; }
     void reset() {
         this->cancel();
         this->staged_.records={};
@@ -36,14 +37,14 @@ public:
         View state{};
         unsigned index{};
         this->draw_failed_=!read_list(ram,this->live_,state) ||
-            !list::rendered_row(ram,state,this->live_.owner+sites.widget_offset,draw.pc,draw.stack,draw.sprite,index) ||
+            !list::rendered_row(ram,state,list_address(),draw.pc,draw.stack,draw.sprite,index) ||
             !this->observe_row(index,state,+[](const State &a,const State &b){return same_header(a,b);});
         return !this->draw_failed_;
     }
     bool finish_draw(Ram ram,FinishDraw draw,Snapshot &out) {
         out={};
         View state{};
-        if (!this->finish_call(ram,draw,this->live_.owner+sites.widget_offset,0x31ae04,sites.draw_return) ||
+        if (!this->finish_call(ram,draw,list_address(),0x31ae04,sites.draw_return) ||
             !read_list(ram,this->live_,state) || !matches(this->staged_,state)) return false;
         return this->finish_rows(state,[&](int row,Rect &rect) {
             return ::at1::source_ui::item_list::rectangle(ram,state,row,rect);

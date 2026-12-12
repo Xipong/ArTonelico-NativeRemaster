@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -11,32 +12,40 @@ namespace at1::dialogue_scene {
 using ui_coordinates::source::Rect;
 constexpr int edge_margin=8;
 
-// Bounds and anchor are in the unprojected source chart. The drawable only
-// changes the clip aperture; wrap, decoration offsets and native sizes stay.
+// The projected picture expands equally on both sides. A portrait can
+// round to the nearest source pixel. The complete window must fit inside
+// the aperture, so its outermost legal position rounds inward.
+struct Aperture {
+    int left, right, portrait_dx;
+};
+inline std::optional<Aperture> aperture(float scale) {
+    using ui_coordinates::source::width;
+    if (!(scale>0.f && scale<=camera::classic_x_scale))return {};
+    const auto inset=-camera::unproject_x(0,width,scale);
+    if (inset>(1<<20)-width)return {};
+    // A float aspect can put an exact integer edge just below that integer
+    // (21:9 gives 239.99997). Account for the rounded projection scale.
+    const int extra=int(inset+(inset+width/2)*std::numeric_limits<float>::epsilon());
+    return Aperture{edge_margin-extra,width-edge_margin+extra,int(std::lround(inset))};
+}
+
 struct Placement {
     Rect baseline; // complete frame/header/name/tail extents at the fallback origin
     int original_x{}; // root after the authored anchors and smoothed pose
     int fallback_x{};
-    std::optional<int> shift(float scale) const {
+    std::optional<int> shift(Aperture view) const {
         using namespace ui_coordinates::source;
-        if (!(scale>0.f && scale<=camera::classic_x_scale) ||
-            baseline.left<edge_margin || baseline.right>width-edge_margin ||
+        if (baseline.left<edge_margin || baseline.right>width-edge_margin ||
             baseline.left>=baseline.right || baseline.top<0 || baseline.bottom>height ||
             baseline.top>=baseline.bottom || original_x<-(1<<20) || original_x>(1<<20) ||
-            fallback_x<0 || fallback_x>=width)return std::nullopt;
-        const auto min_x=camera::unproject_x(0,width,scale);
-        const auto max_x=camera::unproject_x(width,width,scale);
-        if (min_x<-(1<<20) || max_x>(1<<20))return std::nullopt;
-        const auto left=int(std::ceil(min_x))+edge_margin-baseline.left;
-        const auto right=int(std::floor(max_x))-edge_margin-baseline.right;
-        if (left>right)return std::nullopt;
-        return std::clamp(original_x-fallback_x,left,right);
+            fallback_x<0 || fallback_x>=width)return {};
+        return std::clamp(original_x-fallback_x,view.left-baseline.left,view.right-baseline.right);
     }
-    bool operator==(const Placement &other) const {
-        return baseline.left==other.baseline.left && baseline.top==other.baseline.top &&
-            baseline.right==other.baseline.right && baseline.bottom==other.baseline.bottom &&
-            original_x==other.original_x && fallback_x==other.fallback_x;
+    std::optional<int> shift(float scale) const {
+        const auto view=aperture(scale);
+        return view ? shift(*view) : std::nullopt;
     }
+    bool operator==(const Placement &) const = default;
 };
 
 // One source frame can own one proved dialogue draw. A serial identifies
@@ -65,12 +74,11 @@ struct Ticket {
 };
 
 inline int portrait_offset(Placement placement,float scale,PortraitLink portrait) {
-    if (!portrait || !(scale>0.f && scale<camera::classic_x_scale))return 0;
-    using ui_coordinates::source::width;
-    const auto inset=camera::project_x(0,width,scale)/scale;
-    const int dx=int(std::lround(portrait.side==1 ? -inset : inset));
-    placement.original_x=placement.fallback_x+dx;
-    return placement.shift(scale)==dx ? dx : 0;
+    if (!portrait || placement.fallback_x<0 || placement.fallback_x>=ui_coordinates::source::width)return 0;
+    const auto view=aperture(scale);
+    if (!view || !view->portrait_dx)return 0;
+    placement.original_x=placement.fallback_x+(portrait.side==1 ? -view->portrait_dx : view->portrait_dx);
+    return placement.shift(*view).value_or(0);
 }
 
 struct Receipt {

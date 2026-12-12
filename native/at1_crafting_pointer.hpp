@@ -45,6 +45,7 @@ struct Item {
     int action_id{-1};            // actual N+1080+2*ordinal, NOT host ordinal
     std::uint32_t source{};
     std::uint8_t flags{};         // bit0 selectable; bit1 independently confirmable
+    bool operator==(const Item &) const = default;
 };
 struct Snapshot {
     Binding binding{};
@@ -56,6 +57,10 @@ struct Snapshot {
     std::uint16_t selector_flags{};
     std::array<Item, 8> items{};   // builder mode0 max8, mode1 max6, mode2 max5
 };
+inline bool same_surface(const Snapshot &a, const Snapshot &b) {
+    return a.craft_guard==b.craft_guard && a.selector_flags==b.selector_flags &&
+        at1_pointer::same_rows(a,b);
+}
 struct Action {
     ActionKind kind{};
     int ordinal{-1}, action_id{-1};

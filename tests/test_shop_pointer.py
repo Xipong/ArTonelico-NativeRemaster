@@ -1,6 +1,7 @@
 """Production Shop bridge with original type11 geometry and browse handlers."""
-import os,hashlib,shlex,subprocess,tempfile
+import os, hashlib
 from pathlib import Path
+from items_kernel_sources import run_items_kernel
 import test_shop_browsing_source as source
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
@@ -21,16 +22,6 @@ def build_cpp():
  cpp=prefix+'#include "at1_shop_pointer.hpp"\n'+decl+pre+fixture+post+bodies
  return elf,cpp
 
-def main():
- elf,cpp=build_cpp()
- with tempfile.TemporaryDirectory() as td:
-  td=Path(td);p=td/'shop.cpp';p.write_text(cpp);exe=td/'shop'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'native/at1_shop_pointer.cpp'),str(p),'-o',str(exe)],check=True,timeout=180)
-  subprocess.run([str(exe),str(elf)],check=True,timeout=30)
-
-
 def test_shop_pointer(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
+ elf,cpp=build_cpp()
+ run_items_kernel(cpp, elf, optimization='-O1', owners=(ROOT/'native/at1_shop_pointer.cpp',))

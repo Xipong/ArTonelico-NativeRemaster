@@ -778,6 +778,20 @@ void alpha_bounds() {
     require(f.sample_replacement(hd,false)->alpha==hw::pc_material::AlphaRange::constant(96),
             "uncompressed replacement opacity should be proved with its upload");
 
+    for (unsigned selector=0;selector<8;++selector) {
+        auto image=std::make_shared<at1::hd::Image>();
+        image->width=image->height=4;
+        image->format=3;
+        std::uint64_t bits=selector%2 ? 0x1040 : 0x4010;
+        for (unsigned pixel=0;pixel<16;++pixel) bits|=std::uint64_t(selector)<<(16+3*pixel);
+        image->blocks=std::vector<std::uint32_t>{unsigned(bits),unsigned(bits>>32),0xf80007e0,0};
+        const auto color=at1::hd::decode_texel(*image,0,0);
+        const auto sampled=f.sample_replacement(image,true);
+        require(sampled->alpha==hw::pc_material::AlphaRange::constant(color>>24),
+                "uniform BC3 selector proof differs from texel alpha");
+        expect(f.gpu,sampled->texture,color);
+    }
+
     auto bc3 = std::make_shared<at1::hd::Image>();
     bc3->width = 7;
     bc3->height = 5;
@@ -788,9 +802,20 @@ void alpha_bounds() {
     std::vector<std::uint32_t> expected;
     for (unsigned y = 0; y < bc3->height; ++y) for (unsigned x = 0; x < bc3->width; ++x)
         expected.push_back(at1::hd::decode_texel(*bc3, x, y));
-    const auto exact = f.sample_replacement(bc3, true);
-    require(pixels(f.gpu, exact->texture) == expected && exact->alpha == hw::pc_material::alpha_range(expected),
-            "exact-alpha BC3 upload changed edge pixels or material opacity");
+    const auto exact = f.decoder.prepare_replacement(bc3, true);
+    require(exact->alpha == hw::pc_material::alpha_range(expected) && !exact->texture &&
+            exact->upload && exact->upload->levels[0].words.data() == bc3->blocks.data(),
+            "a culled BC3 material must classify odd edges without allocating expanded pixels");
+    bc3.reset();
+    fail_texture_upload=true;
+    {
+        Encoder commands(at1VkBeginEncoding(f.gpu.device.get()));
+        bool failed=false;
+        try { f.decoder.image(exact,commands.get()); } catch(const std::runtime_error &) { failed=true; }
+        require(failed && !exact->texture,"first BC3 upload must report the injected failure");
+    }
+    require(pixels(f.gpu,f.upload(exact)) == expected,
+            "BC3 retry must reuse exact decoded pixels after the source has retired");
 }
 
 void bc_admission() {

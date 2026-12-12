@@ -19,6 +19,17 @@ namespace at1::effect_recipe {
 namespace model = effect_author;
 constexpr unsigned wave_slots = 8; // four eight-word arrays in the callee frame
 
+// Source slot and phase survive alpha/phase filtering and a direct HSE
+// draw can reuse exactly the same part in more than one of these layers.
+enum class LayerPhase : unsigned {
+    plain_leading, plain_middle, plain_trailing,
+    wave_leading, wave_middle, wave_trailing,
+    mode5_leading, mode5_trailing, mode5_middle, mode5_tail
+};
+constexpr unsigned layer_id(LayerPhase phase,unsigned slot=0) noexcept {
+    return 1+static_cast<unsigned>(phase)*wave_slots+slot;
+}
+
 struct SourceMaterial {
     std::array<std::uint8_t,4> rgba{};
     std::uint8_t blend{}, alpha_test{}; // original actor selectors
@@ -44,6 +55,7 @@ struct Actor {
     SourceMaterial material;
     std::uint8_t color_mask{};
     std::int16_t pivot_x{},pivot_y{}; // projected HSE rotation pivot, actor +134/+136
+    unsigned motion_layer{}; // planner output, zero for shared surface paint
     bool operator==(const Actor &) const = default;
 };
 struct Layer {
@@ -62,6 +74,16 @@ struct WaveInput {
 
 namespace detail {
 namespace fp = ps2::fp;
+inline Actor surface_paint(Actor actor,bool half) noexcept {
+    actor.x=320;
+    actor.y=half ? 224 : 320;
+    actor.sx=actor.sy=half ? .5f : 1.f;
+    actor.material.rgba={128,128,128,128};
+    actor.material.blend=1;
+    actor.motion_layer=0;
+    return actor;
+}
+
 template<class T> inline T le(std::span<const std::uint8_t> bytes, std::size_t offset) noexcept {
     std::uint64_t value{};
     for (unsigned i=0; i<sizeof(T); ++i) value|=std::uint64_t(bytes[offset+i])<<(8*i);
@@ -163,14 +185,7 @@ inline std::optional<WaveRecipe> plan_wave(const WaveInput &in, bool scene_outpu
     const auto axis=route==WaveRoute::vertical ? effect_wave::Axis::vertical_bands : effect_wave::Axis::horizontal_bands;
     out.layout=bit(in.flags,9) ? WaveRecipe::SurfaceLayout::half_scale : WaveRecipe::SurfaceLayout::full;
     out.dispatcher_bracket=bit(in.flags,14);
-    const auto paint=[&](Actor a) {
-        const bool half=out.layout==WaveRecipe::SurfaceLayout::half_scale;
-        a.x=320; a.y=half ? 224 : 320; // 192 + 256/2 in full layout
-        a.sx=a.sy=half ? 0.5f : 1.f;
-        a.material.rgba={128,128,128,128};
-        a.material.blend=1;
-        return a;
-    };
+    const bool half=out.layout==WaveRecipe::SurfaceLayout::half_scale;
     const auto wrapper=[&](Generation &gen, bool trailing) {
         if (bit(in.flags,12) || in.count<=0) return true;
         for (int i=0; i<in.count; ++i) {
@@ -182,9 +197,10 @@ inline std::optional<WaveRecipe> plan_wave(const WaveInput &in, bool scene_outpu
             a.sy=detail::scaled(a.sy,layer.sy);
             const int cel=int(a.cel)-i;
             a.cel=static_cast<std::int16_t>(std::max(cel,0));
-            if (i==0) gen.paint=paint(a); // paint even when every wave alpha is zero
+            if (i==0) gen.paint=detail::surface_paint(a,half); // paint even when every wave alpha is zero
             if (!a.material.rgba[3]) continue;
             if (!std::isfinite(a.sx) || !std::isfinite(a.sy)) return false;
+            a.motion_layer=layer_id(trailing ? LayerPhase::wave_trailing : LayerPhase::wave_leading,i);
             gen.waves.push_back({a,layer.phase,layer.amplitude,axis});
         }
         return true;
@@ -196,9 +212,10 @@ inline std::optional<WaveRecipe> plan_wave(const WaveInput &in, bool scene_outpu
         out.reset_first_wave=in.count==0;
         out.publish_middle_alpha=a.material.rgba[3];
         if (a.material.rgba[3]) {
-            out.middle.paint=paint(a);
+            out.middle.paint=detail::surface_paint(a,half);
             if (scene_output) {
                 if (!std::isfinite(a.sx) || !std::isfinite(a.sy)) return {};
+                a.motion_layer=layer_id(LayerPhase::wave_middle);
                 out.middle.waves.push_back({a,out.reset_first_wave ? 0 : in.layers[0].phase,
                     out.reset_first_wave ? 0 : in.layers[0].amplitude,axis});
             }
@@ -247,9 +264,10 @@ struct Source {
 };
 
 namespace detail {
-inline std::optional<model::ImageQuad::Source> surface_source(const Source &source,std::uint32_t flags) {
-    if(!(flags&32) || !source.projection)return {};
+inline std::optional<model::ImageQuad::Source> surface_source(const Source &source,const Actor &actor) {
+    if(!(actor.flags&32) || !source.projection)return {};
     model::ImageQuad::Source out;
+    out.motion_layer=actor.motion_layer;
     out.rectangle=true;out.uv16={8,8,4104,4104};
     if(source.world) {
         out.model=source.world->model;out.view=source.world->view;out.projection=source.world->projection;

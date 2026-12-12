@@ -56,7 +56,7 @@ def test_changed_display_author_is_rejected(raw_aot, tmp_path):
     mutations = []
     for name, before, after in (
         ('unit_0001.cpp', b'c.r[15].w[0] + 2048u', b'c.r[15].w[0] + 2049u'),
-        ('unit_0020.cpp', b'0u + 640u', b'0u + 641u'),
+        ('unit_0020.cpp', b'set32(c.r[15], 640u)', b'set32(c.r[15], 641u)'),
         ('unit_0003.cpp', b'c.r[16].d[0] ^ 3ull', b'c.r[16].d[0] ^ 2ull'),
         ('unit_008F.cpp', b'c.r[5].d[0] & 1ull', b'c.r[5].d[0] & 0ull'),
     ):

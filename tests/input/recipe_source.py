@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import struct
 
+from items_list_sources import list_render_bodies, part, wrap
+
 PROJECT = Path(__file__).resolve().parents[2]
 SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 
@@ -32,54 +34,16 @@ RECIPE_STATE = r'''using namespace ps2;
 namespace rp=ps2::at1_recipe_pointer;
 void check(bool v,const char *s) {if(!v) throw std::runtime_error(s);}
 constexpr unsigned R=0x1900000,L=R+2400,G=L+16,SP=0x1e00000,SEL=G+58;
-constexpr unsigned F=R+0x28000;
-rp::Bridge bridge(rp::retail_sha256);
-rp::Snapshot snapshot;
-auto ram() {return std::span<const std::uint8_t>(g_ram,kRamSize);}
-void draw_native(Cpu&,unsigned,unsigned);
-void setter_native(Cpu&,unsigned,unsigned);
-void mapping_native(Cpu&,unsigned,unsigned);
-void input_native(Cpu&,unsigned,unsigned);
-void accept_native(Cpu&,unsigned,unsigned);
-void ingredient_native(Cpu&,unsigned,unsigned);
-void stage_native(Cpu&,unsigned,unsigned);
-void type_native(Cpu&,unsigned,unsigned);
-extern int mapped_rows,validity_gate;
-extern std::vector<int> stages;
+constexpr unsigned list_return=0x312cb8;
+#include "input/list_selector_fixture.hpp"
 void seed_recipe(int mode=4,int count=16,int scroll=0) {
  std::memset(g_ram+R,0,0x2f630);bridge.reset();
  check(bridge.lifetime(0x317488,R),"actual allocation seam");
  check(!bridge.binding().active,"allocation does not activate recipe");
  check(bridge.lifetime(0x312ec8,R),"actual recipe stage init seam");
- unsigned t=mode==3?0x4207b0:0x41f070,stride=mode==3?4:5,hi=mode==3?46:56;
- st16(L,0x810);st16(L+2,4);st16(L+4,mode);st16(L+6,4);st16(L+21550,count);
- const unsigned descriptor=0x58f058+24*mode; // source mode table used by 142CA8
- st32(G,t);st32(G+12,10);st32(G+16,ld32(descriptor+16));st32(G+20,stride);st32(G+24,count);
- st32(G+28,4);st32(G+32,mode);st32(G+36,L+2304);st32(G+40,ld32(descriptor+8));st32(G+44,hi);
- st16(G+1082,count);st16(G+1084,1);st16(G+1088,scroll);st16(G+1090,std::min(10,count));
- st16(G+1092,scroll);st16(G+1094,0x700);st32(G+2144,scroll);
- st8(G+2185,1);st8(G+2212,128);st32(G+2228,(1728+34)*16);st32(G+2232,(1824+100)*16);
- for(int i=0;i<count;++i) {st16(L+20416+i*2,(i==scroll+1)?10:104);st16(L+21552+i*2,1);st8(SEL+i,3);}
- for(int i=0;i<10;++i) {st8(G+48+i,i==0?0:255);st16(t+(hi+i)*48+8,0);}
- st16(F+28810,104);st16(F+29984,0xffff);st16(F+29968,0);
+ seed_list(mode,count,scroll);
 }
-void draw() {
- check(bridge.begin_draw(bridge.binding(),10,{0,0,640,448,1}),"begin draw");
- Cpu c{};c.budget=1000000;c.r[4].w[0]=0x100;c.r[5].w[0]=G;c.r[29].w[0]=SP;c.r[31].w[0]=0x14278c;
- // Surrounding original 142730->31adf4->312c48 stack chain, outside draw slice.
- st32(SP+16,0x31ae04);st32(SP+32,0x312cb8);
- mapped_rows=0;draw_native(c,0,0);
- check(snapshot.visible==std::min(10,int(ld16(G+24)-ld16(G+1092))),"captured all visible row frames");
- check(mapped_rows==snapshot.visible,"original draw used scrolled customization ordinals");
- check(snapshot.rows[1].rect.left==27&&snapshot.rows[1].rect.top==142&&snapshot.rows[1].rect.right==300&&snapshot.rows[1].rect.bottom==162,"actual post-offset native273x20 row frame");
-}
-rp::Event event(rp::EventKind k,int row=1) {return {k,40.0,123.0+24*row,10,1};}
 rp::Action handle(rp::Event e) {return bridge.handle(e,snapshot,bridge.binding(),ram(),{0x3132e8,R});}
-void setter(rp::Action a) {
- check(a.setter_pc==0x142f00&&a.widget==G,"real setter request");
- Cpu c{};c.budget=1000000;c.r[4].w[0]=G;c.r[5].w[0]=a.ordinal;c.r[29].w[0]=SP;c.r[31].w[0]=0x12345678;
- setter_native(c,0,0);check(c.pc==0x12345678,"original setter returned");
-}
 void mapping() {
  Cpu c{};c.budget=1000000;c.r[19].w[0]=R;c.r[15].sd[0]=static_cast<std::int16_t>(ld16(G+1088));
  mapping_native(c,0,0);
@@ -185,15 +149,6 @@ STANDALONE_CASES = r'''int main(int argc,char **argv) {try {
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}
 '''
 
-def part(text, lo, hi):
-    return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
-
-def wrap(name, body, endpoint=''):
-    labels = set(re.findall(r'^(L_[0-9A-F]+):', body+endpoint, re.M))
-    missing = set(re.findall(r'goto (L_[0-9A-F]+);', body))-labels
-    traps = ''.join(f'{l}:throw std::runtime_error("unselected native edge {l}");\n' for l in sorted(missing))
-    return f'void {name}(Cpu &c,unsigned entry,unsigned depth){{\n{body}{endpoint}{traps}}}\n'
-
 def dynamic(body, targets):
     # Replace the AOT unit-wide tail dispatcher by an exact, bounded equivalent.
     pattern = r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
@@ -214,42 +169,16 @@ def confirm_operand(body, expression):
 def retail_recipe_bodies(generated: Path, elf: Path) -> str:
     data = elf.read_bytes()
     assert hashlib.sha256(data).hexdigest() == SHA
-    names=['unit_0005.cpp','unit_0006.cpp','unit_0007.cpp','unit_0008.cpp','unit_0010.cpp','unit_0084.cpp','unit_0086.cpp','unit_0022.cpp','unit_0075.cpp']
+    units=('0005','0006','0007','0008','0010','0084','0086','0022','0075')
     from native_compilation_fixture import compilation
     admitted = compilation('text', raw=generated, elf=elf)
-    src = {name: admitted.original[name].decode() for name in names}
-    a,b,l,cr,other=src['unit_0007.cpp'],src['unit_0005.cpp'],src['unit_0010.cpp'],src['unit_0084.cpp'],src['unit_0086.cpp']
+    src = {unit: admitted.original[f'unit_{unit}.cpp'].decode() for unit in units}
+    a,cr,other=src['0007'],src['0084'],src['0086']
     assert struct.unpack_from('<I',data,0x970000-32496+25*4-0xff000)[0] == 0x117d6c
     assert struct.unpack_from('<8I',data,0xa60000-1596-0xff000) == (0x31377c,0x31377c,0x313710,0x313710,0x31377c,0x31377c,0x31377c,0x3136b0)
-    # Actual source geometry prologue and type25 branch, with explicit exact
-    # type-dispatch boundary. Full GS renderer is NOT run on the CPU witness.
-    prologue=part(b,0x116588,0x116608).split('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A80000u);')[0]
-    geometry=prologue+'if(ld16(c.r[21].w[0]+12)!=25) throw std::runtime_error("not type25");goto L_00117D6C;\n'+part(b,0x117d6c,0x117e70)
-    geometry=geometry.replace('L_00117E68:\n','L_00117E68:\n check(bridge.row_draw(ram(),{0x117e68,c.r[29].w[0],c.r[21].w[0]}),"post-render row capture");\n')
-    drawbody=part(l,0x142338,0x142730).replace('L_00142704:\n','L_00142704:\n check(bridge.finish_draw(ram(),{0x142704,c.r[17].w[0],c.r[29].w[0]},snapshot),"finish original list render");\n')
     confirm=confirm_operand(part(a,0x11e830,0x11e934)+part(a,0x11efac,0x11efbc),'fixture_operand')
     ingredient=dynamic(part(cr,0x31357c,0x3138b8),[0x31377c,0x313710,0x3136b0])
-    header=r'''
-int mapped_rows=0,validity_gate=1;unsigned fixture_operand=0;std::vector<int> stages;
-void range_native(Cpu&,unsigned,unsigned);void tail_native(Cpu&,unsigned,unsigned);void geometry_native(Cpu&,unsigned,unsigned);void primitive_native(Cpu&,unsigned,unsigned);void geometry_return(Cpu&,unsigned,unsigned);
-void clamp_native(Cpu&,unsigned,unsigned);void recipe_native(Cpu&,unsigned,unsigned);void count_native(Cpu&,unsigned,unsigned);void status_native(Cpu&,unsigned,unsigned);
-void unit_0005(Cpu &c,unsigned e,unsigned d) {
- if(e==139) {c.pc=c.r[31].w[0];return;} // base text/icon renderer boundary
- if(e==148) {if(ld16(c.r[5].w[0]+12)==25) {geometry_native(c,0,d);return;}c.pc=c.r[31].w[0];return;}
- if(e==136) {tail_native(c,0,d);return;} // native tail includes current highlight
- if(e==144) {c.pc=c.r[31].w[0];return;} // renderer state restoration boundary
- throw std::runtime_error("unexpected draw dependency "+std::to_string(e));
-}
-void unit_0006(Cpu &c,unsigned e,unsigned d) {if(e!=73&&e!=76) throw std::runtime_error("geometry continuation");geometry_return(c,e,d);}
-void unit_0008(Cpu &c,unsigned e,unsigned d) {if(e==269) {primitive_native(c,0,d);return;}if(e==270) {c.pc=c.r[31].w[0];return;}throw std::runtime_error("GS boundary");}
-void unit_0007(Cpu &c,unsigned e,unsigned d) {
- if(e==157) {clamp_native(c,0,d);return;}
- if(e==39) {c.pc=c.r[31].w[0];return;} // original sprite visibility operation: no geometry change
- if(e==98) {check(c.r[5].w[0]==L+2304+(mapped_rows+ld32(G+2144))*4*8,"original scrolled customization pointer");++mapped_rows;c.pc=c.r[31].w[0];return;}
- throw std::runtime_error("selector/render dependency");
-}
-void unit_0010(Cpu &c,unsigned e,unsigned) {if(e==209||e==211) {c.pc=c.r[31].w[0];return;}throw std::runtime_error("scrollbar draw boundary");}
-void unit_0011(Cpu &c,unsigned e,unsigned) {if(e!=309) throw std::runtime_error("sound boundary");c.pc=c.r[31].w[0];}
+    header=(PROJECT / 'tests/items_source_endpoints.hpp').read_text() + r'''
 void unit_0022(Cpu &c,unsigned e,unsigned d) {if(e==91) recipe_native(c,0,d);else if(e==340) count_native(c,0,d);else throw std::runtime_error("ingredient endpoint");}
 void unit_0071(Cpu &c,unsigned e,unsigned) {if(e!=308) throw std::runtime_error("recipe panel cleanup boundary");c.pc=c.r[31].w[0];}
 void unit_0075(Cpu &c,unsigned e,unsigned d) {if(e==423) {type_native(c,0,d);return;}if(e==455) {set32(c.r[2],validity_gate);c.pc=c.r[31].w[0];return;}throw std::runtime_error("ingredient validity boundary");}
@@ -260,16 +189,13 @@ void unit_0087(Cpu &c,unsigned e,unsigned) {if(e!=310&&e!=315&&e!=352&&e!=354&&e
 void unit_00B5(Cpu &c,unsigned e,unsigned) {if(e!=225) throw std::runtime_error("description formatter boundary");c.pc=c.r[31].w[0];}
 void unit_000F(Cpu &c,unsigned e,unsigned) {if(e!=124) throw std::runtime_error("stage dialog boundary");stages.push_back(c.r[5].w[0]);set32(c.r[2],0);c.pc=c.r[31].w[0];}
 '''
-    bodies=(wrap('draw_native',drawbody)+wrap('range_native',part(b,0x116420,0x1164b8))+wrap('tail_native',part(b,0x1163b0,0x116420))
-            +wrap('geometry_native',geometry)+wrap('geometry_return','if(entry==76) goto L_00119030;\n'+part(src['unit_0006.cpp'],0x118fe4,0x119060))
-            +wrap('primitive_native',part(src['unit_0008.cpp'],0x123b90,0x123bd8))
-            +wrap('setter_native',part(l,0x142f00,0x142f84))+wrap('clamp_native',part(a,0x11f31c,0x11f3d0))
+    bodies=(list_render_bodies(src)
             +wrap('mapping_native',part(cr,0x3132e8,0x31333c),'throw std::runtime_error("unselected mapping fallthrough");\nL_003133F0:c.pc=0x3133f0;return;\nL_003133F4:c.pc=0x3133f4;return;\nL_003133BC:c.pc=0x3133bc;return;\nL_0031333C:c.pc=0x31333c;return;\nL_0031341C:c.pc=0x31341c;return;\n')
             +wrap('input_native',confirm)+wrap('accept_native',part(cr,0x313424,0x313470),'c.pc=0x313470;return;\n')+wrap('ingredient_native',ingredient)
             +wrap('stage_native',part(cr,0x313b00,0x313d88))
-            +wrap('recipe_native',part(src['unit_0022.cpp'],0x18895c,0x1889a8))
-            +wrap('count_native',part(src['unit_0022.cpp'],0x18a94c,0x18a960))
-            +wrap('type_native',part(src['unit_0075.cpp'],0x2d7768,0x2d77cc))
+            +wrap('recipe_native',part(src['0022'],0x18895c,0x1889a8))
+            +wrap('count_native',part(src['0022'],0x18a94c,0x18a960))
+            +wrap('type_native',part(src['0075'],0x2d7768,0x2d77cc))
             +wrap('status_native',part(other,0x31aca0,0x31acfc)))
     return header + bodies
 

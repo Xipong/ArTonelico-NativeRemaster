@@ -651,7 +651,7 @@ void reboot(std::uint32_t src) {
     // would write into EE memory the game has reused, and an answer still queued for the EE would meet the new handshake. The EE's
     // view (its receive address, the two flag registers) stays; the boot-end, command and SIF bits of SMFLAG go down and come back
     // when the IOP's boot time is over (begin_boot).
-    const std::size_t modules = iop::kernel::modules().size(), threads = iop::kernel::thread_ids().size();
+    const std::size_t modules = iop::kernel::modules().size(), threads = iop::kernel::thread_count();
     const std::uint32_t mainaddr = g_mainaddr, msflag = g_msflag, ee_recv = g_ee_recv;
     iop::soft_reset();
     g_mainaddr = mainaddr;
@@ -1361,23 +1361,13 @@ namespace ps2::sif {
 
 void state(ps2::state::Stream &s) {
     s.tag("sif");
-    s.pod(g_mainaddr);
-    s.pod(g_msflag);
-    s.pod(g_smflag);
+    s.fields(g_mainaddr, g_msflag, g_smflag);
     if (s.loading()) g_boot_end = 0;
-    s.pod(g_ee_recv);
-    s.pod(g_data_addr);
-    s.pod(g_processed);
+    s.fields(g_ee_recv, g_data_addr, g_processed);
     s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
     const auto state_server = [&s](Server &server) {
-        s.pod(server.hle);
-        s.pod(server.sd);
-        s.pod(server.func);
-        s.pod(server.buf);
-        s.pod(server.queue);
-        s.pod(server.sid);
-        s.pod(server.cfunc);
-        s.pod(server.cbuf);
+        s.fields(server.hle, server.sd, server.func, server.buf, server.queue);
+        s.fields(server.sid, server.cfunc, server.cbuf);
     };
     s.keyed_map(g_servers, [&](std::uint32_t id, Server &server) {
         state_server(server);
@@ -1393,8 +1383,7 @@ void state(ps2::state::Stream &s) {
     s.map(g_held_calls);
     s.map(g_requests, [&s](std::deque<Request> &queue) {
         s.deque(queue, [&s](Request &r) {
-            s.pod(r.call);
-            s.pod(r.size);
+            s.fields(r.call, r.size);
             s.vec(r.data);
         });
     });
@@ -1402,17 +1391,12 @@ void state(ps2::state::Stream &s) {
     s.count(0, 0);  // retail IOP modules install no custom SIF command handlers
     s.pod(g_sreg);
     s.map(g_iop_clients);
-    s.pod(g_iop_rpc_id);
-    s.pod(g_iop_rpc_packets);
-    s.pod(g_iop_rpc_next_packet);
-    s.pod(g_iop_rpc_packet_busy);
-    s.pod(g_iop_rpc_packet_reply);
+    s.fields(g_iop_rpc_id, g_iop_rpc_packets, g_iop_rpc_next_packet);
+    s.fields(g_iop_rpc_packet_busy, g_iop_rpc_packet_reply);
     // RPC return stubs are installed by the current IOP boot.
-    s.pod(g_iop_dma_id);
-    s.pod(g_ee_dma_id);
+    s.fields(g_iop_dma_id, g_ee_dma_id);
     bool fileio_protocol = true;  // reserved in version 61 retail checkpoints
-    s.pod(fileio_protocol);
-    s.pod(g_fileio_result);
+    s.fields(fileio_protocol, g_fileio_result);
     // Not part of a state: when the last DMA to the EE is over, in IOP time. A load sets the clock back, so a value from the program
     // that has run on would say "busy" for as long as the clock needs to catch up. A program started to load the state has 0.
     if (s.loading()) g_ee_dma_done = 0;

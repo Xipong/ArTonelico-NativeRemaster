@@ -216,7 +216,7 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     ua=primitive.instrument_unit('unit_000A.cpp',source['unit_000A.cpp'],ELF.read_bytes())
     ua=hse_pose.instrument_unit('unit_000A.cpp',hse_transform.instrument_unit('unit_000A.cpp',ua))
     u9=source['unit_0009.cpp']
-    assert hashlib.sha256(u9.encode()).hexdigest() == '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818'
+    assert hashlib.sha256(u9.encode()).hexdigest() == '27536dc616467d7c54746e6e53f50536cfe4907deb475e1130d5952bdd0aaa6f'
     u9=primitive.instrument_unit('unit_0009.cpp',u9,ELF.read_bytes())
     u9=hse_pose.instrument_unit('unit_0009.cpp',hse_transform.instrument_unit('unit_0009.cpp',u9))
     def join_units(body):
@@ -235,7 +235,7 @@ void unit_003C(Cpu &c,unsigned e,unsigned d){if(e==501){attack_consumer(c,0,d);r
     target_builder=part(u38,0x1e1b5c,0x1e2214)
     indirect=r'\{ const std::uint32_t t = c\.r\[15\]\.w\[0\];  c\.pc = t; if \(t - .*?return dispatch\(c, 0u, depth\); \}'
     u3c=source['unit_003C.cpp']
-    assert hashlib.sha256(u3c.encode()).hexdigest() == 'a99d5909adbd71e143646845d69d20205a71460f7fed9ec521a670510d0f3776'
+    assert hashlib.sha256(u3c.encode()).hexdigest() == '7966ae067d405286ba53cc482b0dc8fe628d2d3c2686f5cd5bbb19988a3b2c50'
     data=ELF.read_bytes()
     assert int.from_bytes(data[0xa23e9c-0xff000:0xa23ea0-0xff000], 'little')==0x1e17c8
     execute=part(u38,0x1e15fc,0x1e1800)+part(u38,0x1e181c,0x1e1824)

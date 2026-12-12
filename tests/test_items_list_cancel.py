@@ -4,12 +4,14 @@ from items_kernel_sources import desktop_items_source, desktop_list_bodies, run_
 import os, hashlib
 import items_list_sources as src
 ROOT=Path(__file__).resolve().parents[1]
-def main():
+
+
+def test_items_list_cancel(raw_aot):
  elf=Path(os.environ['AT1_ELF'])
- raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
+ raw=raw_aot
  bodies=desktop_list_bodies(elf, raw, cancel=True)
  u10=(raw/'unit_0010.cpp').read_text();u71=(raw/'unit_0071.cpp').read_text();u86=(raw/'unit_0086.cpp').read_text()
- assert hashlib.sha256(u86.encode()).hexdigest()=='025e5298d85a08606cf6e3f0328bbfc9ef2f48b95f00904ab1bab966055b3006', 'original unit0086 source drift'
+ assert hashlib.sha256(u86.encode()).hexdigest()=='95df26229bfa8e17f3ae639fdcd16c299eaafdfb666c463250014e2a247074a9', 'original unit0086 source drift'
  u7=(raw/'unit_0007.cpp').read_text()
  for name,text,a,b in [('empty_show',u10,0x1427a8,0x142870),('selector_dimensions',u7,0x11f3fc,0x11f420),('selector_fill',u7,0x11f420,0x11f540),('selector_clear',u7,0x11f3d0,0x11f3fc),('scroll_setup',u10,0x142c4c,0x142ca8),('scroll_init',u10,0x142058,0x1420e0),('scroll_position',u10,0x1420e0,0x1420e8),('list_input',u10,0x142294,0x142338),('list_enable',u10,0x14302c,0x14305c),('items_list_input',u86,0x31add8,0x31adf4),('items_tick',u71,0x2c48ec,0x2c492c)]:bodies+=src.wrap(name,src.part(text,a,b))
  # The exact stage result branch; item-use branches fail loudly, not mocked success.
@@ -43,9 +45,3 @@ int main(int argc,char**argv){try{
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
  run_items_kernel(desktop_items_source(f[0], support, bodies, endpoints=endpoints), elf)
-
-def test_items_list_cancel(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()

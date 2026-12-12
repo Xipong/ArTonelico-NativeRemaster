@@ -1,5 +1,6 @@
 // Real presentation transport with authored frames, no game or Vulkan device.
 #include "at1_presentation_exchange.hpp"
+#include "desktop_pointer.hpp"
 #include "at1_presented_history.hpp"
 #include <cassert>
 #include <cstdint>
@@ -168,7 +169,34 @@ void verify_stalled_acknowledgement() {
     transport.drain([](auto ready) {assert(ready.size()==1 && ready[0].source->frame==1);});
 }
 
+void verify_pointer_handoff() {
+    using namespace desktop_input;
+    PointerBridge input;
+    input.publish_environment({true,true,false,5,640,480,640,480});
+    input.publish({SurfaceKind::menu,42,15,false,true,true});
+    PointerCommand command;
+    for (int batch=0; batch<5; ++batch) {
+        const int base=100*batch;
+        input.click(16,base,20,false);
+        input.wheel(16,base+1,20,7);
+        input.click(16,base+2,20,false);
+        // Neither the old menu nor a source hook from the preceding tick
+        // may drain input that arrived for the current displayed surface.
+        assert(!input.take(16,41,command));
+        assert(!input.take(15,42,command));
+        assert(!input.take(16,42,command,true));
+        assert(input.take(16,42,command) && command.x==base);
+        for (int n=0; n<7; ++n) {
+            assert(input.take(16,42,command,true));
+            assert(command.action==PointerAction::increment && command.x==base+1);
+        }
+        assert(input.take(16,42,command) && command.x==base+2);
+        assert(!input.take(16,42,command));
+    }
+}
+
 int main() {
+    verify_pointer_handoff();
     verify_stalled_acknowledgement();
     verify_retirement_during_ack();
     verify_drops_before_present();

@@ -65,18 +65,11 @@ struct PlainRecipe {
 using LayeredRecipe = PlainRecipe;
 
 namespace detail {
-inline Actor surface_paint(Actor actor,bool half) noexcept {
-    actor.x=320;
-    actor.y=half ? 224 : 320;
-    actor.sx=actor.sy=half ? .5f : 1.f;
-    actor.material.rgba={128,128,128,128};
-    actor.material.blend=1;
-    return actor;
-}
 inline void plain_middle(PlainGeneration &gen,Actor actor,bool half) {
     if (!actor.material.rgba[3]) return;
     const bool direct=actor.material.rgba[3]==128;
     if (!direct) gen.paint=surface_paint(actor,half);
+    actor.motion_layer=layer_id(LayerPhase::plain_middle);
     gen.draws.push_back({actor,0,false,direct});
 }
 }
@@ -125,6 +118,7 @@ inline std::optional<LayeredRecipe> plan_layered(const LayeredInput &in,bool /*s
             // before checking individual alphas. Filtering changes that owner.
             if (!gen.paint) gen.paint=detail::surface_paint(actor,half);
             if (!actor.material.rgba[3]) continue;
+            actor.motion_layer=layer_id(trailing ? LayerPhase::plain_trailing : LayerPhase::plain_leading,i);
             const bool texa=in.blend_word!=3;
             gen.draws.push_back({actor,0,texa,!texa && actor.material.rgba[3]==128});
         }
@@ -155,7 +149,7 @@ namespace detail {
 // truncate before half-layout scaling, and rotation projects four count=1
 // calls in strip order. The scene matrix is captured at the source boundary.
 inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,bool half,
-        const Source &source,model::SurfaceId surface) {
+        const Source &source,model::SurfaceId surface,model::Material::Coverage coverage) {
     const auto &a=entry.actor;
     if (entry.direct_hse || (entry.texa_alpha && a.material.blend!=1) ||
         (!entry.texa_alpha && a.material.rgba[3]>128) ||
@@ -168,12 +162,12 @@ inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,
         material=model::Material{{1,1,1,a.material.rgba[3]/128.f},
             model::Material::Blend::coverage_source_over_rgb};
     }
-    const auto transform=surface_source(source,a.flags);
+    const auto transform=surface_source(source,a);
     if (!material || !transform) return {};
     // The source scratch keeps earlier RGB while every part replaces alpha.
     // Both MODULATE and HIGHLIGHT2 therefore sample its nonzero color/alpha
     // coverage; alpha alone loses colored history under transparent parts.
-    material->coverage=model::Material::Coverage::nonzero_color_or_alpha;
+    material->coverage=coverage;
     std::uint32_t fcr{};
     const auto word=[](float value){return std::bit_cast<std::uint32_t>(value);};
     const auto integer=[](std::int32_t value){return fp::cvt_s_w(std::bit_cast<std::uint32_t>(value));};
@@ -212,28 +206,27 @@ inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,
     return draw;
 }
 
-inline bool append_hse(model::Group &group,const Actor &actor,const Source &source,model::SurfaceId target) {
+inline bool append_hse(model::Group &group,const Actor &actor,const Source &source,model::SurfaceId target,
+                       model::Material::Coverage coverage) {
     if (actor.animation<0) return true;
     auto material=actor.material.resolve();
-    if (actor.cel<0 || actor.material.alpha_test || !material || !source.pose || !source.image) return false;
+    const bool replacing=coverage==model::Material::Coverage::nonzero_color_or_alpha;
+    if (actor.cel<0 || (replacing && actor.material.alpha_test) || !material || !source.pose || !source.image)
+        return false;
     auto pose=source.pose(source.resources,actor);
     if (!pose) return false;
     // Coverage composition is equivalent to the cleared CT16 surface only
     // when every painted texel is opaque. Faded parts can quantize to clear
     // in CT16 even while a native RGBA surface retains fractional coverage.
-    if (std::ranges::any_of(pose->parts,
+    if (replacing && std::ranges::any_of(pose->parts,
         [](const auto &part){ return ((part.flags&1023)>>3)!=0; })) return false;
     const auto origin=bit(actor.flags,4) ? hse_geometry::Origin{actor.x,actor.y} :
         hse_geometry::origin_2d(actor.x,actor.y);
     const hse_geometry::Transform transform{origin,actor.sx,actor.sy,actor.rotation,
         bit(actor.flags,1),bit(actor.flags,2)};
-    for (const auto &part:pose->parts) {
-        if (std::ranges::find(group.images,part.image,&model::Image::ordinal)!=group.images.end()) continue;
-        auto image=source.image(source.resources,part.image);
-        if (!image || image->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height) return false;
-        group.images.push_back({part.image,std::move(image)});
-    }
-    material->blend=model::Material::Blend::source_over_replace_alpha;
+    for (const auto &part:pose->parts)
+        if (!retain_image(group,source,part.image)) return false;
+    if (replacing) material->blend=model::Material::Blend::source_over_replace_alpha;
     group.passes.emplace_back(model::HseDraw{target,std::move(pose),
         transform,
         actor.z,*material,actor.color_mask,{}});
@@ -251,7 +244,7 @@ inline std::optional<model::Group> compile_plain_plan(const PlainRecipe &plan,co
             id=static_cast<model::SurfaceId>(group.surfaces.size());
             group.surfaces.push_back({{1920*16,1920*16,256,256}});
             group.passes.emplace_back(model::Clear{id,{}});
-            if (!append_hse(group,*gen->paint,cursor,id)) return {};
+            if (!append_hse(group,*gen->paint,cursor,id,model::Material::Coverage::nonzero_color_or_alpha)) return {};
         }
         for (const auto &entry:gen->draws) {
             if (entry.direct_hse) {
@@ -260,7 +253,8 @@ inline std::optional<model::Group> compile_plain_plan(const PlainRecipe &plan,co
                 continue;
             }
             if (!id) return {};
-            auto draw=projected_plain(entry,plan.layout==WaveRecipe::SurfaceLayout::half_scale,cursor,id);
+            auto draw=projected_plain(entry,plan.layout==WaveRecipe::SurfaceLayout::half_scale,cursor,id,
+                model::Material::Coverage::nonzero_color_or_alpha);
             if (!draw) return {};
             group.passes.emplace_back(std::move(*draw));
         }

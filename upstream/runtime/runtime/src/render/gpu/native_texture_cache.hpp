@@ -70,6 +70,7 @@ struct SampledUpload {
     std::array<Level,7> levels;
     texture_program::Mapping mapping;
     std::uint64_t revision{};
+    unsigned pending_bc_format{};
     bool sampling_started{};
 };
 
@@ -565,15 +566,15 @@ public:
         }
         if(!value->upload)throw std::logic_error("Sampled image has no prepared upload");
         auto &upload=*value->upload;
-        auto &entry=std::holds_alternative<native_image::Texture::DecodedKey>(upload.key) ?
-            owned_.at(std::get<native_image::Texture::DecodedKey>(upload.key)) :
-            replacements_.at(std::get<ReplacementKey>(upload.key));
+        const auto *replacement=std::get_if<ReplacementKey>(&upload.key);
+        auto &entry=replacement ? replacements_.at(*replacement) :
+            owned_.at(std::get<native_image::Texture::DecodedKey>(upload.key));
         // Sampling, including a failed/cancelled upload, cannot leave GPU or
         // expanded mip storage pinned by the independent recipe cache.
         upload.sampling_started=true;
         if(entry.prepared)release_prepared(entry);
         const auto [format,width,height,levels]=upload.layout;
-        if(std::holds_alternative<native_image::Texture::DecodedKey>(upload.key)) {
+        if(!replacement) {
             for(unsigned i=0;i<levels;++i) {
                 auto &level=upload.levels[i];
                 if(!level.words.empty())continue;
@@ -584,6 +585,19 @@ public:
                 level.words=level.decoded;
                 expanded_texels_+=std::uint64_t(w)*h;
             }
+        } else if(upload.pending_bc_format) {
+            // Defer the full RGBA allocation until the first actual reader.
+            // A failed upload keeps the completed RGBA words for retry.
+            auto &level=upload.levels[0];
+            const auto count=std::size_t(width)*height;
+            const hitch_history::Scope decode("texture-replacement-decode","graphics",tail_trace::source_frame,
+                level.words.size_bytes(),count);
+            auto rgba=std::make_shared_for_overwrite<std::uint32_t[]>(count);
+            ::at1::dds::decode_region({width,height,upload.pending_bc_format,level.words},
+                                      0,0,width,height,{rgba.get(),count});
+            level.words={rgba.get(),count};
+            level.borrowed=std::move(rgba);
+            upload.pending_bc_format=0;
         }
         using Image=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
         Image texture(nullptr,at1VkTextureRelease);
@@ -601,7 +615,7 @@ public:
             const At1VkExtent3D extent{width,height,1};
             if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent))
                 throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
-        } else if(std::holds_alternative<native_image::Texture::DecodedKey>(upload.key)) {
+        } else if(!replacement) {
             std::array<At1VkRgba8MipData,7> mips{};
             for(unsigned i=0;i<levels;++i) {
                 const auto words=upload.levels[i].words;
@@ -631,7 +645,7 @@ private:
             const ::at1::hd::BlockPayload &pixels,bool exact_alpha,bool sample) {
         const bool compressed=source_format<=3;
         // BC3 hardware interpolation can move an integer alpha across a
-        // coverage/PABE boundary. Decode that material once during admission.
+        // coverage/PABE boundary. The first sampler needs integer RGBA.
         const bool transcode=compressed && (!supports_bc_ || (source_format==3 && exact_alpha));
         const ReplacementKey key{pixels.storage_identity(),pixels.data(),
             {width,height,source_format,transcode}};
@@ -655,43 +669,23 @@ private:
         auto &upload=*(value->upload=std::make_unique<SampledUpload>());
         ++recipe_builds_;
         auto &level=upload.levels[0];
-        pc_material::AlphaRange alpha{255,0,true};
+        level.borrowed=key.payload.lock();
+        level.words={pixels.data(),pixels.size()};
+        value->bytes=level.words.size_bytes();
         if(transcode) {
             format=At1VkTextureFormat_RGBA8Unorm;
-            const auto count=std::size_t(width)*height;
-            auto rgba=std::make_shared_for_overwrite<std::uint32_t[]>(count);
-            const std::span decoded{rgba.get(),count};
-            const ::at1::dds::View image{width,height,source_format,pixels};
-            // Measure the completed block rows while they're hot. Once both byte
-            // extrema have occurred, the rest of the image only needs decoding.
-            for(unsigned y=0;y<height;) {
-                const bool need_bounds=alpha!=pc_material::AlphaRange::bytes();
-                const auto rows=need_bounds ? std::min(4u,height-y) : height-y;
-                const auto band=decoded.subspan(std::size_t(y)*width,std::size_t(rows)*width);
-                ::at1::dds::decode_region(image,0,y,width,rows,band);
-                if(need_bounds)alpha=pc_material::unite(alpha,pc_material::alpha_range(band));
-                y+=rows;
-            }
-            level.borrowed=std::move(rgba);
-            level.words=decoded;
-        } else {
-            level.borrowed=key.payload.lock();
-            level.words={pixels.data(),pixels.size()};
-            if(compressed) {
-                // The final DDS block already owns the padded texels. Keep the
-                // authored extent in its sampling chart, including odd edges.
-                width=(width+3u)&~3u;
-                height=(height+3u)&~3u;
-            }
-        }
+            upload.pending_bc_format=source_format;
+            const auto [low,high]=::at1::dds::block_alpha_bounds({width,height,source_format,level.words});
+            value->alpha={low,high,true};
+            value->bytes=std::uint64_t(width)*height*sizeof(std::uint32_t);
+        } else if(compressed) {
+            // The final DDS block owns the padded texels. Keep the authored
+            // extent in its sampling chart, including odd edges.
+            width=(width+3u)&~3u;
+            height=(height+3u)&~3u;
+        } else value->alpha={};
         upload.layout={format,width,height,1};
         upload.key=key;
-        value->bytes=level.words.size_bytes();
-        // An RGB-only consumer never examines alpha. Original uncompressed
-        // words are still available when a material first needs their bounds.
-        // Transcoded words are temporary and must be classified here.
-        if(transcode)value->alpha=alpha;
-        else if(!compressed)value->alpha={};
         remember(replacements_,key,value,key.payload,upload.layout,!sample);
         return value;
     }

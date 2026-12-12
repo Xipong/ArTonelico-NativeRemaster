@@ -467,7 +467,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
 
 
 def read_native_compilation(generated, native, project=None):
-    from aot_stage import (COMPILATION_RECEIPT, file_hashes, load_binding, read_inputs,
+    from aot_stage import (COMPILATION_RECEIPT, generated_hashes, load_binding,
                            source_inventory, validate_compilation_record)
     project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
     path = generated / COMPILATION_RECEIPT
@@ -479,9 +479,9 @@ def read_native_compilation(generated, native, project=None):
     record = validate_compilation_record(load_binding(path), elf_sha=native.get('elf_sha256'),
                                          source_hashes=sources)
     same_binding(record['sources'], sources, 'native compilation source closure')
-    files = read_inputs(generated)
+    files = generated_hashes(generated)
     files.pop(COMPILATION_RECEIPT)
-    if file_hashes(files) != record['output']:
+    if files != record['output']:
         raise ValueError('native compilation final generated inventory drift')
     return record
 

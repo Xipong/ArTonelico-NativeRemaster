@@ -40,49 +40,48 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
                                             std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
     if(cancelling&&owner_!=Owner::battle&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
-    if (owner_ == Owner::title_extra) {
-        const auto live = extra_binding(ram);
-        const auto sp = c.r[29].w[0], widget = live.object + 1452, selector = widget + 28;
-        if (!live.object || live != extra_navigation_ || !visible_geometry_ || !image_fresh(visible_geometry_->identity.source) ||
-            std::uint64_t(sp) + 96 != live.object || c.r[4].w[0] != selector || c.r[16].w[0] != selector ||
-            c.r[31].w[0] != 0x2bec6c || ram.u32(sp+16) != 0x2d42b4 || ram.u32(sp+40) != 0x13cd18) return original;
-        auto author = std::static_pointer_cast<const MenuActions>(visible_geometry_->actions);
-        const auto &popup = std::get<ExtraPopup>(author->data);
+    if (owner_==Owner::title || owner_==Owner::title_extra || owner_==Owner::reyvateil) {
+        const auto sp=c.r[29].w[0], selector=c.r[4].w[0];
+        if (!visible_geometry_ || !image_fresh(visible_geometry_->identity.source) ||
+            c.r[16].w[0]!=selector || !ram.range(sp,40)) return original;
+        const ExtraPopup *popup=nullptr;
+        if (owner_==Owner::title) {
+            const auto live=title_binding(ram);
+            if (!live.object || live!=title_navigation_ || std::uint64_t(sp)+96!=live.object ||
+                c.r[31].w[0]!=0x2d3c0c || ram.u32(sp+8)!=0x2d3c0c || ram.u32(sp+32)!=0x13cd18 ||
+                selector!=live.object+1348) return original;
+        } else {
+            const auto *author=static_cast<const MenuActions *>(visible_geometry_->actions.get());
+            popup=std::get_if<ExtraPopup>(&author->data);
+            if (!popup || visible_geometry_->count!=popup->count || c.r[31].w[0]!=0x2bec6c) return original;
+            const auto o=popup->binding.object, ret=ram.u32(sp+16);
+            const bool options=popup->viewer.phase==1;
+            const auto widget=o+(options ? 2532 : 1452);
+            if (!o || selector!=widget+28 || ram.u32(widget+4)!=unsigned(popup->rows[0].left) ||
+                ram.u32(widget+8)!=unsigned(popup->rows[0].top) || ram[widget+1070]!=128 ||
+                ram.u32(widget+1076)!=0x3f800000) return original;
+            if (owner_==Owner::reyvateil) {
+                const auto update=options ? 0x2d4fe8u : 0x2d4decu;
+                const auto end=options ? 0x2d5110u : 0x2d4f18u;
+                if (popup->viewer!=reyvateil_binding(ram) || ret<update+8 || ret>=end ||
+                    ram.u32(ret-8)!=(0x0c000000u | (0x2bec40u>>2)) ||
+                    std::uint64_t(sp)+(options ? 192 : 112)!=o ||
+                    ram.u32(o-(options ? 144 : 56))!=0x13cd18) return original;
+            } else if (popup->binding!=extra_binding(ram) || std::uint64_t(sp)+96!=o ||
+                       ret!=0x2d42b4 || ram.u32(sp+40)!=0x13cd18) return original;
+        }
         desktop_input::PointerCommand command;
         if (original || native_pad_activity(ram)) {
             while (transport_.take(frame_,menu_surface_,command)) {}
             return original;
         }
-        if (popup.binding != live || !transport_.take(frame_,menu_surface_,command) || !selects_row(command.action) ||
-            ram.u32(widget+4) != unsigned(popup.rows[0].left) || ram.u32(widget+8) != unsigned(popup.rows[0].top) ||
-            ram[widget+1070] != 128 || ram.u32(widget+1076) != 0x3f800000) return original;
-        for (unsigned i=0; i<popup.rows.size(); ++i) {
+        if (!transport_.take(frame_,menu_surface_,command) || !selects_row(command.action)) return original;
+        for (unsigned i=0;i<visible_geometry_->count;++i) {
             if (!visible_geometry_->bounds[i].contains(command.x,command.y)) continue;
-            const auto flags = ram[selector+i];
-            if (flags != popup.flags[i] || !(flags & 1)) return original;
-            st16(selector+1030,static_cast<std::uint16_t>(i));
-            return command.action == PointerAction::activate && (flags & 2) ? 0x2000u : original;
-        }
-        return original;
-    }
-    if (owner_==Owner::title) {
-        const auto live=title_binding(ram);
-        const auto sp=c.r[29].w[0], widget=c.r[4].w[0];
-        if (!live.object || live!=title_navigation_ || !visible_geometry_ ||
-            !image_fresh(visible_geometry_->identity.source) || std::uint64_t(sp)+96!=live.object ||
-            c.r[31].w[0]!=0x2d3c0c || ram.u32(sp+8)!=0x2d3c0c || ram.u32(sp+32)!=0x13cd18 ||
-            widget!=live.object+1348 || c.r[16].w[0]!=widget) return original;
-        desktop_input::PointerCommand command;
-        if (original || native_pad_activity(ram)) {
-            while (transport_.take(frame_,menu_surface_,command)) {}
-            return original;
-        }
-        if (!transport_.take(frame_,menu_surface_,command) ||
-            (command.action!=desktop_input::PointerAction::hover && command.action!=desktop_input::PointerAction::activate)) return original;
-        for(unsigned i=0;i<visible_geometry_->count;++i) {
-            if(!visible_geometry_->bounds[i].contains(command.x,command.y)) continue;
-            st16(widget+1030,static_cast<std::uint16_t>(i));
-            return command.action==desktop_input::PointerAction::activate ? 0x2000u : original;
+            const auto flags=popup ? ram[selector+i] : 3;
+            if (!(flags&1) || (popup && flags!=popup->flags[i])) return original;
+            if (ram.u16(selector+1030)!=i) st16(selector+1030,static_cast<std::uint16_t>(i));
+            return command.action==PointerAction::activate && (flags&2) ? 0x2000u : original;
         }
         return original;
     }

@@ -147,6 +147,41 @@ def toolchain(tmp_path_factory):
     return compiler, out
 
 
+def test_zero_register_moves_and_implicit_dispatch_tail(toolchain, tmp_path, monkeypatch):
+    compiler, translator = toolchain
+    monkeypatch.syspath_prepend(str(RUNTIME / 'tests'))
+    monkeypatch.setenv('CXX', shlex.join(compiler))
+    from ee_generated_fixture import execute, translate
+
+    def daddu(rd, rs, rt):
+        return rs << 21 | rt << 16 | rd << 11 | 0x2d
+
+    output = translate(translator, tmp_path, 'moves', [
+        daddu(3, 2, 0), daddu(4, 0, 2), daddu(2, 2, 0), daddu(5, 0, 0),
+        0x24068000, 0x24077fff, 0x24480000,  # addiu with signed limits and a word copy
+        0x03e00008, daddu(9, 2, 0),       # jr ra with a move in the delay slot
+    ])
+    execute(output, r"""
+namespace ps2 { bool preempt(Cpu &) { return false; } }
+int main() {
+    register_generated_code();
+    ps2::Cpu c{};
+    c.budget = 100;
+    c.r[2].d[0] = 0x1234567880000000ull;
+    c.r[3].d[1] = 99;
+    c.r[5].d[0] = 1;
+    c.r[31].w[0] = 0x200000;
+    assert(fixture::invoke(c, 0x100000));
+    assert(c.pc == 0x200000 && c.budget == 91);
+    for (int i : {2, 3, 4, 9}) assert(c.r[i].d[0] == 0x1234567880000000ull);
+    assert(c.r[3].d[1] == 99 && c.r[5].d[0] == 0);
+    assert(c.r[6].sd[0] == -32768 && c.r[7].sd[0] == 32767);
+    assert(c.r[8].d[0] == 0xffffffff80000000ull);
+    assert(!fixture::find(0x103ffc));
+}
+""")
+
+
 def call_fixture(tmp_path):
     elf = tmp_path / 'native.elf'
     elf_fixture(elf)
@@ -289,6 +324,13 @@ def test_native_plan_rejects_unproven_events_before_publication(toolchain, tmp_p
     assert not generated.exists()
 
 
+def entry_slots(unit):
+    body = re.search(r'entries_[0-9A-F]+\[4096\] = \{(.*?)\};', unit.read_text(), re.S)[1]
+    values = [int(value) for value in re.findall(r'\d+', body)]
+    assert len(values) <= 4096
+    return values + [0] * (4096 - len(values))
+
+
 def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(toolchain, tmp_path):
     compiler, translator = toolchain
     elf, entries = tmp_path / 'range.elf', tmp_path / 'entries.txt'
@@ -297,10 +339,7 @@ def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(
     command = [translator, elf, '--entries', entries, '--discover-indexed-jump-tables']
     raw = tmp_path / 'raw'
     subprocess.run([*command, '--out', raw], check=True, timeout=30)
-    def slots(folder):
-        body = re.search(r'entries_0000\[4096\] = \{(.*?)\};', (folder/'unit_0000.cpp').read_text(), re.S)[1]
-        return [int(value) for value in re.findall(r'\d+', body)]
-    original = slots(raw)
+    original = entry_slots(raw / 'unit_0000.cpp')
     for policy in ('trap', 'remove'):
         plan = tmp_path / (policy + '.tsv')
         plan.write_text('at1-native-plan-v1\nrange\t00010060\t0001007C\t' + policy + '\n'
@@ -312,7 +351,7 @@ def test_native_ranges_preserve_live_entry_ids_and_reject_retired_continuations(
         if policy == 'remove':
             expected[0x64 // 4:0x7c // 4] = [0] * ((0x7c - 0x64) // 4)
             expected[0x74 // 4] = original[0x74 // 4]
-        assert slots(generated) == expected
+        assert entry_slots(generated / 'unit_0000.cpp') == expected
         exe = tmp_path / (policy + '-consumer')
         subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
@@ -405,11 +444,10 @@ def test_native_range_owner_preserves_original_entries_across_units(toolchain, t
     subprocess.run([*command, '--out', raw], check=True, timeout=30)
     subprocess.run([*command, '--native-plan', plan, '--out', generated], check=True, timeout=30)
     for unit in ('unit_0000.cpp', 'unit_0001.cpp'):
-        table = lambda folder: re.search(r'entries_[0-9A-F]+\[4096\] = \{(.*?)\};', (folder/unit).read_text(), re.S)[1]
-        original = [int(value) for value in re.findall(r'\d+', table(raw))]
+        original = entry_slots(raw / unit)
         if unit == 'unit_0000.cpp':
             original[0xa4//4:0xbc//4] = [0] * ((0xbc-0xa4)//4)
-        assert original == [int(value) for value in re.findall(r'\d+', table(generated))]
+        assert original == entry_slots(generated / unit)
     subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     '-I', RUNTIME/'runtime/include', '-I', ROOT/'native', '-I', ROOT/'tests/runtime',
                     ROOT/'tests/runtime/native_plan_owners.cpp', RUNTIME/'runtime/src/dispatch.cpp',

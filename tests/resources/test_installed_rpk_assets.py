@@ -6,7 +6,6 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
-import shlex
 import struct
 import subprocess
 import sys
@@ -16,7 +15,8 @@ from unittest.mock import patch
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_fixture_build import NativeProgram, NativeTestCase, ROOT, WARNINGS, run_native
 sys.path.insert(0, str(ROOT / 'tools'))
 rpk = import_module('install_rpk_assets')
 
@@ -152,16 +152,10 @@ class ProjectionTest(unittest.TestCase):
                 rpk.validate(dest, elf)
 
 
-@pytest.fixture(scope='module')
-def native_named_reader(tmp_path_factory):
-    native = ROOT / 'native'
-    binary = tmp_path_factory.mktemp('installed-named-rpk') / 'named-rpk'
-    subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-        '-I' + str(native), ROOT / 'tests/resources/installed_rpk_named_cpu.cpp',
-        native / 'at1_game_data_layout.cpp', '-o', binary,
-    ], check=True, timeout=60)
-    return binary
+native_named_reader = NativeProgram(
+    ('tests/resources/installed_rpk_named_cpu.cpp', 'native/at1_game_data_layout.cpp'),
+    includes=('native',), flags=('-O2', *WARNINGS), compiler='g++', timeout=60,
+).fixture()
 
 
 def test_native_named_events_on_installed_layout(native_named_reader):
@@ -169,26 +163,25 @@ def test_native_named_events_on_installed_layout(native_named_reader):
     events = os.environ.get('AT1_EVENT_RETAIL_DIR')
     if not data or not events:
         pytest.skip('set AT1_INSTALLED_TEST_DATA and AT1_EVENT_RETAIL_DIR for the pinned layout and independent event witnesses')
-    subprocess.run([native_named_reader, Path(data) / 'disc.at1layout', events], check=True, timeout=60)
+    run_native(native_named_reader, Path(data) / 'disc.at1layout', events, timeout=60)
 
 
 @unittest.skipUnless(sys.platform == 'linux' and os.environ.get('AT1_RPK_SOURCE') and os.environ.get('AT1_RPK_ELF'),
                      'set AT1_RPK_SOURCE and AT1_RPK_ELF to read-only retail inputs; Linux/WSL only')
-class RetailNativeDifferential(unittest.TestCase):
+class RetailNativeDifferential(NativeTestCase):
+    program = NativeProgram(
+        ('tests/resources/native_installed_rpk_cpu.cpp',), includes=('native',),
+        flags=('-O2', *WARNINGS, '-fsanitize=undefined', '-fno-sanitize-recover=all'),
+        compiler='g++', timeout=60,
+    )
+
     def test_retail_split_and_exact_native_reads(self):
         archive, elf = (Path(os.environ[n]) for n in ('AT1_RPK_SOURCE', 'AT1_RPK_ELF'))
         before = {p: rpk._stamp(p.stat()) for p in (archive, elf)}
-        native = ROOT / 'native'
         with tempfile.TemporaryDirectory(prefix='at1-rpk-retail ') as dirname:
             tmp = Path(dirname)
             dest = tmp / rpk.PHYSICAL_PATH
             dest.parent.mkdir()
-            fixture = tmp / 'rpk-check'
-            subprocess.run([
-                *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2', '-Wall', '-Wextra',
-                '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I' + str(native),
-                ROOT / 'tests/resources/native_installed_rpk_cpu.cpp', '-o', fixture,
-            ], check=True, timeout=60)
             install = [sys.executable, '-B', ROOT / 'tools/install_rpk_assets.py',
                        '--source', archive, '--elf', elf, '--output', dest]
             receipt = json.loads(subprocess.check_output(install, timeout=180))
@@ -201,5 +194,5 @@ class RetailNativeDifferential(unittest.TestCase):
             ranges = tmp / 'ranges.tsv'
             ranges.write_text(''.join(f"{row['offset']}\t{row['size']}\t{row['path']}\n"
                                       for row in receipt['files'] if 'offset' in row), encoding='ascii')
-            subprocess.run([fixture, archive, dest, ranges, elf], check=True, timeout=120)
+            run_native(self.executable, archive, dest, ranges, elf, timeout=120)
         self.assertEqual(before, {p: rpk._stamp(p.stat()) for p in (archive, elf)})

@@ -211,21 +211,18 @@ Command Menu::side() const {
     return c == Command::look ? c : Command::none;
 }
 
-bool Menu::select_at(int x, int y) {
+bool Menu::select_at(int x, int y, bool motion) {
+    if (capturing_ || entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_) return false;
+    int now = -1;
     if (page_ == Page::keys) {
-        if (capturing_ || entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_) return false;
-        int now = -1;
         if (y >= rows_y_ && y < rows_y_ + keys_shown_ * entry_h_) now = top_ + (y - rows_y_) / entry_h_;
         else if (y >= footer_y_ && y < footer_y_ + 3 * entry_h_) now = key_rows_ + (y - footer_y_) / entry_h_;
-        if (now < 0) return false;
-        if (now != selected_) defaults_armed_ = false;
-        selected_ = now;
-        return true;
+    } else if (y >= entry_y_ && y < entry_y_ + count() * entry_h_) {
+        now = (y - entry_y_) / entry_h_;
     }
-    const int visible=count();
-    if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < entry_y_ || y >= entry_y_ + visible * entry_h_) return false;
-    const int now = (y - entry_y_) / entry_h_;
-    if (now != selected_) quit_armed_ = false;
+    if (now < 0) return false;
+    if (now == selected_) return !motion; // a click still acts, hover needs no repaint
+    defaults_armed_ = quit_armed_ = false;
     selected_ = now;
     return true;
 }

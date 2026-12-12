@@ -8,6 +8,7 @@
 #include "at1_font_source.hpp"
 #include "at1_texture_labels.hpp"
 #include "ps2/generated.hpp"
+#include <algorithm>
 #include <bit>
 
 namespace ps2::at1_primitive_source {
@@ -75,7 +76,21 @@ inline bool publish_projected(Cpu &c,screen_source::Draw &draw,const std::array<
     if(!any) {draw.material_only=true;publish(c,draw);}
     return false;
 }
-inline void pointer(unsigned stack,unsigned primitive,const screen_source::Draw &draw) {
+// Hover changes only the visible tint. Hit evidence still comes exclusively
+// from completed publications, with unchanged geometry, opacity and depth.
+inline void publish_icon(Cpu &c,unsigned stack,unsigned primitive,screen_source::Draw &draw,
+                         const std::array<bool,4> &emit) {
+    if(emit[2] && emit[3] && at1_battle_pointer::highlight_icon &&
+       at1_battle_pointer::highlight_icon(stack,primitive)) {
+        for(auto &vertex:draw.vertices) {
+            const auto rgb=vertex.rgba;
+            const auto red=std::min(255u,(rgb&255u)+48);
+            const auto green=std::min(255u,((rgb>>8)&255u)+32);
+            const auto blue=((rgb>>16)&255u)*3/4;
+            vertex.rgba=(rgb&0xff000000u)|(blue<<16)|(green<<8)|red;
+        }
+    }
+    if(!publish_projected(c,draw,emit))return;
     at1_battle_pointer::PrimitiveDraw source;
     source.stack=stack;source.primitive=primitive;
     for(unsigned i=0;i<4;++i)source.vertices[i]={draw.vertices[i].x,draw.vertices[i].y};
@@ -132,8 +147,9 @@ inline void stq(Cpu &c) {
         v.s=c.vu0.vf[4].f[0];v.t=c.vu0.vf[4].f[1];v.q=c.vu0.vf[4].f[2];
         emit[i]=!(ld32(position+12)&0x8000u);
     }
-    if(publish_projected(c,draw,emit) && ld32(c.r[29].w[0]+32)==0x12d134)
-        pointer(c.r[29].w[0]+48,record-64,draw);
+    if(emit[2] && emit[3] && ld32(c.r[29].w[0]+32)==0x12d134)
+        publish_icon(c,c.r[29].w[0]+48,record-64,draw,emit);
+    else publish_projected(c,draw,emit);
     c.budget-=134;
 }
 
@@ -172,7 +188,7 @@ inline void fog_strip(Cpu &c) {
     if (image==18 && (emit[2] || emit[3]) && at1_texture_labels::projected_save_caption &&
         at1_texture_labels::startup_binding)
         at1_texture_labels::projected_save_caption(c,*at1_texture_labels::startup_binding,draw);
-    if(publish_projected(c,draw,emit))pointer(stack,record,draw);
+    publish_icon(c,stack,record,draw,emit);
     c.budget-=208;
 }
 

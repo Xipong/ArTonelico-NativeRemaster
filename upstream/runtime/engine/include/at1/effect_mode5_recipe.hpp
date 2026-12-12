@@ -18,6 +18,7 @@ inline std::optional<Mode5Input> read_mode5(std::span<const std::uint8_t> effect
 }
 
 struct VerticalWave {
+    static constexpr auto axis=effect_wave::Axis::vertical_bands;
     Actor actor;
     std::int32_t phase{}, half_period{}, amplitude{};
 };
@@ -46,20 +47,13 @@ inline std::optional<Mode5Recipe> plan_mode5(const Mode5Input &in, bool /*scene_
     const bool half=bit(in.flags,9), waves=!bit(in.flags,12) && in.count>0;
     out.layout=half ? WaveRecipe::SurfaceLayout::half_scale : WaveRecipe::SurfaceLayout::full;
     out.dispatcher_bracket=bit(in.flags,14);
-    const auto paint=[&](Actor a) {
-        a.x=320; a.y=half ? 224 : 320;
-        a.sx=a.sy=half ? 0.5f : 1.f;
-        a.material.rgba={128,128,128,128};
-        a.material.blend=1;
-        return a;
-    };
     const auto y_offset=[](Actor &a,int delta) {
         a.y=std::bit_cast<std::int16_t>(static_cast<std::uint16_t>(int(a.y)+delta));
     };
     const auto add=[&](Mode5Generation &gen,Actor a,auto draw) {
         // Even an entirely transparent group clears and paints its first
         // actor before the original wrapper tests individual alphas.
-        if (!gen.paint) gen.paint=paint(a);
+        if (!gen.paint) gen.paint=detail::surface_paint(a,half);
         if (a.material.rgba[3]) gen.draws.emplace_back(std::move(draw));
     };
     if (waves) for (int i=0;i<in.count;++i) {
@@ -71,6 +65,7 @@ inline std::optional<Mode5Recipe> plan_mode5(const Mode5Input &in, bool /*scene_
         a.sy=detail::scaled(detail::scaled(a.sy,layer.sy),0.98f);
         y_offset(a,-i-8);
         const auto phase=layer.phase/(half ? 32 : 20);
+        a.motion_layer=layer_id(LayerPhase::mode5_leading,i);
         add(out.leading,a,VerticalWave{a,i&1 ? 360-phase : phase,half ? 42 : 16,layer.amplitude});
     }
     if (waves) for (int i=0;i<in.count;++i) {
@@ -82,6 +77,7 @@ inline std::optional<Mode5Recipe> plan_mode5(const Mode5Input &in, bool /*scene_
         a.sy=detail::scaled(detail::scaled(a.sy,layer.sy),0.94f);
         y_offset(a,-i-8);
         const auto phase=layer.phase/(half ? 28 : 18);
+        a.motion_layer=layer_id(LayerPhase::mode5_trailing,i);
         add(out.trailing,a,VerticalWave{a,i&1 ? 360-phase : phase,half ? 32 : 16,layer.amplitude});
     }
     if (bit(in.flags,10)) {
@@ -89,6 +85,7 @@ inline std::optional<Mode5Recipe> plan_mode5(const Mode5Input &in, bool /*scene_
         // The low-byte publication precedes the force-opaque flag (0x17ef0c).
         out.publish_middle_alpha=a.material.rgba[3];
         if (bit(in.flags,13)) a.material.rgba[3]=128;
+        a.motion_layer=layer_id(LayerPhase::mode5_middle);
         add(out.trailing,a,a);
     }
     if (waves) {
@@ -98,6 +95,7 @@ inline std::optional<Mode5Recipe> plan_mode5(const Mode5Input &in, bool /*scene_
         a.sx=detail::scaled(a.sx,in.layers[0].sx);
         a.sy=0.95f;
         y_offset(a,-4);
+        a.motion_layer=layer_id(LayerPhase::mode5_tail);
         add(out.trailing,a,a);
     }
     return out;

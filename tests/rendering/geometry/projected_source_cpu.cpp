@@ -439,7 +439,11 @@ void camera_producer() {
 void projection_state() {
     for(const auto author:authors) {
         setup(author);projected_strip::reset();
-        auto c=registers();c.budget=-100;preempt_once=true;invoke(c,author,true);
+        auto c=registers();
+        // Begin, restore and consume the same physical projection even
+        // when the EE uses a RAM alias for its stack.
+        if(author==0x155634)c.r[29].w[0]|=0x20000000u;
+        c.budget=-100;preempt_once=true;invoke(c,author,true);
         check((c.pc&kUnwind) && projected_strip::projections.size()==1,"source projection did not park");
         auto &p=projected_strip::projections.begin()->second;
         check(projected_strip::valid_continuation(p,c.pc,c.r),"valid source projection failed continuation proof");
@@ -459,6 +463,7 @@ void projection_state() {
                 projected_strip::projections.begin()->second,c.pc,c.r),"completed projector lost its source return continuation");
         }
         check(draws.size()==1 && projected_strip::projections.empty(),"restored projection did not publish and retire");
+        if(author==0x155634)check(bool(draws.front().effect_geometry),"aliased stack lost projected geometry");
     }
 }
 template<class F> void rejects(F action) {bool failed{};try{action();}catch(const std::runtime_error&){failed=true;}check(failed,"unowned projected work accepted");}

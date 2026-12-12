@@ -74,7 +74,7 @@ void ee_iop_reset(const char *arg, std::uint32_t mode, std::uint32_t cid = 0x800
 
 int main() {
     iop::reset();
-    const std::size_t base_threads = kernel::thread_ids().size();
+    const std::size_t base_threads = kernel::thread_count();
 
     // --- 1. the console is up: the EE has told the IOP where it receives, a game module is loaded and talks to the EE
     ee_init_cmd(kRecv1);
@@ -105,7 +105,7 @@ int main() {
     check(polls < 1000, "SifIopSync() sees the boot-end bit");
     check((sif::get_reg(4) & (kSifInit | kCmdInit | kBootEnd)) == (kSifInit | kCmdInit | kBootEnd), "SMFLAG has SIFINIT, CMDINIT and BOOTEND after the reset");
     check(kernel::modules().empty(), "the game's modules are gone");
-    check(kernel::thread_ids().size() == base_threads, "the game's threads are gone");
+    check(kernel::thread_count() == base_threads, "the game's threads are gone");
     ee_init_cmd(kRecv2);                                                     // sceSifInitRpc -> sceSifInitCmd after the reboot
     ps2::st32(kRecv2, 0); ps2::st32(kRecv2 + 8, 0);
 

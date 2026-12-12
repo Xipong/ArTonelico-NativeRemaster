@@ -10,26 +10,15 @@ std::uint64_t cpu_ticks() {
     QueryThreadCycleTime(GetCurrentThread(), &c);
     return c;
 }
-double ticks_per_ns() {  // the time-stamp counter against the wall clock, measured once over 50 ms
-    static const double rate = [] {
-        const auto t0 = std::chrono::steady_clock::now();
-        const std::uint64_t c0 = __builtin_ia32_rdtsc();
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        const std::uint64_t c1 = __builtin_ia32_rdtsc();
-        return static_cast<double>(c1 - c0) / static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
-    }();
-    return rate;
-}
+std::uint64_t rate_clock() { return __builtin_ia32_rdtsc(); }
 #elif defined(CLOCK_THREAD_CPUTIME_ID)
 std::uint64_t cpu_ticks() {
     timespec t{};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
     return static_cast<std::uint64_t>(t.tv_sec) * 1000000000ull + static_cast<std::uint64_t>(t.tv_nsec);
 }
-double ticks_per_ns() { return 1.0; }
 #else
 std::uint64_t cpu_ticks() { return 0; }
-double ticks_per_ns() { return 1.0; }
 #endif
 
 } // namespace ps2::renderer::gpu::detail::wt
@@ -40,8 +29,6 @@ namespace ps2::renderer::gpu::detail::post {
 extern "C" __declspec(dllimport) void *__stdcall GetModuleHandleW(const wchar_t *name);
 extern "C" __declspec(dllimport) void *__stdcall GetCurrentThread();
 extern "C" __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
-#endif
-#ifdef _WIN32
 // Same synchronization import used by the native render and VU queues.
 extern "C" __declspec(dllimport) int __stdcall WaitOnAddress(volatile void *, void *, std::size_t, unsigned long);
 extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void *);
@@ -51,76 +38,74 @@ extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void *);
 
 namespace ps2::renderer::gpu::detail::wt {
 
-inline constexpr const char *const kName[4] = {"create encoder", "present pass encode", "write buffer",
-                                  "waiting for the submit thread"};
-
-static_assert(std::size(kName)==kKinds);
-
-std::uint64_t g_post_ns = 0;
-
-std::uint64_t g_post_jobs = 0;
-
+struct CallStats {
+    const char *name;
+    std::uint64_t ns{}, cpu{}, calls{};
+};
+std::array<CallStats,kKinds> calls{{
+    {"create encoder"}, {"present pass encode"}, {"write buffer"}, {"waiting for the submit thread"}
+}};
 bool post_totals(std::uint64_t &ns, std::uint64_t &jobs);
-
-const unsigned int g_every = [] {
+const unsigned g_every = [] {
     const char *v = std::getenv("AT1_VULKAN_CPU_TRACE_FRAMES");
-    return v ? std::max(1u, static_cast<unsigned>(std::strtoul(v, nullptr, 10) ? std::strtoul(v, nullptr, 10) : 300)) : 0u;
+    if (!v) return 0u;
+    const auto value = static_cast<unsigned>(std::strtoul(v, nullptr, 10));
+    return value ? value : 300u;
 }();
-
 const bool g_on = g_every != 0;
-
-std::uint64_t g_ns[kKinds] = {};
-
-std::uint64_t g_cpu[kKinds] = {};
-
-std::uint64_t g_calls[kKinds] = {};
-
-std::uint64_t g_bytes = 0;
-
-std::uint64_t g_frames = 0;
-
-std::uint64_t g_submits = 0;
-
+std::uint64_t g_post_ns{}, g_post_jobs{};
+std::uint64_t g_bytes{}, g_frames{}, g_submits{};
 std::chrono::steady_clock::time_point g_since;
-
-double g_cpu_since = 0;
+double g_cpu_since{};
+#if defined(_WIN32) && defined(__x86_64__)
+std::uint64_t g_tsc_since{};
+#endif
 
 void restart() {
-    for (int k = 0; k < kKinds; ++k) g_ns[k] = g_cpu[k] = g_calls[k] = 0;
+    for (auto &entry : calls) entry.ns = entry.cpu = entry.calls = 0;
     g_bytes = g_submits = 0;
     g_since = std::chrono::steady_clock::now();
+#if defined(_WIN32) && defined(__x86_64__)
+    g_tsc_since = rate_clock();
+#endif
     g_cpu_since = ps2::hitch::thread_cpu_ms();
     post_totals(g_post_ns, g_post_jobs);
 }
 
-// One line per block: wall ms a vblank, the thread's processor ms a vblank (GetThreadTimes / CLOCK_THREAD_CPUTIME_ID), and per kind of call
-// "wall/processor ms (calls)" a vblank; the processor part only for the calls that may wait. Own work = thread processor ms - the calls' processor ms.
-
 void frame(std::uint64_t intervals) {
     if (!g_on) return;
-    static bool warmed=false;
-    g_frames+=intervals;
+    g_frames += intervals;
     if (g_frames < g_every) return;
     const auto count=std::exchange(g_frames,0);
-    if (!warmed) {
-        warmed=true;
-        ticks_per_ns();
+    if (g_since == std::chrono::steady_clock::time_point{}) {
         restart();
         return;
     }
-    const double f = static_cast<double>(count), wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_since).count() / f;
-    const double thread = (ps2::hitch::thread_cpu_ms() - g_cpu_since) / f, rate = ticks_per_ns();
+    const double f = static_cast<double>(count);
+    const auto elapsed = std::chrono::steady_clock::now() - g_since;
+    const double wall = std::chrono::duration<double, std::milli>(elapsed).count() / f;
+    double rate = 1.0;
+#if defined(_WIN32) && defined(__x86_64__)
+    // Calibrate against the reporting interval without stalling the renderer.
+    const auto cycles = rate_clock() - g_tsc_since;
+    if (cycles && wall > 0) rate = static_cast<double>(cycles) / (wall * f * 1e6);
+#endif
+    const double thread = (ps2::hitch::thread_cpu_ms() - g_cpu_since) / f;
+    const auto wall_ms = [f](const CallStats &entry) { return static_cast<double>(entry.ns) / 1e6 / f; };
+    const auto cpu_ms = [f,rate](const CallStats &entry) { return static_cast<double>(entry.cpu) / rate / 1e6 / f; };
     double sum = 0, sum_cpu = 0;
     for (int k = 0; k < kKinds; ++k) {
-        sum += static_cast<double>(g_ns[k]) / 1e6 / f;
-        sum_cpu += k!=kEncoder ? static_cast<double>(g_cpu[k]) / rate / 1e6 / f : static_cast<double>(g_ns[k]) / 1e6 / f;
+        sum += wall_ms(calls[k]);
+        sum_cpu += k == kEncoder ? wall_ms(calls[k]) : cpu_ms(calls[k]);
     }
     std::fprintf(stderr, "[vulkan-time] %llu vblanks: %.2f ms a vblank, thread processor %.2f ms, in vulkan %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
                  static_cast<unsigned long long>(count), wall, thread, sum, sum_cpu, thread - sum_cpu, static_cast<double>(g_submits) / f, static_cast<double>(g_bytes) / 1024.0 / f);
     for (int k = 0; k < kKinds; ++k) {
-        if (!g_calls[k]) continue;
-        if (k!=kEncoder) std::fprintf(stderr, " %s %.3f/%.3f ms (%.1f),", kName[k], static_cast<double>(g_ns[k]) / 1e6 / f, static_cast<double>(g_cpu[k]) / rate / 1e6 / f, static_cast<double>(g_calls[k]) / f);
-        else std::fprintf(stderr, " %s %.3f ms (%.1f),", kName[k], static_cast<double>(g_ns[k]) / 1e6 / f, static_cast<double>(g_calls[k]) / f);
+        const auto &entry = calls[k];
+        if (!entry.calls) continue;
+        const auto per_frame = static_cast<double>(entry.calls) / f;
+        if (k == kEncoder) std::fprintf(stderr, " %s %.3f ms (%.1f),", entry.name, wall_ms(entry), per_frame);
+        else std::fprintf(stderr, " %s %.3f/%.3f ms (%.1f),", entry.name, wall_ms(entry), cpu_ms(entry), per_frame);
     }
     std::uint64_t post_ns = 0, post_jobs = 0;
     if (post_totals(post_ns, post_jobs))
@@ -484,8 +469,8 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureWork *
     const bool finished=!card_work || hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache,g_param_records},deadline);
     if (trace) trace->scene_end=EncodeFrontierTrace::Clock::now();
     if(finished) {
-        g_dispatches[kSceneDraw]+=g_commands.draws;
-        g_dispatches[kNativeUi]+=g_commands.canvases;
+        source_recording_stats.draws+=g_commands.draws;
+        source_recording_stats.canvases+=g_commands.canvases;
         if(trace) trace->records=g_commands;
         if(source_work)stage_visual_publication();
     }
@@ -581,17 +566,18 @@ void wait_idle() {
 namespace ps2::renderer::gpu::detail::wt {
 
 Scope::Scope(Kind k) : kind(k) {
-        if (!g_on) return;
-        from = std::chrono::steady_clock::now();
-        if (k!=kEncoder) cpu_from = cpu_ticks();
-    }
+    if (!g_on) return;
+    from = std::chrono::steady_clock::now();
+    if (k != kEncoder) cpu_from = cpu_ticks();
+}
 
 Scope::~Scope() {
-        if (!g_on) return;
-        if (kind!=kEncoder) g_cpu[kind] += cpu_ticks() - cpu_from;
-        g_ns[kind] += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
-        ++g_calls[kind];
-    }
+    if (!g_on) return;
+    auto &entry = calls[kind];
+    if (kind != kEncoder) entry.cpu += cpu_ticks() - cpu_from;
+    entry.ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count());
+    ++entry.calls;
+}
 
 } // namespace ps2::renderer::gpu::detail::wt
 

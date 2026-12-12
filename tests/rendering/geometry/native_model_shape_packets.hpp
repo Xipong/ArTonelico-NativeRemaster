@@ -226,7 +226,7 @@ void check_culled_shape_registration() {
         std::memcpy(out,&held_word,sizeof(held_word));coefficient_read=true;
     });
     const auto part=hip_scene::prepare_part(shape_state,0);
-    check(vertex_read && !material_read && !coefficient_read && part->materials.empty(),
+    check(vertex_read && !material_read && !coefficient_read && part->layout->materials.empty(),
           "geometry demand observed an unrelated material or Common coefficient");
     check(ld32(coefficient)==held_word && coefficient_read,"geometry preparation lost deferred Common bytes");
     st32(record+12,0);hip_scene::draw(c,shape_state);
@@ -267,8 +267,9 @@ void compare_batches(unsigned kind,const std::vector<unsigned> &counts) {
         }
         const auto full_prefix=mesh.source_geometry->normal_rows();
         const auto raster_prefix=mesh.geometry ? mesh.geometry->normal_rows() : std::span<const scene_source::WorldNormalPrefix>{};
+        const auto decoded=hip_scene::geometry(original.descriptor);
         for(unsigned i=0;i<original.count;++i) {
-            const auto vertex=hip_scene::geometry(original.descriptor)->vertices[original.indices[i]];
+            const auto &vertex=decoded->vertices[original.indices[i]];
             check(full_prefix[i].residual==prefix[0]&&full_prefix[i].blend==scene_source::Vector{prefix[1],prefix[2],prefix[3],prefix[4]},"source full prefix including raster tail");
             if(i<raster) {
                 const auto &actual=mesh.geometry->vertex(i);

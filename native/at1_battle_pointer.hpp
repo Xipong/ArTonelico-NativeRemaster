@@ -92,6 +92,8 @@ public:
     void reset();
     bool begin_draw(SourceRam, Binding, std::uint64_t frame, Viewport);
     bool icon_enter(SourceRam, IconCall);
+    bool matches_icon(SourceRam, unsigned stack, unsigned primitive) const;
+    bool highlights(SourceRam, unsigned stack, unsigned primitive, int command) const;
     bool primitive_draw(SourceRam, const PrimitiveDraw &);
     bool label_draw(SourceRam, LabelDraw);
     bool body_enter(SourceRam, BodyEnter);
@@ -136,10 +138,12 @@ struct Hooks {
     std::uint32_t (*ring_navigation)(Cpu &, std::uint32_t, std::uint32_t pc){};
     void (*body_drawn)(const BodyDraw &){};
     void (*primitive_drawn)(const PrimitiveDraw &){};
+    bool (*highlight_icon)(unsigned stack,unsigned primitive){};
 };
 // Installed with the other EE callbacks before the runtime starts.
 inline void (*body_draw_observer)(const BodyDraw &){};
 inline void (*primitive_draw_observer)(const PrimitiveDraw &){};
+inline bool (*highlight_icon)(unsigned stack,unsigned primitive){};
 inline void observe_primitive_draw(const PrimitiveDraw &draw) {
     if(primitive_draw_observer)primitive_draw_observer(draw);
 }

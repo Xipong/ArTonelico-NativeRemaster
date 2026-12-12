@@ -11,15 +11,15 @@ namespace ps2::renderer::material_program {
 // addresses, publication epochs, target identities and vertex XY offsets
 // belong to other owners and cannot invalidate a material program.
 struct Input {
-    enum Word : unsigned {texture,filter,wrap,scissor,blend,test,color,depth,texture_alpha,dither,extent_fog,policy};
-    std::array<std::uint64_t,12> words{};
+    enum Word : unsigned {texture,filter,wrap,scissor,blend,test,color,depth,texture_alpha,extent_fog,policy,count};
+    std::array<std::uint64_t,count> words{};
     bool operator==(const Input &) const = default;
     bool same_except_color_scalars(const Input &other) const noexcept {
         return std::equal(words.begin(),words.begin()+blend,other.words.begin()) &&
             (words[blend]&255u)==(other.words[blend]&255u) &&
             std::equal(words.begin()+test,words.begin()+texture_alpha,other.words.begin()+test) &&
             (words[texture_alpha]&32768u)==(other.words[texture_alpha]&32768u) &&
-            std::equal(words.begin()+dither,words.end(),other.words.begin()+dither);
+            std::equal(words.begin()+extent_fog,words.end(),other.words.begin()+extent_fog);
     }
 
     template<class State,class Context>
@@ -35,10 +35,9 @@ struct Input {
         w[color]=context.frame&0xffffffff3f000000ULL;
         w[depth]=context.zbuf&0x10f000000ULL;
         w[texture_alpha]=state.texa&0xff000080ffULL;
-        w[dither]=(state.dthe&1u) ? state.dimx&0x7777777777777777ULL : 0;
         w[extent_fog]=(std::uint64_t(context.native_width)<<32)|(state.fogcol&0xffffffu);
         w[policy]=(attr&0x178u)|((state.scanmsk&3u)<<16)|((state.pabe&1u)<<18)|
-            ((state.colclamp&1u)<<19)|((state.dthe&1u)<<20)|((context.fba&1u)<<21);
+            ((state.colclamp&1u)<<19)|((context.fba&1u)<<21);
         return input;
     }
 };
@@ -63,8 +62,8 @@ inline std::uint32_t mip_top(std::uint32_t policy) noexcept {
 }
 
 inline void write_fixed_alpha(Program &program,std::uint64_t blend) noexcept {
-    auto &word=program.setup[gpu::hw::SceneRasterState::blend_fixed_alpha_dither];
-    word=(word&~255u)|unsigned((blend>>32)&255u);
+    auto &word=program.setup[gpu::hw::SceneRasterState::blend_fixed_alpha];
+    word=unsigned((blend>>32)&255u);
 }
 inline void write_texture_alpha(Program &program,std::uint64_t alpha) noexcept {
     program.setup[gpu::hw::SceneRasterState::texture_alpha]=unsigned(alpha&255u)|
@@ -73,7 +72,7 @@ inline void write_texture_alpha(Program &program,std::uint64_t alpha) noexcept {
 
 // Update only operand groups whose authors changed. The same compiler serves
 // first admission and a cold material transition; even a stream of unique FIX
-// or TEXA values does not repack stable DIMX, scissor or mip operands.
+// or TEXA values does not repack stable scissor or mip operands.
 inline unsigned update(Program &program,const Input &input,const Input *previous=nullptr) noexcept {
     using I=Input;
     using R=gpu::hw::SceneRasterState;
@@ -82,7 +81,7 @@ inline unsigned update(Program &program,const Input &input,const Input *previous
     const auto attr=v[I::policy],tex0=v[I::texture],tex1=v[I::filter],test=v[I::test];
     auto &w=program.setup;
     unsigned groups=0;
-    if((change(I::policy)&0x3c0178u) || (change(I::depth)&(1ull<<32)) ||
+    if((change(I::policy)&0x2c0178u) || (change(I::depth)&(1ull<<32)) ||
        (change(I::test)&0x1c001u) || (change(I::texture)&(1ull<<34)) ||
        (change(I::filter)&32u) || (change(I::texture_alpha)&32768u)) {
         std::uint32_t flags=0;
@@ -102,7 +101,6 @@ inline unsigned update(Program &program,const Input &input,const Input *previous
         if((tex0>>34)&1u)flags|=8192u;
         if((tex1>>5)&1u)flags|=16384u;
         if((v[I::texture_alpha]>>15)&1u)flags|=32768u;
-        if(attr&(1u<<20))flags|=65536u;
         program.flags=flags;w[R::draw_flags]=flags;++groups;
     }
     if(change(I::extent_fog)) {
@@ -127,16 +125,10 @@ inline unsigned update(Program &program,const Input &input,const Input *previous
             (unsigned((attr>>16)&3u)<<28);++groups;
     }
     if(change(I::test)&0xff0u) {
-        w[R::alpha_reference_dither]=(w[R::alpha_reference_dither]&~255u)|unsigned((test>>4)&255u);++groups;
+        w[R::alpha_reference]=unsigned((test>>4)&255u);++groups;
     }
     if(change(I::blend)&(255ull<<32)) {
         write_fixed_alpha(program,v[I::blend]);++groups;
-    }
-    if(change(I::dither) || (change(I::policy)&(1u<<20))) {
-        w[R::alpha_reference_dither]&=255u;w[R::blend_fixed_alpha_dither]&=255u;
-        if(attr&(1u<<20))for(unsigned cell=0;cell<16;++cell)
-            w[R::alpha_reference_dither+cell/8]|=unsigned((v[I::dither]>>(cell*4))&7u)<<(8+(cell%8)*3);
-        ++groups;
     }
     if(change(I::scissor)) {
         w[R::scissor_x]=unsigned(v[I::scissor]);w[R::scissor_y]=unsigned(v[I::scissor]>>32);++groups;
@@ -208,8 +200,8 @@ public:
         // The hash fold is linear before its final mixer. A FIX/TEXA-only
         // change updates those two terms instead of folding stable authors.
         const auto key=scalar ? last_->basis^
-            std::rotl(input.words[Input::blend]^last_->input.words[Input::blend],63)^
-            std::rotl(input.words[Input::texture_alpha]^last_->input.words[Input::texture_alpha],27) : basis(input);
+            std::rotl(input.words[Input::blend]^last_->input.words[Input::blend],9*(Input::count-1-Input::blend))^
+            std::rotl(input.words[Input::texture_alpha]^last_->input.words[Input::texture_alpha],9*(Input::count-1-Input::texture_alpha)) : basis(input);
         const auto hash=signature(key);
         auto &set=entries_[hash&(slots-1)];
         for(unsigned i=0;i<set.ways.size();++i) {

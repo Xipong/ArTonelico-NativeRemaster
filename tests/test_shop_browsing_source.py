@@ -1,10 +1,11 @@
 """Original Shop list selection and stage transition, isolated RAM only."""
-import hashlib,os,re,shlex,subprocess,tempfile
+import hashlib, os, re
 from pathlib import Path
+from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 SPECS=[('0077', 2998768, 2998928), ('0077', 3001500, 3001660), ('0079', 3039920, 3039956), ('0010', 1319572, 1319736), ('0010', 1322752, 1322884), ('0010', 1323052, 1323100), ('0007', 1173552, 1175484), ('0007', 1176348, 1176528)]
-PINS={'0077': 'd70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288', '0079': 'e53e46665e2bb88e108adc6843139661d6957027c71cee98f68e763286fd5605', '0010': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7', '0007': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6'}
+PINS={'0077': '01e6cb2a9ea9fd9260b0d2315f16e55050a36f4854454a0ec9094c1e455ecaf2', '0079': 'efb45c9d147e275110571f36f780827c6089e5ea87b84307622e1ca1c4a3fb56', '0010': '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61', '0007': '6a42f9f9c206a73db10d302a24e70ab19ee553dd023444a0017cd3f0ad514dcc'}
 def source_parts():
  elf=Path(os.environ['AT1_ELF']); raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
@@ -16,17 +17,7 @@ def source_parts():
  fixture=(ROOT/'tests/shop_browsing_source.cpp').read_text()
  return elf,prefix,decl,fixture,bodies
 
-def main():
+def test_shop_browsing_source(raw_aot):
  elf,prefix,decl,fixture,bodies=source_parts()
  cpp=prefix+decl+fixture+bodies
- with tempfile.TemporaryDirectory() as td:
-  td=Path(td);p=td/'shop.cpp';p.write_text(cpp);exe=td/'shop'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(p),'-o',str(exe)],check=True,timeout=180)
-  subprocess.run([str(exe),str(elf)],check=True,timeout=30)
-
-
-def test_shop_browsing_source(raw_aot):
-    main()
-
-
-if __name__=='__main__': main()
+ run_items_kernel(cpp, elf, optimization='-O1', owners=())

@@ -27,6 +27,7 @@ constexpr unsigned illustrated_height=(178-39-3)*16;
 std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned cell,
                                                     bool reserve_cell,flow::Wrap wrap) {
     std::vector<flow::Token> tokens;
+    tokens.reserve(t.target.size()/2);
     for(std::size_t at=0;at+1<t.target.size();) {
         if(t.target[at]=='C' && t.target[at+1]=='R') {
             tokens.push_back({unsigned(at),2,0,0,0,0,false,false,true});at+=2;continue;
@@ -60,9 +61,11 @@ flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout
 // policy, including explicit NBSP hints, linking words and atomic quantities.
 flow::Error readable_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
                           bool reserve_cell,unsigned rows) {
-    const auto error=plain_plan(t,cell,width,out,reserve_cell,flow::Wrap::readable,rows);
+    const auto tokens=plain_tokens(t,cell,reserve_cell,flow::Wrap::readable);
+    if(!tokens)return flow::Error::input;
+    const auto error=flow::plan(t.target,*tokens,width,out,flow::Wrap::readable,rows);
     if(error!=flow::Error::none && !t.join_offsets.empty())
-        return plain_plan(t,cell,width,out,reserve_cell,flow::Wrap::readable_flexible,rows);
+        return flow::plan(t.target,*tokens,width,out,flow::Wrap::readable_flexible,rows);
     return error;
 }
 
@@ -302,13 +305,13 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     scope.pointer=pointer;
     scope.flow=FlowScope{it->second,slot,box.cell_x,box.cell_y,box.gap,ld8(o+30),y};
     if(scope.frame==2160)
-        for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
+        std::copy_n(ram_access_range(o+48,scope.help_layout.size()),scope.help_layout.size(),scope.help_layout.begin());
     return true;
 }
 void begin_flow_scope(const Scope &scope) {
     const auto &fit=*scope.flow->fit;
     const auto o=scope.object;
-    for(unsigned i=0;i<fit.layout.bytes.size();++i)st8(scope.pointer+i,fit.layout.bytes[i]);
+    copy_to_ram(scope.pointer,fit.layout.bytes.data(),fit.layout.bytes.size());
     st16(o+22,fit.cell_x);st16(o+24,fit.cell_y);st16(o+28,fit.gap);
     // The four horizontal rules still own their original row spacing.
     // Center the uniformly scaled glyph cell within each authored row.
@@ -324,6 +327,20 @@ unsigned proportional_advance(unsigned cell,unsigned scale,unsigned advance) {
     return cell*scale*advance/2400;
 }
 
+// The source pen advances proportionally but the last quad is a full cell.
+unsigned caption_width(const Target &t,unsigned cell,bool require_metrics) {
+    unsigned width=cell;
+    for(std::size_t i=0;i<t.ordinary.size();++i) {
+        if(t.ordinary[i]!=2*i)return 0;
+        const auto pair=std::uint16_t(t.target[2*i]*256u+t.target[2*i+1]);
+        const auto m=glyph_metric(pair);
+        if(require_metrics && m==state.metrics.end() && at1_text::translated_glyph_scalar(pair))return 0;
+        if(i+1<t.ordinary.size())
+            width+=state.proportional && m!=state.metrics.end()?proportional_advance(cell,100,m->second.advance):cell;
+    }
+    return width;
+}
+
 constexpr unsigned attack_template=0x4a3b28, attack_widget_stride=48;
 constexpr unsigned attack_cell=20*16, attack_inset=27, attack_shadow_x=2, attack_max_width=640;
 // Share one width policy between the plate producer and both type-16 text
@@ -333,18 +350,8 @@ constexpr unsigned attack_cell=20*16, attack_inset=27, attack_shadow_x=2, attack
 AttackCaptionLayout attack_caption_layout(const Target &t) {
     const auto count=t.ordinary.size();
     if(t.external || t.format || !count || count>=100 || !t.controls.empty() || t.target.size()!=2*count+1)return {};
-    std::array<unsigned,99> advances{};
-    for(std::size_t i=0;i<count;++i) {
-        if(t.ordinary[i]!=2*i)return {};
-        const auto pair=std::uint16_t(t.target[2*i]*256+t.target[2*i+1]);
-        const auto m=glyph_metric(pair);
-        advances[i]=state.proportional && m!=state.metrics.end()?unsigned(m->second.advance):24;
-    }
-    const auto ink_width=[&](unsigned cell) {
-        auto width=cell;
-        for(std::size_t i=0;i+1<count;++i)width+=proportional_advance(cell,100,advances[i]);
-        return width;
-    };
+    const auto ink=caption_width(t,attack_cell,false);
+    if(!ink)return {};
     const auto plate_width=[](unsigned ink) {
         // Original `320 - width/2` is integer. An even width keeps both caps
         // equidistant from the original anchor at every stage of the fade.
@@ -353,7 +360,7 @@ AttackCaptionLayout attack_caption_layout(const Target &t) {
     // The banner's plate may grow with the caption, but its font is a
     // property of the attack-title role. Do not horizontally squash an
     // individual long name (height remained at the stock cell before).
-    const auto ink=ink_width(attack_cell),plate=plate_width(ink);
+    const auto plate=plate_width(ink);
     if(plate>attack_max_width)return {};
     return {plate,attack_cell,ink};
 }
@@ -414,14 +421,8 @@ bool fit_centered_widget(const Cpu &c,const Target &t,Scope &s) {
     const auto anchor=ld32(o+8);
     const auto expected=std::int64_t(c.r[22].w[0])+std::int64_t(std::int16_t(ld16(w+4)))*16;
     if(expected<0 || expected>UINT32_MAX || anchor!=unsigned(expected))return false;
-    std::uint64_t width=cell;
-    for(std::size_t i=0;i<count;++i) {
-        if(t.ordinary[i]!=2*i)return false;
-        const auto pair=std::uint16_t(t.target[2*i]*256u+t.target[2*i+1]);
-        const auto m=glyph_metric(pair);
-        if(at1_text::translated_glyph_scalar(pair) && m==state.metrics.end())return false;
-        if(i+1<count)width+=m==state.metrics.end()?cell:proportional_advance(cell,100,unsigned(m->second.advance));
-    }
+    const auto width=caption_width(t,cell,true);
+    if(!width)return false;
     const auto stock=std::uint64_t(count)*cell;
     if(width>stock || anchor>UINT32_MAX-(stock/2-width/2))return false;
     s.caption_anchor=anchor;s.caption_cell=cell;
@@ -517,15 +518,15 @@ void end(Cpu &c,std::uint32_t pc) {
             st16(s.object+28,run.gap);st8(s.object+30,run.columns);
             if(frame==2160 && fit.cell_y!=run.h)st32(s.object+12,run.y);
             if(frame==2160)
-                for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
-            for(unsigned at=0;at<fit.layout.bytes.size();++at)st8(s.pointer+at,0);
+                copy_to_ram(s.object+48,s.help_layout.data(),s.help_layout.size());
+            fill_ram(s.pointer,0,fit.layout.bytes.size());
         } else if(s.help_page!=~0u) {
             const auto &page=state.help_pages.at(s.help_page);
             require(equal(s.pointer,page.layout.bytes) && equal(s.original,state.targets[s.target].original) &&
                     ld8(s.object+30)==255,"Help derived scope buffer drift; terminate session");
             st32(s.object,s.original);st8(s.object+30,s.help_columns);
             st16(s.object+22,s.help_cell);st16(s.object+24,s.help_cell);st16(s.object+28,s.help_gap);
-            for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
+            copy_to_ram(s.object+48,s.help_layout.data(),s.help_layout.size());
         } else if(s.copy_generation) {
             auto *b=find_copy(s.object);
             require(b && b->generation==s.copy_generation,"UI copied-dialogue scope generation drift; terminate session");
@@ -534,7 +535,7 @@ void end(Cpu &c,std::uint32_t pc) {
                     state.composed_saved.size()==state.composed_draw.target.size(),"Composed heading scoped bytes drift; terminate session");
             st32(s.object,s.original);
             if(s.caption_cell)st16(s.object+22,s.caption_cell);
-            for(std::size_t at=0;at<state.composed_saved.size();++at)st8(s.pointer+at,state.composed_saved[at]);
+            copy_to_ram(s.pointer,state.composed_saved.data(),state.composed_saved.size());
             state.composed_saved.clear();state.composed_draw={};
         } else {
             require(equal(s.pointer,state.targets[s.target].target),"UI scoped immutable buffer drift; terminate session");

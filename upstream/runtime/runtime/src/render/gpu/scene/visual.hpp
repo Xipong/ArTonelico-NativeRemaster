@@ -102,7 +102,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 const auto &effect=*draw.run.effect;
                 const auto *sc=draw.run.scissor;
                 const auto setup=draw.setup_index|(effect.authored_vertices.front().si&0xc0000000u);
-                const auto endpoint=sample==screen_source::EffectSample{effect.geometry->endpoint,effect.geometry->count};
+                const auto endpoint=screen_source::same_effect_upload(sample,{effect.geometry->endpoint,effect.geometry->count});
                 return {action,raster,draw.run.effect,setup,sample,{sc[0],sc[1],sc[2],sc[3]},endpoint};
             }
 
@@ -144,22 +144,16 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             }
 
             bool matches(const Entry &other) const noexcept {
+                if(action!=other.action || raster!=other.raster || setup!=other.setup || scissor!=other.scissor)return false;
                 if(camera || other.camera)
-                    return action==other.action && raster==other.raster && setup==other.setup &&
-                        scissor==other.scissor && same_camera_vertices(other) &&
+                    return same_camera_vertices(other) &&
                         std::bit_cast<std::uint32_t>(camera->phase)==std::bit_cast<std::uint32_t>(other.camera->phase) &&
                         std::bit_cast<std::array<std::uint32_t,16>>(camera->projector)==
                         std::bit_cast<std::array<std::uint32_t,16>>(other.camera->projector);
-                if(action!=other.action || raster!=other.raster || setup!=other.setup ||
-                   scissor!=other.scissor || endpoint!=other.endpoint ||
-                   !screen_source::same_effect_upload(sample,other.sample))return false;
-                if(source==other.source)return true;
-                if(source->recipe()!=other.source->recipe())return false;
+                if(endpoint!=other.endpoint || !screen_source::same_effect_upload(sample,other.sample))return false;
                 // Interior compilation is completely determined by recipe
-                // and sample. The exact endpoint may instead have additional
-                // authored raster rounding. Check its actual upload operands.
-                return !endpoint || std::ranges::equal(source->authored_vertices,other.source->authored_vertices,
-                    [](const Vtx &a,const Vtx &b){return !std::memcmp(&a,&b,offsetof(Vtx,si));});
+                // and sample. The endpoint also retains authored rounding.
+                return endpoint ? same_base(other) : source==other.source || source->recipe()==other.source->recipe();
             }
         };
         struct Page {
@@ -260,7 +254,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // geometry can collapse a terminal World range, so it cannot own these
     // ordinals. Immutable raster/copy operands need no same-owner resampling.
     mutable std::vector<std::size_t> sample_actions;
-    mutable std::size_t effect_actions{};
     struct EffectOrdinal {std::size_t action,raster;};
     mutable std::vector<EffectOrdinal> effect_ordinals;
     mutable std::shared_ptr<const EffectUpload> effect_upload;
@@ -522,7 +515,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     void actions_changed() {
         paint_owner.lifetime.reset();paint_owner.submitted_output.reset();
         geometry_current=false;
-        effect_upload.reset();effect_ordinals.clear();effect_actions=0;
+        effect_upload.reset();effect_ordinals.clear();
         fixed_publication.reset();
         fixed_lifetimes=false;
     }
@@ -634,6 +627,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::uint64_t identity,generation,available;
         explicit CameraInputs(const scene_source::Camera &c):view(c.view),projection(c.projection),
             eye(c.eye),bias_zoom(c.bias_zoom),axes(c.axes),identity(c.identity),generation(c.generation),available(bool(c.sample)) {}
+        // Compare the actual sampled camera, including signed zeros. Its
+        // publication sequence matters only when it changes availability.
+        bool matches(const scene_source::Camera &c) const noexcept {
+            return identity==c.identity && generation==c.generation && available==bool(c.sample) &&
+                !std::memcmp(&view,&c.view,sizeof(view)) && !std::memcmp(&projection,&c.projection,sizeof(projection)) &&
+                !std::memcmp(&axes,&c.axes,sizeof(axes)) && !std::memcmp(&eye,&c.eye,sizeof(eye)) &&
+                !std::memcmp(&bias_zoom,&c.bias_zoom,sizeof(bias_zoom));
+        }
     };
     static_assert(sizeof(CameraInputs)==128+32+48+24);
     // Retain the numerical inputs observed at this output. An unchanged

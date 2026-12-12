@@ -46,7 +46,7 @@ void resident_material_pixels() {
         need(bool(material.image) && bool(material.replacement), "bind native image and HD payload");
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         record_scene_input(batch, scene_input(batch));
-        g_commands.add(kSceneDraw);
+        ++g_commands.draws;
         reset_batch();
         rectangle(x, 2, stamp_size, stamp_size, color);
     };

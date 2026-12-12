@@ -245,8 +245,7 @@ namespace ps2::iop::kernel {
 
 void cdvdfsv_state(ps2::state::Stream &s) {
     s.tag("cdvdfsv");
-    s.pod(g_streaming);
-    s.pod(g_stream_pos);
+    s.fields(g_streaming, g_stream_pos);
 }
 
 }

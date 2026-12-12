@@ -64,6 +64,7 @@ void Coordinator::revoke_presented(bool end_collection) {
     shop_confirm_pending_=-1; quantity_operand_=quantity_stack_=0; shop_pending_=false;
     items_presented_valid_=items_pending_=recipe_presented_valid_=recipe_pending_=false;
     recipe_update_sp_=0;
+    hovered_command_=-1;
     battle_presented_valid_=battle_pending_=false; battle_acked_.clear();
     choice_bridge_.cancel(); choice_presented_valid_=false;
 
@@ -156,6 +157,7 @@ void Coordinator::begin_collection(std::uint64_t token) {
     save_evidence_.clear_collected();
     title_evidence_.clear_collected();
     extra_evidence_.clear_collected();
+    extra_popup_={};
     music_.evidence.clear_collected();
     movie_.evidence.clear_collected();
     gallery_evidence_.clear_collected();
@@ -304,7 +306,7 @@ void Coordinator::refresh(SourceRam ram, bool start_collection) {
         const auto x_scale=environment_.wide_layout() ? ::at1::camera::active_x_scale() : ::at1::camera::classic_x_scale;
         dialogue_.set_context({slot,generation,epoch_,environment_.revision(),true,x_scale});
     } else dialogue_.set_context({});
-    const bool geometry=next==Owner::title || next==Owner::title_extra || next==Owner::shop || next==Owner::choice || next==Owner::main_menu ||
+    const bool geometry=next==Owner::title || next==Owner::title_extra || next==Owner::reyvateil || next==Owner::shop || next==Owner::choice || next==Owner::main_menu ||
         next==Owner::items || next==Owner::items_confirmation || next==Owner::items_target ||
         next==Owner::recipe || next==Owner::dialogue;
     if (geometry) ::at1::presented_geometry::begin({collection_token_,epoch_,environment_.revision(),0,std::uint32_t(next)},
@@ -326,7 +328,7 @@ void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, SourceRam ram) {
         choice_.before_instruction(c,pc,ram);
         frame_boundary(ram);
     }
-    if (pc==0x2bee10 && owner_==Owner::title_extra) capture_extra_popup(c, ram);
+    if (pc==0x2bee10 && (owner_==Owner::title_extra || owner_==Owner::reyvateil)) capture_extra_popup(c, ram);
     if (pc==0x2bee10 && owner_==Owner::choice) {
         choice_collected_valid_=choice_bridge_.capture(ram,choice_.binding(),
             {pc,c.r[16].w[0],c.r[29].w[0],collection_token_},{0,0,65536,65536,environment_.revision()},choice_collected_);

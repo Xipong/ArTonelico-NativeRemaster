@@ -57,18 +57,14 @@ bool yield_model_camera_setup=false;
 #include "model_visibility_aot.inc"
 namespace ps2 {
 void model_call(Cpu &c, unsigned address) {
-    if (address == 0x151898) return original_matrix::run(c);
-    if (address == 0x14f4bc) return original_cull::run(c);
-    if (address == 0x12e070) return original_angles::run(c);
-    if (address == 0x341ec0) return original_translate::run(c);
-    if (address == 0x341f90) return original_sin_cos::run(c);
-    if (address == 0x342008) return original_rotate_z::run(c);
-    if (address == 0x3420b0) return original_rotate_x::run(c);
-    if (address == 0x342158) return original_rotate_y::run(c);
-    if (address == 0x12ec28) return original_sort::run(c);
-    if (address == 0x341c70) return original_clip_matrix::run(c);
-    if (address == 0x342898) return original_clip_bounds::run(c);
     switch (address) {
+    case 0x151898: return original_matrix::run(c);
+    case 0x14f4bc: return original_cull::run(c);
+    case 0x12e070: return original_angles::run(c);
+    case 0x341ec0: return original_translate::run(c);
+    case 0x12ec28: return original_sort::run(c);
+    case 0x341c70: return original_clip_matrix::run(c);
+    case 0x342898: return original_clip_bounds::run(c);
     case 0x33b9d8: return original_joint_row::run(c);
     case 0x33b9e8: return original_pivot_row::run(c);
     case 0x33b998: return original_clip_row::run(c);
@@ -1457,11 +1453,11 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
                     check(std::bit_cast<std::uint32_t>(before_prefix[row].blend[j])==std::bit_cast<std::uint32_t>(after_prefix[row].blend[j]),
                           "ordered Shape changed the normal blend dependency");
             }
-            check(bool(a.input)==bool(b.input),"ordered Shape changed Bank8 input ownership");
-            if(a.input) {
-                check(a.input->size()==b.input->size(),"ordered Shape changed Bank8 input extent");
-                for(unsigned word=0;word<a.input->size();++word)
-                    check(a.input->at(word)==b.input->at(word),"ordered Shape changed the Bank8 source inputs");
+            check(a.input_words==b.input_words,"ordered Shape changed Bank8 ownership or extent");
+            if(a.input_words) {
+                const auto &left=old.authored_input(i),&right=next.authored_input(i);
+                for(unsigned word=0;word<a.input_words;++word)
+                    check(left->at(word)==right->at(word),"ordered Shape changed the Bank8 source inputs");
             }
             vertices+=after.count;
         }

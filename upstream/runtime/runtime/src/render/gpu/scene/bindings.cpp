@@ -67,27 +67,6 @@ void reset_scene_binding_caches() {
     source_field_metadata_groups().reset();
 }
 
-At1VkDescriptorSet ordered_rigid_pose(const NativeBufferSlice &pose,SceneBindings &bindings) {
-    if (!world_single_pose_roster) {
-        constexpr std::array<std::uint32_t,8> zero{}; // header and candidate zero
-        world_single_pose_roster=resident_buffer(std::span<const std::uint32_t>(zero),
-            At1VkBufferUsage_Storage|At1VkBufferUsage_Vertex,"ordered world pose");
-    }
-    if (!world_single_pose_roster) return nullptr;
-    SceneBindingKey key{};
-    key.arena=world_single_pose_roster.get();key.view=pose.buffer;key.view_offset=pose.offset;
-    bool hit=false;
-    return bindings.get(key,[&] {
-        std::array<At1VkDescriptorSetEntry,3> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
-            AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-        entries[0].binding=3;entries[0].buffer=key.arena;entries[0].size=32;
-        entries[1].binding=4;entries[1].buffer=key.view;entries[1].offset=key.view_offset;
-        entries[1].size=sizeof(WorldUniform);
-        entries[2].binding=5;entries[2].buffer=LV.dummy_buf;entries[2].size=16;
-        return make_group(LV.ctx.device,g_gpu.world_indirect_input,entries);
-    },hit);
-}
-
 At1VkDescriptorSet create_scene_material_group(const SceneBindingKey &key) {
     At1VkDescriptorSetEntry entries[11]{};
     constexpr unsigned bindings[]{0,1,2,4,5,6,7,8,9,10,11};

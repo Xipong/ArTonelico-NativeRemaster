@@ -46,7 +46,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
     project = Path(project) if project is not None else Path(__file__).resolve().parents[1]
     with native_tool_imports(project / 'tools'):
         from aot_stage import (Compilation, NATIVE_STAGES, RAW_RECEIPT,
-                               read_inputs, source_inventory, validate_compilation_record)
+                               matches_inputs, source_inventory, validate_compilation_record)
         from native_plan import GENERATED_STAGES, generate_native
         raw, original, provenance, raw_proof = read_translation(raw, elf)
         if through is not None and through not in NATIVE_STAGES:
@@ -75,7 +75,7 @@ def compile_native_sources(raw, elf, runtime, *, translator=None, entries=None, 
             compilation.files, metadata = (produce() if cache is None else
                 cache.run(mode, compilation.files, produce, producer=inputs))
             compilation.stages[mode] = {**metadata, 'native_plan': generated[mode]}
-        if {**original, RAW_RECEIPT: raw_proof} != read_inputs(raw):
+        if not matches_inputs(raw, {**original, RAW_RECEIPT: raw_proof}):
             raise ValueError('generated input changed during translation')
         if source_inventory(project) != compilation.sources:
             raise ValueError('native compilation source changed during translation')

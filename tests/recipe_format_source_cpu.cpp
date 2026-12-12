@@ -2,6 +2,7 @@
 #include "units.hpp"
 #include "../native/at1_text_overlay.cpp"
 #include "fixtures/native_text_events.hpp"
+#include "ui/text/internal.hpp"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -41,10 +42,6 @@ void unit_0087(ps2::Cpu &c,unsigned entry,unsigned) { // controlled inventory am
 using namespace ps2;
 namespace text = ps2::at1_text;
 namespace ui = ps2::at1_ui_text;
-namespace ps2::at1_ui_text {
-bool setup_recipe_fixture(const std::filesystem::path &,const std::filesystem::path &,std::string &);
-bool recipe_pending_fixture();
-}
 constexpr unsigned owner=0x1900000, stack=0x1e00000, dst=owner+0x2f5aa, popup=0xc3fb98, ctrl=0x1750000;
 constexpr unsigned result_dst=owner+0x2f52a;
 void check(bool ok,const char *why) {if(!ok) throw std::runtime_error(why);}
@@ -130,21 +127,20 @@ std::string_view target_for(unsigned source) {
     }
 }
 Cpu cold() {Cpu c{};c.budget=1000000;c.r[29].w[0]=stack;c.r[28].w[0]=0xa7ea70;return c;}
-void load(const char *path) {
-    std::ifstream file(path,std::ios::binary);
-    const std::string elf((std::istreambuf_iterator<char>(file)),{});
+int main(int argc,char **argv) {try {
+    check(argc==3,"ELF and witness package paths");
+    std::ifstream file(argv[1],std::ios::binary);
+    const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(file)),{});
     check(elf.size()==9974324,"retail ELF size");
     std::memcpy(g_ram+0x100000,elf.data()+0x1000,0x97b764-0x1000);
-}
-int main(int argc,char **argv) {try {
-    check(argc==3,"ELF and witness package paths");load(argv[1]);
     st8(0xc40504,1); // initialized dialog subsystem: skip unrelated audio bootstrap
     text::config.mode=text::Mode::present;text::config.proportional=true;text::config.virtual_ascii=true;
     text::config.font.assign(g_ram+0x644ef0,g_ram+0x644ef0+4558);
     text::config.blob.resize(32);text::config.targets.emplace_back();
     for(auto &m:text::config.metrics)m={10,11};text::config.metrics[66]={5,0};text::config.blank={5,0};
     text::attempted=true;std::string why;
-    if(!ui::setup_recipe_fixture(argv[2],argv[1],why))throw std::runtime_error(why);
+    if(!ui::configure(argv[2],elf,text::Mode::present,{},why))throw std::runtime_error(why);
+    ui::detail::state.proportional=true; // Supply synthetic Core metrics on Linux.
     for(unsigned id:{119u,133u,163u}) {
         const auto name=ld32(0x70f088+(id-119)*64);
         auto c=cold();c.r[17].w[0]=owner;c.r[15].w[0]=0x20000;
@@ -200,7 +196,7 @@ int main(int argc,char **argv) {try {
                   "real numeric writers→retail formatter→actual modal copy, exact stock bytes and SP");
             check(ld8(result_dst+expected.size()+1)==0xa5,"multi stock formatter wrote beyond its terminator");
             check(bool(publication)==(control==Drift::none),"multi publication/rejection");
-            check(!ui::recipe_pending_fixture(),"multi consumer or producer return retired handoff");
+            check(!ui::detail::state.recipe.owner,"multi consumer or producer return retired handoff");
             if(publication) {
                 const auto layout=at(publication);
                 check(layout.find(target_for(name))!=std::string::npos && layout.find(at(name))==std::string::npos &&
@@ -229,7 +225,7 @@ int main(int argc,char **argv) {try {
             check(!publication && stock_copy!=expand(at(0xa5fbd8),std::array{at(0x9bde70)}),
                   "untranslated selected variant must not use translated base card name");
         }
-        check(!ui::recipe_pending_fixture(),"rename handoff retired");
+        check(!ui::detail::state.recipe.owner,"rename handoff retired");
     }
 
     // Actual producer store, type-16 descriptor builder and draw leaf; outer

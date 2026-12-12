@@ -27,14 +27,6 @@ unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &
         native_sprite_sampling::doubled_point_texel_centers(s,r,bounds) ? 2u : 0u;
 }
 
-bool scene_line_channel(unsigned a, unsigned b, unsigned k, unsigned steps, unsigned &value) {
-    const float t=steps ? float(k)/float(steps) : 0.0f;
-    const float delta=float(b)-float(a);
-    const auto split=[&](float u) { volatile float product=delta*u; return float(a)+product; };
-    value=static_cast<unsigned>(split(t));
-    return true;
-}
-
 bool scene_discrete_shape_ok(const std::uint32_t *,const ScenePrimitive &r) {
     if (r.kind()!=ScenePrimitive::Kind::line) return true;
     const auto &line=r.line();
@@ -48,46 +40,8 @@ bool scene_discrete_shape_ok(const std::uint32_t *,const ScenePrimitive &r) {
 }
 
 void scene_discrete_shape_vertices(const ScenePrimitive &r,std::uint32_t si,bool raw_depth) {
-    const auto *line=std::get_if<ScenePrimitive::Line>(&r.geometry);
-    const auto *point=std::get_if<ScenePrimitive::Point>(&r.geometry);
-    if (!line && !point) return;
     const auto *setup=LV.setups.data()+std::size_t(si&0x3fffffffu)*kHwSetup;
-    const auto clip_x=setup[10],clip_y=setup[11];
-    const auto count=line ? std::max(line->steps,1u) : 1u;
-    float previous_x=INFINITY,previous_y=INFINITY;
-    for (unsigned k=0;k<count;++k) {
-        const float t=line && line->steps ? float(k)/float(line->steps) : 0.0f;
-        const float x=line ? std::round(line->first[0]+(line->last[0]-line->first[0])*t) : float(point->position[0]);
-        const float y=line ? std::round(line->first[1]+(line->last[1]-line->first[1])*t) : float(point->position[1]);
-        // Clip discrete source cells before projection; a wider native view
-        // must not resurrect steps rejected by the source scissor.
-        if (x<float(clip_x&65535u) || x>float(clip_x>>16) ||
-            y<float(clip_y&65535u) || y>float(clip_y>>16)) continue;
-        if (x==previous_x && y==previous_y) continue;
-        previous_x=x;previous_y=y;
-        const double dz=line ? std::floor(r.depth_delta[0]*t) : 0.0;
-        const double z=std::clamp(double(r.depth)+dz,0.0,double(UINT32_MAX));
-        const auto v=[&](float vx,float vy) {
-            corner(LV.vertices,vx,vy,z,r.rgba[0],r.stq[0][0],r.stq[0][1],r.stq[0][2],float(r.fog[0]),si);
-            if (raw_depth) LV.vertices.back().z=static_cast<float>(dz);
-            if (line) {
-                auto &out=LV.vertices.back();
-                unsigned packed=0,channel;
-                for (unsigned shift=0;shift<32;shift+=8) {
-                    scene_line_channel((r.rgba[0]>>shift)&255u,(r.rgba[1]>>shift)&255u,k,line->steps,channel);
-                    packed|=channel<<shift;
-                }
-                out.r=float(packed&255u);out.g=float((packed>>8)&255u);
-                out.b=float((packed>>16)&255u);out.a=float(packed>>24);
-                out.s=r.stq[0][0]*(1-t)+r.stq[1][0]*t;
-                out.t=r.stq[0][1]*(1-t)+r.stq[1][1]*t;
-                out.q=r.stq[0][2]*(1-t)+r.stq[1][2]*t;
-                scene_line_channel(r.fog[0],r.fog[1],k,line->steps,channel);
-                out.fog=float(channel);
-            }
-        };
-        v(x,y);v(x+1,y);v(x,y+1);v(x+1,y);v(x+1,y+1);v(x,y+1);
-    }
+    append_screen_cells(LV.vertices,r,si,setup[10],setup[11],raw_depth,r.depth);
 }
 
 void scene_shape_vertices(const ScenePrimitive &r,std::uint32_t si,bool raw_depth) {
@@ -266,36 +220,20 @@ void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words) {
     words[47]=eligible|regions;
 }
 
-bool scene_feedback_target_edges(std::size_t begin, const ScenePrimitive &r, bool full_surface) {
-    const auto edge = [](float at, unsigned pixels, unsigned logical) {
-        return float(double(scene_projected_edge(at,pixels,logical))*logical/pixels);
-    };
-    const auto x_edge = [&](float at) {
-        const float cell=std::ceil(at);
-        return edge(!full_surface ? scene_project_x(cell) : cell,SC.chart().width,SC.chart().logical_w);
-    };
-    const auto y_edge = [&](float at) {
-        return edge(std::ceil(at),SC.chart().height,SC.chart().logical_h);
-    };
-    const float x0=x_edge(r.rectangle().origin[0]), x1=x_edge(r.rectangle().origin[0]+r.rectangle().extent[0]);
-    const float y0=y_edge(r.rectangle().origin[1]), y1=y_edge(r.rectangle().origin[1]+r.rectangle().extent[1]);
-    if ((x0==x1 || y0==y1) && !r.effect) return false;
-    const float xy[6][2]={{x0,y0},{x1,y0},{x0,y1},{x1,y0},{x1,y1},{x0,y1}};
-    for (unsigned i=0; i<6; ++i) {
-        auto &v=LV.vertices[begin+i];v.x=xy[i][0];v.y=xy[i][1];
-    }
-    return true;
+bool scene_feedback_target_edges(std::size_t begin,const ScenePrimitive &r,bool viewport_space) {
+    auto quad=std::span(LV.vertices).subspan(begin).first<6>();
+    const auto &rect=r.rectangle();
+    const auto x=[&](float at){return viewport_space ? std::ceil(at) : scene_project_x(std::ceil(at));};
+    quad[0].x=x(rect.origin[0]);
+    quad[0].y=std::ceil(rect.origin[1]);
+    quad[4].x=x(rect.origin[0]+rect.extent[0]);
+    quad[4].y=std::ceil(rect.origin[1]+rect.extent[1]);
+    return snap_screen_cell(quad,SC.chart().width,SC.chart().height,SC.chart().logical_w,SC.chart().logical_h) || r.effect;
 }
 
-void scene_discrete_target_edges(std::size_t begin, unsigned width, unsigned height,
-                                 unsigned logical_w, unsigned logical_h) {
-    const auto edge=[](float at,unsigned pixels,unsigned logical) {
-        const auto clipped=static_cast<unsigned>(std::clamp(at,0.0f,float(logical)));
-        return float(double(scene_edge(clipped,pixels,logical))*logical/pixels);
-    };
-    for (auto i=begin;i<LV.vertices.size();++i) {
-        auto &v=LV.vertices[i];v.x=edge(v.x,width,logical_w);v.y=edge(v.y,height,logical_h);
-    }
+void scene_discrete_target_edges(std::size_t begin,unsigned width,unsigned height,
+                                 unsigned logical_w,unsigned logical_h) {
+    snap_screen_cells(std::span(LV.vertices).subspan(begin),width,height,logical_w,logical_h);
 }
 } // namespace live
 
@@ -672,8 +610,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             // failed color. Only conditional RGB_ONLY needs the previous alpha.
             const auto test=(s[0]&64u) ? modes&7u : 1u;
             const bool rgb_only=test!=1 && ((modes>>4)&3u)==3;
-            const bool ct32=s[3]==0u && !(s[0]&65536u) &&
-                (!rgb_only || test==0 || (s[4]>>24)==255u);
+            const bool ct32=s[3]==0u && (!rgb_only || test==0 || (s[4]>>24)==255u);
             if (ct32 && rgb_only && test==0) l.mask&=7u;
             const bool ct24=s[3]==1u;
             if (ct32 || ct24) {
@@ -687,11 +624,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 if (whole_bytes) { l.mask &= channels; depth_snapshot_only=true; }
             } else if (s[3]==2u || s[3]==10u) {
                 // Both packed color formats retain only these mask bits.
-                // RGB_ONLY may preserve the packed alpha bit, and DIMX
-                // currently uses the snapshot extent as its physical chart.
-                const bool keep_alpha=(s[0]&64u) && (modes&7u)!=1u && (modes&0x30u)==0x30u;
-                if (!(s[4]&0x80f8f8f8u) && !keep_alpha && !(s[0]&65536u))
-                    depth_snapshot_only=true;
+                // RGB_ONLY may preserve the packed alpha bit.
+                if (!(s[4]&0x80f8f8f8u) && !rgb_only) depth_snapshot_only=true;
             }
         }
         const unsigned attachment_color=ordinary_color && (triangle || primitive_kind==1)
@@ -958,12 +892,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             discard_primitive();
             continue;
         }
-        if (SC.chart().x_scale!=::at1::camera::classic_x_scale && !viewport_space) {
-            for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
-        }
-        if ((feedback || bank_copy) && primitive_kind==1 && !scene_feedback_target_edges(vertex_begin,r,full_surface)) {
-            discard_primitive();
-            continue;
+        const bool feedback_edges=(feedback || bank_copy) && primitive_kind==1;
+        if(feedback_edges) {
+            if(!scene_feedback_target_edges(vertex_begin,r,viewport_space)) {
+                discard_primitive();
+                continue;
+            }
+        } else if(SC.chart().x_scale!=::at1::camera::classic_x_scale && !viewport_space) {
+            for(auto &vertex:std::span(LV.vertices).subspan(vertex_begin))vertex.x=scene_project_x(vertex.x);
         }
         if (unsigned(r.kind())>=2) scene_discrete_target_edges(vertex_begin,SC.chart().width,SC.chart().height,SC.chart().logical_w,SC.chart().logical_h);
         if(r.effect) {
@@ -974,7 +910,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             effect->x_scale=viewport_space ? 1.f : SC.chart().x_scale;
             effect->depth_origin=r.depth;effect->raw_depth=l.sloped_depth;
             effect->smooth=(s[0]&1u)!=0;effect->fixed_uv=(s[0]&16u)!=0;
-            effect->cell_centers=surface_cell_centers;effect->feedback_edges=(feedback || bank_copy) && primitive_kind==1;
+            effect->cell_centers=surface_cell_centers;effect->feedback_edges=feedback_edges;
             effect->authored_vertices.assign(LV.vertices.begin()+vertex_begin,LV.vertices.end());
             effect->translation_base=!l.zwrite && !l.ztest && !l.two_pass && effect->prove_translation_base();
             LV.runs.back().effect=std::move(effect);
@@ -1083,15 +1019,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         Run &run = LV.runs.back();
         if (!extend) pending_depth|=LV.vertices.size()>vertex_begin && run.look.zwrite;
         const auto count = triangle ? 3u : 6u;
-        const bool split = run.look.two_pass;
-        // Split discrete cells into ordered six-vertex shapes. The uint8
-        // count format and per-shape two-pass blending must not wrap or batch
-        // a whole long line into one replay unit.
-        for (auto at=vertex_begin; at<LV.vertices.size(); at+=count) {
-            if (split) run.counts.push_back(static_cast<std::uint8_t>(count));
-            run.vertices += count;
-            ++run.shapes;
-        }
+        run.append_shapes(static_cast<unsigned>(LV.vertices.size()-vertex_begin),count);
         if (i==b.actor_tip_ordinal && scene_dialogue.ticket.actor_tip && SC.on &&
             b.actor_tip_source==scene_dialogue.ticket.source && b.actor_tip_serial==scene_dialogue.ticket.serial &&
             b.actor_tip_slot==scene_dialogue.ticket.slot && LV.vertices.size()==vertex_begin+6 && primitive_kind==1 &&
@@ -1193,7 +1121,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // (Cs-Cd)*As/128+Cd and this sprite has As==128 (TME/fog/tests off).
         const bool solid=ordinary && full_surface && primitive_kind==1 &&
             !feedback && !bank_copy && !l.ztest &&
-            (s[3]==0u || s[3]==1u) && !(s[0]&(2u|4u|64u|128u|1024u|4096u|65536u)) &&
+            (s[3]==0u || s[3]==1u) && !(s[0]&(2u|4u|64u|128u|1024u|4096u)) &&
             !(s[7]&(3u<<28));
         const unsigned color_mask=s[3]==1u ? 7u : 15u, bits=s[3]==1u ? 0xffffffu : ~0u;
         const bool replaces_rgb=!(s[0]&8u) ||
@@ -1210,7 +1138,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         emit(feedback,bank_copy,band); // source and destination bindings have independent ownership
         extendible_bank_end=external_triangles ? LV.ops.size() : 0;
         if (feedback && (w[41]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1)
-            scene_sprite_destination(r,full_surface,sc,LV.ops.back().rect,0);
+            scene_sprite_destination(r,viewport_space,sc,LV.ops.back().rect,0);
         if (snapshot) {
             // Admission emits at most the frozen source and destination copy
             // for this draw. Other readers have their own ordered operations.

@@ -16,7 +16,7 @@ struct SceneBindingKey {
     At1VkTexture image{};
     At1VkSampler sampler{};
     At1VkTexture source{}, destination{}, depth{};
-    bool world{};
+    std::uint64_t world{};
     At1VkBuffer program{};
     At1VkBuffer uv_left{},uv_right{};
     std::uint64_t setup_offset{},setup_size{AT1_VK_WHOLE_SIZE};
@@ -24,36 +24,9 @@ struct SceneBindingKey {
     bool operator==(const SceneBindingKey &) const = default;
 };
 
-struct SceneBindingKeyHash {
-    std::size_t operator()(const SceneBindingKey &k) const noexcept {
-        auto mix = [](std::size_t h, std::uintptr_t v) noexcept {
-            h ^= static_cast<std::size_t>(v) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
-            return h;
-        };
-        std::size_t h = static_cast<std::size_t>(k.world);
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.setup));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.arena));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.view));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.image));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.sampler));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.source));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.destination));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.depth));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.program));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_left));
-        h = mix(h, reinterpret_cast<std::uintptr_t>(k.uv_right));
-        h = mix(h,k.setup_offset);
-        h = mix(h,k.setup_size);
-        h = mix(h,k.view_offset);
-        std::uint64_t z = static_cast<std::uint64_t>(h);
-        z ^= z >> 30;
-        z *= 0xbf58476d1ce4e5b9ull;
-        z ^= z >> 27;
-        z *= 0x94d049bb133111ebull;
-        z ^= z >> 31;
-        return static_cast<std::size_t>(z);
-    }
-};
+// Hash all the same operands as operator==. The World tag occupies a
+// complete word so that no padding can enter the descriptor cache index.
+static_assert(std::has_unique_object_representations_v<SceneBindingKey>);
 
 // Raster bindings shared by compatible resources. Decoded images stay visible
 // to TextureDecoder::cache_usage. A source descriptor that samples a real
@@ -115,7 +88,9 @@ public:
             recent_=&entry;entry.used=++serial_;return entry.group;
         };
         if(recent_ && recent_->group && recent_->key==key)return use(*recent_);
-        auto *set=entries_.data()+(SceneBindingKeyHash{}(key)&(Sets-1))*Ways;
+        static_assert(std::has_single_bit(Sets));
+        auto *set=entries_.data();
+        if constexpr(Sets>1)set+=(XXH3_64bits(&key,sizeof(key))&(Sets-1))*Ways;
         auto *victim=set;
         for(unsigned i=0;i<Ways;++i) {
             auto &entry=set[i];
@@ -151,11 +126,6 @@ void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &tex
 SourceSceneBindings &world_candidate_bindings();
 FieldMetadataGroups &source_field_metadata_groups();
 void reset_scene_binding_caches();
-
-// An ordered draw has one pose and one setup. Both resident poses and
-// replay slices obey storage binding alignment. Bind the pose at that exact
-// slice so a zero candidate selects it through the ordinary rigid shader.
-At1VkDescriptorSet ordered_rigid_pose(const NativeBufferSlice &pose,SceneBindings &bindings);
 
 At1VkDescriptorSet create_scene_material_group(const SceneBindingKey &key);
 

@@ -57,7 +57,7 @@ void refresh_title();
 void refresh_cursor();
 void sync_menu_stick();
 int step_menu_stick(int value, int &was);
-void revoke_gameplay_actions();
+void suspend_gameplay(bool focus_lost);
 void drain_native_actions();
 void open_available_pads();
 void load_pad_script(const std::string &path);

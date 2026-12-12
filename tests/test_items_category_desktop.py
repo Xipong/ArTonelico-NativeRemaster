@@ -1,10 +1,10 @@
 """Category actual packet chain plus production coordinator and native selector."""
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_INCLUDES, WIDE_LIST_KERNEL_SOURCES, controlled_geometry, wide_list_producers, selector_fixture
-import os,shlex,tempfile,subprocess,sys
+from items_kernel_sources import run_items_kernel, WIDE_LIST_KERNEL_SOURCES, controlled_geometry, wide_list_producers, selector_fixture
+import os, sys
 import test_items_categories as source
 ROOT=Path(__file__).resolve().parents[1]
-def main():
+def test_items_category_desktop(raw_aot, wide_stage):
  prefix,endpoints,bodies=source.source_parts()
  prefix=prefix[prefix.index('using namespace ps2;'):]
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
@@ -38,17 +38,5 @@ def main():
  support=fixture[1].split('int main(')[0]
  support=support.replace('void render_items(){','void render_items(){if(packet_mode){st32(0x100,0x1c01000);st32(0x130,1);std::memset(g_ram+0x1c01000,0,1024);}')
  end=Path(__file__).with_name('items_category_desktop.cpp').read_text()
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'category-desktop.cpp';exe=d/'tabs'
-  p.write_text(controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true'))
-
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*WIDE_LIST_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=180)
-  subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
-
-def test_items_category_desktop(raw_aot, wide_stage):
-    main()
-
-
-if __name__=='__main__':main()
-
-
+ harness=controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true')
+ run_items_kernel(harness, os.environ['AT1_ELF'], owners=WIDE_LIST_KERNEL_SOURCES)

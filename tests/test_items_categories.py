@@ -1,19 +1,18 @@
 """Actual category render call frames and tab geometry; private source only."""
-import sys,os,subprocess,tempfile,shlex,hashlib
+import os, hashlib
 from pathlib import Path
-BASE=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(BASE/'tests'))
+from items_kernel_sources import run_items_kernel
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 def source_parts():
  elf=Path(os.environ['AT1_ELF']);raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  bodies=old.original_list_bodies(Path(os.environ['AT1_ELF']), Path(os.environ['AT1_SYSTEM_MENU_GENERATED']))
  src={n:(raw/f'unit_{n}.cpp').read_text() for n in ('0006','0007','000F','0071')}
- assert hashlib.sha256(src['000F'].encode()).hexdigest()=='5f840dbd0db39c198329204287e5ef3f76c89d33241f94f7bc4f5a1700555c91'
- prefix=(BASE/'tests/items_pointer_fixture.cpp').read_text().split('int main(')[0]
+ assert hashlib.sha256(src['000F'].encode()).hexdigest()=='6edc870493707d333cb6143b134bea1d11e897c286b476794983327f43e1a60b'
+ prefix=(ROOT/'tests/items_pointer_fixture.cpp').read_text().split('int main(')[0]
  prefix=prefix.replace('#include "at1_items_pointer.hpp"','#include "at1_items_pointer.hpp"\n#include "at1_items_categories.hpp"')
  prefix+='\nnamespace cats=ps2::at1_items_categories;cats::Bridge tabs(rp::retail_sha256);cats::Snapshot captured;\n'
- endpoints=(BASE/'tests/items_source_endpoints.hpp').read_text()
+ endpoints=(ROOT/'tests/items_source_endpoints.hpp').read_text()
  endpoints=endpoints.replace('void unit_0006(Cpu &c,unsigned e,unsigned d) {', 'void category_pixels(Cpu&,unsigned,unsigned);\nvoid unit_0006(Cpu &c,unsigned e,unsigned d) {if(e==77){category_pixels(c,0,d);return;}')
  endpoints=endpoints.replace('void unit_0007(Cpu &c,unsigned e,unsigned d) {','void render_widget(Cpu&,unsigned,unsigned);\nvoid unit_0007(Cpu &c,unsigned e,unsigned d) {if(e==41){c.pc=c.r[31].w[0];return;}if(e==106){render_widget(c,0,d);return;}')
  endpoints+='''
@@ -38,7 +37,7 @@ void unit_0004(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected alte
  draw=draw.replace('L_002C479C:\n','L_002C479C:\ncheck(tabs.finish(ram(),c.r[29].w[0],c.r[19].w[0],captured),"category finished actual draw");\n')
  bodies+=old.wrap('category_draw',draw)
  return prefix,endpoints,bodies
-def main():
+def test_items_categories(raw_aot):
  prefix,endpoints,bodies=source_parts()
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  endpoints=endpoints.replace('void unit_0004(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected alternate renderer");}', 'void category_opacity(Cpu&,unsigned,unsigned); void unit_0004(Cpu&c,unsigned e,unsigned d){check(e==255,"category opacity entry");category_opacity(c,0,d);}')
@@ -60,13 +59,4 @@ int main(int argc,char**argv){try{
  std::cout<<"category actual render frames+8 tabs PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'tabs.cpp';p.write_text(prefix+endpoints+bodies+end);exe=d/'tabs'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(BASE/'native'),'-I'+str(BASE/'upstream/runtime/runtime/include'),str(p),str(ROOT/'native/at1_items_categories.cpp'),str(BASE/'native/at1_items_pointer.cpp'),'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=120)
-  subprocess.run([str(exe),str(elf)],check=True,timeout=30)
-
-def test_items_categories(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
+ run_items_kernel(prefix+endpoints+bodies+end, elf, optimization='-O1', owners=(ROOT/'native/at1_items_categories.cpp', ROOT/'native/at1_items_pointer.cpp'))

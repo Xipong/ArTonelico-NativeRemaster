@@ -266,9 +266,17 @@ private:
             out_ << "    return ids; }();\n";
         } else {
             out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
-            std::vector<std::uint16_t> dense(layout_.size() / 4, 0);
-            for (const auto &[a, id] : ids_[u]) if (live_entry(a)) dense[(a - base_) >> 2] = id;
-            for (std::size_t k = 0; k < dense.size(); ++k) out_ << (k % 32 ? " " : "\n    ") << dense[k] << ",";
+            // Ordered entries need explicit holes only up to the last live
+            // slot. C++ zero-initializes the remaining fixed-size array.
+            std::size_t next = 0;
+            const auto emit = [&](std::uint16_t id) {
+                out_ << (next++ % 32 ? " " : "\n    ") << id << ",";
+            };
+            for (const auto &[a, id] : ids_[u]) {
+                if (!live_entry(a)) continue;
+                while (next < ((a - base_) >> 2)) emit(0);
+                emit(id);
+            }
             out_ << "\n};\n\n";
         }
         out_ << "void " << unit_name(u) << "(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n";
@@ -973,7 +981,10 @@ private:
         case Mtsah: line(std::format("c.sa = (({} ^ {}u) & 7u) * 2u;", w(rs), i.uimm())); break;
         case Slt: set_d(rd, std::format("{} < {} ? 1ull : 0ull", sd(rs), sd(rt))); break;
         case Sltu: set_d(rd, std::format("{} < {} ? 1ull : 0ull", d(rs), d(rt))); break;
-        case Dadd: case Daddu: set_d(rd, d(rs) + " + " + d(rt)); break;
+        case Dadd: case Daddu:
+            if (rs && rt) set_d(rd, d(rs) + " + " + d(rt));
+            else if (const auto source = rs ? rs : rt; rd != source) set_d(rd, d(source));
+            break;
         case Dsub: case Dsubu: set_d(rd, d(rs) + " - " + d(rt)); break;
         case Tge: line(std::format("if ({} >= {}) trap(c, {});", sd(rs), sd(rt), hex(i.pc))); break;
         case Tgeu: line(std::format("if ({} >= {}) trap(c, {});", d(rs), d(rt), hex(i.pc))); break;
@@ -993,7 +1004,10 @@ private:
         case Dsll32: set_d(rd, std::format("{} << {}", d(rt), sa + 32)); break;
         case Dsrl32: set_d(rd, std::format("{} >> {}", d(rt), sa + 32)); break;
         case Dsra32: set_d(rd, std::format("static_cast<std::uint64_t>({} >> {})", sd(rt), sa + 32)); break;
-        case Addi: case Addiu: set_w(rt, w(rs) + offset(i.simm())); break;
+        case Addi: case Addiu:
+            // set32 still sign-extends the result, including a zero immediate.
+            set_w(rt, rs ? w(rs) + offset(i.simm()) : std::format("{}u", i.simm()));
+            break;
         case Slti: set_d(rt, std::format("{} < {}ll ? 1ull : 0ull", sd(rs), i.simm())); break;
         case Sltiu: set_d(rt, std::format("{} < static_cast<std::uint64_t>({}ll) ? 1ull : 0ull", d(rs), i.simm())); break;
         case Andi: set_d(rt, std::format("{} & {}", d(rs), uimm(i))); break;

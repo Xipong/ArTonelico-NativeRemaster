@@ -89,7 +89,7 @@ void hold_for_menu() {
     const ps2::session_timing::Pause pause;
     const ps2::hitch_history::Scope hold("menu-hold", "ee", ps2::frames_run());
     const double since = audio_seconds();
-    while (menu_holding()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    wait_for_menu_close();
     if (g_pipe) g_pipe->note_wait(audio_seconds() - since);  // the wait is no slowness of the game: no stretched sound after it
     g_simulation_clock.reset();
 }

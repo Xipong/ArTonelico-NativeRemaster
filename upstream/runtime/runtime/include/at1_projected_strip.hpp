@@ -122,8 +122,8 @@ inline bool valid_continuation(const Projection &p,unsigned pc,const Reg128 *reg
     // Both texture callbacks preserve the source record in s1 and put their
     // return link at a fixed offset immediately below this source frame.
     // Descendant calls may have moved SP further down that same live stack.
-    return (p.stack>=48 && sp<=p.stack-48 && ld32(p.stack-16)==image && ld32(p.stack-40)==p.record) ||
-           (p.stack>=32 && sp<=p.stack-32 && ld32(p.stack-8)==palette && ld32(p.stack-24)==p.record);
+    return (p.stack>=48 && sp<=p.stack-48 && ld32(p.stack-16)==image && ram_address::offset(ld32(p.stack-40))==p.record) ||
+           (p.stack>=32 && sp<=p.stack-32 && ld32(p.stack-8)==palette && ram_address::offset(ld32(p.stack-24))==p.record);
 }
 
 // Called inside the synchronous render checkpoint. An allocated GPU bank

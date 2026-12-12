@@ -1129,8 +1129,7 @@ void state(ps2::state::Stream &s) {
         throw std::runtime_error("unsupported SPU2 RAM/history state size");
     s.bytes(g_ram.data(), kRamWords * sizeof(std::uint16_t));
     s.tag("spu2g02");
-    s.pod(g_history);
-    s.pod(g_reverb_history);
+    s.fields(g_history, g_reverb_history);
     for (Core &k : g_cores) {
         s.pod(k.voices);
         if (s.loading()) {
@@ -1141,34 +1140,18 @@ void state(ps2::state::Stream &s) {
                 for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
             }
         }
-        s.pod(k.attr);
-        s.pod(k.admas);
-        s.pod(k.irqa);
-        s.pod(k.tsa);
-        s.pod(k.mvol);
-        s.pod(k.bvol);
-        s.pod(k.avol);
-        s.pod(k.evol);
-        s.pod(k.irq);
-        s.pod(k.input);
-        s.pod(k.input_read);
-        s.pod(k.input_count);
+        s.fields(k.attr, k.admas, k.irqa, k.tsa);
+        s.fields(k.mvol, k.bvol, k.avol, k.evol, k.irq);
+        s.fields(k.input, k.input_read, k.input_count);
         s.deque(k.transfers, [&s](Transfer &t) {
-            s.pod(t.madr);
-            s.pod(t.bytes);
-            s.pod(t.channel);
+            s.fields(t.madr, t.bytes, t.channel);
         });
         if (s.loading()) k.reverb_addressing.reset();
         s.pod(k.regs);
     }
-    s.pod(g_spdif_out);
-    s.pod(g_spdif_mode);
-    s.pod(g_spdif_media);
-    s.pod(g_next_tick);
-    s.pod(g_tick_pending);
-    s.pod(g_cinematic_reverb.saved);
-    s.pod(g_cinematic_reverb.studio_large);
-    s.pod(g_cinematic_reverb.depth);
+    s.fields(g_spdif_out, g_spdif_mode, g_spdif_media);
+    s.fields(g_next_tick, g_tick_pending);
+    s.fields(g_cinematic_reverb.saved, g_cinematic_reverb.studio_large, g_cinematic_reverb.depth);
 }
 
 }

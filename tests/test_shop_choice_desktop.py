@@ -5,15 +5,17 @@ import os, hashlib
 import test_items_confirmation as source
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
-def main():
+
+
+def test_shop_choice_desktop(raw_aot):
  prefix,endpoints,bodies=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
- raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']);s=(raw/'unit_006F.cpp').read_text();shop=(raw/'unit_0077.cpp').read_text()
- assert hashlib.sha256(shop.encode()).hexdigest()=='d70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288'
+ raw=raw_aot;s=(raw/'unit_006F.cpp').read_text();shop=(raw/'unit_0077.cpp').read_text()
+ assert hashlib.sha256(shop.encode()).hexdigest()=='01e6cb2a9ea9fd9260b0d2315f16e55050a36f4854454a0ec9094c1e455ecaf2'
  bodies+=old.wrap('category_move_native',old.part((raw/'unit_0007.cpp').read_text(),0x11efbc,0x11f238))
  bodies+=old.wrap('confirm_input',old.part(s,0x2bec40,0x2bec78).replace('L_002BEC40:\n','L_002BEC40:\nps2::at1_desktop_pointer::session().items_observe(c,0x2bec40,ram());\n'))
  bodies+=old.wrap('shop_buy_confirm',old.part(shop,0x2dc770,0x2dc810))+old.wrap('shop_sell_confirm',old.part(shop,0x2dd124,0x2dd1c4))
  root=(raw/'unit_0076.cpp').read_text()
- assert hashlib.sha256(root.encode()).hexdigest()=='e6fcd509a0452f2a97b1c2d73704d08e1588a2e245c1b7fbf98180b276c4eea4'
+ assert hashlib.sha256(root.encode()).hexdigest()=='4483de60ca6e2f066348a5b295d00f4602796e6f2ad4bf40b9377fe429836b4c'
  root_body=root[root.index('L_002DBFD0:'):].rsplit('\n}',2)[0]
  for e,label in ((1,'L_002DC000'),(2,'L_002DC008'),(3,'L_002DC048')):
   root_body=root_body.replace(f'[[clang::musttail]] return unit_0077(c, {e}u, depth);',f'goto {label};')
@@ -33,10 +35,3 @@ def main():
  support=(ROOT/'tests/shop_choice_desktop.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+endpoints+bodies+support
  run_items_kernel(cpp, os.environ['AT1_ELF'], case_args=(('root',), ('confirmation',)))
-
-
-def test_shop_choice_desktop(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()

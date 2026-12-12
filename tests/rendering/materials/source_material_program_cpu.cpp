@@ -51,12 +51,7 @@ static void operands() {
         same(cache.acquire(state,attr,state.ctx[0]),original(state,attr,&state.ctx[0]));
     }
     auto state=random_state(random);
-    state.dthe=1;
-    for(unsigned cell=0;cell<16;++cell)for(unsigned value=0;value<16;++value) {
-        state.dimx=std::uint64_t(value)<<(cell*4);
-        same(cache.acquire(state,0x178,state.ctx[0]),original(state,0x178));
-    }
-    // Every raw register bit is observed independently against the frozen
+    // Every raw register bit is observed independently against the independent
     // converter, including values excluded from the compiled input identity.
     constexpr std::array context_fields{&Context::tex0,&Context::clamp,&Context::tex1,&Context::xyoffset,
         &Context::scissor,&Context::alpha,&Context::test,&Context::fba,&Context::frame,&Context::zbuf};
@@ -99,7 +94,7 @@ static void identity() {
         // Change source placement bits without changing any sampled format,
         // bank, alpha, clamp or dimension consumed by make_setup/make_mip.
         c.native_color=random();c.native_depth=random();c.native_height=unsigned(random());
-        c.xyoffset=random();state.dimx=random();
+        c.xyoffset=random();state.dimx=random();state.dthe=i&1u;
         c.frame=(c.frame&~0xffffffULL)|(random()&0xffffffULL);
         c.zbuf=(c.zbuf&~0xffffffULL)|(random()&0xffffffULL);
         state.fogcol=(state.fogcol&0xffffffULL)|(random()&~0xffffffULL);

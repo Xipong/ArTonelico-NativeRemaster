@@ -34,7 +34,7 @@ def test_effect_projection_source_oracle(tmp_path):
     first = unit.index(b'\nL_0015873C:\n') + 1
     next_label = unit.index(b'\nL_0015884C:\n') + 1
     body = unit[first:next_label]
-    assert sha256(body).hexdigest() == 'ce1fe8166baed9d978f5099290b728b3adf3570765c3dec8ec6f24275468a5c0'
+    assert sha256(body).hexdigest() == 'fdffa059d482ddb727cbc2de1cd6dd79fcbf21fe9c34ad5f29fb27490f34a0eb'
     (tmp_path / 'effect_projection_oracle.inc').write_bytes(body)
     run_projection(tmp_path, '-DAT1_EFFECT_PROJECTION_ORACLE', '-I', tmp_path,
                    '-I', ENGINE.parent / 'runtime/include', '-Wno-unused-label')

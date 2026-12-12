@@ -5,15 +5,7 @@ static void equal_plain_group(const model::Group &candidate,const model::Group &
     assert(candidate.surfaces.size()==reference.surfaces.size());
     for (std::size_t i=0;i<candidate.surfaces.size();++i)
         assert(candidate.surfaces[i].clip==reference.surfaces[i].clip);
-    assert(candidate.images.size()==reference.images.size());
-    for (std::size_t i=0;i<candidate.images.size();++i) {
-        assert(candidate.images[i].ordinal==reference.images[i].ordinal);
-        const auto &a=std::get<model::Image::Indexed>(candidate.images[i].pixels);
-        const auto &b=std::get<model::Image::Indexed>(reference.images[i].pixels);
-        assert(a && b && a->palette==b->palette && a->indices==b->indices);
-        assert(candidate.images[i].sampling==reference.images[i].sampling &&
-               candidate.images[i].linear==reference.images[i].linear);
-    }
+    equal_atlases(candidate,reference);
     assert(candidate.passes.size()==reference.passes.size());
     const auto vertex=[](const model::SpriteVertex &a,const model::SpriteVertex &b,bool culled) {
         assert(a.u16==b.u16 && a.v16==b.v16);
@@ -27,22 +19,8 @@ static void equal_plain_group(const model::Group &candidate,const model::Group &
             assert(clear->target==other.target && clear->rgba==other.rgba);
         } else if (const auto *paint=std::get_if<model::HseDraw>(&a)) {
             const auto &other=std::get<model::HseDraw>(b);
-            assert(paint->target==other.target && paint->material==other.material);
-            assert(paint->depth==other.depth && paint->color_mask==other.color_mask);
-            assert(paint->pose->duration==other.pose->duration && paint->pose->parts.size()==other.pose->parts.size());
-            assert(paint->pose->cel_count==other.pose->cel_count && paint->pose->group==other.pose->group &&
-                   paint->pose->x==other.pose->x && paint->pose->y==other.pose->y);
-            for (std::size_t j=0;j<paint->pose->parts.size();++j) {
-                const auto &x=paint->pose->parts[j], &y=other.pose->parts[j];
-                assert(x.offset==y.offset && x.flags==y.flags && x.size_flags==y.size_flags && x.image==y.image);
-                assert(x.u==y.u && x.v==y.v && x.width==y.width && x.height==y.height && x.rotation==y.rotation);
-                assert(x.x==y.x && x.y==y.y && x.x_scale==y.x_scale && x.y_scale==y.y_scale);
-            }
-            assert(paint->transform.origin.x16==other.transform.origin.x16);
-            assert(paint->transform.origin.y16==other.transform.origin.y16);
-            assert(paint->transform.x_scale==other.transform.x_scale && paint->transform.y_scale==other.transform.y_scale);
-            assert(paint->transform.rotation==other.transform.rotation && paint->transform.flip_x==other.transform.flip_x &&
-                   paint->transform.flip_y==other.transform.flip_y);
+            assert(paint->target==other.target);
+            equal_paint(*paint,other);
         } else {
             const auto draw=expanded_surface(std::get<model::SurfaceDraw>(a)),other=expanded_surface(std::get<model::SurfaceDraw>(b));
             assert(draw.source==other.source && draw.target==other.target);

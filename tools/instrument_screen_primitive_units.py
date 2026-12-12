@@ -65,7 +65,7 @@ def instrument_unit(name,text,elf):
     elif name=='unit_0009.cpp':
         old=interval(text,0x127ee0,0x128000)
         prefix=keep_prefix(old,'    set32(c.r[15], c.r[15].w[0] + 7u);')
-        resume=keep_prefix(old[old.index('\nL_00127EFC:'):],'    set32(c.r[15], 0u + 7u);')
+        resume=keep_prefix(old[old.index('\nL_00127EFC:'):],'    set32(c.r[15], 7u);')
         emit=('    ps2::at1_primitive_source::projected_hse(c,ps2::at1_primitive_source::HseShape::rectangle);\n'
               '    [[clang::musttail]] return unit_000A(c, 26u, depth);\n')
         text=exact(text,old,prefix+emit+resume+emit+retire(old,{0x127ee0,0x127efc}))
@@ -78,7 +78,7 @@ def instrument_unit(name,text,elf):
         for lo,resume,hi,shape in ((0x1281e4,0x128200,0x12832c,'strip'),(0x128598,0x1285b4,0x128728,'rotated_strip')):
             old=body(text,lo,hi)
             prefix=keep_prefix(old,'    set32(c.r[15], c.r[15].w[0] + 11u);')
-            resumed=keep_prefix(old[old.index(f'\nL_{resume:08X}:'):],'    set32(c.r[15], 0u + 11u);')
+            resumed=keep_prefix(old[old.index(f'\nL_{resume:08X}:'):],'    set32(c.r[15], 11u);')
             emit=(f'    ps2::at1_primitive_source::projected_hse(c,ps2::at1_primitive_source::HseShape::{shape});\n'
                   '    goto L_00128728;\n')
             text=exact(text,old,prefix+emit+resumed+emit+retire(old,{lo,resume}))

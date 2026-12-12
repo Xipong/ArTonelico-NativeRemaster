@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from items_list_sources import original_list_bodies, part, wrap
 
-from native_fixture_build import build_fixture
+from native_fixture_build import build_fixture, compile_objects, SANITIZERS
 from native_input_link_profiles import PC_DESKTOP_LINK_MODULES
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -19,20 +19,34 @@ ITEMS_KERNEL_INCLUDES = tuple(
 ITEMS_KERNEL_SOURCES = tuple(_NATIVE / f'{name}.cpp' for name in PC_DESKTOP_LINK_MODULES)
 
 
+KERNEL_FLAGS = ('-std=c++20', '-ffunction-sections', '-fdata-sections', '-pthread',
+                *ITEMS_KERNEL_INCLUDES, f'-DAT1_KERNEL_CPP="{_ROOT}/upstream/runtime/runtime/src/kernel.cpp"')
+
+
+def kernel_compiler():
+    return shlex.split(os.environ.get('CXX', 'g++ -mavx2'))
+
+
 def build_kernel_fixture(source, binary, owners, flags, *, sanitize=False, compiler=None, jobs=2, link=()):
-    sanitizer = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie'] if sanitize else []
-    common = ['-std=c++20', '-ffunction-sections', '-fdata-sections', '-pthread',
-              *ITEMS_KERNEL_INCLUDES, f'-DAT1_KERNEL_CPP="{_ROOT}/upstream/runtime/runtime/src/kernel.cpp"']
-    return build_fixture(binary, [source, *owners], compiler or shlex.split(os.environ.get('CXX', 'g++ -mavx2')),
-                         [*common, *flags, *sanitizer], ['-Wl,--gc-sections', '-pthread', *sanitizer, *link], jobs=jobs)
+    sanitizer = SANITIZERS if sanitize else ()
+    return build_fixture(binary, [source, *owners], compiler or kernel_compiler(),
+                         [*KERNEL_FLAGS, *flags, *sanitizer],
+                         ['-Wl,--gc-sections', '-pthread', *sanitizer, *link], jobs=jobs)
+
+
+def target_objects(directory):
+    """Only the generated target driver varies with actor/party and aspect."""
+    return compile_objects(ITEMS_KERNEL_SOURCES, kernel_compiler(),
+                           [*KERNEL_FLAGS, '-O0', '-g', '-Wno-attributes', *SANITIZERS], directory)
 
 
 def run_items_kernel(source, elf, *, optimization='-O0', case_args=((),),
-                     owners=ITEMS_KERNEL_SOURCES, sanitize=True, flags=(), sdl=False):
-    libs = ()
+                     owners=ITEMS_KERNEL_SOURCES, sanitize=True, flags=(), sdl=False, link=()):
+    libs = link
     if sdl:
         from sdl_host_build import sdl_flags
-        cflags, libs = sdl_flags()
+        cflags, sdl_libs = sdl_flags()
+        libs = (*libs, *sdl_libs)
         flags = (*flags, *cflags)
         owners = (*owners, _ROOT / 'upstream/runtime/host/keymap.cpp')
     with TemporaryDirectory() as temporary:

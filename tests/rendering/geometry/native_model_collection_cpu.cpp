@@ -420,18 +420,18 @@ void independent_uv_receipts() {
 void selected_uv_layout() {
     using namespace hip_scene;
     Part part;
-    part.uv=std::make_shared<Part::UvPlans>();
     part.capacity=30;
     auto &mesh=part.meshes.emplace_back();
-    auto words=std::make_shared<UvWords>();
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->count=3;geometry->vertices.resize(3);
-    words->append({3,5},{0,0},geometry);
-    mesh.input=words;mesh.kind=5;mesh.source_geometry=mesh.geometry=geometry;
+    mesh.input_words=14;
+    mesh.count_word=3;
+    mesh.kind=5;
+    mesh.source_geometry=mesh.geometry=geometry;
     part.sections.push_back({0,0,2,0,1});
     const auto builds=[&] {
         unsigned count=0;
-        for(const auto &mode:*part.uv)for(const auto &bank:mode)count+=bank.has_value();
+        for(const auto &mode:part.layout->plans)for(const auto &bank:mode)count+=bank.has_value();
         return count;
     };
     unsigned selected=0;
@@ -446,12 +446,16 @@ void selected_uv_layout() {
         require(sources[24]==UvSource::section_coefficient && sources[input]==UvSource::authored_input &&
                 sources[input+30]==UvSource::output_header && sources[input+34]==UvSource::vertex &&
                 sources[uv_input_base(!bank)]==UvSource::incoming && plan.reverse_side &&
-                bool(plan.meshes.at(0).phase)==(mode==UvMode::animated) && plan.capture_count==1,
+                plan.has_sample(0)==(mode==UvMode::animated) && plan.capture_count==1,
                 "selected source bank lost its own transfers, capture or phase");
         require(sources[118]==(mode==UvMode::anchor || mode==UvMode::marker ? UvSource::marker : UvSource::incoming) &&
                 sources[119]==(mode==UvMode::anchor ? UvSource::anchor : UvSource::incoming),
                 "UV marker or anchor crossed program ownership");
     }
+    require(!mesh.input,"UV planning constructed an unread input bank");
+    const auto words=part.authored_input(0);
+    require(words->size()==14 && words->at(0)==UvWord{3,5} && part.authored_input(0)==words,
+            "first actual UV read lost the bank header or its lease");
 }
 
 void lazy_shape_order() {
@@ -477,6 +481,17 @@ void lazy_shape_order() {
         {bits(3.f),0,0,bits(1.f)},{bits(2.f),0,0,bits(1.f)}};
     const OrderBounds forward{{bits(1.f),0,0,0},bounds};
     const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
+    OrderedPart single;
+    auto &face=single.sections.emplace_back();
+    face.vertices.resize(4);
+    face.authored_order={0,1,2,3};
+    face.triangles={{0,1,2}};
+    face.freeze_vertices(true);
+    single.resolve(std::make_shared<const OrderBuckets>(forward));
+    single.resolve(std::make_shared<const OrderBuckets>(
+        OrderBounds{reverse.row,OrderBounds::Endpoints{reverse.lower,reverse.upper}}));
+    require(single.revision==1 && !face.depth && face.order_indices()==*face.frozen->authored,
+            "camera change rebuilt a single fixed triangle and its tail");
     shape.update(forward);
     require(!shape.parts[0].applied_projection && !shape.parts[1].applied_projection &&
             !shape.parts[0].sections[0].depth,"projection sorted an unused part");
@@ -632,14 +647,23 @@ void check_depth_bucket_quantization() {
         authored->insert(authored->end(),{0u,1u}); // incomplete authored tail
         source->vertices=vertices;source->authored=authored;
         const hip_scene::DepthRow row{word(),word(),word(),word()};
-        hip_scene::OrderedDepthRow projection(source,row);
+        auto from=row;
+        from[3]^=0x80000000u;
+        hip_scene::OrderedDepthRow initial(source,row),pan(source,from,&initial);
+        pan.project();
+        hip_scene::OrderedDepthRow projection(source,row,&pan);
+        require(projection.project()==initial.project(),"camera pan altered exact vertex depths");
         const std::array<std::uint32_t,9> uppers{word(),0u,0x80000000u,1u,0x807fffffu,
             0x7f7fffffu,0xff7fffffu,0x7fffffffu,0xffffffffu};
         for(const auto scale:scales)for(const auto upper:uppers) {
             std::vector<std::pair<unsigned,unsigned>> sorted;
             for(unsigned i=0;i<source->triangles.size();++i) {
                 std::array<std::uint32_t,3> values;
-                for(unsigned j=0;j<3;++j)values[j]=hip_scene::projected_depth(row,(*vertices)[source->triangles[i][j]].local);
+                for(unsigned j=0;j<3;++j) {
+                    const auto v=std::bit_cast<hip_scene::DepthRow>((*vertices)[source->triangles[i][j]].local);
+                    values[j]=fp::mul(row[0],v[0]);
+                    for(unsigned k=1;k<4;++k)values[j]=fp::add(values[j],fp::mul(row[k],v[k]));
+                }
                 const auto minimum=*std::min_element(values.begin(),values.end(),
                     [](auto a,auto b){return fp::key(a)<fp::key(b);});
                 std::uint32_t status=0;
@@ -720,6 +744,22 @@ int main() try {
     at1_scene_lists::model_pass(cpu,entry,0);
     require(cpu.pc==done && cpu.r[29].w[0]==stack,"unloaded range did not return");
     require(draws.empty() && cameras==0,"unloaded range reached model submission");
+
+    // A background/foreground pair enters the sorted pass but has no depth
+    // keys. Preempt the very first skip after the range was normalized.
+    for(unsigned from:{0x1502a0u,0x1502b0u}) {
+        prepare();
+        slice=true;
+        cpu=start(stack,2,0,object(8));
+        auto &pass=at1_model_collection::begin(thread,stack,done,{object(8),2},0);
+        pass.ordinal=from==0x1502a0u ? 1 : 2;
+        at1_scene_lists::model_pass(cpu,from,0);
+        require(cpu.pc==(0x150304|kUnwind) && pass.ordinal==1,"depth scan restarted after its first skip");
+        cpu.budget=0;
+        at1_scene_lists::model_pass(cpu,cpu.pc&~kUnwind,0);
+        require(pass.ordinal==2 && pass.entries.empty() && pass.next_depth==1,
+                "depth scan made no progress across short slices");
+    }
 
     prepare();
     cpu=start(stack,10,38);

@@ -3,7 +3,7 @@
 #include "native_image_source_fixture.hpp"
 #include <array>
 #include <cstdio>
-#include <fstream>
+#include "../../fixtures/retail_ee_image.hpp"
 #include <string>
 #include <vector>
 
@@ -588,9 +588,8 @@ void guards() {
 }
 int main(int argc,char **argv) {
     try {
-        check(argc==2,"ELF input");std::ifstream input(argv[1],std::ios::binary);
-        std::vector<char> elf((std::istreambuf_iterator<char>(input)),{});check(elf.size()==9974324,"retail ELF size");
-        std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+        check(argc==2,"ELF input");
+        ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
         grid_cases();polygon_cases();sorted_cases();authored_depth_cases();tagged_depth_checkpoint();capture_cases();guards();
         std::printf("PASS effect mesh: %u cases, %u checks, %u source suspensions\n",samples,checks,suspensions);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}

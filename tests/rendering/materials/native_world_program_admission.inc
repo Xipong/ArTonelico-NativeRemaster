@@ -256,8 +256,48 @@ void publication_return_lifetime() {
     }
 }
 
+// A publication retains its selected resources. A separate target owns
+// the last submitted pixels against which later reuse is proved.
+std::shared_ptr<OwnedScene> single_model_scene(std::shared_ptr<const WorldInstance> node,
+        std::uint64_t layout,std::optional<std::int64_t> publish_at={}) {
+    auto scene=std::make_shared<OwnedScene>();
+    scene->device=g_device;
+    scene->continuity=layout;
+    scene->width=scene->logical_w=width;
+    scene->height=scene->logical_h=height;
+    scene->projection=1.f;
+    scene->clear={std::uint8_t(background),std::uint8_t(background>>8),
+        std::uint8_t(background>>16),std::uint8_t(background>>24)};
+    scene->actions.emplace_back(OwnedScene::World{std::move(node)});
+    if(publish_at)scene->publish_events(*publish_at);
+    return scene;
+}
+
+struct PublishedModel {
+    unsigned format;
+    std::unique_ptr<Gen> surface=make_gen(width,height,width,height);
+    ::at1::vulkan_scene::VisualTarget::Lease target;
+
+    PublishedModel(unsigned format,std::uint64_t layout):format(format),
+        target(::at1::vulkan_scene::VisualTarget::retain({layout,width,height},surface->id,
+            surface->color,surface->depth,0xffffffu)) {
+        need(bool(target),"retain model publication target");
+    }
+    Pixels record(const OwnedScene &scene,const Layer &expected,std::int64_t time=0) const {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(scene.record_at(time,encoder,*target),"record retained model publication");
+        const auto *paint=scene.paint_for(*target);
+        need(paint && paint->planes,"retained model has output-owned depth");
+        auto &depth=*paint->planes->depth_owner;
+        depth.ensure_integer(encoder,width,height,target->depth());
+        auto pixels=read(encoder,target->color(),target->depth(),width,height,depth.integer);
+        oracle(pixels,std::span(&expected,1),format,"retained model publication pixels",1,0,true);
+        scene.recording_submitted(*target);
+        return pixels;
+    }
+};
+
 void retained_model_reuse() {
-    namespace visual=at1::vulkan_scene;
     struct Animation final : scene_source::WorldAnimation {
         bool sample(std::int64_t time,unsigned,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
             world=normal=identity;
@@ -271,64 +311,38 @@ void retained_model_reuse() {
         auto item=modeled(leaf,format,0x50524730);
         item.source.source.kind=scene_source::actor_strip;
         if(animated)item.source.animation=std::make_shared<Animation>();
-        auto make_scene=[&](const std::shared_ptr<const WorldInstance> &node) {
-            auto scene=std::make_shared<OwnedScene>();
-            scene->device=g_device;scene->continuity=0x50524730;
-            scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
-            scene->projection=1.f;
-            scene->clear={std::uint8_t(background),std::uint8_t(background>>8),
-                std::uint8_t(background>>16),std::uint8_t(background>>24)};
-            scene->actions.emplace_back(OwnedScene::World{node});
-            return scene;
-        };
+        constexpr auto layout=0x50524730;
         const auto first=queue(item);
-        auto older=make_scene(first);
+        auto older=single_model_scene(first,layout);
         submit(encode(true,background,false));
-        const auto surface=make_gen(width,height,width,height);
-        const auto target=visual::VisualTarget::retain({0x50524730,width,height},surface->id,
-            surface->color,surface->depth,0xffffffu);
-        const auto record=[&](const OwnedScene &scene,std::int64_t time,const Layer &expected) {
-            const auto encoder=at1VkBeginEncoding(g_device);
-            need(scene.record_at(time,encoder,*target),"record retained model publication");
-            const auto *paint=scene.paint_for(*target);
-            need(paint && paint->planes,"retained model has output-owned depth");
-            auto &depth=*paint->planes->depth_owner;
-            depth.ensure_integer(encoder,width,height,target->depth());
-            auto pixels=read(encoder,target->color(),target->depth(),width,height,depth.integer);
-            oracle(pixels,std::span(&expected,1),format,"retained model publication pixels");
-            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
-                need(pixels.exact[y*width+x]==unsigned(reference_pixel(std::span(&expected,1),format,x+.5f,y+.5f).z),
-                     "retained model publication keeps exact raw depth");
-            scene.recording_submitted(*target);
-            return pixels;
-        };
-        const auto original=record(*older,0,leaf);
+        const PublishedModel output(format,layout);
+        const auto original=output.record(*older,leaf);
         ++item.source.frame;++item.source.source.camera.sample;
         const auto second=queue(item);
-        auto newer=make_scene(second);
+        auto newer=single_model_scene(second,layout);
         need(first!=second,"retained old pixels require an independent source publication");
         submit(encode(true,background,false));
-        need(newer->reuse_recording(*older,*target,0).has_value(),
+        need(newer->reuse_recording(*older,*output.target,0).has_value(),
              "identical model result reuses an older publication's image");
-        need(record(*newer,0,leaf)==original,"reused model proof agrees with a fresh complete recording");
+        need(output.record(*newer,leaf)==original,"reused model proof agrees with a fresh complete recording");
 
         // Numerical equality is checked after resource equality. Moving the
         // sampled pose or changing model coefficients still
         // invalidates pixels even when source time and identities agree.
         auto moved=leaf;moved.x+=animated ? 5.f : 7.f;
         if(animated) {
-            need(!newer->reuse_recording(*newer,*target,1),"animated model movement rejects old pixels");
-            record(*newer,1,moved);
+            need(!newer->reuse_recording(*newer,*output.target,1),"animated model movement rejects old pixels");
+            output.record(*newer,moved,1);
         } else {
             item.source.program=model(7.f);
             ++item.source.frame;++item.source.source.camera.sample;
-            auto changed=make_scene(queue(item));
+            auto changed=single_model_scene(queue(item),layout);
             submit(encode(true,background,false));
-            need(!changed->reuse_recording(*newer,*target,0),"same-time model coefficient replacement rejects old pixels");
-            record(*changed,0,moved);
+            need(!changed->reuse_recording(*newer,*output.target,0),"same-time model coefficient replacement rejects old pixels");
+            output.record(*changed,moved);
         }
-        need(!older->reuse_recording(*newer,*target,0),"older publication cannot reuse a later moved result");
-        need(record(*older,0,leaf)==original,"delayed original model restores exact color and depth");
+        need(!older->reuse_recording(*newer,*output.target,0),"older publication cannot reuse a later moved result");
+        need(output.record(*older,leaf)==original,"delayed original model restores exact color and depth");
         std::printf("World publication reuse: format=%u animated=%u equal=hit changed=reject old_new_old=exact\n",
                     format,unsigned(animated));
     }
@@ -415,10 +429,7 @@ void observed_model_prefix() {
             read_battle_indirect(encoder,indirect,work);
             const auto pixels=read(at1VkBeginEncoding(g_device),target->color(),target->depth(),width,height,depth.integer);
             scene->recording_submitted(*target);
-            oracle(pixels,expected,PSMCT32,"observed model prefix retains color and depth");
-            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
-                need(pixels.exact[y*width+x]==unsigned(reference_pixel(expected,PSMCT32,x+.5f,y+.5f).z),
-                     "observed model prefix retains exact raw depth");
+            oracle(pixels,expected,PSMCT32,"observed model prefix retains color and both depth planes",1,0,true);
             return std::tuple{pixels,world_raster_draws-before,work};
         };
         const auto cold=record(100,0.f);

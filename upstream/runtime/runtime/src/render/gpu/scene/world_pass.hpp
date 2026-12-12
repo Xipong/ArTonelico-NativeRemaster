@@ -1180,14 +1180,14 @@ public:
     }
     bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
                             At1VkDescriptorSet targets,
-                            const WorldPaint &run,bool roster=false,bool writes_depth=true) {
-        if (roster && run.literal) {
+                            const WorldPaint &run,bool writes_depth=true) {
+        if (run.literal) {
             auto prepared=run;
             prepared.indirect=false;prepared.native=true;prepared.vertices=nullptr;
             prepared.count=static_cast<unsigned>(run.literal.rows->vertices.size());
             return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},prepared);
         }
-        if (roster && run.indirect) {
+        if (run.indirect) {
             return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},run);
         }
         if (g_gpu.map_ordered_local) {
@@ -1234,7 +1234,6 @@ public:
         commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
         commands_.binding(1,run.camera,&run.camera_offset);
         commands_.vertices(0,run.vertices);
-        if (roster) commands_.vertices(1,world_single_pose_roster.get());
         commands_.scissor(run.scissor.data());
         commands_.draw(run.count,run.first);
         ++draw_count;

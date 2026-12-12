@@ -1675,25 +1675,16 @@ void state(ps2::state::Stream &s) {
     if (s.loading()) renew_machine_incarnation();
     s.map(g_threads);
     s.map(g_semas, [&s](Semaphore &v) {
-        s.pod(v.count);
-        s.pod(v.max);
-        s.pod(v.init);
-        s.pod(v.attr);
-        s.pod(v.option);
+        s.fields(v.count, v.max, v.init, v.attr, v.option);
         s.deque(v.waiters);
     });
     index_semas();
     s.vec(g_intc_handlers);
     s.vec(g_dmac_handlers);
     s.map(g_alarms);
-    s.pod(g_current);
-    s.pod(g_next_handler);
-    s.pod(g_order);
-    s.pod(g_reschedule);
+    s.fields(g_current, g_next_handler, g_order, g_reschedule);
     s.vec(g_pending_alarms);
-    s.pod(g_osd_config);
-    s.pod(g_boot_argc);
-    s.pod(g_boot_argv);
+    s.fields(g_osd_config, g_boot_argc, g_boot_argv);
     if (s.loading()) {
         g_display_decode_commands = ipu::decode_commands();
         g_game_audio_waits = 0;

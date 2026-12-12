@@ -1,15 +1,11 @@
 """Whole-session timing retention through the actual fixed-size collection owner."""
-import os
-from pathlib import Path
-import shlex
-import subprocess
-
-ROOT = Path(__file__).resolve().parents[3]
+from native_fixture_build import NativeProgram, WARNINGS, run_native
 
 
 def test_source_stalls_survive_later_presents_and_keep_phase_identity(tmp_path):
     source = tmp_path / 'session.cpp'
     source.write_text(r'''
+#include "presentation.hpp"
 #include "ps2/at1_session_timing.hpp"
 #include <cassert>
 #include <cstring>
@@ -280,38 +276,17 @@ int main() {
     producer.join();
     consumer.join();
     assert(concurrent.snapshot(Metric::source_ready_gap).samples == 4998);
-}
-''')
-    binary = tmp_path / 'session'
-    compiler = shlex.split(os.environ.get('CXX', 'c++'))
-    subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
-                    '-I', str(ROOT / 'upstream/runtime/runtime/include'),
-                    str(source), '-o', str(binary)], check=True, timeout=30)
-    result = subprocess.run([binary], check=True, capture_output=True, text=True, timeout=10)
-    assert '[session-timing-series] metric=source-publish-gap' in result.stdout
-    assert 'phase=pipeline-compile route=window frame=2 a=17' in result.stdout
 
-
-def test_present_overlay_keeps_session_max_separate_from_recent_distribution(tmp_path):
-    source = tmp_path / 'present.cpp'
-    source.write_text(r'''
-#include "presentation.hpp"
-#include <cassert>
-using namespace std::chrono;
-int main() {
     host_presentation::Boundary boundary;
-    const host_presentation::Clock::time_point base{10s};
     boundary.completed(true, base);
     boundary.completed(true, base + 500ms);
     for (unsigned n = 1; n <= 500; ++n) boundary.completed(true, base + 500ms + n * 4ms);
-    const auto snapshot = boundary.snapshot();
-    assert(snapshot.recent_intervals == 240 && snapshot.max_ms == 4 && snapshot.p99_ms == 4);
-    assert(snapshot.session_max_ms == 500 && snapshot.intervals == 501);
+    const auto overlay = boundary.snapshot();
+    assert(overlay.recent_intervals == 240 && overlay.max_ms == 4 && overlay.p99_ms == 4);
+    assert(overlay.session_max_ms == 500 && overlay.intervals == 501);
 }
 ''')
-    binary = tmp_path / 'present'
-    compiler = shlex.split(os.environ.get('CXX', 'c++'))
-    subprocess.run([*compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
-                    '-I', str(ROOT / 'upstream/runtime/host'), '-I', str(ROOT / 'native'),
-                    str(source), '-o', str(binary)], check=True, timeout=30)
-    subprocess.run([binary], check=True, timeout=10)
+    binary = NativeProgram((source,), includes=('upstream/runtime/runtime/include', 'upstream/runtime/host', 'native'),
+                           flags=(*WARNINGS, '-pthread')).build(tmp_path / 'session')
+    run_native(binary, timeout=10, expect=('[session-timing-series] metric=source-publish-gap',
+                                           'phase=pipeline-compile route=window frame=2 a=17'))

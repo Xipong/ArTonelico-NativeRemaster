@@ -63,18 +63,17 @@ inline std::optional<Plan> take_plan(StockAnchor anchor,Canonical original,float
         original.tip_offset!=local_tip(anchor,original.smoothing_x) ||
         original.tip.left!=original.raster_x+original.tip_offset ||
         original.tip.right-original.tip.left!=39 || original.tip.bottom-original.tip.top!=43) return {};
-    const auto min_x=camera::unproject_x(0,width,scale),max_x=camera::unproject_x(width,width,scale);
-    if (min_x<-(1<<20) || max_x>(1<<20))return {};
-    const int left=int(std::ceil(min_x));
-    const int right=int(std::floor(max_x));
-    const int target=position(anchor,left+16,right-16);
+    const auto view=aperture(scale);
+    if (!view)return {};
+    constexpr int body_inset=16-edge_margin; // stock anchor coordinates are 16..624
+    const int target=position(anchor,view->left+body_inset,view->right-body_inset);
     if (target==anchor.stock_x)return {};
     const int body_dx=std::clamp(target+original.descriptor_dx-original.raster_x,
-        left+edge_margin-original.rigid.left,right-edge_margin-original.rigid.right);
+        view->left-original.rigid.left,view->right-original.rigid.right);
     const int tip_dx=body_dx+local_tip(anchor,original.raster_x+body_dx-original.descriptor_dx)-original.tip_offset;
     const auto rigid=translated(original.rigid,body_dx);
     const auto tip=translated(original.tip,tip_dx);
-    if (!body_dx || !inside(tip,left+edge_margin,right-edge_margin))return {};
+    if (!body_dx || !inside(tip,view->left,view->right))return {};
     return Plan{rigid,tip,body_dx,tip_dx};
 }
 

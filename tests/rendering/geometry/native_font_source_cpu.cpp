@@ -3,7 +3,7 @@
 #include "at1_font_source.hpp"
 #include "ps2/generated.hpp"
 #include <bit>
-#include <fstream>
+#include "../../fixtures/retail_ee_image.hpp"
 #include <iostream>
 #include <random>
 #include <vector>
@@ -59,10 +59,7 @@ void textured(unsigned count) {
 }
 int main(int argc,char **argv){try{
     check(argc==2,"retail ELF required");
-    std::ifstream input(argv[1],std::ios::binary);
-    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
-    auto word=[&](unsigned at){std::uint32_t value{};std::memcpy(&value,elf.data()+at,4);return value;};
-    for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto at=word(28)+32*i;if(word(at)==1)std::copy_n(elf.data()+word(at+4),word(at+16),g_ram+word(at+8));}
+    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
     screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;});
     st64(at1_glyph_cache::descriptor+32,20ull<<20);
     st32(0xa7a798,0x89abcdef);

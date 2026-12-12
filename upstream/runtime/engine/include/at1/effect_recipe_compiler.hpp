@@ -2,13 +2,20 @@
 
 #include "effect_mode5_recipe.hpp"
 #include "effect_plain_recipe.hpp"
+#include <type_traits>
 
 namespace at1::effect_recipe {
 
 namespace detail {
-inline std::optional<model::SurfaceDraw> projected_wave(const LayerWave &wave, bool half,
+template<class Wave>
+inline std::optional<model::SurfaceDraw> projected_wave(const Wave &wave, bool half,
         const Source &source, model::SurfaceId surface) {
     const auto &a=wave.actor;
+    constexpr bool mode5=std::is_same_v<Wave,VerticalWave>;
+    // Mode 5 doubles its leading alpha. Do not lose over-unity values
+    // through the standard surface material's alpha clamp.
+    if constexpr (mode5)
+        if (a.material.rgba[3]>128 || !std::isfinite(a.sx) || !std::isfinite(a.sy)) return {};
     // 0x17bb2c/0x17bf44. Keep the original axis, strip count and integer UV
     // phase. Host sine replaces the retail libm only; EE multiplication,
     // division, quantization and the normal source projector are retained.
@@ -25,12 +32,12 @@ inline std::optional<model::SurfaceDraw> projected_wave(const LayerWave &wave, b
     draw.source=surface;
     draw.scissor=source.scissor;
     const bool horizontal=wave.axis==effect_wave::Axis::horizontal_bands;
-    if ((horizontal ? h : w)<=0) return draw;
+    if (!mode5 && (horizontal ? h : w)<=0) return draw;
     const auto material=a.material.resolve();
     if (!material) return {};
     draw.material=*material;
     if (w<=0 || h<=0 || w>4096 || h>4096) return {};
-    const auto transform=surface_source(source,a.flags);
+    const auto transform=surface_source(source,a);
     if (!transform) return {};
     const int width=half ? w*2 : w, height=half ? h*2 : h;
     const int count=horizontal ? height : width;
@@ -46,60 +53,13 @@ inline std::optional<model::SurfaceDraw> projected_wave(const LayerWave &wave, b
         wave.amplitude,a.x,a.y,a.z,a.sx,a.sy,true};
     draw.resident.emplace(model::SurfaceDraw::Source{});
     draw.resident->transform=*transform;
-    draw.resident->transform.x[3]=float(a.z);
+    if constexpr (mode5) {
+        draw.resident->transform.x={x0+width/2.f,width/2.f,0,float(a.z)};
+        draw.resident->transform.y={y0+height/2.f,0,height/2.f,0};
+    } else draw.resident->transform.x[3]=float(a.z);
     draw.resident->box={float(x0),float(y0),float(width),float(height)};
     draw.resident->wave={std::bit_cast<float>(phase),std::bit_cast<float>(step),float(amplitude),float(count)};
     draw.resident->horizontal=horizontal;
-    return draw;
-}
-}
-
-namespace detail {
-
-inline std::optional<model::SurfaceDraw> mode5_draw(const Actor &a, const VerticalWave *wave, bool half,
-        const Source &source, model::SurfaceId surface) {
-    // Native surface materials currently cover alpha <= unity. Do not
-    // clamp a doubled mode-5 alpha. Direct HSE is compiled separately.
-    if (a.material.rgba[3]>128 ||
-        !std::isfinite(a.sx) || !std::isfinite(a.sy)) return {};
-    const auto material=a.material.resolve();
-    if (!material) return {};
-    const auto transform=surface_source(source,a.flags);
-    if (!transform) return {};
-    std::uint32_t fcr{};
-    const auto word=[](float x){return std::bit_cast<std::uint32_t>(x);};
-    const auto integer=[](std::int32_t x){return fp::cvt_s_w(std::bit_cast<std::uint32_t>(x));};
-    const auto trunc=[](std::uint32_t x){return std::bit_cast<std::int32_t>(fp::cvt_w_s(x));};
-    const auto mul=[&](auto x,auto y){return fp::ee::mul(fcr,x,y);};
-    const auto add=[&](auto x,auto y){return fp::ee::add(fcr,x,y);};
-    const auto sub=[&](auto x,auto y){return fp::ee::sub(fcr,x,y);};
-    constexpr int extent=256;
-    const int w=trunc(mul(integer(extent),word(a.sx))), h=trunc(mul(integer(extent),word(a.sy)));
-    if (w<=0 || w>4096 || h<=0 || h>4096) return {};
-    const int width=half ? w*2 : w, height=half ? h*2 : h;
-    const int x0=(wave ? 0 : a.x)-width/2;
-    const int y0=half ? (wave ? 0 : a.y)-height/2 :
-        trunc(add(integer((wave ? 0 : a.y)-h/2-96),mul(integer(96),sub(word(1.f),word(a.sy)))));
-    model::SurfaceDraw draw;
-    draw.source=surface;
-    draw.scissor=source.scissor;
-    draw.material=*material;
-    draw.resident.emplace(model::SurfaceDraw::Source{});
-    draw.resident->transform=*transform;
-    auto &instance=draw.resident->transform;
-    instance.x={x0+width/2.f,width/2.f,0,float(a.z)};
-    instance.y={y0+height/2.f,0,height/2.f,0};
-    if (!wave) return draw;
-    const int half_period=trunc(mul(integer(wave->half_period),word(a.sx)));
-    if (half_period<=0) return {};
-    const int amplitude=trunc(mul(integer(wave->amplitude),word(a.sy)));
-    constexpr auto pi=3.141592025756836f, degrees=0.017453288659453392f;
-    const auto phase=mul(integer(wave->phase),word(degrees));
-    const auto step=fp::ee::div(fcr,word(pi),integer(half_period));
-    draw.wave=model::SurfaceDraw::Wave{effect_wave::Axis::vertical_bands,wave->phase,wave->half_period,
-        wave->amplitude,a.x,a.y,a.z,a.sx,a.sy,true};
-    draw.resident->box={float(x0),float(y0),float(width),float(height)};
-    draw.resident->wave={std::bit_cast<float>(phase),std::bit_cast<float>(step),float(amplitude),float(width)};
     return draw;
 }
 }
@@ -160,8 +120,9 @@ public:
                     continue;
                 }
                 const auto *wave=std::get_if<VerticalWave>(&entry);
-                const auto &actor=wave ? wave->actor : std::get<Actor>(entry);
-                auto draw=detail::mode5_draw(actor,wave,half,cursor,*surface);
+                auto draw=wave ? detail::projected_wave(*wave,half,cursor,*surface) :
+                    detail::projected_plain({std::get<Actor>(entry)},half,cursor,*surface,
+                        model::Material::Coverage::alpha);
                 if (!draw) return {};
                 compiler.group_.passes.emplace_back(std::move(*draw));
             }
@@ -187,22 +148,7 @@ private:
         painted_surface_=id;
         group_.surfaces.push_back({{1920*16,1920*16,256,256}});
         group_.passes.emplace_back(model::Clear{id,{}});
-        if (actor.animation<0) return id;
-        const auto material=actor.material.resolve();
-        if (actor.cel<0 || !material || !source_.pose || !source_.image) return {};
-        auto pose=source_.pose(source_.resources,actor);
-        if (!pose) return {};
-        for (const auto &part:pose->parts) {
-            if (std::ranges::find(group_.images,part.image,&model::Image::ordinal)!=group_.images.end()) continue;
-            auto image=source_.image(source_.resources,part.image);
-            if (!image || image->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height) return {};
-            group_.images.push_back({part.image,std::move(image)});
-        }
-        const auto origin=detail::bit(actor.flags,4) ? hse_geometry::Origin{actor.x,actor.y} :
-                                                       hse_geometry::origin_2d(actor.x,actor.y);
-        group_.passes.emplace_back(model::HseDraw{id,std::move(pose),
-            {origin,actor.sx,actor.sy,actor.rotation,detail::bit(actor.flags,1),detail::bit(actor.flags,2)},
-            actor.z,*material,actor.color_mask,{}});
+        if (!detail::append_hse(group_,actor,source_,id,model::Material::Coverage::alpha)) return {};
         return id;
     }
 

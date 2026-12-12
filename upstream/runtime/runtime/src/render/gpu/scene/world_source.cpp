@@ -1,5 +1,6 @@
 // Resident world resources and ordered source geometry intake.
 #include "source.hpp"
+#include <cmath>
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -122,8 +123,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     if(object.space==scene_source::WorldSpace::particle) {
         state.billboard[0]=pose.particle.extent_rotation;
         state.billboard[1]=pose.particle.translation;
-        constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-        state.particle_camera={pose.particle.camera_transform==identity ? camera.view :
+        state.particle_camera={pose.particle.camera_transform==live::world_chart_identity ? camera.view :
             world_matrix_product(camera.view,pose.particle.camera_transform),camera.projection};
     }
     state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
@@ -159,8 +159,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     }
     if (sample.author.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
         !object.program && !pose.floor_plane_count) {
-        constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-        if (mesh.unit_w && mesh.finite_depth_positions && std::memcmp(&state.model,&identity,sizeof identity)==0)
+        if (mesh.unit_w && mesh.finite_depth_positions && std::memcmp(&state.model,&live::world_chart_identity,sizeof state.model)==0)
             state.xy_kind[2]+=8.f;
         if (mesh.uniform_rgba) {
             state.xy_kind[2]+=16.f;
@@ -232,12 +231,19 @@ live::WorldFloorClip &world_floor_clip(const live::WorldMesh &mesh,const live::W
         for(unsigned j=0;j<count;++j) {
             const auto &b=polygon[j];
             const auto db=distance(b);
-            if((da<0.f)!=(db<0.f) && used<next.size()) {
-                const auto t=std::clamp(da/(da-db),0.f,1.f);
+            // The plane owns its exact endpoints. Interpolate only strict
+            // crossings, always from the inside endpoint: adjacent fans
+            // traverse a shared edge in opposite directions, but must snap
+            // the same position and texture coordinates after clipping.
+            const bool entering=da<0.f && db>0.f;
+            if((entering || (da>0.f && db<0.f)) && used<next.size()) {
+                const auto &inside=entering ? b : a;
+                const auto &outside=entering ? a : b;
+                const auto t=entering ? db/(db-da) : da/(da-db);
                 auto &out=next[used++];
                 for(unsigned channel=0;channel<4;++channel) {
-                    out.position[channel]=a.position[channel]+(b.position[channel]-a.position[channel])*t;
-                    out.stq[channel]=a.stq[channel]+(b.stq[channel]-a.stq[channel])*t;
+                    out.position[channel]=std::lerp(inside.position[channel],outside.position[channel],t);
+                    out.stq[channel]=std::lerp(inside.stq[channel],outside.stq[channel],t);
                 }
             }
             if(db>=0.f && used<next.size()) next[used++]=b;
@@ -271,8 +277,7 @@ std::optional<live::WorldUniform> project_panorama(const live::WorldDrawParamete
     basis[3]=world_matrix_vector(camera.view,basis[3]);
     const auto chart=world_matrix_product(camera.projection,basis);
     live::WorldUniform packed=state;
-    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    const bool transformed=state.model!=identity;
+    const bool transformed=state.model!=live::world_chart_identity;
     for(unsigned i=0;i<4;++i) {
         auto local=draw.geometry->vertex(i).local;
         if(transformed)local=world_matrix_vector(state.model,local);
@@ -341,7 +346,6 @@ live::WorldUniform pack_world_particle_parameters(const live::WorldDrawParameter
 const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera,
         const live::WorldUniform &pose,bool share_charts) {
     using namespace live;
-    const WorldCameraUniform state{camera.view,camera.projection};
     const auto kind=unsigned(pose.xy_kind[2]);
     // Share at most two projected billboard bases per camera: canonical
     // axes and the camera's own axes. Arbitrary per-instance rotations use
@@ -350,8 +354,9 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
         !pose.parameters[2] && !pose.floor_info[1] &&
         !std::memcmp(pose.billboard.data(),camera.axes.data(),sizeof(camera.axes));
     const auto matches=[&](const WorldCameraLease &lease) {
-        return lease.group && lease.state==state && lease.share_charts==share_charts &&
-            lease.alternate_axes==alternate &&
+        return lease.group && lease.share_charts==share_charts && lease.alternate_axes==alternate &&
+            !std::memcmp(&lease.state.view,&camera.view,sizeof(camera.view)) &&
+            !std::memcmp(&lease.state.projection,&camera.projection,sizeof(camera.projection)) &&
             (!alternate || !std::memcmp(&lease.axes,&camera.axes,sizeof(camera.axes)));
     };
     if (const auto &recent=world_camera_leases[last_world_camera]; matches(recent))
@@ -360,6 +365,7 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
         const auto &lease=world_camera_leases[i];
         if(matches(lease)) { last_world_camera=i; return &lease; }
     }
+    const WorldCameraUniform state{camera.view,camera.projection};
     WorldRasterCameraUniform raster{state};
     if(share_charts) {
         // Match the exact shader grouping P*(V*I), including signed zero.
@@ -490,8 +496,12 @@ std::shared_ptr<const live::WorldProgram> source_world_program(const scene_sourc
        (!eye || !std::memcmp(&recent.eye,&camera.eye,sizeof(camera.eye)))) {
         if(auto value=recent.value.lock())return value;
     }
-    scene_source::WorldModelSample sample{source,camera};sample.normal=normal;
-    const auto state=world_model_uniform(sample);
+    // Different models can select the same numerical view during map
+    // publication. The camera product has no resource or device ownership.
+    static SampledModelCamera model_camera;
+    scene_source::WorldModelSample sample{source,camera};
+    sample.normal=normal;
+    const auto state=world_model_uniform(sample,{},&model_camera);
     auto value=prior && prior->state==state ? prior : std::make_shared<const WorldProgram>(state);
     if(immutable) {
         recent.device=LV.ctx.device;recent.author=author;recent.identity=author.get();recent.value=value;
@@ -654,8 +664,8 @@ static std::array<std::uint32_t,kSetupWords> world_material_setup(const std::arr
 
 // Classify a pooled instance's next publication against the draw it still
 // owns. That draw keeps its leases alive, so an equal address is the same
-// immutable source. Frame, birth time and the camera's publication counter
-// reach no prepared field; CameraInputs keeps only whether a sample exists.
+// immutable source. Only particles bake view and projection into the pose.
+// Other draws read camera observations from the current execution.
 static unsigned world_publication_changes(const live::WorldInstance &node,const SceneWorldDraw &draw,
         const decltype(live::WorldInstance::mesh) &mesh,const decltype(live::WorldInstance::skin_prefix) &skin_prefix,
         const live::WorldMaterial *material,const decltype(live::WorldInstance::sampled_surface) &surface,
@@ -668,20 +678,18 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
     const auto &old=node.source;
     const auto &p=old.object,&q=draw.object;
     const auto &c=p.source.camera,&d=q.source.camera;
-    const bool camera=c.identity==d.identity && c.generation==d.generation && bool(c.sample)==bool(d.sample) &&
-        same(c.view,d.view) && same(c.projection,d.projection) && same(c.axes,d.axes) &&
-        same(c.eye,d.eye) && same(c.bias_zoom,d.bias_zoom);
+    // A replacement rigid program changes the shader constants, but the
+    // local chart depends only on program presence and skin animation.
+    const bool motion=p.program==q.program || (p.program && q.program && p.program->skin==q.program->skin);
     const bool pose=same(static_cast<const scene_source::WorldPose &>(p),static_cast<const scene_source::WorldPose &>(q)) &&
-        p.program==q.program && p.actor_opacity==q.actor_opacity && p.actor_local_revision==q.actor_local_revision &&
+        motion && p.actor_opacity==q.actor_opacity && p.actor_local_revision==q.actor_local_revision &&
         p.visual==q.visual && p.placement_visual==q.placement_visual && p.animation==q.animation &&
         p.animation_joint==q.animation_joint && p.visual_updates==q.visual_updates && p.placement_updates==q.placement_updates &&
         // The canonical mesh below already certifies all ordered vertex and
         // guard inputs; a lazy snapshot's address is not another pose input.
         p.resource==q.resource && p.space==q.space && p.panorama_edge==q.panorama_edge &&
         p.source.version==q.source.version && p.source.kind==q.source.kind && same(p.source.local,q.source.local) &&
-        // Only particles carry a camera inside the local draw uniform.
-        // Other draws bind the current camera separately at raster time.
-        (q.space!=scene_source::WorldSpace::particle || camera) &&
+        (q.space!=scene_source::WorldSpace::particle || (same(c.view,d.view) && same(c.projection,d.projection))) &&
         old.xy_offset==draw.xy_offset && node.mesh==mesh && node.skin_prefix==skin_prefix &&
         (q.panorama_edge==scene_source::PanoramaEdge::none ||
             (old.setup[2]==draw.setup[2] && old.setup[10]==draw.setup[10]));
@@ -698,7 +706,7 @@ static unsigned world_publication_changes(const live::WorldInstance &node,const 
     const bool native=node.scissor==scissor && old.room_visibility==draw.room_visibility &&
         old.room_member==draw.room_member && old.width==draw.width && old.height==draw.height;
     return (pose ? 0u : unsigned(Change::pose_inputs)) | (materials ? 0u : unsigned(Change::material_inputs)) |
-        (native ? 0u : unsigned(Change::native_inputs)) | (camera ? 0u : unsigned(Change::observation_inputs));
+        (native ? 0u : unsigned(Change::native_inputs));
 }
 
 void scene_world_draw(SceneWorldDraw draw) {
@@ -710,10 +718,11 @@ void scene_world_draw(SceneWorldDraw draw) {
     // adapting its material. Admission must not rescan every matrix here.
     assert(scene_source::valid(object));
     const auto *setup=draw.setup.data();
-    const auto instance_key=std::pair{object.lifetime,object.instance};
-    const auto previous=LV.world_states.find(instance_key);
+    const decltype(LV.world_states)::key_type instance_key{object.lifetime,object.instance};
+    const auto previous=LV.world_states.lower_bound(instance_key);
+    const bool known=previous!=LV.world_states.end() && previous->first==instance_key;
     const auto material_setup=world_material_setup(draw.setup);
-    const bool known_setup=previous!=LV.world_states.end() && previous->second.material &&
+    const bool known_setup=known && previous->second.material &&
         previous->second.material_setup==material_setup;
     const auto admission=known_setup ? previous->second.admission_look : classify(setup,decodable_of(setup));
     if (!admission.ok) throw std::runtime_error(std::string("World material: ")+admission.why);
@@ -757,7 +766,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
-    auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
+    auto &parameters=(known ? previous : LV.world_states.try_emplace(previous,instance_key))->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
         if(!parameters.material)return false;

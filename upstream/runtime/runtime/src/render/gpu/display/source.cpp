@@ -2,21 +2,8 @@
 
 namespace ps2::renderer::gpu::detail {
 
-inline const char *const kEntryPoints[2] = {"scene_draw", "scene_canvas"};
-
-std::uint64_t g_dispatches[kPipelines] = {};
-
-std::uint64_t g_submits = 0;
-
-std::uint64_t g_mip_setups = 0;
-
-std::uint64_t g_mip_shapes = 0;
-
-std::uint64_t g_filter_setups = 0;
-
-std::uint64_t g_filter_shapes = 0;
-
-struct SourceCommands g_commands;
+std::uint64_t g_submits{};
+SourceCommands g_commands;
 
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 
@@ -284,7 +271,7 @@ void flush_all() {
     plan_hd();
     record_scene_input(b,scene_input(b));
     // Retain the command frontier used by the ordered native scene and diagnostics.
-    g_commands.add(kSceneDraw);
+    ++g_commands.draws;
     reset_batch();
 }
 
@@ -423,7 +410,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &target, const at1::nativ
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0),chrome_offset,canvas.glyph_opacity,
         scene.physical_w,scene.physical_h,canvas.tint});
-    g_commands.add(kNativeUi);
+    ++g_commands.canvases;
     return true;
 }
 
@@ -747,10 +734,10 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     if (!same_material) {
         append_scene_material(b,setup,cache.mip.data(),source_image);
         if (track_texture || !b.material_evidence.empty()) b.material_evidence.push_back({request});
-        if (cache.mip[0]) ++(cache.mip_top ? g_mip_setups : g_filter_setups);
+        if (cache.mip[0]) ++(cache.mip_top ? source_recording_stats.mip_setups : source_recording_stats.filter_setups);
     }
     b.setup_serial = cache.serial;
-    if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
+    if (cache.mip[0]) ++(cache.mip_top ? source_recording_stats.mip_shapes : source_recording_stats.filter_shapes);
     mark_scene_static_material(setup,rec,count,bool(source_image.image) ||
         (band && band.grid==::at1::display_resources::RasterGrid::guest));
     rec.material=material_index;
@@ -1025,21 +1012,22 @@ void stats() {
     if (!initialized) return;
 
     g_hd.report();
-    std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
-    for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
-    std::fprintf(stderr, "\n");
+    const auto &stats = source_recording_stats;
+    std::fprintf(stderr, "[gpu] %llu submits, dispatches: scene_draw %llu scene_canvas %llu\n",
+                 static_cast<unsigned long long>(g_submits), static_cast<unsigned long long>(stats.draws),
+                 static_cast<unsigned long long>(stats.canvases));
     std::fprintf(stderr,"[source-record] logical_turns=%llu device_turns=%llu empty_encoders=%llu canvas_upload_bytes=%llu\n",
-                 static_cast<unsigned long long>(source_recording_stats.logical_turns),
-                 static_cast<unsigned long long>(source_recording_stats.device_turns),
-                 static_cast<unsigned long long>(source_recording_stats.empty_encoders),
-                 static_cast<unsigned long long>(source_recording_stats.canvas_upload_bytes));
+                 static_cast<unsigned long long>(stats.logical_turns),
+                 static_cast<unsigned long long>(stats.device_turns),
+                 static_cast<unsigned long long>(stats.empty_encoders),
+                 static_cast<unsigned long long>(stats.canvas_upload_bytes));
     std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu partial-completions=%llu\n",
                  LiveSubmissions::limit, LiveSubmissions::capture_limit,
                  static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(g_live_submissions.partial_retirements.load(std::memory_order_relaxed)));
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
-                 static_cast<unsigned long long>(g_mip_setups), static_cast<unsigned long long>(g_mip_shapes), static_cast<unsigned long long>(g_filter_setups),
-                 static_cast<unsigned long long>(g_filter_shapes));
+                 static_cast<unsigned long long>(stats.mip_setups), static_cast<unsigned long long>(stats.mip_shapes), static_cast<unsigned long long>(stats.filter_setups),
+                 static_cast<unsigned long long>(stats.filter_shapes));
 }
 
 } // namespace ps2::renderer::gpu

@@ -1,6 +1,7 @@
 """Source confirmation widget: actual draw frames and type25 packets."""
-import os,sys,subprocess,tempfile,shlex,hashlib
+import os, sys, hashlib
 from pathlib import Path
+from items_kernel_sources import run_items_kernel
 import test_items_categories as cats
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
@@ -8,7 +9,7 @@ def source_parts():
  prefix,endpoints,bodies=cats.source_parts()
  prefix+='\n#include "at1_items_confirmation.hpp"\nnamespace cf=ps2::at1_items_confirmation;cf::Bridge confirm(rp::retail_sha256);cf::Snapshot shown;\n'
  src=(Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_006F.cpp').read_text()
- assert hashlib.sha256(src.encode()).hexdigest()=='5e76b8bcfd347ef916f0d7d109cac5f134508285d05dc43959caa5068d33d58e'
+ assert hashlib.sha256(src.encode()).hexdigest()=='e5e0dabb2ae62c9243f92f32341e77663373d147fb0150df766ea18f24eb1969'
  # Geometry executes the actual widget, iterator and producer call frames.
  capture=''' {const auto record=c.r[21].w[0];for(unsigned i=0;i<8;++i)if(record==0x421260+48*(i<4?3+5*i:22+3*(i-4))) check(tabs.row(ram(),c.r[29].w[0],record),"actual category packet chain");}'''
  assert capture in bodies
@@ -19,7 +20,7 @@ def source_parts():
  bodies+=old.wrap('confirm_draw',draw)
  return prefix,endpoints,bodies
 
-def main():
+def test_items_confirmation(raw_aot):
  prefix,endpoints,bodies=source_parts()
  end='''
 int main(int argc,char**argv){try{
@@ -36,13 +37,4 @@ int main(int argc,char**argv){try{
  std::cout<<"Items confirmation actual source geometry PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'confirm.cpp';p.write_text(prefix+endpoints+bodies+end);exe=d/'confirm'
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(p),*[str(ROOT/'native'/(n+'.cpp')) for n in ('at1_items_confirmation','at1_items_categories','at1_items_pointer')],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=120)
-  subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
-
-def test_items_confirmation(raw_aot):
-    main()
-
-
-if __name__=='__main__':main()
+ run_items_kernel(prefix+endpoints+bodies+end, os.environ['AT1_ELF'], optimization='-O1', owners=(ROOT/'native/at1_items_confirmation.cpp', ROOT/'native/at1_items_categories.cpp', ROOT/'native/at1_items_pointer.cpp'))
