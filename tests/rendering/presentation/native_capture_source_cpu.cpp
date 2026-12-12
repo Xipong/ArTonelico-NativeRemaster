@@ -101,7 +101,7 @@ Cpu seed(unsigned count,bool projected,int opacity,unsigned texture_index,bool p
  st32(owner+24,4);st32(owner+28,10);st32(owner+32,512);st32(owner+36,256);st32(owner+40,display);
  st16(owner+44,texture_index==4?0x240:0);
  if(texture_index==4)(void)at1::surface_resources::create(at1_capture_source::detail::object(owner+24),
-  scene_source::world_epoch.load(),{512,256,at1::display_resources::ColorFormat::rgba5551,at1::display_resources::DepthFormat::unsigned32});
+  scene_source::world_epoch.load(),{512,256,at1::display_resources::ColorFormat::rgb8_alpha1,at1::display_resources::DepthFormat::unsigned32});
  st32(settings,count);st32(settings+4,7);st32(settings+8,texture_index);st32(settings+16,0);st32(settings+20,0);
  st32(display,kScratchpadBase);st32(display+4,kScratchpadBase);st32(display+48,0);
  st32(descriptor,0x240);st32(descriptor+4,0xffffffff);st16(descriptor+16,0);st16(descriptor+26,32);
@@ -231,6 +231,7 @@ void surface_case(unsigned width,unsigned bank){
  c=surface_seed(width,bank,true);const auto native_before=c.budget;run_surface(c,0x183100,true);
  check(events=="TMDTM" && turns.size()==2 && materials.size()==2 && draws.size()==1,"native capture changed publication order");
  const auto lease=at1_capture_source::detail::existing(owner);const auto &turn=turns[0];
+  check(lease->spec.color==at1::display_resources::ColorFormat::rgb8_alpha1,"capture must retain full native RGB");
  check(turn.resources==lease && turn.context_mask==1 && turn.viewport==at1::display_resources::Viewport{0,0,width,256},"capture target extent or owner changed");
  check(turn.initializing,"the capture owner's first clear cannot initialize its attachments");
  check(turn.clear.enabled && turn.clear.rgba==load<unsigned>(expected.data()+192) && turn.clear.depth==load<unsigned>(expected.data()+212),"capture clear differs from source");

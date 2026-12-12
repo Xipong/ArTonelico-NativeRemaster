@@ -28,14 +28,14 @@ inline display::SurfaceSpec spec(unsigned at) {
     require(ld32(at)==4 && ld32(at+4)==10,"Native capture source format changed");
     const auto width=ld32(at+8),height=ld32(at+12);
     require((width==256 || width==512) && height==256,"Native capture source extent changed");
-    return {width,height,display::ColorFormat::rgba5551,display::DepthFormat::unsigned32};
+    return {width,height,display::ColorFormat::rgb8_alpha1,display::DepthFormat::unsigned32};
 }
 inline std::uint64_t object(unsigned at) {return (std::uint64_t{0x182cb8}<<32)|address(at);}
 inline resources::Lease existing(unsigned at) {
     const auto found=resources::owners.find(object(at));
     require(found!=resources::owners.end() &&
         found->second->epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
-        found->second->spec==spec(at),"Native capture has no matching source allocation");
+        resources::matches_spec(found->second->spec,spec(at)),"Native capture has no matching source allocation");
     return found->second;
 }
 inline void material(Cpu &c,const scene_source::WorldMaterial &value) {
@@ -133,8 +133,8 @@ inline std::uint64_t texture_policy() {
     if(!std::has_single_bit(spec.width) || !std::has_single_bit(spec.height))
         throw std::runtime_error("Captured source texture extent is not a power of two");
     using Format=::at1::display_resources::ColorFormat;
-    // The capture author's 16-bit layout is encoded as format 10 in its
-    // original record. This is a source sampler field, never an address.
+    // Keep the capture author's CT16S sampler policy (TEXA/AEM) even on
+    // the RGB888 attachment; the named native surface supplies its RGB.
     const unsigned format=spec.color==Format::rgba8?0u:spec.color==Format::rgb8?1u:10u;
     return (std::uint64_t(format)<<20) |
         (std::uint64_t(std::countr_zero(spec.width))<<26) |

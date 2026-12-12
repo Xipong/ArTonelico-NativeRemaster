@@ -303,10 +303,10 @@ void sorted_effect_pixels() {
     }
     need(planes()==reference,"render-owned depth order changed RGBA, raw Z or Vulkan depth");
 }
-void offscreen_surface() {
+void offscreen_surface(bool full_rgb=false) {
     reset();
     namespace target=at1::surface_resources;
-    auto lease=target::create(0x179ba8,1,{32,16,resources::ColorFormat::rgba5551,
+    auto lease=target::create(0x179ba8,1,{32,16,full_rgb ? resources::ColorFormat::rgb8_alpha1 : resources::ColorFormat::rgba5551,
         resources::DepthFormat::unsigned32});
     const target::Turn turn{lease,3,{0,0,32,16},{true,0,0},true,false};
     ps2::renderer::render_surface(turn);
@@ -314,7 +314,7 @@ void offscreen_surface() {
     ps2::screen_source::Draw fill;
     fill.count=2;fill.material.contexts[0].fields=source::WorldMaterialContext::test;
     fill.material.contexts[0].test_value=0x30000;
-    constexpr U color=0x80785028u;
+    const U color=full_rgb ? 0x807b552fu : 0x80785028u;
     for(auto &v:fill.vertices){v.rgba=color;v.q=1.f;}
     fill.vertices[0].x=(2048-16)*16;fill.vertices[0].y=(2048-8)*16;
     fill.vertices[1].x=(2048+16)*16;fill.vertices[1].y=(2048+8)*16;
@@ -389,7 +389,7 @@ void offscreen_surface() {
     // changes the resulting rings.
     auto other=target::create(0x179ba9,1,lease->spec);
     ps2::renderer::render_surface({other,3,turn.viewport,turn.clear,true,false});
-    constexpr U other_color=0x8038a0d8u;
+    const U other_color=full_rgb ? 0x803da3dfu : 0x8038a0d8u;
     for(auto &v:fill.vertices)v.rgba=other_color;
     ps2::renderer::render_screen(fill);
     ps2::renderer::g_state=material;
@@ -486,7 +486,7 @@ void offscreen_surface() {
     partial.texture=composite.texture;partial.lease=lease;
     strip::save(7,std::move(partial));
     ps2::renderer::render_surface(turn);
-    constexpr U second=0x8030b868u;
+    const U second=full_rgb ? 0x8035bf6du : 0x8030b868u;
     for(auto &v:fill.vertices)v.rgba=second;
     ps2::renderer::render_screen(fill);
     target::retire(lease->object);
@@ -762,7 +762,7 @@ int main(int argc,char **argv) {
         else need(init(nullptr),"headless native GPU initialization failed");
         if(name=="queued-ui")queued_ui_sampling();
         else if(name=="sorted-effect")sorted_effect_pixels();
-        else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
+        else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen"){offscreen_surface();offscreen_surface(true);}else if(name=="formats")formats();else if(name=="palettes")palettes();
         else if(name=="lifetime")lifetime();else if(name=="palette-lifetime")palette_lifetime();
         else if(name=="surfaces")surface_materials();
         else if(name=="pabe")pabe_material_pixels();

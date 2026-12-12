@@ -28,12 +28,12 @@ inline display::SurfaceSpec spec(const Cpu &c) {
     require(gp>=26614 && gp<=kRamSize,"Native effect dimensions exceed RAM");
     const auto width=std::int16_t(ld16(gp-26614)),height=std::int16_t(ld16(gp-26612));
     require(width>0 && height>0 && width<=2048 && height<=2048,"Native effect dimensions are invalid");
-    return {unsigned(width),unsigned(height),display::ColorFormat::rgba5551,display::DepthFormat::unsigned32};
+    return {unsigned(width),unsigned(height),display::ColorFormat::rgb8_alpha1,display::DepthFormat::unsigned32};
 }
 inline resources::Lease existing(const Cpu &c,unsigned frame) {
     const auto found=resources::owners.find(object(frame));
     const auto epoch=scene_source::world_epoch.load(std::memory_order_acquire);
-    require(found!=resources::owners.end() && found->second->epoch==epoch && found->second->spec==spec(c),
+    require(found!=resources::owners.end() && found->second->epoch==epoch && resources::matches_spec(found->second->spec,spec(c)),
         "Native effect surface has no preceding source clear");
     return found->second;
 }

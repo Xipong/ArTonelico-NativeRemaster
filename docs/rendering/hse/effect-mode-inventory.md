@@ -94,7 +94,7 @@ Init и Update — адреса входа внутри switch.
 
 ## Поверхности и сохранения
 
-at1_effect_surface_source владеет clear/restore для 0x1799B0, 0x179EA0, 0x17A990 и 0x17ABD8. Четыре leaf используют конкретную аренду и sampling policy. Effect clear работает с RGBA5551/Z32 и сохраняет глубину при запрете записи. Display restore действует в context 0, восстанавливает test/dither/origin/scissor и оставляет текущий Present. Приватные attachments группы удерживаются до последнего потребителя.
+at1_effect_surface_source владеет clear/restore для 0x1799B0, 0x179EA0, 0x17A990 и 0x17ABD8. Четыре leaf используют конкретную аренду и sampling policy. Новые effect clear и capture surfaces используют RGB888 с исходным однобитным alpha / Z32. Clear и растеризация сохраняют младшие RGB-биты, а TEXA/AEM, старшие биты FBMSK и запись глубины остаются авторскими. Сохранённые packed surfaces могут завершить активный вызов в старом формате. Display restore действует в context 0, восстанавливает test/dither/origin/scissor и оставляет текущий Present. Приватные attachments группы удерживаются до последнего потребителя.
 
 При checkpoint очередь сохраняет уже полученные пиксели. Снимок хранит состояние гостевого потока и поверхностей. Публикация сбрасывает временное право на замену группы. После загрузки HSE продолжает обработку обычным путём. Resize сохраняет восстановленные пиксели.
 

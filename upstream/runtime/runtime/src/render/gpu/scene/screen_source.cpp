@@ -89,8 +89,9 @@ static Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::ui
     if(!saved_colors.empty())admit_saved_color(resource);
     const auto matches=[&](std::uint32_t psm,Gen *g) {
         const auto texture_psm=s[SceneRasterState::texture_psm];
-        // CT16/CT16S differ in guest storage layout. A named native
-        // attachment already contains decoded RGBA5551 samples.
+        psm&=~kNativeFullRgb;
+        // CT16/CT16S differ in guest storage layout, not the named
+        // attachment's sampler policy or native RGB precision.
         const bool rgba5551=(psm==PSMCT16 || psm==PSMCT16S) &&
             (texture_psm==PSMCT16 || texture_psm==PSMCT16S);
         const bool format=psm==texture_psm || rgba5551 ||
@@ -644,6 +645,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         else if(owned_image)LV.material_sources.back()=owned_image;
         auto *w = LV.setups.data() + std::size_t(si) * kHwSetup;
         std::copy_n(s,kSceneRasterWords,w);
+        w[SceneRasterState::full_rgb_target]=bool(SC.target().gen->surface_layout.color_format&kNativeFullRgb);
         w[raster_word::depth]=r.depth;
         w[raster_word::sloped_depth]=l.sloped_depth;
         w[raster_word::projection]=authored_viewport ? 0u : scene_x_projection(SC.chart().x_scale);
