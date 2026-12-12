@@ -456,6 +456,36 @@ void indirect_pixels(bool counted) {
     run(true);
     run(false,true);
 
+    // Four-corner, world-space Field fans already have exact raster clipping.
+    // Repeated ranges exercise instancing; a hidden copy must not leak RGB
+    // or depth, and a nearer layer must still cover the earlier one.
+    initialize(PSMCT24);
+    g_gpu.world_indirect_count=counted;
+    {
+        Layer tile;tile.x=3;tile.y=4;tile.w=20;tile.h=20;tile.z=100;
+        tile.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5104ull;
+        tile.texels.fill(0x40735129u);tile.blend=Blend::over;
+        auto fan=recipe(tile,PSMCT24,14);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*fan.source.geometry);
+        mesh->count=4;mesh->topology=scene_source::WorldTopology::fan;
+        mesh->vertices[3]=mesh->vertices[2];mesh->vertices[2]=mesh->vertices[4];
+        fan.source.geometry=mesh;
+        std::vector<Layer> expected;
+        for(float x:{0.f,offscreen_x,7.f,-10.f}) {
+            ++fan.source.instance;
+            fan.source.model[3]={x,0,float(expected.size()*5),1};
+            expected.push_back(translated(tile,fan.source.model[3]));
+            queue(fan);
+        }
+        world_visibility_dispatches=0;
+        measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        oracle(read_exact_planes(encoder,*SC.target().gen),expected,PSMCT24,
+            "standalone Field fans preserve ordered pixels and both depth planes",3,0,true);
+        need(!world_visibility_dispatches,"standalone Field fans do not need visibility compute");
+    }
+
     // Independent visibility classes share one ordered output. A fixed
     // homogeneous mesh must not enter compute just because an adjacent
     // affine mesh needs visibility. Overlap makes any reordering observable.

@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <mutex>
+#include <vector>
 #include <type_traits>
 #include <utility>
 #include <stdexcept>
@@ -98,6 +100,50 @@ public:
     std::uint64_t pending_pictures() const noexcept {
         return pictures_.load(std::memory_order_acquire) - consumed_pictures_;
     }
+    // Absolute journal ordinals are independent of frame tokens (load/repeat).
+    std::uint64_t next_picture() const noexcept { return sealed_pictures_+1; } // producer
+    // A synchronous reader can arrive before the next seal, including while
+    // WSI is stopped. It must wake and run independently of visual demand.
+    bool observation_pending() const noexcept {
+        return observation_.load(std::memory_order_acquire)>read_;
+    }
+    // A turn is mutable only on EE until publication. A real observer or a
+    // selected scene owns its exact data through the last graphics retry.
+    struct Revision {
+        enum Phase { open, reading, retiring, compact };
+        std::atomic<Phase> phase{open};
+        // Also report overwrites of a selected writer. Only its reader knows
+        // whether that writer is still entirely behind the scanout boundary.
+        std::atomic<std::uint64_t> replaced_at{UINT64_MAX};
+        std::uint64_t ordinal{};
+        virtual ~Revision()=default;
+        virtual void release_visuals()=0;
+        Phase acquire() noexcept {
+            Phase expected=open;
+            if(phase.compare_exchange_strong(expected,reading,std::memory_order_acquire))return reading;
+            return expected;
+        }
+    };
+    void use_live_scene() noexcept {live_=true;} // before starting either owner
+    bool live_scene() const noexcept {return live_;}
+    void observe_scene() noexcept { banks_={};writing_=nullptr; }
+    Revision *writing_scene() noexcept {return writing_;}
+    void write_scene(std::uint64_t lifetime,unsigned bank,std::shared_ptr<Revision> revision) {
+        if(lifetime!=lifetime_ || !revision)observe_scene();
+        lifetime_=lifetime;
+        if(!revision)return;
+        auto &previous=banks_.at(bank);
+        if(previous)replaced_.push_back(std::move(previous));
+        revision->ordinal=next_picture();
+        writing_=revision.get();
+        previous=std::move(revision);
+    }
+    // Serialize only the choice of frontier with the producer's swap.
+    // No draw, material decoding or resource destruction runs under the lock.
+    std::uint64_t pin_latest() {
+        std::lock_guard lock(selection_);
+        return pinned_=pictures_.load(std::memory_order_acquire);
+    }
     // Producer only. Includes held messages that the consumer cannot see yet.
     std::uint64_t producer_position() const noexcept { return producer_position_; }
     // The game clock closes the current work prefix. Every subsequent operation
@@ -123,6 +169,17 @@ public:
     void seal(std::unique_ptr<Picture> picture);
     Picture *front_picture() const noexcept {
         return serving_picture_;
+    }
+    // Consumer only. A selected color can precede its independent writer
+    // suffix. Keep the work cursor unchanged through all retries of the seal.
+    template<class Independent>
+    void select_before_writer(Header &header,std::uint64_t through,Independent independent) {
+        if(through!=consumed_pictures_+1 || through>pictures_.load(std::memory_order_acquire))return;
+        auto *next=source_history_.consumer_at(consumed_pictures_).get();
+        if(next->clock.revision==clock_seen_ && independent(*next,next->after_work)) {
+            serving_picture_=next;
+            header=next->header;
+        }
     }
     void post(Header message);
     // Reserve the ordered marker for a producer-owned run. Its payload can
@@ -235,6 +292,13 @@ private:
     Operand prepared_;
     std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
     bool holding_ = false;
+    bool live_{};
+    std::mutex selection_;
+    std::uint64_t pinned_{},lifetime_{};
+    Revision *writing_{};
+    std::vector<std::shared_ptr<Revision>> replaced_;
+    std::array<std::shared_ptr<Revision>,2> banks_;
+    std::atomic<std::uint64_t> observation_{};
     // the consumer's own line: where it reads next, the head it last read
     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
     std::uint64_t clock_seen_ = 0, consumed_pictures_ = 0, consumer_position_ = 0;

@@ -35,6 +35,7 @@ static void init_for_window(const WindowTarget *target) {
 }
 
 static void soft_reset() {
+    state_only=false;
     g_state={};
     g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
@@ -108,7 +109,7 @@ void profile_frame_boundary(std::uint64_t first,std::uint64_t frame) {
 }
 
 static Rendered consume_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
-                                double budget_ms,unsigned source_limit) {
+                                double budget_ms,SceneRequest request) {
     queue::role() = queue::Role::Render;
     if(gpu_on())gpu::service_capture_readbacks();
     // A diagnostic selected the exact retained source. Yield to the host's
@@ -126,13 +127,22 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
     const bool hitch_history_on = hitch_history::enabled();
-    unsigned published=0;
+    // A request owns one immutable frontier across all budget and GPU retries.
+    // Earlier publications are state transitions, not pictures to prepare.
+    const auto intermediate=[&] { return queue::render().consumed_pictures()+1<request.through; };
     for (std::uint32_t n = 1; queue::render().peek(h); ++n) {
+        // With no drawable, release superseded state up to the two live
+        // banks. An unsealed synchronous reader stops at its own command.
+        if(request.maintenance && (request.through ?
+            queue::render().consumed_pictures()+2>=request.through : !queue::render().observation_pending()))
+            return Rendered::idle;
         // One native item can consume the entire host slice. Check between
         // every complete FIFO message so the single display deadline stays
         // independent of source publication frequency.
         const auto now = n == 1 ? start : std::chrono::steady_clock::now();
         if (n > 1 && now>=deadline) return Rendered::busy;
+        if(h.type==queue::kWorldScene && request.through && surface && !request.maintenance)
+            select_scanout(h,request.through);
         bool presented = false;
         auto delivery=Delivery::delivered;
         auto source_progress=gpu::SourceProgress::complete;
@@ -163,7 +173,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             consume_screen_primitive(h);
             break;
         case queue::kWorldScene:
-            delivery=consume_world_geometry(h,deadline);
+            delivery=consume_world_geometry(h,deadline,request.through);
             break;
         case queue::kRestoreDisplay:
             apply_native_surface({{},h.arg0,{},{},false,true});
@@ -196,10 +206,12 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             g_render_frame=h.arg0;
             if(gpu_on())source_progress=gpu::flush_until(deadline,queue::render().vblank_intervals());
             break;
-        case queue::kPresent:
-            source_progress=consume_picture(h,surface,on_present,deadline);
+        case queue::kPresent: {
+            const bool advance=intermediate();
+            source_progress=consume_picture(h,surface,on_present,deadline,advance);
             presented=source_progress==gpu::SourceProgress::complete;
             break;
+        }
         case queue::kState:
             serve_state(); break;
         case queue::kProfileBoundary: {
@@ -271,14 +283,8 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             }
         }
         if (presented) {
-            // consume_picture already popped the seal and delivered its
-            // callback. Recovery can continue across a few seals inside
-            // this *same* wall-time budget, never skipping a capture/ACK
-            // boundary or popping the following message twice.
-            if (++published>=source_limit ||
-                (gpu_on() && gpu::capture_source_pending()))
-                return Rendered::presented;
-            continue;
+            if(queue::render().consumed_pictures()<request.through)continue;
+            return Rendered::presented;
         }
         switch(source_progress) {
         case gpu::SourceProgress::waiting_gpu: return Rendered::waiting_gpu;
@@ -290,12 +296,12 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         if (delivery==Delivery::partial) return Rendered::busy;
         queue::render().pop();
     }
-    return published ? Rendered::presented : Rendered::idle;
+    return Rendered::idle;
 }
 
 Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
-                        double budget_ms,unsigned source_limit) {
-    const auto result=consume_pending(surface,on_present,budget_ms,source_limit);
+                        double budget_ms,SceneRequest request) {
+    const auto result=consume_pending(surface,on_present,budget_ms,request);
     reported_primitives.store(g_primitives,std::memory_order_relaxed);
     return result;
 }
@@ -325,20 +331,29 @@ bool attach_window(const WindowTarget &target) {
     return renderer::gpu::attach_surface(target);
 }
 
-void start_render_thread() {
+std::uint64_t pin_latest_scene() {return renderer::queue::render().pin_latest();}
+
+void start_render_thread(bool live_scene) {
     using namespace renderer::source;
     reported_primitives.store(g_primitives,std::memory_order_relaxed);
     start_ui_storage(); // start storage ownership before the first EE publication
     renderer::queue::render().start(4096, true);
+    if(live_scene)renderer::queue::render().use_live_scene();
 }
 
 SourceQueueProgress source_queue_progress() noexcept {
     const auto &ring=renderer::queue::render();
-    return {ring.pending_pictures(),ring.consumed_pictures()};
+    return {ring.pending_pictures(),ring.consumed_pictures(),ring.observation_pending()};
 }
 
 void report_render_statistics() {
     renderer::source::print_ui_storage_stats();
+    std::fprintf(stderr,"[scene-demand] replaced_display_turns=%llu\n",
+        static_cast<unsigned long long>(renderer::source::replaced_turns));
+    const auto &reuse=renderer::source::scene_reuse;
+    std::fprintf(stderr,"[scene-store] layers=%llu reused_indices=%llu reused_sprites=%llu\n",
+        static_cast<unsigned long long>(reuse.layers),static_cast<unsigned long long>(reuse.indices),
+        static_cast<unsigned long long>(reuse.sprites));
     renderer::gpu::stats();
     std::fprintf(stderr, "[native-scene] %llu primitives drawn\n",
         static_cast<unsigned long long>(renderer::source::g_primitives));

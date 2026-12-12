@@ -110,6 +110,16 @@ bool Ring::put(Header message) {
     slot.clock = producer_clock_;
     slot.header = message;
     ++write_;
+    switch(message.type) {
+    case kState: case kNativeCapture: case kProfileBoundary:
+        observation_.store(write_,std::memory_order_release);
+        [[fallthrough]];
+    case kReset: case kSoftReset: case kWorldEpoch: case kAuthoredScene:
+    case kRestoreDisplay: case kNativeDialogue:
+        observe_scene();
+        break;
+    default: break;
+    }
     ++producer_position_;
     if (this == &g_render && qs_on()) {
         g_qs.posts.fetch_add(1, std::memory_order_relaxed);
@@ -169,7 +179,28 @@ void Ring::seal(std::unique_ptr<Picture> picture) {
     picture->clock = producer_clock_;
     slot = std::move(picture);
     ++producer_position_;
-    pictures_.store(++sealed_pictures_, std::memory_order_release);
+    writing_=nullptr;
+    if(replaced_.empty()) {
+        pictures_.store(++sealed_pictures_,std::memory_order_release);
+    } else {
+        {
+            std::lock_guard lock(selection_);
+            for(auto &old:replaced_) {
+                old->replaced_at.store(sealed_pictures_+1,std::memory_order_relaxed);
+                if(old->ordinal<=pinned_)continue;
+                auto phase=Revision::open;
+                old->phase.compare_exchange_strong(phase,Revision::retiring,std::memory_order_acq_rel);
+            }
+            pictures_.store(++sealed_pictures_,std::memory_order_release);
+        }
+        // Never mutate an acquired bank. A reader arriving during retirement
+        // yields at the display marker until the sparse state is complete.
+        for(auto &old:replaced_)if(old->phase.load(std::memory_order_relaxed)==Revision::retiring) {
+            old->release_visuals();
+            old->phase.store(Revision::compact,std::memory_order_release);
+        }
+        replaced_.clear();
+    }
     wake();
 }
 

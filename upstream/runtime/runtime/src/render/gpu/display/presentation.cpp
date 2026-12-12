@@ -216,6 +216,14 @@ bool scheduled_picture_available() {
         has_surface() && g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire);
 }
 
+bool scene_requested() {
+    // Bootstrap without a previous selection. Afterwards the host requests
+    // a new scene only once the presentation clock and WSI can use it.
+    if(!scheduled_picture_available())return true;
+    return !g_present_inflight.load(std::memory_order_acquire) &&
+        surface_worker->acquired_status() && host_presentation::boundary.ready();
+}
+
 bool waiting_for_surface() { return surface_worker && surface_worker->busy(); }
 
 bool capture_source_pending() {
@@ -268,20 +276,13 @@ PictureAdmission present_scheduled_picture(bool allow_record,bool successor_queu
         submission_turns.cancel(SubmissionTurns::Work::visual);
         return PictureAdmission::no_work;
     }
-    // In catch-up mode the ordered source journal gets recording credits
-    // instead of another optional sample of an already stale publication.
+    // A pending scene takes priority over resampling the previous one.
     // Never hold a visual waiter across a deliberate deferral. In-flight
     // receipts have already been collected above; exact captures still win.
     if (!allow_record && !capture_source_pending() && !g_present_capture.requested(g_picture.capture_frame)) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
-        // Only the host recovery policy, with published successor seals
-        // already in the ordered journal, may abandon the optional sample.
-        // Leave the last shown drawable and its pointer/UI receipt alone.
-        // Keep g_picture's source identity until normal replacement, even
-        // for a repeated token, so the existing ACK is retired exactly once.
-        // Only a physical reader can force a color copy on the next write.
-        // Keep a logical endpoint available for the deadline even if the
-        // next seal needs several source turns. Prefetch WSI independently.
+        // Release a physical selection only after the next request is
+        // pinned. Its in-flight GPU reader and input receipt remain owned.
         if (successor_queued && visual::output->has_source() && !g_present_capture.armed()) {
             auto &output=*visual::output;
             ++visual::superseded_selections;
