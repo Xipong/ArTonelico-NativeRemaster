@@ -12,4 +12,4 @@
 | Подготовить ресурсы или звук | [Импорт](content/resources/component-data-format.md), [пакеты](content/resources/native-resource-manifests.md), [DDS](content/textures/hd-art-authoring.md), [аудио](audio/README.md), [музыка](audio/authoring/music-pack-source-authoring.md) |
 | Проверить готовность релиза | [Направление проекта](../PROJECT_DIRECTION.md), [условия выпуска](RELEASE_SCOPE.md) |
 
-Требования к изменениям в [AGENTS.md](../AGENTS.md). Результаты отдельных прогонов храните в PR вместе с ревизией и командами.
+[AGENTS.md](../AGENTS.md) содержит общие ограничения; таблица — справочник по конкретной задаче.
