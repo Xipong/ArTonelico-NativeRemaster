@@ -35,9 +35,17 @@ void append_world(Gen &target,std::uint64_t layout,std::shared_ptr<WorldInstance
     const auto joins=[&] {
         if (LV.ops.size()<=LV.planned_clears) return false;
         const auto &last=LV.ops.back();
-        return last.kind==LOp::World && last.world_count<max_run && last.g==&target &&
-            last.after==LV.at && last.motion_epoch==LV.motion_epoch && last.picture_layout==layout &&
-            last.surface_layout==target.surface_layout;
+        if (last.kind!=LOp::World || last.world_count>=max_run || last.g!=&target ||
+            last.after!=LV.at || last.motion_epoch!=LV.motion_epoch || last.picture_layout!=layout ||
+            last.surface_layout!=target.surface_layout) return false;
+        // Only the first draw may need a physical seed. Keep it separate
+        // so the remaining logical prefix can run without an encoder even
+        // when the device slice expires immediately after that seed.
+        if (last.world_count>1) return true;
+        if (LV.ops.size()<2) return false;
+        const auto &prior=LV.ops[LV.ops.size()-2];
+        return prior.kind==LOp::World && prior.g==&target && prior.after==last.after &&
+            prior.motion_epoch==last.motion_epoch && prior.picture_layout==layout;
     };
     if (joins()) {
         LV.world_draws.emplace_back(std::move(LV.ops.back().world));

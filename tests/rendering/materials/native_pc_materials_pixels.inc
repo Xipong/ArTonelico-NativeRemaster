@@ -2413,13 +2413,27 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
                 if (pause_device) {
                     using Clock=std::chrono::steady_clock;
                     need(hw::scene_plan_until(~0u,{},Clock::time_point::max()),"plan map source tape");
-                    unsigned logical_steps=0;
+                    // Count distinct map meshes, excluding the unrelated
+                    // draw inserted between them and any non-World work.
+                    std::array<bool,4> logical{};
+                    const auto observe=[&](const auto &node) {
+                        const auto id=node->source.object.instance;
+                        if (id<first_source.instance || id-first_source.instance>=meshes) return;
+                        auto &seen=logical.at(id-first_source.instance);
+                        need(!seen,"do not consume a retained map mesh twice");
+                        seen=true;
+                    };
+                    const auto visit=[&](const auto &op) {
+                        if (!op.world) return;
+                        if constexpr (requires { op.for_each_world(observe); }) op.for_each_world(observe);
+                        else observe(op.world);
+                    };
                     while (hw::scene_pending()) {
                         const auto before=LV.cursor;
                         if (hw::scene_has_logical_prefix()) {
                             hw::scene_encode(nullptr,~0u);
                             need(!hw::scene_encoded_work(),"retained map prefix does not record device work");
-                            logical_steps+=LV.cursor-before;
+                            for(auto i=before;i<LV.cursor;++i)visit(LV.ops[i]);
                         } else {
                             need(!hw::scene_encode(nullptr,~0u) && LV.cursor==before,
                                 "physical map readers wait at the ordered frontier");
@@ -2427,7 +2441,8 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
                         }
                         need(LV.cursor>before,"advance map FIFO without reapplying any operation");
                     }
-                    need(logical_steps>=meshes-1,"consume retained map meshes while device recording is unavailable");
+                    need(std::count(logical.begin(),logical.end(),true)>=int(meshes)-1,
+                         "consume retained map meshes while device recording is unavailable");
                 } else hw::scene_encode(enc,~0u);
                 measure_world=false;
                 if (mixed) {
