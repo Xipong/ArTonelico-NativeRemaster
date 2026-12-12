@@ -195,7 +195,8 @@ static const char *stock_fragment(std::string_view entry) {
 }
 
 bool optional_interlock_program(std::string_view fragment) {
-    return fragment=="fs_map_coverage" || fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
+    return fragment=="fs_map_coverage" || fragment=="fs_map_coverage_repeat" ||
+        fragment=="fs_map_ordered" || fragment=="fs_map_ordered_stock" ||
         fragment=="fs_map_ordered_repeat_over" || fragment=="fs_map_ordered_read_only" ||
         fragment=="fs_field_ordered" || fragment=="fs_ct24_ordered";
 }

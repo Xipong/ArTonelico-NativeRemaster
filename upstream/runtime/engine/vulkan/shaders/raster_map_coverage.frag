@@ -5,6 +5,7 @@
 #define AT1_STOCK_MODEL_TRIANGLES
 #define AT1_STOCK_LEVEL_ZERO true
 #include "raster_shading.glsl"
+#include "raster_map_pretest.glsl"
 
 // Both alpha outcomes use the same hardware RGB blend. Only the depth
 // update depends on the gate. D32 stays a lower bound during the run.
@@ -17,12 +18,25 @@ void main() {
     RasterVertex frag=raster_fragment();
     uint b=setup_base(frag.si);
     uint z=world_triangle_depth(frag,65535u);
-    ivec4 rgba=shade_source(frag,b,dFdxFine(frag.st),dFdyFine(frag.st));
-    bool update=alpha_passes(uint(rgba.a),b);
-    result_color=pc_material_color(pc_source_blend(rgba,b));
     ivec2 at=ivec2(frag.pos.xy);
-    // Transparent rejected texels leave both attachments unchanged.
-    bool visible=update || rgba.a!=0;
+#ifndef AT1_COVERED_REPEAT
+    precise vec3 dx=dFdxFine(frag.st), dy=dFdyFine(frag.st);
+#endif
+    bool update=false, visible=false;
+    if(map_may_pass(frag.pos.z,z,at)) {
+#ifdef AT1_COVERED_REPEAT
+        // The same repeat/GEQUAL contract as the local attachment route.
+        ivec4 rgba=repeat_modulate_source(frag);
+        update=uint(rgba.a)>=(setups[b+8u]&255u);
+        result_color=repeat_coverage_color(rgba);
+#else
+        ivec4 rgba=shade_source(frag,b,dx,dy);
+        update=alpha_passes(uint(rgba.a),b);
+        result_color=pc_material_color(pc_source_blend(rgba,b));
+#endif
+        visible=update || rgba.a!=0;
+    }
+    // Even rejected invocations execute exactly one ordered begin/end.
     beginInvocationInterlockARB();
     if(visible) {
         uint previous=imageLoad(live_depth,at).r;

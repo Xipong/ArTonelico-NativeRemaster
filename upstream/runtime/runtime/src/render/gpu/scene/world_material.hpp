@@ -103,21 +103,22 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
     }
-    if (interlock) {
-        const auto targets=target.bind_ordered_feedback(color,floating);
-        if (!targets)return false;
-        bind_direct();
-        paint.pipelines={g_gpu.unlit_coverage_interlock};
-        pass.audit_object(node,depth,material,&paint,vertices,instances,"interlock_coverage");
-        if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint))return false;
-        depth.native_write(true,0xffffu);
-        return true;
-    }
     const auto &owner=*node.material;
     using namespace pc_material;
     const bool repeat=owner.routes.covered_repeat && path==WorldPath::unlit_model && node.sampled_texture()==owner.texture &&
         material.depth==DepthCompare::greater_equal && material.premultiply==Premultiply::weight &&
         material.source==pc_material::Factor::one && material.destination==pc_material::Factor::inverse_source_alpha;
+    if (interlock) {
+        const auto targets=target.bind_ordered_feedback(color,floating);
+        if (!targets)return false;
+        bind_direct();
+        paint.pipelines={repeat && g_gpu.unlit_coverage_repeat ?
+            g_gpu.unlit_coverage_repeat : g_gpu.unlit_coverage_interlock};
+        pass.audit_object(node,depth,material,&paint,vertices,instances,"interlock_coverage");
+        if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint))return false;
+        depth.native_write(true,0xffffu);
+        return true;
+    }
     const WorldMaterialPlan &plan=plan_for();
     if (repeat && material.operation==Operation::add && can_share_paired_roster(depth)) {
         if (const auto targets=target.bind_ordered_feedback(color,floating)) {

@@ -603,6 +603,15 @@ vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
     return pc_round_sample(top+(bottom-top)*f.y);
 }
 
+// RGB24 source-over uses the same premultiplied bytes and attachment
+// weight for local reads, paired depth and ordered interlock coverage.
+vec4 repeat_coverage_color(ivec4 rgba) {
+    precise float weight=float(rgba.a)/128.0;
+    precise vec3 rgb=vec3(rgba.rgb)/255.0;
+    rgb*=weight;
+    return vec4(rgb,weight);
+}
+
 ivec4 repeat_modulate_source(RasterVertex frag) {
     // Repeat on both axes of the complete level-zero view. Keep GS
     // interpolation in byte space so fractional coverage uses the same AREF.

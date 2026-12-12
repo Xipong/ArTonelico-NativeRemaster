@@ -334,6 +334,8 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
         pc[13]=unsigned(pc_material::Premultiply::weight);pc[14]=1;
         pc[15]=unsigned(WorldPath::model);
         g_gpu.unlit_coverage_interlock=raster_material(pipeline,pc,use);
+        coverage.entryPoint=sv("fs_map_coverage_repeat");
+        g_gpu.unlit_coverage_repeat=raster_material(pipeline,pc,use);
     }
     if (inputs.signed_color) {
         // The color input belongs to set 2; Field keeps its resident camera in set 1.

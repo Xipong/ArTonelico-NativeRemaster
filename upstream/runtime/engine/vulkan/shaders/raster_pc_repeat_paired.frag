@@ -28,9 +28,6 @@ void main() {
         ivec3 blended=clamp(old+(((rgba.rgb-old)*rgba.a)>>7),ivec3(0),ivec3(255));
         result_color=vec4(vec3(blended)/255.0,1.0);
     } else {
-        precise float weight=float(rgba.a)/128.0;
-        precise vec3 rgb=vec3(rgba.rgb)/255.0;
-        rgb*=weight;
-        result_color=vec4(rgb,weight);
+        result_color=repeat_coverage_color(rgba);
     }
 }

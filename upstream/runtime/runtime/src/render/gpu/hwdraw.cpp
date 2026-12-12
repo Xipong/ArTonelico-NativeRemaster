@@ -514,7 +514,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                          &g_gpu.map_ordered_pipeline,&g_gpu.unlit_ordered_pipeline,&g_gpu.map_ordered_stock,
                          &g_gpu.field_feedback_ordered,&g_gpu.field_feedback_stock,&g_gpu.field_color_interlock,
                          &g_gpu.field_ordered_read_only,&g_gpu.sprite_ordered_pipeline,
-                         &g_gpu.unlit_coverage_interlock,&g_gpu.unlit_ordered_repeat_over,&g_gpu.unlit_ordered_stock})
+                         &g_gpu.unlit_coverage_interlock,&g_gpu.unlit_coverage_repeat,
+                         &g_gpu.unlit_ordered_repeat_over,&g_gpu.unlit_ordered_stock})
         release(*pipeline,at1VkRenderPipelineRelease);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})

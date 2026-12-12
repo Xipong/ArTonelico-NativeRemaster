@@ -143,6 +143,10 @@ const RASTER_FIELD_INPUT: Bindings = &[
     (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (0, 7, "SAMPLED_IMAGE"),
     (0, 8, "SAMPLED_IMAGE"), (2, 6, "INPUT_ATTACHMENT"),
 ];
+const RASTER_MAP_COVERAGE: Bindings = &[
+    (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+    (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
+];
 const RASTER_MAP_ORDERED: Bindings = &[
     (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
     (2, 0, "STORAGE_IMAGE"), (2, 1, "STORAGE_IMAGE"), (2, 2, "SAMPLED_IMAGE"),
@@ -304,10 +308,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (2, 9, "STORAGE_IMAGE"),
             (2, 10, "STORAGE_IMAGE"), (2, 11, "SAMPLED_IMAGE"),
         ]),
-        shader("fs_map_coverage", "raster_map_coverage.frag", &[
-            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
-            (2, 1, "STORAGE_IMAGE"),
-        ]),
+        shader("fs_map_coverage", "raster_map_coverage.frag", RASTER_MAP_COVERAGE),
+        shader("fs_map_coverage_repeat", "raster_map_coverage_repeat.frag", RASTER_MAP_COVERAGE)
+            .from_source("raster_map_coverage.frag", &["AT1_COVERED_REPEAT"]),
         shader("fs_map_ordered", "raster_map_ordered.frag", RASTER_MAP_ORDERED),
         shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", STOCK),
         shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),

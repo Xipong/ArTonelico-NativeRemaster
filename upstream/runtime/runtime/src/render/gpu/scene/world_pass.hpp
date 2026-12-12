@@ -1171,7 +1171,8 @@ public:
         if (run.indirect) {
             return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},run);
         }
-        const bool rgb_attachment=run.pipelines[0] && run.pipelines[0]==g_gpu.unlit_coverage_interlock;
+        const bool rgb_attachment=run.pipelines[0] && (run.pipelines[0]==g_gpu.unlit_coverage_interlock ||
+            run.pipelines[0]==g_gpu.unlit_coverage_repeat);
         if (g_gpu.map_ordered_local) {
             if (!flush_pending() || !begin(encoder,{color,exact,depth_view,nullptr,nullptr,targets})) return false;
             if (!contains_world_) { contains_world_=true; ++pass_count; }

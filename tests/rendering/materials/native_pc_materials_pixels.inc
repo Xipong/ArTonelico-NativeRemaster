@@ -1078,7 +1078,7 @@ void stock_model_address_pixels(bool ordered=false) {
                     publish(layer);
                 }
                 const auto shared_before=paired_repeat_draws[1],prepared_before=prepared_vertex_draws[1];
-                const auto interlock_before=interlock_coverage_draws;
+                const auto interlock_before=interlock_coverage_draws,repeat_interlock_before=interlock_repeat_draws;
                 const auto before=stock_unlit_draws,covered_before=covered_field_draws,repeat_before=covered_repeat_draws;
                 queue(item);measure_world=true;
                 const auto encoder=encode(!fractional);
@@ -1087,6 +1087,9 @@ void stock_model_address_pixels(bool ordered=false) {
                     const bool eligible=id==6 && !(mu&1u) && !fractional;
                     need(interlock_coverage_draws-interlock_before==unsigned(eligible),
                          "one interlocked RGB draw for stock GEQUAL, with strict and fractional fallback");
+                    if(g_gpu.unlit_coverage_repeat)
+                        need(interlock_repeat_draws-repeat_interlock_before==unsigned(eligible && !mu && !mv),
+                             "only exact repeat on both axes uses specialized interlock coverage");
                 } else if (ordered) {
                     need(covered_field_draws!=covered_before,"ordered alpha coverage executed on Vulkan");
                     if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
