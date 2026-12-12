@@ -1,5 +1,6 @@
 // Run the native owner through its guest callback boundaries, including a
 // checkpoint taken while a draw is suspended and a second collection is live.
+#include "state_checkpoint.hpp"
 #include "at1_scene_lists.hpp"
 #include <algorithm>
 #include <array>
@@ -569,17 +570,11 @@ void lazy_shape_order() {
 }
 
 void roundtrip() {
-    state::Writer writer;
-    at1_model_collection::source_state(writer);
-    state::Reader broken(writer.out.data(),writer.out.size()-1);
-    bool refused=false;
-    try { at1_model_collection::source_state(broken); }
-    catch(const std::runtime_error &) { refused=true; }
-    require(refused && at1_model_collection::registry.find(object(0)),
+    const geometry_fixture::Checkpoint writer(at1_model_collection::source_state);
+    require(writer.rejects_truncation() && at1_model_collection::registry.find(object(0)),
             "truncated checkpoint replaced the current model registry");
     at1_model_collection::reset();
-    state::Reader reader(writer.out.data(),writer.out.size());
-    at1_model_collection::source_state(reader);
+    writer.restore();
 }
 }
 

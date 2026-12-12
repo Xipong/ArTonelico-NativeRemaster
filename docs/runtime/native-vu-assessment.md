@@ -172,17 +172,12 @@ g++ -std=c++20 -O2 -ffp-contract=off \
 /tmp/at1-vu0-inline
 
 CXX=g++ python3 -m pytest -q \
-  tests/runtime/test_vu_q_branch_index.py \
-  tests/runtime/test_vu_code_page_dirty.py \
-  tests/runtime/test_vu_branch_history.py \
-  tests/runtime/test_vif_linear_unpack.py \
+  tests/runtime/test_vu0_runtime.py \
   tests/runtime/test_graphics_sync.py
 ```
 
-При аудите пять VIF/VU0 cases исполнены одним собранным бинарником с исходниками
-и параметрами `vu0_runtime_fixture.py`; graphics sync отдельно собран из тех
-же production units с ASan/UBSan. Команда pytest выше воспроизводит те же
-сценарии через обычные runners.
+Пять сценариев VIF/VU0 используют один бинарник. Каждый сценарий запускается
+в отдельном процессе. Проверка синхронизации графики собирается отдельно с ASan/UBSan.
 
 Для retail fixtures подготовьте `AT1_ELF`, `AT1_GENERATED`, `AT1_TRANSLATOR`
 и `AT1_ENTRIES` через `tests/run_portable.py --aot`:

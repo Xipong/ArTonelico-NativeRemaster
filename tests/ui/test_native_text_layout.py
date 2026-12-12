@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 from aot_slices import block
-from native_fixture_build import NativeProgram, SANITIZERS, WARNINGS, run_native
+from ui_component import ASAN, CORE, DEBUG, component, run_native
 from native_compilation_fixture import assert_raw_mutations_rejected, compilation
 from ui_source_oracle import ui_features
 ROOT=Path(__file__).resolve().parents[2]
@@ -32,12 +32,9 @@ def test_native_text_layout_actual_aot(tmp_path):
     for name,loop in [('original_aot',body),('native_aot',native_body)]:
         header+='namespace '+name+' { using namespace ps2; void run(Cpu &c) {\n'+loop+'L_00132E24:\n c.pc=0x132e24; return;\n}}\n'
     (tmp_path/'native_text_layout_aot.inc').write_text(header)
-    binary = NativeProgram(
-        ('tests/ui/native_text_layout_cpu.cpp',), includes=(tmp_path, 'native', 'upstream/runtime/runtime/include'),
-        flags=('-O1', '-g', *WARNINGS, '-Wno-unused-label', *SANITIZERS),
-        compiler='g++', compiler_env=None, timeout=90,
-    ).build(tmp_path / 'test')
-    run = run_native(binary, elf, timeout=180, environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+    program = component('native_text_layout', includes=(tmp_path, *CORE), flags=(*DEBUG, '-Wno-unused-label'),
+                        compiler_env=None, timeout=90)
+    run = run_native(program.build(tmp_path / 'test'), elf, timeout=180, environment=ASAN)
     result = json.loads(run.stdout)
     assert result['cases'] >= 880 and result['native_reductions'] > 100
     if out := os.environ.get('AGENT_OUT_DIR'):

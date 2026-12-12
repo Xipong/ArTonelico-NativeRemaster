@@ -371,9 +371,9 @@ void retained_parameters() {
             check(bool(hip_scene::binding.uv.sample(28+phase,1)->source_snapshot()),"UV continuation address was refused");
     };
     verify();
-    state::Writer saved;hip_scene::source_state(saved);
+    const geometry_fixture::Checkpoint saved(hip_scene::source_state);
     scene_source::world_epoch.fetch_add(1);hip_scene::reset_source(false);
-    state::Reader restored(saved.out.data(),saved.out.size());hip_scene::source_state(restored);
+    saved.restore();
     check(hip_scene::binding.epoch==scene_source::world_epoch.load(),"source state retained an old epoch");
     verify();
     // Split the live basis, retain the right column, then publish another
@@ -602,9 +602,9 @@ void resident_models() {
     hip_scene::submission(c);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&!resident_draws.empty(),"native source publication did not complete");
     const auto saved_draws=resident_draws;
-    state::Writer snapshot;hip_scene::source_state(snapshot);
+    const geometry_fixture::Checkpoint snapshot(hip_scene::source_state);
     scene_source::world_epoch.fetch_add(1);hip_scene::reset_source(false);
-    state::Reader resume(snapshot.out.data(),snapshot.out.size());hip_scene::source_state(resume);
+    snapshot.restore();
     resident_draws.clear();c.r[4].w[0]=shape_state;hip_scene::submission(c);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&resident_draws.size()==saved_draws.size(),"persistent source draw after state load");
     for(unsigned i=0;i<resident_draws.size();++i) {

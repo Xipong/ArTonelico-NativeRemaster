@@ -3,28 +3,15 @@ Fixture keys/artwork do NOT establish translated opening coverage.
 """
 from pathlib import Path
 import json
-import tempfile
 import unittest
-import test_native_hd as hd
+from test_native_hd import check_hd
 import test_port_launcher as launcher
 
-P = Path(__file__).resolve().parents[1]
 
 class TextureLocalizationCPU(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        hd.NativeHD.setUpClass()
-        cls.backend = hd.NativeHD()
-        cls.binary = hd.NativeHD.compile(P/'tests/texture_localization_cpu.cpp', 'texture-localization')
-
-    @classmethod
-    def tearDownClass(cls):
-        hd.NativeHD.tearDownClass()
-
     def test_native_source_exact_key_priority_and_retained_replacement_owners(self):
-        with tempfile.TemporaryDirectory(dir=hd.NativeHD.out) as locale:
-            result = self.backend.run_binary(self.binary, [locale])
-        self.assertIn('TEXTURE_LOCALIZATION_CPU PASS', result.stdout)
+        check_hd('tests/texture_localization_cpu.cpp', 'TEXTURE_LOCALIZATION_CPU PASS')
+
 
 class TextureLocalizationLauncher(launcher.LauncherFixture):
     @classmethod

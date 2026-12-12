@@ -5,11 +5,8 @@ import re
 import pytest
 from aot_slices import block
 from native_compilation_fixture import compilation, emit_features
-from native_fixture_build import NativeProgram, ROOT, SANITIZERS, SECTIONS, run_native
-from native_ui_text_build import ui_text_sources
+from ui_component import ASAN, RUNTIME, NativeProgram, painter, run_native
 from retail_test_inputs import private_path
-
-RUNTIME = 'upstream/runtime/runtime/include'
 
 
 @pytest.fixture(scope='module')
@@ -22,11 +19,8 @@ def elf():
 
 
 def test_native_name_source(tmp_path, elf):
-    binary = NativeProgram(
-        ('tests/ui/native_name_source_cpu.cpp', *ui_text_sources(ROOT)), includes=('native', RUNTIME),
-        flags=('-O1', '-g', *SECTIONS, *SANITIZERS), link=('-Wl,--gc-sections',), compiler='g++',
-    ).build(tmp_path / 'name-source')
-    run_native(binary, elf, timeout=60, environment={'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
+    binary = painter('native_name_source', debug=True, timeout=120).build(tmp_path / 'name-source')
+    run_native(binary, elf, timeout=60, environment=ASAN)
 
 
 def producer(elf, unit):

@@ -6,7 +6,7 @@ The controlled minimal catalog never substitutes for System caption acceptance.
 from pathlib import Path
 import os
 from aot_slices import block
-from native_fixture_build import NativeProgram, SANITIZERS, SECTIONS, WARNINGS, run_native
+from ui_component import AOT, ASAN, CORE, ENGINE, GC, HOST, component, run_native
 import sys
 import pytest
 from caption_catalog import minimal_catalog
@@ -37,18 +37,12 @@ def caption_fixture(tmp_path_factory):
         header+='void '+name+'_stretched(Cpu &c){unsigned depth=0;\n'+block(value,0x114ccc,0x114f44)+'}\n'
     header+='}\n';(tmp/'caption_source_aot.inc').write_text(header)
     catalog=tmp/'minimal-font.at1labels';minimal_catalog(catalog,profile,digest)
-    binary = NativeProgram(
-        ('tests/ui/native_caption_source_cpu.cpp', 'native/at1_texture_labels.cpp', 'native/at1_widescreen.cpp',
-         'native/at1_system_menu.cpp', 'native/at1_text_overlay.cpp'),
-        includes=(tmp, 'native', 'upstream/runtime/runtime/include', 'upstream/runtime/host',
-                  'upstream/runtime/engine/include'),
-        flags=('-O1', '-g', '-ffp-contract=off', *WARNINGS, '-Wno-misleading-indentation', '-Wno-unused-label',
-               *SECTIONS, '-pthread', *SANITIZERS),
-        link=('-Wl,--gc-sections',), compiler='g++', timeout=360,
-    ).build(tmp / 'caption-source')
+    binary = component('native_caption_source', 'native/at1_texture_labels.cpp', 'native/at1_widescreen.cpp',
+                       'native/at1_system_menu.cpp', 'native/at1_text_overlay.cpp', includes=(tmp, *CORE, HOST, ENGINE),
+                       flags=(*AOT, *GC, '-pthread'), timeout=360).build(tmp / 'caption-source')
     table = tmp / 'edited-battle.at1text'
     table.write_text('AT1BATTLE1\nstat.hp\tОЗ\nstat.mp\tОМ\n', encoding='utf-8')
-    env = {'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1', 'PS2_AT1_BATTLE_TEXT': str(table),
+    env = {**ASAN, 'PS2_AT1_BATTLE_TEXT': str(table),
            **{'PS2_AT1_NATIVE_BATTLE_' + s: '1' for s in ('NAMES', 'COMMANDS', 'HEADINGS', 'STATS')}}
 
     def draw(*modes):

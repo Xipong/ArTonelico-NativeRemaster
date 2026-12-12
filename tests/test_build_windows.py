@@ -418,14 +418,28 @@ def test_mandatory_transform_refusal_prevents_compilation_and_publication(build_
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
-@pytest.mark.parametrize('tamper', ['compiler', 'generated'])
-def test_main_refuses_changed_inputs_during_execution(build_inputs, tmp_path, monkeypatch, tamper):
-    def change(build, generated):
-        path = build_inputs['compiler'] if tamper == 'compiler' else generated / 'unit_0000.cpp'
-        path.write_bytes(path.read_bytes() + b'// racing edit\n')
-    argv, events, destination, out = install_fake_windows_boundary(
-        build_inputs, tmp_path, monkeypatch, tamper_on_build=change)
-    with pytest.raises(RuntimeError, match='changed during native compilation'):
+SOURCE_DRIFT = 'runtime source is modified|compiled native source changed'
+INPUT_DRIFT = 'changed during native compilation'
+
+
+@pytest.mark.parametrize('root, member, edit, message', [
+    pytest.param('compiler', '', b'// racing edit\n', INPUT_DRIFT, id='compiler'),
+    pytest.param('generated', 'unit_0000.cpp', b'// racing edit\n', INPUT_DRIFT, id='generated'),
+    pytest.param('generated', 'at1-native-compilation.json', b'\n', 'native compilation receipt drift', id='receipt'),
+    pytest.param('generated', 'unit_0000.cpp', b'\n', 'game/header inputs changed', id='compiled_source'),
+    *(pytest.param('native', name, b'\n', SOURCE_DRIFT, id=name)
+      for name in ('at1_ui_text.hpp', 'at1_system_menu.cpp', 'at1_ui_text.cpp', 'at1_input_prompts.cpp')),
+])
+def test_build_input_drift_prevents_publication(build_inputs, tmp_path, monkeypatch, root, member, edit, message):
+    def tamper(build, generated):
+        roots = {'compiler': build_inputs['compiler'], 'generated': generated, 'native': build.parent / 'source/native'}
+        path = roots[root] / member
+        path.write_bytes(path.read_bytes() + edit)
+
+    _, _, destination, out = install_fake_windows_boundary(
+        build_inputs, tmp_path, monkeypatch, tamper_on_build=tamper, build_cache=root == 'native')
+    errors = RuntimeError if message == INPUT_DRIFT else (RuntimeError, ValueError)
+    with pytest.raises(errors, match=message):
         module.main()
     assert not destination.exists()
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
@@ -447,32 +461,6 @@ def test_normal_build_rejects_compile_plan_changed_after_configure(build_inputs,
     receipt = json.loads((out / 'build-receipt.json').read_text())
     assert receipt['game_compile'] == build_inputs['compile']
     assert receipt['status'] == 'failed'
-
-
-@pytest.mark.parametrize('artifact', ['receipt', 'compiled_source'])
-def test_compilation_receipt_or_source_drift_prevents_publication(build_inputs, tmp_path, monkeypatch, artifact):
-    def tamper(build, generated):
-        path = generated / ('at1-native-compilation.json' if artifact == 'receipt' else 'unit_0000.cpp')
-        path.write_bytes(path.read_bytes() + b'\n')
-    _, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch, tamper_on_build=tamper)
-    expected = 'game/header inputs changed' if artifact == 'compiled_source' else 'native compilation receipt drift'
-    with pytest.raises((RuntimeError, ValueError), match=expected):
-        module.main()
-    assert not destination.exists()
-    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
-
-
-@pytest.mark.parametrize('source', ['at1_ui_text.hpp', 'at1_system_menu.cpp', 'at1_ui_text.cpp', 'at1_input_prompts.cpp'])
-def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeypatch, source):
-    def tamper(build, generated):
-        path = build.parent / 'source/native' / source
-        path.write_bytes(path.read_bytes() + b'\n')
-    _, _, destination, out = install_fake_windows_boundary(build_inputs, tmp_path, monkeypatch,
-        tamper_on_build=tamper, build_cache=True)
-    with pytest.raises((RuntimeError, ValueError), match='runtime source is modified|compiled native source changed'):
-        module.main()
-    assert not destination.exists()
-    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
 @pytest.mark.parametrize('drift', ['wrong_guard', 'unrelated_byte'])

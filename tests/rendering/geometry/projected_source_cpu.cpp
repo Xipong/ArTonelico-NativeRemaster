@@ -1,3 +1,4 @@
+#include "state_checkpoint.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
 #include "../../fixtures/retail_ee_image.hpp"
 #include "at1_projected_source.hpp"
@@ -247,9 +248,9 @@ void stq_continuation() {
                 // VU/FPU temporaries. Compare the source-visible continuation
                 // and final geometry instead.
                 check(c.budget==suspended.budget,"STQ event timing mismatch");
-                state::Writer out;projected_strip::state(out);
+                const geometry_fixture::Checkpoint out(projected_strip::state);
                 projected_strip::parked.clear();
-                state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);in.require_end();
+                out.restore();
             }
             // Already emitted XYZ, RGBA and STQ survive later guest stores.
             // Remaining vertices sample the changed lanes when their turn runs.
@@ -295,9 +296,10 @@ void stq_continuation() {
         const auto replacement=native_image_fixture::surface(index,object,64,32);
         check(old_id!=replacement.id && !old_lease.expired(),"suspended sampler lost the original bank");
         if(index==4) {
-            state::Writer out;projected_strip::state(out);projected_strip::parked.clear();
+            const geometry_fixture::Checkpoint out(projected_strip::state);
+            projected_strip::parked.clear();
             check(old_lease.expired(),"retired surface survived its last draw");
-            state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);
+            out.restore();
             check(!projected_strip::restore_surface(replacement.id,{}),"restored wrong sampler owner");
             old_lease=projected_strip::restore_surface(old_id,{});
             check(!old_lease.expired(),"restored physical bank lost its strip owner");
@@ -307,9 +309,7 @@ void stq_continuation() {
               draws.front().surface_lease==old_lease.lock(),"rebinding redirected the partial strip");
         draws.clear();check(old_lease.expired(),"completed strip retained the old bank");
     }
-    state::Writer empty;projected_strip::state(empty);
-    state::Reader roundtrip(empty.out.data(),empty.out.size());
-    projected_strip::state(roundtrip);roundtrip.require_end();
+    geometry_fixture::Checkpoint(projected_strip::state).restore();
     check(projected_strip::parked.empty(),"empty checkpoint restored a strip");
 }
 void native_values() {
@@ -410,8 +410,7 @@ void camera_sampling() {
           "same-value masked write retained stale camera authority");
     oracle::loaded_camera(c,0x1c2398);
     check(effect_camera::current().context==context,"source load did not renew camera authority");
-    state::Writer out;projected_strip::state(out);
-    state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);
+    geometry_fixture::Checkpoint(projected_strip::state).restore();
     check(!effect_camera::current().context,"checkpoint restored transient camera authority");
     oracle::loaded_camera(c,0x1c2398);++scene_source::visual_epoch;
     check(!effect_camera::current().context,"visual epoch retained transient camera authority");
@@ -453,8 +452,7 @@ void projection_state() {
         check(!projected_strip::valid_continuation(p,c.pc,changed.r),"projection accepted another source record");
         const auto mask=p.mask;p.mask^=1;
         check(!projected_strip::valid_continuation(p,c.pc,c.r),"projection accepted another vertex prefix");p.mask=mask;
-        state::Writer out;projected_strip::state(out);
-        state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);in.require_end();
+        geometry_fixture::Checkpoint(projected_strip::state).restore();
         check(projected_strip::projections.size()==1 && projected_strip::valid_continuation(
               projected_strip::projections.begin()->second,c.pc,c.r),"projection checkpoint lost native progress");
         for(unsigned n=0;c.pc!=returned && n<20;++n) {

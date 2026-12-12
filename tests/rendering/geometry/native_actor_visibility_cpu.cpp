@@ -1,5 +1,6 @@
 // Runs private original AOT. The texture binding call is an explicit controlled
 // boundary; projection, rejection and all three packet writers are original.
+#include "state_checkpoint.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_effect_surface_source.hpp"
@@ -48,22 +49,21 @@ struct FieldReceipt {
 FieldReceipt field_receipt;
 bool field_roundtrip{};
 
-class FieldFixtureState final : public state::Stream {
-    std::vector<std::uint8_t> &data_;
-    std::size_t offset_{};
-public:
-    FieldFixtureState(bool saving,std::vector<std::uint8_t> &data) : state::Stream(saving),data_(data) {}
-    void bytes(void *p,std::size_t n) override {
-        if(saving()) {
-            const auto *first=static_cast<const std::uint8_t *>(p);
-            data_.insert(data_.end(),first,first+n);
-        } else {
-            if(offset_+n>data_.size())throw std::runtime_error("truncated field draw state");
-            std::memcpy(p,data_.data()+offset_,n);
-            offset_+=n;
-        }
+at1_model_transform::Matrix capture_billboard_clip(Cpu &child,unsigned sprite,bool roundtrip) {
+    using namespace at1_actor_projection;
+    if(roundtrip) {
+        const geometry_fixture::Checkpoint checkpoint(at1_actor_projection::source_state);
+        reset();
+        checkpoint.restore();
     }
-};
+    LocalPart local;
+    local.count=2;
+    local.corners[0].w[3]=local.corners[1].w[3]=fp::kOne;
+    observe_projection(child,*active(child),sprite,local);
+    const auto clip=active(child)->clip;
+    finish(child);
+    return clip;
+}
 
 void observe_field_turn(Cpu &c,unsigned address) {
     using namespace at1_actor_projection;
@@ -78,19 +78,7 @@ void observe_field_turn(Cpu &c,unsigned address) {
             field_receipt.anchor=draw->anchor;
             begin(child);
             field_receipt.deferred=bool(active(child)->billboard_scale);
-            if(field_roundtrip) {
-                std::vector<std::uint8_t> data;
-                FieldFixtureState save(true,data);
-                source_state(save);
-                reset();
-                FieldFixtureState load(false,data);
-                source_state(load);
-            }
-            LocalPart local;
-            local.count=2;local.corners[0].w[3]=local.corners[1].w[3]=fp::kOne;
-            observe_projection(child,*active(child),sprite,local);
-            field_receipt.clip=active(child)->clip;
-            finish(child);
+            field_receipt.clip=capture_billboard_clip(child,sprite,field_roundtrip);
         } else {
             field_receipt.anchor=at1_model_transform::read_aligned<at1_model_transform::Vector>(context+64);
             field_receipt.clip=at1_model_transform::read_aligned<Matrix>(context+208);
@@ -204,19 +192,7 @@ void observe_private_billboard_turn(Cpu &c,unsigned address) {
             if(const auto *draw=billboard_presentation(child,*source)) {
                 private_billboard.anchor=draw->anchor;
                 begin(child);
-                if(caller==0x180878) {
-                    std::vector<std::uint8_t> data;
-                    FieldFixtureState save(true,data);
-                    source_state(save);
-                    reset();
-                    FieldFixtureState load(false,data);
-                    source_state(load);
-                }
-                LocalPart local;
-                local.count=2;local.corners[0].w[3]=local.corners[1].w[3]=fp::kOne;
-                observe_projection(child,*active(child),sprite,local);
-                private_billboard.clip=active(child)->clip;
-                finish(child);
+                private_billboard.clip=capture_billboard_clip(child,sprite,caller==0x180878);
             } else {
                 private_billboard.anchor=at1_model_transform::read_aligned<at1_model_transform::Vector>(context+64);
                 original_hse_transform::run(child);

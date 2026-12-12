@@ -124,9 +124,33 @@ int main() {
             subprocess.run([binary], check=True, timeout=30, env=environment)
 
     def test_sdl_host_lifetime(self):
-        with tempfile.TemporaryDirectory() as directory:
-            run_keymap_fixture(ROOT / "tests/input/host_input_lifecycle.cpp", directory)
+        self.run_host('host_input_lifecycle')
 
+    def test_mouse_event_coordinates(self):
+        self.run_host('mouse_event_coordinates')
+
+    def test_joycon_pair_consumer(self):
+        owners = ROOT / "upstream/runtime/host/window"
+        source = (owners / "input.cpp").read_text()
+        state = (owners / "controls_internal.hpp").read_text()
+        enum = state[state.index("enum Button :"):state.index("extern at1_host_input::Activity")]
+        self.run_host('joycon_pair_consumer', 'joycon-host.inc', enum +
+                      source_function(source, "void controller_button_event(") +
+                      source_function(source, "void drain_native_actions() {"))
+
+    def test_wheel_binding_consumer(self):
+        owners = ROOT / "upstream/runtime/host/window"
+        bindings = (owners / "bindings.cpp").read_text()
+        functions = [source_function(bindings, signature) for signature in
+                     ("bool controller_input(", "int binding_input(", "bool binding_cancelled(")]
+        functions.append(source_function((owners / "quick_menu.cpp").read_text(), "bool capture_event("))
+        self.run_host('wheel_binding_consumer', 'capture_event.inc', "\n".join(functions))
+
+    def run_host(self, name, include=None, content=None):
+        with tempfile.TemporaryDirectory() as directory:
+            if include:
+                (Path(directory) / include).write_text(content)
+            run_keymap_fixture(Path(__file__).with_name(name + '.cpp'), directory)
 
 
 if __name__ == "__main__":

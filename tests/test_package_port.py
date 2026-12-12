@@ -232,9 +232,9 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0 if success else 2, (process.stdout, process.stderr))
         return json.loads(process.stdout)
 
-    def refused(self, fragment, **kwargs):
+    def refused(self, fragment, *extra, **kwargs):
         before = self.destination.read_bytes() if self.destination.exists() else None
-        result = self.call(success=False, **kwargs)
+        result = self.call(*extra, success=False, **kwargs)
         self.assertIn(fragment, result['error'])
         self.assertEqual(self.destination.read_bytes() if self.destination.exists() else None, before)
 
@@ -262,6 +262,12 @@ class ExportTests(unittest.TestCase):
                 changed.writestr(name, data)
             changed.writestr('package-manifest.json', json.dumps(manifest))
         return replacement
+
+    def reject_rewritten(self, changes, message, manifest_change=None):
+        replacement = self.rewrite_archive(changes, manifest_change)
+        with self.assertRaisesRegex(ValueError, message) as caught:
+            port.verify_archive(replacement)
+        return str(caught.exception)
 
     def test_player_real_cli_exact_inventory_receipts_and_no_unpack(self):
         before = {p.relative_to(self.root).as_posix() for p in self.root.rglob('*')}
@@ -295,10 +301,8 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(archive.read(member),expected)
         for member in (helper.PROFILE,'tools/ui_layout.py'):
             with self.subTest(missing=member):
-                replacement=self.rewrite_archive({member:None})
-                with self.assertRaisesRegex(ValueError,'required archive inventory missing') as caught:
-                    port.verify_archive(replacement)
-                self.assertIn(member,str(caught.exception))
+                message = self.reject_rewritten({member: None}, 'required archive inventory missing')
+                self.assertIn(member, message)
 
     def test_source_ui_layout_rejects_rehashed_profile_or_header_drift(self):
         self.call(source=True)
@@ -307,25 +311,20 @@ class ExportTests(unittest.TestCase):
         profile['placements']['field.encounter']['offset_x']=24
         # The verifier uses its local trusted helper, not executable bytes from
         # the archive, even when the archive advertises a different generator.
-        replacement=self.rewrite_archive({helper.PROFILE:json.dumps(profile).encode(),
-            'tools/ui_layout.py':b'raise RuntimeError("archive helper must never execute")\n'})
-        with self.assertRaisesRegex(ValueError,'archive UI layout generated header mismatch'):
-            port.verify_archive(replacement)
+        mismatch = 'archive UI layout generated header mismatch'
+        self.reject_rewritten({helper.PROFILE: json.dumps(profile).encode(),
+                               'tools/ui_layout.py': b'raise RuntimeError("archive helper must never execute")\n'}, mismatch)
         header=helper.render_header(profile).encode();sha=hashlib.sha256(header).hexdigest()
         public, = helper.HEADERS
 
         def rebind(manifest):
             manifest['provenance']['canonical_native_sources'][public] = sha
 
-        replacement = self.rewrite_archive({public: header}, rebind)
-        with self.assertRaisesRegex(ValueError,'archive UI layout generated header mismatch'):
-            port.verify_archive(replacement)
+        self.reject_rewritten({public: header}, mismatch, rebind)
         for content in (b'{"format":"at1-ui-layout-v1","format":"at1-ui-layout-v1"}',
                         b' '*(helper.MAX_BYTES+1)):
             with self.subTest(invalid_profile_bytes=len(content)):
-                replacement=self.rewrite_archive({helper.PROFILE:content})
-                with self.assertRaisesRegex(ValueError,'archive UI layout profile (?:invalid|size bound)'):
-                    port.verify_archive(replacement)
+                self.reject_rewritten({helper.PROFILE:content}, 'archive UI layout profile (?:invalid|size bound)')
 
     def test_missing_embedded_player_refused(self):
         (self.nb / 'ArTonelico.exe').unlink()
@@ -437,9 +436,7 @@ class ExportTests(unittest.TestCase):
                 with self.subTest(source=source, member=public):
                     if source:
                         # Honest membership omission with the canonical pin retained.
-                        replacement = self.rewrite_archive({public: None})
-                        with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
-                            port.verify_archive(replacement)
+                        self.reject_rewritten({public: None}, 'required archive inventory missing')
 
                     def erase_evidence(manifest):
                         p = manifest['provenance']
@@ -448,9 +445,7 @@ class ExportTests(unittest.TestCase):
                             p['runtime_source']['source_files'].pop(staged)
                             rebind_archive_runtime(manifest)
 
-                    replacement = self.rewrite_archive(changes, erase_evidence)
-                    with self.assertRaisesRegex(ValueError, 'archive complete native source inventory mismatch'):
-                        port.verify_archive(replacement)
+                    self.reject_rewritten(changes, 'archive complete native source inventory mismatch', erase_evidence)
             replacement = self.rewrite_archive({}, lambda m: m['provenance'].update(
                 runtime_source={'modified_files': m['provenance']['runtime_source']['modified_files']}))
             with self.assertRaisesRegex(ValueError, '^complete current source-tree inventory required$'):
@@ -511,36 +506,26 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(archive.read(name), (self.project / name).read_bytes())
         for name in allowed:
             with self.subTest(missing=name):
-                replacement = self.rewrite_archive({name: None})
-                with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
-                    port.verify_archive(replacement)
+                self.reject_rewritten({name: None}, 'required archive inventory missing')
         for name in excluded:
             with self.subTest(unexpected=name):
-                replacement = self.rewrite_archive({name: b'must-not-ship'})
                 reason = 'game-data archive inventory mismatch' if name.startswith('game-data/') else 'non-source archive member'
+                self.reject_rewritten({name: b'must-not-ship'}, reason)
+
+    def test_invalid_archive_members_refused(self):
+        link = zipfile.ZipInfo('link')
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for reason, members in (
+            ('unsafe relative path', (('../escape', b'x'),)),
+            ('duplicate', (('a.txt', b'x'), ('A.txt', b'x'))),
+            ('unsafe/duplicate', ((link, 'outside'),)),
+        ):
+            with self.subTest(reason=reason):
+                with zipfile.ZipFile(self.destination, 'w') as archive:
+                    for member, content in members:
+                        archive.writestr(member, content)
                 with self.assertRaisesRegex(ValueError, reason):
-                    port.verify_archive(replacement)
-
-    def test_archive_path_traversal_refused(self):
-        with zipfile.ZipFile(self.destination, 'w') as archive:
-            archive.writestr('../escape', b'x')
-        with self.assertRaisesRegex(ValueError, 'unsafe relative path'):
-            port.verify_archive(self.destination)
-
-    def test_archive_case_collision_refused(self):
-        with zipfile.ZipFile(self.destination, 'w') as archive:
-            archive.writestr('a.txt', b'x')
-            archive.writestr('A.txt', b'x')
-        with self.assertRaisesRegex(ValueError, 'duplicate'):
-            port.verify_archive(self.destination)
-
-    def test_archive_symlink_refused(self):
-        with zipfile.ZipFile(self.destination, 'w') as archive:
-            info = zipfile.ZipInfo('link')
-            info.external_attr = (stat.S_IFLNK | 0o777) << 16
-            archive.writestr(info, 'outside')
-        with self.assertRaisesRegex(ValueError, 'unsafe/duplicate'):
-            port.verify_archive(self.destination)
+                    port.verify_archive(self.destination)
 
     def test_archive_tampered_member_hash_refused(self):
         self.call()
@@ -553,19 +538,7 @@ class ExportTests(unittest.TestCase):
 
     def test_archive_missing_embedded_player_even_if_manifest_rewritten_refused(self):
         self.call()
-        replacement = self.root / 'missing.zip'
-        with zipfile.ZipFile(self.destination) as original, zipfile.ZipFile(replacement, 'w') as changed:
-            for info in original.infolist():
-                if info.filename == 'ArTonelico.exe':
-                    continue
-                data = original.read(info)
-                if info.filename == 'package-manifest.json':
-                    manifest = json.loads(data)
-                    del manifest['files']['ArTonelico.exe']
-                    data = json.dumps(manifest).encode()
-                changed.writestr(info, data)
-        with self.assertRaisesRegex(ValueError, 'embedded Windows startup archive inventory mismatch'):
-            port.verify_archive(replacement)
+        self.reject_rewritten({'ArTonelico.exe': None}, 'embedded Windows startup archive inventory mismatch')
 
     def test_personalized_ini_is_archive_only_and_paths_are_not_read_or_copied(self):
         textures = 'Z:\\не существует\\SLUS-21445\\replacements'
@@ -663,23 +636,20 @@ class ExportTests(unittest.TestCase):
             with self.subTest(kind='source' if source else 'player'):
                 self.call(source=source)
                 self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
-                replacement = self.rewrite_archive({HD_NOTICE: None})
-                with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch') as caught:
-                    port.verify_archive(replacement)
-                self.assertIn(HD_NOTICE, str(caught.exception))
+                error = self.reject_rewritten({HD_NOTICE: None},
+                    'required archive inventory missing|archive complete runtime source inventory mismatch')
+                self.assertIn(HD_NOTICE, error)
                 self.destination.unlink()
 
     def test_personalized_ini_rejects_newline_injection(self):
         self.hd_sources()
         for value in ['textures\nprofile=steam-deck', 'textures\rprofile=oops', 'x\u2028key=value', ' textures', 'textures ', '']:
             with self.subTest(value=value):
-                result = self.call('--textures', value, success=False)
-                self.assertIn('unsafe --textures', result['error'])
+                self.refused('unsafe --textures', '--textures', value)
                 self.assertFalse(self.destination.exists())
 
     def test_source_never_personalized(self):
-        result = self.call('--textures', 'own-textures', source=True, success=False)
-        self.assertIn('PLAYER-only', result['error'])
+        self.refused('PLAYER-only', '--textures', 'own-textures', source=True)
         self.assertFalse(self.destination.exists())
         with self.assertRaises(SystemExit):
             port.parser().parse_args(['--source-only', '--renderer', 'native'])
@@ -711,13 +681,11 @@ class ExportTests(unittest.TestCase):
         flags = self.ru_flags()
         for extra in (flags[:2], flags[2:]):
             with self.subTest(extra=extra):
-                result = self.call(*extra, success=False)
-                self.assertIn('must be supplied together', result['error'])
+                self.refused('must be supplied together', *extra)
                 self.assertFalse(self.destination.exists())
         for extra in (flags[:2], flags[2:], flags):
             with self.subTest(source_extra=extra):
-                result = self.call(*extra, source=True, success=False)
-                self.assertIn('PLAYER-only', result['error'])
+                self.refused('PLAYER-only', *extra, source=True)
                 self.assertFalse(self.destination.exists())
 
     def test_ru_check_is_read_only(self):
@@ -736,14 +704,12 @@ class ExportTests(unittest.TestCase):
             for bad in bad_headers:
                 with self.subTest(path=path.name, magic=bad):
                     path.write_bytes(bad + b'invented body')
-                    result = self.call(*self.ru_flags(), success=False)
-                    self.assertIn('magic mismatch', result['error'])
+                    self.refused('magic mismatch', *self.ru_flags())
                     self.assertFalse(self.destination.exists())
             for short in (b'', original[:7]):
                 with self.subTest(path=path.name, length=len(short)):
                     path.write_bytes(short)
-                    result = self.call(*self.ru_flags(), success=False)
-                    self.assertIn('size bound', result['error'])
+                    self.refused('size bound', *self.ru_flags())
             path.write_bytes(original)
 
     def test_ru_reader_size_bounds_and_nonregular_inputs_refused(self):
@@ -756,16 +722,13 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(port.ru_package(path, magic, limit), path)
                 with path.open('r+b') as stream:
                     stream.truncate(limit + 1)
-                result = self.call(*self.ru_flags(), success=False)
-                self.assertIn('size bound', result['error'])
+                self.refused('size bound', *self.ru_flags())
                 path.unlink()
                 path.mkdir()
-                result = self.call(*self.ru_flags(), success=False)
-                self.assertIn('regular RU package input required', result['error'])
+                self.refused('regular RU package input required', *self.ru_flags())
                 path.rmdir()
                 os.mkfifo(path)
-                result = self.call(*self.ru_flags(), success=False)
-                self.assertIn('regular RU package input required', result['error'])
+                self.refused('regular RU package input required', *self.ru_flags())
                 path.unlink()
                 path.write_bytes(original)
         self.assertFalse(self.destination.exists())
@@ -775,20 +738,17 @@ class ExportTests(unittest.TestCase):
             original = path.read_bytes()
             with self.subTest(path=path.name):
                 path.unlink()
-                result = self.call(*self.ru_flags(), success=False)
-                self.assertIn('No such file', result['error'])
+                self.refused('No such file', *self.ru_flags())
                 target = put(self.root, 'real ' + path.name, original)
                 path.symlink_to(target)
-                result = self.call(*self.ru_flags(), success=False)
-                self.assertIn('symlink RU package input refused', result['error'])
+                self.refused('symlink RU package input refused', *self.ru_flags())
                 path.unlink()
                 path.write_bytes(original)
         linked = self.root / 'linked RU inputs'
         linked.symlink_to(self.ru_inputs[0].parent, target_is_directory=True)
         flags = self.ru_flags()
         flags[1] = str(linked / self.ru_inputs[0].name)
-        result = self.call(*flags, success=False)
-        self.assertIn('symlink RU package input refused', result['error'])
+        self.refused('symlink RU package input refused', *flags)
         self.assertFalse(self.destination.exists())
 
     def test_ru_defaults_may_not_auto_enable_translation(self):
@@ -799,17 +759,14 @@ class ExportTests(unittest.TestCase):
             with self.subTest(key=key):
                 path.write_text(original.replace('\n' + key + '=' + ('japanese' if key == 'language' else '') + '\n',
                                                  '\n' + key + '=' + value + '\n'))
-                result = self.call(*self.ru_flags(), success=False)
-                self.assertIn('must keep japanese', result['error'])
+                self.refused('must keep japanese', *self.ru_flags())
         path.write_text(original)
 
     def test_ru_archive_missing_pair_member_even_if_manifest_rewritten_refused(self):
         self.call(*self.ru_flags())
         for _, name, *_ in port.RU_PACKAGES:
             with self.subTest(name=name):
-                replacement = self.rewrite_archive({name: None})
-                with self.assertRaisesRegex(ValueError, 'paired RU PLAYER packages missing'):
-                    port.verify_archive(replacement)
+                self.reject_rewritten({name: None}, 'paired RU PLAYER packages missing')
 
     def test_source_archive_rejects_ru_and_generated_game_members_even_if_hashed(self):
         self.call(source=True)
@@ -817,9 +774,9 @@ class ExportTests(unittest.TestCase):
                      'localization/retail-catalog.json', 'localization/ru-opening/basic-ui-ru.source-bound.json',
                      'native/unit_00AF.cpp', 'upstream/runtime/table.cpp', 'original.elf', 'RPK.BIN'):
             with self.subTest(name=name):
-                replacement = self.rewrite_archive({name: b'must-not-ship'})
-                with self.assertRaisesRegex(ValueError, 'archive complete runtime source inventory mismatch' if name.startswith('upstream/runtime/') else 'non-source archive member'):
-                    port.verify_archive(replacement)
+                message = ('archive complete runtime source inventory mismatch'
+                           if name.startswith('upstream/runtime/') else 'non-source archive member')
+                self.reject_rewritten({name: b'must-not-ship'}, message)
 
     def test_source_export_refuses_ru_or_generated_members_in_upstream_roster(self):
         for name in ('runtime/opening.at1ru', 'runtime/basic-ui.at1ui', 'runtime/unit_000A.cpp', 'runtime/table.cpp'):
@@ -855,30 +812,27 @@ class ExportTests(unittest.TestCase):
                     for path, data in original.items():
                         path.write_bytes(data)
 
-    def test_archive_cannot_drop_a_native_stage_and_rehash_compilation(self):
-        self.call()
+    def reject_rehashed_compilation(self, field, key, message):
         member = 'diagnostics/build/' + port.COMPILATION_RECEIPT
         with zipfile.ZipFile(self.destination) as archive:
-            original = json.loads(archive.read(member))
+            record = json.loads(archive.read(member))
+        if field == 'stages':
+            del record[field][key]
+        else:
+            record[field][key] = '0' * 64
+        self.reject_rewritten({member: json.dumps(record).encode()}, message,
+                              lambda m: m['provenance'].update(native_compilation=m['files'][member]))
+
+    def test_archive_cannot_drop_a_native_stage_and_rehash_compilation(self):
+        self.call()
         for mode in port.compilation_tools().NATIVE_STAGES:
-            record = json.loads(json.dumps(original))
-            record['stages'].pop(mode)
-            changed = self.rewrite_archive({member: json.dumps(record).encode()},
-                lambda m: m['provenance'].update(native_compilation=m['files'][member]))
-            with self.subTest(stage=mode), self.assertRaisesRegex(ValueError,
-                    'native compilation stage order/inventory drift|incomplete native compilation'):
-                port.verify_archive(changed)
+            with self.subTest(stage=mode):
+                self.reject_rehashed_compilation('stages', mode,
+                    'native compilation stage order/inventory drift|incomplete native compilation')
 
     def test_player_archive_requires_admitted_raw_compilation_input(self):
         self.call()
-        name = 'diagnostics/build/' + port.COMPILATION_RECEIPT
-        with zipfile.ZipFile(self.destination) as archive:
-            record = json.loads(archive.read(name))
-        record['input']['unit_0000.cpp'] = '0' * 64
-        changed = self.rewrite_archive({name: json.dumps(record).encode()},
-            lambda m: m['provenance'].update(native_compilation=m['files'][name]))
-        with self.assertRaisesRegex(ValueError, 'native compilation raw producer/inventory drift'):
-            port.verify_archive(changed)
+        self.reject_rehashed_compilation('input', 'unit_0000.cpp', 'native compilation raw producer/inventory drift')
 
     def test_every_native_producer_is_required_for_player_export(self):
         path = Path(self.native_receipt['native_compilation']['path'])
@@ -914,9 +868,7 @@ class ExportTests(unittest.TestCase):
         self.call(source=True)
         for member in ('tools/native_plan.py', 'tools/native_input_plan.py'):
             with self.subTest(missing=member):
-                replacement = self.rewrite_archive({member: None})
-                with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
-                    port.verify_archive(replacement)
+                self.reject_rewritten({member: None}, 'required archive inventory missing')
         relocated = self.root / 'relocated SOURCE with spaces'
         verifier = port.build_helper().load_tool(PROJECT / 'tools/verify_ru_source_build.py')
         # This small relocation fixture only extracts sources, with no native object build.
@@ -962,47 +914,40 @@ compiler.main()
             setattr(args, key, path)
         return args
 
+    def refuse_after_verify(self, args, mutate, failure=ValueError, message='changed during export'):
+        verify = port.verify_archive
+        output = Path(os.environ['AGENT_OUT_DIR'])
+        before = set(output.glob('*.zip'))
+
+        def race(path):
+            result = verify(path)
+            mutate()
+            return result
+
+        expected = self.assertRaises(failure) if message is None else self.assertRaisesRegex(failure, message)
+        with mock.patch.object(port, 'verify_archive', side_effect=race), expected:
+            port.export(args)
+        self.assertEqual(set(output.glob('*.zip')), before)
+
     def test_ru_payload_changed_after_zip_is_refused_and_temp_removed(self):
         args = self.direct_ru_player_args()
-        actual_verify = port.verify_archive
-        before = set(Path(os.environ['AGENT_OUT_DIR']).glob('*.zip'))
         for source in self.ru_inputs:
-            original = source.read_bytes()
-            def change_after_real_verify(path):
-                result = actual_verify(path)
-                source.write_bytes(original + b'changed after ZIP verification')
-                return result
-            with self.subTest(source=source.name), mock.patch.object(port, 'verify_archive', side_effect=change_after_real_verify):
-                with self.assertRaisesRegex(ValueError, 'changed during export'):
-                    port.export(args)
-                self.assertFalse(self.destination.exists())
-                self.assertEqual(set(Path(os.environ['AGENT_OUT_DIR']).glob('*.zip')), before)
-            source.write_bytes(original)
+            with self.subTest(source=source.name):
+                original = source.read_bytes()
+                try:
+                    self.refuse_after_verify(args, lambda: source.write_bytes(original + b'changed after ZIP verification'))
+                    self.assertFalse(self.destination.exists())
+                finally:
+                    source.write_bytes(original)
 
     def test_source_changed_after_zip_is_refused_and_temp_removed(self):
-        args = self.direct_source_args()
-        actual_verify = port.verify_archive
-        before = set(Path(os.environ['AGENT_OUT_DIR']).glob('*.zip'))
-        def change_after_real_verify(path):
-            result = actual_verify(path)
-            put(self.project, 'tools/package_port.py', '# changed after snapshot')
-            return result
-        with mock.patch.object(port, 'verify_archive', side_effect=change_after_real_verify):
-            with self.assertRaisesRegex(ValueError, 'changed during export'):
-                port.export(args)
+        self.refuse_after_verify(self.direct_source_args(),
+                                 lambda: put(self.project, 'tools/package_port.py', '# changed after snapshot'))
         self.assertFalse(self.destination.exists())
-        self.assertEqual(set(Path(os.environ['AGENT_OUT_DIR']).glob('*.zip')), before)
 
     def test_destination_created_between_check_and_publish_is_preserved(self):
-        args = self.direct_source_args()
-        actual_verify = port.verify_archive
-        def concurrent_create(path):
-            result = actual_verify(path)
-            self.destination.write_bytes(b'concurrent owner sentinel')
-            return result
-        with mock.patch.object(port, 'verify_archive', side_effect=concurrent_create):
-            with self.assertRaises(FileExistsError):
-                port.export(args)
+        self.refuse_after_verify(self.direct_source_args(), lambda: self.destination.write_bytes(b'concurrent owner sentinel'),
+                                 FileExistsError, None)
         self.assertEqual(self.destination.read_bytes(), b'concurrent owner sentinel')
 
     def test_safe_member_windows_aliases(self):
