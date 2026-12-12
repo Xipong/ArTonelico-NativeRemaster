@@ -74,18 +74,26 @@ struct Card {
     std::atomic<std::uint32_t> quiet{0};  // frames since the last change; the file is written after 50
     std::uint64_t reads = 0, writes = 0, erases = 0, reported = 0;  // pages read, pages written, blocks erased (one line at the end of the run)
     std::uint64_t file_reads = 0, file_changes = 0, file_reported = 0;
-    std::mutex writer_lock;
+    // The image lock also serializes admission to the single disk writer.
     std::uint64_t writer_revision{};
     std::atomic<unsigned> saved_notices{};
     CardWriteReceipt writer;
     ~Card() { if(writer.valid())writer.wait(); }
+
+    void changed() {
+        ++revision;
+        quiet = 0;
+        dirty = true;
+    }
 };
 
 std::uint32_t g_send3[16];
 std::uint32_t g_ctrl1[4], g_ctrl2[4];
 std::uint32_t g_index = 0;
 std::uint32_t g_stat = 0;
-std::deque<std::uint8_t> g_in, g_out;
+// Input belongs to one command. Only replies need FIFO consumption.
+std::vector<std::uint8_t> g_in;
+std::deque<std::uint8_t> g_out;
 Pad g_pads[2];
 Card g_card;
 Dma g_dma[2];
@@ -129,41 +137,39 @@ void log_pad_command(int port, std::uint8_t cmd, const std::vector<std::uint8_t>
 }
 
 void controller(int port, std::size_t at, std::uint32_t out_size) {
-    const std::vector<std::uint8_t> in(g_in.begin(), g_in.end());
-    if (port > 1 || !at1_native_controller::sample(port).connected || in.empty() || in[0] != 0x01) {
+    const auto &in = g_in;
+    const auto &input = at1_native_controller::sample(port);
+    if (!input.connected || in.empty() || in[0] != 0x01) {
         no_device();
         return;
     }
     Pad &p = g_pads[port];
-    const auto &input = at1_native_controller::sample(port);
     const std::uint8_t cmd = in.size() > 1 ? in[1] : 0;
     auto put = [&](std::size_t i, std::uint8_t v) {
         if (i < out_size) g_out[at + i] = v;
     };
-    put(0, 0xFF);
+    const auto reply = [&](std::array<std::uint8_t, 6> payload) {
+        for (std::size_t i = 0; i < payload.size(); ++i) put(3 + i, payload[i]);
+    };
     put(1, p.config ? kConfig : p.mode);
     put(2, 0x5A);
     const std::uint16_t raw = static_cast<std::uint16_t>(~input.buttons);
     auto data = [&]() {
         put(3, static_cast<std::uint8_t>(raw));
         put(4, static_cast<std::uint8_t>(raw >> 8));
-        if (p.mode != kDigital) {
-            put(5, input.axes[0]);
-            put(6, input.axes[1]);
-            put(7, input.axes[2]);
-            put(8, input.axes[3]);
-        }
+        if (p.mode != kDigital)
+            for (std::size_t i = 0; i < input.axes.size(); ++i) put(5 + i, input.axes[i]);
         if (p.mode == kPressure)
             for (std::size_t i = 0; i < 12; ++i)
                 put(9 + i, input.pressure(i));
     };
     switch (cmd) {
     case 0x40:
-        put(3, 0); put(4, 0); put(5, 2); put(6, 0); put(7, 0); put(8, 0x5A);
+        reply({0, 0, 2, 0, 0, 0x5A});
         break;
     case 0x41:
-        if (p.mode == kDigital) for (int i = 3; i < 9; ++i) put(static_cast<std::size_t>(i), 0);
-        else { put(3, p.poll_mask[0]); put(4, p.poll_mask[1]); put(5, p.poll_mask[2]); put(6, 0); put(7, 0); put(8, 0x5A); }
+        if (p.mode == kDigital) reply({});
+        else reply({p.poll_mask[0], p.poll_mask[1], p.poll_mask[2], 0, 0, 0x5A});
         break;
     case 0x42: {
         data();
@@ -177,7 +183,7 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
     }
     case 0x43:
         if (!p.config) data();
-        else for (int i = 3; i < 9; ++i) put(static_cast<std::size_t>(i), 0);
+        else reply({});
         if (in.size() > 3) p.config = in[3] == 1;
         break;
     case 0x44:
@@ -185,37 +191,30 @@ void controller(int port, std::size_t at, std::uint32_t out_size) {
             p.mode = in[3] ? kAnalog : kDigital;
             p.locked = in[4] == 3;
         }
-        for (int i = 3; i < 9; ++i) put(static_cast<std::size_t>(i), 0);
+        reply({});
         break;
     case 0x45:
-        put(3, 0x03); put(4, 0x02); put(5, p.mode == kDigital ? 0 : 1); put(6, 0x02); put(7, 0x01); put(8, 0x00);
+        reply({3, 2, p.mode != kDigital, 2, 1, 0});
         break;
     case 0x46:
-        put(3, 0);
-        if (in.size() > 3 && in[3] == 0) { put(4, 0x00); put(5, 0x01); put(6, 0x02); put(7, 0x00); put(8, 0x0A); }
-        else { put(4, 0x00); put(5, 0x01); put(6, 0x01); put(7, 0x01); put(8, 0x14); }
+        if (in.size() > 3 && in[3] == 0) reply({0, 0, 1, 2, 0, 0x0A});
+        else reply({0, 0, 1, 1, 1, 0x14});
         break;
     case 0x47:
-        put(3, 0); put(4, 0x00); put(5, 0x02); put(6, 0x00); put(7, 0x01); put(8, 0x00);
+        reply({0, 0, 2, 0, 1, 0});
         break;
     case 0x4C:
-        put(3, 0);
-        if (in.size() > 3 && in[3] == 0) { put(4, 0); put(5, 0); put(6, 0x04); put(7, 0); put(8, 0); }
-        else { put(4, 0); put(5, 0); put(6, 0x07); put(7, 0); put(8, 0); }
+        if (in.size() > 3 && in[3] == 0) reply({0, 0, 0, 4});
+        else reply({0, 0, 0, 7});
         break;
     case 0x4D:
-        for (int i = 3; i < 9; ++i) put(static_cast<std::size_t>(i), 0xFF);
         for (std::size_t i = 0; i < 6 && 3 + i < in.size(); ++i) p.motors[i] = in[3 + i];
         at1_native_controller::drive_motors(port, false, 0);
         break;
     case 0x4F:
-        if (in.size() > 5) {
-            p.poll_mask[0] = in[3];
-            p.poll_mask[1] = in[4];
-            p.poll_mask[2] = in[5];
-        }
+        if (in.size() > 5) std::copy_n(in.data() + 3, 3, p.poll_mask);
         p.mode = kPressure;
-        put(3, 0); put(4, 0); put(5, 0); put(6, 0); put(7, 0); put(8, 0x5A);
+        reply({0, 0, 0, 0, 0, 0x5A});
         break;
     default:
         data();
@@ -672,7 +671,7 @@ void load_card() {
 void memory_card(std::size_t at, std::uint32_t out_size) {
     Card &c = g_card;
     std::lock_guard<std::mutex> hold(c.lock);
-    const std::vector<std::uint8_t> in(g_in.begin(), g_in.end());
+    const auto &in = g_in;
     if (!c.present || in.size() < 2 || in[0] != 0x81) {
         no_device();
         return;
@@ -681,8 +680,8 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
     auto put = [&](std::size_t i, std::uint8_t v) {
         if (i < n) g_out[at + i] = v;
     };
-    auto ack = [&](std::size_t from) {
-        for (std::size_t i = from; i + 2 < n; ++i) put(i, 0x00);
+    auto ack = [&] {
+        for (std::size_t i = 2; i + 2 < n; ++i) put(i, 0x00);
         if (n >= 2) put(n - 2, 0x2B);
         if (n >= 1) put(n - 1, c.term);
     };
@@ -696,7 +695,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
         if (trace) std::fprintf(stderr, "[mc] %s page %u (frame %llu)\n", cmd == 0x21 ? "erase" : cmd == 0x22 ? "write" : "read", page, static_cast<unsigned long long>(ps2::frames_run()));
         if (cmd == 0x22) ++c.writes;
         if (cmd == 0x23) ++c.reads;
-        ack(2);
+        ack();
         break;
     }
     case 0x26: {
@@ -710,10 +709,8 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
     case 0x27: {
         // 81 27 <new terminator> 00 00 -> the answer ends with the OLD terminator (public documentation: ps2tek, "SIO2 PS2 Memcards";
         // mcman asks again until it sees the new one, which is why either way works for it)
-        const std::uint8_t old = c.term;
+        ack();
         if (in.size() > 2) c.term = in[2];
-        ack(2);
-        put(n - 1, old);
         break;
     }
     case 0x28:
@@ -740,11 +737,9 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
                 c.address+=size;
             }
         }
-        ++c.revision;
-        c.dirty = true;
-        c.quiet = 0;
+        c.changed();
         // the answer is 2B, the terminator, the filler, and the terminator again as the last byte (ps2tek; mcman only looks at the last)
-        ack(2);
+        ack();
         put(n - 2, 0x00);
         put(2, 0x2B);
         put(3, c.term);
@@ -769,14 +764,12 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
     case 0x82: {
         if (c.address<kCardBytes) c.data.erase_block(c.address/card::Image::block_bytes);
         ++c.erases;
-        ++c.revision;
-        c.dirty = true;
-        c.quiet = 0;
-        ack(2);
+        c.changed();
+        ack();
         break;
     }
     default:
-        ack(2);
+        ack();
         break;
     }
 }
@@ -787,7 +780,7 @@ void process() {
     if (g_in.size() < in_size) return;
     const int port = static_cast<int>(reg & 3u);
     const std::size_t at = g_out.size();
-    for (std::uint32_t i = 0; i < out_size; ++i) g_out.push_back(0xFF);
+    g_out.resize(at + out_size, 0xFF);
     if (g_index == 0) g_stat = 0x1100u;
     const std::uint32_t device = g_ctrl2[port];
     if (port == 2) memory_card(at, out_size);
@@ -928,8 +921,6 @@ CardPersistence persist_card(CardWriteReceipt &receipt,bool wait,bool hurry=fals
         }
         CardWriteReceipt earlier;
         {
-            std::unique_lock serial(c.writer_lock,std::defer_lock);
-            if(!acquire_card_lock(serial,wait,hurry))return CardPersistence::pending;
             std::unique_lock hold(c.lock,std::defer_lock);
             if(!acquire_card_lock(hold,wait,hurry))return CardPersistence::pending;
             if(!c.present || c.file.empty()) {
@@ -1012,13 +1003,13 @@ bool flush_cards_now(bool hurry) {
     deliver_card_notices();
     std::lock_guard hold(c.lock);
     const std::uint64_t used = c.reads + c.writes + c.erases;
-    if (!hurry && used != c.reported) {  // what the game did with the card, so a log tells at a glance whether it ever saved
+    if (used != c.reported) {  // what the game did with the card, so a log tells at a glance whether it ever saved
         c.reported = used;
         std::fprintf(stderr, "[mc] card use so far: %llu page reads, %llu page writes, %llu block erases\n", static_cast<unsigned long long>(c.reads),
                      static_cast<unsigned long long>(c.writes), static_cast<unsigned long long>(c.erases));
     }
     const auto files = c.file_reads + c.file_changes;
-    if (!hurry && files != c.file_reported) {
+    if (files != c.file_reported) {
         c.file_reported = files;
         std::fprintf(stderr, "[mc] native card use so far: %llu file reads, %llu file changes\n",
                      static_cast<unsigned long long>(c.file_reads), static_cast<unsigned long long>(c.file_changes));
@@ -1039,8 +1030,7 @@ int save_card_after_crash(const char **where) {
     Card &c = g_card;
     if (!c.present || !c.dirty || c.crash_file.empty()) return 0;
     std::unique_lock<std::mutex> hold(c.lock, std::defer_lock);
-    for (int i = 0; i < 100 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    if (!hold.owns_lock()) return 2;
+    if (!acquire_card_lock(hold, true, true)) return 2;
     if (!replace_card_image(c.crash_file,c.data)) return 3;
     if (where) *where = c.crash_file.c_str();
     return 1;
@@ -1096,9 +1086,7 @@ card::Timestamp card_timestamp() {
 void card_changed(card::Status status) {
     if (status != card::Status::ok) return;
     ++g_card.file_changes;
-    ++g_card.revision;
-    g_card.quiet = 0;
-    g_card.dirty = true;
+    g_card.changed();
 }
 
 }
@@ -1236,7 +1224,7 @@ namespace ps2::iop::sio2 {
 void state(ps2::state::Stream &s) {
     s.tag("sio2");
     s.fields(g_send3, g_ctrl1, g_ctrl2, g_index, g_stat);
-    s.deque(g_in);
+    s.vec(g_in);
     s.deque(g_out);
     s.pod(g_pads);
     if (s.loading()) at1_native_controller::neutralize_ports();
