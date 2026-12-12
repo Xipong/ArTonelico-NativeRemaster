@@ -8,15 +8,15 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from adx_differential import STEREO, decoder_binary, instrumented, write_job_oracle
+from adx_differential import STEREO, STEREO_ROUTINE, decoder_binary, instrumented, write_job_oracle
+from aot_slices import block as aot_block
 from aot_stage import sha
 from at1_iso_root import ELF_SHA256
 from retail_tracks import retail_tracks
 from test_adx_original_coefficients import original_coefficients
 
 
-def stereo_block(files):
-    source = files[STEREO.unit].decode()
+def stereo_block(source):
     start = source.index(f'L_{STEREO.block}:\n')
     return source[start:source.index(STEREO.epilogue, start)]
 
@@ -38,10 +38,13 @@ class RetailAdx(unittest.TestCase):
         if mode == 'scheduler':
             write_job_oracle(directory / 'native_adx_scheduler_aot.inc', self.product, scheduler=True)
         else:
-            original = stereo_block(self.product.original)
-            self.assertEqual(sha(original.encode()), '550ed47893fc51e1299f182a7e1ecbdd6eee7fe6272e96d64d61236aab25a673')
+            begin, end, digest = STEREO_ROUTINE
+            routine = aot_block(self.product.original[STEREO.unit].decode(), begin, end)
+            self.assertEqual(sha(routine.encode()), digest)
+            original = stereo_block(routine)
             self.assertEqual(sha(self.boot[0x3c0418-0xff000:0x3c0674-0xff000]), STEREO.block_elf_sha)
-            native = stereo_block(self.product.files)
+            native = stereo_block(self.product.files[STEREO.unit].decode())
+            self.assertIn(f"ps2::at1_native_music::{STEREO.decoder}(c)", native)
             with (directory / 'native_adx_real_aot.inc').open('w') as stream:
                 for name, body in [('original_block', original), ('native_block', native)]:
                     print(f'namespace {name} {{using namespace ps2; void run(Cpu &c) {{',

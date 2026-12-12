@@ -38,6 +38,8 @@ STEREO = Channel('unit_00B0.cpp', '003C04E8', '003C0658', '003C0418', '003C06AC'
                  '493dcbc8bf4c3ec8d17126edaa803594e244778943c0e4c15e14a8a8db844c9d',
                  'eae380a0a21f55f5e3e6269566d7ea928d612cc6e1dd31355ae60f7c5069c947')
 
+STEREO_ROUTINE = (0x3C0390, 0x3C0748, '0d36ce7dadf6f871a2d2fc04ae657c9c95780d34882a344354d75e57c61a557f')
+
 
 def instrumented():
     raw = os.environ.get('AT1_GENERATED')
@@ -88,7 +90,7 @@ def write_job_oracle(path, product, *, scheduler=False):
     sections = (
         ('unit_00AF', 0x3BFDE8, 0x3BFFC8, '385e7eaac4dd0c8d44bd614ef326fc2df2097c68600ca1dfd792fdc2dc4fe304',
          'if(entry!=322)throw std::runtime_error("downmix not qualified");'),
-        ('unit_00B0', 0x3C0390, 0x3C0748, '0d36ce7dadf6f871a2d2fc04ae657c9c95780d34882a344354d75e57c61a557f',
+        ('unit_00B0', *STEREO_ROUTINE,
          'if(entry!=33)throw std::runtime_error("bad stereo entry"); goto L_003C06D8;'),
         ('unit_00AB', 0x3AC170, job_end, job_hash, entries + 'throw std::runtime_error("bad job entry");'),
     )
