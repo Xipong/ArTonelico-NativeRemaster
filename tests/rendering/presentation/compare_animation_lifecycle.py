@@ -19,7 +19,9 @@ def main():
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error('--pairs must be positive')
-    fixture = Path(__file__).resolve().with_name('visual_animation_lifecycle_bench.cpp')
+    # Each checkout builds its own pose constructor. The workload and
+    # all sampled matrix words still have to match across revisions.
+    fixture = Path('tests/rendering/presentation/visual_animation_lifecycle_bench.cpp')
     with tempfile.TemporaryDirectory() as tmp:
         binaries = []
         for side in ('baseline', 'candidate'):

@@ -39,8 +39,11 @@ std::shared_ptr<const scene_source::WorldAnimation> skeleton(unsigned actor) {
         const auto &normal=joint.parent==~0u ? identity : exact[joint.parent].normal;
         exact[joint.ordinal]=hip::compose_joint(to[joint.ordinal],joint.pivot,parent,normal,0);
     }
-    return std::make_shared<hip::VisualSkeletonPose>(topology,std::move(to),std::move(exact),
-        identity,0,hip::AnimationClock{},ending,std::nullopt,std::move(from),beginning);
+    return std::make_shared<const hip::VisualSkeletonTimeline>(hip::VisualSkeletonPose{
+        topology,std::make_shared<const std::vector<hip::LocalJoint>>(std::move(to)),
+        std::make_shared<const hip::ExactClipPose>(std::move(exact)),{},
+        std::make_shared<const std::vector<hip::LocalJoint>>(std::move(from)),
+        beginning,ending,{ending,ending,identity,identity},{},0});
 }
 
 struct Fixture {
