@@ -2,6 +2,8 @@
 
 namespace ps2::renderer::gpu::detail {
 
+bool authored_map_selection{};
+
 static std::uint32_t g_scene_logical_w{};
 
 static std::uint32_t g_scene_logical_h{};
@@ -228,6 +230,7 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
         g_present_capture.discard(g_picture.capture_frame,"source replaced before capture");
         retire_pending_picture(publication.token);
     }
+    authored_map_selection=next.authored_only;
     g_picture=std::move(next.picture);
     if(scene_trace::observing())
         scene_trace::graphics(scene_trace::Stage::source_scene,

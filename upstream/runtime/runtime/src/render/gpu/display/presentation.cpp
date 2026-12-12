@@ -216,12 +216,20 @@ bool scheduled_picture_available() {
         has_surface() && g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire);
 }
 
+namespace detail { extern bool authored_map_selection; }
+
 bool scene_requested() {
     // Bootstrap without a previous selection. Afterwards the host requests
     // a new scene only once the presentation clock and WSI can use it.
     if(!scheduled_picture_available())return true;
-    return !g_present_inflight.load(std::memory_order_acquire) &&
-        surface_worker->acquired_status() && host_presentation::boundary.ready();
+    if (g_present_inflight.load(std::memory_order_acquire)) {
+        // Only one next authored map state can be pinned. The active WSI
+        // receipt owns its color, UI and source until Present returns.
+        const auto shown=display_receipt.visible;
+        return authored_map_selection && shown && g_picture.pointer_source==shown &&
+            display_receipt.ack_source==shown && !g_present_capture.armed();
+    }
+    return surface_worker->acquired_status() && host_presentation::boundary.ready();
 }
 
 bool waiting_for_surface() { return surface_worker && surface_worker->busy(); }
