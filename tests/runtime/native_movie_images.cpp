@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_fmv_hooks.hpp"
 #include "at1_movie_rectangle.hpp"
@@ -303,12 +304,13 @@ void deferred_pixels() {
     st64(descriptor+32,(6ull<<26)|(3ull<<30));
     constexpr unsigned clipped=decoded+8*64, visible=decoded+(16+7)*64;
     bool clipped_done=false, visible_done=false;
-    defer_ram_write(clipped,4,[&](std::uint8_t *out) { std::fill_n(out,4,0xa5);clipped_done=true; });
+    publish_ram_probe(clipped,4,[&](std::uint8_t *out) { std::fill_n(out,4,0xa5);clipped_done=true; });
     movie::begin_native(c);
     assert(pubs==1 && !clipped_done);
-    defer_ram_write(visible,4,[&](std::uint8_t *out) { std::fill_n(out,4,0x68);visible_done=true; });
+    publish_ram_probe(visible,4,[&](std::uint8_t *out) { std::fill_n(out,4,0x68);visible_done=true; });
     movie::begin_native(c);
-    assert(pubs==2 && clipped_done && visible_done);
+    assert(pubs==2 && !clipped_done && visible_done);
+    assert(ld32(clipped)==0xa5a5a5a5u && clipped_done);
     const auto &pixels=retained.back()->pixels->samples;
     assert(pixels[7*retained.back()->width+16]==0x68686868u);
 }

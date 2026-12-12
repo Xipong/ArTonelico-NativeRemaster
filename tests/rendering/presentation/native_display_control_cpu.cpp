@@ -1,3 +1,4 @@
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_texture_manager.hpp"
 #include "at1_display_resources.hpp"
 #include "at1_dialogue_scene.hpp"
@@ -723,15 +724,15 @@ void queued_capture_ram() {
     // The copy boundary must still observe its actual source interval.
     auto *borrow=ram_access_range(destination,4);
     unsigned completions=0;
-    defer_ram_write(destination,4,[&](std::uint8_t *output) {
+    publish_ram_probe(destination,4,[&](std::uint8_t *output) {
         ++completions;std::memset(output,0x7b,4);
     });
     copy_to_ram(0x5004,borrow,4);
-    assert(completions==1 && ld32(0x5004)==0x7b7b7b7b);
-    defer_ram_write(destination,4,[&](std::uint8_t *output) {
+    assert(!completions && ld32(0x5004)==0x7b7b7b7b && completions==1);
+    publish_ram_probe(destination,4,[&](std::uint8_t *output) {
         ++completions;std::memset(output,0x22,4);
     });
-    defer_ram_write(second,4,[&](std::uint8_t *output) {
+    publish_ram_probe(second,4,[&](std::uint8_t *output) {
         ++completions;std::memset(output,0x33,4);
     });
     assert(PS2_RAM[second]==0x33 && completions==3 &&
@@ -742,7 +743,7 @@ void queued_capture_ram() {
     constexpr unsigned high=0x1e00000,low=0x1300000;
     std::vector<unsigned> order;
     const auto put=[&](unsigned at,unsigned value) {
-        defer_ram_write(at,1,[&,value](std::uint8_t *dst){*dst=std::uint8_t(value);order.push_back(value);});
+        publish_ram_probe(at,1,[&,value](std::uint8_t *dst){*dst=std::uint8_t(value);order.push_back(value);});
     };
     put(high,11);put(low,22);put(low+16,33);
     ram_observe(low-4,4);
@@ -751,8 +752,9 @@ void queued_capture_ram() {
     assert(order.empty());
     assert(ld8(high)==11 && (order==std::vector<unsigned>{11}));
     put(high+32,44);
-    assert(ld8(low+16)==33 && (order==std::vector<unsigned>{11,22,33}));
-    assert(ld8(high+32)==44 && (order==std::vector<unsigned>{11,22,33,44}));
+    assert(ld8(low+16)==33 && (order==std::vector<unsigned>{11,33}));
+    assert(ld8(low)==22 && (order==std::vector<unsigned>{11,33,22}));
+    assert(ld8(high+32)==44 && (order==std::vector<unsigned>{11,33,22,44}));
     assert(!deferred_ram::pending.load());
 
     // Publish a complete snapshot while the renderer is stopped. Neither

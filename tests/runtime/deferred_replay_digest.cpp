@@ -30,14 +30,10 @@ int main() {
     constexpr unsigned base = (first % slices) * (kRamSize / slices) + 97;
     std::vector<std::uint64_t> reference, recorded;
     auto pixels = std::make_shared<HeldPixels>();
-    unsigned materialized = 0;
     for (const bool deferred : {false, true}) {
         quick::DigestSequence sequence;
         fill_ram(base, deferred ? 0 : 0xab, 4);
-        if (deferred) defer_ram_write(base, 4, [&](std::uint8_t *out) {
-            ++materialized;
-            std::fill_n(out, 4, 0xab);
-        }, pixels);
+        if (deferred) publish_device_ram(base,4,pixels);
         auto &output = deferred ? recorded : reference;
         const auto emit = [&](std::uint64_t frame, std::uint64_t hash) {
             assert(frame == first + output.size());
@@ -50,13 +46,13 @@ int main() {
             g_spr[0] = static_cast<std::uint8_t>(i);
             ps2::clock = frame * 17;
             sequence.sample(frame,emit);
-            if (deferred && i < 5) assert(output.empty() && materialized == 0);
+            if (deferred && i < 5) assert(output.empty() && pixels->copies == 0);
             if (deferred && i == 5) pixels->available = true;
         }
         sequence.drain(true, emit);
     }
-    assert(recorded == reference && recorded.size() == 17 && !materialized);
-    assert(ld8(base) == 0xab && materialized == 1);
+    assert(recorded == reference && recorded.size() == 17 && pixels->copies == 1);
+    assert(ld8(base) == 0xab && pixels->copies == 2);
     auto stalled = std::make_shared<HeldPixels>();
     publish_device_ram(base,4,stalled);
     quick::DigestSequence bounded(128);

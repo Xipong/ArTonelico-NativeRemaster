@@ -1,6 +1,7 @@
 // Exact retail model projection, viewport rejection and caller control flow.
 // Resource/material/DMA execution is an explicit controlled boundary here;
 // compilation verifies the retail source before replacing its projection and sort owners.
+#include "../../fixtures/ram_probe.hpp"
 #include "state_checkpoint.hpp"
 #include "at1_scene_lists.hpp"
 #include "at1_hip_scene.hpp"
@@ -1357,7 +1358,7 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     const auto vertex=hip_scene::ordered_shapes.at(shape).parts.at(0).sections.at(0).descriptor+16;
     const auto vertex_word=ld32(vertex);
     bool observed_vertex=false;
-    defer_ram_write(vertex,4,[&](std::uint8_t *out) {
+    publish_ram_probe(vertex,4,[&](std::uint8_t *out) {
         std::memcpy(out,&vertex_word,4);
         observed_vertex=true;
     });

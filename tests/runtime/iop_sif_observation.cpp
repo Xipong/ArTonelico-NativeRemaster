@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "iop/sif.cpp"
 
 #include <cassert>
@@ -14,7 +15,7 @@ int main() {
     store_ram<std::uint8_t>(kRamSize-1,0x41);
     store_ram<std::uint8_t>(0,0x42);
     unsigned joins=0;
-    defer_ram_write(capture,1,[&](std::uint8_t *out) {++joins;*out=0x6a;});
+    publish_ram_probe(capture,1,[&](std::uint8_t *out) {++joins;*out=0x6a;});
     assert(sif::ee_read<std::uint32_t>(0xa0000000u|descriptor)==0x87654321u);
     assert(*sif::ee_ptr(kScratchpadBase+5,1)==0xa9);
     assert(sif::ee_bytes(kRamSize-1,2)=="AB");

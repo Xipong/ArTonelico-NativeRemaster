@@ -1,3 +1,4 @@
+#include "../../fixtures/ram_probe.hpp"
 #include "state_checkpoint.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_qmap_atlas.hpp"
@@ -494,7 +495,7 @@ int main(int argc,char **argv){
     field_camera::load_floor_basis(floor);
     constexpr unsigned unrelated=0x1b02000;
     bool materialized=false;
-    defer_ram_write(unrelated,1,[&](std::uint8_t *out) { *out=0x63;materialized=true; });
+    publish_ram_probe(unrelated,1,[&](std::uint8_t *out) { *out=0x63;materialized=true; });
     at1_scene_lists::detail::begin_floor_draw(floor,record,address);
     const auto first=at1_scene_lists::detail::floor_draw(floor,record);
     assert(!materialized);

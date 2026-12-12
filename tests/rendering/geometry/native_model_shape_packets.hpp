@@ -192,13 +192,13 @@ void check_culled_shape_registration() {
     const auto unused=common_source+8;
     const auto unused_word=ld32(unused);
     bool unused_read=false;
-    defer_ram_write(unused,4,[&](std::uint8_t *out) {
+    publish_ram_probe(unused,4,[&](std::uint8_t *out) {
         std::memcpy(out,&unused_word,sizeof(unused_word));unused_read=true;
     });
     bool vertex_read=false,material_read=false,matrix_read=false;
-    defer_ram_write(record+16,4,[&](std::uint8_t *out){std::memcpy(out,&matrix_word,4);matrix_read=true;});
-    defer_ram_write(vertex,4,[&](std::uint8_t *out){std::memcpy(out,&vertex_word,4);vertex_read=true;});
-    defer_ram_write(texture+16,4,[&](std::uint8_t *out){std::memcpy(out,&material_word,4);material_read=true;});
+    publish_ram_probe(record+16,4,[&](std::uint8_t *out){std::memcpy(out,&matrix_word,4);matrix_read=true;});
+    publish_ram_probe(vertex,4,[&](std::uint8_t *out){std::memcpy(out,&vertex_word,4);vertex_read=true;});
+    publish_ram_probe(texture+16,4,[&](std::uint8_t *out){std::memcpy(out,&material_word,4);material_read=true;});
     st32(shape_packet_ids,0);st32(shape_state+60,1);st32(record+8,1);
     Cpu c{};c.r[4].w[0]=shape_state;c.r[31].w[0]=0x337d68;c.budget=1000000;
     hip_scene::author_part(c);hip_scene::cached_prepare(c);
@@ -222,7 +222,7 @@ void check_culled_shape_registration() {
     const auto coefficient=authored_section+64;
     const auto held_word=ld32(coefficient);
     bool coefficient_read=false;
-    defer_ram_write(coefficient,4,[&](std::uint8_t *out) {
+    publish_ram_probe(coefficient,4,[&](std::uint8_t *out) {
         std::memcpy(out,&held_word,sizeof(held_word));coefficient_read=true;
     });
     const auto part=hip_scene::prepare_part(shape_state,0);

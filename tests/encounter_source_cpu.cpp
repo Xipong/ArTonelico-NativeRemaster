@@ -1,3 +1,4 @@
+#include "fixtures/ram_probe.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
@@ -65,7 +66,7 @@ int main() {
         constexpr unsigned capture=0x1d00000;
         const bool probe=progress==61;
         bool joined=false;
-        if(probe)defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
+        if(probe)publish_ram_probe(capture,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
         assert(capture_prepared_draw(cpu,candidate));
         auto before_jal=cpu;
         before_jal.r[4].w[0]=kWidget+80; // Old HSV argument, not the future a0.

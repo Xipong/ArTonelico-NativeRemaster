@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "ps2/memory.hpp"
 
 #include <cassert>
@@ -14,12 +15,12 @@ int main() {
     std::memcpy(g_ram+at,"ABCD",5);
     std::vector<unsigned> completions;
     const auto put=[&](unsigned offset,std::string_view text,unsigned id) {
-        defer_ram_write(at+offset,text.size(),[&,text,id](std::uint8_t *out) {
+        publish_ram_probe(at+offset,text.size(),[&,text,id](std::uint8_t *out) {
             std::memcpy(out,text.data(),text.size());
             completions.push_back(id);
         });
     };
-    // Address order differs from FIFO order. The second writer removes the
+    // Address order differs from publication order. The second writer removes the
     // backing NUL. The next NUL appears inside an overlapping later write.
     put(32,"z",1);
     put(4,"efghijkl",2);
@@ -35,12 +36,12 @@ int main() {
     foreign.join();
     assert(refused && completions.empty());
     assert(ram_c_string(at,40)=="ABCDefghX");
-    assert((completions==std::vector<unsigned>{1,2,3}));
+    assert((completions==std::vector<unsigned>{2,3}));
     assert(ram_uncontended_span(at+8,20).size()==2);
     assert(ram_c_string(at+9,20).data()==reinterpret_cast<const char *>(g_ram+at+9));
-    assert(completions.size()==3);
+    assert(completions.size()==2);
     ram_observe_all();
-    assert(completions.back()==4);
+    assert((completions==std::vector<unsigned>{2,3,4,1}));
 
     // The last of two writes to the terminator is the observed value. A
     // write starting just behind the new terminator remains pending.
@@ -51,12 +52,12 @@ int main() {
     assert(ram_c_string(at,3).data()==nullptr && completions.back()==6);
     assert(ram_c_string(at,4)=="Abc" && completions.back()==7);
     ram_observe_all();
-    assert(completions.back()==8);
+    assert((completions==std::vector<unsigned>{2,3,4,1,6,7,8}));
 
     // A wide speculative extent clamps to real RAM. A NUL at the very
     // last byte can itself be supplied by the deferred device.
     g_ram[kRamSize-2]='q';
-    defer_ram_write(kRamSize-1,1,[](std::uint8_t *out){*out=0;});
+    publish_ram_probe(kRamSize-1,1,[](std::uint8_t *out){*out=0;});
     assert(ram_uncontended_span(kRamSize-2,SIZE_MAX).size()==1);
     assert(ram_c_string(kRamSize-2,SIZE_MAX)=="q");
     assert(ram_uncontended_span(kRamSize,SIZE_MAX).empty());

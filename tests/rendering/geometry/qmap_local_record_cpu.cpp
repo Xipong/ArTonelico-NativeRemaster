@@ -2,6 +2,7 @@
 // exact against the ordinary EE stores to a scratchpad record, announces only
 // the bytes it writes, at most twice per author, and still refreshes the
 // resident mesh. Contended and noncanonical addresses retain EE access order.
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_qmap_atlas.hpp"
 #include "hw.hpp"
 #include "ipu/ipu.hpp"
@@ -158,26 +159,26 @@ void projected_record() {
     check(pixels->copied==1,"material read copied already overwritten device bytes");
 }
 
-void ordered_callbacks() {
+void projected_operands() {
     fill(compact_record,0x11);
     auto c=seed(compact_record,compact_pose,false);
     std::vector<unsigned> completed;
-    defer_ram_write(asset,2,[&](std::uint8_t *out) {
+    publish_ram_probe(asset,2,[&](std::uint8_t *out) {
         completed.push_back(ld16(compact_record+4));
         out[0]=0xbc;out[1]=0x9a;
     });
-    defer_ram_write(compact_record+6,2,[&](std::uint8_t *out) {
+    publish_ram_probe(compact_record+6,2,[&](std::uint8_t *out) {
         completed.push_back(ld16(compact_record+4)+100);
         out[0]=0xef;out[1]=0xbe;
     });
-    const auto tail=defer_ram_write(unrelated,1,[&](std::uint8_t *out) {
+    publish_ram_probe(unrelated,1,[&](std::uint8_t *out) {
         completed.push_back(300);*out=0x12;
     });
     author<2>(c);
     const auto ordered=completed;
-    ram_observe_through(tail);
-    check(ordered==std::vector<unsigned>{12,112},"EE stores did not precede the ordered callback prefix");
-    check(ld16(compact_record+6)==16 && ld16(compact_record+20)==0x9abc,"callback store/load values");
+    ram_observe(unrelated,1);
+    check(ordered==std::vector<unsigned>{12},"the source must be read after the first store, the overwritten field must stay unread");
+    check(ld16(compact_record+6)==16 && ld16(compact_record+20)==0x9abc,"projected operand values");
 
     auto next=seed(compact_record,compact_pose,false);
     auto pixels=std::make_shared<CaptureBytes>();
@@ -230,7 +231,7 @@ void mirrored_asset() {
 int main() {
     try {
         run<0>();run<1>();run<2>();run<3>();run<4>();
-        projected_record();ordered_callbacks();mirrored_asset();
+        projected_record();projected_operands();mirrored_asset();
         atlas_at_ram_end();
     } catch(const std::exception &error) {
         std::fprintf(stderr,"%s\n",error.what());

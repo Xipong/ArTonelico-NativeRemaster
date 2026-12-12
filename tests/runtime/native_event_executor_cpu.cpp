@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "../fixtures/ee_ram_only.hpp"
 #include "at1/event.hpp"
 #include "at1_event_state.hpp"
@@ -61,8 +62,8 @@ void embedded_deferred_reads() {
     unsigned required=0,after=0;
     install(source,{op(0x057),0,end,0});
     st32(context+8,source);
-    defer_ram_write(source+4,1,[&](std::uint8_t *out) {*out=5;++required;});
-    defer_ram_write(source+12,1,[&](std::uint8_t *out) {*out=0x71;++after;});
+    publish_ram_probe(source+4,1,[&](std::uint8_t *out) {*out=5;++required;});
+    publish_ram_probe(source+12,1,[&](std::uint8_t *out) {*out=0x71;++after;});
     auto linker=make(source,0x195b10);
     at1_event_vm::link_labels(linker);
     check(required==1 && after==0 && linker.r[2].d[0]==3 &&
@@ -79,8 +80,8 @@ void embedded_deferred_reads() {
     st32(context+23276,0x31);
     st32(stack+16,0);
     after=0;
-    defer_ram_write(source+4,4,[&](std::uint8_t *out) {std::memcpy(out,&end,4);++required;});
-    defer_ram_write(source+8,1,[&](std::uint8_t *out) {*out=0x72;++after;});
+    publish_ram_probe(source+4,4,[&](std::uint8_t *out) {std::memcpy(out,&end,4);++required;});
+    publish_ram_probe(source+8,1,[&](std::uint8_t *out) {*out=0x72;++after;});
     auto substitute=make(source,0x19532c);
     at1_event_vm::substitute_variables(substitute);
     check(required==2 && after==0 && ld32(source)==0x31 && ld32(source+4)==end &&

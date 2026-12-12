@@ -1,5 +1,6 @@
 // Production Package/Session checks with isolated RAM. The allocator completion
 // is supplied by this fixture; this is not an AOT allocator, game or GPU run.
+#include "fixtures/ram_probe.hpp"
 #include "at1_native_resources.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
@@ -99,7 +100,7 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test) {
     auto cpu=request(asset.logical_name());const auto before=cpu;
     constexpr unsigned unrelated_pixels=0x1d00000;
     bool observed_pixels=false;
-    defer_ram_write(unrelated_pixels,1,[&](std::uint8_t *pixel){observed_pixels=true;*pixel=83;});
+    publish_ram_probe(unrelated_pixels,1,[&](std::uint8_t *pixel){observed_pixels=true;*pixel=83;});
     check(session.prepare(cpu)==asset.tim2.size() && session.pending_count()==1,"prepare failed for variable-count last asset");
     check(!observed_pixels && deferred_ram::pending.load(),"asset name lookup waited for unrelated pixels");
     check(*ram_access_range(unrelated_pixels,1)==83 && observed_pixels,"real pixel observation lost its write");

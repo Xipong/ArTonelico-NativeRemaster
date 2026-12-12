@@ -300,7 +300,7 @@ void field_source_input(bool sdl=false){
    ps2::at1_qmap_atlas::prepare_field_world_camera(c);
    constexpr unsigned unrelated=0x1870000;
    bool capture_ready=false;
-   ps2::defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+   ps2::publish_ram_probe(unrelated,4,[&](std::uint8_t *out) {
        capture_ready=true;std::memset(out,0xa5,4);
    });
    ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc);
@@ -911,7 +911,7 @@ int main(int argc,char **argv){try{
  // A real ACK queues only: even the host publication waits for the EE flush.
  constexpr auto unrelated=ps2::kRamSize-32;
  unsigned capture=0;
- ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++capture;});
+ ps2::publish_ram_probe(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++capture;});
  draw_dialogue();submit(11);check(ack(11),"matching render ACK");
  check(!transport.click(11,100,100,false).owned,"render callback published/called EE bridge");
  co.frame_boundary(ps2::guest_source_ram());
@@ -971,7 +971,7 @@ int main(int argc,char **argv){try{
  c.r[4].w[0]=ef::M+30;
  check(co.selector_pressed(c,ps2::writable_guest_source_ram(),0)==0 && ps2::ld16(ef::M+1058)==2,"foreign selector consumed choice click");
  const auto choice_revision=ps2::ram_revision::stamp(ef::M+1058,2,true);
- ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
+ ps2::publish_ram_probe(unrelated,1,[&](std::uint8_t *out){*out=0x73;++capture;});
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2&&ps2::ld32(0xadea28)==0xffff0000u,"real EVD selector under neutral pad");
  check(ps2::ram_revision::stamp(ef::M+1058,2,false)>choice_revision,"choice focus bypassed guest write tracking");
@@ -993,7 +993,7 @@ int main(int argc,char **argv){try{
  transport.hover_window(ps2::test_frame,240,81,{0,0,640,448},3);selector(c);
  check(c.r[2].w[0]!=1&&ps2::ld16(mf::N+1058)==2,"off-row motion must preserve the selected item");
  const auto menu_revision=ps2::ram_revision::stamp(mf::N+1058,2,true);
- ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x74;++capture;});
+ ps2::publish_ram_probe(unrelated,1,[&](std::uint8_t *out){*out=0x74;++capture;});
  dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14&&ps2::ld32(0xadea28)==0xffff0000u,"coordinate actual ID14 under neutral pad");
  check(ps2::ram_revision::stamp(mf::N+1058,2,false)>menu_revision,"main-menu focus bypassed guest write tracking");
  check(capture==2 && ps2::ld8(unrelated)==0x74 && capture==3,"main-menu selector joined unrelated capture");
@@ -1643,13 +1643,14 @@ int main(int argc,char **argv){try{
   check(keyboard_lease_active(),"Extra complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Extra invented pointer");
   {
    unsigned delivered=0;
-   ps2::defer_ram_write(unrelated,1,[&](std::uint8_t *out){*out=0x61;++delivered;});
+   ps2::publish_ram_probe(unrelated,1,[&](std::uint8_t *out){*out=0x61;++delivered;});
    co.frame_boundary(ps2::guest_source_ram());
    check(!delivered&&co.owner()==Owner::title_extra,"Extra identity observed unrelated guest pixels");
    const auto caller=ps2::ld32(E+2592);
-   ps2::defer_ram_write(E+2592,4,[&](std::uint8_t *out){std::memcpy(out,&caller,4);++delivered;});
+   ps2::publish_ram_probe(E+2592,4,[&](std::uint8_t *out){std::memcpy(out,&caller,4);++delivered;});
    co.frame_boundary(ps2::guest_source_ram());
-   check(delivered==2&&co.owner()==Owner::title_extra,"Extra identity skipped its overlapping caller write");
+   check(delivered==1&&co.owner()==Owner::title_extra,"Extra identity skipped its overlapping caller write");
+   check(ps2::ld8(unrelated)==0x61&&delivered==2,"unrelated image was lost");
   }
   // The common popup draw leaves its inclusive native template measurement
   // at SP. Drive its real epilogue and the original Extra selector caller.

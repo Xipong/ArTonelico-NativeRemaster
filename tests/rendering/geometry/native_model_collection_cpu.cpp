@@ -1,5 +1,6 @@
 // Run the native owner through its guest callback boundaries, including a
 // checkpoint taken while a draw is suspended and a second collection is live.
+#include "../../fixtures/ram_probe.hpp"
 #include "state_checkpoint.hpp"
 #include "at1_scene_lists.hpp"
 #include <algorithm>
@@ -676,18 +677,19 @@ int main() try {
     const auto initial=at1_model_transform::identity;
     std::memcpy(g_ram+transform,&initial,sizeof initial);
     bool unrelated_ready=false;
-    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+    publish_ram_probe(unrelated,4,[&](std::uint8_t *out) {
         unrelated_ready=true;
         const auto value=bits(9.f);
         std::memcpy(out,&value,sizeof value);
     });
     require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform+7)==initial &&
             !unrelated_ready,"reading an aligned model transform observed unrelated pixels");
-    defer_ram_write(transform+16,16,[](std::uint8_t *out) {std::memset(out,0,16);});
+    publish_ram_probe(transform+16,16,[](std::uint8_t *out) {std::memset(out,0,16);});
     auto changed=initial;
     changed[1]={};
     require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform)==changed &&
-            unrelated_ready,"reading an aligned model transform skipped intersecting work");
+            !unrelated_ready,"reading an aligned model transform must consume just its own bytes");
+    require(ld32(unrelated)==bits(9.f) && unrelated_ready,"unrelated device bytes were lost");
     material_publication();
     callback_order();
     retained_uv_input_words();

@@ -1,6 +1,7 @@
 // Authenticated original retail writer is the geometry/accounting oracle.
 // The default catalog has a controlled embedded font. Optional menu/System
 // modes require the real installed catalog; neither claims game/GPU acceptance.
+#include "../fixtures/ram_probe.hpp"
 #include "../retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
@@ -312,7 +313,7 @@ int main(int argc,char **argv)try {
             constexpr unsigned capture=0x1d00000;
             const bool probe=index==0 && opacity==128;
             bool joined=false;
-            if(probe)defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=71;joined=true;});
+            if(probe)publish_ram_probe(capture,1,[&](std::uint8_t *dst){*dst=71;joined=true;});
             caption_aot::native(translated);
             if(probe)check(!joined);
             check(draws.size()==1 && draws[0].canvas.has_value());const auto &draw=draws[0];const auto &canvas=*draw.canvas;

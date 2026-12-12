@@ -15,14 +15,19 @@ class ProjectedRam {
         std::shared_ptr<const DeviceRamBytes> source;
     };
     using Map=std::map<std::uint32_t,Slice>;
-    Map slices_;
     std::uint32_t begin_=0,end_=0;
-    // A search between two live slices proves the entire gap is CPU-owned.
-    // Repeated accesses there need no tree walk. All topology changes that
-    // can publish new bytes call update_bounds before returning to the EE.
-    mutable std::uint32_t gap_begin_{},gap_end_{};
+    // Alternating CPU spans between live device slices need no tree walk.
+    // Invalidate both proofs whenever the covered addresses change.
+    struct Interval {
+        std::uint32_t first{},end{};
+        bool contains(std::uint32_t at,std::uint32_t stop) const {
+            return first<=at && stop<=end;
+        }
+    };
+    mutable Interval gaps_[2]{};
+    Map slices_;
     void update_bounds() {
-        gap_end_=0;
+        gaps_[0]=gaps_[1]={};
         begin_=empty()?0:slices_.begin()->first;
         end_=empty()?0:slices_.rbegin()->second.end;
     }
@@ -32,8 +37,8 @@ class ProjectedRam {
         const auto previous_end=it==slices_.begin() ? 0u : std::prev(it)->second.end;
         if(previous_end>at)return std::prev(it);
         if(it!=slices_.end() && at<it->first) {
-            gap_begin_=previous_end;
-            gap_end_=it->first;
+            gaps_[1]=gaps_[0];
+            gaps_[0]={previous_end,it->first};
         }
         return it;
     }
@@ -49,20 +54,8 @@ class ProjectedRam {
 
 public:
     bool empty() const {return slices_.empty();}
-    std::uint32_t first_pending(std::uint32_t limit) const noexcept {return end_ ? begin_:limit;}
-    std::uint32_t end_pending() const noexcept {return end_;}
-    // The maximal CPU-owned interval containing at, or an empty interval
-    // when at is device-owned. Both outside edges avoid a tree traversal.
-    std::pair<std::uint32_t,std::uint32_t> cpu_gap(std::uint32_t at,std::uint32_t limit) const {
-        if(at<begin_)return {0,begin_};
-        if(at>=end_)return {end_,limit};
-        if(gap_begin_<=at && at<gap_end_)return {gap_begin_,gap_end_};
-        const auto it=first_overlap(at);
-        if(it!=slices_.end() && it->first<=at)return {at,at};
-        return {gap_begin_,gap_end_};
-    }
     bool intersects(std::uint32_t at,std::uint32_t end) const {
-        return at<end_ && begin_<end && !(gap_begin_<=at && end<=gap_end_);
+        return at<end_ && begin_<end && !gaps_[0].contains(at,end) && !gaps_[1].contains(at,end);
     }
     template<class F>
     void visit(std::uint32_t at,std::uint32_t end,F consume) const {

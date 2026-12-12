@@ -1,5 +1,6 @@
 // Focused boundary smoke: production HLE/job bodies; controlled disc, scheduler,
 // SIF completion and write8 routing. No interpreter, real MMIO, game or benchmark.
+#include "../fixtures/ram_probe.hpp"
 #include "iop/io.hpp"
 #include "iop/kernel.hpp"
 #include "iop/read_publication.hpp"
@@ -266,7 +267,7 @@ void file_search_observation() {
     constexpr unsigned start=(args+0x24)&mask,tail=(start+sizeof path)&mask;
     for(unsigned i=0;i<sizeof path;++i)ps2::g_ram[(start+i)&mask]=path[i];
     bool joined=false;
-    ps2::defer_ram_write(tail,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
+    ps2::publish_ram_probe(tail,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
     check(servers.at(0x80000597u)(0,args,0x12cu,result,4),"wrapped path RPC resolves");
     const auto word=[](unsigned at) {
         unsigned value;

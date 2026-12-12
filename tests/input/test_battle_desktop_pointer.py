@@ -26,6 +26,7 @@ from native_compilation_fixture import compilation
 
 HARNESS = r'''
 #include "at1_input_prompts.hpp"
+#include "fixtures/ram_probe.hpp"
 namespace dp=ps2::at1_desktop_pointer;
 auto &co=dp::session();auto &transport=desktop_input::pointer_bridge();
 constexpr unsigned TARGET=B+bp::target_offset,ENEMY1=A+35904,ENEMY2=A+71808;
@@ -66,10 +67,10 @@ void observe(Cpu &c,bp::Seam seam){
 unsigned checked_guest_selector(Cpu &c,unsigned original,bool cancel){
  constexpr auto unrelated=kRamSize-32;
  bool completed=false;
- const auto pending=defer_ram_write(unrelated,1,[&](std::uint8_t *guest){*guest=0x6a;completed=true;});
+ publish_ram_probe(unrelated,1,[&](std::uint8_t *guest){*guest=0x6a;completed=true;});
  const auto operand=co.selector_pressed(c,ps2::writable_guest_source_ram(),original,cancel);
  const bool joined=completed;
- ram_observe_through(pending);
+ ram_observe(unrelated,1);
  check(!joined&&completed,"battle selector joined an unrelated deferred RAM write");
  return operand;
 }

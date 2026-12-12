@@ -563,12 +563,6 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
-    // Legacy callbacks may publish metadata in the retiring timeline. RGB
-    // bytes are independently owned, including their ordered source prefix.
-    // Surviving ELF-overlay bytes remain lazy until a guest actually reads them.
-    if(replacing_elf) {
-        if(auto *owner=deferred_ram::current())deferred_ram::observe_callbacks(*owner,0,kRamSize);
-    }
     at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
     at1_movie_read_source::reset();

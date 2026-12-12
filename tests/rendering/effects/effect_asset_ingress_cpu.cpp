@@ -1,6 +1,7 @@
 // Run the actual AOT named loader, FP loader and retirement/reset bodies. The
 // fixture substitutes only their resource I/O, legacy texture parser/upload
 // and allocation boundary calls. Unknown AOT edges trap.
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "at1_texture_manager.hpp"
 #include "ps2/generated.hpp"
@@ -126,7 +127,7 @@ int main(int argc,char **argv) {
     assert(!s.lookup(a) && !s.lookup(b));
     constexpr unsigned unrelated=0x1870000;
     bool pixels_ready=false;
-    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+    publish_ram_probe(unrelated,4,[&](std::uint8_t *out) {
         pixels_ready=true;
         std::memset(out,0xa5,4);
     });
