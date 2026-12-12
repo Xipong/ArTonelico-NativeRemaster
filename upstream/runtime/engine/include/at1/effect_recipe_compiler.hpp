@@ -45,7 +45,7 @@ inline bool append_surface(model::Group &group,const Draw &entry,bool half,bool 
     draw.scissor=source.scissor;
     draw.material=*material;
     draw.material.coverage=coverage;
-    auto &resident=draw.resident.emplace();
+    auto &resident=draw.resident.emplace(model::SurfaceDraw::Source{});
     resident.transform=*transform;
     auto &instance=resident.transform;
     // 0x1799b0 maps selector 1 to 0. No plain wrapper rotates the surface.

@@ -390,7 +390,7 @@ inline Result bind_author(Author kind,const Cpu &c,SceneClip scene,const assets:
         source.inherited_scissor=scene.inherited;
         const auto owner=detail::read<std::uint32_t>(sp);
         {
-            auto &world=source.world.emplace();
+            auto &world=source.world.emplace(recipe::Source::HseProjection::World{});
             if (c.r[17].d[0]!=context || !detail::matrix(context+80,world.view) ||
                 !detail::matrix(context+144,world.projection)) return reject(Refusal::projection);
             for(unsigned i=0;i<4;++i)world.model[i][i]=1;
