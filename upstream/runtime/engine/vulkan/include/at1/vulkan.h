@@ -964,7 +964,7 @@ typedef struct At1VkRenderDrawStream {
 
 typedef struct At1VkRenderDrawState {
     At1VkRenderPipeline pipeline;
-    At1VkRenderDrawBinding sets[2];
+    At1VkRenderDrawBinding sets[3]; /* texture, backdrop, sprite pose */
     At1VkRenderDrawStream streams[2];
     At1VkColor blend;
     uint32_t scissor[4];

@@ -1,5 +1,4 @@
 #include "at1/vulkan_scene.hpp"
-#include "at1/vulkan_draw_calls.hpp"
 #include "at1/vulkan_hse.hpp"
 #include "at1/vulkan_wave.hpp"
 
@@ -121,7 +120,7 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
     // every explicit boundary and snapshot, even for matching attachments.
     const bool owned=scene_depth!=nullptr;
     At1VkRenderPass render=scene_pass;
-    DrawState state;
+    vulkan_draw_calls::Commands commands(scene_pass);
     Pass previous{};
     bool previous_local=false, next_local=false;
     using LocalBinding=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
@@ -169,13 +168,12 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
             close();
             render=begin_pass(encoder,target,exact,local);
             if (!render) return false;
-            state={};
+            commands.reset(render);
         } else if (target.scissor!=previous.scissor) {
             const auto &clip=target.scissor;
             at1VkRenderPassSetScissorRect(render,clip[0],clip[1],clip[2],clip[3]);
         }
-        record_draws(render,r.streams,std::uint64_t{r.vertex_count}*sizeof(Vertex),entry.draws,state,
-                     exact!=nullptr,r.substitutions,local ? local_input.get() : nullptr);
+        record_draws(commands,r,entry.draws,exact!=nullptr,local ? local_input.get() : nullptr);
         previous=target;
         previous_local=local;
     }
@@ -208,11 +206,9 @@ At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkT
     return render;
 }
 
-void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_t size,
-                           std::span<const Draw> ordered_draws, DrawState &state,
-                           bool paired_depth,
-                           const DrawSubstitutions *substitutions,At1VkDescriptorSet local_input) const {
-    if (ordered_draws.empty()) return;
+void Painter::record_draws(vulkan_draw_calls::Commands &commands,const RecordingView &view,
+                           std::span<const Draw> ordered_draws,bool paired_depth,At1VkDescriptorSet local_input) const {
+    const auto *substitutions=view.substitutions;
     const auto material_for=[&](const Draw &draw) {
         return substitutions && draw.material==substitutions->source_material
             ? substitutions->sampled_material : draw.material;
@@ -226,24 +222,14 @@ void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_
             if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=sample.get();
         }
         const bool resident=sprite!=nullptr;
-        if (!resident) {
-            const DrawState::VertexRange range{streams.vertices,streams.vertex_offset,size};
-            if (state.stream!=range) {
-                at1VkRenderPassSetVertexBuffer(render,0,range.buffer,range.offset,range.size);
-                state.stream=range;
-            }
-        }
-        const auto p = materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr);
-        if (state.pipeline != p) at1VkRenderPassSetPipeline(render, state.pipeline = p);
+        if (resident) commands.binding(2,sprite->group,&sprite->offset);
+        else commands.vertices(0,view.streams.vertices,view.streams.vertex_offset,
+                               std::uint64_t{view.vertex_count}*sizeof(Vertex));
+        commands.pipeline(materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr));
         const auto material=material_for(draw);
-        if (state.material!=material) at1VkRenderPassSetDescriptorSet(render,0,state.material=material,0,nullptr);
-        const auto backdrop=local_input ? local_input : draw.backdrop;
-        if(backdrop && state.backdrop!=backdrop)
-            at1VkRenderPassSetDescriptorSet(render,1,state.backdrop=backdrop,0,nullptr);
-        if(resident && (state.sprite!=sprite->group || state.sprite_offset!=sprite->offset)) {
-            state.sprite=sprite->group;state.sprite_offset=sprite->offset;
-            at1VkRenderPassSetDescriptorSet(render,2,state.sprite,1,&state.sprite_offset);
-        }
+        commands.binding(0,material);
+        if (const auto backdrop=local_input ? local_input : draw.backdrop)
+            commands.binding(1,backdrop);
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample
         // fraction without uploads or device extensions.
@@ -259,8 +245,7 @@ void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_
             ++i;
         }
         ::at1::vulkan_draw_calls::record();
-        at1VkRenderPassDraw(render, end - draw.first, draw.instances ? draw.instances : 1, draw.first,
-            draw.instances ? 0u : alpha_test);
+        commands.draw(end-draw.first,draw.first,draw.instances ? 0u : alpha_test,draw.instances ? draw.instances : 1);
     }
 }
 
