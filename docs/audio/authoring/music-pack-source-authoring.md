@@ -92,8 +92,7 @@ folder containing `ArTonelico.exe`. The launcher also accepts `[launcher] music_
 
 ## Existing manifests
 
-The player accepts only `AT1_LOSSLESS_MUSIC_V3`. Regenerate V1/V2 manifests
-with the commands above. Each V3 row has seven fields: archive, member,
+The player accepts `AT1_LOSSLESS_MUSIC_V3`. Build a fresh manifest from the installed source and authored WAV/FLAC with the commands above. Each V3 row has seven fields: archive, member,
 quoted relative path, loop begin/end and physical source begin/end. Use `- -`
 for either an absent loop or a whole-file source window. No loop-enable switch
 or process override is needed; actual cue identity, header, frame count, loop

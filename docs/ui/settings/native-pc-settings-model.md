@@ -15,7 +15,7 @@ Open **Options → PC Settings** at the title, or **System → PC Settings** dur
 
 Present mode, frame queue, audio timing mode and audio buffer remain configuration/command-line options; they aren't player menu items. Opening, saving or canceling the menu does not reset them.
 
-Adjust BGM and sound effects in the original Options/System rows. They take effect through the game's audio settings and follow its save/load behavior, not the PC settings preview. There is no master volume control in the PC page. Use `--master-volume 0..100` to trim output for one launch. The INI reader rejects `master_volume`.
+Adjust BGM and sound effects in the original Options/System rows. The game applies and saves these levels independently of the PC settings preview. Use `--master-volume 0..100` to trim the final mix for one launch. The default of 100 leaves the mix unchanged. The INI reader rejects `master_volume`, and the PC page has no master volume control.
 
 - **Save for restart**: when all edits are launch-only, confirm once to save. This includes aspect, language, wall textures, soundtrack, content packs and audio output. `*` means *different from this launch*, even after saving. The Apply row is absent when there is nothing to save.
 - **Preview for 15 s**: when any choice changes the running game, Keep saves the selection; Cancel, focus loss or timeout restores the previous live values without saving. While previewing, you cannot edit or switch views. Mixed edits take effect at their respective times. A resolution edit saves both dimensions with `profile=custom`.

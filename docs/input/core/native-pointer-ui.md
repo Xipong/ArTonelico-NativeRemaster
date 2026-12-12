@@ -1,6 +1,6 @@
 # Mouse input: bind a click to the picture and its owner
 
-A mouse action needs two independent facts: which widget the player was shown and which original game handler still owns it. A present acknowledgement (ACK) proves the first, not the second. [Menu navigation](../menus/README.md), [Items, crafting and Shop](../inventory-and-shop/README.md) and [battle commands and targets](../battle/native-battle-pointer.md) document their own selectors. Do not make a screen interactive by assigning the left button to global Confirm.
+A mouse action needs two independent facts: which widget the player was shown and which original game handler still owns it. A present acknowledgement (ACK) proves the first, not the second. For an actual input regression, start with the [PLAYER and code-driven input checks](../../testing/mouse-player-e2e.md); a fixture proving an intermediate value does not establish that the player action works. [Menu navigation](../menus/README.md), [Items, crafting and Shop](../inventory-and-shop/README.md) and [battle commands and targets](../battle/native-battle-pointer.md) document their own selectors. Do not make a screen interactive by assigning the left button to global Confirm.
 
 ## Follow a click
 
