@@ -913,13 +913,13 @@ void scene_world_draw(SceneWorldDraw &&draw) {
             // mutable surface. Adjacent rows can retain one exact owner instead
             // of keeping separate decoded setup, image and pipeline templates.
             // Per-draw alpha/depth proof still selects the physical/visual plan.
-            const auto *near=adjacent!=&parameters && adjacent ? adjacent->material.get() : nullptr;
-            if (near && object.program && !authored_chart && !qmap && !surface && draw.native_image &&
+            const auto *adjacent_material=adjacent!=&parameters && adjacent ? adjacent->material.get() : nullptr;
+            if (adjacent_material && object.program && !authored_chart && !qmap && !surface && draw.native_image &&
                 !draw.replacement && !object.atlas_cell && !atlas_taps && !qmap_chart &&
-                !near->replacement && !near->atlas_taps && !near->qmap_chart && !near->qmap_geometry &&
-                near->native_image==draw.native_image && near->setup==words && near->look==look &&
-                near->look.fused_afail==look.fused_afail && near->look.hardware_z==look.hardware_z &&
-                near->look.live_exact_depth==look.live_exact_depth && near->look.reads_fork_alpha==look.reads_fork_alpha) {
+                !adjacent_material->replacement && !adjacent_material->atlas_taps && !adjacent_material->qmap_chart && !adjacent_material->qmap_geometry &&
+                adjacent_material->native_image==draw.native_image && adjacent_material->setup==words && adjacent_material->look==look &&
+                adjacent_material->look.fused_afail==look.fused_afail && adjacent_material->look.hardware_z==look.hardware_z &&
+                adjacent_material->look.live_exact_depth==look.live_exact_depth && adjacent_material->look.reads_fork_alpha==look.reads_fork_alpha) {
                 parameters.material=adjacent->material;
             } else {
                 auto material=std::make_shared<WorldMaterial>();
