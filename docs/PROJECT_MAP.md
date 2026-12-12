@@ -8,7 +8,7 @@
 | Игровая логика | [EE-транслятор](../upstream/runtime/recomp/main.cpp), [порядок преобразований](../tools/aot_stage.py), [запуск и сохранение состояния](../upstream/runtime/runtime/src/system.cpp) |
 | Публикация мира и время | [Команды мира](../upstream/runtime/runtime/src/render/source/world.cpp), [исходный кадр](../upstream/runtime/runtime/src/render/source/presentation.cpp), [часы визуальной сцены](../upstream/runtime/host/visual_clock.hpp), [контракт показа](rendering/presentation/presentation-timing.md) |
 | Рендеринг | [Команды сцены](../upstream/runtime/runtime/src/render/source), [запись GPU](../upstream/runtime/runtime/src/render/gpu/scene), [подготовка и показ кадра](../upstream/runtime/runtime/src/render/gpu/display), [очередь Vulkan](../upstream/runtime/engine/vulkan/src/commands/queue.rs) |
-| Потребители и завершение работы кадра | [Аудит зависимостей](runtime/engine-demand-audit.md): от EE, RAM, файлов и звука до исходного цвета, общей глубины, численной выборки и GPU. [Проверки](testing/engine-demand-audit-validation.md) |
+| Потребители и завершение работы кадра | [Контракт работы по потребности](runtime/engine-demand-audit.md): реальные читатели, отмена, завершение и время жизни от EE и файлов до визуальной выборки и GPU. |
 | Проецируемые эффекты и Blend | [Нативная геометрия эффектов](rendering/native-effect-geometry.md): исходные точки, жизненный цикл частиц, общая камера, выборка времени и отдельные GPU-вершины |
 | Ресурсы | [Импорт установленных компонентов](../tools/build_component_data.py), [игровой доступ к файлам](runtime/native-file-io.md) |
 | Управление и интерфейс | [Окно SDL](../upstream/runtime/host/window.cpp), [события ввода](input/core/native-input-events.md), [разметка интерфейса](ui/ui-authoring.md) |
