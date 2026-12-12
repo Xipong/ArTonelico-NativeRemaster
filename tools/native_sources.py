@@ -102,7 +102,7 @@ SCENE_CAMERA_HEADERS = tuple(f'runtime/include/at1_{name}.hpp' for name in (
     'strip_math', 'ui_screen', 'ui_leaf_source', 'projected_source', 'projected_strip',
     'texture_construction_source', 'screen_record_source', 'ribbon_source', 'callback_screen_source',
     'geometry_record_source', 'animated_strip_source', 'mesh_source', 'surface_source',
-    'surface_geometry_source', 'effect_surface_source', 'capture_source', 'effect_graph_state',
+    'surface_geometry_source', 'effect_surface_source', 'capture_source', 'effect_graph_cut',
     'graphics_boot_source', 'graphics_sdk_source', 'frame_finish_source', 'game_cadence',
     'resource_lifecycle_source', 'font_source', 'primitive_source', 'screen_material_source',
     'scene_camera', 'model_collection', 'model_transform', 'hip_scene', 'depth_buckets',

@@ -506,8 +506,7 @@ void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource);
 
 SceneSavedSurface scene_saved_surface(std::uint64_t resource);
 
-// Older checkpoints and direct imports may describe independently supplied
-// planes. Grant the exact-grid proof only for the samples being restored.
+// Imported planes can differ. Grant the exact-grid proof only for the restored samples.
 bool checkpoint_has_exact_float(const SceneSurfaceValue &value);
 
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values);

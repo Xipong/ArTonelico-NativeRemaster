@@ -947,8 +947,7 @@ void state(ps2::state::Stream &s) {
         s.fields(t.wakeups, t.wait, t.wait_id, t.order, t.context);
         s.fields(t.rpc_queue, t.rpc_server);
         s.fields(t.event_bits, t.event_mode, t.event_result);
-        std::uint32_t mailbox_output = 0;  // reserved in the thread state layout
-        s.fields(mailbox_output, t.suspended);
+        s.pod(t.suspended);
     });
     s.map(g_modules, [&s](Module &m) {
         s.pod(m.id);

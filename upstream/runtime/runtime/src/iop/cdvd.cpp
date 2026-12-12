@@ -330,8 +330,6 @@ void cdvd_state(ps2::state::Stream &s) {
     s.tag("cdvd");
     s.fields(g_cd.busy, g_cd.callback, g_cd.error);
     s.vec(g_cd.sync_waiters);
-    std::uint32_t unused_stream[5]{};  // reserved in version 61 retail checkpoints
-    s.pod(unused_stream);
 }
 
 }

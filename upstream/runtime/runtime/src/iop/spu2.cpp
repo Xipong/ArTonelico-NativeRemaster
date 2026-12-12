@@ -86,7 +86,7 @@ struct Core {
     std::deque<Transfer> transfers;
     std::uint16_t regs[0x200] = {};
     std::optional<ReverbAddressing> reverb_addressing;
-    // reads of STATX that still say "not ready" after the core was just enabled (not part of a save state: it ends within moments)
+    // reads of STATX that still say "not ready" after the core was just enabled
     std::uint32_t statx_settling = 0;
 };
 
@@ -458,8 +458,7 @@ std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_
 // each register sits (the 22 addresses from 0x2E4, the 10 volumes in the master block from 0x10) is read from what libsd writes:
 // the values of its "Studio Large" preset (dAPF1 0x38C = 0xE3 * 4, volumes 6F60 4FA8 BCE0 4510 BEF0 A680 5680 52C0 8000 8000, which sit
 // in the master block at 0x14 to 0x26 of each core; 0x10 and 0x12 are two more words nobody here uses).
-// The master block from 0x10 on is kept in the unused end of the core's register array (0x3E0 on), so a saved state needs nothing new
-// (a state saved before this existed has no volumes in it: its reverb stays silent until the game sets the reverb again).
+// The master block lives at the end of each core register array.
 enum { kRevAddress = 0x2E4, kRevVolume = 0x3E4 };
 constexpr std::array<std::uint16_t, 22> studio_taps{
     0xe3, 0xa9, 0xdfb, 0xb58, 0xd09, 0xa3c, 0xbd9, 0x973, 0xb59, 0x8da, 0x8d9,
@@ -1114,16 +1113,7 @@ void state(ps2::state::Stream &s) {
         audio_clock::discontinuity(true);
     }
     s.tag("spu2");
-    // Current checkpoints include both voice interpolation and wet-mixer history.
-    // Keep their counted framing stable; system.cpp admits only this player's
-    // checkpoint version, so absent/older DSP trailers are corrupt input.
-    constexpr std::uint32_t mixer_words = 4 +
-        (sizeof g_history + sizeof g_reverb_history) / sizeof(std::uint16_t);
-    const std::uint32_t words = s.count(kRamWords + mixer_words);
-    if (words != kRamWords + mixer_words)
-        throw std::runtime_error("unsupported SPU2 RAM/history state size");
     s.bytes(g_ram.data(), kRamWords * sizeof(std::uint16_t));
-    s.tag("spu2g02");
     s.fields(g_history, g_reverb_history);
     for (Core &k : g_cores) {
         s.pod(k.voices);
@@ -1135,7 +1125,7 @@ void state(ps2::state::Stream &s) {
                 for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
             }
         }
-        s.fields(k.attr, k.admas, k.irqa, k.tsa);
+        s.fields(k.attr, k.admas, k.irqa, k.tsa, k.statx_settling);
         s.fields(k.mvol, k.bvol, k.avol, k.evol, k.irq);
         s.fields(k.input, k.input_read, k.input_count);
         s.deque(k.transfers, [&s](Transfer &t) {

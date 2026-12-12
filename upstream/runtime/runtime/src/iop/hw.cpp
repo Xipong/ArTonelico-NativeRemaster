@@ -308,8 +308,7 @@ void state(ps2::state::Stream &s) {
     s.fields(g_istat, g_imask, g_ictrl, g_dicr, g_dicr2);
     s.map(g_regs);
     s.pod(g_dma);
-    std::uint32_t unused_usb[0x18]{};  // reserved in version 61 retail checkpoints
-    s.fields(unused_usb, g_scratchpad);
+    s.pod(g_scratchpad);
 }
 
 }

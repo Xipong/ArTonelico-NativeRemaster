@@ -16,7 +16,7 @@
 | Продолжения и состояние материала принятых участков | `runtime/include/at1_effect_graph_cut.hpp` |
 | Source clear, target restore и четыре surface consumers | `runtime/include/at1_effect_surface_source.hpp` |
 | Прямоугольник, strip и indexed quad из source records | `runtime/include/at1_surface_geometry_source.hpp` |
-| Выбор текстуры и сохранение активной source continuation | `runtime/include/at1_surface_source.hpp`, `runtime/include/at1_effect_graph_state.hpp` |
+| Выбор текстуры | `runtime/include/at1_surface_source.hpp` |
 | Аутентификация AOT и постановка hooks | `tools/instrument_authored_effect_units.py` |
 
 Пути таблицы относятся к upstream/runtime, кроме tools/. Color/depth IDs и аренды задаёт native/at1_surface_resources.hpp. Исходные setup/update и callbacks исполняются один раз и в исходном порядке.

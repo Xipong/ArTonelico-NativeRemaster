@@ -13,7 +13,7 @@ from pathlib import Path
 import struct
 from typing import BinaryIO, NamedTuple
 
-CURRENT_STATE_VERSION = 62
+CURRENT_STATE_VERSION = 63
 RAM_SIZE = 32 * 1024 * 1024
 SCRATCHPAD_SIZE = 16384
 CPU_SIZE = 1456
@@ -22,6 +22,9 @@ RESOURCE_SLOTS = 64
 RESOURCE_ROW = struct.Struct('<6I')
 RESOURCE_PREFIX_SIZE = 8 + 4 + 64 + RESOURCE_SLOTS * RESOURCE_ROW.size
 RESOURCE_BLOB_SHA256 = 'b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071'
+# Session hashes the ordered slots for every active package set. This
+# diagnostic accepts the pinned primary package with both loose slots empty.
+PRIMARY_BINDING = hashlib.sha256(RESOURCE_BLOB_SHA256.encode('ascii') + bytes(2 * 64)).hexdigest().encode('ascii')
 # Ordinals and terminating NUL lengths are package-bound, not guessed RAM strings.
 RESOURCE_NAME_SIZES = (25, 25, 26, 26, 26, 26, 26, 23, 23)
 
@@ -70,7 +73,7 @@ def _resource_prefix(stream: BinaryIO) -> tuple[bool, int]:
         raise ValueError('production state section mismatch at at1res')
     active = struct.unpack_from('<I', prefix, 8)[0]
     blob = prefix[12:76]
-    if active not in (0, 1) or blob != (RESOURCE_BLOB_SHA256.encode('ascii') if active else bytes(64)):
+    if active not in (0, 1) or blob != (PRIMARY_BINDING if active else bytes(64)):
         raise ValueError('AT1RES state activation/package hash binding')
     frames = set()
     for frame, name, out, caller, ordinal, name_size in RESOURCE_ROW.iter_unpack(prefix[76:]):

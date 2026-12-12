@@ -59,7 +59,7 @@ MODULES=(
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',
  'upstream/runtime/runtime/include/at1_surface_geometry_source.hpp',
  'upstream/runtime/runtime/include/at1_effect_surface_source.hpp','upstream/runtime/runtime/include/at1_surface_source.hpp',
- 'upstream/runtime/runtime/include/at1_effect_graph_state.hpp',
+ 'upstream/runtime/runtime/include/at1_effect_graph_cut.hpp',
  'native/at1_surface_resources.hpp',
  'tools/instrument_screen_primitive_units.py','upstream/runtime/runtime/include/at1_primitive_source.hpp',
  'tools/instrument_hse_transform.py','native/at1_actor_projection.hpp',

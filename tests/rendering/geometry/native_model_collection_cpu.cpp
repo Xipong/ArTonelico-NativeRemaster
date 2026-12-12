@@ -316,7 +316,7 @@ void uniform_ordered_weights() {
     const auto project=[&](float direction) {
         const hip_scene::DepthRow row{bits(direction),0,0,0};
         section.project(std::make_shared<const hip_scene::OrderBuckets>(
-            hip_scene::OrderBounds{row,hip_scene::OrderBounds::Endpoints{bits(-20.f),bits(20.f)}}));
+            hip_scene::OrderBounds{row,{{bits(-20.f)},{bits(20.f)},{}}}));
     };
     section.freeze_vertices(true);project(1.f);
     auto first=section.vertex_window(0,9,false);
@@ -481,7 +481,7 @@ void lazy_shape_order() {
     const at1_model_collection::Bounds bounds{{bits(1.f),0,0,bits(1.f)},
         {bits(3.f),0,0,bits(1.f)},{bits(2.f),0,0,bits(1.f)}};
     const OrderBounds forward{{bits(1.f),0,0,0},bounds};
-    const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
+    const OrderBounds reverse{{bits(-1.f),0,0,0},bounds};
     OrderedPart single;
     auto &face=single.sections.emplace_back();
     face.vertices.resize(4);
@@ -489,8 +489,7 @@ void lazy_shape_order() {
     face.triangles={{0,1,2}};
     face.freeze_vertices(true);
     single.resolve(std::make_shared<const OrderBuckets>(forward));
-    single.resolve(std::make_shared<const OrderBuckets>(
-        OrderBounds{reverse.row,OrderBounds::Endpoints{reverse.lower,reverse.upper}}));
+    single.resolve(std::make_shared<const OrderBuckets>(reverse));
     require(single.revision==1 && !face.depth && face.order_indices()==*face.frozen->authored,
             "camera change rebuilt a single fixed triangle and its tail");
     shape.update(forward);
@@ -590,12 +589,9 @@ void check_ordered_positions() {
     section.triangles={{0,1,2},{3,4,5},{6,7,8}};
     section.authored_order={0,1,2,3,4,5,6,7,8,9}; // authentic un-sorted tail
     section.freeze_vertices(true);
-    hip_scene::OrderProjection projection{};
-    projection.row[0]=0x3f800000u;
-    projection.lower=bits(4095.f);
+    hip_scene::OrderBounds projection{{bits(-1.f)},{{},{bits(4095.f)},{}}};
     const auto select=[&] {
-        return section.project(std::make_shared<const hip_scene::OrderBuckets>(
-            hip_scene::OrderBounds{projection.row,hip_scene::OrderBounds::Endpoints{projection.lower,projection.upper}}));
+        return section.project(std::make_shared<const hip_scene::OrderBuckets>(projection));
     };
     require(select() &&
         section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
@@ -604,13 +600,11 @@ void check_ordered_positions() {
         "shared depth lost independent appearance slots");
     section.ordered_appearance=true;
     require(section.vertex(0).uv[0]==6.f,"ordered appearance lost its authored vertex");
-    projection.row[0]=0xbf800000u;
-    projection.upper=std::bit_cast<std::uint32_t>(-4.f);
-    projection.lower=bits(4091.f);
+    projection.row[0]=bits(1.f);
     select();
     require(section.order_indices()==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
         "new camera did not reproject exact source depths");
-    projection.lower=projection.upper;
+    projection.bounds={};
     require(select() &&
         section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "new scale reused old buckets for a matching camera row");

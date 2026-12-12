@@ -48,8 +48,8 @@ int main(int argc,char **argv) try {
     std::uint64_t checksum=0;std::size_t meshes=0;
     double cold_us=0;
     for(unsigned i=0;i<samples+8;++i) {
-        owned.update(hip_scene::OrderProjection{{bits(.25f),bits(.75f),bits(.25f),bits(float(i))},
-            bits(float(i)),bits(float(i+2*side))});
+        owned.update({{0,0,0,bits(1.f)},{bits(float(side)),bits(float(side)),bits(float(4*side)),bits(1.f)},
+                      {0,0,0,bits(1.f)}}, {bits(.25f),bits(.75f),bits(.25f),bits(float(i))});
         const auto begin=cpu_now();
         const auto next=hip_scene::prepare_part(state,0);
         const auto prepared=cpu_now();meshes=next->meshes.size();

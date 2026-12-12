@@ -1,4 +1,4 @@
-#include "at1_effect_graph_state.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "at1_scene_epoch.hpp"
 
 #include <cassert>
@@ -6,18 +6,6 @@
 
 #define AT1_FIXTURE_ABORT_MMIO
 #include "../../fixtures/ee_ram_only.hpp"
-
-// Build the published wire fields independently of the checkpoint writer.
-// A completed graph has no serializable permission to suppress guest writers.
-static auto effect_block(bool active=false,std::uint32_t root=0,std::uint32_t owner=0,
-                         std::uint64_t caller=0,std::int32_t guest=-1,std::uint32_t pc=0,
-                         std::uint32_t sp=0,std::uint64_t ra=0,std::uint32_t route=0,
-                         std::uint32_t return_pc=0) {
-    ps2::state::Writer writer;
-    writer.tag("effect-continuation");
-    writer.fields(active,root,owner,caller,guest,pc,sp,ra,route,return_pc);
-    return std::move(writer.out);
-}
 
 int main() {
     using namespace ps2;
@@ -29,8 +17,6 @@ int main() {
     st64(0xa76e28,cut::wave_tag);st64(0xa76e30,0xa0aa400000008001ULL);
     st64(0xa76e38,cut::projected_hse_quad_regs);
 
-    const auto empty=effect_block();
-    assert(empty.size()==53);
     for (const auto mode:{0u,6u,7u,1u,2u,8u,9u,10u,11u,13u,14u,15u,16u,33u,34u,35u}) {
         const bool direct=mode==0 || mode==6 || mode==7;
         const auto author=direct ? cut::Author::plain : cut::Author::layered;
@@ -94,9 +80,7 @@ int main() {
             surface_leaf(c);
             assert(!cut::surface_alternative(c)); // no active scope or resumed dispatch
             c=suspended;
-            state::Writer saved;
-            cut::checkpoint(saved);
-            assert(saved.out==empty && cut::pending());
+            assert(cut::pending());
 
             // Restore valid leaf registers *after* each rejected dispatch, so
             // it is the failed resume proof that denies the writer its token.
@@ -162,36 +146,15 @@ int main() {
             cut::finish(c,author);
             assert(!cut::pending() && completions==prior+1);
 
-            // A real v61 active record had the exact stack and continuation
-            // of an already-rendered group (plain=4, layered=5). It must
-            // neither reopen the group nor skip another canonical writer.
-            c=suspended;
-            auto old=effect_block(true,root,owner,caller,7,c.pc,c.r[29].w[0],c.r[31].d[0],
-                                  direct ? 4u : 5u,return_pc);
-            for (const bool active:{true,false}) {
-                old[8]=active; // also reject stale fields behind an inactive flag
-                state::Reader input(old.data(),old.size());
-                bool refused=false;
-                try { cut::checkpoint(input); }
-                catch (const std::runtime_error &) { refused=true; }
-                input.require_end();
-                assert(refused && !cut::pending());
-                denied();
-            }
+            // A load retires the timeline, including any host permission.
             c=root_cpu();
-            cut::finish(c,author);
-            assert(completions==prior+1);
-
-            // Restoring an empty block cancels any current host permission.
             auto outstanding=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,2);
             { cut::Scoped active(c,{7,0,outstanding},author); }
             assert(cut::pending());
-            state::Reader restored(saved.out.data(),saved.out.size());
-            cut::checkpoint(restored);
-            restored.require_end();
-            state::Writer second;
-            cut::checkpoint(second);
-            assert(second.out==empty && !cut::pending());
+            cut::cancel();
+            assert(!cut::pending());
+            c=suspended;
+            denied();
 
             c=root_cpu();
             auto rejected=std::make_shared<at1_authored_effect_ingress::Receipt>(2,2,2);

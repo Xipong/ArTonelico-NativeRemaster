@@ -4,7 +4,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_scene_lists.hpp"
 #include "at1_scene_registry.hpp"
-#include "at1_effect_graph_state.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "at1_hip_scene.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_game_cadence.hpp"
@@ -772,7 +772,6 @@ void machine_state(state::Stream &s) {
     at1_card_service::state(s);
     at1_movie_file::source_state(s);
     at1_movie_read_source::state(s);
-    at1_effect_graph_cut::checkpoint(s);
     at1_room_objects_source::state(s);
     at1_scene_registry::actors.state(s);
     at1_field_rooms::source_state(s);

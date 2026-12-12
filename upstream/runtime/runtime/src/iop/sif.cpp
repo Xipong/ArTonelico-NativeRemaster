@@ -111,8 +111,6 @@ struct Rend {
 static_assert(sizeof(Bind) == 36 && sizeof(Call) == 56 && sizeof(OtherData) == 44 && sizeof(Rend) == 48);
 
 struct Server {
-    bool hle = false;
-    HleServer invoke;
     std::uint32_t sd = 0, sid = 0, func = 0, buf = 0, cfunc = 0, cbuf = 0, queue = 0;
 };
 
@@ -127,13 +125,8 @@ struct PendingBind {
     std::uint64_t deadline;
 };
 
-// An IOP module's bind to an EE server the EE has not registered yet. The EE's libsifrpc answers such a bind with server 0 at
-// once, and the usual IOP client loops until it gets a server; a client that binds once would keep server 0 for good. Atlus's
-// SDFSDMAN (Digital Devil Saga) sends the EE its ready flag (sreg 31) and binds to the EE's sound RPC server in the next
-// instruction, and the EE registers that server only after it has seen the flag: on the hardware the EE wins that race, here the
-// bind reached the EE first and every later call (voices, movie audio) went to server 0. So a bind the EE answers with server
-// 0 is sent again a little later, until the EE answers with a server or the deadline passes, as an EE bind to an IOP server
-// that is not registered yet (g_binds) is held until the server appears. Not part of the save state: a bind is microseconds long.
+// An EE server can register after the first IOP bind. Retries keep the
+// original deadline across checkpoints.
 struct IopBind {
     std::uint32_t server;  // the SID bound to
     std::uint64_t deadline;
@@ -165,7 +158,7 @@ constexpr std::uint32_t kSifDmaIntO = 0x4u;
 // Guest endpoints live only in g_guest_servers. A SID selects the first
 // remaining endpoint in registration order. A copied "active" Server would
 // outlive its removal and direct new binds to a retired address.
-std::map<std::uint32_t, Server> g_hle_servers;
+std::map<std::uint32_t, HleServer> g_hle_servers;
 std::map<std::uint32_t, Server> g_guest_servers;
 std::map<std::uint32_t, std::vector<std::uint32_t>> g_server_order;
 std::map<std::uint32_t, PendingBind> g_binds;
@@ -412,7 +405,7 @@ void remove_endpoint(std::uint32_t sd) {
 // (0x2CACACAF is 0x80000003, the IOP heap). 0 when no server of ours has it. A log that shows the endpoint only has to be decoded by hand.
 std::uint32_t server_id_of_endpoint(std::uint32_t endpoint) {
     if (const auto guest = g_guest_servers.find(endpoint); guest != g_guest_servers.end()) return guest->second.sid;
-    if (const auto hle = g_hle_servers.find(endpoint ^ kServerXor); hle != g_hle_servers.end()) return hle->second.sid;
+    if (const auto hle = g_hle_servers.find(endpoint ^ kServerXor); hle != g_hle_servers.end()) return hle->first;
     return 0;
 }
 
@@ -461,7 +454,7 @@ void call(const Call &c) {
         // latency counts from the moment of the call.
         sync_iop();
         g_held_calls[sid] = c;
-        if (it->second.invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size)) {
+        if (it->second(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size)) {
             g_held_calls.erase(sid);
             g_hle_replies.push_back(c);
             iop::kernel::schedule(iop::kernel::now() + iop::kernel::usec_to_cycles(kHleReplyUsec), iop::kernel::Job{iop::kernel::kJobSifReply});
@@ -615,8 +608,6 @@ void read_reboot_image(const std::string &image_path) {
 // BOOTEND is up, polled in a loop that ends when it returns 0); with the bits always up that loop never ended (docs/ichinen-boot.md).
 void begin_boot() { g_boot_end = iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBootUsec); }
 
-// SMFLAG as the EE and the IOP's modules see it. g_smflag keeps what the IOP has raised, so a state saved while the IOP boots
-// (not stored) still has the bits when it is loaded.
 std::uint32_t smflag() {
     if (!g_boot_end) return g_smflag;
     if (iop::kernel::now() < g_boot_end) return g_smflag & ~kSmflagUp;
@@ -749,9 +740,8 @@ void install_iop_side() {
     iop::kernel::register_job(iop::kernel::kJobSifReply, [](const iop::kernel::Job &j) {
         if (j.a == kIopBindRetryJob) {
             const std::uint32_t client = j.b, server = j.c;
-            // A state saved while the bind waited does not hold g_iop_binds (the map is not in the state): wait again from here.
-            if (!g_iop_binds.count(client))
-                g_iop_binds[client] = IopBind{server, iop::kernel::now() + iop::kernel::usec_to_cycles(kIopBindTimeoutUsec), true};
+            const auto pending = g_iop_binds.find(client);
+            if (pending == g_iop_binds.end() || pending->second.server != server) return;
             if (!send_iop_bind(client, server)) {
                 std::fprintf(stderr, "[sif] IOP bind to EE server 0x%08X (client 0x%08X) has no request packet\n", server, client);
                 g_iop_binds.erase(client);
@@ -1233,11 +1223,7 @@ void pump() {
 }
 
 void register_hle_server(std::uint32_t id, HleServer server) {
-    Server s;
-    s.hle = true;
-    s.sid = id;
-    s.invoke = std::move(server);
-    g_hle_servers[id] = std::move(s);
+    g_hle_servers[id] = std::move(server);
     complete_pending_bind(id);
 }
 
@@ -1278,30 +1264,21 @@ namespace ps2::sif {
 
 void state(ps2::state::Stream &s) {
     s.tag("sif");
-    s.fields(g_mainaddr, g_msflag, g_smflag);
-    if (s.loading()) {
-        g_boot_end = 0;
-        g_iop_binds.clear();
-        g_ee_dma_done = 0;
-    }
+    s.fields(g_mainaddr, g_msflag, g_smflag, g_boot_end);
+    s.map(g_iop_binds, [&s](IopBind &bind) { s.fields(bind.server, bind.deadline, bind.reported); });
     s.fields(g_ee_recv, g_data_addr, g_processed);
     s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
-    const auto state_server = [&s](Server &server) {
-        s.fields(server.hle, server.sd, server.func, server.buf, server.queue);
-        s.fields(server.sid, server.cfunc, server.cbuf);
-    };
-    s.keyed_map(g_hle_servers, [&](std::uint32_t id, Server &server) {
-        state_server(server);
-        if (s.loading() && server.hle) {
-            const auto it = g_hle_servers.find(id);
-            if (it == g_hle_servers.end() || !it->second.hle) throw std::runtime_error("an HLE RPC server is missing");
-            server.invoke = it->second.invoke;
-        }
+    // Host endpoints are boot callbacks. Only their active IDs belong to the guest timeline.
+    s.keyed_map(g_hle_servers, [&](std::uint32_t id, HleServer &server) {
+        if (s.saving()) return;
+        const auto it = g_hle_servers.find(id);
+        if (it == g_hle_servers.end()) throw std::runtime_error("an HLE RPC server is missing");
+        server = it->second;
     });
-    // Older checkpoints also recorded a copy of the active guest per SID.
-    // The following two maps carry its authoritative endpoint and order.
-    if (s.loading()) std::erase_if(g_hle_servers, [](const auto &entry) { return !entry.second.hle; });
-    s.map(g_guest_servers, state_server);
+    s.keyed_map(g_guest_servers, [&s](std::uint32_t sd, Server &server) {
+        if (s.loading()) server.sd = sd;
+        s.fields(server.sid, server.func, server.buf, server.queue, server.cfunc, server.cbuf);
+    });
     s.map(g_server_order, [&s](std::vector<std::uint32_t> &order) { s.vec(order); });
     s.map(g_binds);
     s.map(g_held_calls);
@@ -1312,15 +1289,13 @@ void state(ps2::state::Stream &s) {
         });
     });
     s.map(g_queue_threads);
-    s.count(0, 0);  // retail IOP modules install no custom SIF command handlers
     s.pod(g_sreg);
     s.map(g_iop_clients);
     s.fields(g_iop_rpc_id, g_iop_rpc_packets, g_iop_rpc_next_packet);
     s.fields(g_iop_rpc_packet_busy, g_iop_rpc_packet_reply);
     // RPC return stubs are installed by the current IOP boot.
-    s.fields(g_iop_dma_id, g_ee_dma_id);
-    bool fileio_protocol = true;  // reserved in version 61 retail checkpoints
-    s.fields(fileio_protocol, g_fileio_result);
+    s.fields(g_iop_dma_id, g_ee_dma_id, g_ee_dma_done);
+    s.pod(g_fileio_result);
     s.deque(g_hle_replies, [&s](Call &c) { s.pod(c); });
 }
 

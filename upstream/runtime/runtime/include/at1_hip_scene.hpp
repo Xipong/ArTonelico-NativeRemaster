@@ -22,7 +22,6 @@
 #include <iterator>
 #include <optional>
 #include <stdexcept>
-#include <variant>
 
 namespace ps2::hip_scene {
 inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
@@ -460,29 +459,20 @@ struct Part {
 using VertexIndex = std::uint32_t;
 using Triangle = std::array<VertexIndex,3>;
 using DepthRow = std::array<std::uint32_t,4>;
-struct OrderProjection {
-    DepthRow row{};
-    std::uint32_t lower{},upper{};
-    bool operator==(const OrderProjection &) const = default;
-};
-// A Shape keeps the source inputs by value. Only a selected part needs a
-// shareable lease, and only an actual index reader needs projected bounds.
-// Older checkpoints already contain the projected endpoints.
+// Checkpoints store the same source inputs as live shapes. Only an index
+// reader needs the projected endpoints.
 struct OrderBounds {
-    using Endpoints=std::array<std::uint32_t,2>;
-    DepthRow row;
-    std::variant<at1_model_collection::Bounds,Endpoints> limits;
+    DepthRow row{};
+    at1_model_collection::Bounds bounds;
     bool operator==(const OrderBounds &) const = default;
 
-    OrderProjection projected() const {
-        if(const auto *known=std::get_if<Endpoints>(&limits))return {row,(*known)[0],(*known)[1]};
-        const auto &bounds=std::get<at1_model_collection::Bounds>(limits);
+    auto projected() const {
         auto low=at1_model_transform::dot(row,bounds.lower),high=low;
         for(unsigned i=1;i<9;++i) {
             const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
             low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
         }
-        return {row,low,high};
+        return std::pair{low,high};
     }
 };
 struct OrderBuckets {
@@ -492,13 +482,11 @@ struct OrderBuckets {
     explicit OrderBuckets(const OrderBounds &source):input(source) {}
     bool known_flat(const Parameters *known) const {
         if(known)return !fp::exponent(known->scale);
-        if(const auto *ends=std::get_if<OrderBounds::Endpoints>(&input.limits))
-            return fp::key((*ends)[0])==fp::key((*ends)[1]);
         // The spatial terms flush to zero. A constant homogeneous term
         // then gives the same depth key for every corner and the center.
         const auto &row=input.row;
         if(fp::exponent(row[0]|row[1]|row[2]))return false;
-        const auto &bounds=std::get<at1_model_collection::Bounds>(input.limits);
+        const auto &bounds=input.bounds;
         return !fp::exponent(row[3]) || (bounds.lower[3]==bounds.upper[3] && bounds.lower[3]==bounds.center[3]);
     }
     bool same_order(const OrderBuckets &other) const {
@@ -511,11 +499,11 @@ struct OrderBuckets {
     }
     const Parameters &get() const {
         return parameters.get([&] {
-            const auto range=input.projected();
+            const auto [lower,upper]=input.projected();
             std::uint32_t status=0;
-            const auto scale=fp::key(range.lower)==fp::key(range.upper) ? 0u : fp::ee::div(status,
-                std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,range.lower,range.upper));
-            return Parameters{range.upper,scale};
+            const auto scale=fp::key(lower)==fp::key(upper) ? 0u : fp::ee::div(status,
+                std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,lower,upper));
+            return Parameters{upper,scale};
         });
     }
 };
@@ -764,9 +752,6 @@ struct OrderedShape {
     }
     void update(const at1_model_collection::Bounds &next,const DepthRow &row) {
         update(OrderBounds{row,next});
-    }
-    void update(const OrderProjection &ready) {
-        update(OrderBounds{ready.row,OrderBounds::Endpoints{ready.lower,ready.upper}});
     }
     OrderedPart &resolve_part(unsigned index) {
         auto &part=parts.at(index);
@@ -1248,28 +1233,25 @@ inline void update_model_order(unsigned object,const Bounds &bounds,const DepthR
 
 inline void ordered_shape_state(state::Stream &stream) {
     stream.tag("hiporder");
-    struct Record {
-        unsigned object;
-        bool projected;
-        OrderProjection projection;
-    };
-    std::vector<Record> records;
-    if(stream.saving())
-        for(const auto &[address,shape]:ordered_shapes) {
+    const auto count=stream.count(ordered_shapes.size());
+    if(stream.saving()) {
+        for(auto &[address,shape]:ordered_shapes) {
             (void)address;
-            records.push_back({shape.object,bool(shape.bounds),shape.bounds ? shape.bounds->projected() : OrderProjection{}});
+            bool present=shape.bounds.has_value();
+            stream.fields(shape.object,present);
+            if(present)stream.pod(*shape.bounds);
         }
-    stream.vec(records,[&](Record &record) {
-        stream.pod(record.object);stream.pod(record.projected);stream.pod(record.projection);
-    });
-    if(stream.loading()) {
-        ordered_shapes.clear();ordered_models.clear();
-        for(const auto &record:records) {
-            if(!read<std::uint32_t>(record.object+96))
-                throw std::runtime_error("HiP checkpoint ordered model is inactive");
-            auto &shape=admit_ordered_shape(record.object);
-            if(record.projected)shape.update(record.projection);
-        }
+        return;
+    }
+    ordered_shapes.clear();ordered_models.clear();
+    for(unsigned i=0;i<count;++i) {
+        unsigned object{};
+        bool present{};
+        stream.fields(object,present);
+        if(!read<std::uint32_t>(object+96))
+            throw std::runtime_error("HiP checkpoint ordered model is inactive");
+        auto &shape=admit_ordered_shape(object);
+        if(present)stream.pod(shape.bounds.emplace());
     }
 }
 // Compile only the source program and input bank actually selected by a

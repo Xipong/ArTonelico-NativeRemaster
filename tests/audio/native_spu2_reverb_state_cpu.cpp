@@ -143,39 +143,17 @@ void benchmark() {
     std::printf("two-core wet SPU tick (32 stereo frames), median_us=%.4f checksum=%llu\n",
                 times[times.size()/2], static_cast<unsigned long long>(checksum));
 }
-std::uint32_t count(const std::vector<std::uint8_t> &data) {
-    std::uint32_t result; std::memcpy(&result, data.data() + 8, 4); return result;
-}
-void set_count(std::vector<std::uint8_t> &data, std::uint32_t value) { std::memcpy(data.data() + 8, &value, 4); }
-void versions() {
-    constexpr unsigned ram_end = 12 + spu::kRamWords * 2;
-    constexpr unsigned history_end = ram_end + 296, modern_end = history_end + 16;
-    configure(); fixture::advance(9); const auto modern = save();
-    fixture::check(count(modern) == spu::kRamWords + 156 && !std::memcmp(modern.data() + ram_end, "spu2g02", 8),
-                   "explicit g02 trailer stores three Gaussian samples per voice and four reverb outputs");
-    fixture::check(std::any_of(modern.begin() + history_end, modern.begin() + modern_end, [](auto x) { return x != 0; }),
-                   "new trailer contains the nonzero wet interpolation state");
-    for (const bool gaussian : {false, true}) {
-        auto legacy = modern;
-        const auto legacy_end = gaussian ? history_end : ram_end;
-        legacy.erase(legacy.begin() + legacy_end, legacy.begin() + modern_end);
-        set_count(legacy, spu::kRamWords + (gaussian ? 148 : 0));
-        if (gaussian) std::memcpy(legacy.data() + ram_end, "spu2g01", 8);
-        configure(); fixture::advance(13);
-        const auto before = save();
+void checkpoint() {
+    configure(); fixture::advance(9);
+    spu::g_cores[0].statx_settling = 7;
+    const auto bytes = save();
+    configure();
+    load(bytes);
+    fixture::check(spu::g_cores[0].statx_settling == 7 && save() == bytes, "SPU2 register and mixer state round trip");
+    for (const auto size : {8u + spu::kRamWords * 2u, 8u + spu::kRamWords * 2u + 288u}) {
         bool rejected = false;
-        try { load(legacy); } catch (const std::runtime_error &) { rejected = true; }
-        fixture::check(rejected, "retired DSP histories are rejected instead of inventing missing audio state");
-        fixture::check(save() == before, "retired trailer sizes fail before RAM or mixer state changes");
-    }
-    for (unsigned kind = 0; kind < 3; ++kind) {
-        auto invalid = modern;
-        if (kind == 0) set_count(invalid, spu::kRamWords + 157);
-        if (kind == 1) invalid[ram_end + 6] = '3';
-        if (kind == 2) invalid.resize(modern_end - 1);
-        bool rejected = false;
-        try { load(invalid); } catch (const std::runtime_error &) { rejected = true; }
-        fixture::check(rejected, "unknown length/version and truncated reverb trailer are rejected");
+        try { load({bytes.begin(), bytes.begin() + size}); } catch (const std::runtime_error &) { rejected = true; }
+        fixture::check(rejected, "truncated voice and reverb histories are rejected");
     }
 }
 }
@@ -184,7 +162,7 @@ int main(int argc, char **argv) {
     delayed_cells();
     continuation();
     cleared_work_has_no_tail();
-    if (argc == 1) versions();
+    if (argc == 1) checkpoint();
     std::printf("native wet-state contract: %u/%u passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }

@@ -1,4 +1,4 @@
-#include "at1_effect_graph_state.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "ps2/mmi.hpp"
 #include <cassert>
 #include <cstring>
@@ -99,12 +99,8 @@ int main() {
                     // The ordered checkpoint fence has consumed the graph,
                     // but the guest has not yet reached a dependent writer.
                     render_reply();
-                    state::Writer saved;
-                    cut::checkpoint(saved);
                     assert(cut::pending());
-                    state::Reader restored(saved.out.data(),saved.out.size());
-                    cut::checkpoint(restored);
-                    restored.require_end();
+                    cut::cancel(); // retire_native_timeline on restore
                     assert(!cut::pending());
                 }
                 cut::before_dispatch(c,guest+1,false);

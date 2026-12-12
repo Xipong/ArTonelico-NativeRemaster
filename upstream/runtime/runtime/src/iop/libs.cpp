@@ -219,15 +219,6 @@ std::uint64_t timer_cycles(const HardTimer &t, std::uint32_t ticks) {
 
 void arm_hard_timer(std::uint32_t id);
 
-// Allocation metadata is part of version 61 checkpoints. Retail timers run
-// through SetupHardTimer/SetTimerHandler and the callback scheduler below.
-struct TimerAllocation {
-    std::uint32_t compare = 0, mode = 0, source = 1, prescale = 1, line = 14;
-    std::uint64_t generation = 0;
-};
-std::map<std::uint32_t, TimerAllocation> g_timer_allocations;
-std::uint32_t g_irq_timers_16 = 0, g_irq_timers_32 = 0;
-
 void fire_hard_timer(std::uint32_t id, std::uint64_t generation) {
     auto it = g_hard_timers.find(id);
     if (it == g_hard_timers.end() || !it->second.running || it->second.generation != generation || !it->second.handler) return;
@@ -580,15 +571,10 @@ void install_vblank() {
 
 void install_timrman() {
     def("timrman", 4, "AllocHardTimer", [](Cpu &c) {
-        TimerAllocation &t = g_timer_allocations[g_next_hard_timer];
-        t.source = arg(c, 0);
-        t.prescale = arg(c, 2);
-        t.line = arg(c, 1) == 16 ? 4 + (g_irq_timers_16++ % 3) : 14 + (g_irq_timers_32++ % 3);
         c.r[2] = g_next_hard_timer++;
     });
     def("timrman", 6, "FreeHardTimer", [](Cpu &c) {
         g_hard_timers.erase(arg(c, 0));
-        g_timer_allocations.erase(arg(c, 0));
         c.r[2] = 0;
     });
     def("timrman", 20, "SetTimerHandler", [](Cpu &c) {
@@ -665,8 +651,6 @@ void install_libraries() {
     std::fill_n(g_dma_direction, std::size(g_dma_direction), 0u);
     g_alarms.clear();
     g_hard_timers.clear();
-    g_timer_allocations.clear();
-    g_irq_timers_16 = g_irq_timers_32 = 0;
     g_next_object = 1;
     g_next_alarm = 1;
     g_next_hard_timer = 1;
@@ -701,19 +685,10 @@ void libs_state(ps2::state::Stream &s) {
         s.fields(v.bits, v.attr, v.option);
         s.deque(v.waiters);
     });
-    // Retail saves have four empty object maps here (mailboxes, fixed and variable pools, heaps).
-    for (unsigned map = 0; map < 4; ++map) s.count(0, 0);
-    s.count(0, 0);  // retail modules install no IOP VBlank handlers
     for (auto &queue : g_vblank_waiters) s.vec(queue);
     s.map(g_alarms);
     s.map(g_hard_timers);
-    s.fields(g_next_alarm, g_next_object);
-    std::uint64_t rotate_order = 1ull << 40;  // reserved in the retail save layout
-    s.pod(rotate_order);
-    std::uint32_t strtok_next = 0;  // reserved in the retail save layout
-    s.fields(strtok_next, g_next_hard_timer, g_dma_direction);
-    s.map(g_timer_allocations);
-    s.fields(g_irq_timers_16, g_irq_timers_32);
+    s.fields(g_next_alarm, g_next_object, g_next_hard_timer, g_dma_direction);
 }
 
 }

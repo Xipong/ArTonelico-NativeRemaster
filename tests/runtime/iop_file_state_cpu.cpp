@@ -22,12 +22,19 @@ namespace io = ps2::iop::io;
 using ps2::state::Writer;
 unsigned checks = 0;
 void check(bool ok) { ++checks; if (!ok) throw std::runtime_error("state check failed"); }
-void load(const std::vector<std::uint8_t> &v) { ps2::state::Reader r(v.data(), v.size()); io::state(r); }
+void load(const std::vector<std::uint8_t> &v) { ps2::state::Reader r(v.data(), v.size()); io::state(r); r.require_end(); }
 std::vector<std::uint8_t> save() { Writer w; io::state(w); return w.out; }
 void entry(Writer &w, int fd=3, std::string path="rom0:ROMVER", std::uint32_t size=15, std::uint64_t pos=1) {
     w.pod(fd); w.str(path); w.pod(size); w.pod(pos);
 }
-Writer header(std::uint32_t n=1) { Writer w; w.tag("files"); w.pod(n); return w; }
+Writer header(std::uint32_t n=1, unsigned devices=0) {
+    Writer w; w.tag("files"); w.count(devices);
+    for (unsigned i=0;i<devices;++i) {
+        std::string name="device"+std::to_string(i);
+        w.str(name); w.pod(i);
+    }
+    w.pod(n); return w;
+}
 void rejected(const std::vector<std::uint8_t> &v) {
     const auto before=save(); bool threw=false;
     try { load(v); } catch (const std::runtime_error &) { threw=true; }
@@ -35,7 +42,7 @@ void rejected(const std::vector<std::uint8_t> &v) {
 }
 int main() {
     try {
-        auto good=header(2); entry(good); entry(good,63,"cdrom0:track",100,100);
+        auto good=header(2,16); entry(good); entry(good,63,"cdrom0:track",100,100);
         load(good.out); check(save()==good.out);
         std::uint8_t out[8]={}; check(io::read(3,out,8)==8);
         check(std::memcmp(out,"220JC200",8)==0);
@@ -43,6 +50,7 @@ int main() {
         for (std::size_t n=0;n<good.out.size();++n) rejected({good.out.begin(),good.out.begin()+n});
         for(int fd: {-1,0,2,64,999}) { auto w=header(); entry(w,fd); rejected(w.out); }
         { auto w=header(2); entry(w); entry(w); rejected(w.out); }
+        { auto w=header(0,17); rejected(w.out); }
         { auto w=header(62); rejected(w.out); }
         { auto w=header(2); entry(w); entry(w,4,"cdrom0:missing",100,0); rejected(w.out); }
         { auto w=header(); entry(w,3,"cdrom0:track",99,0); rejected(w.out); }

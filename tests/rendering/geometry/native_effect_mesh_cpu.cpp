@@ -428,29 +428,6 @@ void authored_depth_cases() {
         }
     }
 }
-// A binary from the transitional PR used a tagged scratch frame. Continue
-// from the middle of its one equal-depth bucket after replacing the EE image.
-void tagged_depth_checkpoint() {
-    namespace d=mesh_source::depth_effect;
-    auto cpu=sorted_setup(true,1);
-    constexpr unsigned frame=stack-12768,ordinal=77,bucket=12;
-    auto heads=frame+d::bucket_offset,ledger=frame+d::face_offset;
-    cpu.r[23].d[0]=d::face_table;cpu.r[17].d[0]=heads+bucket*8;
-    for(unsigned i=0;i<d::Mesh::faces;++i)st32(ledger+12*i,bucket);
-    st32(ledger+4,d::old_tag);st32(ledger+8,ordinal);st32(ledger+20,ordinal+1);
-    st32(heads+bucket*8+4,d::Mesh::faces);
-    std::vector<Triangle> suffix;
-    for(unsigned i=ordinal;i<d::Mesh::faces;++i) {
-        Triangle triangle;
-        for(unsigned p=0;p<3;++p)triangle[p]=mesh_source::sorted_vertex(cpu,
-            ld16(d::face_table+6*(d::Mesh::faces-1-i)+2*p));
-        suffix.push_back(triangle);
-    }
-    source_memory_revision::replace_ram(g_ram);
-    run(cpu,2);same(suffix);
-    check(cpu.pc==returned && ld16(owner+0x100+24)==2,"tagged depth checkpoint did not finish");
-    ++samples;
-}
 void sorted_cases() {
     for(unsigned v=0;v<16;++v) {
         auto raw=sorted_setup(false,v);run(raw,2);auto expected=sorted_expected(ld32(env));const auto budget=raw.budget;
@@ -590,7 +567,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==2,"ELF input");
         ee_fixture::load_retail_payload(argv[1],g_ram);
-        grid_cases();polygon_cases();sorted_cases();authored_depth_cases();tagged_depth_checkpoint();capture_cases();guards();
+        grid_cases();polygon_cases();sorted_cases();authored_depth_cases();capture_cases();guards();
         std::printf("PASS effect mesh: %u cases, %u checks, %u source suspensions\n",samples,checks,suspensions);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}
 }

@@ -153,7 +153,7 @@ void install_sif();
 void install_cdvdfsv();
 void install_cdvd();
 void install_io();
-void install_io_stubs();  // after every other install_*: see io.cpp
+void install_io_stubs();
 
 void trace_hle(const char *library, const char *function, const Cpu &c);
 

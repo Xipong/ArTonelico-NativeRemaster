@@ -117,10 +117,7 @@ void render_state(const CheckpointRequest &request) {
         last_draw_seal=g_render_frame;
         draw_trace::source_frame.reset();
     }
-    // Schema 54 stored the active context in bit 9 of the first raster word.
-    std::uint64_t context=std::uint64_t(g_second_material_context)<<9;
-    s.pod(context);
-    if(s.loading())g_second_material_context=(context&(1u<<9))!=0;
+    s.pod(g_second_material_context);
     s.pod(g_state);
     world_material_state(s);
     native_display_state(s,request.world_epoch);
