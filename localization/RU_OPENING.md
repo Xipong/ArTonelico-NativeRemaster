@@ -83,10 +83,12 @@ python3 tools/compile_native_ui_text.py --elf game-data/boot.elf \
 
 ### Полный авторский комплект
 
+Этот рецепт относится к отдельному комплекту пролога. Для канонических целей всей кампании используйте [исходники кампании](ru-campaign/README.md).
+
 **SOURCE и translation kit — разные поставки.** SOURCE содержит открытые адаптеры, компиляторы пакетов, шрифты и документацию, но не обе XLSX, исходные каталоги, source-bound UI JSON, `.at1ru/.at1ui` или generated game C++. Native-пакеты содержат исходные EVD/UI-байты для проверки привязки и допускаются только как явно заданная пара PLAYER.
 
 Для authoring нужны свой совместимый диск и приватно извлечённые `SLPS_256.04` / `RPK.BIN`, а также отдельно предоставленный **`ArTonelico-I-RU-opening-01.zip`**. В распакованном комплекте книги, `opening-ru.overlay.json` и `basic-ui-ru.source-bound.json` находятся непосредственно в `ArTonelico-I-RU-opening/`, без промежуточной `delivery/`. Для повторного импорта изменённой сценарной XLSX нужен также точный исходный `retail-catalog.json` с указанным выше SHA-256; скрытый лист книги его не заменяет. Компиляция уже готового overlay может использовать каталог, заново построенный из собственного источника.
 
-[Native adapter: сборка пакетов из SOURCE](../docs/localization/native-russian-adapter.md#сборка-пакетов-из-source) содержит переносимые команды с явными местными путями; [portable-package.md](../docs/build/portable-package.md#сборка-из-архива) — сборку runtime/GS. Полученные пакеты, каталог и generated game code оставляйте в приватной рабочей папке вне SOURCE. `builds/ArTonelicoNative/private/localization/ru-opening/native-v3/` хранит исторический комплект, а не текущий вход сборки.
+[Native adapter: сборка пакетов из SOURCE](../docs/localization/native-russian-adapter.md#сборка-пакетов-из-source) содержит переносимые команды с явными местными путями; [portable-package.md](../docs/build/portable-package.md#сборка-из-архива) — сборку нативного runtime и Vulkan. Полученные пакеты, каталог и generated game code оставляйте в приватной рабочей папке вне SOURCE.
 
 Глоссарий и художественные варианты — рабочие редакторские решения, не пользовательское утверждение. Обязательное пользовательское написание: **Лайнер**. Имена сверяются с японским источником: **Орика**, не английское Aurica.

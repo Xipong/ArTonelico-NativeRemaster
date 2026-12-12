@@ -35,10 +35,11 @@ python tools/benchmark_player_cost.py \
   --after /path/to/candidate-player --after-sha "$CANDIDATE_SHA" \
   --game-data /path/to/game-data --qa-card-evidence /path/to/qa-card.zip \
   --frames 664 --press 375:start:8 --press 470:circle:8 --press 550:circle:8 \
-  --present-frame 600 --present-frame 650 --output /path/to/new-results
+  --present-frame 600 --present-frame 650 --factor "$TARGET_FACTOR" \
+  --output /path/to/new-results
 ```
 
-Defaults are QHD/100% at cap 60, three alternating CPU/GPU pairs, fresh processes and profiles. --render-percent 125 gives 3200×1800. Proof compares drawable RGB and successful Present sequences. comparison.json scores process wall/CPU and retired GPU queue work. The default gate is 10× on paired medians. Keep focus and host event delays visible. [Archived handoff routes and exact windows](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/c2959a9cdb2577360f754fb937be908ee842001c/docs/testing/retail-render-handoff.md)
+Defaults are QHD/100% at cap 60, three alternating CPU/GPU pairs, fresh processes and profiles. --render-percent 125 gives 3200×1800. Proof compares drawable RGB and successful Present sequences. comparison.json scores process wall/CPU and retired GPU queue work. Set `TARGET_FACTOR` to the comparison's actual acceptance goal. The tool defaults to 10× when omitted; that is a benchmark option, not a universal project or release requirement. Report raw paired medians and the observed ratio even if the requested goal is not met. Keep focus and host event delays visible. [Archived handoff routes and exact windows](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/c2959a9cdb2577360f754fb937be908ee842001c/docs/testing/retail-render-handoff.md)
 
 ### Matching the continuous renderer on Linux
 

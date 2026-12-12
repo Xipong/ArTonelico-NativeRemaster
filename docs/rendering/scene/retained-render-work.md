@@ -1,8 +1,6 @@
 # Повторное использование подготовленной работы рендера
 
-Изменение относительно `ac5eaaa8` переносит повторную подготовку к владельцам
-неизменяемых значений с точными входами и событиями отзыва. Сохранённые
-результаты продолжают принадлежать записанным и отправленным draw.
+Повторная подготовка принадлежит владельцам неизменяемых значений с точными входами и событиями отзыва. Сохранённые результаты продолжают принадлежать записанным и отправленным draw. Размеры кэшей и способы удержания — изменяемые решения, а не требования проекта.
 
 ## Устранённая работа и её владелец
 
@@ -205,118 +203,11 @@ Alpha, TEXA/AEM, palette coverage, scissor, mip, depth/blend и color masks
 Encoder work читается единственным host owner до `Finish`, без ожидания GPU.
 Счётчики операций подготовки и записи не измеряют GPU-time, физический показ или FPS.
 
-## Измерение CPU-компилятора материала
+## Измерения и уведомления об изменениях памяти
 
-В [CSV](material-program-benchmark.csv) сохранены все 24 измерения: четыре
-сценария, DIMX выключен/включён, три раунда. Компилятор GCC 14.2.0
-(`Debian 14.2.0-19`), `-std=c++20 -O2 -Wall -Wextra -Werror -pthread`.
-Каждый раунд содержит 1 048 576 запросов; измеряется process CPU time через
-`std::clock()`, порядок baseline/candidate чередуется. Baseline использует
-[замороженные make_setup/make_mip из ac5eaaa8](../../../tests/rendering/materials/source_material_program_oracle.hpp).
-В таблице медианы трёх раундов, изменение вычислено из этих двух медиан.
+Проверяйте повторную подготовку по счётчикам владельца на одном входе, включая изменившийся ресурс и живого старого читателя. Измеряйте стоимость попадания, отзыва, промаха и фактического исполнения. Для source writers проверяйте, что настоящие изменения уведомляют затронутые подписки; отказ и no-op не отзывают результат.
 
-| Сценарий | DIMX | Baseline, ms | Retained, ms | Изменение CPU time |
-|---|---:|---:|---:|---:|
-| repeated | 0 | 35.664 | 14.698 | −58.8% |
-| source-rebinding | 0 | 33.550 | 15.241 | −54.6% |
-| material-cycle | 0 | 34.962 | 21.735 | −37.8% |
-| cold-stream | 0 | 33.358 | 35.021 | **+5.0%** |
-| repeated | 1 | 62.743 | 14.543 | −76.8% |
-| source-rebinding | 1 | 67.311 | 14.825 | −78.0% |
-| material-cycle | 1 | 64.397 | 21.001 | −67.4% |
-| cold-stream | 1 | 55.896 | 34.597 | −38.1% |
-
-`repeated` и `source-rebinding` компилируют один вариант, `material-cycle`
-содержит 32 варианта. `cold-stream` циклически обходит 4096 вариантов:
-все 1 048 576 запросов требуют компиляции, попаданий нет. Его регрессия без
-DIMX показывает цену удержания и поиска при отсутствии повторов. С DIMX
-дифференциальное обновление сохраняет уже упакованную матрицу.
-Три раунда показывают заметный разброс. Микрозамер не измеряет всю игру,
-переход в бой или FPS RX 6800 XT.
-
-## Измерение подготовки видимости
-
-В [CSV](room-visibility-benchmark.csv) сохранены все 18 измерений для
-[CPU-стенда](../../../tests/rendering/geometry/room_visibility_benchmark.cpp):
-4096 placements, 16 384 запросов, три раунда с чередующимся порядком.
-Использованы GCC 14.2.0, `-std=c++20 -O2 -Wall -Wextra -Werror -pthread`,
-process CPU time. Построение общего spatial index прогревается до замера.
-Baseline компилируется с заголовком `at1_room_visibility.hpp` из `c3913495`;
-кандидат использует текущий заголовок и `-DRETAINED`. Остальной код стенда
-и входные данные одинаковы, контрольные суммы совпали во всех парах.
-
-| Камера | Baseline, ms | Retained, ms | Построено масок кандидатом, включая прогрев |
-|---|---:|---:|---:|
-| Неизменные плоскости, новые publication IDs | 100.614 | 0.848 | 1 |
-| Чередование двух apertures | 105.520 | 0.940 | 2 |
-| Постоянно новый pan, 4096 вариантов | 101.698 | 92.962 | 16 384 |
-
-Здесь измерена только подготовка видимости. В третьем сценарии обход дерева
-сохраняется на каждом новом запросе, а shared owner и поиск добавляют работу.
-Его разброс составил 94.011–133.002 ms у baseline и 91.298–106.895 ms у
-кандидата; эти данные не подтверждают ускорение самого холодного обхода.
-Проверка lifecycle отдельно включает 8193 обращения с одной компиляцией,
-смену viewport/origin/scale, нехватку памяти, вытеснение и concurrent readers.
-Сквозной `test_persistent_qmap_sources` также прошёл на исходном retail AOT
-под ASan/UBSan: пять форматов, callbacks/checkpoints, 20 capture policies,
-40 display aliases, повторная камера, изменённая геометрия и lifetime.
-
-Для боевых подписей fixture выполняет 86 016 повторных обращений через
-production entry point и сравнивает каждый результат с прежним поиском.
-Baseline выполняет 1 892 352 проверок asset; после допуска новой таблицы
-повторные обращения выполняют ноль проверок asset и ноль проходов каталога.
-
-## Измерение CPU-подготовки текстур
-
-[Стенд](../../../tests/rendering/textures/native_texture_prepare_bench.cpp)
-скомпилирован одним и тем же исходником против `c3913495` и CPU recipe owner
-из этого PR. Измеренные production headers и benchmark source побайтово
-совпадают с интегрированными в ветку.
-[CSV](texture-preparation-benchmark.csv) содержит все 24 строки: четыре
-сценария, три раунда, чередование baseline/candidate. Компилятор GCC 14.2.0,
-флаги `-std=c++20 -O2 -Wall -Wextra -Werror -pthread -ffunction-sections
--fdata-sections -Wl,--gc-sections`. Измеряется process CPU time; создание входов
-и финальный teardown исключены. SDK нужен только для API symbols, Vulkan
-device не создаётся и GPU-работы нет.
-
-В каждом прогоне 64 неизменяемых indexed images 16×16, CT16-палитры из
-настоящего `Registry::intern_palette`, TEXA `0x8010` и 262 144 `prepare()`.
-
-| Сценарий | Baseline, медиана ms | Retained, медиана ms |
-|---|---:|---:|
-| Предыдущий кадр освобождён до следующей подготовки | 389.527 | 16.799 |
-| Цикл 32 палитр | 414.709 | 330.373 |
-| Холодный поток 4096 палитр | 466.428 | 472.357 |
-| Предыдущие draw ещё живы | 17.367 | 15.716 |
-
-Для повторяющихся кадров число allocations уменьшилось с 1 048 705 до 514,
-суммарный объём выделений с 635 458 696 до 200 912 bytes. Построено 64 source
-programs и 128 recipes; последующие 262 016 обращений используют CPU owner.
-Палитра преобразована один раз, 256 entries. Это устранение повторного
-создания после frame handoff; сами source texels уже сканировались один раз
-и в baseline данного дополнительного сравнения.
-
-32-палитровый набор превышает консервативный бюджет recipes, поэтому там
-сохраняется их пересборка; выигрыш даёт общий palette program. У холодного
-потока allocations не изменились, recipe retention и evictions равны нулю.
-Объём выделений увеличился на 2.64% из-за metadata. Его время колебалось
-392–756 ms у baseline и 433–484 ms у кандидата; устойчивого холодного ускорения
-нет, а разница медиан не является точной оценкой overhead. Эти компонентные
-CPU-замеры не определяют FPS игры или длительность входа в бой.
-
-## Уведомления об изменениях игровой памяти
-
-Два native writer обходили общий механизм отзыва source proofs. Text layout
-теперь публикует только изменённые width/height/summary spans после полного
-budget preflight; Save/Load artwork публикует изменённые RGB bytes после
-прежних stock guards, сохраняя alpha и deferred ownership. Refusal и no-op
-не отзывают результаты. Проверка text reducer против оригинального AOT прошла
-на 884 случаях, 264 native reductions и 5657 checks под ASan/UBSan.
-
-Save fixture проверяет canonical writer, точные пересечения source subscriptions,
-отказ `draw_source` и deferred isolation. Успешный полный `draw_source` с
-аутентифицированным stock background локально не запускался: вход не предоставлен.
-Опциональный `AT1_SAVE_BG_RGB` использует неизменённые production hashes.
+[Исторические замеры, контрольные нагрузки и отчёт](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/cf2dbaf230baffb4a1664f6286781c6a0fc1c05d/docs/rendering/scene/retained-render-work.md) сохраняют исходные сравнения, включая [CSV CPU-компилятора](material-program-benchmark.csv). Они не являются результатами текущего main.
 
 ## Воспроизводимые проверки
 
@@ -336,8 +227,7 @@ AT1_UI_SANITIZE=1 AT1_HD_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 
   tests/resources/test_installed_rpk_mount.py
 ```
 
-Режим `benchmark` печатает все JSON-строки раундов. Отдельные итоговые строки
-содержат минимумы; таблица выше использует медианы. Соберите без sanitizers:
+Режим `benchmark` печатает JSON-строки раундов. Сравнивайте парные измерения на одинаковом вводе, не только минимумы. Соберите без sanitizers:
 
 ```sh
 g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread \
@@ -365,25 +255,8 @@ AT1_UI_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 CXX=g++ python3 -m pytest -q \
   tests/rendering/presentation/test_present_capture.py
 ```
 
-## Зафиксированная проверка и оставшиеся границы
+## Границы проверки
 
-| Набор | Результат при подготовке изменения |
-|---|---|
-| Vulkan declarations/bindings/state | 17 тестов прошли; выборка включает baseline Vulkan 1.3, inline 1.4, переходы и worker replay |
-| Объединённые GPU texture/present fixtures | 15 тестов прошли на собранном backend, ASan/UBSan с `detect_leaks=0` |
-| Дополнительный palette/CPU recipe owner | Финальные 17 Vulkan cache cases и 5 CPU program cases прошли с ASan/UBSan; promotion, отказ/retry, retirement и budget pressure включены |
-| Room + authored writers | Room lifetime/retry/concurrency, исходный Qmap AOT, text reducer AOT и save RGB writer прошли; stock draw_source success требует частного входа |
-| Material + HUD, итоговый прогон | 4 теста прошли |
-| Начальный core-прогон | 7 прошли, 5 завершились ошибкой LeakSanitizer под ptrace; те же 5 binaries прошли с `detect_leaks=0` |
-| Пакет ресурсов | `native slice archive transform receipt mismatch: audio` воспроизведён и на неизменённом `ac5eaaa8`; это существующий отказ package gate |
-| Windows на `c3913495` | Production source compile и реальное исполнение relative-source fixture прошли в [CI](https://github.com/Xipong/ArTonelico-NativeRemaster/actions/runs/48691376463/job/149667346301) |
-| Runtime CI на `c3913495` | Все семь выполняемых jobs прошли, включая source-only acceptance и финальные World/HiP/Field pixels; шесть full-scope jobs пропущены настроенным smoke scope |
+CPU и Vulkan fixtures подтверждают только исполненные случаи. Для перехода в бой и игрового маршрута используйте [PLAYER](../../testing/native-player-baseline.md) с одинаковым вводом, разрешением, ресурсами и состоянием pipeline cache. Отдельно измеряйте допуск ресурсов, подготовку текстур, запись, GPU и появление новых изображений. Захват и трассировку выполняйте отдельным прогоном.
 
-Начальный локальный sanitizer gate имеет описанное ограничение ptrace:
-повтор с отключённым leak detector проверяет ASan/UBSan, но не утечки LSan.
-Полный source-only gate на `c3913495` прошёл в обычном CI-окружении.
-Прохождение CPU/pixel fixtures не заменяет PLAYER-прогон на целевом драйвере.
-Для оценки перехода в бой сохраните одинаковые ввод, разрешение, язык,
-art/audio и состояние pipeline cache, затем отдельно сравните допуск ресурсов,
-подготовку текстур, запись команд, GPU execution и первую показанную картинку.
-Захват и трассировку выполняйте отдельным прогоном.
+[Отчёт конкретной ревизии](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/cf2dbaf230baffb4a1664f6286781c6a0fc1c05d/docs/rendering/scene/retained-render-work.md#зафиксированная-проверка-и-оставшиеся-границы) содержит прежние результаты и ограничения sanitizer/CI; его ошибки и пропуски не являются текущим статусом.
