@@ -97,7 +97,26 @@ extern std::uint32_t g_watch_lo, g_watch_hi;
 void watch_copy(const char *what, std::uint32_t dst, std::uint32_t src, std::uint32_t bytes, std::uint32_t caller);
 
 using HleFunction = void (*)(Cpu &);
-void call_hle(Cpu &c, std::uint32_t id);
+namespace kernel {
+using Import = std::pair<std::string, std::uint32_t>;
+struct Binding {
+    std::uint32_t id;
+    const char *name;
+    HleFunction target;
+};
+struct Handler {
+    HleFunction invoke;
+    const std::pair<const Import, Binding> *binding;
+};
+extern std::vector<Handler> g_hle;
+extern bool g_trace_hle;
+void report_hle(Cpu &c, std::uint32_t id);
+}
+inline void call_hle(Cpu &c, std::uint32_t id) {
+    if (id >= kernel::g_hle.size() || !kernel::g_hle[id].invoke) [[unlikely]]
+        return kernel::report_hle(c, id);
+    kernel::g_hle[id].invoke(c);
+}
 
 void reset();
 // The IOP starts again with only its own (native) modules, as after SIF command 0x80000003 with no image: every module, thread,

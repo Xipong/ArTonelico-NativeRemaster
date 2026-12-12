@@ -158,7 +158,6 @@ inline std::uint32_t arg(const Cpu &c, unsigned index) {
     return index < 4 ? c.r[4 + index] : read32(c.r[29] + 4 * index);
 }
 
-extern bool g_trace_hle;
 extern bool g_trace_modules;
 
 // Constant exports with the same result share the handler type and dispatch
