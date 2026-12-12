@@ -116,8 +116,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     const auto &camera=sample.camera;
     const bool uses_prefix=prefix && prefix->present();
     live::WorldDrawParameters state;
-    state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
-    state.model=pose.model;
+    world_position_uniform(state,draw,pose,target);
     for (unsigned i=0;i<3;++i) state.billboard[i]=pose.billboard[i];
     state.billboard[3]=pose.anchor;
     if(object.space==scene_source::WorldSpace::particle) {
@@ -126,21 +125,17 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
         state.particle_camera={pose.particle.camera_transform==live::world_chart_identity ? camera.view :
             world_matrix_product(camera.view,pose.particle.camera_transform),camera.projection};
     }
-    state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
-        float((mesh.remapped_triangles ? 256u : 0u) |
-              (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
-              (object.space==scene_source::WorldSpace::particle ? 4u :
-               object.space==scene_source::WorldSpace::world ? 1u : 0u)),
-        object.geometry->topology==scene_source::WorldTopology::rectangle ? 1.f :
-        object.geometry->topology==scene_source::WorldTopology::lines ||
-        object.geometry->topology==scene_source::WorldTopology::line_strip ? 2.f :
-        object.geometry->topology==scene_source::WorldTopology::points ? 3.f : 0.f};
+    state.xy_kind[2]=float((mesh.remapped_triangles ? 256u : 0u) |
+        (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
+        (object.space==scene_source::WorldSpace::particle ? 4u :
+         object.space==scene_source::WorldSpace::world ? 1u : 0u));
     for (unsigned i=0;i<4;++i) state.tint[i]=float((pose.tint>>(8*i))&255u)/128.f;
     state.uv_transform=pose.uv_transform;
     const bool extend=sample.author.panorama_edge!=scene_source::PanoramaEdge::none && target.widescreen && target.x_scale<1.f &&
         target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
-    state.parameters={pose.fog/255.f,float(target.w),extend ? float(sample.author.panorama_edge) : 0.f};
+    state.parameters[0]=pose.fog/255.f;
+    state.parameters[2]=extend ? float(sample.author.panorama_edge) : 0.f;
     state.source_count=mesh.source_count;
     // GPU addresses are bound only when this state is uploaded. CPU proofs
     // and pose caches must not depend on whether another frame admitted it.

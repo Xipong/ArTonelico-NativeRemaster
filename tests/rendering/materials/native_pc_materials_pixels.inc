@@ -2145,6 +2145,23 @@ void unlit_camera_planes() {
     need(initial.color!=moved.color && initial.exact!=moved.exact &&
          same_planes(moved,paint(translated,program)) && same_planes(initial,paint(source,program)),
          "shared and per-object HiP charts agree in RGBA8/R32/D32 and return to the original camera");
+
+    // Neither a camera rejection nor a later offscreen local pose has a
+    // raster reader. Crossing back to the inclusive W edge must consume the
+    // current sample, not the last visible pose or the one rejected here.
+    auto &preparation=node->preparation(false);
+    preparation.republish(WorldDrawPreparation::pose_inputs);
+    auto clipped=program;
+    clipped.clip={0,0,10,8};
+    auto offscreen=translated;
+    offscreen.model[3][0]=200;
+    need(matches_clip_visibility(paint(source,clipped),false) &&
+         matches_clip_visibility(paint(offscreen,program),false) && preparation.pending_source_pose,
+         "invisible HiP samples leave the source pose unprepared");
+    clipped.clip[2]=9;
+    need(same_planes(moved,paint(translated,clipped)) && !preparation.pending_source_pose &&
+         same_planes(initial,paint(source,program)),
+         "HiP reentry consumes the current pose and restores all three planes");
 }
 
 void unlit_triangle_planes() {

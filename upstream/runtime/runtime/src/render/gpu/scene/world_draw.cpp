@@ -19,48 +19,65 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         world_pass.begin_object();
     }
     std::optional<WorldDrawParameters> evaluated;
-    const auto &state=sampled_world_uniform(evaluated,node,sample,target,physical);
-    const bool held=&state==&preparation.state;
     auto &depth=*target.depth_owner;
     const auto id=sampled_program.info[0];
     const bool rigid_unlit=sampled_program.info[1] && (id==6 || id==7 || id==9 || id==10);
-    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
+    const auto &source=node.source.object;
+    const bool particle=source.space==scene_source::WorldSpace::particle;
+    const WorldDrawParameters *resolved=nullptr;
+    const auto parameters=[&]() -> const WorldDrawParameters & {
+        if(!resolved)resolved=&sampled_world_uniform(evaluated,node,sample,target,physical);
+        return *resolved;
+    };
     using Box=scene_snapshot_batch::Rect;
     const auto &clip=node.scissor;
     const Box full{clip[0],clip[1],clip[2],clip[3]};
     std::optional<Box> rigid_footprint;
     const scene_source::Matrix *triangle_chart=nullptr;
-    if (rigid_unlit && !particle && !state.parameters[2] && !state.floor_info[0] &&
-        (state.xy_kind[3]==0.f || state.xy_kind[3]==2.f)) {
-        // Both raster routes apply HiP clipping before material or sampled
-        // UV evaluation. Keep draw diagnostics available for rejected owners.
-        const char *reason=nullptr;
-        // A GPU may flush subnormal positions to zero. With an unbounded
-        // matrix that can move a corner across the scissor, even when an
-        // identity local pose permits the same chart on the vertex shader.
-        const bool bounded_model=WorldSnapshotProjection::supports(state,sampled_program);
-        if (node.mesh->arity==3 && !node.mesh->rigid_triangles && state.xy_kind[3]==0.f) {
-            reason="degenerate_rigid_mesh";
-        } else if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
-            reason="outside_model_clip";
-        } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
-            triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
-            if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
-                rigid_footprint=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
-                const auto &bounds=*rigid_footprint;
-                if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
-                        *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";
+    if (rigid_unlit && !particle) {
+        // Test the current sample, never the previously uploaded pose. A
+        // rejected mesh leaves the source dirty until a real reader arrives.
+        // Floors and panoramas need the full parameter evaluation to know
+        // whether they deform the mesh. Keep already-held poses by reference.
+        const bool position_only=node.mesh->arity==3 && !node.skin_prefix &&
+            !sample.pose.floor_plane_count && sample.author.panorama_edge==scene_source::PanoramaEdge::none &&
+            (preparation.pending_source_pose || &sample.pose!=&source || &sample.author!=&source);
+        WorldUniform position;
+        if(position_only)internal::world_position_uniform(position,node.source,sample.pose,target);
+        const WorldUniform &state=position_only ? position : static_cast<const WorldUniform &>(parameters());
+        if (!state.parameters[2] && !state.floor_info[0] && (state.xy_kind[3]==0.f || state.xy_kind[3]==2.f)) {
+            // Both raster routes apply HiP clipping before material or sampled
+            // UV evaluation. Keep draw diagnostics available for rejected owners.
+            const char *reason=nullptr;
+            // A GPU may flush subnormal positions to zero. With an unbounded
+            // matrix that can move a corner across the scissor, even when an
+            // identity local pose permits the same chart on the vertex shader.
+            const bool bounded_model=WorldSnapshotProjection::supports(state,sampled_program);
+            if (node.mesh->arity==3 && !node.mesh->rigid_triangles && state.xy_kind[3]==0.f) {
+                reason="degenerate_rigid_mesh";
+            } else if (bounded_model && WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,state,sampled_program,clip)) {
+                reason="outside_model_clip";
+            } else if (node.mesh->arity==3 && state.xy_kind[3]==0.f) {
+                triangle_chart=uploads.triangle_chart.sample(sampled_program.camera,state.model);
+                if (bounded_model && triangle_chart && WorldSnapshotProjection::supports(state)) {
+                    rigid_footprint=WorldSnapshotProjection(*triangle_chart).rigid_bounds(full,state,*node.mesh);
+                    const auto &bounds=*rigid_footprint;
+                    if (!bounds.area() || WorldSnapshotProjection::outside_clipped_scissor(
+                            *triangle_chart,sampled_program.clip,full,state,*node.mesh)) reason="outside_triangle_scissor";
+                }
             }
-        }
-        if (reason) {
-            if (world_pass.audits_draws()) {
-                resolve_world_texture(node);
-                const auto &plan=world_pc_material(node,sample,state,sampled_program,physical);
-                world_pass.audit_object(node,depth,plan.material,nullptr,0,0,reason);
+            if (reason) {
+                if (world_pass.audits_draws()) {
+                    resolve_world_texture(node);
+                    const auto &plan=world_pc_material(node,sample,parameters(),sampled_program,physical);
+                    world_pass.audit_object(node,depth,plan.material,nullptr,0,0,reason);
+                }
+                return true;
             }
-            return true;
         }
     }
+    const auto &state=parameters();
+    const bool held=&state==&preparation.state;
     const bool unlit_model=triangle_chart!=nullptr;
     resolve_world_texture(node);
     const auto depth_mask=node.material->setup[23];
