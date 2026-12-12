@@ -103,35 +103,50 @@ OwnedScene::Buffer upload_scene_range(At1VkDevice device,std::span<const std::by
     return buffer;
 }
 
+// The roster owns each surviving entry throughout the merge. Sort only
+// references, then acquire the scene's leases once at their final positions.
+struct RetiredAction {
+    std::size_t ordinal;
+    std::variant<const OwnedScene::World *,const OwnedScene::Canvas *> source;
+
+    OwnedScene::Action copy() const {
+        return std::visit([](const auto *value) -> OwnedScene::Action {
+            auto result=*value;
+            result.authored=false;
+            return result;
+        },source);
+    }
+};
+
 // Retired owners keep their old insertion ordinal in the new composition.
 // Equal ordinals insert before earlier entries at the same position. Merge
 // in source order so replacing a room never shifts the live tape per owner.
 static void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
-        std::vector<std::pair<std::size_t,OwnedScene::Action>> &retired) {
+        std::vector<RetiredAction> &retired) {
     if(retired.empty())return;
     if(retired.size()==1) {
-        auto &[ordinal,action]=retired.front();
-        actions.insert(actions.begin()+std::min(ordinal,actions.size()),std::move(action));
+        const auto &item=retired.front();
+        actions.insert(actions.begin()+std::min(item.ordinal,actions.size()),item.copy());
         return;
     }
-    std::ranges::stable_sort(retired,{},[](const auto &entry){return entry.first;});
+    std::ranges::stable_sort(retired,{},&RetiredAction::ordinal);
     using Action=OwnedScene::Action;
     std::vector<Action> merged;
     const auto total=actions.size()+retired.size();
     merged.reserve(total);
     auto live=actions.begin();
-    std::vector<Action *> pending;
+    std::vector<const RetiredAction *> pending;
     const auto emit_until=[&](std::size_t ordinal) {
         while(!pending.empty() && merged.size()<ordinal) {
-            merged.push_back(std::move(*pending.back()));
+            merged.push_back(pending.back()->copy());
             pending.pop_back();
         }
         const auto count=std::min(std::size_t(actions.end()-live),ordinal-merged.size());
         merged.insert(merged.end(),std::make_move_iterator(live),std::make_move_iterator(live+count));
         live+=count;
     };
-    for(auto &[ordinal,action]:retired) {
-        emit_until(ordinal);
+    for(const auto &action:retired) {
+        emit_until(action.ordinal);
         pending.push_back(&action);
     }
     emit_until(total);
@@ -189,11 +204,13 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             a.sampled_surface.generation==b.sampled_surface.generation && x.prim==y.prim && x.space==y.space &&
             ((!x.program && !y.program) || (x.program && y.program && x.program->program==y.program->program));
     };
+    std::size_t seen_worlds=0;
     for(std::size_t i=0;i<actions.size();++i) if(auto *world=std::get_if<World>(&actions[i])) {
         const auto &object=world->object->source.object;
         const decltype(LV.visual_roster)::key_type key{object.lifetime,object.instance};
-        const auto prior=LV.visual_roster.lower_bound(key);
-        const bool known=prior!=LV.visual_roster.end() && prior->first==key;
+        const auto prior=LV.visual_roster.find(key);
+        const bool known=prior!=LV.visual_roster.end();
+        if(!known || prior->second.seen!=revision)++seen_worlds;
         const bool new_birth=known && object.birth_time.epoch &&
             object.birth_time.time_ns>=0 &&
             (object.birth_time.epoch!=prior->second.world.lifetime->epoch ||
@@ -258,7 +275,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             }
         }
         if(known)prior->second={*world,i,revision,since};
-        else LV.visual_roster.emplace_hint(prior,key,SceneWork::VisualRosterEntry{*world,i,revision,since});
+        else LV.visual_roster.emplace(key,SceneWork::VisualRosterEntry{*world,i,revision,since});
     }
     else if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
         if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");
@@ -275,22 +292,34 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         entry.ordinal=i;
         entry.seen=revision;
     }
-    std::vector<std::pair<std::size_t,Action>> retiring;
-    for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {
-        auto &entry=at->second;
-        if(entry.seen!=revision) {
-            auto &life=*entry.world.lifetime;
-            life.retire(game_ns,false);
-            if(life.retirement()<game_ns-visual_history_ns) {at=LV.visual_roster.erase(at);continue;}
-            // A retired draw can still be visible at a delayed display time.
-            // Its camera owner may no longer be present in the EE seal.
+    std::vector<RetiredAction> retiring;
+    // A moving camera normally republishes every object. Count distinct
+    // owners above so a repeated paint cannot hide a missing owner.
+    if(seen_worlds!=LV.visual_roster.size()) {
+        using Entry=decltype(LV.visual_roster)::value_type;
+        std::vector<const Entry *> absent;
+        absent.reserve(LV.visual_roster.size()-seen_worlds);
+        for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {
+            auto &entry=at->second;
+            if(entry.seen!=revision) {
+                auto &life=*entry.world.lifetime;
+                life.retire(game_ns,false);
+                if(life.retirement()<game_ns-visual_history_ns) {at=LV.visual_roster.erase(at);continue;}
+                absent.push_back(&*at);
+            }
+            ++at;
+        }
+        // Preserve the original identity order for camera updates and
+        // equal insertion ordinals. Only surviving retirements need it.
+        std::ranges::sort(absent,{},&Entry::first);
+        retiring.reserve(absent.size());
+        for(const auto *item:absent) {
+            const auto &entry=item->second;
             const auto &object=entry.world.object->source.object;
             for(const auto *state:{object.visual.get(),object.placement_visual.get()})
                 if(state)visual_state::remember_camera(camera_sources,*state);
-            retiring.emplace_back(entry.ordinal,entry.world);
-            std::get<World>(retiring.back().second).authored=false;
+            retiring.push_back({entry.ordinal,&entry.world});
         }
-        ++at;
     }
     for(auto at=LV.canvas_roster.begin();at!=LV.canvas_roster.end();) {
         auto &entry=at->second;
@@ -299,8 +328,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             if(entry.canvas.events->back().activation_ns<game_ns-visual_history_ns) {
                 at=LV.canvas_roster.erase(at);continue;
             }
-            retiring.emplace_back(entry.ordinal,entry.canvas);
-            std::get<Canvas>(retiring.back().second).authored=false;
+            retiring.push_back({entry.ordinal,&entry.canvas});
         }
         ++at;
     }

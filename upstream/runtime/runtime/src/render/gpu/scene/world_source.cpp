@@ -708,8 +708,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     assert(scene_source::valid(object));
     const auto *setup=draw.setup.data();
     const decltype(LV.world_states)::key_type instance_key{object.lifetime,object.instance};
-    const auto previous=LV.world_states.lower_bound(instance_key);
-    const bool known=previous!=LV.world_states.end() && previous->first==instance_key;
+    const auto previous=LV.world_states.find(instance_key);
+    const bool known=previous!=LV.world_states.end();
     const auto &material_setup=draw.setup; // Attachment identity is separate from the source program.
     const bool known_setup=known && previous->second.material &&
         previous->second.material_setup==material_setup;
@@ -755,7 +755,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
-    auto &parameters=(known ? previous : LV.world_states.try_emplace(previous,instance_key))->second;
+    auto &parameters=(known ? previous : LV.world_states.try_emplace(instance_key).first)->second;
     parameters.resource=object.resource;
     const bool same_image=[&] {
         if(!parameters.material)return false;

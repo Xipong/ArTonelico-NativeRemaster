@@ -381,9 +381,20 @@ struct SceneWork {
     std::size_t planned_clears{}, device_work_end{};
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
-        auto operator<=>(const WorldResourceKey &) const = default;
+        bool operator==(const WorldResourceKey &) const = default;
     };
-    WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
+    using WorldKey=std::pair<std::uint64_t,std::uint64_t>;
+    struct WorldHash {
+        std::size_t operator()(WorldKey key) const noexcept {
+            const std::array words{key.first,key.second};
+            return XXH3_64bits(words.data(),sizeof(words));
+        }
+        std::size_t operator()(WorldResourceKey key) const noexcept {
+            const std::array words{key.lifetime,key.resource,key.variant};
+            return XXH3_64bits(words.data(),sizeof(words));
+        }
+    };
+    WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh,WorldHash> world_resources;
     struct WorldInstancePool;
     struct WorldState {
         std::uint64_t resource{};
@@ -403,7 +414,7 @@ struct SceneWork {
         // admission neither scans nor evicts the live source backlog.
         std::shared_ptr<WorldInstancePool> instances;
     };
-    std::map<std::pair<std::uint64_t,std::uint64_t>,WorldState> world_states;
+    std::unordered_map<WorldKey,WorldState,WorldHash> world_states;
     // Index immutable replacements independently of mutable world instances.
     // Only actual material/history leases keep their GPU allocations alive.
     struct WorldImageKey {
@@ -430,7 +441,7 @@ struct SceneWork {
         std::uint64_t seen{};
         std::int64_t resource_since{};
     };
-    std::map<std::pair<std::uint64_t,std::uint64_t>,VisualRosterEntry> visual_roster;
+    std::unordered_map<WorldKey,VisualRosterEntry,WorldHash> visual_roster;
     struct CanvasRosterEntry {
         OwnedScene::Canvas canvas;
         std::size_t ordinal{};
