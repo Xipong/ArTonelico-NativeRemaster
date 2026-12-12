@@ -938,10 +938,9 @@ typedef struct At1VkEncodingWorkCounts {
 At1VkBool at1VkEncoderGetWorkCounts(At1VkEncoder encoder, At1VkEncodingWorkCounts *counts);
 
 /* New native binding work. Malformed input shape is rejected before admission.
- * Scene owners reuse their retained descriptor handles without a creation call.
- * The legacy reused field is zero; creation has no cross-scene binding index. */
+ * Scene owners reuse their retained descriptor handles without a creation call. */
 typedef struct At1VkDescriptorWorkCounts {
-    uint64_t requests, reused, materializations, failures, nativeUpdates;
+    uint64_t requests, materializations, failures, nativeUpdates;
 } At1VkDescriptorWorkCounts;
 At1VkBool at1VkDescriptorSetLayoutGetWorkCounts(At1VkDescriptorSetLayout layout, At1VkDescriptorWorkCounts *counts);
 
