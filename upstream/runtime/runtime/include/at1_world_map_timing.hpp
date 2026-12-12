@@ -26,6 +26,12 @@ inline unsigned picture_period() {
     return picture_period(fast);
 }
 
+// Independent of authored cadence: this changes only presentation.
+inline bool interpolate_camera() {
+    static const auto enabled=os::env("AT1_EXPERIMENTAL_MAP_INTERPOLATION")=="1";
+    return enabled;
+}
+
 inline bool active() noexcept {
     return ld32(owner_slot) && ld32(graphics + requested_fields) == native_fields;
 }

@@ -141,18 +141,18 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
     if(!value.model) {
         const auto inputs=value.sample().model();
         const auto *program=inputs.program;
-        // A full-rate map section publishes many rigid meshes from the same
-        // joint. Compare their resolved normal instead of expanding identical
-        // coefficients; other scenes and physical readers keep their route.
-        const bool exact_map=!physical && scene.authored_frame_ns.has_value();
+        // A sampled camera does not change model constants shared by
+        // parts of the same rigid model. Compare the resolved normal rather
+        // than restricting reuse to exact authored-time pictures.
+        const bool compare_normal=!physical && (scene.authored_frame_ns || inputs.camera);
         const bool shared=!program->uv && !program->skin && !inputs.skin &&
-            (exact_map || (!program->joint && !inputs.normal));
+            (compare_normal || (!program->joint && !inputs.normal));
         const bool transient=&value==&work.transient;
         const auto *last=work.last_model;
         // A retained observation must never borrow the overwriteable suffix.
         if(shared && work.last_program==program && (transient || last!=&work.transient_model) &&
            equal_raster_bytes(last->camera,inputs.camera ? work.model_camera.get(*inputs.camera) : program->camera) &&
-           (!exact_map || equal_raster_bytes(last->normal,inputs.normal ? *inputs.normal : program->normal_matrix())) &&
+           (!compare_normal || equal_raster_bytes(last->normal,inputs.normal ? *inputs.normal : program->normal_matrix())) &&
            equal_raster_bytes(last->eye,inputs.camera && (program->program==3 || program->program==4) ?
                 inputs.camera->eye : program->eye)) {
             value.model=last;
