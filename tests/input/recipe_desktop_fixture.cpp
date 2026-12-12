@@ -98,22 +98,22 @@ void check_wheel(at1_widescreen::Patch &wide) {
   int target=selected+delta;if(target<0||target>=count)continue;
   const int scroll=std::min(std::max(0,selected-9),std::max(0,count-10));seed_recipe(mode,count,scroll);st16(G+1088,selected);setup_cpu();auto saved=g_cpu;auto calls=dispatch_count;
   const int id=static_cast<std::int16_t>(ld16(L+20416+target*2));const int expected=target<scroll?target:target>=scroll+std::min(count,10)?target-std::min(count,10)+1:scroll;
-  check(kernel::scroll_recipe_pointer_focus(g_cpu,0x3132e8,R,target,id),"bounded adjacent Recipe scroll");
+  check(kernel::set_list_pointer_focus(g_cpu,{0x3132e8,R,target,id,true}),"bounded adjacent Recipe scroll");
   saved.budget=g_cpu.budget;saved.r[15].sd[0]=target;check(!std::memcmp(&saved,&g_cpu,sizeof saved)&&dispatch_count==calls+1,"wheel CPU ABI/dispatch");
   check(ld16(G+1088)==target&&ld16(G+1092)==expected&&ld32(G+2144)==unsigned(expected),"original scroll/clamp/cache");
  }
  for(int fault=0;fault<8;++fault){seed_recipe();setup_cpu();int target=1,id=10;auto*cpu=&g_cpu;Cpu other=g_cpu;unsigned owner=R,pc=0x3132e8;
   if(fault==0){target=2;id=104;st8(SEL+1,0);}if(fault==1)target=-1;if(fault==2)target=16;if(fault==3)id=104;if(fault==4)g_cpu.r[31].w[0]=0;if(fault==5)cpu=&other;if(fault==6)owner+=16;if(fault==7)pc+=4;
   auto saved=*cpu;auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);auto calls=dispatch_count;
-  check(!kernel::scroll_recipe_pointer_focus(*cpu,pc,owner,target,id),"bad wheel setter guard");check(!std::memcmp(&saved,cpu,sizeof saved)&&calls==dispatch_count&&std::equal(bytes.begin(),bytes.end(),g_ram),"wheel rejection mutated state");
+  check(!kernel::set_list_pointer_focus(*cpu,{pc,owner,target,id,true}),"bad wheel setter guard");check(!std::memcmp(&saved,cpu,sizeof saved)&&calls==dispatch_count&&std::equal(bytes.begin(),bytes.end(),g_ram),"wheel rejection mutated state");
  }
  // The same bounded executor treats partial execution as fatal, not rollback.
  for(unsigned mode=1;mode<=4;++mode){seed_recipe();setup_cpu();dispatch_mode=mode;bool fatal=false;
-  try{kernel::scroll_recipe_pointer_focus(g_cpu,0x3132e8,R,1,10);}catch(...){fatal=true;}
+  try{kernel::set_list_pointer_focus(g_cpu,{0x3132e8,R,1,10,true});}catch(...){fatal=true;}
   check(fatal&&stopped&&kernel::g_recipe_call,"partial wheel setter was not fatal");
  }
  for(bool w:{false,true})for(int mode:{3,4})for(int direction:{-1,1}){
-  transport.publish_environment({true,true,w,1});birth_recipe(mode,4);const int selected=direction<0?13:4;setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,selected,static_cast<std::int16_t>(ld16(L+20416+selected*2))),"seed original selection");packet_mode=w;if(w)check(wide.begin_frame(tick+1),"wheel packet frame");present_recipe();
+  transport.publish_environment({true,true,w,1});birth_recipe(mode,4);const int selected=direction<0?13:4;setup_cpu();check(kernel::set_list_pointer_focus(g_cpu,{0x3132e8,R,selected,static_cast<std::int16_t>(ld16(L+20416+selected*2))}),"seed original selection");packet_mode=w;if(w)check(wide.begin_frame(tick+1),"wheel packet frame");present_recipe();
   auto calls=dispatch_count;wheel_recipe(direction,w?110:40);click_recipe(w?110:40);run_mapping();
   const int next=selected+(direction>0?-1:1),scroll=direction>0?3:5;
   check(dispatch_count==calls+1&&ld16(G+1088)==next&&ld16(G+1092)==scroll&&ld32(G+2144)==unsigned(scroll),("wheel source scroll across edge: wide="+std::to_string(w)+" mode="+std::to_string(mode)+" direction="+std::to_string(direction)+" calls="+std::to_string(dispatch_count-calls)+" selected="+std::to_string(ld16(G+1088))+" scroll="+std::to_string(ld16(G+1092))).c_str());
@@ -141,7 +141,7 @@ void check_wheel(at1_widescreen::Patch &wide) {
  check(dispatch_count==calls+1&&ld16(G+1088)==1&&ld16(F+28810)==10,"held Recipe image lost a fresh wheel action after source registry turnover");
  birth_recipe();fixture_render::renderer_geometry=false;present_recipe();fixture_render::renderer_geometry=true;
  calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls,"bare classic Recipe ACK invented a wheel surface");
- birth_recipe(4,6);setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,15,104),"last row source seed");present_recipe();calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls&&ld16(G+1088)==15,"wheel wrapped past last row");
+ birth_recipe(4,6);setup_cpu();check(kernel::set_list_pointer_focus(g_cpu,{0x3132e8,R,15,104}),"last row source seed");present_recipe();calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls&&ld16(G+1088)==15,"wheel wrapped past last row");
  std::cout<<"Recipe wheel original clamp/mapping/one-shot PASS\n";
 }
 #endif
@@ -194,7 +194,7 @@ int main(int argc,char **argv){try{
   if(scroll<0)continue;
   seed_recipe(mode,count,scroll);setup_cpu();g_cpu.r[31].sd[0]=caller;auto saved=g_cpu;auto before=dispatch_count;
   int id=static_cast<std::int16_t>(ld16(L+20416+(scroll+row)*2));
-  check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,scroll+row,id),"bounded original setter refused");
+  check(kernel::set_list_pointer_focus(g_cpu,{0x3132e8,R,scroll+row,id}),"bounded original setter refused");
   check(dispatch_count==before+1&&g_cpu.budget>=0&&g_cpu.budget<saved.budget,"original native budget charge");
   saved.budget=g_cpu.budget;saved.r[15].sd[0]=scroll+row;
   check(!std::memcmp(&saved,&g_cpu,sizeof saved),"full native ABI/continuation restoration");
@@ -212,14 +212,14 @@ int main(int argc,char **argv){try{
    case 16:g_cpu.cop0[12]|=2;break;case 17:g_cpu.r[29].w[0]=R;break;case 18:st32(0x142f44,0);break;
    case 19:g_cpu.r[28].w[0]=0;break;case 20:st8(SEL+1,0);break;}
   auto saved=*c;auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);auto before=dispatch_count;
-  check(!kernel::set_recipe_pointer_focus(*c,cont,owner,ord,id),"unsafe setter guard admitted");
+  check(!kernel::set_list_pointer_focus(*c,{cont,owner,ord,id}),"unsafe setter guard admitted");
   check(!std::memcmp(&saved,c,sizeof saved)&&std::equal(bytes.begin(),bytes.end(),g_ram)&&before==dispatch_count,"refusal mutated CPU/RAM/dispatched");
   if(guard==18)std::memcpy(g_ram+0x142f44,elf.data()+0x142f44-0xff000,4);
  }
  // Partial/wrong continuation, changed scheduler identity, budget violation and
  // exceptions are fatal, never ABI rollback after potentially changed guest RAM.
  for(unsigned mode=1;mode<=4;++mode){seed_recipe();setup_cpu();dispatch_mode=mode;bool fatal=false;
-  try{kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,1,10);}catch(...){fatal=true;}
+  try{kernel::set_list_pointer_focus(g_cpu,{0x3132e8,R,1,10});}catch(...){fatal=true;}
   check(fatal&&stopped&&kernel::g_recipe_call,"partial setter was not fatal");}
  for(unsigned held:{0u,0xffff0000u})for(int mode:{3,4})for(int scroll:{0,4}){
   birth_recipe(mode,scroll);present_recipe();click_recipe();st32(0xadea28,held);auto before=dispatch_count;run_mapping();

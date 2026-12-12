@@ -55,8 +55,8 @@ void Coordinator::revoke_presented(bool end_collection) {
     item_target_presented_valid_=confirm_presented_valid_=item_tabs_presented_valid_=false;
     item_target_pending_=confirm_pending_=-1; items_deferred_={};
     quantity_presented_valid_=shop_presented_valid_=false;
-    quantity_operand_=quantity_stack_=0; shop_pending_=false;
-    items_presented_valid_=items_pending_=recipe_presented_valid_=recipe_pending_=false;
+    quantity_operand_=quantity_stack_=0;
+    items_presented_valid_=recipe_presented_valid_=false;
     recipe_update_sp_=0;
     hovered_command_=-1;
     battle_presented_valid_=battle_pending_=false; battle_acked_.clear();

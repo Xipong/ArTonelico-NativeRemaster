@@ -34,36 +34,23 @@ inline bool read_item(SourceRamView ram,unsigned o,std::array<std::uint32_t,3> &
     item={ram.u16(o+1044),ram.u16(o+3312),ram.u16(o+70750)};
     return item[0]<566 && item[2]<=566 && item[1]<item[2] && ram.u16(o+63376+item[1]*2)==item[0];
 }
-using at1_pointer::RowDraw;
-using at1_pointer::FinishDraw;
-struct Update {std::uint32_t pc{},owner{},stack{},return_pc{};};
+using at1_pointer::Update;
 using at1_pointer::Read;
-using Row = at1_pointer::ListRow;
-struct ListState {
-    Binding binding{};
-    int count{}, scroll{}, visible{}, selected{};
-    std::uint16_t selector_flags{};
-    std::array<std::uint32_t, 2> layout{};
-};
-struct Snapshot : at1_pointer::ListSnapshot<ListState,5> {};
-bool same_surface(const Snapshot&,const Snapshot&);
-struct Action {ActionKind kind{};int ordinal{-1},item_id{-1};std::uint32_t setter_pc{},widget{};};
-using LiveList=at1_pointer::InventoryView<ListState>;
+using Action=at1_pointer::ListAction;
+using Snapshot=at1_pointer::ListSnapshot<Binding,5>;
+using LiveList=at1_pointer::InventoryView<Binding>;
+inline at1_pointer::ListReturns draw_returns(Binding b) {
+    return {0x2e62e4,b.phase==3 ? 0x2dbc14u : 0x2dbc58u};
+}
 bool read_list(SourceRamView,Binding,LiveList &,bool allow_empty=false);
-bool same_header(const ListState &,const ListState &);
 bool valid_update(Binding,Update);
 bool selector_ready(SourceRamView,Binding,Read,const LiveList &,bool cancelling,unsigned original);
-class Bridge : public at1_pointer::ListBridge<ListState,Snapshot,Action,Update,2224> {
+class Bridge : public at1_pointer::ListBridge<Binding,5,2224> {
 public:
     using ListBridge::ListBridge;
- void bind(Binding);
- bool active(SourceRamView) const;
- bool row_draw(SourceRamView,RowDraw);
- bool finish_draw(SourceRamView,FinishDraw,Snapshot&);
+    bool active(SourceRamView) const;
 };
-}
 
-namespace ps2::at1_shop_pointer {
 // Modal quantity adjustment only. This never accepts a purchase or sale.
 struct QuantitySnapshot {
  Binding binding{};Viewport viewport{};std::uint64_t frame{};

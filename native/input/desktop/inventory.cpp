@@ -11,7 +11,7 @@
 #include "ps2/items_target_setter.hpp"
 #include "at1_input_prompts.hpp"
 #include <algorithm>
-#include <limits>
+#include <type_traits>
 
 namespace ps2::at1_desktop_pointer {
 using namespace detail;
@@ -28,6 +28,93 @@ at1_shop_pointer::Binding Coordinator::shop_binding(ShopWidget widget) const {
     return shop_identity_;
 }
 
+// The list setter runs on the original update path. Only a source selector
+// read may consume the pending action. Each caller retains its own lifetime,
+// stack checks and cancel policy.
+void Coordinator::update_list(Cpu &c,SourceRam ram,unsigned pc,auto &list,const auto &image,bool &presented) {
+    using Bridge=std::remove_reference_t<decltype(list)>;
+    constexpr bool recipe=std::is_same_v<Bridge,at1_recipe_pointer::Bridge>;
+    constexpr bool items=std::is_same_v<Bridge,at1_items_pointer::Bridge>;
+    if (!presented || !image_fresh(image.frame) || native_pad_activity(ram)) {
+        if constexpr (recipe) presented=false;
+        else list.cancel();
+        if constexpr (items) items_deferred_={};
+        transport_.clear();
+        return;
+    }
+    const auto b=list.binding();
+    const auto sp=c.r[29].w[0],ra=c.r[31].w[0];
+    const auto revision=environment_.revision();
+    const at1_pointer::Update call{pc,recipe || items ? b.owner : c.r[4].w[0],sp,ra};
+    const auto take=[&](desktop_input::PointerCommand &command) {
+        if constexpr (items) {
+            // The category hook may run before a click supersedes this hover.
+            command=std::exchange(items_deferred_,{});
+            if (command.generation && command.generation==menu_surface_ && input_fresh(command.frame) &&
+                (command.action!=PointerAction::hover || command.gesture==transport_.hover_epoch())) return true;
+        }
+        return transport_.take(frame_,menu_surface_,command);
+    };
+    desktop_input::PointerCommand command{};
+    for (unsigned n=0;n<16 && take(command);++n) {
+        if (command.action==PointerAction::cancel) {
+            if constexpr (recipe) {
+                // Exact getter continuation and original 48-byte stage frame.
+                if (c.r[17].w[0]!=b.owner+0x28000 || c.r[28].w[0]!=0xa7ea70 ||
+                    (ra!=0x313154 && ra!=0x3132e4) || (sp&15) || sp<0xd27c90 ||
+                    !ram.range(sp-32,80) || (sp-32<b.owner+0x2f630 && b.owner<sp+48) ||
+                    ram.u32(sp+40)!=0x13cd18 || c.r[15].sd[0]!=image.selected) continue;
+            } else if constexpr (items) {
+                if (!image.count && (!item_tabs_presented_valid_ ||
+                    !at1_items_categories::matches(ram,item_tabs_presented_))) {revoke();return;}
+                if (c.r[16].w[0]!=b.owner+1524 || std::uint64_t(sp)+96!=b.owner || ra!=0x2c4ad0 ||
+                    !ram.range(sp,84) || ram.u32(sp+32)!=0x13cd18 || ram.u32(sp+80)!=0x2c54b0) return;
+            }
+            if (!list.cancel_input({at1_pointer::EventKind::cancel,0,0,image.frame,revision},image,b,ram,call)) {
+                if constexpr (recipe) continue;
+                return;
+            }
+            if constexpr (recipe) transport_.clear();
+        } else {
+            const bool scrolling=command.action==PointerAction::increment || command.action==PointerAction::decrement;
+            at1_pointer::ListAction action;
+            if (scrolling) {
+                const auto direction=[](PointerAction a){return a==PointerAction::increment ? -1 : 1;};
+                at1_pointer::Event move{at1_pointer::EventKind::move,double(command.x),double(command.y),image.frame,revision};
+                unsigned count=1;
+                // A queued click or cancel is a barrier. Never apply it to shifted rows.
+                action=list.scroll(move,direction(command.action),image,b,ram,call,[&](auto &e,int &step) {
+                    desktop_input::PointerCommand next{};
+                    if (count>=16 || !transport_.take(frame_,menu_surface_,next,true)) return false;
+                    ++count;
+                    e.x=next.x;
+                    e.y=next.y;
+                    step=direction(next.action);
+                    return true;
+                });
+            } else {
+                action=row_action(command,image,[&](auto event){return list.handle(event,image,b,ram,call);});
+            }
+            // The displayed selection can lag the last live hover.
+            if (action.kind==at1_pointer::ActionKind::none ||
+                (command.action==PointerAction::hover && ram.s16(action.widget+1088)==action.ordinal)) continue;
+            kernel::ListFocus focus{pc,b.owner,action.ordinal,action.item_id,scrolling};
+            if constexpr (!items && !recipe) focus.framework_stack=b.stack;
+            if (!kernel::set_list_pointer_focus(c,focus)) {revoke();return;}
+            if (scrolling) {
+                list.cancel();
+                presented=false;
+                transport_.clear();
+            }
+        }
+        if (list.pending()) {
+            pending_input_frame_=command.frame;
+            if constexpr (recipe) recipe_update_sp_=sp;
+        }
+        return;
+    }
+}
+
 void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRam ram) {
     using at1_recipe_pointer::Seam;
     if (!enabled_) return;
@@ -41,7 +128,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
     else if (seam==Seam::recipe_enter) recipe_.lifetime(0x312ec8,c.r[4].w[0]);
     else if (seam==Seam::recipe_return) {
         recipe_.lifetime(0x313558,c.r[19].w[0],c.r[14].sw[0]);
-        recipe_.cancel(); recipe_pending_=false; // end of this evaluation, even -1
+        recipe_.cancel(); // end of this evaluation, even -1
     }
     if(seam!=Seam::row_rendered && seam!=Seam::list_rendered)frame_boundary(ram);
     if (seam==Seam::row_rendered && (owner_==Owner::shop || owner_==Owner::items_confirmation)) {
@@ -102,44 +189,9 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
     }
     const auto b=recipe_.binding();
     // A pending pulse belongs to ONE update evaluation, not the next frame.
-    recipe_.cancel(); recipe_pending_=false;
+    recipe_.cancel();
     if (consumed_recipe_==b.generation || c.r[19].w[0]!=b.owner) { revoke(); return; }
-    if (!recipe_presented_valid_ || !image_fresh(recipe_presented_.frame) || native_pad_activity(ram)) {
-        // Native pad/keyboard wins this evaluation. Retire pointer geometry
-        // and queued clicks, not the authenticated keyboard source lifetime.
-        recipe_presented_valid_=false;transport_.clear();return;
-    }
-    desktop_input::PointerCommand command{};
-    for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
-        if(command.action==desktop_input::PointerAction::cancel) {
-            // Exact source getter continuation and original 48-byte stage frame.
-            if(c.r[17].w[0]!=b.owner+0x28000 || c.r[28].w[0]!=0xa7ea70 ||
-               (c.r[31].w[0]!=0x313154&&c.r[31].w[0]!=0x3132e4) || (sp&15) ||
-               sp<0xd27c90 || !ram.range(sp-32,80) ||
-               (sp-32<b.owner+0x2f630&&b.owner<sp+48) || ram.u32(sp+40)!=0x13cd18 ||
-               c.r[15].sd[0]!=recipe_presented_.selected)continue;
-            if(recipe_.cancel_input({at1_pointer::EventKind::cancel,0,0,recipe_presented_.frame,environment_.revision()},recipe_presented_,b,ram,{0x3132e8,b.owner})) {
-                recipe_pending_=true;pending_input_frame_=command.frame;recipe_update_sp_=sp;transport_.clear();return;
-            }
-            continue;
-        }
-        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
-                                     recipe_,recipe_presented_,b,ram,at1_pointer::Update{0x3132e8,b.owner});
-        if (!needs_list_focus(command,action,ram)) continue;
-        const bool scrolling=scrolls_list(command.action);
-        const auto focus=scrolling ? kernel::scroll_recipe_pointer_focus : kernel::set_recipe_pointer_focus;
-        if (!focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)) { revoke(); return; }
-        if (scrolling) {
-            recipe_.cancel();
-            recipe_presented_valid_=false;
-            transport_.clear();
-            return;
-        }
-        if (action.kind == at1_pointer::ActionKind::confirm) {
-            recipe_pending_=true;pending_input_frame_=command.frame; recipe_update_sp_=sp;
-        }
-        return; // original 3132e8 mapping runs next, never manufactured here
-    }
+    update_list(c,ram,0x3132e8,recipe_,recipe_presented_,recipe_presented_valid_);
 }
 void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(!enabled_)return;
@@ -272,30 +324,12 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if((pc!=0x2dc1f0 && pc!=0x2dcc9c)||!ram.range(pc,4)||ram.u32(pc)!=0x27bdfff0){cancel();return;}
     frame_boundary(ram);if(owner_!=Owner::shop)return;
     const auto b=shop_binding(ShopWidget::list);
-    if(!b.active || !shop_.active(ram)){shop_.cancel();shop_pending_=false;return;}
-    if(shop_pending_) {
-        if(input_fresh(shop_pending_frame_))return;
-        revoke();return;
-    }
-    if(!shop_presented_valid_ || !image_fresh(shop_presented_.frame) ||
-       native_pad_activity(ram)){shop_.cancel();transport_.clear();return;}
-    desktop_input::PointerCommand command{};
-    for(unsigned n=0;n<16 && transport_.take(frame_,menu_surface_,command);++n) {
-        const at1_shop_pointer::Update update{pc,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]};
-        if(command.action==desktop_input::PointerAction::cancel){
-            at1_pointer::Event e{at1_pointer::EventKind::cancel,0,0,shop_presented_.frame,environment_.revision()};
-            if(shop_.cancel_input(e,shop_presented_,b,ram,update)){shop_pending_=true;shop_pending_frame_=command.frame;}
-            return;
-        }
-        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
-                                     shop_,shop_presented_,b,ram,update);
-        if (!needs_list_focus(command,action,ram)) continue;
-        const bool scrolling=scrolls_list(command.action);
-        if(!kernel::set_shop_pointer_focus(c,pc,b.owner,b.stack,action.ordinal,action.item_id,scrolling)){revoke();return;}
-        if(scrolling){shop_.cancel();shop_presented_valid_=false;transport_.clear();}
-        else if(action.kind==at1_pointer::ActionKind::confirm){shop_pending_=true;shop_pending_frame_=command.frame;}
+    if (!b.active || !shop_.active(ram)) {shop_.cancel();return;}
+    if (shop_.pending()) {
+        if (!input_fresh(pending_input_frame_)) revoke();
         return;
     }
+    update_list(c,ram,pc,shop_,shop_presented_,shop_presented_valid_);
 }
 void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     if (!enabled_) return;
@@ -366,7 +400,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     }
     if(pc==0x2c4ad0) {
         if(ram.u32(pc)!=0x8e2f72f8) {cancel();return;}
-        if(items_deferred_.generation||items_pending_||!item_tabs_presented_valid_||!image_fresh(item_tabs_presented_.frame)||native_pad_activity(ram))return;
+        if(items_deferred_.generation||items_.pending()||!item_tabs_presented_valid_||!image_fresh(item_tabs_presented_.frame)||native_pad_activity(ram))return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command))return;
         const int tab=selects_row(command.action)?
@@ -387,46 +421,10 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     // The native generic selector runs before phase-zero mapping. A click
     // therefore survives exactly until the next selector evaluation, never
     // rewriting the global pad word or manufacturing an inventory ID.
-    if(items_pending_) {
-        if(input_fresh(items_pending_frame_)) return;
-        items_.cancel(); items_pending_=false;
+    if (items_.pending()) {
+        if (input_fresh(pending_input_frame_)) return;
+        items_.cancel();
     }
-    if(!items_presented_valid_ || !image_fresh(items_presented_.frame) ||
-       native_pad_activity(ram)) { items_.cancel(); items_deferred_={}; transport_.clear(); return; }
-    desktop_input::PointerCommand command{};
-    const auto take=[&] {
-        if(items_deferred_.generation) {
-            // The category hook may run before a click or motion supersedes
-            // this hover. Preserve the transport's gesture across both hooks.
-            command=std::exchange(items_deferred_,{});
-            if(command.generation==menu_surface_ && input_fresh(command.frame) &&
-               (command.action!=PointerAction::hover || command.gesture==transport_.hover_epoch())) return true;
-        }
-        return transport_.take(frame_,menu_surface_,command);
-    };
-    for(unsigned n=0;n<16 && take();++n) {
-        if(command.action==desktop_input::PointerAction::cancel){
-            if(items_presented_.count==0&&(!item_tabs_presented_valid_||!at1_items_categories::matches(ram,item_tabs_presented_))){revoke();return;}
-            at1_pointer::Event e{at1_pointer::EventKind::cancel,double(command.x),double(command.y),items_presented_.frame,environment_.revision()};
-            if(c.r[16].w[0]==b.owner+1524&&std::uint64_t(sp)+96==b.owner&&c.r[31].w[0]==0x2c4ad0&&ram.range(sp,84)&&ram.u32(sp+32)==0x13cd18&&ram.u32(sp+80)==0x2c54b0&&items_.cancel_input(e,items_presented_,b,ram,{pc,b.owner})){items_pending_=true;items_pending_frame_=command.frame;}
-            return;
-        }
-        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
-                                     items_,items_presented_,b,ram,at1_pointer::Update{pc,b.owner});
-        if (!needs_list_focus(command,action,ram)) continue;
-        const bool scrolling=scrolls_list(command.action);
-        const auto focus=scrolling ? kernel::scroll_items_pointer_focus : kernel::set_items_pointer_focus;
-        if (!focus(c,pc,b.owner,action.ordinal,action.item_id)) { revoke(); return; }
-        if (scrolling) {
-            items_.cancel();
-            items_presented_valid_=false;
-            transport_.clear();
-            return;
-        }
-        if (action.kind == at1_pointer::ActionKind::confirm) {
-            items_pending_=true; items_pending_frame_=command.frame;
-        }
-        return;
-    }
+    update_list(c,ram,pc,items_,items_presented_,items_presented_valid_);
 }
 } // namespace ps2::at1_desktop_pointer

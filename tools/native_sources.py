@@ -29,7 +29,7 @@ DESKTOP_SOURCES = native(
     'at1_source_ui.hpp', 'at1_ui_owner.hpp', 'at1_source_menu_registry.hpp', 'at1_menu_keyboard_sites.inc',
     'at1_source_title_session.hpp', 'at1_title_source.hpp', 'at1_interaction_environment.hpp',
     'at1_draw_evidence_buffer.hpp', 'at1_source_ram_view.hpp', 'at1_guest_source_ram.hpp',
-    'at1_source_item_list.hpp', 'at1_inventory_pointer.hpp', 'at1_list_pointer.hpp', 'at1_list_records.hpp',
+    'at1_source_item_list.hpp', 'at1_list_pointer.hpp', 'at1_list_records.hpp',
     'at1_extra_source.hpp', 'at1_source_media.hpp', 'at1_field_pointer.hpp',
     'at1_field_grid.hpp', 'at1_field_collision.hpp', 'at1_field_floor_picker.hpp',
     'at1_shop_pointer.hpp', 'at1_shop_pointer.cpp',

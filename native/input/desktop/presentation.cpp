@@ -82,7 +82,7 @@ bool Coordinator::same_geometry_actions(const MenuActions &a,const MenuActions &
         if constexpr (std::is_same_v<T, ItemsActions>) {
             return left.items_list_valid==right.items_list_valid && left.items_empty_valid==right.items_empty_valid &&
                 left.items_tabs_valid==right.items_tabs_valid &&
-                (!(left.items_list_valid||left.items_empty_valid) || at1_items_pointer::same_surface(left.items,right.items)) &&
+                (!(left.items_list_valid||left.items_empty_valid) || at1_pointer::same_surface(left.items,right.items)) &&
                 (!left.items_tabs_valid || at1_items_categories::same_surface(left.item_tabs,right.item_tabs));
         } else if constexpr (std::is_same_v<T, KeyboardMenuBinding> || std::is_same_v<T, ExtraPopup> || std::is_same_v<T, TitleActions>) {
             return left==right;
@@ -230,8 +230,8 @@ void Coordinator::flush(SourceRam ram) {
         }
         if (!viewport_matches) {
             main_cancel_pending_=false;main_cancel_image_={};
-            transport_.clear();recipe_.cancel_actions();items_.cancel_actions();items_pending_=false;battle_.cancel();
-            recipe_pending_=battle_pending_=false;
+            transport_.clear();recipe_.cancel_actions();items_.cancel_actions();battle_.cancel();
+            battle_pending_=false;
             battle_acked_.clear();
         }
         const auto publish_navigation=[&](bool start=false) {
@@ -290,7 +290,6 @@ void Coordinator::flush(SourceRam ram) {
                 if (list->binding!=shop_identity_) continue;
                 if (!present_selector(shop_presented_,shop_presented_valid_,projected(*list),true,true,[&]{
                     shop_.cancel_actions();
-                    shop_pending_=false;
                 },shop_.active(ram))) return;
             } else if (const auto *quantity=std::get_if<at1_shop_pointer::QuantitySnapshot>(&data)) {
                 if (quantity->binding!=shop_identity_) continue;
@@ -303,7 +302,6 @@ void Coordinator::flush(SourceRam ram) {
             } else if (matches_navigation(std::get<KeyboardMenuBinding>(data))) {
                 if (shop_presented_valid_ || quantity_presented_valid_ || confirm_presented_valid_) {
                     shop_.cancel_actions();
-                    shop_pending_=false;
                     quantity_operand_=0;
                     confirm_pending_=-1;
                     shop_presented_valid_=quantity_presented_valid_=confirm_presented_valid_=false;
@@ -353,9 +351,9 @@ void Coordinator::flush(SourceRam ram) {
             const bool list_pointer=lists && (!ui.items_empty_valid||tabs) && viewport_matches && geometry;
             const bool tab_pointer=tabs && viewport_matches && geometry;
             if (list_pointer!=items_presented_valid_ || tab_pointer!=item_tabs_presented_valid_ ||
-                (list_pointer&&!at1_items_pointer::same_surface(items_presented_,ui.items)) ||
+                (list_pointer&&!at1_pointer::same_surface(items_presented_,ui.items)) ||
                 (tab_pointer&&!at1_items_categories::same_surface(item_tabs_presented_,ui.item_tabs))) {
-                transport_.clear(); items_.cancel_actions(); items_pending_=false;
+                transport_.clear(); items_.cancel_actions();
                 if (!serial(menu_surface_)) return;
             }
             items_presented_=ui.items; items_presented_valid_=list_pointer;
@@ -368,7 +366,6 @@ void Coordinator::flush(SourceRam ram) {
             if (!(ui.binding==recipe_.binding()) || consumed_recipe_==ui.binding.generation) continue;
             if (!present_selector(recipe_presented_,recipe_presented_valid_,ui,ui.selector_flags&0x400,true,[&]{
                 recipe_.cancel_actions();
-                recipe_pending_=false;
             })) return;
         } else if (owner_==Owner::choice) {
             const auto ui = projected(std::get<at1_pointer::Snapshot>(actions->data));

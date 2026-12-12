@@ -10,72 +10,30 @@ bool read_list(Ram ram, Binding b, LiveList &s, bool) {
     if (ram.u32(o+12)!=0x2dbaf0 || ram.u32(o+16)!=0x2dbb7c || ram.u32(o+20)!=0x2dbba0 ||
        ram.u32(o+32+b.phase*4)!=(b.phase==3?0x2dc1b0u:0x2dcc7cu) ||
        ram.u32(o+432+b.phase*4)!=(b.phase==3?0x2dc1f0u:0x2dcc9cu)) return false;
-    s.binding=b;s.count=ram.s16(g+68526);
-    if(s.count<1 || s.count>566 || ram.u32(g)!=0x429510 || ram.u32(g+12)!=5 ||
-       ram.u32(g+16)!=6 || ram.u32(g+20)!=13 || ram.u32(g+24)!=unsigned(s.count) ||
-       ram.u32(g+28)!=13 || ram.u32(g+32)!=5 || ram.u32(g+36)!=g+2288 ||
-       ram.u32(g+40)!=4 || ram.u32(g+44)!=72 || ram.s16(g+1082)!=s.count ||
-       ram.s16(g+1084)!=1 || ram.s16(g+1086)!=0 || ram.s16(g+1090)!=std::min(s.count,5))return false;
-    s.scroll=ram.s16(g+1092);s.selected=ram.s16(g+1088);
-    if(s.scroll<0 || s.scroll>std::max(0,s.count-5) || ram.u32(g+2144)!=unsigned(s.scroll) ||
-       s.selected<s.scroll || s.selected>=std::min(s.count,s.scroll+5))return false;
-    s.visible=std::min(5,s.count-s.scroll);s.selector_flags=ram.u16(g+1094);
-    if(!(s.selector_flags&0x100) || ram.s16(g+2172)!=0 || ram[g+2185]!=1 ||
-       ram[g+2212]!=128 || ram[g+2214]!=0 || ram.s16(g+2252)!=0 ||
-       ram.s16(g+2260)!=0 || ram.s16(g+2262)!=0)return false;
-    const unsigned x=ram.u32(g+2228),y=ram.u32(g+2232);
-    if((x&15)||(y&15)||x<1728*16||x>(1728+640)*16||y<1824*16||y>(1824+448)*16)return false;
-    s.layout={x,y};
-    if(!ram.range(0x429510+72*48,5*48))return false;
-    for(int i=0;i<5;++i){const auto a=0x429510+(72+i)*48;
-      if(ram.s16(a+12)!=11 || ram.s16(a+4)!=0 || ram.s16(a+6)!=24+54*i ||
-         ram.u32(a)!=0x411570 || ram.u32(a+16)!=271 || ram.u32(a+20)!=44)return false;}
+    s.binding=b;
+    s.mode=5;
+    s.count=ram.s16(g+68526);
+    constexpr unsigned table=0x429510,highlight=72;
+    if (s.count<1 || s.count>566 || ram.u32(g)!=table || ram.u32(g+16)!=6 ||
+        ram.u32(g+20)!=13 || ram.u32(g+28)!=13 || ram.u32(g+32)!=5 ||
+        ram.u32(g+36)!=g+2288 || ram.u32(g+40)!=4 || ram.u32(g+44)!=highlight ||
+        !::at1::source_ui::item_list::read_page(ram,g,s,5)) return false;
+    s.layout[0]=table;
+    s.layout[6]=highlight;
+    if (!ram.range(table+highlight*48,5*48)) return false;
+    for (int i=0;i<5;++i) {
+        const auto a=table+(highlight+i)*48;
+        if (ram.s16(a+12)!=11 || ram.s16(a+4)!=0 || ram.s16(a+6)!=24+54*i ||
+            ram.u32(a)!=0x411570 || ram.u32(a+16)!=271 || ram.u32(a+20)!=44) return false;
+    }
     const auto count = static_cast<unsigned>(s.count);
     s.records = {ram.read(o + 63376, 2 * count), ram.read(g + 58, count), {},
                  ram.read(g + 2288, 104 * count)};
     return true;
 }
-bool same_header(const ListState &a,const ListState &b) {
-    return a.binding==b.binding && a.count==b.count && a.scroll==b.scroll &&
-        a.visible==b.visible && a.selector_flags==b.selector_flags && a.layout==b.layout;
-}
-bool same_surface(const Snapshot &a,const Snapshot &b) {
-    return same_header(a,b) && at1_pointer::same_list_surface(a,b);
-}
-
-void Bridge::bind(Binding b) {if(live_!=b){cancel();staged_.records={};live_=b;}}
-bool Bridge::active(Ram ram) const {LiveList s{};return supported_ && read_list(ram,live_,s) && s.records.valid();}
-bool Bridge::row_draw(Ram ram,RowDraw d) {
- if(!drawing_ || draw_failed_)return false;
- auto fail=[&]{draw_failed_=true;return false;};LiveList s{};
- if(d.pc!=0x11715c || !ram.range(d.stack,2288) || !read_list(ram,live_,s))return fail();
- const auto g=live_.owner+2224;
- if(ram.u32(d.stack+2216)!=0x1163f4 || ram.u32(d.stack+2232)!=g ||
-    ram.u32(d.stack+2256)!=0x1425fc)return fail();
- constexpr unsigned first=0x429510+72*48;
- if(d.sprite<first || (d.sprite-first)%48)return fail();
- const unsigned i=(d.sprite-first)/48;
- if(i>=unsigned(s.visible) || seen_[i] || ram.s16(d.sprite+12)!=11)return fail();
- // Type 11 uses params+272, not type 14's +416 and not Items type25.
- const auto p=d.stack+272;
- if(ram.u32(p)!=0x411570 || ram.u32(p+4)!=s.layout[0] ||
-    ram.u32(p+8)!=s.layout[1]+(24+54*i)*16 || ram.u32(p+12)!=271*16 ||
-    ram.u32(p+16)!=44*16 || ram.s16(d.sprite+8)!=0)return fail();
- if (!observe_row(i, s)) return fail();
- return true;
-}
-bool Bridge::finish_draw(Ram ram, FinishDraw draw, Snapshot &out) {
-    out = {};
-    LiveList current{};
-    if (!finish_call(ram, draw, live_.owner + 2224, 0x2e62e4, live_.phase == 3 ? 0x2dbc14u : 0x2dbc58u) ||
-        !read_list(ram, live_, current) || !matches(staged_, current)) return false;
-    return finish_rows(current, [&](int row, Rect &rect) {
-        const int x = int(current.layout[0] / 16) - 1728;
-        const int y = int(current.layout[1] / 16) - 1824 + 24 + 54 * row;
-        if (x < 0 || y < 0 || x + 271 > 640 || y + 44 > 448) return false;
-        rect = {x, y, x + 271, y + 44};
-        return true;
-    }, out);
+bool Bridge::active(Ram ram) const {
+    LiveList state{};
+    return supported_ && read_list(ram,live_,state) && state.records.valid();
 }
 bool valid_update(Binding live,Update call) {
     return call.pc==(live.phase==3 ? 0x2dc1f0u : 0x2dcc9cu) &&

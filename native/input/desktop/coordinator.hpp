@@ -190,6 +190,7 @@ private:
     std::uint32_t commit_modal_input(int pending, bool valid, std::uint32_t original);
     desktop_input::GeometryReceipt visible_geometry_;
     std::uint64_t pending_input_frame_{};
+    void update_list(Cpu &,SourceRam,unsigned pc,auto &list,const auto &image,bool &presented);
     at1_shop_pointer::Binding shop_live_binding(KeyboardMenuBinding) const;
     using ShopWidget=at1_shop_pointer::Widget;
     at1_shop_pointer::Binding shop_binding(ShopWidget widget) const;
@@ -266,17 +267,15 @@ private:
     at1_shop_pointer::Bridge shop_{""};
     at1_shop_pointer::Snapshot shop_collected_{},shop_presented_{};
     at1_shop_pointer::Binding shop_identity_{};
-    bool shop_collected_valid_{},shop_presented_valid_{},shop_pending_{};
-    std::uint64_t shop_pending_frame_{};
+    bool shop_collected_valid_{},shop_presented_valid_{};
     at1_items_pointer::Bridge items_{""};
     at1_items_pointer::Snapshot items_collected_{}, items_presented_{};
     at1_items_pointer::Binding items_identity_{};
-    bool items_collected_valid_{}, items_presented_valid_{}, items_pending_{};
-    std::uint64_t items_pending_frame_{};
+    bool items_collected_valid_{}, items_presented_valid_{};
     at1_recipe_pointer::Bridge recipe_{""};
     at1_recipe_pointer::Snapshot recipe_collected_{}, recipe_presented_{};
     at1_recipe_pointer::Binding recipe_identity_{};
-    bool recipe_collected_valid_{}, recipe_presented_valid_{}, recipe_pending_{};
+    bool recipe_collected_valid_{}, recipe_presented_valid_{};
     std::uint64_t consumed_recipe_{};
     std::uint32_t recipe_update_sp_{};
     at1_battle_pointer::Bridge battle_{""};

@@ -111,12 +111,17 @@ namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error(
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
         'void native_confirm(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==135){native_confirm(c,0,d);return;}')
     source=source.replace('if(c.r[4].w[0]!=21)', 'if(c.r[4].w[0]!=21 && c.r[4].w[0]!=16)')
-    source+='namespace ps2::kernel { bool scroll_recipe_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected recipe scroll in legacy fixture");} }\n'
-    source+='namespace ps2::kernel { bool set_recipe_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected recipe setter in legacy fixture");} }\n'
-    source+='namespace ps2::kernel { bool set_items_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected Items setter in legacy fixture");} }\n'
-    source+='namespace ps2::kernel { bool set_shop_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,std::uint32_t,int,int,bool){return false;} bool select_items_target(Cpu&,std::uint32_t,std::uint32_t,int){return false;} bool select_shop_confirmation(Cpu&,std::uint32_t,std::uint32_t,int){return false;}\nbool select_items_confirmation(Cpu&,std::uint32_t,int){throw std::runtime_error("unexpected Items confirmation setter");}\nbool select_items_category(Cpu&,std::uint32_t,int){throw std::runtime_error("unexpected category setter in legacy fixture");} }\n'
-    source+='namespace ps2::kernel { bool scroll_items_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected Items setter in legacy fixture");} }\n'
-    source+='namespace ps2::kernel { bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int){throw std::runtime_error("unexpected battle setter in legacy fixture");} }\n'
+    source += """
+#include "ps2/recipe_pointer_setter.hpp"
+namespace ps2::kernel {
+bool set_list_pointer_focus(Cpu&,ListFocus){throw std::runtime_error("unexpected list setter");}
+bool select_items_target(Cpu&,std::uint32_t,std::uint32_t,int){return false;}
+bool select_shop_confirmation(Cpu&,std::uint32_t,std::uint32_t,int){return false;}
+bool select_items_confirmation(Cpu&,std::uint32_t,int){throw std::runtime_error("unexpected Items confirmation setter");}
+bool select_items_category(Cpu&,std::uint32_t,int){throw std::runtime_error("unexpected category setter in legacy fixture");}
+bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int){throw std::runtime_error("unexpected battle setter in legacy fixture");}
+}
+"""
     source+='int native_dispatch_id=-1;\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=399)throw std::runtime_error("unselected main dispatcher");native_dispatch_id=c.r[4].w[0];c.pc=c.r[31].w[0];}\n'
     part,wrap=old.part,old.wrap
     for unselected in ('native_init','native_rank','native_countdown'):
