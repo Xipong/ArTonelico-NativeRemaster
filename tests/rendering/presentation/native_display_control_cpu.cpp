@@ -137,7 +137,7 @@ bool select_palette(const scene_source::PaletteSource &palette) {
 }
 std::vector<std::uint64_t> retirements;
 void retire_images(std::span<const std::uint64_t> objects){retirements.insert(retirements.end(),objects.begin(),objects.end());}
-void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw,const scene_source::Camera *camera,
+void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw &&draw,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     if(room) {

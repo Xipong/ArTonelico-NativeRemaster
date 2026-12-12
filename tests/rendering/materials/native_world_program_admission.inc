@@ -184,6 +184,12 @@ void shared_parts_and_camera() {
 }
 
 void publication_return_lifetime() {
+    struct StaticJoint final : scene_source::WorldAnimation {
+        bool sample(std::int64_t,unsigned,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
+            world=normal=identity;
+            return true;
+        }
+    };
     for(unsigned format:{PSMCT24,PSMCT32}) {
         initialize(format);
         Layer leaf;leaf.x=7;leaf.w=24;leaf.z=180;
@@ -194,16 +200,26 @@ void publication_return_lifetime() {
         item.source.instance=0x50524722;
         std::weak_ptr<const scene_source::WorldModelState> retired_author=item.source.program;
         auto older=queue(item);
+        item.source.resource=0x50524724;item.source.program=model(2.f);
+        item.source.animation=std::make_shared<StaticJoint>();
+        ++item.source.frame;++item.source.source.camera.sample;
+        const std::weak_ptr<const scene_source::WorldModelState> transient_author=item.source.program;
+        auto transient=queue(item);
+        item.source.animation.reset();
         item.source.resource=0x50524721;item.source.program=model(5.f);
         ++item.source.frame;++item.source.source.camera.sample;
         std::weak_ptr<const scene_source::WorldModelState> live_author=item.source.program;
         auto newer=queue(item);
         submit(encode(true,background,false));scene_visual_reset();
-        need(older.use_count()==1 && newer.use_count()==1,
+        need(older.use_count()==1 && transient.use_count()==1 && newer.use_count()==1,
              "retained readers independently own the submitted source publications");
         scene_world_retire_range(0x50524720,1);
         std::thread([last=std::move(older)]() mutable {last.reset();}).join();
         need(retired_author.expired(),"last reader cannot recycle an already retired resource");
+        scene_world_retire_range(0x50524724,1);
+        need(!transient_author.expired(),"an animated publication remains readable after switching back to pooled storage");
+        std::thread([last=std::move(transient)]() mutable {last.reset();}).join();
+        need(transient_author.expired(),"retired animated source is released by its final reader");
         item.source.program.reset();
         scene_world_retire_range(0x50524721,1);
         need(!live_author.expired(),"cache retirement preserves a live reader's source program");

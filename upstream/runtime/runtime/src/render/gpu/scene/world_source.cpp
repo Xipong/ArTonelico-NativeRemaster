@@ -929,8 +929,23 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         parameters.material_projection=projection;
         parameters.static_texture=draw.static_texture;
     }
-    if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
-    auto [instance,pooled]=parameters.instances->acquire(object.resource);
+    const auto id=object.program ? object.program->program : 0u;
+    const bool rigid=object.animation && (id==6 || id==7 || id==9 || id==10) &&
+        !object.program->skin && !object.program->uv && !surface && !draw.room_visibility &&
+        object.space==scene_source::WorldSpace::world && !object.floor_plane_count &&
+        object.panorama_edge==scene_source::PanoramaEdge::none;
+    const auto acquire=[&] {
+        if(rigid) {
+            // These draws already publish a new animated pose lease. Keep
+            // mesh, material and program residency, not a second per-object
+            // owner to recycle the independently retained publication.
+            parameters.instances.reset();
+            return std::pair{std::make_shared<WorldInstance>(),false};
+        }
+        if(!parameters.instances)parameters.instances=std::make_shared<SceneWork::WorldInstancePool>();
+        return parameters.instances->acquire(object.resource);
+    };
+    auto [instance,pooled]=acquire();
     decltype(instance->skin_prefix) skin_prefix=object.program && object.program->program==5 ?
         mesh->skin_at(*object.geometry) : nullptr;
     // The previous source is still the instance's draw here.

@@ -674,7 +674,7 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &context) 
     return hw::scene_room_viewport(context.native_color,context.native_depth,context.native_width,context.native_height);
 }
 
-void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw object,const scene_source::Camera *camera,
+void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw &&object,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     hw::SceneWorldDraw draw{std::move(object)};

@@ -162,7 +162,7 @@ void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool l
     }
 }
 
-void draw_world(scene_source::WorldDraw draw,bool raster,const scene_source::Camera *camera,
+void draw_world(scene_source::WorldDraw &&draw,bool raster,const scene_source::Camera *camera,
                 std::optional<std::uint64_t> frame,std::shared_ptr<const scene_source::VisualWorldState> visual) {
     if (draw.material) apply_world_material(*draw.material);
     if (draw.material_only) return;
