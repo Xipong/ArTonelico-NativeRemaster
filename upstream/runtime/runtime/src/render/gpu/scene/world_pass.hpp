@@ -20,19 +20,9 @@ public:
         return basis ? projection_.sample(camera.projection,*basis) : nullptr;
     }
 };
-inline bool camera_chart_enabled() {
-    static const bool enabled=[] {
-        const auto *value=std::getenv("AT1_VK_CAMERA_CHART");
-        return !value || std::string_view(value)!="0";
-    }();
-    return enabled;
-}
-inline bool field_chart_enabled() {
-    static const bool enabled=[] {
-        const auto *value=std::getenv("AT1_VK_FIELD_CHART");
-        return !value || std::string_view(value)!="0";
-    }();
-    return enabled;
+inline bool chart_enabled(const char *variable) {
+    const auto *value=std::getenv(variable);
+    return !value || std::string_view(value)!="0";
 }
 // Different meshes can refer to the same local position in the same chart.
 // Cache only quantities determined by these two inputs. A collision replaces
@@ -435,8 +425,7 @@ struct VisualWorldUploads {
     WorldUvSamples uv_samples;
     RigidTriangleChart triangle_chart;
     FieldProjectionChart field_chart;
-    bool precompose_field=field_chart_enabled();
-    bool precompose_camera=camera_chart_enabled();
+    bool precompose_field,precompose_camera;
 
     PreparedVertexCache &prepared=prepared_world_vertices();
 
@@ -457,7 +446,12 @@ struct VisualWorldUploads {
                        std::int64_t game_time_ns)
         : poses(device,encoder,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage,LV.world_sample_pose_pages,"replay world uniform"),
           vertices(device,encoder,At1VkBufferUsage_Vertex,LV.world_vertex_pages.writable,"prepared World vertices",&LV.world_vertex_pages),
-          time_ns(game_time_ns) {}
+          time_ns(game_time_ns) {
+        static const bool field=chart_enabled("AT1_VK_FIELD_CHART");
+        static const bool camera=chart_enabled("AT1_VK_CAMERA_CHART");
+        precompose_field=field;
+        precompose_camera=camera;
+    }
     VisualWorldUploads(const VisualWorldUploads &)=delete;
     ~VisualWorldUploads() { if (last_vertex_group) at1VkDescriptorSetRelease(last_vertex_group); }
 
@@ -729,6 +723,15 @@ class SceneRenderPass {
         }
         copied_bytes+=box.area()*4*(unsigned(color)+unsigned(depth));
     }
+    bool bind_pass(At1VkEncoder encoder,std::array<At1VkTexture,3> views,At1VkDescriptorSet inputs) {
+        if(!pass_)return false;
+        pass_encoder_=encoder;
+        views_=views;
+        ordered_targets_=inputs;
+        commands_.reset(pass_);
+        if(inputs)at1VkRenderPassSetDescriptorSet(pass_,2,inputs,0,nullptr);
+        return true;
+    }
     bool begin(At1VkEncoder encoder,const WorldAttachments &target,scene_snapshot_batch::Rect area={}) {
         const std::array views{target.color,target.exact,target.depth};
         // Each feedback draw can load/store only its certified pixel region.
@@ -748,22 +751,15 @@ class SceneRenderPass {
             render_area_=area;
             pass_=target.local_inputs ? at1VkEncoderBeginColorInputsPass(encoder,&desc,desc.colorAttachmentCount) :
                 memlog::begin_render(encoder,&desc);
-            if (!pass_) return false;
-            pass_encoder_=encoder;
-            views_=views;
-            ordered_targets_=target.local_inputs;
-            commands_.reset(pass_);
-            if (ordered_targets_) at1VkRenderPassSetDescriptorSet(pass_,2,ordered_targets_,0,nullptr);
+            return bind_pass(encoder,views,target.local_inputs);
         }
         return true;
     }
 
     struct PreparedIndirect {
-        unsigned candidates{},buckets{};
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
         NativeBufferSlice authored_commands;
-        bool fixed{};
         ~PreparedIndirect() { at1VkDescriptorSetRelease(input); }
     };
 
@@ -841,8 +837,6 @@ class SceneRenderPass {
         const auto input=reusable ? world_candidate_bindings().get(key,{},create,hit) : create();
         if (!input) return false;
         if (reusable) at1VkDescriptorSetAddRef(input);
-        prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
-        prepared.fixed=identity;
         prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
     }
@@ -851,65 +845,50 @@ class SceneRenderPass {
         if (pending_.empty()) return true;
         const auto encoder=pending_encoder_;
         std::array<PreparedIndirect,world_indirect_block_limit> prepared;
-        const auto blocks=pending_block_count_;
-        [[maybe_unused]] const auto draw_flush=draw_trace::current ? ++draw_trace::current->indirect_flushes : 0;
-        // Admit each input block independently. One dynamic visibility
-        // consumer must not send unrelated fixed rosters through compute.
-        const auto input_blocks=std::span(pending_blocks_).first(blocks);
-        const bool has_fixed=std::ranges::any_of(input_blocks,[](const PendingBlock &b){return !b.needs_culling;});
-        At1VkBuffer identity{};
-        if (has_fixed) {
-            if (!world_identity_roster) {
-                constexpr auto indices=[] {
-                    std::array<std::uint32_t,world_indirect_limit> result{};
-                    for (unsigned i=0;i<result.size();++i) result[i]=i;
-                    return result;
-                }();
-                world_identity_roster=resident_buffer(std::span<const std::uint32_t>(indices),
-                    At1VkBufferUsage_Vertex,"world identity roster");
+        const auto blocks=std::span(pending_blocks_).first(pending_block_count_);
+        const auto draw_flush=draw_trace::current ? ++draw_trace::current->indirect_flushes : 0;
+        // A compute consumer ends the pass but does not force any unrelated
+        // fixed roster to use its visibility path. Record each block in its
+        // own output window, in the same order used for trace readback.
+        if(std::ranges::any_of(blocks,&PendingBlock::needs_culling))end_pass(world_split_block);
+        std::array<At1VkComputeDispatch,world_indirect_block_limit> dispatches;
+        std::array<draw_trace::Readback::BucketRange,world_indirect_block_limit> ranges;
+        unsigned count=0;
+        for(unsigned i=0;i<blocks.size();++i) {
+            const auto &block=blocks[i];
+            auto &batch=prepared[i];
+            if(!prepare_indirect(encoder,i,batch))return false;
+            if(!block.needs_culling) {
+                if(!world_identity_roster) {
+                    constexpr auto indices=[] {
+                        std::array<std::uint32_t,world_indirect_limit> result{};
+                        for(unsigned j=0;j<result.size();++j)result[j]=j;
+                        return result;
+                    }();
+                    world_identity_roster=resident_buffer(std::span<const std::uint32_t>(indices),
+                        At1VkBufferUsage_Vertex,"world identity roster");
+                }
+                continue;
             }
-            identity=world_identity_roster.get();
+            dispatches[count]={g_gpu.world_indirect_compute,
+                {{g_gpu.world_indirect_output_group,0,nullptr},{batch.input,1,&batch.offset}},
+                {(block.buckets+63)/64,1,1}};
+            if(draw_trace::current)ranges[count]={block.buckets,block.candidates,
+                i*world_indirect_bytes+16ull*world_indirect_limit,
+                i*world_indirect_bytes+world_indirect_roster_offset,i};
+            indirect_candidates+=block.candidates;
+            indirect_buckets+=block.buckets;
+            ++count;
         }
-        const bool compute=std::ranges::any_of(input_blocks,&PendingBlock::needs_culling);
-        if (compute) end_pass(world_split_block);
-        // The fixed block's authored commands use its immutable input page;
-        // compute blocks write only their separate output windows. Both
-        // routes remain consumers of the original ordered raster sequence.
-        for (unsigned i=0;i<blocks;++i)
-            if (!prepare_indirect(encoder,i,prepared[i])) return false;
-        if (compute) {
-            // Every block owns a disjoint output window. The encoder records
-            // their shared input/output dependency once before this batch.
-            std::array<At1VkComputeDispatch,world_indirect_block_limit> dispatches{};
+        if(count) {
             // Roster, pose and camera are sealed host-upload pages retained by
             // the input set. Queue submission publishes their host writes.
             const At1VkComputeUse output{.buffer=g_gpu.world_indirect_commands,.writable=true};
-            unsigned count=0;
-            for (unsigned i=0;i<blocks;++i) {
-                const auto &batch=prepared[i];
-                if(batch.fixed)continue;
-                auto &dispatch=dispatches[count++];
-                dispatch.pipeline=g_gpu.world_indirect_compute;
-                dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
-                dispatch.sets[1]={batch.input,1,&batch.offset};
-                dispatch.workgroups[0]=(batch.buckets+63)/64;
-                dispatch.workgroups[1]=dispatch.workgroups[2]=1;
-                indirect_candidates+=batch.candidates;
-                indirect_buckets+=batch.buckets;++indirect_dispatches;
-            }
+            indirect_dispatches+=count;
             at1VkEncoderDispatch(encoder,dispatches.data(),count,&output,1);
-            if (draw_trace::current) [[unlikely]] {
-                std::array<draw_trace::Readback::BucketRange,world_indirect_block_limit> ranges;
-                unsigned n=0;
-                for (unsigned i=0;i<blocks;++i) {
-                    if(prepared[i].fixed)continue;
-                    ranges[n++]={prepared[i].buckets,prepared[i].candidates,
-                        i*world_indirect_bytes+16ull*world_indirect_limit,
-                        i*world_indirect_bytes+world_indirect_roster_offset,i};
-                }
+            if(draw_trace::current) [[unlikely]]
                 draw_trace::pending().capture(LV.ctx.device,encoder,g_gpu.world_indirect_commands,
-                    std::span(ranges).first(n),draw_flush);
-            }
+                    std::span(ranges).first(count),draw_flush);
         }
         if (!begin(encoder,pending_target_)) return false;
         if (!contains_world_) {
@@ -926,8 +905,7 @@ class SceneRenderPass {
                     return i ? literal_followers_[item.first_input+i-1] : run.literal;
                 },item.row_hash,item.row_bytes);
                 commands_.pipeline(run.pipelines[0]);
-                commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
-                commands_.binding(1,run.camera,&run.camera_offset);
+                run.bind_direct(commands_);
                 commands_.vertices(0,slice.buffer,slice.offset,slice.size);
                 commands_.scissor(run.scissor.data());
                 commands_.draw(static_cast<unsigned>(slice.size/sizeof(PairedWorldVertex)),0);
@@ -945,10 +923,11 @@ class SceneRenderPass {
                 continue;
             }
             const auto &batch=prepared[item.block];
+            const bool fixed=!blocks[item.block].needs_culling;
             run.paint_bucket(commands_,batch.input,batch.offset,item.candidate,item.capacity,item.draw_capacity,
-                item.bucket,item.block*world_indirect_bytes,batch.fixed ? identity : nullptr,batch.authored_commands,item.first_command);
-            const bool direct_instances=batch.fixed && !batch.authored_commands.buffer;
-            if (batch.fixed && !direct_instances && draw_trace::current) {
+                item.bucket,item.block*world_indirect_bytes,fixed ? world_identity_roster.get() : nullptr,batch.authored_commands,item.first_command);
+            const bool direct_instances=fixed && !batch.authored_commands.buffer;
+            if (fixed && !direct_instances && draw_trace::current) {
                 draw_trace::current->indirect_draws+=item.draw_capacity;
                 draw_trace::current->indirect_visible+=item.capacity;
             }
@@ -1157,25 +1136,19 @@ public:
         std::swap(colors[0],colors[1]);
         desc.label=sv("World framebuffer-only coverage");
         pass_=at1VkEncoderBeginColorInputPass(encoder,&desc);
-        if (!pass_)return false;
-        pass_encoder_=encoder;views_=views;ordered_targets_=input;commands_.reset(pass_);
-        at1VkRenderPassSetDescriptorSet(pass_,2,input,0,nullptr);
+        if (!bind_pass(encoder,views,input))return false;
         ++pass_count;
         return true;
     }
-    bool record_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input,
-                              At1VkRenderPipeline pipeline,const WorldPaint &paint,unsigned vertices) {
-        if (!begin_covered_field(encoder,target,input))return false;
+    void draw_ordered(const WorldPaint &paint,At1VkRenderPipeline pipeline,unsigned vertices) {
         commands_.pipeline(pipeline);
-        commands_.binding(0,paint.material,paint.material_offsets.data(),paint.material_offsets.size());
-        commands_.binding(1,paint.camera,&paint.camera_offset);
-        commands_.vertices(0,paint.vertices);commands_.scissor(paint.scissor.data());
-        if (paint.blend)commands_.blend(paint.blend_constant);
+        paint.bind_raster(commands_);
         commands_.draw(vertices,paint.first,paint.instance);
-        ++draw_count;++native_draws;
-        if (auto *frame=draw_trace::current) ++frame->visible_on_cpu;
-        if (draw_audit_)draw_audit_->direct(paint,draw_count-1,1);
-        return true;
+        ++draw_count;
+        if(paint.native)++native_draws;
+        else ++effect_draws;
+        if(auto *frame=draw_trace::current)++frame->visible_on_cpu;
+        if(draw_audit_)draw_audit_->direct(paint,draw_count-1,1);
     }
     bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
                             At1VkDescriptorSet targets,
@@ -1213,12 +1186,7 @@ public:
             desc.orderedDepth=exact;
             desc.depthStencilAttachment=&depth;
             pass_=memlog::begin_render(encoder,&desc);
-            if (!pass_) return false;
-            pass_encoder_=encoder;
-            views_={color,exact,depth_view};
-            ordered_targets_=targets;
-            commands_.reset(pass_);
-            at1VkRenderPassSetDescriptorSet(pass_,2,targets,0,nullptr);
+            if (!bind_pass(encoder,{color,exact,depth_view},targets))return false;
             ++pass_count;
         }
         if(!g_gpu.map_ordered_local && writes_depth) {
@@ -1229,17 +1197,7 @@ public:
                 interlock_depth_encoder_=encoder;interlock_depth_views_={exact,depth_view};
             }
         }
-        commands_.pipeline(run.pipelines[0]);
-        commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
-        commands_.binding(1,run.camera,&run.camera_offset);
-        commands_.vertices(0,run.vertices);
-        commands_.scissor(run.scissor.data());
-        commands_.draw(run.count,run.first);
-        ++draw_count;
-        if (run.native) ++native_draws;
-        else ++effect_draws;
-        if (auto *frame=draw_trace::current) ++frame->visible_on_cpu;
-        if (draw_audit_) draw_audit_->direct(run,draw_count-1,1);
+        draw_ordered(run,run.pipelines[0],run.count);
         return true;
     }
     bool record(At1VkEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
@@ -1263,8 +1221,7 @@ public:
                 traced_visible_on_cpu_=true;
             }
         }
-        const auto &sc=run.scissor;
-        const auto writes=run.copy_color || run.copy_depth ? run.bounds : scene_snapshot_batch::Rect{sc[0],sc[1],sc[2],sc[3]};
+        const auto writes=run.raster_bounds();
         if (run.writes&scene_snapshot_batch::color) color_snapshot_.written(writes);
         if (run.writes&scene_snapshot_batch::depth) exact_snapshot_.written(writes);
         if (!run.native) {

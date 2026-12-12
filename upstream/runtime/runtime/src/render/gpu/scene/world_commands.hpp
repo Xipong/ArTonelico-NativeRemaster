@@ -129,13 +129,23 @@ struct WorldPaint {
                                command_base+16ull*(world_indirect_limit+bucket),candidates);
     }
 
-    unsigned paint(NativePassCommands &commands) const {
-        commands.vertices(0,vertices);
+    void bind_direct(NativePassCommands &commands) const {
         commands.binding(0,material,material_offsets.data(),material_offsets.size());
         commands.binding(1,camera,&camera_offset);
-        if (copy_color || copy_depth) commands.scissor(bounds.x,bounds.y,bounds.w,bounds.h);
-        else commands.scissor(scissor.data());
+    }
+    void bind_raster(NativePassCommands &commands) const {
+        bind_direct(commands);
+        commands.vertices(0,vertices);
+        const auto box=raster_bounds();
+        commands.scissor(box.x,box.y,box.w,box.h);
         if (blend) commands.blend(blend_constant);
+    }
+    scene_snapshot_batch::Rect raster_bounds() const {
+        if(copy_color || copy_depth)return bounds;
+        return {scissor[0],scissor[1],scissor[2],scissor[3]};
+    }
+    unsigned paint(NativePassCommands &commands) const {
+        bind_raster(commands);
         if (paired_coverage) {
             // The passed and failed gates cannot write the same sample of
             // one triangle. Alternate their local order so adjacent equal

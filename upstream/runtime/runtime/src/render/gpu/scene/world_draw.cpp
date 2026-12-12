@@ -198,17 +198,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     look.live_exact_depth=exact && !look.zwrite && !look.two_pass;
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
-    const bool feedback_material=
-        !state.parameters[2] && !state.floor_info[0] &&
+    const bool feedback_triangle=destination && !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
-        destination && look.native_compose && look.sloped_depth &&
-        look.two_pass && !look.scene_rgba8 &&
+        !look.scene_rgba8 && raster.depth_test==2 && depth_mask==0xffffu &&
+        (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
+        (setup[41]&~1048576u)==0 && color && depth_view;
+    const bool feedback_material=feedback_triangle && look.sloped_depth && look.two_pass &&
         (raster.color_format==0 ? look.mask==15 : raster.color_format==1 && look.mask==7) &&
-        raster.depth_test==2 && (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
-        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.alpha_fail==1 &&
-        depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
-        (setup[41]&~1048576u)==0 && !setup[51] &&
-        color && depth_view;
+        (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
+        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.alpha_fail==1;
     // The gather vertex is specialized for HiP. Direct ordered composition
     // also accepts Field triangles through their own projection program.
     const bool map_feedback_material=feedback_material && path==WorldPath::model;
@@ -218,16 +216,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // while Interlock publishes it to D32 only at the end of the combined run.
     // An independent fractional D32 import keeps its ordinary snapshot route.
     const bool ordered_depth=depth.exact_float_view && depth.z16_range;
-    const bool field_color_feedback=(g_gpu.field_ordered_read_only || (g_gpu.field_color_interlock && ordered_depth)) &&
-        path==WorldPath::field &&
-        pc.effect==pc_material::Effect::extrapolated_blend && destination && look.native_compose &&
-        !state.parameters[2] && !state.floor_info[0] && node.mesh->arity==3 && !look.two_pass &&
-        !look.zwrite && !look.scene_rgba8 && look.mask==7 &&
-        raster.color_format==1 && !raster.partial_mask && !raster.scanline_mask && raster.depth_test==2 &&
+    const bool field_color_feedback=feedback_triangle && path==WorldPath::field &&
+        (g_gpu.field_ordered_read_only || (g_gpu.field_color_interlock && ordered_depth)) &&
+        !look.two_pass && !look.zwrite && look.mask==7 &&
+        raster.color_format==1 && !raster.partial_mask && !raster.scanline_mask &&
         (raster.flags&(512u|32u|128u))==(512u|32u) && raster.alpha==pc_material::AlphaCompare::always &&
-        (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) && depth_mask==0xffffu &&
-        (setup[41]&~1048576u)==0 && !setup[51] && look.hardware_z &&
-        color && depth_view && node.material->routes.stock_level_zero;
+        look.hardware_z && node.material->routes.stock_level_zero;
     const auto feedback_pipeline=field_feedback_material ? g_gpu.field_feedback_ordered :
         !map_feedback_material ? nullptr : unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
     const bool interlock_color_only=field_color_feedback && !g_gpu.field_ordered_read_only;
@@ -274,13 +268,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     // Exact coverage is a CPU observation of the selected material and pose.
     // An empty support never admits images, uniforms, bindings or pipelines.
-    std::optional<WorldCoverage> coverage;
-    if(native) {
-        coverage=world_coverage(node,pc,sample,state,sample_camera,draw_count);
-        if(!coverage) {
-            world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
-            return true;
-        }
+    WorldPaint paint;
+    qmap_alpha_support::RasterCoverage regions;
+    if(native && !world_coverage(paint,regions,node,pc,sample,state,draw_count)) {
+        world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
+        return true;
     }
     admit_world_geometry(node,encoder);
     if(floor) {
@@ -372,12 +364,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     const auto &z=depth;
     WorldAttachments attachments{color,native || look.live_exact_depth ? nullptr : z.integer,depth_view};
-    WorldPaint paint;
     paint.vertices=clipped ? world_floor_indices.get() : node.mesh->indices.get();
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();
     paint.camera_offset=camera_offset;
-    paint.scissor=sc; paint.bounds=bounds;paint.native=native;
+    if(!native)paint.scissor=sc;
+    paint.bounds=bounds;paint.native=native;
     paint.copy_color=snapshot_color; paint.copy_depth=snapshot_depth;
     if (world_pass.audits_draws()) paint.indirect_key=key;
     if (unlit_model && g_gpu.map_ordered_local && g_gpu.paired_roster_layout && !indirect) {
@@ -410,7 +402,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
-        coverage->apply(paint);
         const bool paired_depth=indirect && unlit_model && can_share_paired_roster(z) && depth_mask==0xffffu && !pc.passes[0].dual_source &&
             !pc.passes[0].alpha_only && pc.passes[0].color_mask==7u && pc.depth==pc_material::DepthCompare::greater_equal &&
             (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
@@ -492,7 +483,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
             const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
             if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
-                    color,depth_view,draw_count,instances,physical,write_bounds,bind_direct,uploads.materials,coverage->regions,prepare_vertices,
+                    color,depth_view,draw_count,instances,physical,write_bounds,bind_direct,uploads.materials,regions,prepare_vertices,
                     [&]() -> const WorldMaterialPlan & {return pc_plan;},initialize)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
@@ -585,9 +576,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 throw std::runtime_error("Cannot bind paired World composition");
         } else {
             bind_ordered();
-            paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ? stock_pipeline :
-                field_feedback_material ? g_gpu.field_feedback_ordered :
-                unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
+            paint.pipelines[0]=repeat_over ? g_gpu.unlit_ordered_repeat_over : stock ? stock_pipeline : feedback_pipeline;
         }
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,paint.count,1,
@@ -699,7 +688,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             std::ranges::all_of(state.tint,[](float tint){return tint>=0.f && tint<=1.f;});
         paint.instance=0;
         if (foldable) {
-            FieldBatch fold;
+            MaterialLease fold_inputs(nullptr,at1VkDescriptorSetRelease);
             // An interleaved Screen wave can still have readers for the
             // beginning of the shared scratch allocation.
             const auto available=field_sample_bytes/8-field_samples_in_use;
@@ -777,22 +766,22 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                         }
                         metadata[4]=tile.x;metadata[5]=tile.y;metadata[6]=tile.w;metadata[7]=tile.h;
                         metadata[3]=world_pass.prepare_world_field_samples(encoder,field_samples_in_use,samples);
-                        fold.metadata=source_field_metadata_groups().bind(metadata);
-                        if (!fold.metadata || !fold.bind_live(color,depth.integer,LV.dummy_tex))
-                            throw std::runtime_error("Cannot bind World feedback fold");
+                        const auto binding=source_field_metadata_groups().bind(metadata);
+                        MaterialLease metadata_lease(binding.group,at1VkDescriptorSetRelease);
+                        if(!fold_inputs)fold_inputs.reset(create_field_inputs(color,depth.integer,LV.dummy_tex));
+                        if(!binding || !fold_inputs)throw std::runtime_error("Cannot bind World feedback fold");
                         auto gather=paint;gather.material=gather_material.get();
                         gather.scissor={tile.x,tile.y,tile.w,tile.h};
-                        record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,gather,first*3,size*3,
+                        record_world_feedback_gather(encoder,target.w,target.h,binding,gather,first*3,size*3,
                             node.material->routes.stock_level_zero);
                         std::array<At1VkRenderPassColorAttachment,2> colors{
                             AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
                         auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
                         auto desc=attachments.pass(colors,z);
                         desc.renderArea[0]=tile.x;desc.renderArea[1]=tile.y;desc.renderArea[2]=tile.w;desc.renderArea[3]=tile.h;
-                        record_field_resolve(encoder,desc,fold.metadata.group,fold.metadata.offset,fold.live_inputs,false,
+                        record_field_resolve(encoder,desc,binding.group,binding.offset,fold_inputs.get(),false,
                             color,depth.integer,tile);
                         world_pass.pass_count+=2;world_pass.effect_draws+=2;++world_pass.draw_count;
-                        fold.reset();
                     };
                     if (total<=available) record_tile(plan_tile(area));
                     else {

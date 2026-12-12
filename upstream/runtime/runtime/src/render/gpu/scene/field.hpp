@@ -17,26 +17,6 @@ inline bool field_capture_material(const Run &run,const std::uint32_t *s) {
     return run.snapshot_afail==1 && s[41]==0u && s[6]==PSMZ16S && field_capture_material(run.look,s);
 }
 
-struct FieldBatch {
-    scene_snapshot_batch::Rect bounds{};
-    std::uint64_t sample_count{};
-    FieldMetadataBinding metadata;
-    const live::LOp *first{};
-    At1VkDescriptorSet live_inputs{};
-    At1VkTexture input_color{},input_depth{},input_raster{};
-    bool bind_live(At1VkTexture color,At1VkTexture depth,At1VkTexture raster) {
-        if (live_inputs && color==input_color && depth==input_depth && raster==input_raster) return true;
-        if (live_inputs) at1VkDescriptorSetRelease(std::exchange(live_inputs,nullptr));
-        live_inputs=create_field_inputs(color,depth,raster);
-        input_color=color; input_depth=depth;input_raster=raster;
-        return live_inputs!=nullptr;
-    }
-    void reset() {
-        metadata.reset(); first=nullptr; bounds={}; sample_count=0;
-    }
-    ~FieldBatch() { reset(); if (live_inputs) at1VkDescriptorSetRelease(live_inputs); }
-};
-
 // World gather/fold pairs can reuse gate words from an earlier pair without
 // clearing holes. The low 18 bits are Z16 and the color/depth write flags;
 // Screen waves still clear their prefix and use tag zero.
@@ -183,8 +163,7 @@ void record_world_feedback_gather(At1VkEncoder enc,unsigned width,unsigned heigh
     if (!pass) throw std::runtime_error("Cannot begin World feedback gather");
     NativePassCommands commands(pass);
     commands.pipeline(stock && g_gpu.world_feedback_gather_stock ? g_gpu.world_feedback_gather_stock : g_gpu.world_feedback_gather);
-    commands.binding(0,paint.material,paint.material_offsets.data(),paint.material_offsets.size());
-    commands.binding(1,paint.camera,&paint.camera_offset);
+    paint.bind_direct(commands);
     at1VkRenderPassSetDescriptorSet(pass,2,metadata.group,offset ? 1u : 0u,offset);
     commands.vertices(0,paint.vertices);
     commands.scissor(paint.scissor.data());
