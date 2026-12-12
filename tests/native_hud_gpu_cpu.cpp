@@ -148,7 +148,6 @@ void retained_material_compilation() {
     const auto p=pair();auto s=state();const auto v=vertices(p);
     check(draw(s,v,p),"first HUD material admission failed");
     const auto retained=boundary::accepted;
-    const auto before=g_material_programs.work();
     for(unsigned i=0;i<8;++i) {
         ++ps2::renderer::g_setup_generation;
         s.ctx[1].test=i;s.ctx[1].tex0=std::uint64_t(i)<<20;
@@ -159,9 +158,6 @@ void retained_material_compilation() {
     ++ps2::renderer::g_setup_generation;
     check(draw(s,v,p) && last().pixels[0]==0xff112233,
           "retained compilation hid the newly published image revision");
-    const auto after=g_material_programs.work();
-    check(after.compiled==before.compiled && after.reused>=before.reused+9,
-          "new image or unrelated context rebuilt unchanged raster operands");
     const auto original=source_pixels();
     for(unsigned i=0;i<original.size();++i)
         check(retained.images.back().pixels[i]==at1::hud_canvas::conventional_alpha(original[i]),
@@ -211,7 +207,7 @@ void native_image_material() {
 
     const auto program=compiled_material(s,s.prim);
     const auto select=[&] {
-        return bind_native_image(program.setup.data(),program.mip.data(),sample.image,sample.palette);
+        return bind_native_image(program.setup.data(),program.mip_top,sample.image,sample.palette);
     };
     const auto held=select();
     publish_palette();
@@ -442,7 +438,7 @@ void localized_material() {
     auto s=state();s.ctx[0].tex0=source.texture;
     const auto p=pair(500,100,564,118,455,503);const auto v=vertices(p,54.5,22.5,118.5,40.5);
     const auto program=compiled_material(s,s.prim);
-    const auto owned=bind_native_image(program.setup.data(),program.mip.data(),{image_object,0,0},palette_source);
+    const auto owned=bind_native_image(program.setup.data(),program.mip_top,{image_object,0,0},palette_source);
     const auto paint=selected_caption(battle::names,localized(),source.catalog);
     check(at1::hd::source_matches_native(hd_request(s,s.prim),*owned,*paint.original),
           "synthetic TIM2 has no exact production source match");
@@ -480,7 +476,7 @@ void caption_override_priority() {
     reset();const auto source=sheet();bind_sheet(source);
     auto s=state();s.ctx[0].tex0=source.texture;
     const auto program=compiled_material(s,s.prim);
-    const auto owned=bind_native_image(program.setup.data(),program.mip.data(),{image_object,0,0},palette_source);
+    const auto owned=bind_native_image(program.setup.data(),program.mip_top,{image_object,0,0},palette_source);
     const auto request=hd_request(s,s.prim);
     const auto root=std::filesystem::temp_directory_path()/
         ("at1-caption-priority-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -526,7 +522,7 @@ void source_artwork_formats() {
             reset();publish(psm,1u<<shape.width_bits,source.indices);publish(PSMCT32,16,source.palette,true);
             auto s=state();s.ctx[0].tex0=tex0(psm,shape.width_bits,shape.height_bits);
             const auto program=compiled_material(s,s.prim);
-            const auto texture=bind_native_image(program.setup.data(),program.mip.data(),{image_object,0,0},palette_source);
+            const auto texture=bind_native_image(program.setup.data(),program.mip_top,{image_object,0,0},palette_source);
             auto request=hd_request(s,s.prim);
             const auto &asset=source.catalog->assets.front();
             check(at1::hd::source_matches_native(request,*texture,asset),"indexed native alias lost exact asset proof");

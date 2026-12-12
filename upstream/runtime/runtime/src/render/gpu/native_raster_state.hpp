@@ -5,8 +5,9 @@
 
 namespace ps2::renderer::gpu::hw {
 
-inline constexpr unsigned kSceneRasterWords = 40;
-inline constexpr unsigned kSceneMipWords = 8;
+// Only the first 25 shader words come from the source material. Native
+// charts and per-primitive parameters are appended by the drawing owner.
+inline constexpr unsigned kSceneRasterWords = 25;
 // The raster classifier and GLSL use the same fixed word layout. Keep
 // its named fields at the CPU boundary and the upload layout contiguous.
 struct SceneRasterState {

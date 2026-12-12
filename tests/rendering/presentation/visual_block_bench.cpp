@@ -134,7 +134,7 @@ void queue_field(unsigned terrain_x_offset) {
     publish_image({{palette_id,0,0},256,1,PSMCT32,{reinterpret_cast<const std::uint8_t *>(colors.data()),sizeof colors}});
     const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
     auto setup=compiled_material(draw,draw.prim).setup;
-    const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
+    const auto image=bind_native_image(setup.data(),0,{image_id,0,0},palette);
     need(bool(image),"immutable indexed field image");
     for(unsigned i=0;i<layers;++i) {
         const unsigned x=70+terrain_x_offset+i%3,y=40+i%5;

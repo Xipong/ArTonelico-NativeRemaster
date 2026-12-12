@@ -255,7 +255,7 @@ static bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b)
         s.room_visibility==t.room_visibility && s.room_member==t.room_member &&
         s.width==t.width && s.height==t.height && s.xy_offset==t.xy_offset && a.scissor==b.scissor &&
         !x.floor_plane_count && !y.floor_plane_count && s.replacement==t.replacement &&
-        s.setup==t.setup && s.mipmaps==t.mipmaps;
+        s.setup==t.setup && s.mip_policy==t.mip_policy;
 }
 
 bool same_raster_state(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {

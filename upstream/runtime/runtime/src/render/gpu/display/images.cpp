@@ -46,7 +46,7 @@ std::shared_ptr<const owned_image::Palette> native_palette_view(
     return g_texture_views.palette(image,palette_selection(source));
 }
 
-owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::uint32_t *mip,scene_source::ImageSource source,
+owned_image::TextureLease bind_native_image(const std::uint32_t *s,unsigned mip_top,scene_source::ImageSource source,
                                            const scene_source::PaletteSource &palette_source,
                                            std::span<const scene_source::ImageSource> mip_sources) {
     if(!(s[0]&2u) || !source)return {};
@@ -59,7 +59,7 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     const bool indexed=four || psm==PSMT8 || psm==PSMT8H;
     owned_image::TextureSelection selection{{source.object,source.part,source.bank},
         indexed ? palette_selection(palette_source) : owned_image::PaletteSelection{}, {},
-        width,height,psm,indexed ? s[16] : 0u,mip ? 1+mip_top_of(mip) : 1,s[20],bool(s[0]&32768u)};
+        width,height,psm,indexed ? s[16] : 0u,1+mip_top,s[20],bool(s[0]&32768u)};
     const auto extra_levels=selection.levels-1;
     if(extra_levels>selection.mips.size() || extra_levels>mip_sources.size())return refuse();
     for(unsigned i=0;i<extra_levels;++i) {

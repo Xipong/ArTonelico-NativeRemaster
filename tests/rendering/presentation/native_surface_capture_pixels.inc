@@ -306,7 +306,7 @@ void native_surface_capture_pixels() {
             if(select)need(gpu::select_palette(band_palette),"palette selection read the retired backdrop image");
             std::uint32_t state[24]{};
             state[0]=2;state[14]=PSMT8;state[16]=PSMCT24;
-            const auto texture=gpu::bind_native_image(state,nullptr,indices,band_palette,{});
+            const auto texture=gpu::bind_native_image(state,0,indices,band_palette,{});
             const auto offset=3u*index[0];
             const unsigned rgb=band_bytes[offset]|(unsigned(band_bytes[offset+1])<<8)|(unsigned(band_bytes[offset+2])<<16);
             need(texture && (texture->palette->entries[index[0]]&0xffffffu)==rgb,

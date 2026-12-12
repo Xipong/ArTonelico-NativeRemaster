@@ -329,7 +329,7 @@ extern CaptureReadback g_capture_readback;
 
 void reset_native_images();
 
-owned_image::TextureLease bind_native_image(const std::uint32_t *,const std::uint32_t *,scene_source::ImageSource={},
+owned_image::TextureLease bind_native_image(const std::uint32_t *,unsigned mip_top,scene_source::ImageSource={},
                                           const scene_source::PaletteSource & = {},
                                           std::span<const scene_source::ImageSource> = {});
 
@@ -547,11 +547,6 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
 enum class SourceStage { unprepared, prepared, uploaded };
 
 extern SourceStage source_stage;
-
-// Match native_mip_pick and its conditional second tap. A varying LOD can
-// reach the authored ceiling. A fixed LOD reaches only its active taps.
-
-std::uint32_t mip_top_of(const std::uint32_t *mip);
 
 At1VkDescriptorSetLayout create_window_layout();
 extern at1::ui_canvas::Hud g_hud_builder;

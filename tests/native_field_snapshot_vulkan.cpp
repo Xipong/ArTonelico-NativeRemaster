@@ -317,7 +317,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
     const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
     auto setup=compiled_material(draw_state,draw_state.prim).setup;
-    const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
+    const auto image=bind_native_image(setup.data(),0,{image_id,0,0},palette);
     need(bool(image),"field owns indexed image and palette");
     const auto aref=[varied](unsigned i) {
         constexpr unsigned refs[]{0,64,255,96,128,170,0,255};

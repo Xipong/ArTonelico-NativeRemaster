@@ -9,8 +9,6 @@ std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 
 std::vector<std::uint32_t> g_arena;
 
-material_program::Compiler g_material_programs;
-
 std::uint32_t push_params(const std::initializer_list<std::uint32_t> values) {
     std::array<std::uint32_t, kParamStride / 4> record{};
     std::size_t i = 0;
@@ -49,10 +47,6 @@ at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
     // Preserve the actual TEX1 even when a diagnostic PS2_MIPMAP=0 masks it.
     return {c.tex0,st.texa,c.clamp,((c.tex1>>2)&7u)!=0 && ((c.tex1>>6)&7u)>=2};
-}
-
-bool hd_same(const at1::hd::Request &a,const at1::hd::Request &b) {
-    return a.tex0==b.tex0 && a.texa==b.texa && a.clamp==b.clamp && a.mipmapped==b.mipmapped;
 }
 
 hw::SceneReplacement hd_replacement(const std::shared_ptr<const at1::image::Data> &image,
@@ -230,7 +224,6 @@ void reset_batch() {
     b.materials.clear();
     b.material_evidence.clear();
     b.mip_selection = false;
-    b.setup_serial = 0;
 }
 
 hw::SceneBatch scene_input(const Batch &b) {
@@ -286,10 +279,9 @@ void ensure_capacity() {
 
 const material_program::Program &compiled_material(const MaterialState &state,std::uint64_t attr,
                                                     const Context *context) {
-    return g_material_programs.acquire(state,attr,context ? *context : state.ctx[(attr>>9)&1u]);
+    static material_program::Compiler compiler;
+    return compiler.acquire(state,attr,context ? *context : state.ctx[(attr>>9)&1u]);
 }
-
-std::uint32_t mip_top_of(const std::uint32_t *mip) {return material_program::mip_top(mip[0]);}
 
 } // namespace ps2::renderer::gpu::detail
 
@@ -463,12 +455,11 @@ void mark_scene_static_material(const std::uint32_t *setup,hw::ScenePrimitive &r
         native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds)))rec.provenance|=hw::kSceneStaticSprite;
 }
 
-void append_scene_material(Batch &batch, const std::uint32_t *raster,
-                                                const std::uint32_t *mipmaps,
-                                                const hw::SceneTextureBinding &source) {
+void append_scene_material(Batch &batch, const material_program::Program &program,
+                           const hw::SceneTextureBinding &source) {
     auto &material = batch.materials.emplace_back();
-    std::copy_n(raster, kSetupWords, material.raster.data());
-    material.mip_policy = mipmaps[0];
+    material.raster.words = program.setup;
+    material.mip_policy = program.mip_policy;
     static_cast<hw::SceneTextureBinding &>(material) = source;
     if (!batch.mip_selection) batch.mip_selection=needs_mip_selection(material);
 }
@@ -552,7 +543,7 @@ bool draw_native_unclipped(const State &st, std::uint64_t attr, const material_p
     // Material hazards conservatively cover the source target. These bounds
     // are planner metadata only; native vertex/scissor selection uses raw XY.
     b.descriptor.minx=b.descriptor.miny=0; b.descriptor.maxx=int(b.descriptor.width)-1; b.descriptor.maxy=int(b.descriptor.height)-1;
-    append_scene_material(b,s,cache.mip.data(),source_image);
+    append_scene_material(b,cache,source_image);
     if (hd_material_tracking()) {
         const auto request=hd_request(st,attr);
         b.material_evidence.push_back({request});
@@ -583,7 +574,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     const Context &c = st.ctx[(attr >> 9) & 1u];
     const auto &cache=compiled_material(st,attr);
     const std::uint32_t *setup=cache.setup.data();
-    const std::uint32_t flags = cache.flags;
+    const std::uint32_t flags = setup[hw::SceneRasterState::draw_flags];
     auto sampled=band;
     // The guest chart produces ordinary level-zero PSMCT24 texels. Other
     // image interpretations and replacement lookups need the exact bytes.
@@ -596,7 +587,7 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
             sampled=g_band_image.band;
     }
     sampled.tiles.reset();
-    auto source_image=sampled ? hw::SceneTextureBinding{} : scene_sprite_image(image,setup,cache.mip.data(),hd_request(st,attr),caption);
+    auto source_image=sampled ? hw::SceneTextureBinding{} : scene_sprite_image(image,setup,cache.mip_top,hd_request(st,attr),caption);
     source_image.sample_u=sample_u;source_image.raster_band=std::move(sampled);
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -694,18 +685,15 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
     const bool same_source = materials && static_cast<const hw::SceneTextureBinding &>(b.materials.back()) == source_image;
     const bool same_material = same_source &&
-        (!track_texture || hd_same(b.material_evidence.back().request,request)) &&
-        (b.setup_serial == cache.serial ||
-         (std::equal(b.materials.back().raster.words.begin(),b.materials.back().raster.words.end(),setup) &&
-          b.materials.back().mip_policy == cache.mip[0]));
+        (!track_texture || b.material_evidence.back().request==request) &&
+        b.materials.back().raster.words==cache.setup && b.materials.back().mip_policy==cache.mip_policy;
     const auto material_index = static_cast<std::uint32_t>(same_material ? materials - 1 : materials);
     if (!same_material) {
-        append_scene_material(b,setup,cache.mip.data(),source_image);
+        append_scene_material(b,cache,source_image);
         if (track_texture || !b.material_evidence.empty()) b.material_evidence.push_back({request});
-        if (cache.mip[0]) ++(cache.mip_top ? source_recording_stats.mip_setups : source_recording_stats.filter_setups);
+        if (cache.mip_policy) ++(cache.mip_top ? source_recording_stats.mip_setups : source_recording_stats.filter_setups);
     }
-    b.setup_serial = cache.serial;
-    if (cache.mip[0]) ++(cache.mip_top ? source_recording_stats.mip_shapes : source_recording_stats.filter_shapes);
+    if (cache.mip_policy) ++(cache.mip_top ? source_recording_stats.mip_shapes : source_recording_stats.filter_shapes);
     mark_scene_static_material(setup,rec,count,bool(source_image.image) ||
         (band && band.grid==::at1::display_resources::RasterGrid::guest));
     rec.material=material_index;
@@ -776,7 +764,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
     const std::uint64_t attr=source.prim;
     const auto &material=state.ctx[(attr>>9)&1u];
     const auto &program=compiled_material(state,attr,&material);
-    draw.setup=program.setup;draw.mipmaps=program.mip;
+    draw.setup=program.setup;draw.mip_policy=program.mip_policy;
     draw.color_resource=material.native_color;draw.depth_resource=material.native_depth;
     draw.width=material.native_width;draw.height=material.native_height;
     if (texture_surface && (attr&16u)) {
@@ -789,7 +777,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw obje
             source.material ? source.material->palette_source : scene_source::PaletteSource{};
         const auto &mips=source.image_source ? source.mip_sources :
             source.material ? source.material->mip_sources : source.mip_sources;
-        draw.native_image=bind_native_image(s,draw.mipmaps.data(),image,palette,mips);
+        draw.native_image=bind_native_image(s,program.mip_top,image,palette,mips);
         if(!draw.native_image && (s[0]&2u))
             throw std::logic_error("textured world draw has no native image resource");
     }

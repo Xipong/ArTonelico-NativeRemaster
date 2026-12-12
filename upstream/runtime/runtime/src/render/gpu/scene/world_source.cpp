@@ -651,17 +651,6 @@ void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
         axis(s[11],SC.chart().logical_h,SC.chart().height,sc+1,sc+3);
 }
 
-// Attachment addresses never enter a material. Admission, attachment blend and
-// the scissor read none of these words either, so a swapped target keeps the
-// resident classification, material words, compiled plans and pipelines.
-constexpr std::array<unsigned,5> world_attachment_words{1,5,22,30,35};
-
-static std::array<std::uint32_t,kSetupWords> world_material_setup(const std::array<std::uint32_t,kSetupWords> &setup) {
-    auto key=setup;
-    for (const auto word:world_attachment_words) key[word]=0;
-    return key;
-}
-
 // Classify a pooled instance's next publication against the draw it still
 // owns. That draw keeps its leases alive, so an equal address is the same
 // immutable source. Only particles bake view and projection into the pose.
@@ -721,7 +710,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     const decltype(LV.world_states)::key_type instance_key{object.lifetime,object.instance};
     const auto previous=LV.world_states.lower_bound(instance_key);
     const bool known=previous!=LV.world_states.end() && previous->first==instance_key;
-    const auto material_setup=world_material_setup(draw.setup);
+    const auto &material_setup=draw.setup; // Attachment identity is separate from the source program.
     const bool known_setup=known && previous->second.material &&
         previous->second.material_setup==material_setup;
     const auto admission=known_setup ? previous->second.admission_look : classify(setup,decodable_of(setup));
@@ -792,7 +781,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     // independently selected skin prefix. Preserve the canonical mesh proof
     // instead of rebuilding these operands for equivalent lazy snapshots.
     const bool same_material=known_setup && same_image && same_surface_chart && parameters.material->native_image==draw.native_image &&
-        parameters.material_projection==projection && parameters.material_mips==draw.mipmaps &&
+        parameters.material_projection==projection && parameters.material_mip_policy==draw.mip_policy &&
         parameters.material_geometry==mesh->source && parameters.material_atlas_cell==object.atlas_cell &&
         parameters.material_qmap==qmap && parameters.material_authored_chart==authored_chart &&
         parameters.static_texture==draw.static_texture;
@@ -845,14 +834,13 @@ void scene_world_draw(SceneWorldDraw draw) {
         }
         look.direct_color=look.native_compose && words[51]!=0;
         words[50]=projection;
-        std::ranges::copy(draw.mipmaps,words.begin()+52);
-        if (!draw.replacement && !words[52]) words[53]=words[54]=0;
+        words[52]=draw.mip_policy;
         if(surface) {
             words[41]|=4096u;
             words[44]=surface.logical_w;words[45]=surface.logical_h;
             words[46]=surface_projection;words[47]=surface.color_format;
             words[52]=0; // Rendered surfaces own level zero.
-        } else if(object.atlas_cell && !draw.mipmaps[0]) {
+        } else if(object.atlas_cell && !draw.mip_policy) {
             const auto &cell=*object.atlas_cell;
             std::uint32_t bounds{};
             // Only the author-certified U cell is bounded; V keeps its sampler.
@@ -927,7 +915,7 @@ void scene_world_draw(SceneWorldDraw draw) {
         }
         parameters.admission_look=admission;
         parameters.material_setup=material_setup;
-        parameters.material_mips=draw.mipmaps;
+        parameters.material_mip_policy=draw.mip_policy;
         parameters.material_geometry=mesh->source;
         parameters.material_qmap=qmap;parameters.material_authored_chart=authored_chart;
         parameters.material_atlas_cell=object.atlas_cell;
