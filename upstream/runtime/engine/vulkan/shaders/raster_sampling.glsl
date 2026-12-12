@@ -469,7 +469,7 @@ vec4 native_surface_pixel(Tex tex, uint b, ivec2 pixel) {
     // Apply the original TA0/TA1 and AEM decision before filtering without
     // discarding native RGB precision on a rendered surface read.
     if ((storage&0x100u)!=0u && (tex.tpsm==2u || tex.tpsm==10u))
-        decoded.rgb=vec3(value.rgb)/255.0;
+        decoded.rgb=vec3(value.rgb); // unpack() and filtering use byte values.
     return decoded;
 }
 
