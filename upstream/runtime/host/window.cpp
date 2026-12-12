@@ -159,8 +159,6 @@ bool open_window(bool fullscreen) {
         std::fprintf(stderr, "[cursor] Color cursor unavailable for some sizes; using the system pointer for those sizes\n");
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent
     g_notice_text = kStartNotice;
-    std::fprintf(stderr, "[menu] the quick menu: F1%s on the keyboard, hold Select then press Start (or Guide) on a controller\n",
-                 g_keys.inputs[keymap::Menu].empty() ? "" : (" or " + keymap::input_name(g_keys.inputs[keymap::Menu][0])).c_str());
     g_notice_until = SDL_GetTicks() + 30000;
     refresh_title();
     refresh_cursor();

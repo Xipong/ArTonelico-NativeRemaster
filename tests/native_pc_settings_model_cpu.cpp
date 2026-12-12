@@ -28,6 +28,16 @@ void fits(const model::View &view) {
 int main() {
     static_assert(std::is_same_v<model::View,ps2::at1_system_menu::HostView>);
     model::View view;view.width=1280;view.height=720;
+    namespace pc=at1::pc_settings;
+    const auto title_options=pc::build(view,6,false,true);
+    assert(!title_options.exit_available && title_options.exit.empty());
+    const auto system=pc::build(view,7,false,true,nullptr,true);
+    assert(system.exit==U"  Выйти на рабочий стол" && !system.exit_armed);
+    const auto armed=pc::build(view,7,false,true,nullptr,true,true);
+    assert(armed.exit==U"  Выйти без сохранения?" && !pc::same_controls(system,armed));
+    std::u32string localized_exit;
+    assert(pc::localized_line(pc::row_count+3,armed,localized_exit,nullptr,true));
+    assert(localized_exit==U"  もう一度押すと終了");
     using Cmd=model::Command;
     using Code=at1::settings::StatusCode;
     auto expect=[](const auto &v, std::initializer_list<Cmd> commands) {

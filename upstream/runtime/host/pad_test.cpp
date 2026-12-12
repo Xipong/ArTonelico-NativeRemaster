@@ -206,6 +206,30 @@ int main() {
         check(buttons(a) == 0, "no button pressed: %04X", buttons(a));
     }
 
+    {
+        std::vector<std::string> problems;
+        keymap::parse("menu=U\n", host_window::g_keys, problems);
+        check(problems.empty(), "old generated menu line accepted and ignored");
+        auto key=[](SDL_Scancode code,bool down) {
+            SDL_Event e{};
+            e.type=down?SDL_KEYDOWN:SDL_KEYUP;
+            e.key.windowID=SDL_GetWindowID(host_window::g_window);
+            e.key.keysym.scancode=code;
+            e.key.state=down?SDL_PRESSED:SDL_RELEASED;
+            check(SDL_PushEvent(&e)==1,"queue %s %d", SDL_GetScancodeName(code), int(down));
+            pump();
+        };
+        for(auto code:{SDL_SCANCODE_F1,SDL_SCANCODE_U}) {
+            key(code,true);
+            check(!host_window::window_overlay_visible() && !host_window::key_card_open() &&
+                !host_window::g_port_gate[0].blocked() && !buttons(poll_state(0)),
+                "%s is ignored, without showing a panel or taking input", SDL_GetScancodeName(code));
+            key(code,false);
+            key(SDL_SCANCODE_TAB,true);
+            check(buttons(poll_state(0))==(1<<12),"Tab still reaches the game as Triangle");
+            key(SDL_SCANCODE_TAB,false);
+        }
+    }
     std::printf("controller A plugged in\n");
     plug(0);
     pump();
@@ -221,11 +245,6 @@ int main() {
     std::printf("each button\n");
     for (const Expect &e : kButtons) {
         button(0, e.sdl, true);
-        // the window holds Select back for 300 ms (the quick menu is Select, then Start), then gives it to the game
-        if (e.sdl == SDL_CONTROLLER_BUTTON_BACK) {
-            SDL_Delay(320);
-            pump();
-        }
         const auto a = poll_state(0);
         const bool pressure_ok = e.pressure < 0 || a[9 + e.pressure] == 0xFF;
         int others = 0;
@@ -234,26 +253,18 @@ int main() {
         check(buttons(a) == (1u << e.bit) && pressure_ok && !others, "%-24s buttons %04X%s", e.name, buttons(a),
               e.pressure < 0 ? "" : (std::string(", pressure ") + std::to_string(a[9 + e.pressure])).c_str());
         button(0, e.sdl, false);
-        // a Select that was let go is still given to the game for 80 ms
-        if (e.sdl == SDL_CONTROLLER_BUTTON_BACK) {
-            SDL_Delay(120);
-            pump();
-        }
         check(buttons(poll_state(0)) == 0, "%-24s released", e.name);
     }
     button(0, SDL_CONTROLLER_BUTTON_GUIDE, true);
-    // the Guide / Xbox / PS button has no PS2 button; it opens the quick menu (since 2026-10-26), which keeps every button from the game
-    // until it is closed, and pressing Guide again closes it
-    check(buttons(poll_state(0)) == 0, "Guide/Xbox/PS button: no PS2 button (it has none; it opens the quick menu)");
-    check(host_window::g_menu.is_open(), "Guide opens the quick menu");
+    check(buttons(poll_state(0)) == 0 && !host_window::window_overlay_visible(), "Guide/Xbox/PS is not a game button");
     button(0, SDL_CONTROLLER_BUTTON_GUIDE, false);
-    // X is a gameplay button with no menu command; A would confirm Resume and close the menu.
-    button(0, SDL_CONTROLLER_BUTTON_X, true);
-    check(host_window::g_menu.is_open() && buttons(poll_state(0)) == 0, "quick menu open: the game gets no button");
-    button(0, SDL_CONTROLLER_BUTTON_X, false);
-    button(0, SDL_CONTROLLER_BUTTON_GUIDE, true);
-    button(0, SDL_CONTROLLER_BUTTON_GUIDE, false);
-    check(!host_window::g_menu.is_open(), "Guide closes the quick menu before gameplay resumes");
+    button(0, SDL_CONTROLLER_BUTTON_BACK, true);
+    check(buttons(poll_state(0)) == 1, "Select is immediate");
+    button(0, SDL_CONTROLLER_BUTTON_START, true);
+    check(buttons(poll_state(0)) == 9, "Select and Start reach gameplay together");
+    button(0, SDL_CONTROLLER_BUTTON_BACK, false);
+    button(0, SDL_CONTROLLER_BUTTON_START, false);
+    check(buttons(poll_state(0)) == 0, "Select and Start released");
 
     std::printf("triggers (L2, R2) with pressure\n");
     for (const auto &[sdl, name, bit, index] : {std::tuple{SDL_CONTROLLER_AXIS_TRIGGERLEFT, "LT -> L2", 8, 19}, std::tuple{SDL_CONTROLLER_AXIS_TRIGGERRIGHT, "RT -> R2", 9, 20}}) {

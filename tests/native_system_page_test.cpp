@@ -9,6 +9,7 @@
 #include "at1_pc_settings_model.hpp"
 #include "at1_battle_numbers_source.hpp"
 #include "settings.hpp"
+#include "desktop_pointer.hpp"
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -52,6 +53,8 @@ struct VolumeCommit {
 };
 std::vector<VolumeCommit> volume_commits;
 unsigned frame = 0, draws = 0, requests = 0, begins = 0, cancels = 0, applied = 0, keeps = 0;
+unsigned exit_requests=0;
+bool saw_exit_label=false,saw_exit_confirmation=false;
 unsigned focus_rollbacks = 0;
 unsigned chrome_lists = 0, chrome_records = 0;
 bool resumed_source=false;
@@ -183,6 +186,13 @@ bool fixture_canvas(at1::native_ui::Canvas canvas) {
         const bool title=caption.find(U"Настройки ПК")!=std::u32string::npos;
         saw_pc_entry |= !child && title;
         saw_pc_title |= child && title;
+
+    }
+    if(!child && std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q) {
+        return q.y==332 && q.x>=342 && q.x<416;
+    })) {
+        if (ps2::ld32(0x01800000-192+36))saw_exit_confirmation=true;
+        else saw_exit_label=true;
     }
     if(child && ps2::allow_preemption && resumed_source)
         ++resumed_pc_captions;
@@ -236,6 +246,9 @@ void service() {
         bool accepted = true;
         switch (request.command) {
         case menu::Command::begin: settings.edit(); ++begins; break;
+        case menu::Command::quit_to_desktop:
+            check(frame==4 && !exit_requests,"System sent quit before a second confirmation");
+            ++exit_requests;break;
         case menu::Command::fps:
             settings.draft.fps = host_settings::cycle(settings.draft.fps, request.step,
                                                       at1_player_settings::presentation_rates);
@@ -461,7 +474,9 @@ void fixture_chrome(Cpu &cpu,std::span<const at1::pc_settings::ChromeSprite> act
             check(ref.pc==0x1234,"original root widget did not return");
         }
         root_caption_source=0;
-        draw(selected==6?selection_art:plate_art,{207,326,132,26},selected==6);++pc_entry_plates;
+        const bool campaign=ld64(h+40)==b.wrapper_caller;
+        draw(selected==6?selection_art:plate_art,{campaign?72:207,326,132,26},selected==6);++pc_entry_plates;
+        if(campaign)draw(selected==7?selection_art:plate_art,{212,326,214,26},selected==7);
         root_reference_ready=true;
     }
     else {
@@ -502,6 +517,12 @@ void seed_title_origin(unsigned sp) {
 }
 void wrapper(bool enabled, bool bounded_budget = false, bool title = false) {
     using namespace ps2;
+    // Tests opening PC Settings with Up wrap through one extra action
+    // during the campaign, but the Title Options selector is unchanged.
+    const bool wrap_past_exit=enabled && !title && !frames.empty() &&
+        frames.front().buttons==16 && frames.front().selected==6;
+    if(wrap_past_exit)frames.insert(frames.begin(),{16,7});
+    struct RestoreScript {bool inserted;~RestoreScript(){if(inserted)frames.erase(frames.begin());}} restore{wrap_past_exit};
     frame = 0; expected_page = enabled;resumed_source=false;
     root_reference_ready=false;root_actual.clear();root_values.clear();root_value_index=0;
     menu::host_reset();
@@ -772,6 +793,27 @@ int main(int argc, char **argv) {
         }
         japanese=false;
         widescreen=false;
+        {
+            desktop_input::HostEnvironment env{};
+            env.published=env.focused=true;env.viewport_revision=1;
+            desktop_input::pointer_bridge().publish_environment(env);
+            saw_exit_label=saw_exit_confirmation=false;
+            frames={{16,7},{8192,7},{0,7},{16384,7},{0,7},{16384,7}};
+            wrapper(true);
+            if(exit_requests || !saw_exit_label || !saw_exit_confirmation)
+                std::cerr << "System exit witness: requests=" << exit_requests << " label=" << saw_exit_label
+                          << " confirmation=" << saw_exit_confirmation << '\n';
+            check(!exit_requests && saw_exit_label && saw_exit_confirmation,
+                  "first System confirmation did not draw the warning or Cancel emitted quit");
+            frames={{16,7},{8192,7},{0,7},{8192,7},{0,7},{16384,7}};
+            wrapper(true);
+            check(exit_requests==1,"second System confirmation did not emit exactly one quit");
+            saw_exit_label=saw_exit_confirmation=false;
+            frames={{16,6},{16384,6}};
+            wrapper(true,false,true);
+            check(!saw_exit_label && !saw_exit_confirmation,"Title Options acquired a campaign-only quit row");
+            desktop_input::pointer_bridge().publish_environment({});
+        }
         at1::native_ui::install(nullptr, nullptr);
         check(std::equal(original_font.begin(), original_font.end(), ps2::g_ram + font),
               "original FontList/bitmap bank was modified");

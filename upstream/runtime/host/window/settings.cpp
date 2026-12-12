@@ -113,7 +113,7 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     return true;
 }
 // The native System page owns settings requests. SDL/INI work stays on the
-// host thread; the debug quickmenu never edits this transaction.
+// host thread.
 bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
     using ps2::at1_system_menu::Command;
     if(ps2::at1_system_menu::command_route(command)!=ps2::at1_system_menu::CommandRoute::player)return false;
@@ -306,7 +306,7 @@ bool edit_content_pack(ps2::at1_system_menu::Command command) {
 }
 ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
-    result.available = g_window && !g_menu.is_open();
+    result.available = g_window;
     result.preview = g_settings.preview;
     result.recovery = g_settings.recovery;
     result.save_for_restart = g_system_settings && g_settings.restart_only();
@@ -381,8 +381,15 @@ void service_system_settings() {
     namespace page = ps2::at1_system_menu;
     page::HostRequest request;
     if (page::host_take(request)) {
+        if(request.command==page::Command::quit_to_desktop) {
+            const bool accepted=g_window && g_desktop.focused() &&
+                !g_system_settings && admit_card_shutdown();
+            if(page::host_complete(request,system_settings_view(),accepted) && accepted)
+                ps2::halt("quit to desktop from System");
+            return;
+        }
         bool accepted = false;
-        if (g_window && !g_menu.is_open()) {
+        if (g_window) {
             const bool control_command=page::command_route(request.command)==page::CommandRoute::controls;
             if(control_command) {
                 if(g_system_settings&&!g_settings.preview&&!g_settings.recovery) {

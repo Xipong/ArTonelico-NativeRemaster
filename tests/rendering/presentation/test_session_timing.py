@@ -74,7 +74,7 @@ int main() {
     trace.published(1, 4, base + 40s + 1ms);
     trace.acknowledged(ticket, true, base + 40s + 2ms);
     assert(trace.snapshot(Metric::source_to_present).samples == 2003);
-    // The user intentionally leaves the quick menu open. Preserve old records,
+    // A deliberate pause separates samples. Preserve old records,
     // rearm clocks and do not rank that deliberate 100-second dwell as a hitch.
     trace.pause(true, base + 40s + 3ms);
     trace.pause(false, base + 140s);
@@ -141,7 +141,7 @@ int main() {
     retry.acknowledged(ticket, true, base + 42ms);
     assert(retry.snapshot(Metric::new_image_present_gap).worst[0].duration() == 32ms);
 
-    // Menu rendering continues after the EE starts intentionally waiting.
+    // Rendering continues after the EE starts intentionally waiting.
     // Its expensive first Present and already queued source remain measured.
     Session menu;
     menu.observe(Metric::ee_gap, 1, 0, base);

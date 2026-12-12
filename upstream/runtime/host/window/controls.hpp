@@ -3,8 +3,6 @@
 namespace host_window {
 // SDL controls export observations/lifecycle hooks; their mutable UI state stays private.
 bool window_overlay_visible();
-bool menu_holding();
-void wait_for_menu_close();
 bool key_card_open();
 int configured_present_fps();
 void sync_present_mode(int mode);

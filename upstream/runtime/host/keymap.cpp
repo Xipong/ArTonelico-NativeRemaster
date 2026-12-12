@@ -45,8 +45,7 @@ constexpr Info kInfo[ActionCount] = {
     {"r3", ""},
     {"start", "Start and Select"},
     {"select", ""},
-    {"help", "a key that shows the key card at once (none by default: F1 opens the quick menu, whose Keys entry shows the card)"},
-    {"menu", "another key for the quick menu (none by default: F1 opens it; on a controller: hold Select, then press Start, or press the Guide button)"},
+    {"help", "optional key to show a summary of the current bindings"},
 };
 
 constexpr int kScancodes = SDL_NUM_SCANCODES;
@@ -109,7 +108,7 @@ bool lookup(const std::string &text, int &input) {
     if (key.empty()) return false;
     const auto it = names().find(key);
     if (it == names().end()) {
-        // "key 123": a key by its SDL scancode number, which is how keys.ini holds a key that has no name (written by the quick menu's Change keys)
+        // "key 123": a key by its SDL scancode number, which is how keys.ini holds a key that has no name
         if (key.size() > 3 && key.size() <= 6 && key.compare(0, 3, "key") == 0 && std::all_of(key.begin() + 3, key.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
             const int number = std::atoi(key.c_str() + 3);
             if (number > 0 && number < kScancodes) {
@@ -173,7 +172,7 @@ std::string with_look(const std::string &file_text, int look) {
 }
 
 bool is_reserved(int input) {
-    return input == SDL_SCANCODE_ESCAPE || input == SDL_SCANCODE_F1 || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
+    return input == SDL_SCANCODE_ESCAPE || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
 }
 
 Config defaults() {
@@ -196,8 +195,7 @@ Config defaults() {
     set(R3, {SDL_SCANCODE_C});
     set(Start, {SDL_SCANCODE_P});
     set(Select, {SDL_SCANCODE_F3});
-    set(Help, {});  // F1 opens the PC menu; a direct help binding is optional.
-    set(Menu, {});
+    set(Help, {});
     return c;
 }
 
@@ -253,6 +251,9 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
 
+        // Old generated files contained this host shortcut. Keep their other
+        // settings and comments intact, but never claim its keys.
+        if (name == "menu") continue;
         const int action = action_number(key);
         if (action < 0) {
             bad("unknown name '" + trim(key) + "', ignored");
@@ -300,7 +301,7 @@ std::string default_file_text() {
         "# Edit a binding, save, then return focus to the game. Delete this file to restore defaults on restart.\n"
         "# Use comma-separated SDL key names or 'none'. Names refer to physical key positions.\n"
         "# Mouse inputs include Left Mouse, Right Mouse, Middle Mouse, Mouse X1, Mouse X2, Wheel Up and Wheel Down.\n"
-        "# Esc, F1, F2, F5, F8, F9 and F11 are reserved. Invalid entries are logged.\n\n";
+        "# Esc, F2, F5, F8, F9 and F11 are reserved. Invalid entries are logged.\n\n";
     for (int a = 0; a < ActionCount; ++a) {
         if (kInfo[a].comment[0]) t += std::string(a ? "\n" : "") + "# " + kInfo[a].comment + "\n";
         t += std::string(kInfo[a].name) + std::string(12 - std::min<std::size_t>(11, std::strlen(kInfo[a].name)), ' ') + "= " + list(c, a) + "\n";
@@ -327,13 +328,10 @@ std::string card_text(const Config &c) {
     line("Select", list(c, Select));
     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
     line("L3, R3 (sticks pressed in)", list(c, L3) + ", " + list(c, R3));
-    t += "\nF1 opens the quick menu";
-    if (!c.inputs[Menu].empty()) t += " or use " + list(c, Menu);
-    t += ". Use the in-game System menu for display settings.\n"
-         "On a controller, hold Select and press Start, or press Guide.\n";
+    t += "\nUse the in-game System menu for PC settings and controls.\n";
     t += "F5 quick save   F8 quick load   F9 something is wrong   F11 full screen\n";
     t += "F2 picture look, now: " + std::string(look_name(c.look < 0 ? kDefaultLook : c.look)) + " (sharp + smooth edges, sharp, crisp, crisp + smooth edges, soft, soft + smooth edges)\n";
-    t += "On some laptops the F keys need the Fn key held down: Fn + F1 opens the quick menu. The buttons below work without Fn.\n";
+    t += "On some laptops the F keys need the Fn key held down. The buttons below work without Fn.\n";
     if (!c.inputs[Help].empty()) t += "This card at once: " + list(c, Help) + "\n";
     return t;
 }
@@ -393,7 +391,7 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
         std::vector<int> &keys = config.inputs[other];
         if (std::find(keys.begin(), keys.end(), input) == keys.end()) continue;
         keys.erase(std::remove(keys.begin(), keys.end(), input), keys.end());
-        if (other < kChangeableCount)  // (help and menu only lose the key)
+        if (other < kChangeableCount)  // (Help only loses the key)
             for (int k : moved)
                 if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
         changed.push_back(other);
@@ -404,16 +402,6 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
     }
     message = std::string(action_label(action)) + " now has " + input_name(input) + "." + swapped;
     return true;
-}
-
-void restore_default_inputs(Config &config, std::vector<int> &changed) {
-    changed.clear();
-    const Config d = defaults();
-    for (int a = 0; a < kChangeableCount; ++a) {
-        if (config.inputs[a] == d.inputs[a]) continue;
-        config.inputs[a] = d.inputs[a];
-        changed.push_back(a);
-    }
 }
 
 }  // namespace keymap

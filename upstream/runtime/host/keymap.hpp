@@ -1,7 +1,7 @@
 #pragma once
 
 // The keyboard and mouse layout of a window run (docs/keys.md): which key or mouse button works which button of the console's
-// controller, the key file the player can edit (keys.ini), and the key card (the quick menu's Keys entry) made from what is in force.
+// controller, the key file the player can edit (keys.ini), and the key card made from what is in force.
 
 #include <string>
 #include <vector>
@@ -16,8 +16,7 @@ enum Action {
     Cross, Circle, Square, Triangle,
     L1, R1, L2, R2, L3, R3,
     Start, Select,
-    Help,  // a key for the key card (none by default; the quick menu's Keys entry shows it)
-    Menu,  // another key for the quick menu (none by default; F1 always opens it), host/quickmenu.cpp
+    Help,  // a key for the key card (none by default)
     ActionCount
 };
 
@@ -40,8 +39,7 @@ std::string with_look(const std::string &file_text, int look);
 
 const char *action_name(int action);  // the word used in keys.ini
 
-// The quick menu's "Change keys" page (docs/keys.md): one line for every button of the controller, in the order of
-// keys.ini (the actions 0 to kChangeableCount - 1; help and menu are left to the file).
+// PC Settings > Controls edits only physical actions; Help is file-only.
 constexpr int kChangeableCount = Select + 1;
 const char *action_label(int action);                      // "Square", "Left stick Up", "Select"
 std::string keys_text(const Config &config, int action);   // "Left Mouse", "Space, Enter, Keypad Enter", "none"
@@ -51,8 +49,6 @@ std::string with_inputs(const std::string &file_text, int action, const std::vec
 // `action` had. Returns false and a reason in `message` when the input belongs to the program. Otherwise `message` says what happened and
 // `changed` holds every action whose keys are different now (the one asked for first).
 bool assign_input(Config &config, int action, int input, std::vector<int> &changed, std::string &message);
-// The controller's bindings back to defaults (host shortcuts and picture lines are untouched). `changed` as above.
-void restore_default_inputs(Config &config, std::vector<int> &changed);
 Config defaults();
 
 // Reads the text of a key file on top of `config` (which starts as defaults()). Every problem becomes a line in `problems`; the
@@ -62,7 +58,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
 std::string input_name(int input);              // "Left Shift", "Left Mouse"
 std::string default_file_text();                // keys.ini as written on the first start
 std::string card_text(const Config &config);    // the lines of the key card
-// Dedicated PC commands (Esc, F1, F2, F5, F8, F9, F11) cannot be rebound.
+// Dedicated PC commands (Esc, F2, F5, F8, F9, F11) cannot be rebound.
 bool is_reserved(int input);
 
 }  // namespace keymap

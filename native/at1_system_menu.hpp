@@ -71,7 +71,7 @@ void resume_widgets(Cpu &, const Binding &);
 // One inventory owns host routing and input policy. IDs cross the asynchronous
 // page boundary. Unknown requests are rejected before changing settings.
 enum class CommandRoute : std::uint8_t {
-    unavailable, player, navigation, audio, language, walls, soundtrack, controls, packs
+    unavailable, player, navigation, audio, language, walls, soundtrack, controls, packs, window
 };
 enum class CommandInput : std::uint8_t { adjustment, activation, navigation };
 struct CommandDescriptor {
@@ -111,13 +111,14 @@ inline constexpr std::array command_dispatch{
     CommandDescriptor{Command::choose_music, CommandRoute::packs, CommandInput::activation},
     CommandDescriptor{Command::clear_music, CommandRoute::packs, CommandInput::activation},
     CommandDescriptor{Command::finish, CommandRoute::player, CommandInput::activation},
+    CommandDescriptor{Command::quit_to_desktop, CommandRoute::window, CommandInput::activation},
 };
 static_assert([] {
     for(std::size_t i=0;i<command_dispatch.size();++i)
         if (static_cast<std::uint32_t>(command_dispatch[i].command) != i) return false;
     return true;
 }(), "Every command must have one descriptor in enum order");
-static_assert(command_dispatch.size() == static_cast<std::size_t>(Command::finish) + 1);
+static_assert(command_dispatch.size() == static_cast<std::size_t>(Command::quit_to_desktop) + 1);
 inline constexpr const CommandDescriptor *command_descriptor(Command c) {
     const auto id=static_cast<std::uint32_t>(c);
     return id<command_dispatch.size()

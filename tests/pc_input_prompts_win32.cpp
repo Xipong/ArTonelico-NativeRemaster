@@ -25,7 +25,7 @@ void pc_cases(const std::filesystem::path &out) {
     h.reset();h.key(SDL_SCANCODE_M,true);check(h.sample()==0x0200,"M_opens_the_area_map");
     h.reset();h.key(SDL_SCANCODE_TAB,true);check(h.sample()==4096,"Tab_is_only_game_menu_not_Select");
     h.reset();h.key(SDL_SCANCODE_T,true);check(h.sample()==4096,"T_menu_alias_retained");
-    h.reset();h.key(SDL_SCANCODE_F1,true);check(h.sample()==0,"F1_stays_host_only");
+    h.reset();h.key(SDL_SCANCODE_F1,true);check(h.sample()==0,"F1_is_unbound_by_default");
     auto custom=keymap::defaults();custom.inputs[keymap::Circle]={SDL_SCANCODE_Q};
     std::vector<std::string> problems;auto parsed=keymap::defaults();keymap::parse(keymap::default_file_text(),parsed,problems);
     check(problems.empty(),"new_keys_ini_parses_without_errors");
