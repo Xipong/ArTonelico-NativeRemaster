@@ -98,7 +98,7 @@ RUNTIME_MODULES = (*HD_RUNTIME, 'runtime/include/ps2/crc32.hpp',
 SCENE_CAMERA_HEADERS = tuple(f'runtime/include/at1_{name}.hpp' for name in (
     'qmap_atlas', 'qmap_material', 'qmap_records', 'room_qmap', 'room_visibility',
     'display_source', 'native_capture_source', 'backdrop_source', 'ui_texture_source', 'glyph_cache',
-    'field_camera', 'scene_source', 'screen_source', 'effect_geometry', 'effect_math', 'effect_camera',
+    'field_camera', 'world_memory', 'scene_source', 'screen_source', 'effect_geometry', 'effect_math', 'effect_camera',
     'strip_math', 'ui_screen', 'ui_leaf_source', 'projected_source', 'projected_strip',
     'texture_construction_source', 'screen_record_source', 'ribbon_source', 'callback_screen_source',
     'geometry_record_source', 'animated_strip_source', 'mesh_source', 'surface_source',

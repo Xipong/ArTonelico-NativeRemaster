@@ -56,6 +56,7 @@ MODULES=(
  'upstream/runtime/runtime/include/at1_effect_camera.hpp','upstream/runtime/runtime/include/at1_effect_math.hpp',
  'upstream/runtime/runtime/include/at1_strip_math.hpp',
  'upstream/runtime/runtime/include/at1_effect_geometry.hpp','upstream/runtime/runtime/include/at1_field_camera.hpp',
+ 'upstream/runtime/runtime/include/at1_world_memory.hpp',
  'upstream/runtime/runtime/include/at1_scene_source.hpp','upstream/runtime/runtime/include/at1_visual_state.hpp',
  'upstream/runtime/runtime/include/at1_screen_record_source.hpp',
  'tools/instrument_screen_ui_leaf_units.py','upstream/runtime/runtime/include/at1_ui_leaf_source.hpp',

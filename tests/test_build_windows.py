@@ -116,6 +116,17 @@ def test_unresolved_include_dependencies_fail_closed(build_inputs, directive, me
         module.game_inputs(build_inputs['generated'], build_inputs['runtime'])
 
 
+@pytest.mark.parametrize('text,expected', [
+    ('#include "a.hpp"\n' + 'x();\n' * 10000 + '#include "b.hpp"\ncode', ('"a.hpp"', '"b.hpp"')),
+    ('#inc\\\nlude "last.hpp" // comment\ncode', ('"last.hpp" ',)),
+    ('/* #include "hidden.hpp"\n*/\ncode', ()),
+    ('#include /* multiline\n */"late.hpp"\ncode', ('"late.hpp"',)),
+    ('int x;\n', ()),
+])
+def test_directives_after_line_splicing(text, expected):
+    assert module._scan_include_directives(text.encode()) == expected
+
+
 def test_native_relative_include_binds_the_project_copy(build_inputs, tmp_path):
     native = tmp_path / 'project/native'
     native.mkdir(parents=True)

@@ -165,16 +165,12 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     cache['workspace']=str(workspace.root)
     cache['workspace_reused']=workspace.reused
     timings['source_sync']=round(time.perf_counter()-started,3)
-    from build_vulkan import build as build_vulkan, source_binding as vulkan_source_binding, WINDOWS_TARGET
-    started=time.perf_counter()
-    vulkan_library=build_vulkan(project=src,target=WINDOWS_TARGET,
-                          target_dir=workspace.root/'vulkan-target',linker=cc,jobs=jobs)
-    timings['vulkan']=round(time.perf_counter()-started,3)
+    from build_vulkan import prepare_player, source_binding as vulkan_source_binding
     configure=[cmake,'-S',runtime,'-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
                '-DCMAKE_OBJECT_PATH_MAX=160',
                '-DCMAKE_CXX_FLAGS=-ffp-contract=off',
                f'-DCMAKE_CXX_COMPILER={cc}',f'-DCMAKE_MAKE_PROGRAM={ninja}',
-               f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DAT1_VULKAN_LIBRARY={vulkan_library}',
+               f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',
                f'-DAT1_NATIVE_SOURCE_DIR={native}', f'-DAT1_PLAYER_ASSETS={src / "assets"}']
     started=time.perf_counter()
     # Keep separate retained graphs: removing game targets from the player
@@ -187,28 +183,34 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     run(*translator_configure,'-DPS2_TRANSLATOR_ONLY=ON','-DPS2_GENERATED=')
     run(cmake,'--build',translator_build,'--target','eerecomp','--parallel',jobs)
     timings['translator']=round(time.perf_counter()-started,3)
-    started=time.perf_counter()
-    entries=work/'entries.txt';entries.write_text(''.join(f'{v:x}\n' for v in bootstrap_entries(elf).values()))
-    current=work/'raw'
-    cache['translation']=helpers.translate_raw(
-        translator_build/'eerecomp.exe',elf,entries,retail_aot_args(digest(elf)),current,
-        lambda command: run(*command),
-        cache=workspace.root/'raw-translation' if cache.get('enabled',True) else None)
-    stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
-                   if cache.get('enabled', True) else None)
-    compilation = compile_native_sources(current, elf, runtime_source, project=src,
-        translator=translator_build/'eerecomp.exe', entries=entries,
-        run=lambda command: run(*command), cache=stage_cache)
-    current = work / 'generated'
-    compilation.write(current)
-    if stage_cache is not None:
-        cache['native_stage_hits'] = stage_cache.hits
-    instrumentation = {'receipt_sha256': digest(current / COMPILATION_RECEIPT),
-                       'stages': list(compilation.stages)}
-    timings['generation']=round(time.perf_counter()-started,3)
-    started=time.perf_counter()
-    cache['generated_sources']=helpers.sync_tree(current,workspace.generated)
-    timings['generated_sync']=round(time.perf_counter()-started,3)
+    with prepare_player(project=src, target_dir=workspace.root/'vulkan-target',
+                        linker=cc, jobs=jobs) as finish_renderer:
+        started=time.perf_counter()
+        entries=work/'entries.txt';entries.write_text(''.join(f'{v:x}\n' for v in bootstrap_entries(elf).values()))
+        current=work/'raw'
+        cache['translation']=helpers.translate_raw(
+            translator_build/'eerecomp.exe',elf,entries,retail_aot_args(digest(elf)),current,
+            lambda command: run(*command),
+            cache=workspace.root/'raw-translation' if cache.get('enabled',True) else None)
+        stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
+                       if cache.get('enabled', True) else None)
+        compilation = compile_native_sources(current, elf, runtime_source, project=src,
+            translator=translator_build/'eerecomp.exe', entries=entries,
+            run=lambda command: run(*command), cache=stage_cache)
+        current = work / 'generated'
+        compilation.write(current)
+        if stage_cache is not None:
+            cache['native_stage_hits'] = stage_cache.hits
+        instrumentation = {'receipt_sha256': digest(current / COMPILATION_RECEIPT),
+                           'stages': list(compilation.stages)}
+        timings['generation']=round(time.perf_counter()-started,3)
+        started=time.perf_counter()
+        cache['generated_sources']=helpers.sync_tree(current,workspace.generated)
+        timings['generated_sync']=round(time.perf_counter()-started,3)
+        started=time.perf_counter()
+        vulkan_library,timings['vulkan']=finish_renderer()
+        timings['vulkan_wait']=round(time.perf_counter()-started,3)
+    configure.append(f'-DAT1_VULKAN_LIBRARY={vulkan_library}')
     started=time.perf_counter()
     profile_snapshot=optimization.stage_profile(workspace.root/'pgo-inputs')
     if optimization.generate is not None:optimization.generate.mkdir(parents=True,exist_ok=True)
