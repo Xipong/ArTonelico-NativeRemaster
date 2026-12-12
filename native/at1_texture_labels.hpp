@@ -37,10 +37,6 @@ void prepare_selected_catalog();
 // Public for the same source-bound CPU contract, not a second configuration lane.
 bool load_catalog(const std::filesystem::path &, const Binding &, std::string &error);
 bool state_requires_cold_boot();
-// Explicit owner-selected caption font, before the first EE hook. No implicit
-// adoption of the System page's provisional M PLUS provider. Absent => sprite.
-// V1 glyph tiles are the shared 24px alpha4 contract; source_em is their actual em.
-// V2 owns its embedded dense ASCII/RU provider and does NOT need this callback.
 // Completed native sprite values at the authenticated source writer. The
 // prepared replacement occupies this draw's ordered renderer slot.
 bool draw_source(Cpu &,const Binding &,screen_source::Draw &);

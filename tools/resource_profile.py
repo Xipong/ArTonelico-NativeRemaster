@@ -189,7 +189,7 @@ def validate_profile(profile):
     default = profile['default_package']
     fields(default, ('format', 'elf_sha256', 'pack_sha256', 'blob_sha256', 'blob_bytes',
                      'asset_count', 'root_ordinal', 'root_name', 'root_sector',
-                     'root_size', 'root_table_offset', 'inner_elf_offset'), label='default resource package')
+                     'root_size', 'root_table_offset', 'inner_elf_offset', 'assets'), label='default resource package')
     uint(default['root_table_offset'], 'root table offset')
     if default['root_table_offset'] % 4 or default['root_table_offset'] + 12 > profile['elf_size']:
         raise ValueError('default root table bounds/alignment')
@@ -232,10 +232,10 @@ def row_bytes(row):
 def package_binding(receipt, profile):
     fields(receipt, ('format', 'elf_sha256', 'pack_sha256', 'blob_sha256', 'blob_bytes',
                      'asset_count', 'root_ordinal', 'root_name', 'root_sector', 'root_size',
-                     'inner_elf_offset'),
-           ('root_table_offset', 'rpk_bytes_read', 'assets', 'scope', 'producer_sha256',
+                     'inner_elf_offset', 'assets'),
+           ('root_table_offset', 'rpk_bytes_read', 'scope', 'producer_sha256',
             'resource_profile_sha256', 'edit_provenance', 'source_read'), label='resource package receipt')
-    if receipt['format'] not in ('at1-native-font-resources-v1', 'at1-native-resources-v1', 'at1-native-resources-edited-v1'):
+    if receipt['format'] not in ('at1-native-resources-v1', 'at1-native-resources-edited-v1'):
         raise ValueError('unsupported resource receipt format')
     for key in ('elf_sha256', 'pack_sha256', 'blob_sha256'):
         hash256(receipt[key], key)
@@ -280,46 +280,43 @@ def package_binding(receipt, profile):
             hash256(receipt[key], key)
     if 'scope' in receipt and (not isinstance(receipt['scope'], str) or not 1 <= len(receipt['scope']) <= 4096):
         raise ValueError('invalid package scope')
-    if receipt['format'] in ('at1-native-resources-v1', 'at1-native-resources-edited-v1') and 'assets' not in receipt:
-        raise ValueError('new package receipt requires indexed assets')
-    if 'assets' in receipt:
-        rows = receipt['assets']
-        if not isinstance(rows, list) or len(rows) != count:
-            raise ValueError('resource receipt asset count mismatch')
-        end, source_end, last_ordinal, seen = HEADER.size + count * ROW.size, 0, -1, set()
-        from asset_registry import asset_id
-        for i, row in enumerate(rows):
-            fields(row, ('ordinal', 'source_ordinal', 'asset_id', 'original', 'logical',
-                         'sector', 'compressed_size', 'decoded_size', 'payload_offset',
-                         'compressed_sha256', 'sha256', 'gpu'), label='resource receipt asset')
-            for key in ('ordinal', 'source_ordinal', 'sector', 'compressed_size', 'decoded_size', 'payload_offset'):
-                uint(row[key], key, nonzero=key in ('compressed_size', 'decoded_size'))
-            for key in ('original', 'logical'):
-                ar.safe_name(row[key])
-                if len(row[key]) >= 64:
-                    raise ValueError('resource receipt name exceeds fixed record bound')
-            logical = row['logical']
-            if (row['ordinal'] != i or row['source_ordinal'] <= last_ordinal or
-                    row['source_ordinal'] >= MAX_ASSETS or
-                    row['original'] != logical + '.lzr' or not logical.endswith('.tm2') or
-                    logical.lower() in seen):
-                raise ValueError('resource receipt identity/ordinal mismatch')
-            if row['asset_id'] != asset_id(('RPK.BIN', receipt['root_name']), row['original']):
-                raise ValueError('resource receipt source-coordinate identity mismatch')
-            offset = row['sector'] * ar.SECTOR
-            if (offset < source_end or offset + row['compressed_size'] > receipt['root_size'] or
-                    not 16 <= row['decoded_size'] <= MAX_ASSET_BYTES or row['payload_offset'] != end):
-                raise ValueError('resource receipt source/payload extent mismatch')
-            for key in ('compressed_sha256', 'sha256'):
-                hash256(row[key], key)
-            if row['gpu'] != {'status': 'unresolved', 'keys': []}:
-                raise ValueError('resource receipt must not infer GPU associations')
-            seen.add(logical.lower())
-            last_ordinal = row['source_ordinal']
-            source_end = offset + row['compressed_size']
-            end += row['decoded_size']
-        if end != receipt['blob_bytes']:
-            raise ValueError('resource receipt final payload extent mismatch')
+    rows = receipt['assets']
+    if not isinstance(rows, list) or len(rows) != count:
+        raise ValueError('resource receipt asset count mismatch')
+    end, source_end, last_ordinal, seen = HEADER.size + count * ROW.size, 0, -1, set()
+    from asset_registry import asset_id
+    for i, row in enumerate(rows):
+        fields(row, ('ordinal', 'source_ordinal', 'asset_id', 'original', 'logical',
+                     'sector', 'compressed_size', 'decoded_size', 'payload_offset',
+                     'compressed_sha256', 'sha256', 'gpu'), label='resource receipt asset')
+        for key in ('ordinal', 'source_ordinal', 'sector', 'compressed_size', 'decoded_size', 'payload_offset'):
+            uint(row[key], key, nonzero=key in ('compressed_size', 'decoded_size'))
+        for key in ('original', 'logical'):
+            ar.safe_name(row[key])
+            if len(row[key]) >= 64:
+                raise ValueError('resource receipt name exceeds fixed record bound')
+        logical = row['logical']
+        if (row['ordinal'] != i or row['source_ordinal'] <= last_ordinal or
+                row['source_ordinal'] >= MAX_ASSETS or
+                row['original'] != logical + '.lzr' or not logical.endswith('.tm2') or
+                logical.lower() in seen):
+            raise ValueError('resource receipt identity/ordinal mismatch')
+        if row['asset_id'] != asset_id(('RPK.BIN', receipt['root_name']), row['original']):
+            raise ValueError('resource receipt source-coordinate identity mismatch')
+        offset = row['sector'] * ar.SECTOR
+        if (offset < source_end or offset + row['compressed_size'] > receipt['root_size'] or
+                not 16 <= row['decoded_size'] <= MAX_ASSET_BYTES or row['payload_offset'] != end):
+            raise ValueError('resource receipt source/payload extent mismatch')
+        for key in ('compressed_sha256', 'sha256'):
+            hash256(row[key], key)
+        if row['gpu'] != {'status': 'unresolved', 'keys': []}:
+            raise ValueError('resource receipt must not infer GPU associations')
+        seen.add(logical.lower())
+        last_ordinal = row['source_ordinal']
+        source_end = offset + row['compressed_size']
+        end += row['decoded_size']
+    if end != receipt['blob_bytes']:
+        raise ValueError('resource receipt final payload extent mismatch')
     edited = receipt['format'] == 'at1-native-resources-edited-v1'
     if edited:
         evidence = receipt.get('edit_provenance')
@@ -409,7 +406,7 @@ def _select_package(path, profile, profile_sha):
         raise ValueError('selected resource receipt must be a bounded regular file')
     package = ar.decode_json(data)
     package_binding(package, profile)
-    if 'assets' not in package or 'producer_sha256' not in package:
+    if 'producer_sha256' not in package:
         raise ValueError('selected resource package requires a complete producer receipt')
     if package.get('resource_profile_sha256') != profile_sha:
         raise ValueError('selected resource package profile digest mismatch')
