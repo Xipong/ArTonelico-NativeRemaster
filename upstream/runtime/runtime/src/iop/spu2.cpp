@@ -580,7 +580,7 @@ void write_rings(int core, const std::int16_t (*rings)[kBatch]) {
     const auto pos = static_cast<std::uint32_t>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);
     for (std::uint32_t r = 0; r < 8; ++r) {
         const std::uint32_t at = (r < 4 ? 0u : 0x1000u) + core * 0x800u + (r & 3u) * kRingWords + pos;
-        for (unsigned n = 0; n < kBatch; ++n) g_ram[at + n] = static_cast<std::uint16_t>(rings[r][n]);
+        std::memcpy(g_ram.data() + at, rings[r], sizeof rings[r]);
         check_irq(at, kBatch);
     }
 }
@@ -590,7 +590,7 @@ void tick() {
     const bool capture_audio=audio_clock::enabled();
     const auto input_before=capture_audio?std::array<std::uint64_t,2>{g_cores[0].input_count,g_cores[1].input_count}:std::array<std::uint64_t,2>{};
     std::int16_t out[kBatch * 2];
-    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
+    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
     std::int32_t stream[kBatch][2]{};
     const bool stream_present = g_native_stream_input && g_native_stream_input(stream, kBatch);
@@ -622,26 +622,26 @@ void tick() {
         render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1],
                       c && stream_present ? stream : nullptr);
         if (route.reverb) {
-            run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], g_reverb_history[c]);
+            std::int32_t echo[kBatch][2];
+            run_reverb(core, g_next_tick / (2 * kCyclesPerSample), wet[c], echo, g_reverb_history[c]);
+            const auto left = master(core.evol[0]), right = master(core.evol[1]);
             for (unsigned n = 0; n < kBatch; ++n) {
                 rings[c][6][n] = clamp16(wet[c][n][0]);
                 rings[c][7][n] = clamp16(wet[c][n][1]);
-                sum[c][n][0] += scale15(echo[c][n][0], master(g_cores[c].evol[0]));
-                sum[c][n][1] += scale15(echo[c][n][1], master(g_cores[c].evol[1]));
+                sum[c][n][0] += scale15(echo[n][0], left);
+                sum[c][n][1] += scale15(echo[n][1], right);
             }
         }
     }
+    const auto left0 = master(g_cores[0].mvol[0]), right0 = master(g_cores[0].mvol[1]);
+    const auto left1 = master(g_cores[1].mvol[0]), right1 = master(g_cores[1].mvol[1]);
     for (unsigned n = 0; n < kBatch; ++n) {
         audio::native_pcm::StereoMixer mix;
-        for (int c = 0; c < 2; ++c) {
-            const auto source = mix.add(sum[c][n][0], sum[c][n][1],
-                                        master(g_cores[c].mvol[0]), master(g_cores[c].mvol[1]));
-            if (!c) {
-                const auto ring = source.pcm16();
-                rings[1][0][n] = ring[0];
-                rings[1][1][n] = ring[1];
-            }
-        }
+        // Only the diagnostic ring clips core 0 before summation.
+        const auto ring = mix.add(sum[0][n][0], sum[0][n][1], left0, right0).pcm16();
+        rings[1][0][n] = ring[0];
+        rings[1][1][n] = ring[1];
+        mix.add(sum[1][n][0], sum[1][n][1], left1, right1);
         const auto pcm = mix.pcm16();
         out[n * 2] = pcm[0];
         out[n * 2 + 1] = pcm[1];
