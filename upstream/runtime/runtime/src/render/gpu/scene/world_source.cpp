@@ -111,30 +111,43 @@ scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,cons
 // Wider side planes alone can expose the end of a stage floor. Continue
 // repeating STQ bands before rejecting clip planes, so both fully visible
 // and clipped fans use the same positions and texture phase.
-static void extend_tiled_floor(live::WorldUniform &state,const SceneWorldDraw &draw) {
+static void extend_tiled_floor(live::WorldUniform &state,const SceneWorldDraw &draw,const live::WorldMesh &mesh) {
     using R=SceneRasterState;
     const auto &geometry=*draw.object.geometry;
     const auto flags=draw.setup[R::draw_flags];
-    if(geometry.count!=4 || geometry.topology!=scene_source::WorldTopology::fan ||
+    if(geometry.count<4 || geometry.topology!=scene_source::WorldTopology::fan ||
        !(flags&R::texturing) || (flags&16u))return; // fixed UVs are in texels
 
-    // Start on a lateral edge, independent of the fan's winding or origin.
-    const auto a=geometry.vertex(0),c=geometry.vertex(2);
-    const auto side=geometry.vertex(1).local[0]==a.local[0] ? 3u : 1u;
-    const auto b=geometry.vertex(side),d=geometry.vertex(4u-side);
-    if(a.local[0]==b.local[0] || a.local[0]!=d.local[0] || b.local[0]!=c.local[0] ||
-       a.local[1]!=b.local[1] || c.local[1]!=d.local[1] || a.local[2]==d.local[2] ||
-       a.local[2]!=b.local[2] || c.local[2]!=d.local[2] ||
-       a.q!=1.f || b.q!=1.f || c.q!=1.f || d.q!=1.f)return;
-
-    // Only the coordinate running across the floor must repeat. The
-    // other axis can clamp, as on the rear strips of battle stages.
+    // Identify the band by its footprint. Subdividing an edge must not
+    // change the continuation or move a shared boundary between bands.
+    const auto &[lo,hi]=mesh.bounds;
+    if(lo[0]==hi[0] || lo[2]==hi[2])return;
+    std::array<unsigned,4> corners{};
+    unsigned seen=0;
+    for(unsigned i=0;i<geometry.count;++i) {
+        const auto v=geometry.vertex(i);
+        if(v.q!=1.f)return;
+        const auto &p=v.local;
+        if((p[0]!=lo[0] && p[0]!=hi[0]) || (p[2]!=lo[2] && p[2]!=hi[2]))continue;
+        const unsigned k=unsigned(p[0]==hi[0])+2u*unsigned(p[2]==hi[2]);
+        corners[k]=i;
+        seen|=1u<<k;
+    }
+    if(seen!=15u)return;
+    const auto a=geometry.vertex(corners[0]),b=geometry.vertex(corners[1]),d=geometry.vertex(corners[2]);
+    // Only the lateral texture coordinate must repeat. The other may clamp.
     const unsigned axis=a.uv[0]==b.uv[0] ? 1u : 0u;
     const auto modes=draw.setup[R::test_blend_sample_modes];
     auto &uv=state.uv_transform;
-    if(((modes>>(24+2*axis))&3u) || a.uv[axis]!=d.uv[axis] || b.uv[axis]!=c.uv[axis] ||
-       a.uv[1-axis]!=b.uv[1-axis] || c.uv[1-axis]!=d.uv[1-axis] ||
-       std::abs((b.uv[axis]-a.uv[axis])*uv[axis])<2.f)return;
+    if(((modes>>(24+2*axis))&3u) || std::abs((b.uv[axis]-a.uv[axis])*uv[axis])<2.f)return;
+    for(unsigned i=0;i<geometry.count;++i) {
+        const auto v=geometry.vertex(i);
+        const float x=(v.local[0]-lo[0])/(hi[0]-lo[0]),z=(v.local[2]-lo[2])/(hi[2]-lo[2]);
+        if((x>0 && x<1 && z>0 && z<1) ||
+           std::abs(v.local[1]-std::lerp(a.local[1],d.local[1],z))>1e-5f ||
+           std::abs(v.uv[axis]-std::lerp(a.uv[axis],b.uv[axis],x))>1e-5f ||
+           std::abs(v.uv[1-axis]-std::lerp(a.uv[1-axis],d.uv[1-axis],z))>1e-5f)return;
+    }
 
     const float factor=1.f/state.rect[3];
     const float offset=(1.f-factor)*(a.local[0]+b.local[0])*.5f;
@@ -201,7 +214,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     }
     if (pose.floor_plane_count) {
         if(target.widescreen && target.x_scale>0.f && target.x_scale<1.f && mesh.unit_w)
-            extend_tiled_floor(state,draw);
+            extend_tiled_floor(state,draw,mesh);
         state.floor_info[1]=object.geometry->count;
         for (unsigned i=0;i<pose.floor_plane_count;++i) {
             const auto &p=pose.floor_planes[i];
@@ -889,7 +902,9 @@ void scene_world_draw(SceneWorldDraw &&draw) {
             words[raster_word::chart+2]=surface.logical_w;words[raster_word::chart+3]=surface.logical_h;
             words[raster_word::chart+4]=surface_projection;words[raster_word::chart+5]=surface.color_format;
             words[raster_word::mip_policy]=0; // Rendered surfaces own level zero.
-        } else if(object.atlas_cell && authored_chart && scene_indexed_psm(words[14])) {
+        } else if(object.atlas_cell && authored_chart) {
+            // The authored cell constrains source texels before color
+            // decoding. Direct-color and indexed images share its edges.
             native_sprite_sampling::apply_atlas_cell(words.data(),*object.atlas_cell);
         }
         if (!surface && object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {

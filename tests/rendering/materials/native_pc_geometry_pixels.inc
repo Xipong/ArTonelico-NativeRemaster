@@ -53,6 +53,7 @@ void widescreen_floor() {
     mesh.unit_w=true;
     mesh.bounds[0][0]=-1024;
     mesh.bounds[1][0]=1024;
+    mesh.bounds[0][2]=512;mesh.bounds[1][2]=768;
     live::Gen target;
     target.logical_w=640;target.logical_h=448;target.w=2560;target.h=1440;
     const auto sample=[&](float scale) {
@@ -69,6 +70,26 @@ void widescreen_floor() {
                  "extending the floor shifted the original texture");
         }
     }
+    // Subdivision must not change the surface or make adjacent bands
+    // disagree about the width. Keep both original endpoints intact.
+    const auto corners=geometry->vertices;
+    for(unsigned n=5;n<=scene_source::floor_corner_capacity;++n) {
+        geometry->count=n;
+        for(unsigned i=0;i<=n-3;++i) {
+            const float t=float(i)/float(n-3);
+            auto &v=geometry->vertices[i];
+            v=corners[0];
+            v.local[0]=std::lerp(-1024.f,1024.f,t);
+            v.uv[0]=tiles*t;
+        }
+        geometry->vertices[n-2]=corners[2];
+        geometry->vertices[n-1]=corners[3];
+        const auto band=sample(.75f);
+        need(band.model[0][0]>1.f && band.floor_info[0]==1,"subdivision shortened the tiled floor");
+        geometry->vertices[1].uv[0]+=.25f;
+        need(sample(.75f).model==source.model,"nonlinear floor UVs extended");
+    }
+    geometry->vertices=corners;geometry->count=4;
     draw.setup[SceneRasterState::test_blend_sample_modes]=1u<<24;
     need(sample(.75f).model==source.model,"clamped floor extended");
     draw.setup[SceneRasterState::test_blend_sample_modes]=0;

@@ -174,7 +174,7 @@ void world_offscreen_surface_pixels() {
         "multiple world readers keep the old offscreen image after its writer advances");
     std::cout<<"PASS World offscreen readers see their ordered color, including after a bank rewrite\n";
 }
-void indexed_atlas_kicks() {
+void atlas_kicks() {
     constexpr unsigned width=640,height=448,palette_a=0x3000,palette_b=0x3040,texture=0x3100,depth=0x1200;
     constexpr U z=0x5500;
     native_scene_extent(width,height,width,height,false);
@@ -183,10 +183,13 @@ void indexed_atlas_kicks() {
         publish_image({{source.object,source.part,source.bank},w,h,psm,
             {static_cast<const std::uint8_t *>(data),bytes}});
     };
-    constexpr scene_source::ImageSource image_source{0x600000u,0,0};
+    constexpr scene_source::ImageSource indexed{0x600000u,0,0},direct{0x600200u,0,0};
     std::array<std::uint8_t,64> texels{};
     for(unsigned i=0;i<64;++i)texels[i]=(i%8==1 || i%8==2) && (i/8==1 || i/8==2);
-    upload(image_source,PSMT8,8,8,texels.data(),sizeof texels);
+    upload(indexed,PSMT8,8,8,texels.data(),sizeof texels);
+    std::array<U,64> rgba{};
+    for(unsigned i=0;i<64;++i)rgba[i]=texels[i] ? 0x800000ffu : 0x80ff0000u;
+    upload(direct,PSMCT32,8,8,rgba.data(),sizeof rgba);
     for(unsigned palette:{palette_a,palette_b}) {
         std::array<U,256> colors{};colors[0]=0x80ff0000;colors[1]=palette==palette_a?0x800000ff:0x8000ff00;
         upload({0x600100u,1,unsigned(palette==palette_b)},PSMCT32,16,16,colors.data(),sizeof colors);
@@ -194,15 +197,20 @@ void indexed_atlas_kicks() {
     ++color_owner;++depth_owner;
     auto s=target();s.ctx[0].frame=10ull<<16;s.ctx[0].zbuf=depth/32u;
     publish_target(s);stock_clear(s,width,height);
-    for(unsigned version=0;version<2;++version) {
-        const unsigned ctx=version;if(ctx)s.ctx[ctx]=s.ctx[0];
+    for(unsigned version=0;version<3;++version) {
+        const bool paletted=version<2;
+        const auto image_source=paletted ? indexed : direct;
+        const unsigned ctx=version&1u;if(ctx)s.ctx[ctx]=s.ctx[0];
         auto &c=s.ctx[ctx];
-        c.tex0=texture|(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(3ull<<26)|(3ull<<30)|
-            (1ull<<34)|(std::uint64_t(version?palette_b:palette_a)<<37);
+        c.tex0=texture|(1ull<<14)|(3ull<<26)|(3ull<<30)|(1ull<<34);
         c.tex1=(1u<<5)|(1u<<6);c.alpha=0x44u;c.test=0x30000u;
-        scene_source::PaletteSource palette{{0x600100u,1,version},0,256,0,0,scene_source::PaletteSource::Order::index8};
+        scene_source::PaletteSource palette{};
+        if(paletted) {
+            c.tex0|=(std::uint64_t(PSMT8)<<20)|(std::uint64_t(version?palette_b:palette_a)<<37);
+            palette={{0x600100u,1,version},0,256,0,0,scene_source::PaletteSource::Order::index8};
+            need(select_palette(palette),"owned source palette selection");
+        }
         const at1::hud_source::TextureSource sample{c.tex0,image_source,palette};
-        need(select_palette(palette),"owned source palette selection");
         constexpr unsigned origins[]{32,96,176,240};
         for(unsigned kind=0;kind<4;++kind)for(bool resident:{false,true}) {
             const bool rectangle=kind==2,apron=kind==0,mirrored=kind==3;
@@ -243,7 +251,7 @@ void indexed_atlas_kicks() {
                 // A reversed U must still protect the high-contrast rows on V.
                 constexpr std::array<std::int16_t,7> row{7,5,1,1,2,-5,2};
                 const auto cell=at1_qmap_records::cell(reinterpret_cast<const std::uint8_t *>(row.data()));
-                if(cell)object.atlas_cell=at1_qmap_records::atlas_bounds(*mesh,*cell,false);
+                if(cell)object.atlas_cell=at1_qmap_records::atlas_bounds(*mesh,*cell);
             }
             if(resident) {draw_world_geometry(s,object);continue;}
             if(rectangle)draw(s,stock,2,sample);
@@ -260,23 +268,23 @@ void indexed_atlas_kicks() {
     need(picture.width==width && picture.height==height,"world scene target");
     constexpr auto pitch=width*4;
     const auto pixels=color_pixels(pitch);
-    for(unsigned version=0;version<2;++version) {
+    for(unsigned version=0;version<3;++version) {
         for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x)for(unsigned left:{32u,96u,176u,240u}) {
             const auto at=(24+version*20+y)*width+x+left;
-            need(pixels[at]==pixels[at+32],"resident world differs from original material/coverage");
+            need(pixels[at]==pixels[at+32],version==2 ? "direct atlas taps escaped the selected cell" : "indexed world differs from original material/coverage");
         }
         const auto center=(28+version*20)*width+39;
-        need((pixels[center]&0xffffff)==(version?0xfe00u:0xfeu),"world palette or neighboring atlas cell sampled");
+        need((pixels[center]&0xffffff)==(version==1?0xfe00u:0xfeu),"world palette or neighboring atlas cell sampled");
         const auto mirrored=(24+version*20)*width+272;
         need(pixels[mirrored]!=pixels[mirrored+7],"mirrored atlas test needs distinct visible columns");
         need(pixels[center-7]!=pixels[center-7+64],"arbitrary UV was incorrectly atlas-clamped");
     }
     const auto depths=exact_depth();
-    for(unsigned version=0;version<2;++version)for(unsigned x:{36u,68u,100u,132u,180u,212u,244u,276u}) {
+    for(unsigned version=0;version<3;++version)for(unsigned x:{36u,68u,100u,132u,180u,212u,244u,276u}) {
         const unsigned y=28+version*20;
         need(depths[y*width+x]==z+version,"resident world exact depth changed");
     }
-    std::cout<<"PASS resident world material: source camera, arbitrary/cell UV, rectangle alpha, both contexts, immutable palettes, exact depth\n";
+    std::cout<<"PASS resident world material: source camera, arbitrary/cell UV, rectangle alpha, both contexts, immutable palettes, direct RGBA, exact depth\n";
 }
 void qmap_coplanar_surfaces(scene_source::WorldTopology topology,unsigned base) {
     constexpr unsigned width=64,height=32;
@@ -504,7 +512,7 @@ int run(const char *folder) {
     }
     for(unsigned scale:{1u,2u})world_surface_pixels(scale);
     world_offscreen_surface_pixels();
-    indexed_atlas_kicks();
+    atlas_kicks();
     qmap_coplanar_surfaces(scene_source::WorldTopology::strip,0xa40001);
     qmap_coplanar_surfaces(scene_source::WorldTopology::fan,0xa40003);
     qmap_coplanar_surfaces(scene_source::WorldTopology::triangles,0xa40005);

@@ -1043,7 +1043,7 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     // A strip resumed after material upload bypasses the retained batch.
     // The row may change even if the mesh and texture handle are unchanged.
     const auto cell=fixed ? stage_environment::strip_cell(record,slot) : std::nullopt;
-    const auto atlas=cell ? at1_qmap_records::atlas_bounds(*geometry,*cell,false) : std::nullopt;
+    const auto atlas=cell ? at1_qmap_records::atlas_bounds(*geometry,*cell) : std::nullopt;
     if(prior && !record_dirty && !pose_dirty && !texture_dirty && material_proof &&
        placement.material_proof==material_proof && panorama_edge==prior->panorama_edge && prior->material==surface &&
        prior->atlas_cell==atlas)
@@ -1402,7 +1402,7 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
         // Static stage strips use the same material rows as room Qmap.
         // Floors and STQ fans have a different coordinate contract.
         if(const auto cell=item.cell(row,slot))
-            draw.atlas_cell=at1_qmap_records::atlas_bounds(*draw.geometry,*cell,false);
+            draw.atlas_cell=at1_qmap_records::atlas_bounds(*draw.geometry,*cell);
         draw.image_source=at1_texture_manager::image_source(texture);
         draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         if(palettes>=2) {

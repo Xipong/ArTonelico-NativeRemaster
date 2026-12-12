@@ -550,7 +550,7 @@ submit: {
             // Bank selections and captured surfaces are ordered per draw. The
             // location must never retain a capture after its source is retired.
             auto draw=make_placement(at1_geometry::world_resources.lifetime(data));
-            if(cell)draw.atlas_cell=atlas_bounds(*geometry,*cell,rectangle);
+            if(cell)draw.atlas_cell=atlas_bounds(*geometry,*cell);
             draw.source.camera=**camera;draw.frame=(*camera)->sample;
             at1_capture_source::texture(draw,handle,ctx);
             const auto consumer=at1_geometry::world_submit.load(std::memory_order_acquire);
@@ -576,7 +576,7 @@ submit: {
                std::memcmp(billboard.data(),prior->billboard.data(),sizeof billboard)) {
                 auto draw=make_placement(lifetime);
                 if(same_atlas)draw.atlas_cell=prior->atlas_cell;
-                else if(cell)draw.atlas_cell=atlas_bounds(*geometry,*cell,rectangle);
+                else if(cell)draw.atlas_cell=atlas_bounds(*geometry,*cell);
                 draw.tex0=tex0;draw.image_source=image;draw.palette_source=palette;
                 if(!scene_source::valid(draw,camera->get()))
                     throw std::runtime_error("Invalid Qmap placement");
