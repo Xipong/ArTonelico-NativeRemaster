@@ -1,6 +1,7 @@
 // Retained visual command recording and surface materialization.
 #include "sampling.hpp"
 #include "raster_record.hpp"
+#include "world_projection.hpp"
 
 namespace ps2::renderer::gpu::hw {
 namespace live {
@@ -103,6 +104,43 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     const auto known=*seed.known_depth;
     return clear_depth_planes(encoder,scratch.integer,known.float_known ? output.depth() : nullptr,known.raw,
                               previous_suffix && retain_exact ? area : scene_snapshot_batch::Rect{});
+}
+
+// Only adjacent authored rigid meshes with exactly the same numerical
+// evaluation can share a sample. The evaluation owns no mesh/material;
+// the clip predicate and the receipt below always use the current node.
+static bool clipped_rigid_sibling(OwnedScene::Execution::WorldValue &value,
+        const OwnedScene::Execution::WorldValue &anchor,const OwnedScene::World &entry,const Gen &target) {
+    if(!entry.authored || !entry.object || !anchor.node || !anchor.model)return false;
+    const auto &node=*entry;
+    const auto &source=node.source.object;
+    const auto &prior=anchor.sample();
+    const auto &other=prior.author;
+    const auto &program=*anchor.model;
+    const auto id=program.info[0];
+    if(!program.info[1] || (id!=6 && id!=7 && id!=9 && id!=10) ||
+       !source.program || source.program!=other.program || source.program->skin || source.program->uv ||
+       !source.animation || !prior.normal || source.animation!=other.animation ||
+       source.animation_joint!=other.animation_joint ||
+       source.visual!=other.visual || source.placement_visual!=other.placement_visual ||
+       source.visual_updates || other.visual_updates || source.placement_updates || other.placement_updates ||
+       source.actor_local_revision || other.actor_local_revision || source.actor_opacity!=other.actor_opacity ||
+       source.space!=scene_source::WorldSpace::world || node.skin_prefix || node.sampled_surface ||
+       node.source.room_visibility || node.mesh->arity!=3 || prior.pose.floor_plane_count ||
+       source.panorama_edge!=scene_source::PanoramaEdge::none ||
+       !equal_raster_bytes(static_cast<const scene_source::WorldPose &>(source),
+                           static_cast<const scene_source::WorldPose &>(other)) ||
+       !equal_raster_bytes(source.source.camera,other.source.camera))return false;
+    WorldUniform position;
+    internal::world_position_uniform(position,node.source,prior.pose,target);
+    if(position.xy_kind[3]!=0.f || !WorldSnapshotProjection::supports(position,program) ||
+       !WorldSnapshotProjection::outside_bounded_model_clip(*node.mesh,position,program,node.scissor))
+        return false;
+    value.node=value.author=&node;
+    value.sampled.emplace(source,prior.pose,prior.camera);
+    value.sampled->normal=prior.normal;
+    value.model=&program;
+    return true;
 }
 
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
@@ -1099,6 +1137,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             room_background=captured->planes;
         }
     };
+    // Physical readers and diagnostics retain the ordinary evaluator.
+    // The anchor borrows Execution's transient sample only until the very
+    // next world() call; no observation survives this recording or its time.
+    const bool clip_siblings=!physical && !source_raster && authored_frame_ns==game_time_ns &&
+        can_reuse && !draw_trace::current && !scene_trace::observing() && !worlds->pass.audits_draws();
+    Execution::WorldValue hidden_world;
+    const Execution::WorldValue *anchor=nullptr;
     first+=folded_draws;n+=folded_draws;
     for (std::size_t i=first;i<actions.size();++i) try {
         while (!sprite_spans.empty() && sprite_spans.front().end<=i) sprite_spans=sprite_spans.subspan(1);
@@ -1149,6 +1194,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
         }
         const auto &action=actions[i];
+        if(!std::holds_alternative<World>(action))anchor=nullptr;
         if (std::holds_alternative<Copy>(action) &&
             (source_copies.empty() || source_copies.front()!=i)) continue;
         if (!std::holds_alternative<World>(action) && !std::holds_alternative<Authored>(action) &&
@@ -1207,14 +1253,16 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             continue;
         }
         if (std::holds_alternative<World>(action)) {
-            const auto &observed=execution->world(i,true,false);
+            const bool hidden=anchor && clipped_rigid_sibling(hidden_world,*anchor,std::get<World>(action),target);
+            const auto &observed=hidden ? hidden_world : execution->world(i,true,false);
+            if(!hidden && clip_siblings)anchor=world_prefix.key && i<world_prefix.key->end() ? nullptr : &observed;
             if(!observed.node) {
                 if(paint && can_reuse)paint->worlds.entries.emplace_back();
                 continue;
             }
             const auto &node=*observed.node;
             const auto &sample=observed.sample();
-            const auto &program=execution->model(observed);
+            const auto &program=hidden ? *observed.model : execution->model(observed);
             if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
                 paint->worlds.append(node,sample,program,observed.source_program);
@@ -1238,6 +1286,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 physical ? scene_trace::WorldRoute::physical : scene_trace::WorldRoute::output);
             if(membership==RoomMember::outside)continue;
             finish_pass(); cached_depth={};
+            if(hidden)continue;
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             const auto field_samples_in_use=batch_index ? waves[wave_index].pixels : 0;

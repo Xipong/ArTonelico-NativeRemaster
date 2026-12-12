@@ -384,6 +384,56 @@ void retained_model_reuse() {
     }
 }
 
+// Adjacent HiP actions keep their own material, content and camera receipts.
+// Only the exact pose of the hidden pair is repeated. The last mesh shares
+// the authored coefficients but selects another (visible) skeleton joint.
+void exact_hidden_siblings() {
+    struct Animation final : scene_source::WorldAnimation {
+        mutable unsigned evaluations{};
+        bool sample(std::int64_t,unsigned joint,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
+            ++evaluations;
+            world=normal=identity;
+            if(!joint)world[3][3]=0.25f;
+            return true;
+        }
+    };
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        initialize(format);
+        Layer leaf;leaf.x=7;leaf.y=9;leaf.w=18;leaf.h=20;leaf.z=180;leaf.color=0x80634b29u;
+        auto item=modeled(leaf,format,0x50524741);
+        item.source.source.kind=scene_source::actor_strip;
+        const auto animation=std::make_shared<Animation>();
+        item.source.animation=animation;
+        auto program=std::make_shared<scene_source::WorldModelState>(*item.source.program);
+        program->clip={0,0,1,0.25f};
+        item.source.program=program;
+        const auto first=queue(item);
+        ++item.source.resource;++item.source.instance;
+        const auto second=queue(item);
+        ++item.source.resource;++item.source.instance;
+        item.source.animation_joint=1;
+        const auto third=queue(item);
+        submit(encode(true,background,false));
+        constexpr auto layout=0x50524741;
+        const PublishedModel output(format,layout);
+        auto scene=single_model_scene(first,layout);
+        scene->actions.emplace_back(OwnedScene::World{second});
+        scene->actions.emplace_back(OwnedScene::World{third});
+        const auto original=output.record(*scene,leaf);
+        const auto observed=scene->recorded_sample(*output.target,0);
+        scene->authored_frame_ns=0;
+        animation->evaluations=0;
+        need(output.record(*scene,leaf)==original,"hidden siblings and changed joint keep all color and depth");
+        const auto pinned=scene->recorded_sample(*output.target,0);
+        const auto *paint=scene->paint_for(*output.target);
+        need(animation->evaluations==2 && paint && paint->worlds.entries.size()==3 &&
+             paint->worlds.entries[1].node==second.get(),"hidden mesh retains its own ordinal without another pose sample");
+        need(pinned.content==observed.content && pinned.camera && observed.camera &&
+             pinned.camera->world_to_screen==observed.camera->world_to_screen,
+             "clipped sibling retains the sampled content and camera receipt");
+    }
+}
+
 void observed_model_prefix() {
     namespace visual=at1::vulkan_scene;
     struct Animation final : scene_source::WorldAnimation {
@@ -571,6 +621,7 @@ void pixels() {
     shared_parts_and_camera();
     publication_return_lifetime();
     retained_model_reuse();
+    exact_hidden_siblings();
     observed_model_prefix();
     std::puts("PASS World program admission: invisible sources, shared values, retained publication lifetimes and private cancellation preserve exact color/depth.");
 }
