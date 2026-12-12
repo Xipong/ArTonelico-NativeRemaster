@@ -1229,33 +1229,25 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             initialize_clear(false);
             finish_pass();
             auto &renderer=visual_effect_renderer();
-            using Recording=::at1::vulkan_scene::EffectRenderer::Recording;
-            std::unique_ptr<Recording> prepared;
-            const Recording *current=a->resident.get();
-            if (!current) {
-                prepared=renderer.prepare(*a->group,actual,{0,255,255},::at1::effect_trig::source);
-                if (!prepared) throw std::runtime_error("Cannot prepare authored effect resources");
-                current=prepared.get();
-            }
-            const auto &selected=*current;
-            if(can_reuse && (!a->resident || !selected.scene_local_at(game_time_ns)))can_reuse=false;
+            const auto &selected=**a;
+            if(can_reuse && !selected.scene_local_at(game_time_ns))can_reuse=false;
             const bool writes=selected.writes_scene_depth();
             if (writes) cached_depth={};
             const SceneAuthoredDepth depth(replay_depth,actual.depth,width,height,writes);
             const auto exact_view=replay_depth.integer;
-            const bool share=selected.shares_scene_pass() && (depth.exact_attachment() ||
-                (depth.write==SceneAuthoredDepth::Write::none && worlds->pass.has_pass(encoder,actual.color,exact_view,actual.depth)));
+            const bool share=!writes && selected.shares_scene_pass() &&
+                worlds->pass.has_pass(encoder,actual.color,exact_view,actual.depth);
             if (!share && !worlds->pass.close()) throw std::runtime_error("Cannot close the current World pass");
             depth.before(encoder);
-            const auto shared=share ? worlds->pass.open_effects(encoder,actual.color,exact_view,actual.depth,writes) : nullptr;
+            const auto shared=share ? worlds->pass.open_effects(encoder,actual.color,exact_view,actual.depth) : nullptr;
             if (share && !shared) throw std::runtime_error("Cannot open shared effect pass");
-            const auto exact=share ? exact_view : depth.exact_attachment();
+            const auto exact=share ? exact_view : nullptr;
             const char *invariant{};
             if (!renderer.record_at(encoder,selected,game_time_ns,actual,exact,shared,&invariant))
                 throw std::runtime_error(invariant);
             if(const auto key=selected.content_key()) {content.add(action.index());content.add(key);}
-            depth.after(encoder);
-            authored_depth_deferred+=depth.write==SceneAuthoredDepth::Write::deferred;
+            depth.after();
+            authored_depth_deferred+=writes;
             continue;
         }
         if (std::holds_alternative<World>(action)) {
@@ -1606,11 +1598,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     }
     if (trace && !source_raster) {
         const auto ms=std::chrono::duration<double,std::milli>(tail_trace::Clock::now()-begin).count();
-        std::fprintf(stderr,"[visual-render] source=%llu game_ns=%llu actions=%zu bindings=%u field_groups=%u field_shapes=%u gathers=%u disjoint_groups=%u joined=%u world_passes=%u world_runs=%u record_ms=%.3f world_native_direct_draws=%u world_effect_draws=%u world_color_copies=%u world_depth_copies=%u world_copy_bytes=%llu seed_z16=%u\n",
+        std::fprintf(stderr,"[visual-render] source=%llu game_ns=%llu actions=%zu bindings=%u field_groups=%u field_shapes=%u gathers=%u disjoint_groups=%u joined=%u world_passes=%u world_runs=%u record_ms=%.3f world_native_direct_draws=%u world_effect_draws=%u world_color_copies=%u world_depth_copies=%u world_depth_snapshot_reuses=%u world_copy_bytes=%llu seed_z16=%u\n",
             static_cast<unsigned long long>(picture),static_cast<unsigned long long>(game_time_ns),actions.size(),
             binding_creates,field_groups,field_members,gather_passes,snapshot_groups,joined,worlds->pass.pass_count,worlds->pass.draw_count,ms,
             worlds->pass.native_draws,worlds->pass.effect_draws,worlds->pass.color_copies,worlds->pass.depth_copies,
-            static_cast<unsigned long long>(worlds->pass.copied_bytes),unsigned(seed_z16));
+            worlds->pass.depth_snapshot_reuses,static_cast<unsigned long long>(worlds->pass.copied_bytes),unsigned(seed_z16));
         std::fprintf(stderr,"[visual-effect-uploads] pages=%llu reused=%llu bytes=%llu culled=%llu translated=%llu morphed=%llu perspective=%llu camera=%llu camera_groups=%llu camera_bytes=%llu\n",
             static_cast<unsigned long long>(effect_upload_pages),static_cast<unsigned long long>(effect_reused_pages),
             static_cast<unsigned long long>(effect_upload_bytes),static_cast<unsigned long long>(effect_culled),

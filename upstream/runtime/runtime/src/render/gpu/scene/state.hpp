@@ -423,13 +423,9 @@ struct SceneWork {
     WorldImageKey world_image_cursor{};
     std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,effect_camera_pages;
     WorldVertexPages world_vertex_pages;
-    struct AuthoredWork {
-        std::shared_ptr<const void> owned;
-        RecordSceneWork record;
-        std::shared_ptr<const ::at1::effect_author::Group> motion;
-        std::uint64_t motion_layout{};
-        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
-    };
+    struct Effect { OwnedScene::Authored resident; std::uint64_t layout; };
+    struct Callback { std::shared_ptr<const void> owned; RecordSceneWork record; };
+    using AuthoredWork=std::variant<Effect,Callback>;
     std::vector<AuthoredWork> authored;
     // Composition admission and geometry storage outlive submit-local commands.
     // Epoch changes retire a replaced world or device, never an output frame.
@@ -657,29 +653,18 @@ struct SceneAuthoredDepth {
     SceneDepth &target;
     At1VkTexture floating;
     unsigned width,height;
-    enum class Write { none, deferred };
-    Write write;
+    bool writes;
 
-    SceneAuthoredDepth(SceneDepth &target,At1VkTexture floating,unsigned width,unsigned height,
-                       bool writes)
-        : target(target),floating(floating),width(width),height(height),
-          write(writes ? Write::deferred : Write::none) {}
-
-    At1VkTexture exact_attachment() const noexcept {
-        return nullptr;
-    }
     void before(At1VkEncoder encoder) const {
         // A saturated 32-bit integer can carry information absent from D32.
         // Publish an intervening change before another authored group could
         // return that texel to the same float value. Ordinary <=24-bit scene
         // depth has no such history dependency.
-        if (write!=Write::none && !target.z24_range)
+        if (writes && !target.z24_range)
             target.ensure_integer(encoder,width,height,floating);
     }
-    void after(At1VkEncoder encoder) const {
-        (void)encoder;
-        if (write==Write::none) return;
-        target.mark_native_depth_write();
+    void after() const {
+        if (writes) target.mark_native_depth_write();
     }
 };
 

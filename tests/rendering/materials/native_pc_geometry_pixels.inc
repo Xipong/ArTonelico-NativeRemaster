@@ -131,7 +131,7 @@ void authored_depth() {
         auto authored=visual_effect_renderer().prepare(effect,
             {staging->color,staging->depth,nullptr,width,height,0xffffffu},{0,255,255});
         need(bool(authored),"prepare authored depth writer");
-        frame.actions.emplace_back(OwnedScene::Authored{{},std::move(authored)});
+        frame.actions.emplace_back(OwnedScene::Authored{std::move(authored)});
         append(probe);
         const auto output=::at1::vulkan_scene::VisualTarget::retain({0x504347,width,height},0x504347,
             staging->color,staging->depth,0xffffffu);

@@ -377,10 +377,9 @@ using RecordSceneWork = void (*)(At1VkEncoder, std::span<const void *const>) noe
 // Check an acquired attachment and its ordered position, without acquiring
 // a surface or changing render state on refusal. Only scene_append owns work.
 bool scene_accepts_authored(std::uint64_t generation) noexcept;
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
-                  SceneDepthAccess depth=SceneDepthAccess::may_write,
-                  const ::at1::effect_author::Group *recipe=nullptr,
-                  std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident={});
+bool scene_append(std::uint64_t generation,std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident);
+bool scene_append(std::uint64_t generation,std::shared_ptr<const void> owned,RecordSceneWork record,
+                  SceneDepthAccess depth=SceneDepthAccess::may_write);
 bool scene_pending();
 // After planning, the remaining tape may consist entirely of publication metadata.
 bool scene_needs_encoder() noexcept;

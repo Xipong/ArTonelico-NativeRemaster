@@ -281,38 +281,12 @@ bool scene_accepts_authored(std::uint64_t generation) noexcept {
         (LV.ops.empty() || LV.ops.back().after<=LV.at);
 }
 
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
-                  SceneDepthAccess depth,const ::at1::effect_author::Group *recipe,
-                  std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident) {
+static void append_work(live::SceneWork::AuthoredWork entry,bool writes_depth) {
     using namespace live;
-    const bool typed=bool(resident) && !owned && !record;
-    const bool callback=!resident && bool(owned) && record;
-    if ((!typed && !callback) || !scene_accepts_authored(generation)) return false;
     // Let the tape grow geometrically; reserving just one extra slot on
     // every append can repeatedly copy the full tape. Commit both entries
     // or undo the owned entry if tape insertion fails.
     const auto index=LV.authored.size();
-    SceneWork::AuthoredWork entry{std::move(owned),record,{},0,{}};
-    entry.resident=std::move(resident);
-    // Typed effects retain the group consumed by their visual owner. There
-    // is no optional capture that may disappear under allocation pressure.
-    bool motion_draw=false;
-    if(typed && (!recipe || recipe->surfaces.empty() || recipe->passes.empty()))
-        throw std::invalid_argument("Authored visual work has no owner group");
-    if (recipe && !recipe->surfaces.empty() && !recipe->passes.empty()) {
-        namespace author=::at1::effect_author;
-        const auto clear=std::holds_alternative<author::Clear>(recipe->passes.front());
-        const auto draws=std::span(recipe->passes).subspan(clear ? 1 : 0);
-        motion_draw=!draws.empty() && std::ranges::all_of(draws,[](const auto &p) {
-            if (const auto *mesh=std::get_if<author::MeshDraw>(&p)) return motion_draw_identity(*mesh);
-            if (const auto *quad=std::get_if<author::ImageQuad>(&p)) return motion_draw_identity(*quad);
-            return false;
-        });
-        motion_draw |= entry.resident && entry.resident->source_owner() && entry.resident->source_lifetime();
-        entry.motion=entry.resident ? entry.resident->authored_group() : nullptr;
-        if(!entry.motion)entry.motion=std::make_shared<const author::Group>(*recipe);
-        entry.motion_layout=authored_scene::layout.load(std::memory_order_acquire);
-    }
     try {
         LV.authored.push_back(std::move(entry));
         auto &op=push_op(LOp::Authored,SC.target().gen.get());
@@ -320,24 +294,47 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
         // serial even after its lease is released. Only the committed write
         // invalidates that exact version.
         op.g->sealed_color_serial=0;
-        op.g->requires_visual_scene |= typed;
         op.param=static_cast<std::uint32_t>(index);
-        op.surface_layout.depth=depth==SceneDepthAccess::may_write;
-        publish_depth_write(op.surface_layout.depth);
+        op.surface_layout.depth=writes_depth;
+        publish_depth_write(writes_depth);
         pointer_color_write(*op.g,ps2::renderer::input_source_frame());
-        op.motion_marked=motion_draw && bool(LV.authored.back().motion);
-        op.motion_owner_written=op.motion_marked || (recipe && std::ranges::any_of(recipe->passes,[](const auto &pass) {
-            if (const auto *m=std::get_if<::at1::effect_author::MeshDraw>(&pass)) return motion_draw_identity(*m);
-            if (const auto *q=std::get_if<::at1::effect_author::ImageQuad>(&pass)) return motion_draw_identity(*q);
-            return false;
-        }));
-        if (op.motion_marked) {
-            op.g->last_motion_op=LV.ops.size();
-            op.picture_layout=LV.authored.back().motion_layout;
-        }
     } catch (const std::bad_alloc &) {
         if (LV.authored.size()!=index) LV.authored.pop_back();
         throw;
+    }
+}
+
+bool scene_append(std::uint64_t generation,std::shared_ptr<const void> owned,RecordSceneWork record,SceneDepthAccess depth) {
+    if (!owned || !record || !scene_accepts_authored(generation)) return false;
+    append_work(live::SceneWork::Callback{std::move(owned),record},depth==SceneDepthAccess::may_write);
+    return true;
+}
+
+bool scene_append(std::uint64_t generation,live::OwnedScene::Authored resident) {
+    using namespace live;
+    namespace author=::at1::effect_author;
+    if (!resident || !scene_accepts_authored(generation)) return false;
+    const auto recipe=resident->authored_group();
+    if (!recipe || recipe->surfaces.empty() || recipe->passes.empty())
+        throw std::invalid_argument("Authored visual work has no owner group");
+    const auto moving=[](const auto &pass) {
+        if (const auto *m=std::get_if<author::MeshDraw>(&pass)) return bool(m->motion_part && m->motion_lifetime);
+        if (const auto *q=std::get_if<author::ImageQuad>(&pass)) return bool(q->motion_part && q->motion_lifetime);
+        return false;
+    };
+    const auto draws=std::span(recipe->passes).subspan(std::holds_alternative<author::Clear>(recipe->passes.front()));
+    const bool marked=(resident->source_owner() && resident->source_lifetime()) ||
+        (!draws.empty() && std::ranges::all_of(draws,moving));
+    const bool writes_depth=resident->writes_scene_depth();
+    const auto layout=authored_scene::layout.load(std::memory_order_acquire);
+    append_work(SceneWork::Effect{std::move(resident),layout},writes_depth);
+    auto &op=LV.ops.back();
+    op.g->requires_visual_scene=true;
+    op.motion_marked=marked;
+    op.motion_owner_written=marked || std::ranges::any_of(draws,moving);
+    if (marked) {
+        op.g->last_motion_op=LV.ops.size();
+        op.picture_layout=layout;
     }
     return true;
 }

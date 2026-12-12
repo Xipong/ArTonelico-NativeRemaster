@@ -1016,7 +1016,7 @@ void native_depth_owner_fixture() {
     SceneAuthoredDepth next(*target->depth_owner,target->depth,width,height,true);
     next.before(encoder);
     depth_clear(encoder,target->depth,float(0xffffffu)/16777216.f);
-    next.after(encoder);
+    next.after();
     const auto changed=read(encoder,*target->depth_owner,target->depth);
     need(std::ranges::all_of(changed,[](unsigned value){return value==0xffffffu;}),
          "authored high-bit transition does not resurrect older integer values");

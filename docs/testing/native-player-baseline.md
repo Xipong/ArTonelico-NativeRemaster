@@ -104,13 +104,13 @@ Include preceding source ticks. Keep missing source IDs visible. Match the fence
 
 | Trace event | Fields a and b |
 |---|---|
-| scene-render-passes, scene-world-render-passes | Passes and draw operations for all scene work or resident World |
-| scene-world-material-direct-draws | Native and destination-effect direct draws |
-| scene-world-depth-snapshot | Exact-Z copy commands and requests reusing an existing snapshot |
-| scene-{source,destination,exact-z,masked-import,authored-z,fork}-copy, scene-world-effect-copy | Copy count and bytes |
+| scene-render-passes | Source raster passes and batched operations |
+| scene-{source,destination,exact-z,masked-import,authored-z,fork}-copy | Copy count and bytes |
 | scene-fork-* | Fork counts and bytes by requesting operation or first consuming boundary. The dead-color and ct24-elided events count avoided work |
 | scene-depth-export | Pure D32 (1) or preserve-high-bits (0), then pixels |
 | scene-bind-groups | Descriptor creation and reuse |
+
+For the selected visual audit picture, read World passes and runs from [visual-render]. It also reports direct draws, color and depth copies, copied bytes and world_depth_snapshot_reuses. [visual-authored-depth] counts deferred depth writes and shared passes. The source tape only schedules these draws.
 
 [draw-frame] uses route, source and serial as its key. submissions counts command buffers. For route=visual, sample_offset is absolute game nanoseconds. source_objects counts World records before elimination. visible_objects and indirect_draws use GPU results; -1 means unavailable. Direct calls include World, Screen, effects and native surface passes. Distinguish indirect_api_calls from backend calls, candidates, and nonempty GPU arguments. Model batches, actor rosters and field placement runs each report their group and draw counts.
 

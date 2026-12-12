@@ -48,8 +48,7 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role=SeedRole::attach
 // the particular plane is overwritten again. Z authority follows shared Z.
 void motion_mark_written(const LOp &op) noexcept;
 
-template<class BeforeCopy=decltype([] {})>
-void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op,BeforeCopy before_copy={}) {
+inline void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op) {
     auto &g=*op.g;
     if (!op.picture_layout || op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
         op.clear || op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear ||
@@ -59,17 +58,12 @@ void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op,BeforeCopy before_
     if (g.motion_clean_color!=prefix || g.depth_owner->motion_clean_z!=prefix ||
         !g.color || !g.depth || !g.depth_owner->integer || g.depth_owner->motion_revision==UINT64_MAX) return;
     motion_begin_native(g,op);
-    before_copy();
     if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native feedback resource prefix");
-}
-
-bool motion_draw_identity(const auto &draw) noexcept {
-    return draw.motion_part && draw.motion_lifetime;
 }
 
 void publish_visual_scene(const LOp &op);
 
-void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work);
+void record_motion_authored(const LOp &op,const SceneWork::Effect &work,const ::at1::effect_author::Group &group);
 
 void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0);
 
@@ -528,10 +522,6 @@ void scene_close_visual_roster(std::int64_t game_ns);
 std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns);
 
 bool scene_accepts_authored(std::uint64_t generation) noexcept;
-
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
-                  SceneDepthAccess depth,const ::at1::effect_author::Group *recipe,
-                  std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident);
 
 bool scene_pending();
 bool scene_needs_encoder() noexcept;

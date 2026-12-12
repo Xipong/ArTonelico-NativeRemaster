@@ -69,10 +69,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_snapshot_batch::Rect source;
         bool operator==(const Copy &) const = default;
     };
-    struct Authored {
-        std::shared_ptr<const ::at1::effect_author::Group> group;
-        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
-    };
+    using Authored=std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording>;
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
     // Divide the dynamic tape into bounded immutable vertex pages. A source
     // tick can replace every EffectRaster object without invalidating pages

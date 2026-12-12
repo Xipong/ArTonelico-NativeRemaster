@@ -287,22 +287,19 @@ void publish_visual_scene(const LOp &op) {
         physical_paint ? surface.source_paint.content : 0,physical_paint ? surface.source_paint.recording : nullptr});
 }
 
-void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
-    if (!motion_write(op,op.surface_layout.depth)) return;
+void record_motion_authored(const LOp &op,const SceneWork::Effect &work,const ::at1::effect_author::Group &group) {
+    if (!motion_write(op,op.surface_layout.depth) || !work.layout) return;
     auto &g=*op.g;
-    const auto &group=work.motion;
-    if (!group || !work.motion_layout || group->surfaces.empty() || group->passes.empty()) return;
     motion_mark_written(op);
-    if (const auto *clear=std::get_if<::at1::effect_author::Clear>(&group->passes.front());
+    if (const auto *clear=std::get_if<::at1::effect_author::Clear>(&group.passes.front());
         clear && !clear->target && op.surface_layout.depth) {
         auto begin=op;begin.motion_clear=clear->rgba;
         motion_begin_native(g,begin);
     }
-    if (!g.motion || !g.motion->native || g.motion->layout!=work.motion_layout) return;
+    if (!g.motion || !g.motion->native || g.motion->layout!=work.layout) return;
     auto &scene=*g.motion->native;
     scene.authored_depth_actions=true;
-    scene.actions.emplace_back(OwnedScene::Authored{group,work.resident});scene.actions_changed();
-
+    scene.actions.emplace_back(work.resident);scene.actions_changed();
 }
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

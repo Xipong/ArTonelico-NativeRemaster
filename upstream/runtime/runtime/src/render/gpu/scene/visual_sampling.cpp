@@ -370,8 +370,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             if(*copy!=std::get<Copy>(prior))return {};
         } else if(const auto *authored=std::get_if<Authored>(&action)) {
             const auto &previous=std::get<Authored>(prior);
-            if(!authored->resident || !previous.resident ||
-               !authored->resident->same_scene_sample(time,*previous.resident,paint->time))return {};
+            if(!(*authored)->same_scene_sample(time,*previous,paint->time))return {};
         }
     }
     if(scene_trace::observing())

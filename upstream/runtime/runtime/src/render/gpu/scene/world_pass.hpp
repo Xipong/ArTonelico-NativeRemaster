@@ -1123,7 +1123,7 @@ public:
         return pass_ && !ordered_targets_ && pass_encoder_==encoder && views_==views;
     }
     At1VkRenderPass open_effects(At1VkEncoder encoder,At1VkTexture color,At1VkTexture exact,
-                                 At1VkTexture depth,bool writes_exact) {
+                                 At1VkTexture depth) {
         if (!flush_pending() || !begin(encoder,{.color=color,.exact=exact,.depth=depth})) return nullptr;
         if (draw_audit_) draw_audit_->frontier(world_split_order);
         if (!contains_effects_) {
@@ -1131,7 +1131,6 @@ public:
             mixed_passes+=contains_world_;
         }
         color_snapshot_.invalidate();
-        if (writes_exact) exact_snapshot_.invalidate();
         // Painter supplies its own command state. Reassert World bindings
         // and dynamic state at the next resident draw.
         commands_.reset(pass_);
