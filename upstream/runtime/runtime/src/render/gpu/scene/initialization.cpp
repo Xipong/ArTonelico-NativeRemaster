@@ -130,9 +130,10 @@ void prepare_native_scene_pipelines() {
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             if (path==WorldPath::unlit_model && indirect && stock && g_gpu.pc_dual_source) {
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,true);
-                if (g_gpu.paired_roster_layout) {
+                if (g_gpu.paired_roster_layout || g_gpu.map_interlock_mrt)
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
                         true,false,PairedMaterial::ordinary);
+                if (g_gpu.paired_roster_layout) {
                     pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,true,false,true,false,
                         true,false,PairedMaterial::coverage);
                 }
@@ -239,6 +240,9 @@ void prepare_map_inputs(Context &ctx,FixedRasterInputs &inputs) {
     }
     g_gpu.map_ordered_target_layout=target;
     g_gpu.map_ordered_local=local;
+    // The ordinary repeat shader writes two attachments without reading
+    // either one. Only the RGB attachment may have blending enabled.
+    g_gpu.map_interlock_mrt=!local && at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_IndependentBlend);
     if (g_gpu.covered_field_pl)
         inputs.signed_color=at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_FieldSignedColor);
 }

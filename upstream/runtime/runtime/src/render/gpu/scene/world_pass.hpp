@@ -1103,6 +1103,13 @@ public:
                 std::array{pending_target_.color,pending_target_.exact,pending_target_.depth}==views;
         return pass_ && !ordered_targets_ && pass_encoder_==encoder && views_==views;
     }
+    // A native span between ordered World layers can keep updating raw Z.
+    // The first native draw publishes the preceding interlock writes to
+    // D32 in begin(). Following draws share that same pair of attachments.
+    bool continues_map_depth(At1VkEncoder encoder,At1VkTexture color,At1VkTexture exact,At1VkTexture depth) const {
+        return exact && ((interlock_depth_encoder_==encoder && interlock_depth_views_==std::array{exact,depth}) ||
+            has_pass(encoder,color,exact,depth));
+    }
     At1VkRenderPass open_effects(At1VkEncoder encoder,At1VkTexture color,At1VkTexture exact,
                                  At1VkTexture depth) {
         if (!flush_pending() || !begin(encoder,{.color=color,.exact=exact,.depth=depth})) return nullptr;

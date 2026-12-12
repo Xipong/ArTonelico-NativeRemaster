@@ -405,7 +405,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
-        const bool paired_depth=indirect && unlit_model && can_share_paired_roster(z) && depth_mask==0xffffu && !pc.passes[0].dual_source &&
+        // Interlock adapters lack input attachments, but a normal Z16
+        // draw can still write identical R32 and D32 in a single pass.
+        // Never allocate or reconcile raw depth merely to enable this.
+        const bool keep_pair=indirect && unlit_model && g_gpu.map_interlock_mrt && g_gpu.pc_dual_source &&
+            z.exact_float_view && z.z16_range && !z.integer_pending() && !z.deferred_integer_clear &&
+            world_pass.continues_map_depth(encoder,color,z.integer,depth_view);
+        const bool paired_depth=indirect && unlit_model && (keep_pair || can_share_paired_roster(z)) &&
+            depth_mask==0xffffu && !pc.passes[0].dual_source &&
             !pc.passes[0].alpha_only && pc.passes[0].color_mask==7u && pc.depth==pc_material::DepthCompare::greater_equal &&
             (pc.blended() ? pc.source==pc_material::Factor::one && pc.destination==pc_material::Factor::inverse_source_alpha &&
                 pc.premultiply==pc_material::Premultiply::weight && pc.operation==pc_material::Operation::add
@@ -470,10 +477,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
                 if(!world_pass.close(world_split_depth))throw std::runtime_error("Cannot close World pass before paired depth");
                 depth.ensure_integer(encoder,target.w,target.h,depth_view);
             }
-            attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
-            if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
             attachments.exact=z.integer;
-            prepare_vertices();
+            if (!keep_pair) {
+                attachments.local_inputs=target.bind_ordered_feedback(color,depth_view);
+                if(!attachments.local_inputs)throw std::runtime_error("Cannot bind paired depth");
+                prepare_vertices();
+            }
         }
         if (paired_depth && paint.literal) {
             auto &literal=pc_plan.paired_literal;

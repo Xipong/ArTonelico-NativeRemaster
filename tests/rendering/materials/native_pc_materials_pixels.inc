@@ -2772,6 +2772,50 @@ void overlapping_coverage_pixels() {
     std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
 }
 
+// A map span crosses both storage and attachment depth. An ordinary
+// writer must occlude the next ordered layer, while a read-only overlay
+// must preserve both planes even if it is nearer than that layer.
+void interlock_map_span_pixels() {
+    if(!g_gpu.map_interlock_mrt || !g_gpu.unlit_coverage_interlock ||
+       !g_gpu.pc_dual_source || !g_gpu.world_indirect)return;
+    const auto run=[](unsigned program) {
+        initialize(PSMCT24,width,height,PSMZ16);
+        const auto before=opaque_repeat_attachment_draws;
+        const auto ordered=interlock_coverage_draws;
+        for(unsigned i=0;i<4;++i) {
+            Layer layer;
+            const bool coverage=i==0 || i==3;
+            layer.z=std::array{100.f,180.f,250.f,150.f}[i];
+            layer.zwrite=i!=2;
+            if(i==1)layer.w*=.5f;
+            if(coverage) {
+                layer.blend=Blend::over;layer.alpha_test=true;layer.alpha_fail=1;
+            }
+            auto item=recipe(layer,PSMCT24,0x71a0+i,PSMZ16);
+            item.source.program=fixture_model(program);
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+            for(auto &v:mesh->vertices)
+                v.extra={float(80+8*i),64,33,coverage && v.uv[1]==0.f ? 32.f : 96.f};
+            item.source.geometry=mesh;
+            queue(item);
+        }
+        measure_world=true;
+        const auto enc=encode();
+        measure_world=false;
+        if(program==6) {
+            need(interlock_coverage_draws==ordered+2,"ordered layers bracket native map surfaces");
+            need(opaque_repeat_attachment_draws[3]>before[3] && opaque_repeat_attachment_draws[0]>before[0],
+                 "native map writer and read-only overlay keep paired depth");
+            need(!SC.target().gen->depth_owner->integer_pending(),"no stale raw Z after the ordered span");
+        }
+        return read_exact_planes(enc,*SC.target().gen);
+    };
+    const auto reference=run(8),actual=run(6);
+    need(same_planes(reference,actual),"interleaved map materials preserve RGBA8 and both depth planes");
+    need(std::ranges::count(actual.exact,180u)>0 && std::ranges::count(actual.exact,150u)>0 &&
+         std::ranges::count(actual.exact,250u)==0,"foreground occludes, overlay preserves depth");
+}
+
 void disjoint_model_coverage_pixels() {
     constexpr std::array<float,9> positions{5,5,14,24,34,44,54,24,24};
     const auto run=[&](unsigned format,bool joined,unsigned depth_format,unsigned compare=3) {
@@ -4340,6 +4384,7 @@ void pixels() {
     point_mask_pixels();
     overlapping_coverage_pixels();
     disjoint_model_coverage_pixels();
+    interlock_map_span_pixels();
     additive_depth_only_rejection();
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
