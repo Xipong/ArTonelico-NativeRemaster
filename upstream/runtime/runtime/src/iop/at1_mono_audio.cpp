@@ -272,6 +272,11 @@ using iop::native_adx::Decoder;
 using iop::native_music::LosslessMusicCatalog;
 enum class MusicSource : std::uint8_t { selecting, original, lossless };
 
+// Published lossless catalogs have mutable file cursors and an LRU of open
+// readers. Only worker-side catalog operations need serialization; original
+// ADX I/O and decoding must not own that lock.
+std::mutex music_catalog_mutex;
+
 struct MusicStream {
     struct Chunk {
         std::atomic<bool> ready{false};
@@ -336,7 +341,12 @@ private:
         if (!h.has_loop && produced > h.samples) throw std::runtime_error("invalid music cue position");
         decoder_.set_looping(h.has_loop);
         if (replacement) {
-            const auto description = replacement->describe({0, member->member});
+            std::optional<iop::native_music::TrackDescription> description;
+            {
+                std::lock_guard lock(music_catalog_mutex);
+                if (canceled_.load(std::memory_order_acquire)) return;
+                description = replacement->describe({0, member->member});
+            }
             const bool compatible = description && description->frame_count == h.samples &&
                 ((!h.has_loop && !description->loop) ||
                  (h.has_loop && description->loop && description->loop->begin == h.loop_start &&
@@ -376,6 +386,8 @@ private:
             if (!count) return 0;
             bool read = false;
             try {
+                std::lock_guard lock(music_catalog_mutex);
+                if (canceled_.load(std::memory_order_acquire)) return 0;
                 read = replacement->read_interleaved({0, member->member}, produced, out.first(count * 2));
             } catch (const std::exception &) {
                 // The selected file can disappear or become unreadable.
@@ -522,10 +534,18 @@ private:
     std::array<std::jthread, slot_count> threads_;
 };
 
-// The two stereo slots share the serialized lossless catalog. Mono archive
-// reads and speculative prefixes have no ownership of its PCM refill lane.
+// Each stereo slot owns its serial worker. A live or canceled stream may
+// finish admitted I/O without holding the other slot's startup/refill lane.
+// Lossless catalog access remains serialized inside MusicStream.
 using PrefixLoader = Loader<WarmMember, 1>;
-using MusicLoader = Loader<MusicStream, slot_count>;
+class MusicLoader {
+public:
+    void set(unsigned slot, std::shared_ptr<MusicStream> request) {
+        lanes_[slot].set(0, std::move(request));
+    }
+private:
+    std::array<Loader<MusicStream, 1>, slot_count> lanes_;
+};
 std::unique_ptr<VoiceReaders> voice_loader;
 std::unique_ptr<PrefixLoader> prefix_loader;
 std::unique_ptr<MusicLoader> music_loader;
