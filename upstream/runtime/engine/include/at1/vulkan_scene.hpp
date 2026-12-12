@@ -40,10 +40,11 @@ inline constexpr std::size_t sprite_uniform_bytes =
 static_assert(sprite_uniform_bytes==13*16);
 
 struct SpriteParameters {
-    // The descriptor owns the page, including after the producer rolls over.
-    At1VkDescriptorSet group{};
+    // One descriptor and control block per page. The descriptor retains
+    // the buffer after the producer rolls over to a new page.
+    std::shared_ptr<At1VkDescriptorSetImpl> group;
     std::uint32_t offset{};
-    ~SpriteParameters();
+    explicit operator bool() const noexcept { return bool(group); }
 };
 
 struct Draw {
@@ -54,7 +55,7 @@ struct Draw {
     // Supplied by the ordered owner when the coverage paint uses a snapshot.
     // A pass with local_color reads its live attachment directly.
     At1VkDescriptorSet backdrop{};
-    std::shared_ptr<const SpriteParameters> sprite{};
+    SpriteParameters sprite{};
     std::uint32_t sprite_index=UINT32_MAX; // provisional plan index, resolved before publication
     std::uint32_t instances{}; // procedural source strips; zero denotes one ordinary instance
 };
@@ -112,7 +113,7 @@ private:
     };
     struct DrawSubstitutions {
         At1VkDescriptorSet source_material{},sampled_material{};
-        std::span<const std::shared_ptr<const SpriteParameters>> sprites;
+        std::span<const SpriteParameters> sprites;
     };
     struct RecordingView {
         Streams streams;

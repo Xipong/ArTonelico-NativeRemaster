@@ -525,7 +525,7 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
         recording.sampled_time_ns_=game_time_ns;
         recording.sampled_resources_=selected;
     }
-    const std::span<const std::shared_ptr<const SpriteParameters>> sprites=prepared;
+    const std::span<const SpriteParameters> sprites=prepared;
     const Painter::DrawSubstitutions substitutions{scene_material ? paint->scene_sample_ : nullptr,scene_material,sprites};
     const Painter::RecordingView view{
         {.vertices=paint->vertices_,.vertex_offset=paint->vertex_offset_},paint->vertex_count_,paint->passes_,

@@ -150,8 +150,6 @@ SceneRenderer::SceneRenderer(At1VkDevice device) noexcept : device_(device) {
 SceneRenderer::~SceneRenderer() {
     for (auto &entry:vertex_cache) if (entry.buffer) at1VkBufferRelease(entry.buffer);
     if (vertex_page) at1VkBufferRelease(vertex_page);
-    if(sprite_page_)at1VkBufferRelease(sprite_page_);
-    if(sprite_group_)at1VkDescriptorSetRelease(sprite_group_);
 }
 
 SceneRenderer::SpriteBatch::SpriteBatch(SceneRenderer &owner,const MaterialPipeline &materials)
@@ -159,13 +157,9 @@ SceneRenderer::SpriteBatch::SpriteBatch(SceneRenderer &owner,const MaterialPipel
 
 SceneRenderer::SpriteBatch::~SpriteBatch() { flush(); }
 
-std::shared_ptr<const SpriteParameters> SceneRenderer::SpriteBatch::prepare(const EffectPlan::Sprite &source,bool sampled) {
-    return owner_.sprite(materials_,source,sampled,*this);
-}
-
 void SceneRenderer::SpriteBatch::write(std::uint32_t offset,const SpriteState &state) {
     if (!bytes_) first_=offset;
-    auto *mapped=static_cast<std::byte *>(at1VkBufferHostPointer(owner_.sprite_page_));
+    auto *mapped=owner_.sprite_mapping_;
     constexpr auto prefix=offsetof(SpriteState,model);
     const auto *source=reinterpret_cast<const std::byte *>(&state);
     std::memcpy(mapped+offset,source,prefix);
@@ -175,15 +169,18 @@ void SceneRenderer::SpriteBatch::write(std::uint32_t offset,const SpriteState &s
 
 void SceneRenderer::SpriteBatch::flush() {
     if (!bytes_) return;
-    at1VkBufferFlush(owner_.sprite_page_,first_,bytes_);
+    at1VkBufferFlush(owner_.sprite_page_.get(),first_,bytes_);
     bytes_=0;
 }
 
-std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipeline &materials,
-        const EffectPlan::Sprite &source,bool sampled,SpriteBatch &batch) {
-    if(source.lifetime && source.lifetime!=sprite_epoch_) { sprites_.clear();sprite_epoch_=source.lifetime; }
+SpriteParameters SceneRenderer::SpriteBatch::prepare(const EffectPlan::Sprite &source,bool sampled) {
+    auto &sprites=owner_.sprites_;
+    if(source.lifetime && source.lifetime!=owner_.sprite_epoch_) {
+        sprites.clear();
+        owner_.sprite_epoch_=source.lifetime;
+    }
     const SpriteKey key{source.owner,source.author,source.part};
-    if(const auto it=sprites_.find(key);it!=sprites_.end() && it->second.lifetime==source.lifetime &&
+    if(const auto it=sprites.find(key);it!=sprites.end() && it->second.lifetime==source.lifetime &&
        it->second.incarnation==source.incarnation &&
        it->second.authored_clip==source.authored_clip && it->second.state==source.state)return it->second.parameters;
     auto state=source.state;
@@ -206,25 +203,27 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
     }
     // Each state occupies one immutable aligned range. Old recordings retain
     // the exact lease; advancing animation never overwrites an in-flight pose.
-    if(!sprite_page_ || sprite_tail_>sprite_page_bytes-sprite_stride_) {
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;desc.size=sprite_page_bytes;
-        desc.usage=At1VkBufferUsage_Uniform;desc.memory=At1VkMemory_Upload;
-        const auto page=at1VkDeviceCreateBuffer(device_,&desc);if(!page)return {};
-        const auto group=materials.create_sprite(page);
-        if(!group){at1VkBufferRelease(page);return {};}
-        batch.flush();
-        if(sprite_page_)at1VkBufferRelease(sprite_page_);
-        if(sprite_group_)at1VkDescriptorSetRelease(sprite_group_);
-        sprite_page_=page;sprite_group_=group;sprite_tail_=0;
+    if(!owner_.sprite_page_ || owner_.sprite_tail_>sprite_page_bytes-owner_.sprite_stride_) {
+        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        desc.size=sprite_page_bytes;
+        desc.usage=At1VkBufferUsage_Uniform;
+        desc.memory=At1VkMemory_Upload;
+        decltype(owner_.sprite_page_) page(at1VkDeviceCreateBuffer(owner_.device_,&desc),at1VkBufferRelease);
+        if(!page)return {};
+        const auto group=materials_.create_sprite(page.get());
+        if(!group)return {};
+        flush();
+        owner_.sprite_group_.reset(group,at1VkDescriptorSetRelease);
+        owner_.sprite_page_=std::move(page);
+        owner_.sprite_mapping_=static_cast<std::byte *>(at1VkBufferHostPointer(owner_.sprite_page_.get()));
+        owner_.sprite_tail_=0;
     }
-    auto lease=std::make_shared<SpriteParameters>();
-    lease->group=sprite_group_;at1VkDescriptorSetAddRef(sprite_group_);
-    lease->offset=sprite_tail_;
-    batch.write(lease->offset,state);
-    sprite_tail_+=sprite_stride_;
+    SpriteParameters lease{owner_.sprite_group_,owner_.sprite_tail_};
+    write(lease.offset,state);
+    owner_.sprite_tail_+=owner_.sprite_stride_;
     // A visual sample owns its transient parameters. Preserve the source
     // state's lease so an unchanged next original frame stays zero-write.
-    if(!sampled)sprites_[key]={source.state,source.lifetime,source.authored_clip,lease,source.incarnation};
+    if(!sampled)sprites[key]={source.state,source.lifetime,source.authored_clip,lease,source.incarnation};
     return lease;
 }
 
@@ -235,18 +234,6 @@ bool SceneRenderer::prepare_instances(EffectPlan &plan,const MaterialPipeline &m
         draw.sprite=upload.prepare(plan.sprites[draw.sprite_index]);
         if(!draw.sprite)return false;
     }
-    return true;
-}
-
-bool SceneRenderer::cacheable(const std::vector<Vertex> &vertices) noexcept {
-    // Fully clipped passes can leave a tiny live range in a much larger
-    // compiler allocation. Bound the allocation we retain, not just size.
-    return !vertices.empty() && vertices.capacity()<=vertex_cache_entry_bytes/sizeof(Vertex);
-}
-
-bool SceneRenderer::probe_vertices(const std::vector<Vertex> &vertices) noexcept {
-    if (!cacheable(vertices)) return false;
-    if (vertex_skip) { --vertex_skip; return false; }
     return true;
 }
 
@@ -302,54 +289,51 @@ void SceneRenderer::remember(std::vector<Vertex> &vertices,std::size_t hash,At1V
     if (vertex_misses==vertex_cache_slots) vertex_skip=31;
 }
 
-At1VkBuffer SceneRenderer::stream(std::span<const Vertex> vertices, std::uint64_t max_buffer_size,
-                                 std::uint64_t &offset) {
-    const auto size=vertices.size_bytes();
-    if (size>small_recording_bytes || max_buffer_size<vertex_page_bytes) return {};
-    auto next_offset=(vertex_tail+upload_alignment_-1)&~(upload_alignment_-1);
-    if (!vertex_page || size>vertex_page_bytes-next_offset) {
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-        desc.size=vertex_page_bytes;
-        desc.usage=At1VkBufferUsage_Vertex;desc.memory=At1VkMemory_Upload;
-        const auto next=at1VkDeviceCreateBuffer(device_,&desc);
-        if (!next) return {};
-        if (vertex_page) at1VkBufferRelease(vertex_page);
-        vertex_page=next;
-        next_offset=0;
-    }
-    // Only the prepare owner appends. Earlier ranges are immutable even
-    // after their Recordings die: an encoder/submission may still read
-    // them. Never rewind or destroy a page; release our reference when
-    // full, and let recordings and command buffers retain their exact buffer.
-    // Atom-aligned ranges isolate cache flushes from previous GPU readers.
-    offset=next_offset;
-    vertex_tail=offset+size;
-    auto *mapped=static_cast<std::byte *>(at1VkBufferHostPointer(vertex_page));
-    std::memcpy(mapped+offset,vertices.data(),size);
-    at1VkBufferFlush(vertex_page,offset,size);
-    at1VkBufferAddRef(vertex_page);
-    return vertex_page;
-}
-
 At1VkBuffer SceneRenderer::upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
                                  std::uint64_t &offset) {
-    offset=0;
-    const bool probe=probe_vertices(vertices);
+    // Fully clipped passes can leave a tiny live range in a much larger
+    // compiler allocation. Bound the allocation we retain, not just size.
+    const bool cacheable=!vertices.empty() && vertices.capacity()<=vertex_cache_entry_bytes/sizeof(Vertex);
+    const bool probe=cacheable && !vertex_skip;
     std::size_t hash{};
-    auto buffer=probe ? reuse(vertices,hash,offset) : nullptr;
-    const bool reused=buffer;
-    if (!reused) buffer=stream(vertices,max_buffer_size,offset);
-    if (!buffer) {
+    if (probe) {
+        if (const auto cached=reuse(vertices,hash,offset)) return cached;
+    } else if (cacheable) --vertex_skip;
+
+    const auto size=vertices.size()*sizeof(Vertex);
+    const auto allocate=[&](std::uint64_t capacity) {
         auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-        desc.size=vertices.size()*sizeof(Vertex);
+        desc.size=capacity;
         desc.usage=At1VkBufferUsage_Vertex;
         desc.memory=At1VkMemory_Upload;
-        buffer=at1VkDeviceCreateBuffer(device_,&desc);
-        if (!buffer) return {};
-        std::memcpy(at1VkBufferHostPointer(buffer),vertices.data(),desc.size);
-        at1VkBufferFlush(buffer,0,desc.size);
+        return at1VkDeviceCreateBuffer(device_,&desc);
+    };
+    At1VkBuffer buffer{};
+    offset=0;
+    if (size<=small_recording_bytes && max_buffer_size>=vertex_page_bytes) {
+        // Append only. Atom alignment isolates flushes from in-flight readers.
+        // Fall back to an exact allocation if the new page cannot be reserved.
+        auto start=(vertex_tail+upload_alignment_-1)&~(upload_alignment_-1);
+        if (!vertex_page || start>vertex_page_bytes-size) {
+            if (const auto page=allocate(vertex_page_bytes)) {
+                if (vertex_page) at1VkBufferRelease(vertex_page);
+                vertex_page=page;
+                start=0;
+            }
+        }
+        if (vertex_page && start<=vertex_page_bytes-size) {
+            buffer=vertex_page;
+            at1VkBufferAddRef(buffer);
+            offset=start;
+            vertex_tail=start+size;
+        }
     }
-    if (probe && !reused) remember(vertices,hash,buffer,offset);
+    if (!buffer) buffer=allocate(size);
+    if (!buffer) return {};
+    auto *mapped=static_cast<std::byte *>(at1VkBufferHostPointer(buffer));
+    std::memcpy(mapped+offset,vertices.data(),size);
+    at1VkBufferFlush(buffer,offset,size);
+    if (probe) remember(vertices,hash,buffer,offset);
     return buffer;
 }
 

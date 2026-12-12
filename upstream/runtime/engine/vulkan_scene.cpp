@@ -44,9 +44,6 @@ bool finite_atlas(const Vertex &v) noexcept {
 
 } // namespace
 
-SpriteParameters::~SpriteParameters() {
-    if(group)at1VkDescriptorSetRelease(group);
-}
 Painter::~Painter() = default;
 
 void Painter::reset() { materials_.reset(); }
@@ -103,7 +100,7 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
         for (const auto &draw:entry.draws) {
             const bool resident=bool(draw.sprite);
             has_draws|=!resident;
-            if(resident && (!draw.sprite->group || draw.first || draw.count!=6))return false;
+            if(resident && (draw.first || draw.count!=6))return false;
             if (!draw.material || !draw.count || draw.count%3 || (!resident && (draw.first>vertex_count ||
                 draw.count>vertex_count-draw.first)) || draw.paint>=Paint::count ||
                 !draw.policy.valid() ||
@@ -217,12 +214,12 @@ void Painter::record_draws(vulkan_draw_calls::Commands &commands,const Recording
     // A streaming page alone is not identity: its immutable ranges differ.
     for (std::size_t i=0;i<ordered_draws.size();++i) {
         const auto &draw=ordered_draws[i];
-        const auto *sprite=draw.sprite.get();
-        if (sprite && substitutions && draw.sprite_index<substitutions->sprites.size()) {
-            if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=sample.get();
+        const auto *sprite=&draw.sprite;
+        if (substitutions && draw.sprite_index<substitutions->sprites.size()) {
+            if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=&sample;
         }
-        const bool resident=sprite!=nullptr;
-        if (resident) commands.binding(2,sprite->group,&sprite->offset);
+        const bool resident=bool(*sprite);
+        if (resident) commands.binding(2,sprite->group.get(),&sprite->offset);
         else commands.vertices(0,view.streams.vertices,view.streams.vertex_offset,
                                std::uint64_t{view.vertex_count}*sizeof(Vertex));
         commands.pipeline(materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr));

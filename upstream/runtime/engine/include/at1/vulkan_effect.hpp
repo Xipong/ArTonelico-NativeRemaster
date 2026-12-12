@@ -49,7 +49,7 @@ public:
         mutable const Resources *snapshot_fallback_source_{};
         mutable std::shared_ptr<const Resources> snapshot_fallback_;
         mutable std::uint64_t sampled_content_key_{};
-        mutable std::vector<std::shared_ptr<const SpriteParameters>> sampled_sprites_;
+        mutable std::vector<SpriteParameters> sampled_sprites_;
     };
     EffectRenderer();
     ~EffectRenderer();
