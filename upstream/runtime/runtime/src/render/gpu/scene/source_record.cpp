@@ -549,7 +549,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             break;
         case LOp::Authored: {
             const auto &work=LV.authored[op.param];
-            if (work.resident && work.motion) {
+            if (work.resident) {
+                if (!work.motion) throw std::logic_error("Resident authored work has no motion group");
                 auto &surface=*op.g;
                 surface.requires_visual_scene=true;
                 if (!surface.motion) {
@@ -567,36 +568,22 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             resolve_depth(op.g);
             resolve(op.g);
             const auto record=work.record;
-            using Recording=::at1::vulkan_scene::EffectRenderer::Recording;
-            static_assert(kSceneAuthoredLimit<=::at1::vulkan_scene::EffectRenderer::max_recordings);
             std::array<const void *,kSceneAuthoredLimit> callbacks;
-            std::array<const Recording *,kSceneAuthoredLimit> recordings;
-            bool shares_scene_pass=bool(work.resident);
-            const auto collect=[&](const SceneWork::AuthoredWork &entry,std::size_t i) {
-                if (record) callbacks[i]=entry.owned.get();
-                else {
-                    recordings[i]=entry.resident.get();
-                    shares_scene_pass &= entry.resident->shares_scene_pass();
-                }
-            };
-            collect(work,0);
+            callbacks[0]=work.owned.get();
             std::size_t count=1;
             while (count<kSceneAuthoredLimit && LV.cursor<LV.ops.size()) {
                 const auto &next=LV.ops[LV.cursor];
                 if (next.kind!=LOp::Authored || next.after!=op.after || next.g!=op.g) break;
                 if(next.motion_marked && !op.motion_marked)break;
                 const auto &next_work=LV.authored[next.param];
-                if (next_work.record!=record) break;
+                if (next_work.resident || next_work.record!=record) break;
                 authored_depth|=next.surface_layout.depth;
-                collect(next_work,count++);
+                callbacks[count++]=next_work.owned.get();
                 ++LV.cursor;
             }
             auto &owner=*op.g->depth_owner;
             const SceneAuthoredDepth depth(owner,op.g->depth,unsigned(op.g->w),unsigned(op.g->h),authored_depth);
-            const bool share=shares_scene_pass && (depth.exact_attachment() ||
-                (depth.write==SceneAuthoredDepth::Write::none &&
-                 world_pass.has_pass(enc,op.g->color,owner.integer,op.g->depth)));
-            if (!share) close_world();
+            close_world();
             if (op.motion_marked) motion_prefix_before_draw(enc,op,close_world);
             check_world();
             // Prefix capture above can establish a receipt after the op's
@@ -604,12 +591,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.applied_raster={};
             LV.encoded_work=true;
             depth.before(enc);
-            const auto shared=share ? world_pass.open_effects(enc,op.g->color,owner.integer,op.g->depth,authored_depth) : nullptr;
-            if (share && !shared) throw std::runtime_error("Cannot open shared native scene pass");
-            const auto exact=share ? owner.integer : depth.exact_attachment();
-            if (record) record(enc,std::span(callbacks).first(count));
-            else if (!visual_effect_renderer().record_batch(enc,std::span(recordings).first(count),exact,shared))
-                throw std::runtime_error("Resident authored draw failed");
+            record(enc,std::span(callbacks).first(count));
             depth.after(enc);
             if (trace_copies && depth.write==SceneAuthoredDepth::Write::deferred) {
                 ++depth_calls[0];
