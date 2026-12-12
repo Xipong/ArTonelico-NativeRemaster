@@ -296,7 +296,11 @@ struct LOp {
     std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
     std::uint16_t snapshot_probe = 0;
     At1VkDescriptorSet canvas_group = nullptr;
+    // Single draws stay inline. Only runs own an earlier contiguous prefix.
     std::shared_ptr<WorldInstance> world;
+    std::size_t world_first{};
+    std::uint32_t world_count{};
+    template<class F> void for_each_world(F visit) const;
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const std::vector<std::uint32_t>> rgb24;
@@ -378,6 +382,7 @@ struct SceneWork {
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;
+    std::vector<std::shared_ptr<WorldInstance>> world_draws;
     std::size_t planned_clears{}, device_work_end{};
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
@@ -648,6 +653,11 @@ struct SceneWork {
     std::uint64_t cap_bytes = 768ull << 20;
 };
 extern SceneWork LV;
+template<class F> inline void LOp::for_each_world(F visit) const {
+    if (world_count>1)
+        for (const auto &node:std::span(LV.world_draws).subspan(world_first,world_count-1)) visit(node);
+    visit(world);
+}
 
 extern NativeDepthSync native_depth_sync;
 

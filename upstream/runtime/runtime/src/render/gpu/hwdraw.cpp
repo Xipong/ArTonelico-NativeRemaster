@@ -339,7 +339,7 @@ void scene_submitted() {
     // of a sealed color lease; keep its allocation even if that Gen retires.
     for (auto &bank:std::views::values(native_targets)) recycle_source_snapshot(bank.gen.get());
     for (auto &old:LV.retired) recycle_source_snapshot(old.get());
-    LV.ops.clear();
+    LV.ops.clear();LV.world_draws.clear();
     LV.planned_clears=LV.device_work_end=0;
     LV.authored.clear();
     LV.sealed_colors.clear();
@@ -476,7 +476,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto &op:LV.ops) if (op.kind==LOp::SceneCanvas) {
         release(op.canvas_group,at1VkDescriptorSetRelease);
     }
-    LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
+    LV.ops.clear(); LV.world_draws.clear(); LV.authored.clear(); LV.sealed_colors.clear();
     LV.planned_clears=LV.device_work_end=0;
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();

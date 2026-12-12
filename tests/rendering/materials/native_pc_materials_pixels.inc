@@ -918,6 +918,19 @@ void indirect_sections_pixels(unsigned instances) {
         direct.source.source.camera.view[3][0]=camera;
         queue(direct);expected.push_back(cutout);
     }
+    // The pixel oracle below checks the final planes. Also catch a lost or
+    // duplicated draw hidden by a later opaque layer, including across runs.
+    const auto inspect=[](const auto &op) -> std::size_t {
+        if (!op.world) return 0;
+        if constexpr (requires { op.world_count; }) {
+            need(op.world_count && op.world_count<=32,"bounded World source run");
+            return op.world_count;
+        }
+        return 1; // comparison fixture built against individual source ops
+    };
+    std::size_t draws=0;
+    for(const auto &op:LV.ops)draws+=inspect(op);
+    need(draws==expected.size(),"retain every source layer across command boundaries");
     const auto encoder=encode();
     oracle(read(encoder,SC.target().gen->color,SC.target().gen->depth),expected,PSMCT24,
         "late direct coverage and indirect geometry preserve authored order and depth",3);

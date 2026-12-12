@@ -270,9 +270,10 @@ void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
         }
         case LOp::World: {
             // A CT24 color mask leaves the previously stored alpha intact.
-            const auto &material=*op.world->material;
-            if (material.setup[3]!=1 || (material.look.mask&8u))
-                alpha.reset();
+            if (alpha) op.for_each_world([&](const auto &node) {
+                const auto &material=*node->material;
+                if (material.setup[3]!=1 || (material.look.mask&8u)) alpha.reset();
+            });
             break;
         }
         case LOp::Draw: {
@@ -858,11 +859,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         case LOp::World: {
             auto &g=*op.g;
             g.requires_visual_scene=true;
-            auto &node=*op.world;
-            auto &material=*node.material;
-            if(!material.native_image && !material.replacement && source_needs_decode(material.setup.data())) {
-                throw std::runtime_error("World material has no owned image");
-            }
             motion_prefix_before_draw(enc,op);
             ensure_motion(enc,op);
             if (!motion_write(op,op.surface_layout.depth) || !g.motion)
@@ -870,13 +866,22 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             motion_mark_written(op);
             auto &frame=*g.motion;
             frame.authored_depth_actions=true;
-            frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));frame.actions_changed();
-            for (const auto &state:{node.source.object.visual,node.source.object.placement_visual}) {
-                if(!state)continue;
-                frame.source_time_ns=std::max(frame.source_time_ns,state->time.time_ns);
-                visual_state::remember_camera(frame.camera_sources,*state);
-            }
-            frame.source_time_ns=std::max(frame.source_time_ns,node.source.object.source.camera.time.time_ns);
+            frame.actions_changed();
+            op.for_each_world([&](const auto &node) {
+                const auto &material=*node->material;
+                if(!material.native_image && !material.replacement && source_needs_decode(material.setup.data()))
+                    throw std::runtime_error("World material has no owned image");
+                frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(node));
+                const auto &object=node->source.object;
+                const auto remember=[&](const auto &state) {
+                    if(!state)return;
+                    frame.source_time_ns=std::max(frame.source_time_ns,state->time.time_ns);
+                    visual_state::remember_camera(frame.camera_sources,*state);
+                };
+                remember(object.visual);
+                remember(object.placement_visual);
+                frame.source_time_ns=std::max(frame.source_time_ns,object.source.camera.time.time_ns);
+            });
             g.defer_visual(g.motion);
             break;
         }

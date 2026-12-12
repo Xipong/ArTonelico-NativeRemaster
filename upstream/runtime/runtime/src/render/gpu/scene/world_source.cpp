@@ -966,17 +966,13 @@ void scene_world_draw(SceneWorldDraw draw) {
     parameters.scissor_chart=chart;
     parameters.scissor=scissor;
     instance->scissor=scissor;
-    auto &op=push_op(LOp::World,SC.target().gen.get());
-    op.world=instance;
-    op.surface_layout.color=access.color; op.surface_layout.depth=access.depth;
+    auto &target_gen=*SC.target().gen;
+    append_world(target_gen,authored_scene::layout.load(std::memory_order_acquire),instance);
     publish_depth_write(access.depth);
-    if (access.color) pointer_color_write(*op.g,object.frame);
-    op.motion_marked=op.motion_owner_written=true;
-    op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
-    op.g->last_motion_op=LV.ops.size();
+    if (access.color) pointer_color_write(target_gen,object.frame);
     if (access.color && (object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
         object.source.version==scene_source::qmap_version)
-        op.g->encounter_field=object.source.camera.generation;
+        target_gen.encounter_field=object.source.camera.generation;
     instance->source=std::move(draw);
     SC.target().triangles+=mesh->count/3;
 }

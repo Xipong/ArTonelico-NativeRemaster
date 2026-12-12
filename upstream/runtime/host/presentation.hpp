@@ -73,20 +73,29 @@ struct Snapshot {
 // consumer is close to the producer; still offer periodic display progress.
 class SourceCatchup {
 public:
-    bool allow_visual(std::uint64_t pending, bool exact_or_interactive,
+    bool allow_visual(std::uint64_t pending, std::uint64_t consumed, bool exact_or_interactive,
                       std::optional<Clock::time_point> now = std::nullopt) {
         peak_pending_ = std::max(peak_pending_, pending);
-        if (exact_or_interactive || pending <= 1) active_ = false;
-        else if (pending >= 3 && !active_) {
-            active_ = true;
-            ++episodes_;
-        }
-        const bool allow = !active_ || !have_admitted_ ||
-            (now ? *now : Clock::now()) - last_admitted_ >= std::chrono::milliseconds(50);
-        if (!allow) ++deferred_turns_;
-        return allow;
+        const bool recovery = !exact_or_interactive && pending >= 2;
+        if (recovery && !active_) ++episodes_;
+        active_ = recovery;
+        if (exact_or_interactive || !pending || !have_admitted_) return true;
+
+        // A completed source is already waiting. Do not start another
+        // expensive sample of the same endpoint ahead of its successor.
+        // Count popped seals, including multiple seals within one slice.
+        const auto advanced = consumed - last_consumed_;
+        if (advanced >= 2 && !active_) return true;
+        // Give the last waiting seal priority for at most two source
+        // intervals. Keep the existing longer escape for deeper queues.
+        // A stuck source (e.g. waiting for an upload) cannot starve display.
+        const auto limit = std::chrono::milliseconds(active_ ? 50 : 33);
+        if ((now ? *now : Clock::now()) - last_admitted_ >= limit) return true;
+        ++deferred_turns_;
+        return false;
     }
-    void admitted(Clock::time_point now = Clock::now()) {
+    void admitted(std::uint64_t consumed, Clock::time_point now = Clock::now()) {
+        last_consumed_ = consumed;
         last_admitted_ = now;
         have_admitted_ = true;
     }
@@ -102,6 +111,7 @@ public:
     std::uint64_t deferred_turns() const { return deferred_turns_; }
 private:
     bool active_{}, have_admitted_{};
+    std::uint64_t last_consumed_{};
     Clock::time_point last_admitted_{};
     std::uint64_t peak_pending_{}, episodes_{}, deferred_turns_{};
 };
