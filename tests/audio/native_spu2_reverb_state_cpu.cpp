@@ -146,9 +146,17 @@ void benchmark() {
 void checkpoint() {
     configure(); fixture::advance(9);
     spu::g_cores[0].statx_settling = 7;
+    auto &voice = spu::g_cores[0].voices[0];
+    const auto current = voice.current;
+    const auto last = voice.block_end[current];
+    // Overwrite a decoded header without advancing the voice. Restoring
+    // must keep its latched end bit, not read the new DMA data early.
+    spu::ram()[voice.block[current]] = last ? 0u : 0x100u;
     const auto bytes = save();
     configure();
     load(bytes);
+    fixture::check(voice.current == current && voice.block_end[current] == last,
+                   "restore preserves the decoded lookahead after SPU RAM changes");
     fixture::check(spu::g_cores[0].statx_settling == 7 && save() == bytes, "SPU2 register and mixer state round trip");
     for (const auto size : {8u + spu::kRamWords * 2u, 8u + spu::kRamWords * 2u + 288u}) {
         bool rejected = false;

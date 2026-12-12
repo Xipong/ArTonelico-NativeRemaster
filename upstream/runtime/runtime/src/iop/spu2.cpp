@@ -47,35 +47,27 @@ using audio::voice_dsp::Envelope;
 using audio::voice_dsp::Phase;
 using enum audio::voice_dsp::Phase;
 
-struct VoiceState {
+struct Voice {
     std::uint16_t voll = 0, volr = 0, pitch = 0, adsr1 = 0, adsr2 = 0;
     Envelope vol[2];
     std::uint32_t ssa = 0, lsax = 0, next = 0, block[2] = {};
-    bool lsax_written = false, key_on = false, end = false;
+    bool lsax_written = false, end = false;
     Phase phase = kOff;
     Envelope env;
     audio::native_adpcm::Samples buffer[2]{};
     audio::native_adpcm::History predictor{};
     std::uint32_t position = 0;
-};
-
-// v64 stores interpolation history separately and reconstructs the flags
-// from SPU RAM. Keep the serialized part of each voice byte-compatible.
-static_assert(sizeof(VoiceState) == 188 && offsetof(VoiceState, position) == 184);
-struct Voice : VoiceState {
     std::int16_t history[3]{};
     bool block_end[2]{};
     unsigned current{};
 
     void state(ps2::state::Stream &s) {
-        // Keep lookahead in playback order on disk. Only checkpointing
-        // needs to reorder samples, never the mixer.
-        if (s.loading()) current = 0;
-        if (!current) return s.pod(static_cast<VoiceState &>(*this));
-        VoiceState ordered = *this;
-        std::swap(ordered.block[0], ordered.block[1]);
-        std::swap(ordered.buffer[0], ordered.buffer[1]);
-        s.pod(ordered);
+        s.fields(voll, volr, pitch, adsr1, adsr2, vol, ssa, lsax, next, block);
+        s.fields(lsax_written, end, phase, env, buffer, predictor, position, history);
+        // DMA may already have overwritten the headers of both decoded blocks.
+        s.fields(block_end[0], block_end[1], current);
+        if (current > 1 || position >= audio::native_adpcm::block_samples * 4096)
+            throw std::runtime_error("invalid SPU2 voice position");
     }
 };
 
@@ -157,7 +149,6 @@ void decode_block(Voice &v, unsigned half) {
 }
 
 void key_on(Voice &v) {
-    v.key_on = false;
     v.lsax_written = false;
     v.end = false;
     v.next = v.ssa;
@@ -259,7 +250,6 @@ void run_noise(Core &k, std::int16_t *out) {
 }
 
 void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2], std::int16_t *raw, const std::int16_t *noise) {
-    if (v.key_on) key_on(v);
     const std::uint32_t bit = 1u << voice;
     const std::uint32_t step = std::min<std::uint32_t>(v.pitch, 0x3FFFu);
     const bool sweep_l = v.voll & 0x8000u, sweep_r = v.volr & 0x8000u;
@@ -741,7 +731,7 @@ void write_voice(Core &k, std::uint32_t off, std::uint32_t value) {
     }
 }
 
-// PS2_TRACE_KON: key on/off events and the reads that see a voice's state before its key on took effect
+// PS2_TRACE_KON records voice state just before each key change.
 bool trace_kon() {
     static const bool on = std::getenv("PS2_TRACE_KON") != nullptr;
     return on;
@@ -755,12 +745,9 @@ void key(Core &k, std::uint32_t mask, bool on) {
         if (!(mask & (1u << i))) continue;
         Voice &v = k.voices[i];
         if (trace_kon())
-            std::fprintf(stderr, "[kon] %.4f s core %d voice %d %s (pending %d phase %d env %d end %d ssa 0x%05X)\n", trace_time(), static_cast<int>(&k - g_cores), i,
-                         on ? "on" : "off", v.key_on ? 1 : 0, static_cast<int>(v.phase), v.env.level, v.end ? 1 : 0, v.ssa);
-        if (on) {
-            v.key_on = true;
-            key_on(v);
-        } else if (v.key_on) v.key_on = false;
+            std::fprintf(stderr, "[kon] %.4f s core %d voice %d %s (phase %d env %d end %d ssa 0x%05X)\n", trace_time(), static_cast<int>(&k - g_cores), i,
+                         on ? "on" : "off", static_cast<int>(v.phase), v.env.level, v.end ? 1 : 0, v.ssa);
+        if (on) key_on(v);
         else if (v.phase != kOff) v.phase = kRelease;
         if (v.phase != kOff) k.active_voices |= 1u << i;
         else k.active_voices &= ~(1u << i);
@@ -769,8 +756,6 @@ void key(Core &k, std::uint32_t mask, bool on) {
 
 std::uint32_t read_core(int core, std::uint32_t off) {
     Core &k = g_cores[core];
-    if (trace_kon() && off < 0x180u && (off & 0xFu) == 0xA && k.voices[off >> 4].key_on)
-        std::fprintf(stderr, "[kon] %.4f s core %d voice %u: ENVX read (%d) while its key on waits\n", trace_time(), core, off >> 4, k.voices[off >> 4].env.level);
     if (off < 0x180u || (off >= 0x1C0u && off < 0x2E0u)) return read_voice(k, off);
     switch (off) {
     case 0x19A: return k.attr;
@@ -784,10 +769,6 @@ std::uint32_t read_core(int core, std::uint32_t off) {
         std::uint32_t endx = 0;
         for (int i = 0; i < 24; ++i)
             if (k.voices[i].end) endx |= 1u << i;
-        if (trace_kon())
-            for (int i = 0; i < 24; ++i)
-                if (k.voices[i].key_on && k.voices[i].end)
-                    std::fprintf(stderr, "[kon] %.4f s core %d voice %d: ENDX read says ended while its key on waits\n", trace_time(), core, i);
         return off == 0x340 ? endx & 0xFFFFu : endx >> 16;
     }
     case 0x344:
@@ -1113,8 +1094,6 @@ void state(ps2::state::Stream &s) {
     }
     s.tag("spu2");
     s.bytes(g_ram.data(), kRamWords * sizeof(std::uint16_t));
-    for (Core &k : g_cores)
-        for (Voice &v : k.voices) s.pod(v.history);
     s.pod(g_reverb_history);
     for (Core &k : g_cores) {
         if (s.loading()) k.active_voices = 0;
@@ -1122,8 +1101,7 @@ void state(ps2::state::Stream &s) {
             Voice &v = k.voices[index];
             v.state(s);
             if (!s.loading()) continue;
-            if (v.key_on || v.phase != kOff) k.active_voices |= 1u << index;
-            for (int i = 0; i < 2; ++i) v.block_end[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
+            if (v.phase != kOff) k.active_voices |= 1u << index;
         }
         s.fields(k.attr, k.admas, k.irqa, k.tsa, k.statx_settling);
         s.fields(k.mvol, k.bvol, k.avol, k.evol, k.irq);
