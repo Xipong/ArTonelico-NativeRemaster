@@ -5,7 +5,7 @@ namespace ps2::renderer::gpu::hw {
 namespace live {
 namespace local {
 
-bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
+static bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
         const OwnedScene &tape,scene_snapshot_batch::Rect box) {
     // Optional Interlock compilation can fail after layout preparation. The
     // ordinary snapshot recorder remains available without Field scratch.
@@ -107,7 +107,10 @@ OwnedScene::Buffer upload_scene_range(At1VkDevice device,std::span<const std::by
     return buffer;
 }
 
-void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
+// Retired owners keep their old insertion ordinal in the new composition.
+// Equal ordinals insert before earlier entries at the same position. Merge
+// in source order so replacing a room never shifts the live tape per owner.
+static void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
         std::vector<std::pair<std::size_t,OwnedScene::Action>> &retired) {
     if(retired.empty())return;
     if(retired.size()==1) {
@@ -311,7 +314,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     insert_retired_actions(actions,retiring);
 }
 
-std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
+static std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
     const auto &run=draw.run;
     if (!(run.look.ct24_sprite || run.look.ct24_depth_sprite) || run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
     const auto *v=scene.raster_vertices().data()+run.first_vertex;
@@ -360,7 +363,10 @@ bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a
     return (first|second)==15 && (edge==0b1001 || edge==0b0110);
 }
 
-void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_batch::Rect> bounds) {
+// Between observations, later full-color writes at greater Z cover all the
+// samples admitted by an earlier write with the same geometry. Keep the
+// last depth writer as well when the last color writer has Z masked.
+static void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_batch::Rect> bounds) {
     const OwnedScene::Draw *next=nullptr;
     bool later_writes_depth=false;
     std::optional<ScreenSpriteRect> opaque;
@@ -410,7 +416,10 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
     }
 }
 
-bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
+// Both retail opening materials write RGB black and positive zero Z. The
+// source-over form has unit weight. CT24 preserves destination alpha even
+// when it varies per sample. On a fresh black clear coverage is immaterial.
+static bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
                            std::span<const std::uint32_t,kHwSetup> setup) {
     const auto &look=draw.run.look;
     const bool opaque=setup[0]==0x0a00u && setup[7]==0x100u;
@@ -424,7 +433,9 @@ bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const Vtx> ver
     });
 }
 
-std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
+// Check the emitted CT24 rectangle: its projection must cover the actual
+// drawable, and its RGB must be independent of the preserved alpha and Z.
+static std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
         std::span<const Vtx> vertices,std::span<const std::uint32_t,kHwSetup> setup,
         unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) {
     const auto &run=draw.run;
@@ -841,6 +852,9 @@ void OwnedScene::prepare_source() const {
     publish(std::move(candidate));
 }
 
+// A fixed selection owns its action roster and paint receipt. Its published
+// Geometry already contains the exact raster vertices, setup words and
+// topology. The admission writer alone needs another mutable copy of them.
 void OwnedScene::capture_fixed(const OwnedScene &source) {
     device=source.device;
     continuity=source.continuity; layout_generation=source.layout_generation; picture=source.picture;

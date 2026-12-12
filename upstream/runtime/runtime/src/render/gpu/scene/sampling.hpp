@@ -129,11 +129,6 @@ struct OwnedScene::Execution final : ::at1::vulkan_scene::VisualScene::Sample {
         const ::at1::vulkan_scene::VisualTarget &) const override;
 };
 
-// A new EE publication may acquire a fresh instance for the same rigid draw
-// while its preceding image is in flight. Compare the retained raster inputs
-// separately from the local pose and camera sampled at presentation time.
-bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b);
-
 bool same_raster_state(const OwnedScene::Draw &left,const OwnedScene::Draw &right);
 
 inline bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {

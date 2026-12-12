@@ -30,7 +30,7 @@ void scene_party_record(const ScenePartyPart &part, const PartyPiece *piece) {
     }
 }
 
-LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
+static LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
                       std::uint32_t height) {
     auto *target = writable_scene(&original,SceneForkReason::canvas);
     if (!target) return nullptr;
@@ -52,7 +52,10 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     return &op;
 }
 
-std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch,const OutlineCapture *outline,bool &reuse) {
+// Source recording and its later samples share these short-lived texture
+// leases. A recycled tile's preceding encoders have all been handed off to
+// the same queue before the new capture can overwrite its contents.
+static std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch,const OutlineCapture *outline,bool &reuse) {
     auto &pool=LV.canvas_storage;
     if (pool.epoch!=epoch) {
         pool.slots.clear();
@@ -223,7 +226,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         const auto left = std::max(x,target.left), right = std::min(x+source_width,target.right+1);
         if (left>=right) return std::pair{0u,0u};
         const auto project = [&](std::uint32_t at) { return scene_project_x(float(at),logical_w,scale); };
-        const auto edge = [&](std::uint32_t at) { return scene_projected_edge(project(at),physical_w,logical_w); };
+        const auto edge = [&](std::uint32_t at) { return projected_sample_start(project(at),physical_w,logical_w); };
         const auto floor_sample = std::uint32_t(std::max(0.0,std::floor(double(project(x))*physical_w/logical_w)));
         const auto ceil_sample = std::uint32_t(std::min(double(physical_w),std::ceil(double(project(x+source_width))*physical_w/logical_w)));
         return std::pair{std::max(floor_sample,edge(target.left)),std::min(ceil_sample,edge(target.right+1))};
@@ -315,7 +318,7 @@ void scene_finish_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
     for (auto &bank:std::views::values(native_targets)) bind(bank.gen.get());
 }
 
-void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<ScenePartyParam> params) {
+static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::span<ScenePartyParam> params) {
     using namespace live;
     struct Clear { PartyRecording &g; ~Clear() { g.discard(); } } clear{g};
     if (!prepare || !g.attachment || g.end<=LV.cursor || g.end>LV.ops.size()) return;

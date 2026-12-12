@@ -228,7 +228,10 @@ bool OwnedScene::WorldSamples::matches(const Entry &entry,const SampledWorld &sa
     return &local==&sample.pose || equal_raster_bytes(local,sample.pose);
 }
 
-bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
+// A new EE publication may acquire a fresh instance for the same rigid draw
+// while its preceding image is in flight. Compare the retained raster inputs
+// separately from the local pose and camera sampled at presentation time.
+static bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
     const auto &s=a.source, &t=b.source;
     const auto &x=s.object, &y=t.object;
     // Source leases and any explicit decoded view describe the sampled

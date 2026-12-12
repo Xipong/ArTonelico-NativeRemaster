@@ -20,14 +20,16 @@ void scene_refuse(const char *reason) {
     SC.reason = reason;
 }
 
-unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
+static unsigned scene_static_sprite_scale(const std::uint32_t *s,const ScenePrimitive &r,bool replacement,
                                    std::array<std::uint32_t,2> &bounds) {
     if(r.effect || replacement || !(r.provenance&hw::kSceneStaticSprite))return 0;
     return native_sprite_sampling::unit_texel_centers(s,r,bounds) ? 1u :
         native_sprite_sampling::doubled_point_texel_centers(s,r,bounds) ? 2u : 0u;
 }
 
-bool scene_discrete_shape_ok(const std::uint32_t *,const ScenePrimitive &r) {
+// Points and lines cover discrete logical cells. Their texture coordinates,
+// fog and integer depth are carried by those cells into the normal painter.
+static bool scene_discrete_shape_ok(const ScenePrimitive &r) {
     if (r.kind()!=ScenePrimitive::Kind::line) return true;
     const auto &line=r.line();
     const float x0=line.first[0],y0=line.first[1],dx=line.last[0]-x0,dy=line.last[1]-y0;
@@ -80,7 +82,8 @@ bool scene_replacement_payload(const SceneReplacement &replacement) {
     return words==image.blocks.size();
 }
 
-Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t resource) {
+// A textured surface material names its current native owner directly.
+static Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t resource) {
     if(!resource || replacement || !(s[0]&2u) || (s[14]!=0 && s[14]!=1 && s[14]!=2 && s[14]!=0x0au &&
        s[14]!=0x30u && s[14]!=0x31u && s[14]!=0x32u && s[14]!=0x3au)) return nullptr;
     if(!saved_colors.empty())admit_saved_color(resource);
@@ -100,7 +103,7 @@ Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t 
     return nullptr;
 }
 
-bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
+static bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
                                const Gen &source,bool mip_selection,
                                const std::array<std::uint32_t,2> *cells,std::uint32_t *copy_rect) {
     // Convex FST sprite coordinates stay inside this resource at every
@@ -140,7 +143,10 @@ bool scene_surface_only_source(const std::uint32_t *s,const ScenePrimitive &r,
     return true;
 }
 
-bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
+// Bound a sprite's snapshot to its rasterized geometry and scissor. Keep
+// one logical-cell envelope and one physical pixel of slack for GS cell
+// coverage (feedback only) and hardware subpixel rounding.
+static bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
                               const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4], float portrait_dx) {
     for (unsigned axis = 0; axis < 2; ++axis) {
         const double first=r.rectangle().origin[axis],last=first+double(r.rectangle().extent[axis]);
@@ -162,7 +168,7 @@ bool scene_sprite_destination(const ScenePrimitive &r, bool full_surface,
     return true;
 }
 
-bool scene_primitive_destination(const ScenePrimitive &r,bool full_surface,
+static bool scene_primitive_destination(const ScenePrimitive &r,bool full_surface,
                                  const std::uint32_t (&sc)[4],std::uint32_t (&dst)[4]) {
     const auto kind=unsigned(r.kind());
     if (kind==1) return scene_sprite_destination(r,full_surface,sc,dst,0);
@@ -318,11 +324,10 @@ SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept {
     return {color_write,depth,depth || (color_write && depth_test)};
 }
 
-bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
-    return !scene_attachment_writes(s).any();
-}
-
-SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
+// Classify the actual source roster, not the broad physical address range
+// of a target that might be masked. Special typed owners use their separate
+// proof and are not elided by this ordinary-raster rule.
+static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     SceneWrites result;
     if (b.primitives.empty() || b.materials.empty()) return {true,true,true,false};
     std::uint32_t last=~0u;
@@ -341,7 +346,7 @@ SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     return result;
 }
 
-bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
+static bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
                                    const std::uint32_t *s, unsigned color_format) {
     using namespace live;
     constexpr unsigned allowed=32u|512u|2048u; // depth mask/test, color clamp
@@ -366,7 +371,7 @@ bool scene_full_opaque_rect(const live::Gen &g, const ScenePrimitive &r,
         g.logical_w==SC.chart().logical_w && g.logical_h==SC.chart().logical_h && g.color;
 }
 
-bool scene_full_ct32_backdrop(const live::Gen &g,const ScenePrimitive &r,const std::uint32_t *s) {
+static bool scene_full_ct32_backdrop(const live::Gen &g,const ScenePrimitive &r,const std::uint32_t *s) {
     using namespace live;
     // Z32 ALWAYS can also omit the destination snapshot and seed exact Z.
     return s[0]==(512u|2048u) && s[6]==0x30u && SC.target().gen->surface_layout.depth_format==0x30u && SC.target().depth &&
@@ -513,7 +518,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         SC.culprit[3] = s[15]; SC.culprit[4] = s[14]; SC.culprit[5] = b.primitives.size();
         // A proven non-writer needs no texture, depth attachment, pipeline or
         // replacement even when its effective material is supported.
-        if (ordinary && scene_no_attachment_write(s)) continue;
+        if (ordinary && !scene_attachment_writes(s).any()) continue;
         std::array<std::uint32_t,kSetupWords> resolved;
         const bool resolved_alpha=!r.effect && resolve_screen_alpha(r,material.raster,resolved);
         if (resolved_alpha) s=resolved.data();
@@ -532,7 +537,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const auto rgba8=replacement ? std::span<const std::uint32_t>(replacement.descriptor) :
             std::span<const std::uint32_t>{};
         l.scene_rgba8=bool(replacement);
-        if (!scene_discrete_shape_ok(s,r)) return fail("invalid discrete primitive");
+        if (!scene_discrete_shape_ok(r)) return fail("invalid discrete primitive");
         const bool triangle = unsigned(r.kind()) == 0;
         const auto primitive_kind=unsigned(r.kind());
         l.sloped_depth=(s[0]&512u) && (r.effect || s[6]==0x30u || r.depth>s[23] ||

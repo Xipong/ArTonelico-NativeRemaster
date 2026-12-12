@@ -96,7 +96,7 @@ void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
 }
 } // namespace internal
 
-std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
+static std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
         const ::at1::display_resources::RasterBand &band,const std::uint32_t *setup) {
     const auto &raster=*band.raster;
     const auto [width,height]=source_texture_extent(setup);
@@ -121,7 +121,7 @@ std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
     return texture;
 }
 
-bool source_needs_decode(const std::uint32_t *setup,bool replacement) {
+static bool source_needs_decode(const std::uint32_t *setup,bool replacement) {
     if(!(setup[0]&2u) || replacement) return false;
     return !(setup[41]&(8u|4096u|4194304u));
 }
