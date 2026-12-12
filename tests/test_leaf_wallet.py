@@ -13,7 +13,7 @@ from native_compilation_fixture import compilation
 
 def test_shop_and_ordinary_wallet_transactions(raw_aot, tmp_path):
     product = compilation('resource', raw=raw_aot)
-    cpp = '#include "at1_campaign_source.hpp"\n#include "fixtures/ee_slice.hpp"\n'
+    cpp = '#include "at1_leaf_wallet.hpp"\n#include "fixtures/ee_slice.hpp"\n'
     cpp += r"""
 int ready, sold, sounds;
 void unit_000F(Cpu& c, unsigned entry, unsigned) {
@@ -86,11 +86,6 @@ int main() {
         sale(fixed, offset, 2, cap);
         sale(fixed, offset, 2, cap);
         adjust(fixed_wallet, -1, cap - 1);
-        st32(money, cap + 100);  // Pre-fix save; normal spending can cross the ceiling.
-        sale(fixed, offset, 2, cap + 100);
-        adjust(fixed_wallet, 1, cap + 100);
-        adjust(fixed_wallet, -20, cap + 80);
-        adjust(fixed_wallet, -100, cap - 20);
         adjust(fixed_wallet, 30, cap);
         st32(money, 25);
         sale(fixed, offset, 2, 75);

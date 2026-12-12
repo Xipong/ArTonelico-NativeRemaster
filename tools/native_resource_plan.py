@@ -100,8 +100,6 @@ def campaign(plan, image):
     plan.load(0x1964e0, word(0x1964e0), header, owner + 'school_completion', 'loaded', 'word:14', 'word:10')
     plan.replace(0x2edc10, 0x2edc34, word(0x2edc10), header, owner + 'remember_talk', 'word:16',
                  result='jump:002EDC34', budget=9)
-    plan.before(0x2bfd08, word(0x2bfd08), header, owner + 'settle_legacy_wallet', 'cpu',
-                result='jump_true:002BFD38')
     for pc in (0x2dd2f8, 0x2e3604):
         plan.instruction(pc, word(pc), 'at1_leaf_wallet.hpp', 'ps2::at1_leaf_wallet::after_delta',
                          'word:14', 'word:15', result='word:15')

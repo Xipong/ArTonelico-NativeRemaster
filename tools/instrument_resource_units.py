@@ -15,7 +15,7 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical 
     f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
     '001963F4':'require the staged Misha in the party for the Hotaru lost-Shurelia scene',
     '002EDC10': 'remember whether a Talk Matter was selected without indexing beyond the rest frame',
-    **{f'{pc:08X}': 'settle Leaf against the retail wallet limit' for pc in (0x2bfcfc, 0x2dd2d0, 0x2e35dc)},
+    **{f'{pc:08X}': 'settle Leaf against the retail wallet limit' for pc in (0x2dd2d0, 0x2e35dc)},
     '00195D4C':'named PC event file size for the original campaign allocator',
     '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
     '00102610':'lookup installed archive members by name',

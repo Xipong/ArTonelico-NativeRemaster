@@ -1,6 +1,5 @@
 #pragma once
 
-#include "at1_leaf_wallet.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 
@@ -26,15 +25,6 @@ inline std::int32_t school_completion(std::int32_t completed, std::uint32_t addr
 }
 
 inline void remember_talk(std::uint32_t menu) { st16(menu + 8308u, 1); }
-
-inline bool settle_legacy_wallet(Cpu &c) {
-    if (c.r[15].sw[0] <= at1_leaf_wallet::limit) return false;
-    const auto balance = at1_leaf_wallet::after_delta(c.r[15].sw[0], c.r[4].sw[0]);
-    if (balance <= at1_leaf_wallet::limit) return false;
-    st32(c.r[28].w[0] - 17040u, balance);
-    c.budget -= 14;
-    return true;
-}
 
 inline bool already_rewarded(Cpu &c) {
     for (unsigned row = 0; row < c.r[21].w[0]; ++row) {
