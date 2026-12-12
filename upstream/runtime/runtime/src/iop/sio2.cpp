@@ -538,57 +538,6 @@ bool restore_backup(const std::string &named, bool empty, std::vector<std::uint8
     return false;
 }
 
-// The fixed 8 MB PS2 filesystem layout documented in scripts/mcformat.py ([mymc] format and [ps2sdk mcman] mcman_format2).
-// Only the superblock, indirect FAT, FAT and two root directory entries are written. All other pages (including both
-// backup blocks) are erased. This builds a new image in memory; it never takes existing card data as input.
-std::vector<std::uint8_t> formatted_pc_card() {
-    constexpr unsigned first_ifc = 8, first_fat = 9, root = 41;
-    constexpr unsigned backup1 = 1023, backup2 = 1022, alloc_end = backup2 * (kBlockPages / 2) - root;
-    std::vector<std::uint8_t> image(kCardBytes, 0xFF);
-    const auto page = [&](unsigned n) { return image.data() + n * kPageBytes; };
-    const auto le16 = [](std::uint8_t *p, unsigned value) { p[0] = value & 0xFF; p[1] = value >> 8; };
-    const auto le32 = [&](std::uint8_t *p, std::uint32_t value) { le16(p, value & 0xFFFF); le16(p + 2, value >> 16); };
-
-    auto *super = page(0);
-    std::memset(super, 0, 512);
-    constexpr char version[] = "Sony PS2 Memory Card Format 1.2.0.0";
-    std::memcpy(super, version, sizeof version - 1);
-    le16(super + 40, 512);
-    le16(super + 42, 2);
-    le16(super + 44, kBlockPages);
-    le16(super + 46, 0xFF00);
-    le32(super + 48, kPages / 2);
-    le32(super + 52, root);
-    le32(super + 56, alloc_end);
-    le32(super + 64, backup1);
-    le32(super + 68, backup2);
-    le32(super + 80, first_ifc);
-    std::memset(super + 208, 0xFF, 128);  // no bad blocks
-    super[336] = 2;  // PS2 card
-    super[337] = 0x2B;
-    page_ecc(super, super + 512);
-
-    for (unsigned cluster = first_fat; cluster < root; ++cluster)
-        le32(page(first_ifc * 2) + (cluster - first_fat) * 4, cluster);
-    for (unsigned index = 1; index < alloc_end; ++index)
-        le32(page(first_fat * 2 + index / 128) + (index % 128) * 4, 0x7FFFFFFF);
-
-    for (unsigned i = 0; i < 2; ++i) {
-        auto *entry = page(root * 2 + i);
-        std::memset(entry, 0, 512);
-        le16(entry, i == 0 ? 0x8427 : 0xA426);
-        le32(entry + 4, i == 0 ? 2 : 0);
-        // Root metadata only, fixed 2000-01-01 00:00:00 for reproducible blank images; actual guest saves date themselves.
-        for (unsigned offset : {8u, 24u}) {
-            entry[offset + 4] = entry[offset + 5] = 1;
-            le16(entry + offset + 6, 2000);
-        }
-        std::memcpy(entry + 64, i == 0 ? "." : "..", i + 1);
-    }
-    for (unsigned n = first_ifc * 2; n < (root + 1) * 2; ++n) page_ecc(page(n), page(n) + 512);
-    return image;
-}
-
 // Even a dangling recovery link or unreadable directory is evidence against a clean install. Leave all such files to the
 // existing recovery workflow. Our own abandoned staging names can be ignored, but are never reused or removed on startup.
 bool no_card_history(const std::filesystem::path &card) {
@@ -638,7 +587,7 @@ void load_card() {
             std::fprintf(stderr, "[mc] default card is missing, but its path or neighboring card files need attention; no card is created: %s\n", named.c_str());
             return;
         }
-        data = formatted_pc_card();
+        data = card::formatted_card();
         if (!os::create_file_once(target, data.data(), data.size(), why)) {
             std::fprintf(stderr, "[mc] cannot safely create the default PC card; no card is mounted: %s (%s)\n", named.c_str(), why.c_str());
             return;
@@ -1103,7 +1052,7 @@ card::Result list_card_files(std::string_view pattern, std::size_t skip, std::sp
 
 card::Result count_card_files(std::string_view pattern, std::size_t skip) {
     std::lock_guard hold(g_card.lock);
-    return card::count(g_card.data, pattern, skip);
+    return card::list(g_card.data, pattern, skip);
 }
 
 card::Status stat_card_file(std::string_view path, card::Entry &entry) {
@@ -1125,38 +1074,33 @@ card::Result write_card_data(std::string_view path, std::size_t offset, std::spa
     return result;
 }
 
-card::Status create_card_file(std::string_view path) {
+static card::Status edit_card(auto change) {
     std::lock_guard hold(g_card.lock);
-    const auto status = card::create(g_card.data, path, card_timestamp());
+    const auto status = change(g_card.data);
     card_changed(status);
     return status;
+}
+
+card::Status create_card_file(std::string_view path) {
+    return edit_card([&](auto &image) { return card::create(image, path, card::EntryKind::file, card_timestamp()); });
 }
 
 card::Status create_card_directory(std::string_view path) {
-    std::lock_guard hold(g_card.lock);
-    const auto status = card::mkdir(g_card.data, path, card_timestamp());
-    card_changed(status);
-    return status;
+    return edit_card([&](auto &image) { return card::create(image, path, card::EntryKind::directory, card_timestamp()); });
 }
 
 card::Status set_card_directory_mode(std::string_view path, std::uint16_t mode) {
-    std::lock_guard hold(g_card.lock);
-    const auto status = card::set_directory_mode(g_card.data, path, mode);
-    card_changed(status);
-    return status;
+    return edit_card([&](auto &image) { return card::set_directory_mode(image, path, mode); });
 }
 
 card::Status delete_card_entry(std::string_view path) {
-    std::lock_guard hold(g_card.lock);
-    const auto status = card::erase(g_card.data, path, card_timestamp());
-    card_changed(status);
-    return status;
+    return edit_card([&](auto &image) { return card::erase(image, path, card_timestamp()); });
 }
 
 card::Status format_card(bool formatted) {
     std::lock_guard hold(g_card.lock);
     if (!g_card.present) return card::Status::absent;
-    g_card.data=card::Image(formatted ? formatted_pc_card() : std::vector<std::uint8_t>(kCardBytes,0xff),true);
+    g_card.data=card::Image(formatted ? card::formatted_card() : std::vector<std::uint8_t>(kCardBytes,0xff),true);
     card_changed(card::Status::ok);
     return card::Status::ok;
 }

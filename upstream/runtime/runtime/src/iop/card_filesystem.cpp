@@ -146,7 +146,7 @@ public:
             const auto table = read32(page(2 * indirect + offset / page_size) + offset % page_size);
             if (table == 0 || table >= base || table == indirect || metadata.test(table)) return;
             metadata.set(table);
-            fat_.push_back(table);
+            fat_[index] = table;
         }
         status = Status::ok;
     }
@@ -282,9 +282,24 @@ public:
 private:
     unsigned fat_base(unsigned cluster) const { return fat_[cluster / fat_entries] * 2; }
     const Image &image_;
-    std::vector<unsigned> fat_;
+    std::array<unsigned, cluster_count / fat_entries> fat_;
     std::map<unsigned, PendingPage> pending_;
     unsigned first_free_{};
+};
+
+// Resolve the parent and leaf once. A missing leaf is valid for creation,
+// and a write past card capacity reports "full" before testing existence.
+struct FilePath : Volume {
+    Directory dir;
+    std::string_view name;
+    std::optional<Location> entry;
+
+    FilePath(const Image &image, std::string_view path) : Volume(image), name(path) {
+        status = parent(name, dir);
+        if (status != Status::ok) return;
+        if (!valid_name(name)) status = Status::denied;
+        else entry = lookup(dir, name);
+    }
 };
 
 void make_entry(std::uint8_t *p, unsigned mode, std::string_view name, unsigned length,
@@ -305,10 +320,58 @@ bool file_chain(const Volume &volume, const Location &file, std::vector<unsigned
     return clusters.size() >= (file.length + cluster_size - 1) / cluster_size;
 }
 
-unsigned file_page(const Volume &volume, const std::vector<unsigned> &clusters, std::size_t position) {
-    return volume.page_of(clusters[position / cluster_size]) + (position % cluster_size) / page_size;
+void file_chunks(const Volume &volume, std::span<const unsigned> clusters, std::size_t position,
+                 std::size_t bytes, auto visit) {
+    for (std::size_t copied = 0; copied < bytes;) {
+        const auto offset = position % page_size;
+        const auto count = std::min(bytes - copied, page_size - offset);
+        const auto page = volume.page_of(clusters[position / cluster_size]) + (position % cluster_size) / page_size;
+        visit(page, offset, copied, count);
+        position += count;
+        copied += count;
+    }
 }
 
+}
+
+// The fixed 8 MB PS2 filesystem layout documented in scripts/mcformat.py ([mymc] format and [ps2sdk mcman] mcman_format2).
+// Only the superblock, indirect FAT, FAT and two root directory entries are written. All other pages (including both
+// backup blocks) are erased. This builds a new image in memory; it never takes existing card data as input.
+std::vector<std::uint8_t> formatted_card() {
+    constexpr unsigned first_ifc = 8, first_fat = 9, root = 41;
+    constexpr unsigned backup1 = 1023, backup2 = 1022, alloc_end = backup2 * (Image::block_pages / 2) - root;
+    std::vector<std::uint8_t> image(page_count * page_stride, 0xFF);
+    const auto page = [&](unsigned n) { return image.data() + n * page_stride; };
+    auto *super = page(0);
+    std::memset(super, 0, 512);
+    constexpr char version[] = "Sony PS2 Memory Card Format 1.2.0.0";
+    std::memcpy(super, version, sizeof version - 1);
+    write16(super + 40, 512);
+    write16(super + 42, 2);
+    write16(super + 44, Image::block_pages);
+    write16(super + 46, 0xFF00);
+    write32(super + 48, cluster_count);
+    write32(super + 52, root);
+    write32(super + 56, alloc_end);
+    write32(super + 64, backup1);
+    write32(super + 68, backup2);
+    write32(super + 80, first_ifc);
+    std::memset(super + 208, 0xFF, 128);  // no bad blocks
+    super[336] = 2;  // PS2 card
+    super[337] = 0x2B;
+    iop::sio2::page_ecc(super, super + page_size);
+
+    for (unsigned cluster = first_fat; cluster < root; ++cluster)
+        write32(page(first_ifc * 2) + (cluster - first_fat) * 4, cluster);
+    for (unsigned index = 1; index < alloc_end; ++index)
+        write32(page(first_fat * 2 + index / 128) + (index % 128) * 4, fat_free);
+
+    // A deterministic 2000-01-01 timestamp for the two root records.
+    constexpr Timestamp epoch{0, 0, 0, 0, 1, 1, 0xd0, 0x07};
+    make_entry(page(root * 2), 0x8427, ".", 2, 0, 0, epoch);
+    make_entry(page(root * 2 + 1), 0xA426, "..", 0, 0, 0, epoch);
+    for (unsigned n = first_ifc * 2; n < (root + 1) * 2; ++n) iop::sio2::page_ecc(page(n), page(n) + 512);
+    return image;
 }
 
 Result free_clusters(const Image &image) {
@@ -320,8 +383,8 @@ Result free_clusters(const Image &image) {
     return {Status::ok, available};
 }
 
-static Result scan_directory(const Image &image, std::string_view pattern, std::size_t skip,
-                             std::optional<std::span<Entry>> entries) {
+Result list(const Image &image, std::string_view pattern, std::size_t skip,
+            std::optional<std::span<Entry>> entries) {
     const Volume volume(image);
     Directory dir;
     const auto parent = volume.parent(pattern, dir);
@@ -341,21 +404,10 @@ static Result scan_directory(const Image &image, std::string_view pattern, std::
     return {Status::ok, count};
 }
 
-Result list(const Image &image, std::string_view pattern, std::size_t skip, std::span<Entry> entries) {
-    return scan_directory(image, pattern, skip, entries);
-}
-
-Result count(const Image &image, std::string_view pattern, std::size_t skip) {
-    return scan_directory(image, pattern, skip, std::nullopt);
-}
-
 Status stat(const Image &image, std::string_view path, Entry &entry) {
-    const Volume volume(image);
-    Directory dir;
-    const auto parent = volume.parent(path, dir);
-    if (parent != Status::ok) return parent;
-    if (!Volume::valid_name(path)) return Status::denied;
-    const auto file = volume.lookup(dir, path);
+    const FilePath volume(image, path);
+    if (volume.status != Status::ok) return volume.status;
+    const auto &file = volume.entry;
     if (!file) return Status::missing;
     entry = entry_at(volume.page(file->page));
     return Status::ok;
@@ -363,12 +415,9 @@ Status stat(const Image &image, std::string_view path, Entry &entry) {
 
 Result read(const Image &image, std::string_view path, std::size_t position,
             std::span<std::uint8_t> destination) {
-    const Volume volume(image);
-    Directory dir;
-    const auto parent = volume.parent(path, dir);
-    if (parent != Status::ok) return {parent};
-    if (!Volume::valid_name(path)) return {Status::denied};
-    const auto file = volume.lookup(dir, path);
+    const FilePath volume(image, path);
+    if (volume.status != Status::ok) return {volume.status};
+    const auto &file = volume.entry;
     if (!file) return {Status::missing};
     if ((read16(volume.page(file->page)) & (regular | 1)) != (regular | 1)) return {Status::denied};
     if (position > file->length) return {Status::range};
@@ -376,33 +425,25 @@ Result read(const Image &image, std::string_view path, std::size_t position,
     std::vector<unsigned> clusters;
     if (!file_chain(volume, *file, clusters)) return {Status::corrupt};
     const auto size = std::min(destination.size(), file->length - position);
-    for (std::size_t copied = 0; copied < size;) {
-        const auto offset = position % page_size;
-        const auto count = std::min(size - copied, page_size - offset);
-        const auto *source = volume.page(file_page(volume, clusters, position)) + offset;
-        std::copy_n(source, count, destination.begin() + copied);
-        position += count;
-        copied += count;
-    }
+    file_chunks(volume, clusters, position, size, [&](unsigned page, auto offset, auto copied, auto count) {
+        std::copy_n(volume.page(page) + offset, count, destination.begin() + copied);
+    });
     return {Status::ok, size};
 }
 
 Result write(Image &image, std::string_view path, std::size_t position,
              std::span<const std::uint8_t> source, const Timestamp &now) {
-    Volume volume(image);
-    Directory dir;
-    const auto parent = volume.parent(path, dir);
-    if (parent != Status::ok) return {parent};
-    if (!Volume::valid_name(path)) return {Status::denied};
+    FilePath volume(image, path);
+    if (volume.status != Status::ok) return {volume.status};
     const auto capacity = volume.size * cluster_size;
     if (position > capacity || source.size() > capacity - position) return {Status::full};
-    const auto file = volume.lookup(dir, path);
+    const auto &file = volume.entry;
     if (!file) return {Status::missing};
     if (position > file->length) return {Status::range};
     std::vector<unsigned> clusters;
     if ((read16(volume.page(file->page)) & (regular | 2)) != (regular | 2)) return {Status::denied};
     if (!file_chain(volume, *file, clusters)) return {Status::corrupt};
-    for (const auto cluster : dir.clusters)
+    for (const auto cluster : volume.dir.clusters)
         if (std::ranges::find(clusters, cluster) != clusters.end()) return {Status::corrupt};
 
     const unsigned length = static_cast<unsigned>(std::max<std::size_t>(file->length, position + source.size()));
@@ -418,65 +459,45 @@ Result write(Image &image, std::string_view path, std::size_t position,
         const auto next = i >= needed ? fat_free : i + 1 == needed ? fat_end : fat_allocated | clusters[i + 1];
         if (volume.fat(clusters[i]) != next) volume.set_fat(clusters[i], next);
     }
-    for (std::size_t copied = 0; copied < source.size();) {
-        const auto offset = position % page_size;
-        const auto count = std::min(source.size() - copied, page_size - offset);
-        std::copy_n(source.begin() + copied, count, volume.edit(file_page(volume, clusters, position)) + offset);
-        position += count;
-        copied += count;
-    }
+    file_chunks(volume, clusters, position, source.size(), [&](unsigned page, auto offset, auto copied, auto count) {
+        std::copy_n(source.begin() + copied, count, volume.edit(page) + offset);
+    });
     const unsigned start = needed ? clusters.front() : fat_end;
     auto *entry = volume.edit(file->page);
     write16(entry, read16(entry) | 0x0080);
     write32(entry + 4, length);
     write32(entry + 16, start);
     std::ranges::copy(now, entry + 24);
-    std::ranges::copy(now, volume.edit(dir.entry.page) + 24);
+    std::ranges::copy(now, volume.edit(volume.dir.entry.page) + 24);
     volume.publish(image);
     return {Status::ok, source.size()};
 }
 
-Status mkdir(Image &image, std::string_view path, const Timestamp &now) {
-    Volume volume(image);
-    Directory dir;
-    const auto parent = volume.parent(path, dir);
-    if (parent != Status::ok) return parent;
-    if (!Volume::valid_name(path)) return Status::denied;
-    if (volume.lookup(dir, path)) return Status::exists;
-    const auto cluster = volume.allocate();
-    const auto slot = volume.insert(dir, now);
-    if (!cluster || !slot) return Status::full;
-    make_entry(volume.edit(slot->page), 0x8427, path, 2, *cluster, 0, now);
-    const auto first = volume.page_of(*cluster);
-    make_entry(volume.edit(first), 0x8427, ".", 0, dir.entry.cluster, slot->slot, now);
-    make_entry(volume.edit(first + 1), 0x8427, "..", 0, 0, 0, now);
-    std::ranges::copy(now, volume.edit(dir.entry.page) + 24);
-    volume.publish(image);
-    return Status::ok;
-}
-
-Status create(Image &image, std::string_view path, const Timestamp &now) {
-    Volume volume(image);
-    Directory dir;
-    const auto parent = volume.parent(path, dir);
-    if (parent != Status::ok) return parent;
-    if (!Volume::valid_name(path)) return Status::denied;
-    if (volume.lookup(dir, path)) return Status::exists;
-    const auto slot = volume.insert(dir, now);
+Status create(Image &image, std::string_view path, EntryKind kind, const Timestamp &now) {
+    FilePath volume(image, path);
+    if (volume.status != Status::ok) return volume.status;
+    if (volume.entry) return Status::exists;
+    const bool folder = kind == EntryKind::directory;
+    const auto cluster = folder ? volume.allocate() : std::optional<unsigned>(fat_end);
+    if (!cluster) return Status::full;
+    const auto slot = volume.insert(volume.dir, now);
     if (!slot) return Status::full;
-    make_entry(volume.edit(slot->page), 0x8417, path, 0, fat_end, 0, now);
-    std::ranges::copy(now, volume.edit(dir.entry.page) + 24);
+    make_entry(volume.edit(slot->page), folder ? 0x8427 : 0x8417, volume.name,
+               folder ? 2 : 0, *cluster, 0, now);
+    if (folder) {
+        const auto first = volume.page_of(*cluster);
+        make_entry(volume.edit(first), 0x8427, ".", 0, volume.dir.entry.cluster, slot->slot, now);
+        make_entry(volume.edit(first + 1), 0x8427, "..", 0, 0, 0, now);
+    }
+    std::ranges::copy(now, volume.edit(volume.dir.entry.page) + 24);
     volume.publish(image);
     return Status::ok;
 }
 
 Status set_directory_mode(Image &image, std::string_view path, std::uint16_t mode) {
-    Volume volume(image);
-    Directory dir;
-    const auto parent = volume.parent(path, dir);
-    if (parent != Status::ok) return parent;
-    if (!Volume::valid_name(path)) return Status::denied;
-    const auto entry = volume.lookup(dir, path);
+    FilePath volume(image, path);
+    if (volume.status != Status::ok) return volume.status;
+    const auto &entry = volume.entry;
     if (!entry) return Status::missing;
     const auto old_mode = read16(volume.page(entry->page));
     if (!(old_mode & directory)) return Status::denied;
@@ -486,12 +507,9 @@ Status set_directory_mode(Image &image, std::string_view path, std::uint16_t mod
 }
 
 Status erase(Image &image, std::string_view path, const Timestamp &now) {
-    Volume volume(image);
-    Directory dir;
-    const auto parent = volume.parent(path, dir);
-    if (parent != Status::ok) return parent;
-    if (!Volume::valid_name(path)) return Status::denied;
-    const auto entry = volume.lookup(dir, path);
+    FilePath volume(image, path);
+    if (volume.status != Status::ok) return volume.status;
+    const auto &entry = volume.entry;
     if (!entry) return Status::missing;
     const auto mode = read16(volume.page(entry->page));
     std::vector<unsigned> clusters;
@@ -505,11 +523,11 @@ Status erase(Image &image, std::string_view path, const Timestamp &now) {
     } else if (!(mode & regular) || !file_chain(volume, *entry, clusters)) {
         return Status::corrupt;
     }
-    for (const auto cluster : dir.clusters)
+    for (const auto cluster : volume.dir.clusters)
         if (std::ranges::find(clusters, cluster) != clusters.end()) return Status::corrupt;
     for (const auto cluster : clusters) volume.set_fat(cluster, fat_free);
     write16(volume.edit(entry->page), mode & ~live);
-    std::ranges::copy(now, volume.edit(dir.entry.page) + 24);
+    std::ranges::copy(now, volume.edit(volume.dir.entry.page) + 24);
     volume.publish(image);
     return Status::ok;
 }

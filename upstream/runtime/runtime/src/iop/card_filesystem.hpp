@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <span>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -55,6 +56,8 @@ private:
     std::array<std::uint64_t,page_count/64> unchecked_ecc_{};
 };
 
+enum class EntryKind { file, directory };
+
 enum class Status { ok, absent, unformatted, corrupt, missing, exists, denied, full, range };
 
 using Timestamp = std::array<std::uint8_t, 8>;
@@ -74,16 +77,17 @@ struct Result {
 
 // Operates on the mounted owner's image with its lock held. Each mutating
 // call stages the affected pages and publishes them together on success.
+std::vector<std::uint8_t> formatted_card();
 Result free_clusters(const Image &image);
-Result list(const Image &image, std::string_view pattern, std::size_t skip, std::span<Entry> entries);
-Result count(const Image &image, std::string_view pattern, std::size_t skip);
+// Omit the output span to count every match after skip.
+Result list(const Image &image, std::string_view pattern, std::size_t skip,
+            std::optional<std::span<Entry>> entries = std::nullopt);
 Status stat(const Image &image, std::string_view path, Entry &entry);
 Result read(const Image &image, std::string_view path, std::size_t position,
             std::span<std::uint8_t> destination);
 Result write(Image &image, std::string_view path, std::size_t position,
              std::span<const std::uint8_t> source, const Timestamp &now);
-Status mkdir(Image &image, std::string_view path, const Timestamp &now);
-Status create(Image &image, std::string_view path, const Timestamp &now);
+Status create(Image &image, std::string_view path, EntryKind kind, const Timestamp &now);
 Status set_directory_mode(Image &image, std::string_view path, std::uint16_t mode);
 Status erase(Image &image, std::string_view path, const Timestamp &now);
 
