@@ -523,22 +523,19 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         return stored[51]==source_mode && std::equal(stored.begin(),stored.begin()+51,words) &&
             std::equal(stored.begin()+52,stored.end(),words+52);
     }
-    // The previous sprite wrote its exact source RGB at every covered sample.
-    // Reapplying the same sample with (Cs-Cd)*As/128+Cd leaves every byte
-    // unchanged, including when As is greater than one. No Z or alpha is writable.
-    bool repeats_opaque_sprite(const Draw &draw,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
+    // Compare the sample independently of the blend alpha and the index
+    // of an otherwise identical setup in the retained buffer.
+    const Draw *opaque_predecessor(const Draw &draw,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
         const auto *last=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
         if (!last || last->run.effect || !last->run.look.ct24_sprite || !last->run.look.direct_color ||
-            last->texture!=draw.texture || last->run.vertices!=vertices.size() ||
-            !std::ranges::equal(last->run.scissor,draw.run.scissor)) return false;
-        const auto &prior=setup_for(*last);
-        if (!same_setup(prior,setup,2)) return false;
+            last->run.vertices!=vertices.size() || !std::ranges::equal(last->run.scissor,draw.run.scissor) ||
+            !same_setup(setup_for(*last),setup,2)) return nullptr;
         const auto painted=std::span(held_vertices).subspan(last->run.first_vertex,vertices.size());
         return std::ranges::equal(painted,vertices,[](Vtx before,Vtx after) {
             before.a=after.a;
             before.si &= 0xc0000000u;after.si &= 0xc0000000u;
             return !std::memcmp(&before,&after,sizeof(Vtx));
-        });
+        }) ? last : nullptr;
     }
     // Flat CT24 source-over touches RGB at the covered sample and writes both
     // depth planes even when the source is transparent.
@@ -551,26 +548,18 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         constexpr unsigned charts=4u|32u|64u|1024u|8192u|16384u;
         return (s[0]&~(16384u|32768u))==fixed_uv_over && (s[7]&0xf0ffffffu)==0x44100u && !(s[41]&~charts);
     }
-    bool blends_previous_sprite(const Draw &over,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
-        const auto *under=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
-        if (!under || under->run.effect || !under->run.look.ct24_sprite || !under->run.look.direct_color ||
-            under->self_source || !under->texture || under->run.shapes!=1 || under->run.vertices!=6 ||
-            vertices.size()!=6 || (setup[0]&16384u) || !same_setup(setup_for(*under),setup,2) ||
-            !std::ranges::equal(under->run.scissor,over.run.scissor))return false;
-        const auto first=std::span(held_vertices).subspan(under->run.first_vertex,6);
-        return std::ranges::equal(first,vertices,[](Vtx a,Vtx b) {
-            a.a=b.a;a.si&=0xc0000000u;b.si&=0xc0000000u;
-            return !std::memcmp(&a,&b,sizeof(Vtx));
-        });
-    }
     void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices,
                    bool full_depth_overwrite=false) {
         draw.full_depth_overwrite=(draw.full_depth_overwrite || full_depth_overwrite) && !draw.run.effect;
         unsigned source_mode=0;
         auto &look=draw.run.look;
-        if (!draw.run.effect && look.ct24_sprite && (setup[0]&2u) && !setup[51] && draw.texture && !draw.self_source &&
-            draw.run.shapes==1 && !vertices.empty()) {
-            if (repeats_opaque_sprite(draw,setup,vertices)) return;
+        const bool sprite=!draw.run.effect && look.ct24_sprite && !setup[51] &&
+            draw.texture && !draw.self_source && draw.run.shapes==1;
+        const auto *under=sprite ? opaque_predecessor(draw,setup,vertices) : nullptr;
+        if (sprite && (setup[0]&2u) && !vertices.empty()) {
+            // With the same RGB, (Cs-Cd)*As/128+Cd leaves every byte
+            // unchanged, even for As greater than one. Neither Z nor alpha writes.
+            if (under && under->texture==draw.texture) return;
             const auto vertex=vertices.front().a;
             if (vertex>=0 && vertex<=255 && std::trunc(vertex)==vertex &&
                 std::ranges::all_of(vertices,[&](const Vtx &v){return v.a==vertex;})) {
@@ -580,25 +569,21 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 if (opacity==pc_material::AlphaRange::constant(128)) source_mode=2;
                 else if (!(setup[0]&16384u) && vertex==128.f && draw.texture->binary_level_zero)
                     source_mode=5; // a point sample either preserves the destination or replaces RGB
-                if (source_mode) {
-                    draw.destination=false;
-                    look.direct_color=true;
-                    look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
-                }
             }
         }
-        if (!draw.run.effect && look.ct24_sprite && !source_mode && draw.destination && !draw.self_source &&
-            draw.texture && draw.run.shapes==1 && !setup[51])
-            draw.blends_previous_sprite=blends_previous_sprite(draw,setup,vertices);
-        if (!draw.run.effect && ct24_depth_draw(draw,setup,vertices)) {
+        if (sprite && !source_mode && draw.destination)
+            draw.blends_previous_sprite=under && !under->self_source && under->texture &&
+                under->run.shapes==1 && vertices.size()==6 && !(setup[0]&16384u);
+        if (!draw.run.effect && !source_mode && ct24_depth_draw(draw,setup,vertices)) {
             look.ct24_depth_sprite=true;
             if (draw.texture->alpha==pc_material::AlphaRange::constant(128) &&
-                std::ranges::all_of(vertices,[](const Vtx &v){return v.a==128.f;})) {
+                std::ranges::all_of(vertices,[](const Vtx &v){return v.a==128.f;}))
                 source_mode=2;
-                draw.destination=false;
-                look.direct_color=true;
-                look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
-            }
+        }
+        if (source_mode) {
+            draw.destination=false;
+            look.direct_color=true;
+            look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
         }
         const unsigned effective_mode=source_mode ? source_mode : setup[51];
         if (held_setups.empty() || !same_setup(held_setups.back(),setup,effective_mode)) {

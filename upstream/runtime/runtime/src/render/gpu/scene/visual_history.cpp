@@ -576,8 +576,8 @@ void OwnedScene::prepare_source() const {
         candidate->topology=topology;
         candidate->source_vertices.assign(input_vertices.begin(),input_vertices.end());
         candidate->source_setups.assign(input_setups.begin(),input_setups.end());
+        candidate->raster_content=raster_key;
     }
-    if (!source_raster)candidate->raster_content=raster_key;
     const auto draw_capacity=std::min(screen_end,input_vertices.size()+effect_ordinals.size());
     std::array<std::uint8_t,32> source_admission;
     std::vector<std::uint8_t> held_admission;
@@ -586,6 +586,8 @@ void OwnedScene::prepare_source() const {
     std::size_t admitted=0;
     bool raster_only=effect_ordinals.empty() && leading_actions==actions.size();
     candidate->bounds.reserve(draw_capacity);
+    candidate->zero_depth_sprite_end=0;
+    bool pixel_local_screen=!source_raster && !world_actions;
     // Only the most recent source snapshot can supply a self-sampling draw.
     std::size_t source_copy=actions.size();
     for (std::size_t i=0;i<screen_end;++i) {
@@ -594,7 +596,10 @@ void OwnedScene::prepare_source() const {
         const auto *draw=std::get_if<Draw>(&action);
         if (!draw) {
             const auto *copy=std::get_if<Copy>(&action);
-            if (copy)source_copy=i;
+            if (copy) {
+                source_copy=i;
+                pixel_local_screen=false;
+            }
             else if (std::holds_alternative<Canvas>(action))candidate->canvas_actions.push_back(i);
             else candidate->bounded_writers=false;
             continue;
@@ -617,8 +622,12 @@ void OwnedScene::prepare_source() const {
         // Source admission already clipped ordinary writers. Only a snapshot
         // needs a new footprint; retained damage/culling needs every footprint.
         const bool sampled_bounds=!draw->run.effect && (snapshots || (!source_raster && (look.ct24_sprite || look.ct24_depth_sprite)));
-        const bool pixel_local=!draw->run.effect && !source_raster && !sampled_bounds && setup_for(*draw)[3]==PSMCT24 &&
-            !draw->self_source && !look.reads_fork_alpha &&
+        // Only a pixel-local CT24 writer can participate in damage repair.
+        const bool local=!source_raster && !draw->self_source && !look.reads_fork_alpha && setup_for(*draw)[3]==PSMCT24;
+        pixel_local_screen &= local && (!draw->run.effect ||
+            (!draw->source && !draw->material && !look.surface_rgb && !look.captured_band &&
+             !look.zwrite && !look.ztest && !look.two_pass && !look.sloped_depth && !look.live_exact_depth));
+        const bool pixel_local=local && !draw->run.effect && !sampled_bounds &&
             std::ranges::all_of(vertices,[](const Vtx &v) { return v.z>=0.f && v.z<=1.f; });
         if (sampled_bounds || pixel_local) {
             const ScreenExtent extent(vertices);
@@ -628,6 +637,12 @@ void OwnedScene::prepare_source() const {
                 (sampled_bounds || (candidate->bounded_writers && extent.inside(logical_w,logical_h))))
                 box=extent.clip(box,{double(width)/logical_w,double(height)/logical_h});
         }
+        // Leading sprites may leave cleared depth at exactly +0. Continued
+        // physical recordings and seeds still need their authored Z writes.
+        if (i==candidate->zero_depth_sprite_end && !draw->run.effect && !draw->self_source && draw->texture &&
+            (look.ct24_sprite || (look.ct24_depth_sprite && setup_for(*draw)[48]==0 &&
+                std::ranges::all_of(vertices,[](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;}))))
+            ++candidate->zero_depth_sprite_end;
         candidate->bounds.push_back(box);
         if(box.area())candidate->screen_writes=scene_snapshot_batch::unite(candidate->screen_writes,box);
         admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,box);
@@ -674,19 +689,6 @@ void OwnedScene::prepare_source() const {
             candidate->field_admission.assign(admission.begin(),admission.begin()+admitted);
         candidate->fields=plan_held_fields(std::span(actions).first(screen_end),candidate->bounds,admission.first(admitted),
             bool(source_raster),g_gpu.field_ordered!=nullptr);
-        const auto first_other=std::ranges::find_if_not(actions,[&](const Action &action) {
-            const auto *draw=std::get_if<Draw>(&action);
-            if (!draw || draw->run.effect || draw->self_source || !draw->texture) return false;
-            const auto &run=draw->run;
-            if (run.look.ct24_sprite) return true;
-            // These writers leave both cleared depth planes at exactly +0,
-            // including seams and clipped samples. A seed or a continued
-            // physical recording still needs their authored depth writes.
-            if (!run.look.ct24_depth_sprite || setup_for(*draw)[48]!=0) return false;
-            return std::ranges::all_of(std::span(input_vertices).subspan(run.first_vertex,run.vertices),
-                [](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;});
-        });
-        candidate->zero_depth_sprite_end=std::size_t(first_other-actions.begin());
         // A mixed scene can have a complete HUD sprite stack after World.
         // Opaque, cutout and additive sprites keep their place among the
         // fractional readers. Both in-place routes use the same source and
@@ -832,22 +834,7 @@ void OwnedScene::prepare_source() const {
             }
         }
     }
-    // Both a held canvas and CT24 Screen feedback read only the destination
-    // at the pixel they write. Other action types can observe a wider region.
-    candidate->pixel_local_screen=!source_raster && !world_actions && candidate->bounded_writers && candidate->fields.empty() &&
-        std::ranges::all_of(actions,[&](const Action &action) {
-            if (std::holds_alternative<Canvas>(action))return true;
-            const auto *draw=std::get_if<Draw>(&action);
-            if(!draw || draw->self_source || draw->run.look.reads_fork_alpha || setup_for(*draw)[3]!=PSMCT24)return false;
-            // The moving geometry is now bounded at output time. Only
-            // pixel-local, ordinary Screen effects enter damage repair.
-            if(draw->run.effect) {
-                const auto &look=draw->run.look;
-                return !draw->source && !draw->material && !look.surface_rgb && !look.captured_band &&
-                    !look.zwrite && !look.ztest && !look.two_pass && !look.sloped_depth && !look.live_exact_depth;
-            }
-            return true;
-        });
+    candidate->pixel_local_screen=pixel_local_screen && candidate->bounded_writers && candidate->fields.empty();
     if (!source_raster) LV.visual_geometry.remember(geometry_key,candidate);
     publish(std::move(candidate));
 }
