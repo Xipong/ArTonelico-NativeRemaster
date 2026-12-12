@@ -81,13 +81,11 @@ void Coordinator::revoke() {
     ::at1::presented_geometry::cancel();
     field_.reset();
     revoke_presented(true);
-    title_evidence_.revoke(); extra_evidence_.revoke(); music_.evidence.revoke();
-    movie_.evidence.revoke(); save_evidence_.revoke();
-    equipment_collected_={}; equipment_collected_frame_=0; equipment_draw_binding_={};
+    draw_={};
+    // Completed viewer draws survive until the next collection, subject to
+    // an exact match of their selected resource and live source binding.
+    if(std::holds_alternative<KeyboardMenuBinding>(drawn_navigation_))drawn_navigation_={};
     presentation_.clear_pending();
-    grathnode_evidence_.clear_candidate();
-    reyvateil_draw_={}; reyvateil_image_entered_=reyvateil_image_complete_=false;
-    gallery_evidence_.clear_candidate(); gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
 }
 void Coordinator::handoff(Owner next) {
     if (next==owner_) return;
@@ -144,18 +142,8 @@ void Coordinator::begin_collection(std::uint64_t token) {
     item_target_collected_valid_ = confirm_collected_valid_ = item_tabs_collected_valid_ = false;
     items_collected_valid_ = collected_valid_ = choice_collected_valid_ = false;
     recipe_collected_valid_ = battle_collected_valid_ = false;
-    equipment_collected_ = {};
-    equipment_collected_frame_ = 0;
-    reyvateil_collected_ = {};
-    reyvateil_collected_frame_ = 0;
-    save_evidence_.clear_collected();
-    title_evidence_.clear_collected();
-    extra_evidence_.clear_collected();
+    drawn_navigation_={};
     extra_popup_={};
-    music_.evidence.clear_collected();
-    movie_.evidence.clear_collected();
-    gallery_evidence_.clear_collected();
-    grathnode_evidence_.clear_collected();
 }
 void Coordinator::refresh(SourceRam ram, bool start_collection) {
     live_navigation_={};

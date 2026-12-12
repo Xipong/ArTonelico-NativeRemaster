@@ -6,7 +6,6 @@
 #include "at1_source_title_session.hpp"
 #include "at1_source_media.hpp"
 #include "at1_interaction_environment.hpp"
-#include "at1_draw_evidence_buffer.hpp"
 #include "at1_pointer_runtime.hpp"
 #include "at1_crafting_pointer.hpp"
 #include "at1_dialogue_pointer.hpp"
@@ -113,7 +112,17 @@ private:
     using Navigation=std::variant<std::monostate,KeyboardMenuBinding,GalleryBinding,GrathnodeBinding,
         ReyvateilBinding,at1_crafting_pointer::Binding,at1_pointer::Binding,at1_items_pointer::Binding,
         at1_recipe_pointer::Binding,at1_battle_pointer::Binding>;
-    Navigation live_navigation_, navigation_;
+    Navigation live_navigation_, navigation_, drawn_navigation_;
+    // Only the active menu can own a framework draw. The candidate may
+    // straddle vblank, while the completed binding belongs to one collection.
+    struct MenuDraw {
+        Navigation candidate;
+        std::uint32_t stack{},context{};
+        std::uint64_t token{};
+        bool image_entered{},image_complete{},overlay_complete{};
+    } draw_;
+    bool begin_menu_draw(const Cpu &,Owner,Navigation,std::uint32_t object,unsigned offset=48);
+    bool finish_menu_draw(const Cpu &,SourceRam,Owner,const Navigation &,std::uint32_t reference);
     bool matches_navigation(const auto &binding) const {
         const auto *live=std::get_if<std::decay_t<decltype(binding)>>(&live_navigation_);
         return live && *live==binding;
@@ -212,7 +221,6 @@ private:
         std::uint64_t generation{};
         bool child_pending{};
         Rows rows{};
-        ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> evidence{};
     };
     template<class Rows> KeyboardMenuBinding media_binding(SourceRam,const MediaPage<Rows> &,bool require_map=true) const;
     template<class Rows> void observe_media(Cpu &,std::uint32_t,SourceRam,MediaPage<Rows> &);
@@ -299,38 +307,30 @@ private:
     std::uint64_t save_generation_{}, save_title_scope_{};
     bool save_ready_{};
     std::uint16_t save_mode_{};
-    ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint8_t> save_evidence_{};
+
     ::at1::source_ui::SourceModalSession title_session_{};
     std::uint64_t title_generation_{};
     TitleActions title_collected_{};
-    ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> title_evidence_{};
+
     ExtraPopup extra_popup_{};
     void capture_extra_popup(const Cpu &,SourceRam);
     ::at1::source_ui::SourceModalSession extra_session_{};
     std::uint64_t extra_generation_{}, extra_parent_scope_{}, cards_extra_scope_{};
-    ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> extra_evidence_{};
+
     MediaPage<::at1::source_ui::MusicRows> music_{::at1::source_ui::music_menu,::at1::source_ui::observe_music_rows};
     ExtraChildFrame reyvateil_frame_{};
-    std::uint32_t reyvateil_draw_stack_{},reyvateil_draw_context_{};
-    std::uint64_t reyvateil_generation_{},reyvateil_detail_scope_{},reyvateil_collected_frame_{},reyvateil_draw_frame_{};
-    bool reyvateil_image_entered_{},reyvateil_image_complete_{};
-    ReyvateilBinding reyvateil_collected_{},reyvateil_draw_{};
-    struct SourceDrawFrame {std::uint32_t stack{};std::uint64_t token{};};
+    std::uint64_t reyvateil_generation_{},reyvateil_detail_scope_{};
     ExtraChildFrame grathnode_frame_{};
     std::uint64_t grathnode_generation_{};
-    ::at1::input::DrawEvidenceBuffer<GrathnodeBinding,SourceDrawFrame> grathnode_evidence_{};
+
     ExtraChildFrame gallery_frame_{};
-    std::uint32_t gallery_draw_context_{};
     std::uint64_t gallery_generation_{};
-    bool gallery_image_entered_{},gallery_image_complete_{},gallery_overlay_complete_{};
     ::at1::source_ui::GalleryRows gallery_rows_{};
-    ::at1::input::DrawEvidenceBuffer<GalleryBinding,SourceDrawFrame> gallery_evidence_{};
+
     MediaPage<::at1::source_ui::MovieRows> movie_{::at1::source_ui::movie_menu,::at1::source_ui::observe_movie_rows};
     std::uint16_t shop_id_{};
     Owner keyboard_menu_owner_{Owner::none}; // mutually exclusive native stack allocation
-    std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{};
-    std::uint32_t equipment_draw_stack_{};
-    KeyboardMenuBinding equipment_collected_{}, equipment_draw_binding_{};
+    std::uint64_t equipment_generation_{}, framework_serial_{};
     std::array<FrameworkFrame,16> framework_{};
     unsigned framework_depth_{};
     Owner owner_{};

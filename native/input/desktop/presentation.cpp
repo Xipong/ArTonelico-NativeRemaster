@@ -5,13 +5,11 @@
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/system.hpp"
-#include "at1_source_menu_registry.hpp"
 #include <algorithm>
 #include <limits>
 #include <type_traits>
 
 namespace ps2::at1_desktop_pointer {
-using ::at1::source_ui::native_menu_spec;
 
 void Coordinator::publish_surface(desktop_input::Surface surface) {
     switch (owner_) {
@@ -427,48 +425,30 @@ void Coordinator::collect_submission(Submitted &s, SourceRam ram,
     const auto frame = s.frame;
     s.epoch=epoch_; s.owner=owner_;
     s.viewport_matches=viewport_matches;
-    const auto collect_keys=[&](std::uint64_t token,const auto &binding) {
-        if (token!=frame || !matches_navigation(binding)) return false;
-        s.data=live_navigation_;
-        return true;
-    };
     if (owner_ == Owner::field) {
         const auto field = field_.collected(ram,frame);
         if (viewport_matches && field.frame == frame && field_unblocked(ram)) s.data = field;
     } else if (owner_ == Owner::pc_page) {
         if(const auto *pc=at1_system_menu::pointer_collect(frame,environment_.revision(),viewport_matches))s.data=*pc;
-    } else if (owner_ == Owner::music_hall) {
-        collect_keys(music_.evidence.token(),music_.evidence.collected());
-    } else if (owner_ == Owner::grathnode) {
-        collect_keys(grathnode_evidence_.token(),grathnode_evidence_.collected());
-    } else if (owner_ == Owner::reyvateil) {
-        if (collect_keys(reyvateil_collected_frame_,reyvateil_collected_) && extra_popup_.viewer==reyvateil_collected_)
-            s.emplace_menu<ExtraPopup>(extra_popup_);
-    } else if (owner_ == Owner::gallery) {
-        collect_keys(gallery_evidence_.token(),gallery_evidence_.collected());
-    } else if (owner_ == Owner::movie_theater) {
-        collect_keys(movie_.evidence.token(),movie_.evidence.collected());
-    } else if (owner_ == Owner::title_extra) {
-        if (collect_keys(extra_evidence_.token(),extra_evidence_.collected()) && extra_popup_.binding==extra_evidence_.collected())
-            s.emplace_menu<ExtraPopup>(extra_popup_);
-    } else if (owner_ == Owner::title) {
-        if (collect_keys(title_evidence_.token(),title_evidence_.collected()) &&
-            title_collected_.rows[0].right>title_collected_.rows[0].left)
+    } else if (!std::holds_alternative<std::monostate>(drawn_navigation_) && drawn_navigation_==live_navigation_) {
+        s.data=drawn_navigation_;
+        if(owner_==Owner::title && title_collected_.rows[0].right>title_collected_.rows[0].left)
             s.emplace_menu<TitleActions>(title_collected_);
-    } else if (owner_ == Owner::save_slots) {
-        collect_keys(save_evidence_.token(),save_evidence_.collected());
-    } else if (native_menu_spec(owner_) != nullptr) {
-        if (!collect_keys(equipment_collected_frame_,equipment_collected_) || owner_!=Owner::shop) return;
-        const auto collected=[&](bool valid,const auto &image) {
-            return valid && image.frame==frame && image.binding==shop_identity_;
-        };
-        if (collected(shop_collected_valid_,shop_collected_))
-            s.emplace_menu<at1_shop_pointer::Snapshot>(shop_collected_);
-        else if (collected(quantity_collected_valid_,quantity_collected_))
-            s.emplace_menu<at1_shop_pointer::QuantitySnapshot>(quantity_collected_);
-        else if (confirm_collected_valid_ && confirm_collected_.frame==frame && confirm_collected_.binding==at1_confirmation::Binding{shop_identity_})
-            s.emplace_menu<at1_confirmation::Snapshot>(confirm_collected_);
-        else s.emplace_menu<KeyboardMenuBinding>(equipment_collected_);
+        else if((owner_==Owner::title_extra && matches_navigation(extra_popup_.binding)) ||
+                (owner_==Owner::reyvateil && matches_navigation(extra_popup_.viewer)))
+            s.emplace_menu<ExtraPopup>(extra_popup_);
+        else if(owner_==Owner::shop) {
+            const auto collected=[&](bool valid,const auto &image) {
+                return valid && image.frame==frame && image.binding==shop_identity_;
+            };
+            if (collected(shop_collected_valid_,shop_collected_))
+                s.emplace_menu<at1_shop_pointer::Snapshot>(shop_collected_);
+            else if (collected(quantity_collected_valid_,quantity_collected_))
+                s.emplace_menu<at1_shop_pointer::QuantitySnapshot>(quantity_collected_);
+            else if (confirm_collected_valid_ && confirm_collected_.frame==frame && confirm_collected_.binding==at1_confirmation::Binding{shop_identity_})
+                s.emplace_menu<at1_confirmation::Snapshot>(confirm_collected_);
+            else s.emplace_menu<KeyboardMenuBinding>(std::get<KeyboardMenuBinding>(drawn_navigation_));
+        }
     } else if (owner_ == Owner::main_menu) {
         if (collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation)
             s.emplace_menu<at1_crafting_pointer::Snapshot>(collected_);
