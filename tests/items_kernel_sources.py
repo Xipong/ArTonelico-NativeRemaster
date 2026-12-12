@@ -27,17 +27,22 @@ def kernel_compiler():
     return shlex.split(os.environ.get('CXX', 'g++ -mavx2'))
 
 
+def compile_flags(flags, sanitize):
+    instrumentation = (flag for flag in SANITIZERS if flag != '-no-pie') if sanitize else ()
+    return [*KERNEL_FLAGS, *flags, *instrumentation]
+
+
 def build_kernel_fixture(source, binary, owners, flags, *, sanitize=False, compiler=None, jobs=2, link=()):
     sanitizer = SANITIZERS if sanitize else ()
     return build_fixture(binary, [source, *owners], compiler or kernel_compiler(),
-                         [*KERNEL_FLAGS, *flags, *sanitizer],
+                         compile_flags(flags, sanitize),
                          ['-Wl,--gc-sections', '-pthread', *sanitizer, *link], jobs=jobs)
 
 
-def desktop_objects(directory):
-    """Compile the shared -O0 sanitized desktop owners once per pytest session."""
-    return compile_objects(ITEMS_KERNEL_SOURCES, kernel_compiler(),
-                           [*KERNEL_FLAGS, '-O0', '-g', '-Wno-attributes', *SANITIZERS], directory)
+def desktop_objects(directory, optimization, sanitize):
+    """Build only the common sources, without driver-specific macros."""
+    flags = compile_flags((optimization, '-g', '-Wno-attributes'), sanitize)
+    return compile_objects(ITEMS_KERNEL_SOURCES, kernel_compiler(), flags, directory)
 
 
 def run_items_kernel(source, elf, *, optimization='-O0', case_args=((),),
@@ -139,14 +144,13 @@ def desktop_items_source(tail, bodies, *, endpoints=None, wide=False):
                                wide_geometry='true' if wide else 'false')
 
 
-def run_items_selector(name):
+def run_items_selector(name, desktop_kernel):
     elf, raw = (Path(os.environ[key]) for key in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
     bodies = desktop_list_bodies(elf, raw)
     mover = (raw / 'unit_0007.cpp').read_text()
     bodies += wrap('category_move_native', part(mover, 0x11efbc, 0x11f238))
     tail = selector_fixture(name)
-    run_items_kernel(desktop_items_source(tail, bodies), elf, optimization='-O1',
-                     sanitize=os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1')
+    desktop_kernel(desktop_items_source(tail, bodies), elf, optimized=True)
 
 
 def controlled_geometry(source: str, *, wide_geometry: str = "false") -> str:

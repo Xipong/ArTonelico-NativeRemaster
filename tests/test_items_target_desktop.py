@@ -6,8 +6,8 @@ from items_target_cases import run_target
 
 
 @pytest.mark.parametrize('name', ['category', 'confirmation'])
-def test_kernel_selector(raw_aot, name):
-    run_items_selector(name)
+def test_kernel_selector(raw_aot, name, desktop_kernel):
+    run_items_selector(name, desktop_kernel)
 
 
 @pytest.mark.parametrize('all_party', [False, True], ids=['actor', 'party'])
