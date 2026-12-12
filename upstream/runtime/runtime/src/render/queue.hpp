@@ -98,6 +98,30 @@ public:
     std::uint64_t pending_pictures() const noexcept {
         return pictures_.load(std::memory_order_acquire) - consumed_pictures_;
     }
+    // Absolute journal ordinals are independent of frame tokens (load/repeat).
+    std::uint64_t next_picture() const noexcept { return sealed_pictures_+1; } // producer
+    // A synchronous reader can arrive before the next seal, including while
+    // WSI is stopped. It must wake and run independently of visual demand.
+    bool observation_pending() const noexcept {
+        return observation_.load(std::memory_order_acquire)>read_;
+    }
+    void observe_scene() noexcept { banks_={}; } // producer only
+    struct Revision {
+        std::atomic<std::uint64_t> replaced_at{UINT64_MAX};
+    };
+    // Two colors share Z. A clear on either bank kills the preceding Z.
+    // Only a clear on the SAME color also kills that color. An intervening
+    // read, partial update or resource change closes both replacement windows.
+    std::shared_ptr<Revision> write_scene(std::uint64_t lifetime,unsigned bank,bool full_clear) {
+        if(lifetime!=lifetime_ || !full_clear)observe_scene();
+        lifetime_=lifetime;
+        if(!full_clear)return {};
+        auto revision=std::make_shared<Revision>();
+        if(auto &previous=banks_.at(bank);previous)
+            previous->replaced_at.store(next_picture(),std::memory_order_relaxed);
+        banks_[bank]=revision;
+        return revision;
+    }
     // Producer only. Includes held messages that the consumer cannot see yet.
     std::uint64_t producer_position() const noexcept { return producer_position_; }
     // The game clock closes the current work prefix. Every subsequent operation
@@ -235,6 +259,9 @@ private:
     Operand prepared_;
     std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
     bool holding_ = false;
+    std::uint64_t lifetime_{};
+    std::array<std::shared_ptr<Revision>,2> banks_;
+    std::atomic<std::uint64_t> observation_{};
     // the consumer's own line: where it reads next, the head it last read
     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
     std::uint64_t clock_seen_ = 0, consumed_pictures_ = 0, consumer_position_ = 0;

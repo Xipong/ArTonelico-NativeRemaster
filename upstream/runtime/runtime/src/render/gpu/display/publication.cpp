@@ -67,6 +67,24 @@ void update_scene_chart(::at1::camera::AspectRatio aspect,std::uint32_t logical_
     native_scene_extent(extent.width,extent.height,logical_w,logical_h,g_options.widescreen,aspect);
 }
 
+// Advance discrete UI and projection state even when there will be no
+// scanout. Never acquire a color, seal a texture or publish a visual clock here.
+bool advance_unshown_source(scene_source::Frame source,::at1::camera::AspectRatio next_aspect) {
+    // An authenticated encounter base is an input to the next picture.
+    // Let the normal seal own its lease, including across asynchronous retries.
+    const auto &base=encounter::retirements;
+    if(prepared_source || (base.frame==source.token && base.count>=2 && base.count<=3))return false;
+    if(!initialized)return true;
+    g_window_pictures.seal(source.token);
+    encounter::retirements.take(source.token);
+    g_pending_encounter_base={};
+    if(g_hardware_scene_aspect!=next_aspect) {
+        flush_all();
+        update_scene_chart(next_aspect,g_scene_logical_w,g_scene_logical_h);
+    }
+    return true;
+}
+
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     // No source image exists for this marker. Retire the older pending receipt
     // before acknowledging the blank source; it cannot re-admit stale UI.

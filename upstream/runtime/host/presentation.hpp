@@ -67,61 +67,29 @@ struct Snapshot {
     std::uint64_t deadline_resyncs{};
     double deadline_p95_ms{}, deadline_p99_ms{};
 };
-// Render-owner policy: an elastic, ordered source journal must not turn
-// into an unbounded input-to-image delay. Source commands are never dropped.
-// In overload, spend fewer credits on optional visual samples until the
-// consumer is close to the producer; still offer periodic display progress.
-class SourceCatchup {
+// One request at a time. A slow preparation finishes its chosen scene even
+// if newer states arrive. Once admitted, the next request samples the latest
+// publication, with no simulation or wall-time quota for replaying old frames.
+class SceneDemand {
+    std::uint64_t selection_{};
+    bool fresh_{},for_display_{};
 public:
-    bool allow_visual(std::uint64_t pending, std::uint64_t consumed, bool exact_or_interactive,
-                      std::optional<Clock::time_point> now = std::nullopt) {
-        peak_pending_ = std::max(peak_pending_, pending);
-        const bool recovery = !exact_or_interactive && pending >= 2;
-        if (recovery && !active_) ++episodes_;
-        active_ = recovery;
-        if (!pending) recovery_sampled_ = false;
-        if (exact_or_interactive || !pending || !have_admitted_) return true;
-
-        // A completed source is already waiting. Do not start another
-        // expensive sample of the same endpoint ahead of its successor.
-        // Count popped seals, including multiple seals within one slice.
-        const auto advanced = consumed - last_consumed_;
-        if (advanced >= 2 && !active_) return true;
-        // After a burst the journal may still have two seals waiting even
-        // after we consumed three. Give that fresh endpoint one chance
-        // before starting a fourth. A permanent backlog cannot keep taking
-        // this shortcut. Failed drawable reservations don't spend it.
-        if (pending == 2 && advanced >= 3 && !recovery_sampled_) return true;
-        // Give the last waiting seal priority for at most two source
-        // intervals. Keep the existing longer escape for deeper queues.
-        // A stuck source (e.g. waiting for an upload) cannot starve display.
-        const auto limit = std::chrono::milliseconds(active_ ? 50 : 33);
-        if ((now ? *now : Clock::now()) - last_admitted_ >= limit) return true;
-        ++deferred_turns_;
-        return false;
+    bool allow_visual(std::uint64_t pending) const noexcept {
+        return !selection_ && (fresh_ || !pending);
     }
-    void admitted(std::uint64_t consumed, Clock::time_point now = Clock::now()) {
-        if (active_ && have_admitted_ && consumed - last_consumed_ >= 3)
-            recovery_sampled_ = true;
-        last_consumed_ = consumed;
-        last_admitted_ = now;
-        have_admitted_ = true;
+    std::uint64_t select(std::uint64_t consumed,std::uint64_t pending,bool ready,bool observation) {
+        // An observer can require a surface while the window has no drawable.
+        if(!selection_ && pending && (observation || (ready && !fresh_))) {
+            selection_=consumed+pending;
+            for_display_=ready;
+        }
+        return selection_;
     }
-    // An expired cap constrains source work only when it is actually the
-    // reason a new image cannot be recorded. An occupied WSI/recording slot
-    // must not fragment the source into quarter-millisecond turns.
-    double source_budget_ms(double cap_budget, bool cap_limited) const noexcept {
-        return active_ ? 4.0 : cap_limited ? cap_budget : 1.0;
-    }
-    unsigned source_limit() const noexcept { return active_ ? 4u : 1u; }
-    std::uint64_t peak_pending() const { return peak_pending_; }
-    std::uint64_t episodes() const { return episodes_; }
-    std::uint64_t deferred_turns() const { return deferred_turns_; }
-private:
-    bool active_{}, have_admitted_{}, recovery_sampled_{};
-    std::uint64_t last_consumed_{};
-    Clock::time_point last_admitted_{};
-    std::uint64_t peak_pending_{}, episodes_{}, deferred_turns_{};
+    // A readback requested during a WSI stall may run early. It must not
+    // force presentation of an obsolete picture when the window recovers.
+    void prepared() noexcept {selection_=0;fresh_=for_display_;}
+    void admitted() noexcept {fresh_=false;}
+    bool preparing() const noexcept {return selection_!=0;}
 };
 
 class Boundary {

@@ -72,7 +72,7 @@ private:
     std::shared_ptr<const WorldModelMeshes> meshes_;
     std::vector<Span> spans_;
     unsigned count_{};
-    bool geometry_{},material_only_{};
+    bool geometry_{},material_only_{},surface_{};
 public:
     WorldModelBatch()=default;
     WorldModelBatch(WorldModelBatch &&) noexcept=default;
@@ -85,6 +85,7 @@ public:
     bool uses(const std::shared_ptr<const WorldModelMeshes> &block) const noexcept {return meshes_==block;}
     unsigned size() const noexcept {return meshes_ ? count_ : 0;}
     bool has_geometry() const noexcept {return geometry_;}
+    bool reads_surface() const noexcept {return surface_;}
     bool has_material_only() const noexcept {return material_only_;}
     const std::vector<Span> &spans() const noexcept {return spans_;}
     unsigned record{},attributes{},joint{};
@@ -110,9 +111,20 @@ public:
                 spans_.reserve(WorldModelMeshes::capacity);
             spans_.push_back({local,count_+1,mesh.geometry ? program : nullptr,material});
         }
+        surface_|=material.reads_surface();
         ++count_;
         if(mesh.geometry)geometry_=true;
         else material_only_=true;
+    }
+    // Only the first row of a span can change the inherited texture binding.
+    // Its primitive selects the context independently of the material registers.
+    [[nodiscard]] scene_source::WorldDraw binding(const Span &span) const {
+        const auto &mesh=meshes_->rows[span.first];
+        scene_source::WorldDraw draw;
+        draw.material=span.material;
+        draw.material_only=!mesh.geometry;
+        draw.prim=mesh.primitive|attributes;
+        return draw;
     }
     [[nodiscard]] scene_source::WorldDraw operator[](unsigned index) const {
         if(index>=size())throw std::out_of_range("HiP model draw index");
@@ -152,6 +164,7 @@ public:
             previous->mesh_block_.lock()==mesh_block;
         for(std::size_t i=0;i<draws_.size();++i) {
             const auto &draw=draws_[i];
+            if(draw)surface_|=draw->material.reads_surface();
             if(prior_valid && previous->draws_[i]==draw)continue;
             if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
             if(mesh_block && draw->geometry) {
@@ -166,9 +179,11 @@ public:
             }
         }
     }
+    bool reads_surface() const noexcept {return surface_;}
     const Draws &draws() const noexcept {return draws_;}
 private:
     Draws draws_;
+    bool surface_{};
     // Validation provenance only. Each row already owns its actual mesh.
     std::weak_ptr<const WorldModelMeshes> mesh_block_;
 };
@@ -291,6 +306,9 @@ private:
         const std::vector<std::uint8_t> bytes;
         const Decode decode;
         scene_source::DeferredResult<scene_source::WorldMaterial> result;
+        // Decoded static records reference image assets. Screen feedback
+        // is supplied separately by the capture author as a concrete lease.
+        bool reads_surface() const noexcept override {return false;}
         MaterialRecord(std::uint64_t revision,std::span<const std::uint8_t> input,Decode decode)
             :revision(revision),bytes(input.begin(),input.end()),decode(std::move(decode)) {}
         const scene_source::WorldMaterial &read() const override {
@@ -306,6 +324,7 @@ private:
         const std::uint64_t revision;
         const scene_source::WorldMaterialLease parent,child;
         scene_source::DeferredResult<scene_source::WorldMaterial> result;
+        bool reads_surface() const noexcept override {return parent.reads_surface() || child.reads_surface();}
         MaterialOverlay(std::uint64_t revision,scene_source::WorldMaterialLease parent,
                         scene_source::WorldMaterialLease child)
             :revision(revision),parent(std::move(parent)),child(std::move(child)) {}

@@ -258,138 +258,59 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
     assert(!session.keep(setter) && !session.preview && applied == 60);
 }
 
-void source_catchup_protects_ordered_ingress() {
-    hp::SourceCatchup recovery;
-    assert(recovery.allow_visual(0, 20, false, zero));
-    assert(recovery.source_limit()==1);
-    assert(recovery.source_budget_ms(.25,true)==.25);
-    assert(recovery.source_budget_ms(.25,false)==1.0);
-    recovery.admitted(20,zero);
-    // Without a queued successor interpolation remains unconstrained.
-    assert(recovery.allow_visual(0, 20, false, zero + 1ms));
-    assert(!recovery.allow_visual(1, 20, false, zero + 2ms));
-    assert(!recovery.allow_visual(2, 20, false, zero + 3ms));
-    assert(recovery.source_limit()==4);
-    assert(recovery.source_budget_ms(.25,true)==4.0 && recovery.source_budget_ms(.25,false)==4.0);
-    assert(!recovery.allow_visual(1, 21, false, zero + 10ms));
-    assert(recovery.allow_visual(1, 22, false, zero + 20ms));
-    // Admission may fail for lack of a drawable. Keep the opportunity.
-    assert(recovery.allow_visual(1, 22, false, zero + 21ms));
-    recovery.admitted(22,zero + 21ms);
-    assert(!recovery.allow_visual(1, 22, false, zero + 53ms));
-    assert(recovery.allow_visual(1, 22, false, zero + 54ms));
-    assert(!recovery.allow_visual(256, 26, false, zero + 70ms));
-    assert(recovery.allow_visual(256, 26, false, zero + 71ms));
-    assert(recovery.source_limit()==4 && recovery.source_budget_ms(.25,true)==4.0);
-    recovery.admitted(26,zero + 71ms);
-    assert(recovery.allow_visual(256, 26, true, zero + 72ms)); // exact capture / menu
-    assert(recovery.source_limit()==1 && recovery.source_budget_ms(.25,false)==1.0);
-    assert(recovery.peak_pending() == 256 && recovery.episodes() == 2);
-    assert(recovery.deferred_turns() == 5);
-
-    hp::SourceCatchup burst;
-    assert(burst.allow_visual(0, 0, false, zero));
-    burst.admitted(0,zero);
-    assert(!burst.allow_visual(2, 2, false, zero+20ms));
-    assert(!burst.allow_visual(3, 3, false, zero+29ms));
-    assert(burst.allow_visual(2, 3, false, zero+30ms));
-    assert(burst.allow_visual(2, 3, false, zero+31ms)); // drawable arrived late
-    burst.admitted(3,zero+41ms);
-    assert(!burst.allow_visual(2, 6, false, zero+71ms)); // sustained overload
-    assert(burst.allow_visual(0, 8, false, zero+75ms));
-    burst.admitted(8,zero+85ms);
-    assert(burst.allow_visual(2, 11, false, zero+115ms));
-
-    // Synthetic single-owner overload: 10 ms source cost + 10 ms visual
-    // cost cannot both fit a 16 ms period. Source-only work can keep up.
-    // Every ordered source must finish; optional samples may be deferred.
-    auto simulate = [](bool protect) {
-        hp::SourceCatchup policy;
-        std::uint64_t issued = 0, consumed = 0, shown = 0, peak = 0;
-        int source_remaining = 0, visual_remaining = 0, due = 0;
-        for (int t = 0; t < 16000; ++t) {
-            if (t % 16 == 0) ++issued;
-            const auto backlog = issued - consumed;
-            peak = std::max(peak, backlog);
-            if (visual_remaining) {
-                --visual_remaining;
-                continue;
-            }
-            if (!source_remaining && t >= due &&
-                (!protect || policy.allow_visual(backlog, consumed, false, zero + milliseconds(t)))) {
-                policy.admitted(consumed, zero + milliseconds(t));
-                ++shown;
-                visual_remaining = 9;
-                due = t + 16;
-                continue;
-            }
-            if (backlog) {
-                if (!source_remaining) source_remaining = 10;
-                if (!--source_remaining) ++consumed;
-            }
-        }
-        assert(shown > 100); // no starvation of display
-        return std::pair{issued - consumed, peak};
-    };
-    const auto unprotected = simulate(false);
-    const auto protected_run = simulate(true);
-    assert(unprotected.first > 100);
-    assert(protected_run.first <= 3 && protected_run.second <= 5);
+void select_scene_on_demand() {
+    hp::SceneDemand scene;
+    assert(scene.allow_visual(0) && !scene.allow_visual(1));
+    for(unsigned n=1;n<=6;++n)assert(!scene.select(0,n,false,false));
+    assert(scene.select(0,6,true,false)==6);
+    // GPU retries and continuing EE updates cannot move the in-progress goal.
+    assert(scene.select(4,9,false,false)==6 && !scene.allow_visual(9));
+    scene.prepared();
+    assert(scene.allow_visual(7) && !scene.select(6,7,true,false));
+    scene.admitted();
+    assert(scene.select(6,7,true,false)==13);
+    scene.prepared();
+    assert(scene.select(13,1,false,true)==14); // synchronous reader
+    scene.prepared();
+    assert(scene.allow_visual(0) && !scene.allow_visual(800));
+    assert(!scene.select(14,800,false,false)); // no periodic frame build under stalled WSI
+    assert(scene.select(14,800,true,false)==814);
 }
 
-// Simulate a single graphics owner, with source seals at 60 Hz and visual
-// slots at 120 Hz. Both kinds of work need the owner. A second sample of
-// an old publication must not continually jump ahead of a ready successor.
 void source_turns_during_recording_pressure(bool jitter) {
-    hp::Boundary cap;
-    cap.configure(120);
-    hp::SourceCatchup policy;
-    constexpr unsigned frames=1200;
+    hp::SceneDemand scene;
     std::mt19937 rng(392);
     const auto noise=[&] { return jitter ? microseconds(int(rng()%5201)-2600) : 0us; };
-    // Precompute source costs separately so admission never changes them.
-    std::array<microseconds,frames+1> costs;
-    for (auto &cost:costs) cost=(jitter ? 10500us : 10ms)+noise();
-    auto now=zero, next=zero, last=zero, ready=zero, acquired=zero;
-    auto work=0us;
-    unsigned issued=0,consumed=0,displayed=0;
+    auto now=0us,ready=0us,last=0us;
+    unsigned consumed=0,displayed=0;
     std::vector<microseconds> gaps,ages;
-    while (consumed<frames) {
-        while (now>=next && issued<frames) { ++issued;next+=16667us; }
+    constexpr unsigned frames=1200;
+    while(displayed<frames) {
+        const auto issued=std::min(frames,1+unsigned(now/16667us));
         const auto pending=issued-consumed;
-        const bool allow=policy.allow_visual(pending,consumed,false,now);
-        if (consumed && now>=ready && acquired==zero) acquired=now+(jitter ? 100us : 0us);
-        const bool drawable=allow && acquired!=zero && now>=acquired;
-        const bool capped=drawable && !cap.ready(now);
-        if (drawable && !capped && cap.begin(now)) {
+        if(consumed!=displayed && scene.allow_visual(pending) && now>=ready) {
             now+=10ms+noise();
-            policy.admitted(consumed,now);
-            acquired=zero;
-            ready=now+(jitter ? 800us : 0us);
-            if (displayed!=consumed) {
-                if (displayed) gaps.push_back(duration_cast<microseconds>(ready-last));
-                ages.push_back(duration_cast<microseconds>(ready-(zero+16667us*(consumed-1))));
-                displayed=consumed;
-                last=ready;
-            }
+            scene.admitted();
+            if(displayed)gaps.push_back(now-last);
+            ages.push_back(now-16667us*(consumed-1));
+            last=now;displayed=consumed;ready=now+800us;
+            continue;
         }
-        if (!pending) { now+=100us;continue; }
-        if (!work.count()) work=costs[consumed]+(consumed%40==29 ? 24ms : 0ms);
-        const auto budget=policy.source_budget_ms(cap.work_budget_ms(1.,now),capped);
-        const auto slice=std::min(work,microseconds(static_cast<int>(budget*1000)));
-        now+=slice;
-        work-=slice;
-        if (!work.count()) ++consumed;
+        if(auto selection=scene.select(consumed,pending,now>=ready,false)) {
+            // Fixed latest-scene cost, plus state transitions for older ticks.
+            now+=10500us+noise()+250us*(selection-consumed-1);
+            if(selection%40==29)now+=24ms;
+            consumed=unsigned(selection);
+            scene.prepared();
+        } else now+=100us;
     }
-    assert(ages.size()>600 && policy.peak_pending()<=4);
+    assert(ages.size()>600 && ages.size()<frames);
     std::sort(gaps.begin(),gaps.end());
     std::sort(ages.begin(),ages.end());
     const auto gap=gaps[(gaps.size()-1)*95/100], age=ages[(ages.size()-1)*95/100];
     std::cout<<"jitter="<<jitter<<" fresh="<<ages.size()<<" gap_p95_us="<<gap.count()
              <<" age_p95_us="<<age.count()<<'\n';
-    assert(gap<=(jitter ? 39ms : 50ms));
-    assert(age<=(jitter ? 45ms : 50ms));
-    assert(gaps.back()<=70ms);
+    assert(gap<=39ms && age<=45ms && gaps.back()<=70ms);
 }
 
 int main(int argc, char **argv) {
@@ -403,7 +324,7 @@ int main(int argc, char **argv) {
         hp::finish_source_ack_route();
         return 0;
     }
-    source_catchup_protects_ordered_ingress();
+    select_scene_on_demand();
     source_turns_during_recording_pressure(false);
     source_turns_during_recording_pressure(true);
     rates_and_clock_independence();

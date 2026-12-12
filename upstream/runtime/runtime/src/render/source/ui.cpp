@@ -93,7 +93,7 @@ bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::T
 }
 
 void render_battle_numbers(const at1::battle_numbers::Draw &draw) {
-    if (!gpu::draw_battle_numbers(gpu::canvas_target(g_state.ctx[0]),draw))
+    if (!state_only && !gpu::draw_battle_numbers(gpu::canvas_target(g_state.ctx[0]),draw))
         throw std::runtime_error("owned native battle numbers draw refused");
     // Other screen authors can inherit the glyph atlas and source-over blend.
     scene_source::WorldMaterial material;
@@ -107,7 +107,7 @@ void render_battle_numbers(const at1::battle_numbers::Draw &draw) {
     material.image_source=draw.texture.image;
     material.palette_source=draw.texture.palette;
     apply_world_material(material);
-    g_primitives+=draw.row.glyphs();
+    if(!state_only)g_primitives+=draw.row.glyphs();
 }
 
 void consume_native_ui(const queue::Header &header) {
@@ -130,6 +130,7 @@ void consume_native_ui(const queue::Header &header) {
             at1::window_ui::same_display(window->space.display,at1::window_ui::display()))
             throw std::runtime_error("owned native window canvas draw refused");
     } else {
+        if(state_only)return;
         auto &canvas=std::get<at1::native_ui::Canvas>(item.work);
         restore_ui_raster(canvas,item.raster);
         render_native_ui(canvas);

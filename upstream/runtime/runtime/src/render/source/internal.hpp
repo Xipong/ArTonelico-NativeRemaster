@@ -52,7 +52,10 @@ std::uint64_t graphics_world_epoch();
 void consume_world_epoch();
 void consume_world_retire(const queue::Header &);
 void consume_authored_scene(const queue::Header &);
-Delivery consume_world_geometry(const queue::Header &, SourceDeadline);
+// Render owner. Set once at a full display turn, stable across budget retries.
+extern bool state_only;
+extern std::uint64_t replaced_turns;
+Delivery consume_world_geometry(const queue::Header &, SourceDeadline,std::uint64_t selection);
 void consume_screen_primitive(const queue::Header &);
 void consume_native_ui(const queue::Header &);
 
@@ -66,6 +69,7 @@ void apply_world_globals(const scene_source::WorldMaterialGlobals &);
 void apply_world_material(const scene_source::WorldMaterial &);
 void load_world_palette(const scene_source::PaletteSource &);
 void bind_field_placement_texture(const scene_source::WorldDraw &, bool);
+void bind_world(const scene_source::WorldDraw &,bool raster);
 void draw_world(scene_source::WorldDraw, bool raster = true, const scene_source::Camera *camera = nullptr,
                 std::optional<std::uint64_t> frame = {}, std::shared_ptr<const scene_source::VisualWorldState> visual = {});
 
@@ -80,7 +84,7 @@ void retire_image_bindings(std::span<const std::uint64_t>);
 ::at1::display_resources::RasterBand resolve_backdrop_band(::at1::display_resources::RasterBand);
 std::shared_ptr<const ::at1::display_resources::CaptureReceipt> issue_native_capture(const ::at1::display_resources::CaptureSpan &);
 gpu::SourceProgress consume_native_capture(const queue::Header &, SourceDeadline);
-gpu::SourceProgress consume_picture(const queue::Header &, bool, const std::function<void(const DisplayPicture &)> &, SourceDeadline);
+gpu::SourceProgress consume_picture(const queue::Header &, bool, const std::function<void(const DisplayPicture &)> &, SourceDeadline,bool superseded);
 
 // Check inside retained rosters as well as between FIFO messages.
 // The front ticket retains material inheritance and leases on a partial turn.

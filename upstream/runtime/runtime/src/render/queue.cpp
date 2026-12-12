@@ -110,6 +110,16 @@ bool Ring::put(Header message) {
     slot.clock = producer_clock_;
     slot.header = message;
     ++write_;
+    switch(message.type) {
+    case kState: case kNativeCapture: case kProfileBoundary:
+        observation_.store(write_,std::memory_order_release);
+        [[fallthrough]];
+    case kReset: case kSoftReset: case kWorldEpoch: case kAuthoredScene:
+    case kRestoreDisplay: case kNativeDialogue:
+        observe_scene();
+        break;
+    default: break;
+    }
     ++producer_position_;
     if (this == &g_render && qs_on()) {
         g_qs.posts.fetch_add(1, std::memory_order_relaxed);

@@ -51,6 +51,11 @@ def test_source_draws(renderer, scenario):
     check(renderer, scenario)
 
 
+@pytest.mark.parametrize("scenario", ["latest-scene", "exact-scene"])
+def test_scene_demand(renderer, scenario):
+    check(renderer, scenario)
+
+
 def test_native_display_control_and_material_state(renderer):
     elf = Path(os.environ.get("AT1_ELF", ROOT / "game-data/boot.elf"))
     check(renderer, elf)

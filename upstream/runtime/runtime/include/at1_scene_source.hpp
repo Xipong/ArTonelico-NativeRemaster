@@ -306,10 +306,12 @@ struct WorldMaterialSource {
     virtual ~WorldMaterialSource()=default;
     virtual const WorldMaterial &read() const=0;
     // A deferred decoder can retain arbitrary immutable owners until consumed.
+    virtual bool reads_surface() const noexcept {return true;}
     virtual bool cacheable_placement() const noexcept {return false;}
 };
 struct WorldMaterial final : WorldMaterialSource {
     const WorldMaterial &read() const override {return *this;}
+    bool reads_surface() const noexcept override {return surface_source || surface_lease;}
     bool cacheable_placement() const noexcept override {return !surface_lease;}
     std::uint64_t revision{};
     std::uint64_t surface_source{};
@@ -332,6 +334,7 @@ public:
     explicit operator bool() const noexcept {return bool(source_);}
     bool operator==(const WorldMaterialLease &) const=default;
     void reset() noexcept {source_.reset();}
+    bool reads_surface() const noexcept {return source_ && source_->reads_surface();}
     bool cacheable_placement() const noexcept {return !source_ || source_->cacheable_placement();}
 };
 // Original HiP programs expressed as native vertex parameters. All values
