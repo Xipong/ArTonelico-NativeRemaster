@@ -40,12 +40,7 @@ struct PendingNote {
     bool waiting{};
 
     void state(ps2::state::Stream &stream) {
-        stream.pod(handle);
-        stream.pod(program);
-        stream.pod(key);
-        stream.pod(gain);
-        stream.pod(pan);
-        stream.pod(waiting);
+        stream.fields(handle, program, key, gain, pan, waiting);
     }
 };
 

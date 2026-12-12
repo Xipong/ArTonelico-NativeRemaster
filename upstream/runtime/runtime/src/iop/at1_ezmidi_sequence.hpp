@@ -1,5 +1,7 @@
 #pragma once
 
+#include "at1_ezmidi_bytes.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -94,50 +96,7 @@ struct SequenceBank {
 
 namespace sequence_detail {
 
-inline constexpr std::uint32_t absent = 0xffffffffu;
-
-inline void require(bool accepted, const char *reason) {
-    if (!accepted) throw std::runtime_error(reason);
-}
-
-class Bytes {
-    std::span<const std::uint8_t> bytes_;
-
-public:
-    explicit Bytes(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
-    std::size_t size() const { return bytes_.size(); }
-
-    Bytes sub(std::size_t offset, std::size_t size) const {
-        require(offset <= bytes_.size() && size <= bytes_.size() - offset,
-                "Truncated EzMIDI sequence data");
-        return Bytes(bytes_.subspan(offset, size));
-    }
-
-    std::uint8_t byte(std::size_t offset) const {
-        return sub(offset, 1).bytes_[0];
-    }
-
-    std::uint16_t u16(std::size_t offset) const {
-        const auto row = sub(offset, 2).bytes_;
-        return std::uint16_t(row[0] | (unsigned(row[1]) << 8));
-    }
-
-    std::uint32_t u32(std::size_t offset) const {
-        const auto row = sub(offset, 4).bytes_;
-        return row[0] | (std::uint32_t(row[1]) << 8) | (std::uint32_t(row[2]) << 16) |
-               (std::uint32_t(row[3]) << 24);
-    }
-
-    Bytes chunk(std::size_t offset, std::string_view kind) const {
-        const auto head = sub(offset, 12).bytes_;
-        const auto signature = std::string_view(reinterpret_cast<const char *>(head.data()), 8);
-        require(signature.starts_with("IECS") && signature.substr(4) == kind,
-                "Invalid EzMIDI sequence chunk");
-        const auto length = u32(offset + 8);
-        require(length >= 12, "Invalid EzMIDI sequence chunk length");
-        return sub(offset, length);
-    }
-};
+using namespace bank_detail;
 
 class Cursor {
     Bytes bytes_;
@@ -146,8 +105,8 @@ class Cursor {
 public:
     explicit Cursor(Bytes bytes) : bytes_(bytes) {}
     bool done() const { return position_ == bytes_.size(); }
-    std::uint8_t peek() const { return bytes_.byte(position_); }
-    std::uint8_t take() { return bytes_.byte(position_++); }
+    std::uint8_t peek() const { return bytes_.u8(position_); }
+    std::uint8_t take() { return bytes_.u8(position_++); }
 
     std::uint32_t variable() {
         std::uint32_t value{};
@@ -161,17 +120,10 @@ public:
 };
 
 inline SequenceSettings settings(Bytes bytes, std::size_t at) {
-    const SequenceSettings value{bytes.byte(at), bytes.byte(at + 1), bytes.u16(at + 2)};
+    const SequenceSettings value{bytes.u8(at), bytes.u8(at + 1), bytes.u16(at + 2)};
     require(value.gain <= 127 && value.pan <= 127 && value.speed != 0,
             "Invalid EzMIDI sequence settings");
     return value;
-}
-
-inline std::size_t table_count(Bytes bytes, std::size_t start, std::uint32_t last) {
-    const auto count = std::uint64_t(last) + 1;
-    require(start <= bytes.size() && count <= (bytes.size() - start) / 4,
-            "Invalid EzMIDI sequence index");
-    return static_cast<std::size_t>(count);
 }
 
 // modsesq::21F8 resolves a group, then an effect, from qseS-relative
@@ -195,7 +147,7 @@ inline std::vector<std::optional<EffectGroup>> effects(Bytes chunk) {
             require(rel_commands >= 16, "Invalid EzMIDI effect track header");
             auto &out = target.tracks[track].emplace(EffectTrack{
                 settings(chunk, std::size_t(head) + 4), 0, {}});
-            Cursor commands(chunk.sub(std::size_t(head) + rel_commands,
+            Cursor commands(chunk.range(std::size_t(head) + rel_commands,
                                       chunk.u32(std::size_t(head) + 8)));
             std::uint32_t tick{};
             for (;;) {
@@ -273,7 +225,7 @@ inline MidiTrack midi(Bytes chunk) {
     require(header >= 0x14 && chunk.u32(header) == 6 && ppqn != 0,
             "Invalid EzMIDI MIDI track header");
     const auto begin = header + 6;
-    Cursor stream(chunk.sub(begin, chunk.size() - begin));
+    Cursor stream(chunk.tail(begin));
     MidiTrack result{ppqn, {}};
     MidiLoops loops{};
     std::uint8_t status{};

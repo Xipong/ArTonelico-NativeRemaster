@@ -152,6 +152,7 @@ AUDIO_RUNTIME_ADAPTERS = ('runtime/include/ps2/disc.hpp', 'runtime/include/ps2/n
                           'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_lossless_game.cpp',
                           'runtime/include/at1_sequence_source.hpp', 'runtime/src/iop/voice_dsp.hpp',
                           'runtime/src/iop/at1_ezmidi_bank.cpp', 'runtime/src/iop/at1_ezmidi_bank.hpp',
+                          'runtime/src/iop/at1_ezmidi_bytes.hpp',
                           'runtime/src/iop/at1_ezmidi_sequence.hpp', 'runtime/src/iop/at1_sequence_catalog.hpp',
                           'runtime/src/iop/at1_sequence_assets.hpp', 'runtime/src/iop/at1_sequence_gain.hpp',
                           'runtime/src/iop/at1_sequence_pitch.hpp', 'runtime/src/iop/at1_sequence_playback.hpp',

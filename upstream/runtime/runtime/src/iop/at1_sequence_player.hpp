@@ -3,6 +3,7 @@
 #include "at1_sequence_pitch.hpp"
 #include "at1_sequence_playback.hpp"
 #include "at1_sequence_voices.hpp"
+#include "ps2/state.hpp"
 
 #include <array>
 #include <bit>
@@ -30,17 +31,9 @@ struct Channel {
     std::uint16_t bend = 8192;
     bool sustain{};
 
-    template <class Stream>
-    void state(Stream &stream) {
-        stream.pod(program);
-        stream.pod(gain);
-        stream.pod(game_gain);
-        stream.pod(expression);
-        stream.pod(pan);
-        stream.pod(parameter_high);
-        stream.pod(parameter_low);
-        stream.pod(bend);
-        stream.pod(sustain);
+    void state(ps2::state::Stream &stream) {
+        stream.fields(program, gain, game_gain, expression, pan);
+        stream.fields(parameter_high, parameter_low, bend, sustain);
         if (program >= 128 || gain >= 128 || expression >= 128 ||
             pan >= 128 || bend >= 16384)
             throw std::runtime_error("Invalid restored EzMIDI channel state");
@@ -64,22 +57,12 @@ struct Port {
     std::array<EffectPlayback, effect_slots> effects;
     std::array<Channel, 16> channels;
 
-    template <class Stream>
-    void state(Stream &stream) {
-        stream.pod(instrument);
-        stream.pod(midi_sequence);
-        stream.pod(effect_sequence);
-        stream.pod(effect_speed);
-        stream.pod(midi_speed);
-        stream.pod(group_gain);
-        stream.pod(midi_gain);
-        stream.pod(effect_gain);
-        stream.pod(effect_pan);
-        stream.pod(voice_limit);
-        stream.pod(priority);
+    void state(ps2::state::Stream &stream) {
+        stream.fields(instrument, midi_sequence, effect_sequence);
+        stream.fields(effect_speed, midi_speed, group_gain, midi_gain, effect_gain, effect_pan);
+        stream.fields(voice_limit, priority);
         midi.state(stream);
-        stream.pod(loaded_effects);
-        stream.pod(running_effects);
+        stream.fields(loaded_effects, running_effects);
         if (running_effects & ~loaded_effects)
             throw std::runtime_error("Invalid restored EzMIDI effect slots");
         for (auto loaded = loaded_effects; loaded; loaded &= loaded - 1)
@@ -134,19 +117,13 @@ public:
     void set_midi_channel_gain_at(unsigned port, unsigned channel, unsigned gain, std::uint64_t now);
     void render(std::uint64_t cycles, spu2::SequenceBus output, std::size_t frames);
 
-    template <class Stream>
-    void state(Stream &stream) {
-        stream.pod(origin_);
-        stream.pod(last_quantum_);
-        stream.pod(last_ramp_quantum_);
-        stream.pod(next_handle_);
+    void state(ps2::state::Stream &stream) {
+        stream.fields(origin_, last_quantum_, last_ramp_quantum_, next_handle_);
         if (next_handle_ >= effect_slots)
             throw std::runtime_error("Invalid restored EzMIDI effect handle");
         for (auto &port : ports_) port.state(stream);
         voices_.state(stream, banks_);
-        const auto count = stream.count(actions_.size());
-        if (count > 2 * port_count * effect_slots)
-            throw std::runtime_error("Invalid restored EzMIDI action count");
+        const auto count = stream.count(actions_.size(), 2 * port_count * effect_slots);
         if (stream.loading()) actions_.resize(count);
         for (auto &action : actions_) action.state(stream);
         if (stream.loading()) {
@@ -170,19 +147,10 @@ private:
         Action action{};
         unsigned duration{}, pan_controller{};
 
-        template <class Stream>
-        void state(Stream &stream) {
-            stream.pod(due);
-            stream.pod(port);
-            stream.pod(handle);
-            stream.pod(program_or_channel);
-            stream.pod(note);
-            stream.pod(gain);
-            stream.pod(pan);
-            stream.pod(action);
+        void state(ps2::state::Stream &stream) {
+            stream.fields(due, port, handle, program_or_channel, note, gain, pan, action);
             if(action==Action::move_note) {
-                stream.pod(duration);
-                stream.pod(pan_controller);
+                stream.fields(duration, pan_controller);
             }
             const auto maximum_gain = action == Action::group_gain ? 256u :
                                       action == Action::channel_gain ? 255u : 127u;
