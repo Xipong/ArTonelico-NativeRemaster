@@ -668,7 +668,7 @@ static void retained_sprite_damage_pixels() {
         ink.rgba.assign(64,0x4051ca39u);ink.rgba[8]=0;
         need(draw_native_ui(gpu::canvas_target(canvas_state.ctx[0]),ink),"admit fractional CT32 canvas ink");
         gpu::wait_idle();
-        auto captured=std::get<OwnedScene::Canvas>(SC.target().gen->motion->native->actions.back());
+        auto captured=std::get<OwnedScene::Canvas>(SC.target().gen->motion->actions.back());
         captured.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{{0,captured.ink,captured.bounds}});
         return captured;
     };

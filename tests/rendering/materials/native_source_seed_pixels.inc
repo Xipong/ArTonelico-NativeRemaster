@@ -176,9 +176,9 @@ void source_seed_receipt() {
     auto encoder=at1VkBeginEncoding(g_device);
     clear(encoder,bank,original,seed_z);
     need(scene_encode(encoder,~0u),"capture then execute the physical Screen writer");
-    need(bank.motion && bank.motion->native && bank.motion->native->seed && bank.motion->native->actions.size()==1,
+    need(bank.motion && bank.motion->seed && bank.motion->actions.size()==1,
          "the physical writer retains its original seed and one authored blend");
-    const auto scene=bank.motion->native;
+    const auto scene=bank.motion;
     bank.defer_visual(scene);
     const auto replay=measured([&]{
         queue_visual_read(bank,true);

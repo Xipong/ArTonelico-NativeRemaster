@@ -949,15 +949,15 @@ void native_depth_owner_fixture() {
     LOp draw{};draw.picture_layout=77;
     motion_begin_native(*target,draw);
     need(motion_snapshot_seed(encoder,*target),"retain native D32 prefix");
-    need(!target->motion->native->seed->exact,"native D32 seed has no redundant raw image");
+    need(!target->motion->seed->exact,"native D32 seed has no redundant raw image");
     target->depth_owner->ensure_integer(encoder,width,height,target->depth,{0,0,width/2,height});
     need(target->depth_owner->dirty_integer_==scene_snapshot_batch::Rect{width/2,0,width-width/2,height},
          "a partial raw reader leaves unobserved columns under D32 ownership");
     target->depth_owner->ensure_integer(encoder,width,height,target->depth,{width/2,0,width-width/2,height});
     need(!target->depth_owner->integer_pending(),"both raw read regions together reconcile the full extent");
     need(motion_snapshot_seed(encoder,*target),"retain synchronized native prefix");
-    need(!target->motion->native->seed->exact &&
-         target->motion->native->seed->authority==DepthAuthority::raster,
+    need(!target->motion->seed->exact &&
+         target->motion->seed->authority==DepthAuthority::raster,
          "a synchronized quantized Z24 seed still needs only its raster plane");
     submit(encoder);
 
@@ -969,7 +969,7 @@ void native_depth_owner_fixture() {
         {scratch->color,scratch->depth_owner->integer,scratch->depth},width,height,color,raw,floating);
     const auto output=::at1::vulkan_scene::VisualTarget::retain({77,width,height},77,
         target->color,target->depth,0xffffffu);
-    need(bool(output) && record_motion_seed(encoder,*target->motion->native->seed,*output,*scratch->depth_owner),
+    need(bool(output) && record_motion_seed(encoder,*target->motion->seed,*output,*scratch->depth_owner),
          "restore canonical native prefix into reused raw storage");
     const auto restored=read(encoder,*scratch->depth_owner,output->views().depth);
     need(std::ranges::all_of(restored,[](unsigned value){return value==1234u;}),
@@ -1034,7 +1034,7 @@ void native_depth_owner_fixture() {
         owner.z16_range=owner.z24_range=owner.exact_float_view=false;
         motion_begin_native(*scratch,draw);
         need(motion_snapshot_seed(encoder,*scratch,role),"capture distinct source color, R32 and D32");
-        return scratch->motion->native;
+        return scratch->motion;
     };
     constexpr unsigned first_color=0xb12a40ff,second_color=0x7d902b34,poison_color=0xc00c00ff;
     constexpr unsigned second_raw=0xd3456789;
@@ -2262,8 +2262,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         draw.picture_layout=77;
         motion_begin_native(*draw.g,draw);
         submitted();
-        need(SC.target().gen->motion && SC.target().gen->motion->native,"source captured its native motion tape");
-        std::shared_ptr<const OwnedScene> next=std::move(SC.target().gen->motion->native);
+        need(bool(SC.target().gen->motion),"source captured its native motion tape");
+        std::shared_ptr<const OwnedScene> next=std::move(SC.target().gen->motion);
         SC.target().gen->motion.reset();
         const auto current=expected_pose(source.tint,source.model[3][0],mask);
         expect_pixels(replayed(*world_node(*next)),current,
@@ -2732,7 +2732,7 @@ void split_z16s_seed_fixture() {
             submit(enc);
             return c;
         }
-        c.seed=std::exchange(source->motion->native->seed,{});
+        c.seed=std::exchange(source->motion->seed,{});
         need(c.seed->color,
             "default/known seed planes follow current revision");
         submit(enc);
@@ -2801,7 +2801,7 @@ void seed_pool_fixture() {
         op.motion_epoch=live::LV.motion_epoch;
         g.motion_clean_color=g.depth_owner->motion_clean_z={op.motion_epoch,layout};
         live::motion_prefix_before_draw(encoder,op);
-        const bool captured=g.motion && g.motion->native && g.motion->native->seed;
+        const bool captured=g.motion && g.motion->seed;
         need(captured==admitted,"bounded production prefix");
         // The retained seed itself is the complete, drawable composition.
         return op;
@@ -2839,7 +2839,7 @@ void seed_pool_fixture() {
             read_plane(value.exact);
             read_plane(value.depth,At1VkTextureAspect_DepthOnly);
         };
-        read_seed(*history.native->seed);
+        read_seed(*history.seed);
         LV.retired.push_back(std::move(abandoned));
         // Match async source handoff: end the host tape before finishing the
         // queued encoder. Its commands have already bound the old planes.
@@ -3185,8 +3185,8 @@ void scene_fork_liveness_fixture() {
         begin.picture_layout=layout;
         begin.motion_clear=std::array<std::uint8_t,4>{0x0d,0x17,0x32,0x9a};
         motion_begin_native(*old,begin);
-        old->defer_visual(old->motion->native);
-        old->motion->native->source_time_ns=source_ns;
+        old->defer_visual(old->motion);
+        old->motion->source_time_ns=source_ns;
         old->requires_visual_scene=true;
         const vulkan_test::Readback output(g_device,4*plane*4);
         emit(rgba,depth_rect,next_color,0,1);
@@ -3249,8 +3249,8 @@ void scene_fork_liveness_fixture() {
         seal.g=bank.get();seal.picture=71;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
         seal.motion_clear=std::array<std::uint8_t,4>{0x0d,0x17,0x32,0x9a};
         motion_begin_native(*bank,seal);
-        bank->motion->native->source_time_ns=source_ns;
-        bank->defer_visual(bank->motion->native);
+        bank->motion->source_time_ns=source_ns;
+        bank->defer_visual(bank->motion);
         bank->requires_visual_scene=true;
         // A shared-depth write revokes the motion tape, not the pending color.
         bank->motion.reset();

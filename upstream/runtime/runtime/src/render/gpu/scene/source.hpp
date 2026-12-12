@@ -13,8 +13,6 @@ void reset_physical_prefix() noexcept;
 // inherit proof for a different color target whose depth was overwritten.
 bool motion_write(const LOp &op,bool depth) noexcept;
 
-void motion_begin(Gen &g,std::uint64_t layout);
-
 inline std::shared_ptr<OwnedScene> acquire_composition() {
     for (const auto &slot:LV.visual_compositions)
         if (slot.use_count()==1)return slot;
@@ -41,6 +39,13 @@ void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
 enum class SeedRole { attachment_tuple, color_continuation };
 
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role=SeedRole::attachment_tuple);
+
+inline void ensure_motion(At1VkEncoder encoder,const LOp &op,SeedRole role=SeedRole::attachment_tuple) {
+    auto &g=*op.g;
+    if (g.motion) return;
+    motion_begin_native(g,op);
+    motion_snapshot_seed(encoder,g,role);
+}
 
 // This is an optimization of a source-owned prefix, not a fall back to
 // blending endpoints. Only a complete native overwrite can authorize a

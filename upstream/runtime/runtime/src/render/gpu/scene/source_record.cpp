@@ -462,7 +462,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
             op.g->motion_clean_color=op.src->motion_clean_color;
             op.g->motion_alpha_from_mover=op.src->motion_alpha_from_mover;
-            op.src->motion.reset();
             break;
         default: break;
         }
@@ -478,7 +477,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // The retained draw takes its destination snapshot against
                 // the target it actually paints. Materializing the growing
                 // prefix here would replay it once per feedback primitive.
-                if (op.kind==LOp::SourceCopy) retain_source_copy(*op.g->motion->native,op);
+                if (op.kind==LOp::SourceCopy) retain_source_copy(*op.g->motion,op);
                 continue;
             }
         }
@@ -543,15 +542,12 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const auto group=effect->resident->authored_group();
                 auto &surface=*op.g;
                 surface.requires_visual_scene=true;
-                if (!surface.motion) {
-                    motion_begin_native(surface,op);
-                    if (!motion_snapshot_seed(enc,surface)) throw std::runtime_error("Cannot retain authored surface dependency");
-                }
+                ensure_motion(enc,op);
                 record_motion_authored(op,*effect,*group);
-                if (!surface.motion || !surface.motion->native) throw std::runtime_error("Authored visual owner unavailable");
-                auto &scene=*surface.motion->native;
+                if (!surface.motion) throw std::runtime_error("Authored visual owner unavailable");
+                auto &scene=*surface.motion;
                 scene.source_time_ns=std::max(scene.source_time_ns,group->time_ns);
-                surface.defer_visual(surface.motion->native);
+                surface.defer_visual(surface.motion);
                 break;
             }
             resolve_depth(op.g);
@@ -593,8 +589,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.encoded_work=true;
             if (op.kind==LOp::Copy && op.snapshot_consumer_distance) break;
 
-            if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
-                retain_source_copy(*op.g->motion->native,op);
+            if (op.kind==LOp::SourceCopy && op.g->motion) {
+                retain_source_copy(*op.g->motion,op);
             }
             namespace batch = scene_snapshot_batch;
             const auto rect=[](const LOp &copy) {
@@ -705,16 +701,12 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // Color-only offscreen producers keep their direct resource write.
             if(op.canvas_owner && surface.depth_owner && surface.depth) {
                 surface.requires_visual_scene=true;
-                if(!surface.motion) {
-                    motion_begin_native(surface,op);
-                    if(!motion_snapshot_seed(enc,surface,SeedRole::color_continuation))
-                        throw std::runtime_error("cannot retain native canvas surface dependency");
-                }
+                ensure_motion(enc,op,SeedRole::color_continuation);
             }
             bool reuse=false;
             const auto capture=retain_scene_canvas(op,scene_data,reuse);
             if (capture) {
-                surface.defer_visual(surface.motion->native);
+                surface.defer_visual(surface.motion);
                 if (reuse)break;
             } else {
                 // Only direct ink writes this physical color bank. Capturing
@@ -897,17 +889,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 throw std::runtime_error("World material has no owned image");
             }
             motion_prefix_before_draw(enc,op);
-            if (!g.motion) {
-                motion_begin_native(g,op);
-                if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native surface resource");
-            }
-            if (!g.motion || !g.motion->native) {
-                throw std::runtime_error("World visual owner unavailable");
-            }
-            if (!motion_write(op,op.surface_layout.depth) || !g.motion || !g.motion->native)
+            ensure_motion(enc,op);
+            if (!motion_write(op,op.surface_layout.depth) || !g.motion)
                 throw std::runtime_error("World owner lost its ordered resource dependency");
             motion_mark_written(op);
-            auto &frame=*g.motion->native;
+            auto &frame=*g.motion;
             frame.authored_depth_actions=true;
             frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));frame.actions_changed();
             for (const auto &state:{node.source.object.visual,node.source.object.placement_visual}) {
@@ -916,7 +902,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 visual_state::remember_camera(frame.camera_sources,*state);
             }
             frame.source_time_ns=std::max(frame.source_time_ns,node.source.object.source.camera.time.time_ns);
-            g.defer_visual(g.motion->native);
+            g.defer_visual(g.motion);
             break;
         }
         case LOp::Draw: {
@@ -955,18 +941,18 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     at1VkRenderPassEnd(pass);
                     g.depth_owner->native_clear();
                     g.depth_owner->clear_pending();
-                    g.motion->native->source_depth_initialized=true;
+                    g.motion->source_depth_initialized=true;
                     g.backdrop_pixels={};
                     g.depth_owner->backdrop_depth_clear=true;
                     LV.encoded_work=true;
-                    LV.applied_raster={enc,g,g.motion->native.get(),0};
+                    LV.applied_raster={enc,g,g.motion.get(),0};
                 }
-                g.defer_visual(g.motion->native);
+                g.defer_visual(g.motion);
                 const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
                 g.motion_clean_color=prefix;g.depth_owner->motion_clean_z=prefix;g.motion_alpha_from_mover=false;
                 break;
             } else if (retains_raster_draw(op)) {
-                auto &scene=*g.motion->native;
+                auto &scene=*g.motion;
                 if (op.src && !scene.has_source_copy) throw std::runtime_error("Missing scene feedback dependency");
                 if (!motion_write(op,op.surface_layout.depth)) throw std::runtime_error("Stale visual surface write");
                 motion_mark_written(op);
@@ -985,7 +971,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices,
                         op.full_exact_depth_write && op.run_count==1);
                 }
-                g.defer_visual(g.motion->native);
+                g.defer_visual(g.motion);
                 break;
             } else if(depth_only_clear) {
                 // A depth-only replacement leaves the prior color recipe live.
@@ -1042,7 +1028,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         !same_planes(next.surface_layout,op.surface_layout) || run_count>=max_group_ops || next.run_count>max_group_ops-run_count)
                         break;
                     if (next.motion_marked && !op.motion_marked &&
-                        (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) break;
+                        (!g.motion || g.motion->depth_revision!=g.depth_owner->motion_revision)) break;
                     for (unsigned n=0;n<next.run_count;++n)
                         (void)texture_setup(LV.runs[next.run_first+n]);
                     ordered[op_count++]=&next;
@@ -1224,11 +1210,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                             if(!motion_snapshot_seed(enc,g))throw std::runtime_error("Cannot own a raster feedback prefix");
                             continue;
                         }
-                        if (!g.motion || !g.motion->native || draw.clear || draw.clear_color || draw.clear_depth ||
+                        if (!g.motion || draw.clear || draw.clear_color || draw.clear_depth ||
                             draw.sampled_color || (draw.src && (draw.src!=draw.g || !draw.src_frozen))) {
                             g.motion.reset(); continue;
                         }
-                        auto &t=*g.motion->native;
+                        auto &t=*g.motion;
                         if (draw.src && !t.has_source_copy) {
                             g.motion.reset(); continue;
                         }

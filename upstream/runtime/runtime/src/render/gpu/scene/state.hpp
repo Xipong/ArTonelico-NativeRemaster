@@ -120,12 +120,8 @@ struct Gen {
     std::optional<std::uint8_t> uniform_alpha;
     // Canvas can paint a physical color bank while keeping its alpha uniform.
     bool masked_canvas_ink{};
-    struct MotionHistory {
-        std::shared_ptr<OwnedScene> native;
-        std::uint64_t epoch{},layout{},depth_revision{};
-        std::size_t bytes{};
-    };
-    std::optional<MotionHistory> motion;
+    // The writable tape itself carries its epoch, chart and depth frontier.
+    std::shared_ptr<OwnedScene> motion;
     OwnedScene::SourcePaint source_paint;
     std::shared_ptr<const OwnedScene> published_scene;
     std::shared_ptr<const OwnedScene> pending_visual;
@@ -315,8 +311,8 @@ bool retains_raster_draw(const LOp &op);
 
 inline bool owns_motion_prefix(const LOp &op) noexcept {
     const auto &g=*op.g;
-    return g.motion && g.motion->native && g.depth_owner && g.motion->epoch==op.motion_epoch &&
-        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout==op.picture_layout;
+    return g.motion && g.depth_owner && g.motion->continuity==op.motion_epoch &&
+        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout_generation==op.picture_layout;
 }
 
 // Conditions are checked at the ordered cursor, after the operations that

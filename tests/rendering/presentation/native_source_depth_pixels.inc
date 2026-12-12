@@ -508,9 +508,9 @@ void demand() {
         LOp writer{};writer.picture_layout=1;
         motion_begin_native(*banks.front(),writer);
         need(motion_snapshot_seed(encoder,*banks.front()),"capture actual color and latest shared depth inputs");
-        auto &continued=*banks.front()->motion->native;
+        auto &continued=*banks.front()->motion;
         output::raster(continued,8,5,6,4,0x00336699u,301);
-        banks.front()->defer_visual(banks.front()->motion->native);
+        banks.front()->defer_visual(banks.front()->motion);
         materialize_shared_depth(encoder,*banks.front()->depth_owner);
         partial=measure.work;
     }

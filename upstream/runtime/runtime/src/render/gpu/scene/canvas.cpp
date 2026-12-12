@@ -107,9 +107,9 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
 
 const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &data,bool &reuse) {
     auto &gen=*op.g;
-    if (!gen.motion) return nullptr;
-    auto *tape=gen.motion->native.get();
-    if (!op.ui_canvas || !tape || op.motion_epoch!=LV.motion_epoch || gen.motion->epoch!=op.motion_epoch ||
+    auto *tape=gen.motion.get();
+    if (!tape) return nullptr;
+    if (!op.ui_canvas || op.motion_epoch!=LV.motion_epoch || tape->continuity!=op.motion_epoch ||
         !g_gpu.canvas_capture || !g_gpu.canvas_replay || !op.rect[2] || !op.rect[3])
         throw std::runtime_error("native canvas has no valid scene owner");
     const auto row=op.param/sizeof(ScenePartyParam);

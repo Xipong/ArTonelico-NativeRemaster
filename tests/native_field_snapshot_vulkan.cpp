@@ -380,14 +380,14 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     opening.motion_epoch=live::LV.motion_epoch;
     source.motion_clean_color=source.depth_owner->motion_clean_z={opening.motion_epoch,opening.picture_layout};
     live::motion_prefix_before_draw(enc,opening);
-    need(source.motion && source.motion->native && source.motion->native->seed,"capture field prefix before its first draw");
+    need(source.motion && source.motion->seed,"capture field prefix before its first draw");
     for(auto &op:live::LV.ops)if(op.after>1) {
         op.picture=opening.picture;op.picture_layout=opening.picture_layout;op.motion_epoch=opening.motion_epoch;
     }
     if (requested_field_path=="raw")source.depth_owner->ensure_integer(enc,w,h,source.depth);
     hw::scene_encode(enc,~0u);
-    need(source.motion && source.motion->native,"retain the ordered field tape");
-    const auto retained=source.motion->native;
+    need(bool(source.motion),"retain the ordered field tape");
+    const auto retained=source.motion;
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     const vulkan_test::Readback buf(g_device,bytes*plane_count);
     copy_native_planes(enc,buf.get());

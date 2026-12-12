@@ -63,7 +63,7 @@ int main(int argc,char **argv) try {
         {opening.picture_layout,width,height},staging->id,staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain source backlog output");
     for(const auto i:{total-backlog,total-1,total-backlog}) {
-        auto scene=*staging->motion->native;
+        auto scene=*staging->motion;
         scene.actions.emplace_back(live::OwnedScene::World{held[i%backlog]});
         const auto encoder=at1VkBeginEncoding(g_device);
         need(scene.record(0,encoder,*target,staging.get()),"record the oldest/newest delayed source");

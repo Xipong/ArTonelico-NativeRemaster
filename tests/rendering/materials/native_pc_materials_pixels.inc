@@ -158,8 +158,8 @@ void clear_retained_fixture(live::Gen &target,unsigned clear_color) {
     // Match the fixture's explicit attachment clear in the owner's
     // composition. In particular don't replay the last test's World
     // objects over this new background on the next read.
-    if(target.motion && target.motion->native && !target.motion->native->actions.empty()) {
-        LOp opening{};opening.picture_layout=target.motion->layout;
+    if(target.motion && !target.motion->actions.empty()) {
+        LOp opening{};opening.picture_layout=target.motion->layout_generation;
         opening.motion_clear=std::array<std::uint8_t,4>{
             std::uint8_t(clear_color),std::uint8_t(clear_color>>8),
             std::uint8_t(clear_color>>16),std::uint8_t(clear_color>>24)};
@@ -726,7 +726,7 @@ void draw_sample_telemetry(unsigned frame_id) {
     opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &left=*staging->motion->native;left.picture=frame_id;
+    auto &left=*staging->motion;left.picture=frame_id;
     auto right=left;right.picture=frame_id+1;
     need(tail_trace::includes(left.picture) || tail_trace::includes(right.picture),
          "sample telemetry fixture needs a selected trace range");
@@ -770,10 +770,10 @@ void start_world_capture() {
 }
 
 std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
-    need(SC.target().gen->motion && SC.target().gen->motion->native,"source encoder retained the original World frame");
+    need(bool(SC.target().gen->motion),"source encoder retained the original World frame");
     // Keep an independent publication for the readback oracle; stealing the
     // scene would leave the live surface with a history but no owner.
-    auto frame=std::make_shared<OwnedScene>(*SC.target().gen->motion->native);
+    auto frame=std::make_shared<OwnedScene>(*SC.target().gen->motion);
     frame->picture=picture;
     return frame;
 }
@@ -4062,8 +4062,8 @@ void retained_canvas_backdrop_pixels() {
         label_pixels(0x8077a123u);
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish second piece of the same canvas author");
         gpu::wait_idle();
-        need(SC.target().gen->motion && SC.target().gen->motion->native->actions.size()==2,"both label pieces captured independently");
-        if (publish) SC.target().gen->motion->native->publish_events(1);
+        need(SC.target().gen->motion && SC.target().gen->motion->actions.size()==2,"both label pieces captured independently");
+        if (publish) SC.target().gen->motion->publish_events(1);
     };
     const auto physical=[&](bool observe) {
         auto encoder=at1VkBeginEncoding(g_device);
@@ -4474,7 +4474,7 @@ void texture_motion() {
     LOp opening{};opening.picture_layout=0x50434d;opening.motion_clear=std::array<std::uint8_t,4>{
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
-    auto &frame=*staging->motion->native;frame.picture=1;
+    auto &frame=*staging->motion;frame.picture=1;
     frame.actions={OwnedScene::World{left}};
     auto next=frame;next.picture=2;next.actions={OwnedScene::World{right}};
     const auto output=::at1::vulkan_scene::VisualTarget::retain({0x50434d,width,height},0x50434d,

@@ -163,7 +163,7 @@ void retired_selection() {
         opening.motion_clear=std::array<std::uint8_t,4>{
             background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
         motion_begin_native(*staging,opening);
-        auto older=*staging->motion->native;
+        auto older=*staging->motion;
         auto newer=older;
         sampled_image_allocations=sampled_image_upload_bytes=0;
         measure_sampled_images=true;

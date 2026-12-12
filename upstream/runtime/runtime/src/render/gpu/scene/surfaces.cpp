@@ -53,7 +53,7 @@ void pointer_color_write(Gen &g,std::uint64_t source) {
 }
 
 bool retains_raster_draw(const LOp &op) {
-    return op.kind==LOp::Draw && op.g->motion && op.g->motion->native &&
+    return op.kind==LOp::Draw && op.g->motion &&
         op.g->motion->depth_revision==op.g->depth_owner->motion_revision && !op.motion_clear &&
         !op.clear && !op.clear_color && !op.clear_depth && !op.motion_seed &&
         !op.sampled_color && (!op.src || (op.src==op.g && op.src_frozen));

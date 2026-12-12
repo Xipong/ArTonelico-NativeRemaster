@@ -357,6 +357,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     using Action=std::variant<Draw,Copy,Authored,Canvas,World>;
     At1VkDevice device{}; // render owner's device; reset retires this tape first
     std::uint64_t continuity{}, layout_generation{}, picture{};
+    std::uint64_t depth_revision{}; // shared Z frontier while the tape is writable
     std::int64_t source_time_ns{};
     std::vector<visual_state::CameraBinding> camera_sources;
     std::uint64_t roster_revision{};
