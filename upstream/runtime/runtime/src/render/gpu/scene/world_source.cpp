@@ -810,8 +810,13 @@ void scene_world_draw(SceneWorldDraw &&draw) {
     SC.target().gen->surface_layout.color=access.color; SC.target().gen->surface_layout.depth=access.depth;
     const auto *adjacent=LV.world_states.last;
     auto &parameters=LV.world_states.admit(instance_key,previous);
-    const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
-        [&] { return resident_mesh(object.geometry); },
+    const auto &alternate=object.geometry->repeat_surface;
+    const auto &geometry=alternate && object.program && object.program->program==6 &&
+        !object.program->skin && !object.program->uv && !surface && !draw.replacement &&
+        object.space==scene_source::WorldSpace::world &&
+        (setup[0]&(2u|16u))==2u && !(setup[7]&(15u<<24)) ? alternate : object.geometry;
+    const auto mesh=LV.world_resources.get({object.lifetime,object.resource,geometry->variant},geometry,
+        [&] { return resident_mesh(geometry); },
         [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);},&parameters.mesh);
     parameters.resource=object.resource;
     const bool same_image=[&] {

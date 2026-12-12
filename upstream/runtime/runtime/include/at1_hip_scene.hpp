@@ -7,6 +7,7 @@
 #include "at1_field_camera.hpp"
 #include "at1_hip_game_pose.hpp"
 #include "at1_hip_uv_input.hpp"
+#include "at1_repeat_surface.hpp"
 #include "at1_world_uv_endpoint.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
@@ -1550,6 +1551,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                     Mesh item;item.address=section;
                     out.meshes.push_back(std::move(item));
                 }
+                if(!ordered)prepare_repeat_surface(std::span(out.meshes).subspan(first_section_mesh));
                 out.sections.push_back({section,coefficients,coefficient_count,first_section_mesh,out.meshes.size()});
                 section=descriptor;
             }
