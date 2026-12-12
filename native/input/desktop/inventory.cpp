@@ -44,11 +44,11 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
         recipe_.cancel(); recipe_pending_=false; // end of this evaluation, even -1
     }
     if(seam!=Seam::row_rendered && seam!=Seam::list_rendered)frame_boundary(ram);
+    if (seam==Seam::row_rendered && (owner_==Owner::shop || owner_==Owner::items_confirmation)) {
+        if (c.r[21].w[0]==0x417c90) confirm_.row(ram,c.r[29].w[0],c.r[21].w[0]);
+        return;
+    }
     if(owner_==Owner::shop) {
-        if(seam==Seam::row_rendered) {
-            if(c.r[21].w[0]==0x417c90)shop_confirm_.row(ram,c.r[29].w[0],c.r[21].w[0]);
-            return;
-        }
         const auto b=shop_binding(ShopWidget::list);
         // The end-of-draw seam deliberately skips frame_boundary.
         if (seam==Seam::list_rendered && b!=shop_live_binding(keyboard_menu_binding(ram))) return;
@@ -59,10 +59,6 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
             shop_.begin_draw(b,collection_token_,{0,0,65536,65536,environment_.revision()});
         } else if(seam==Seam::list_rendered && c.r[17].w[0]==g)
             shop_collected_valid_=shop_.finish_draw(ram,{0x142704,g,sp},shop_collected_);
-        return;
-    }
-    if(owner_==Owner::items_confirmation) {
-        if(seam==Seam::row_rendered && c.r[21].w[0]==0x417c90)item_confirm_.row(ram,c.r[29].w[0],c.r[21].w[0]);
         return;
     }
     const auto sp=c.r[29].w[0];
@@ -311,67 +307,48 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
         items_.lifetime(pc,sp);
     }
     frame_boundary(ram);
-    if(owner_==Owner::shop){
-        const auto b=shop_binding(ShopWidget::confirmation);if(!b.active)return;
-        if(pc==0x2bec78){
-            if(ram.u32(pc)!=0x27bdffa0){cancel();return;}
-            shop_confirm_collected_valid_=false;
-            shop_confirm_.begin(ram,b,collection_token_,{0,0,65536,65536,environment_.revision()},c.r[5].w[0],c.r[31].w[0]);return;
-        }
-        if(pc==0x2bee10){
-            if(ram.u32(pc)!=0xdfb00010){cancel();return;}
-            shop_confirm_collected_valid_=shop_confirm_.finish(ram,sp,c.r[16].w[0],shop_confirm_collected_);return;
-        }
-        if(pc!=0x2bec40)return;
-        if(ram.u32(pc)!=0x27bdfff0){cancel();return;}
-        desktop_input::PointerCommand command{};
-        if (!take_modal_input(ram, shop_confirm_pending_, shop_confirm_presented_valid_,
-                              shop_confirm_presented_.frame, command)) return;
-        if(command.action==desktop_input::PointerAction::cancel){
-            if((shop_confirm_presented_.selector_flags&0x400)&&c.r[4].w[0]==b.owner+1048&&c.r[16].w[0]==b.owner&&std::uint64_t(sp)+64==b.stack&&
-               ram.range(sp,16)&&ram.u32(sp+8)==0x13cd18&&
-               c.r[31].w[0]==(b.phase==1?0x2dbfe8u:b.phase==7?0x2dc788u:0x2dd13cu)&&
-               at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,shop_confirm_presented_.selected))shop_confirm_pending_=-2;
+    if (owner_==Owner::shop || owner_==Owner::items_confirmation) {
+        const auto shop=shop_binding(ShopWidget::confirmation);
+        if (owner_==Owner::shop && !shop.active) return;
+        const auto items=items_.binding();
+        using at1_confirmation::Binding;
+        const Binding binding=shop.active ? Binding{shop} : Binding{items};
+        if (pc==0x2bec78) {
+            if (ram.u32(pc)!=0x27bdffa0) {cancel();return;}
+            confirm_collected_valid_=false;
+            confirm_.begin(ram,binding,collection_token_,{0,0,65536,65536,environment_.revision()},c.r[5].w[0],c.r[31].w[0]);
             return;
         }
-        if(!selects_row(command.action))return;
-        const int target=shop_confirm_.hit(ram,shop_confirm_presented_,command.x,command.y,environment_.revision());
-        if(target<0)return;
-        if(command.action==PointerAction::hover && ram.s16(b.owner+1048+1058)==target)return;
-        if(!kernel::select_shop_confirmation(c,b.owner,b.stack,target)){revoke();return;}
-        if(command.action == PointerAction::activate) shop_confirm_pending_=target;
-        return;
-    }
-    if(owner_==Owner::items_confirmation) {
-        const auto b=items_.binding();
-        if(pc==0x2bec78) {
-            if(ram.u32(pc)!=0x27bdffa0){cancel();return;}
-            item_confirm_collected_valid_=false;
-            item_confirm_.begin(ram,b,collection_token_,{0,0,65536,65536,environment_.revision()},c.r[5].w[0],c.r[31].w[0]);return;
-        }
-        if(pc==0x2bee10) {
-            if(ram.u32(pc)!=0xdfb00010){cancel();return;}
-            item_confirm_collected_valid_=item_confirm_.finish(ram,sp,c.r[16].w[0],item_confirm_collected_);return;
-        }
-        if(pc!=0x2bec40)return;
-        if(ram.u32(pc)!=0x27bdfff0){cancel();return;}
-        desktop_input::PointerCommand command{};
-        if (!take_modal_input(ram, item_confirm_pending_, item_confirm_presented_valid_,
-                              item_confirm_presented_.frame, command)) return;
-        if(command.action==desktop_input::PointerAction::cancel){
-            if((item_confirm_presented_.selector_flags&0x400)&&c.r[4].w[0]==b.owner+28224&&c.r[16].w[0]==b.owner&&
-               c.r[31].w[0]==0x2c5224&&std::uint64_t(sp)+176==b.owner&&ram.range(sp,176)&&
-               ram.u32(sp+16)==0x13cd18&&(ram.u32(sp+64)==0x2c4f90||ram.u32(sp+64)==0x2c5010)&&
-               ram.u32(sp+112)==0x13cd18&&ram.u32(sp+160)==0x2c54b0&&
-               at1_items_confirmation::matches_after_focus(ram,item_confirm_presented_,item_confirm_presented_.selected))item_confirm_pending_=-2;
+        if (pc==0x2bee10) {
+            if (ram.u32(pc)!=0xdfb00010) {cancel();return;}
+            confirm_collected_valid_=confirm_.finish(ram,sp,c.r[16].w[0],confirm_collected_);
             return;
         }
-        if(!selects_row(command.action))return;
-        const auto target=item_confirm_.hit(ram,b,item_confirm_presented_,command.x,command.y,environment_.revision());
-        if(target<0)return;
-        if(command.action==PointerAction::hover && ram.s16(b.owner+28224+1058)==target)return;
-        if(!kernel::select_items_confirmation(c,b.owner,target)){revoke();return;}
-        if(command.action == PointerAction::activate) item_confirm_pending_=target;
+        if (pc!=0x2bec40) return;
+        if (ram.u32(pc)!=0x27bdfff0) {cancel();return;}
+        desktop_input::PointerCommand command{};
+        const auto &image=confirm_presented_;
+        if (!take_modal_input(ram,confirm_pending_,confirm_presented_valid_,image.frame,command)) return;
+        const auto object=at1_confirmation::widget(binding);
+        if (command.action==PointerAction::cancel) {
+            if (!(image.selector_flags&0x400) || c.r[4].w[0]!=object ||
+                c.r[16].w[0]!=(shop.active ? shop.owner : items.owner)) return;
+            const bool caller=shop.active ?
+                std::uint64_t(sp)+64==shop.stack && ram.range(sp,16) && ram.u32(sp+8)==0x13cd18 &&
+                c.r[31].w[0]==at1_confirmation::update_return(shop) :
+                c.r[31].w[0]==0x2c5224 && std::uint64_t(sp)+176==items.owner && ram.range(sp,176) &&
+                ram.u32(sp+16)==0x13cd18 && (ram.u32(sp+64)==0x2c4f90 || ram.u32(sp+64)==0x2c5010) &&
+                ram.u32(sp+112)==0x13cd18 && ram.u32(sp+160)==0x2c54b0;
+            if (caller && at1_confirmation::matches(ram,image,image.selected)) confirm_pending_=-2;
+            return;
+        }
+        if (!selects_row(command.action)) return;
+        const int target=confirm_.hit(ram,binding,image,command.x,command.y,environment_.revision());
+        if (target<0 || (command.action==PointerAction::hover && ram.s16(object+1058)==target)) return;
+        const bool ok=shop.active ? kernel::select_shop_confirmation(c,shop.owner,shop.stack,target)
+                                  : kernel::select_items_confirmation(c,items.owner,target);
+        if (!ok) {revoke();return;}
+        if (command.action==PointerAction::activate) confirm_pending_=target;
         return;
     }
     if(owner_!=Owner::items)return;

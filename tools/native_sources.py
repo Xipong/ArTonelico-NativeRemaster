@@ -19,7 +19,7 @@ DESKTOP_SOURCES = native(
     'at1_ui_coordinates.hpp',
     *(f'at1_{name}.{ext}' for name in (
         'pointer', 'pointer_runtime', 'crafting_pointer', 'dialogue_pointer', 'recipe_pointer',
-        'items_pointer', 'items_categories', 'items_confirmation', 'items_target',
+        'items_pointer', 'items_categories', 'confirmation', 'items_target',
     ) for ext in ('hpp', 'cpp')),
     *('input/desktop/' + name for name in (
         'coordinator.hpp', 'action_helpers.hpp', 'actions.cpp', 'battle.cpp', 'extras.cpp',

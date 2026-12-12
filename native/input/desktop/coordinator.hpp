@@ -14,7 +14,7 @@
 #include "at1_items_pointer.hpp"
 #include "at1_shop_pointer.hpp"
 #include "at1_items_categories.hpp"
-#include "at1_items_confirmation.hpp"
+#include "at1_confirmation.hpp"
 #include "at1_items_target.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_system_menu.hpp"
@@ -140,8 +140,8 @@ private:
     };
     using MenuPayload = std::variant<at1_pointer::Snapshot, at1_crafting_pointer::Snapshot,
         at1_dialogue_pointer::Snapshot, at1_shop_pointer::Snapshot, at1_shop_pointer::QuantitySnapshot,
-        at1_shop_pointer::ConfirmationSnapshot, KeyboardMenuBinding, ItemsActions, TitleActions,
-        ExtraPopup, at1_items_confirmation::Snapshot,
+        KeyboardMenuBinding, ItemsActions, TitleActions,
+        ExtraPopup, at1_confirmation::Snapshot,
         at1_items_target::Snapshot, at1_recipe_pointer::Snapshot>;
     // Only these menu actions travel with a retained color. Field cameras, battle
     // targets and keyboard-only owners have their own presentation contracts.
@@ -251,18 +251,14 @@ private:
     at1_items_target::Snapshot item_target_collected_{},item_target_presented_{};
     bool item_target_collected_valid_{},item_target_presented_valid_{};
     int item_target_pending_{-1};
-    at1_items_confirmation::Bridge item_confirm_{""};
-    at1_items_confirmation::Snapshot item_confirm_collected_{},item_confirm_presented_{};
-    bool item_confirm_collected_valid_{},item_confirm_presented_valid_{};
-    int item_confirm_pending_{-1};
+    at1_confirmation::Bridge confirm_{""};
+    at1_confirmation::Snapshot confirm_collected_{},confirm_presented_{};
+    bool confirm_collected_valid_{},confirm_presented_valid_{};
+    int confirm_pending_{-1};
     at1_items_categories::Bridge item_tabs_{""};
     at1_items_categories::Snapshot item_tabs_collected_{},item_tabs_presented_{};
     bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
     desktop_input::PointerCommand items_deferred_{};
-    at1_shop_pointer::ConfirmationBridge shop_confirm_{""};
-    at1_shop_pointer::ConfirmationSnapshot shop_confirm_collected_{},shop_confirm_presented_{};
-    bool shop_confirm_collected_valid_{},shop_confirm_presented_valid_{};
-    int shop_confirm_pending_{-1};
     at1_shop_pointer::QuantityBridge quantity_{""};
     at1_shop_pointer::QuantitySnapshot quantity_collected_{},quantity_presented_{},quantity_pending_{};
     bool quantity_collected_valid_{},quantity_presented_valid_{};

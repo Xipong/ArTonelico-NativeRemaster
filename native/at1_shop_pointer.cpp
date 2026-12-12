@@ -5,13 +5,9 @@
 namespace ps2::at1_shop_pointer {
 using Ram = SourceRamView;
 bool read_list(Ram ram, Binding b, LiveList &s, bool) {
-    if (!b.active || !b.generation || !b.scope || !b.stack || (b.stack&15) ||
-        (b.owner&15) || !b.owner || b.owner>0x2000000-73584 || !ram.range(b.owner,73584) || widget(b.phase)!=Widget::list) return false;
+    if (!owns(ram,b,Widget::list)) return false;
     const unsigned o=b.owner,g=o+2224;
-    if(ram.u16(o)!=b.phase || ram.u16(o+2)!=b.phase || (ram.u32(o+4)&1) || ram.u32(o+8)!=o ||
-       ram.u16(o+1038)!=b.shop_id || ram.u32(o+28)!=17 ||
-       ram.u32(o+12)!=0x2dbaf0 || ram.u32(o+16)!=0x2dbb7c ||
-       ram.u32(o+20)!=0x2dbba0 || ram.u32(o+24)!=0x2dbba8 ||
+    if (ram.u32(o+12)!=0x2dbaf0 || ram.u32(o+16)!=0x2dbb7c || ram.u32(o+20)!=0x2dbba0 ||
        ram.u32(o+32+b.phase*4)!=(b.phase==3?0x2dc1b0u:0x2dcc7cu) ||
        ram.u32(o+432+b.phase*4)!=(b.phase==3?0x2dc1f0u:0x2dcc9cu)) return false;
     s.binding=b;s.count=ram.s16(g+68526);
@@ -96,12 +92,10 @@ bool selector_ready(Ram ram,Binding live,Read read,const LiveList &,bool,unsigne
 namespace ps2::at1_shop_pointer {
 namespace {
 bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
- if(!b.active||!b.generation||!b.scope||!b.stack||(b.stack&15)||!b.owner||(b.owner&15)||
-    b.owner>0x2000000-73584||!r.range(b.owner,73584)||widget(b.phase)!=Widget::quantity||!r.range(0x428490,480)||!r.range(0x56e288,8)||!r.range(0x412454,20)||!r.range(0xa7a78c,4))return false;
+ if(!owns(r,b,Widget::quantity) || !r.range(0x428490,480) || !r.range(0x56e288,8) ||
+    !r.range(0x412454,20) || !r.range(0xa7a78c,4))return false;
  const auto o=b.owner,q=o+73360,n=q+48;
- if(r.u16(o)!=b.phase||r.u16(o+2)!=b.phase||(r.u32(o+4)&1)||r.u32(o+8)!=o||
-    r.u16(o+1038)!=b.shop_id||r.u32(o+28)!=17||r.u32(o+24)!=0x2dbba8||
-    r.u32(o+432+b.phase*4)!=(b.phase==6?0x2dc5e8u:0x2dcf9cu))return false;
+ if(r.u32(o+432+b.phase*4)!=(b.phase==6?0x2dc5e8u:0x2dcf9cu))return false;
  const int count=int(r.u32(n+4)),low=int(r.u32(n+8)),high=int(r.u32(n+12));
  if((r.u32(n)&5)!=5||!(r.u32(q+84)&0x10000)||!(r.u32(q+84)&0x20000)||
     low<1||high>99||low>count||count>high||r.u32(n+16)!=1||r.s16(q+80)!=count||
@@ -115,8 +109,7 @@ bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
  }
  if(r.u32(0x4284c0+16)!=103||r.u32(0x4284c0+20)!=34||r.u32(0x428640))return false;
  s.binding=b;std::ranges::copy(r.read(q,88),s.widget.begin());
- s.item={r.u16(o+1044),r.u16(o+3312),r.u16(o+70750)};
- if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||r.u16(o+63376+s.item[1]*2)!=s.item[0])return false;
+ if(!read_item(r,o,s.item))return false;
  const int x=r.s16(q+4),y=r.s16(q+6);
  s.panel={x+6,y+11,x+109,y+45};s.decrement={x+13,y+18,x+28,y+40};s.increment={x+87,y+18,x+102,y+40};
  return true;
@@ -152,75 +145,5 @@ unsigned QuantityBridge::direction(Ram r,const QuantitySnapshot&p,double x,doubl
  const auto hit=[&](Rect a){return x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom;};
  if(action)return hit(p.panel)?(action>0?0x20:0x80):0;
  return hit(p.decrement)?0x80:hit(p.increment)?0x20:0;
-}
-}
-
-namespace ps2::at1_shop_pointer {
-namespace {
-bool confirmation_state(Ram r,Binding b,ConfirmationSnapshot&s){
- if(!b.active||!b.generation||!b.scope||!b.stack||(b.stack&15)||!b.owner||(b.owner&15)||
-    b.owner>0x2000000-73584||!r.range(b.owner,73584)||widget(b.phase)!=Widget::confirmation||!r.range(0x417c30,240))return false;
- const auto o=b.owner,v=o+1048,sel=v+28;
- if(b.phase!=1&&(r.s16(o+73360+80)<1||r.s16(o+73360+80)>99))return false;
- if(r.u16(o)!=b.phase||r.u16(o+2)!=b.phase||(r.u32(o+4)&1)||r.u32(o+8)!=o||
-    r.u16(o+1038)!=b.shop_id||r.u32(o+28)!=17||r.u32(o+24)!=0x2dbba8||
-    r.u32(o+432+b.phase*4)!=(b.phase==1?0x2dbfd0u:b.phase==7?0x2dc770u:0x2dd124u))return false;
- const int selected=r.s16(sel+1030);
- if(selected<0||selected>1||r.s16(sel+1024)!=2||r.s16(sel+1026)!=1||r.s16(sel+1028)||!(r.u16(sel+1036)&0x100)||
-    r.u32(v)!=0x417c30||r.u32(v+12)!=2||r.u32(v+16)!=1||r.u32(v+20)!=0||r.u32(v+24)!=o+2128||
-    r[v+1070]!=128||r.u32(v+1076)!=0x3f800000||r.s16(o+2208)!=2)return false;
- constexpr unsigned a=0x417c90;
- if(r.u32(a)!=0x412220||r.s16(a+4)||r.s16(a+6)||r.s16(a+8)||r.u16(a+12)!=25||r.u32(a+16)!=190||r.u32(a+20)!=23)return false;
- s.binding=b;s.selected=selected;s.selector_flags=r.u16(sel+1036);s.selector_status=r.u16(sel+1038)&0xfff3;s.layout={r.u32(v+4),r.u32(v+8)};
- if(b.phase!=1){s.item={r.u16(o+1044),r.u16(o+3312),r.u16(o+70750)};
- if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||r.u16(o+63376+2*s.item[1])!=s.item[0])return false;}
- for(unsigned i=0;i<2;++i){s.enabled[i]=r[sel+i];s.results[i]=r.u16(o+2192+2*i);if((s.enabled[i]&~3)||s.results[i]>1)return false;}
- if(s.results[0]==s.results[1])return false;
- std::ranges::copy(r.read(o+2128,16),s.labels.begin());if(b.phase!=1)std::ranges::copy(r.read(o+73360,88),s.quantity.begin());
- return true;
-}
-bool confirmation_identity(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){
- return a.binding==b.binding&&a.selector_flags==b.selector_flags&&a.selector_status==b.selector_status&&a.enabled==b.enabled&&a.results==b.results&&a.quantity==b.quantity&&a.labels==b.labels&&a.item==b.item&&a.layout==b.layout;
-}
-}
-bool confirmation_matches(Ram ram, const ConfirmationSnapshot &image, int selected) {
-    ConfirmationSnapshot now{};
-    return confirmation_state(ram, image.binding, now) && now.selected == selected && confirmation_identity(image, now);
-}
-bool confirmation_rows_match(Ram ram, const ConfirmationSnapshot &image) {
-    ConfirmationSnapshot now{};
-    return confirmation_state(ram, image.binding, now) && confirmation_identity(image, now);
-}
-bool same_surface(const ConfirmationSnapshot &a,const ConfirmationSnapshot &b) {
-    return confirmation_identity(a,b) && a.viewport==b.viewport && a.rows==b.rows;
-}
-void ConfirmationBridge::cancel(){drawing_=failed_=false;seen_.fill(false);staged_={};}
-bool ConfirmationBridge::begin(Ram r,Binding b,std::uint64_t frame,Viewport view,unsigned object,unsigned caller){
- cancel();if(!supported_||!frame||!::at1::ui_coordinates::source::valid(view)||object!=b.owner+1048||caller!=0x2dbd1c||!confirmation_state(r,b,staged_))return false;
- staged_.frame=frame;staged_.viewport=view;drawing_=true;return true;
-}
-bool ConfirmationBridge::row(Ram r,unsigned sp,unsigned descriptor){
- if(!drawing_||failed_)return false;auto fail=[&]{failed_=true;return false;};
- if(descriptor!=0x417c90||!r.range(sp,2480)||!confirmation_matches(r,staged_,staged_.selected)||
-    r.u32(sp+2216)!=0x1163f4||r.u32(sp+2256)!=0x11907c||r.u32(sp+2272)!=0x2bedf4||
-    r.u32(sp+2376)!=0x2dbd1c||r.u32(sp+2224)!=staged_.binding.owner+1048)return fail();
- const unsigned i=r.u32(sp+2232);if(i>1||seen_[i])return fail();
- const auto p=sp+1696;
- if(r.u32(p+24)!=0x412220||r.u32(p+8)!=190*16||(r.u32(p+28)&7)!=5||r.s16(p+20))return fail();
- const int x=int(r.u32(p)),y=int(r.u32(p+4)),left=x/16-1728,top=y/16-1824;
- if((x&15)||(y&15)||left!=int(staged_.layout[0])||left<0||top<0||left+190>640||top+23>448)return fail();
- staged_.rows[i]={left,top,left+190,top+23};seen_[i]=true;return true;
-}
-bool ConfirmationBridge::finish(Ram r,unsigned sp,unsigned object,ConfirmationSnapshot&out){
- out={};const bool was=drawing_;drawing_=false;
- if(!was||failed_||!seen_[0]||!seen_[1]||object!=staged_.binding.owner+1048||!r.range(sp,96)||r.u32(sp+88)!=0x2dbd1c||
-    !confirmation_matches(r,staged_,staged_.selected)||staged_.rows[0].bottom>staged_.rows[1].top)return false;
- out=staged_;return true;
-}
-int ConfirmationBridge::hit(Ram r,const ConfirmationSnapshot&p,double x,double y,std::uint64_t revision)const{
- if(!supported_||revision!=p.viewport.revision||!::at1::ui_coordinates::source::valid(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!confirmation_rows_match(r,p))return -1;
- const auto point=::at1::ui_coordinates::source::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
- int hit=-1;for(int i=0;i<2;++i){auto a=p.rows[i];if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(hit>=0)return -1;hit=i;}}
- return hit>=0&&(p.enabled[hit]&1)?hit:-1;
 }
 }

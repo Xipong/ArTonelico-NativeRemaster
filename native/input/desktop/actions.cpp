@@ -85,21 +85,30 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         }
         return original;
     }
-    if(owner_==Owner::shop) {
-        const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
-        // Native input wins even if its confirm branch returns before the cancel read.
-        if((shop_confirm_pending_!=-1||shop_pending_)&&(original||native_pad_activity(ram))){revoke();return original;}
-        if(cancelling!=cancel_pending)return original;
-        if(shop_confirm_pending_!=-1){
-            const auto b=shop_binding(ShopWidget::confirmation);const auto sp=c.r[29].w[0];
-            const int target=shop_confirm_pending_;shop_confirm_pending_=-1;
-            const bool valid=b.active && b==shop_confirm_presented_.binding && shop_confirm_presented_valid_ && image_fresh(shop_confirm_presented_.frame) &&
-                c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack && ram.range(sp,64) &&
-                ram.u32(sp+16)==(b.phase==1?0x2dbfe8u:b.phase==7?0x2dc788u:0x2dd13cu) && ram.u32(sp+40)==0x13cd18 &&
-                input_fresh(pending_input_frame_) &&
-                at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,target==-2?shop_confirm_presented_.selected:target);
-            return commit_modal_input(target, valid, original);
+    if (confirm_pending_!=-1) {
+        // Native input wins even when its confirm branch skips the cancel read.
+        if (original || native_pad_activity(ram)) {revoke();return original;}
+        if (cancelling!=(confirm_pending_==-2)) return original;
+        const auto sp=c.r[29].w[0];
+        const auto &image=confirm_presented_;
+        bool caller=false;
+        if (owner_==Owner::shop) {
+            const auto b=shop_binding(ShopWidget::confirmation);
+            caller=b.active && image.binding==at1_confirmation::Binding{b} &&
+                c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack &&
+                ram.range(sp,64) && ram.u32(sp+16)==at1_confirmation::update_return(b) && ram.u32(sp+40)==0x13cd18;
+        } else {
+            const auto b=items_.binding();
+            if (c.r[4].w[0]!=b.owner+28252 || c.r[31].w[0]!=0x2bec6c || std::uint64_t(sp)+208!=b.owner) return original;
+            caller=ram.u32(sp+16)==0x2c5224 && ram.u32(sp+48)==0x13cd18;
         }
+        const bool valid=caller && confirm_presented_valid_ && image_fresh(image.frame) &&
+            input_fresh(pending_input_frame_) && at1_confirmation::matches(ram,image,cancelling?image.selected:confirm_pending_);
+        return commit_modal_input(confirm_pending_,valid,original);
+    }
+    if(owner_==Owner::shop) {
+        if (shop_pending_ && (original || native_pad_activity(ram))) {revoke();return original;}
+        if (cancelling!=shop_.cancel_pending()) return original;
         if(!shop_pending_)return original;
         const auto b=shop_binding(ShopWidget::list);
         if(!b.active || !shop_presented_valid_ || !image_fresh(shop_presented_.frame) || !input_fresh(shop_pending_frame_)){revoke();return original;}
@@ -118,18 +127,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
             at1_items_target::matches_after_focus(ram,item_target_presented_,target==-2?item_target_presented_.selected:target);
         return commit_modal_input(target, valid, original);
     }
-    if(owner_==Owner::items_confirmation) {
-        if(item_confirm_pending_==-1)return original;
-        const auto b=items_.binding();const auto sp=c.r[29].w[0];
-        if(original||native_pad_activity(ram)){revoke();return original;}
-        if(cancelling!=(item_confirm_pending_==-2))return original;
-        if(c.r[4].w[0]!=b.owner+28252||c.r[31].w[0]!=0x2bec6c||std::uint64_t(sp)+208!=b.owner)return original;
-        const int target=item_confirm_pending_;item_confirm_pending_=-1;
-        const bool valid=item_confirm_presented_valid_&&image_fresh(item_confirm_presented_.frame)&&input_fresh(pending_input_frame_)&&
-            ram.u32(sp+16)==0x2c5224&&ram.u32(sp+48)==0x13cd18&&
-            at1_items_confirmation::matches_after_focus(ram,item_confirm_presented_,target==-2?item_confirm_presented_.selected:target);
-        return commit_modal_input(target, valid, original);
-    }
+    if (owner_==Owner::items_confirmation) return original;
     if (owner_==Owner::items) {
         if(!items_pending_) return original;
         if(original || native_pad_activity(ram)) { revoke(); return original; }
