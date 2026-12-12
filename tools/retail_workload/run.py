@@ -284,7 +284,7 @@ def run(args, build, label, mode, fixture, reference=None, shader_seed=None):
         command += ['--press', press]
     env = {k:v for k,v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(PS2_NO_LIMIT='0', PS2_PRESENT_MODE='fifo', PS2_PRESENT_FPS='60', PS2_RENDER_PERCENT=str(args.render_percent),
-               PS2_PC_DEFAULT_CARD='1', PS2_FRAME_LATENCY='0', PS2_FULLSCREEN='0', PS2_AUDIO_BUFFER='1024',
+               PS2_FRAME_LATENCY='0', PS2_FULLSCREEN='0', PS2_AUDIO_BUFFER='1024',
                PS2_WINDOW_WIDTH=str(args.width), PS2_WINDOW_HEIGHT=str(args.height), PS2_AUDIO_BACKGROUND='play',
                PS2_MASTER_VOLUME='100', PS2_PLAYER_LANGUAGE='japanese', PS2_PLAYER_SETTINGS=str(user / 'player-settings.ini'),
                AT1_SOURCE_ACK_ROUTE='1', AT1_VISUAL_TIMING='1', AT1_VK_QUEUE_TIMING='1' if mode=='gpu' else '0',
