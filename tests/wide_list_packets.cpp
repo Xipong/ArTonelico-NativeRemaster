@@ -2,6 +2,7 @@
 #include "retail_ee_ram.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_ui_screen.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
 #include <cstring>
@@ -72,5 +73,26 @@ int main(int argc,char**argv){try{
  check(!p.consume_list_row(0x411480,(1728+17)*16,(1824+42)*16,273*16,320),"old frame witness leaked");
  render(0x411480,17,42);p.movie_packet();
  check(!p.consume_list_row(0x411480,(1728+17)*16,(1824+42)*16,273*16,320),"mixed movie witness accepted");
+ // Native UI consumes both vertices at once. Replay the same original
+ // packet words to verify the two paths agree on geometry and accounting.
+ check(p.begin_frame(4),"native frame");
+ Cpu native{};
+ n=0;
+ for(auto atlas:{0x411480u,0x4114d0u,0x411520u}) for(int x:{0,17,300,367}) for(int y:{0,42,258,428}) {
+  const auto &packet=normal[n++];
+  p.begin_list_capture();
+  for(unsigned part=0;part<3;++part) {
+   screen_source::Draw draw;
+   draw.count=2;
+   const auto first=packet[part*10+6],last=packet[part*10+8];
+   at1_ui_screen::vertex(draw.vertices[0],first,0,0);
+   at1_ui_screen::vertex(draw.vertices[1],last,0,0);
+   p.screen_draw(native,atlas+20*part,part==1,draw);
+   check(at1_ui_screen::xyz(draw.vertices[0])==first && at1_ui_screen::xyz(draw.vertices[1])==last,
+         "native list observation rewrote an endpoint");
+  }
+  check(p.consume_list_row(atlas,(1728+x)*16,(1824+y)*16,273*16,20*16),"native pair witness");
+ }
+ check(p.finish_frame(4).ui_vertices==6*normal.size(),"native vertex accounting");
  std::cout<<"PASS: 48 actual cap/fill/cap rows, original GIF bytes, six projected endpoints, frame bounds, no local scissor on admitted flags5\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
