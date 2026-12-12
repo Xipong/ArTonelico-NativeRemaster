@@ -7,33 +7,14 @@ ManifestLine manifest_line(std::istream& input,std::string& line,std::size_t& co
     line.clear();char ch;
     while(input.get(ch)) {
         if(++consumed>1024*1024)return ManifestLine::total_limit;
-        if(ch=='\n') {
-            if(!line.empty()&&line.back()=='\r')line.pop_back();
-            return line.size()>4096?ManifestLine::row_limit:ManifestLine::line;
-        }
+        if(ch=='\n')break;
         if(line.size()>=4097)return ManifestLine::row_limit;
         line.push_back(ch);
     }
-    if(input.bad()||!input.eof())return ManifestLine::read_error;
-    if(line.empty())return ManifestLine::end;
-    if(line.back()=='\r')line.pop_back();
+    if(input.bad()||(input.fail()&&!input.eof()))return ManifestLine::read_error;
+    if(input.eof()&&line.empty())return ManifestLine::end;
+    if(!line.empty()&&line.back()=='\r')line.pop_back();
     return line.size()>4096?ManifestLine::row_limit:ManifestLine::line;
-}
-bool manifest_utf8(std::string_view text) {
-    for(std::size_t i=0;i<text.size();) {
-        const auto first=static_cast<unsigned char>(text[i++]);
-        if(!first)return false;
-        if(first<128)continue;
-        unsigned count;std::uint32_t value,minimum;
-        if(first>=0xc2&&first<=0xdf){count=1;value=first&31;minimum=0x80;}
-        else if(first>=0xe0&&first<=0xef){count=2;value=first&15;minimum=0x800;}
-        else if(first>=0xf0&&first<=0xf4){count=3;value=first&7;minimum=0x10000;}
-        else return false;
-        if(count>text.size()-i)return false;
-        while(count--){const auto byte=static_cast<unsigned char>(text[i++]);if((byte&0xc0)!=0x80)return false;value=(value<<6)|(byte&63);}
-        if(value<minimum||value>0x10ffff||(value>=0xd800&&value<=0xdfff))return false;
-    }
-    return true;
 }
 }
 // Publish the complete catalog after all tracks have been validated.
@@ -76,7 +57,7 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
         }
         TrackKey track{};
         if(!number(a,track.archive)||!number(m,track.member)||name.empty())return fail("invalid unsigned 32-bit track identity or empty path");
-        if(!manifest_utf8(name))return fail("source path is not valid UTF-8");
+        if(!at1::utf8::valid(name))return fail("source path is not valid UTF-8");
         std::filesystem::path relative;
         try{relative=std::filesystem::path(std::u8string(name.begin(),name.end()));}catch(const std::exception&){return fail("source path is not valid UTF-8");}
         if(relative.is_absolute()||relative.has_root_name())return fail("source path must be relative");
