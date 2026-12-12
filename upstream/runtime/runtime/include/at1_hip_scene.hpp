@@ -1608,9 +1608,14 @@ public:
         return &*roster_;
     }
 };
+struct ModelCameraReceipt {
+    std::uint64_t owner{};
+    std::shared_ptr<const scene_source::Camera> key;
+};
 // The Clip count alone defines this table's lifetime. A skipped row
 // needs no parameters. Visibility, blends and part selection are live.
 struct ModelHierarchy {
+    mutable ModelCameraReceipt held_camera;
     unsigned first{};
     mutable std::vector<std::optional<ModelInstance>> instances;
 
@@ -2174,13 +2179,38 @@ inline at1_model_collection::ModelCamera common_camera(unsigned common) {
     if(const auto *model=at1_model_collection::registry.model_for_common(common))return model->camera;
     return {read<scene_source::Matrix>(common),read<scene_source::Matrix>(common+64)};
 }
-inline scene_source::Camera model_camera(unsigned common,const at1_model_collection::ModelCamera &matrices) {
+inline scene_source::Camera model_camera(unsigned common,const at1_model_collection::ModelCamera &matrices,
+                                         ModelCameraReceipt &held) {
     constexpr unsigned camera=0xc26870;
     const auto projection=read<scene_source::Matrix>(camera);
     if(matrices.combined==read<scene_source::Matrix>(camera+192) && matrices.view==read<scene_source::Matrix>(camera+64))
-        if(const auto known=field_camera::find_matrices(matrices.view,projection))return *known;
+        if(const auto known=field_camera::find_matrices(matrices.view,projection)) {
+            held={};
+            return *known;
+        }
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    return *field_camera::hold_matrices(common,matrices.combined,identity);
+    const auto *model=at1_model_collection::registry.model_for_common(common);
+    if(!model || model->facing!=at1_model_collection::CameraFacing::scene) {
+        held={};
+        if(const auto *value=field_camera::hold_matrices(common,matrices.combined,identity))return *value;
+        throw std::runtime_error("Invalid HiP camera matrix");
+    }
+    // A matrix-only key evicted before an edit is a terminal observation.
+    // Reuse that exact detached endpoint instead of displacing the next
+    // live owner. Field yaw/zoom cuts address nonzero camera objects,
+    // never a matrix-only source. A changed matrix or epoch still cuts.
+    const auto &key=held.key;
+    if(key && held.owner==model->lifetime && key->identity==(std::uint64_t(common)<<32) &&
+       key->time.epoch==scene_source::visual_epoch && field_camera::current_epoch() &&
+       (key->generation>>32)==field_camera::producer_epoch &&
+       !std::memcmp(&matrices.combined,&key->view,sizeof(key->view)) &&
+       std::ranges::none_of(field_camera::cameras,[&](const auto &slot) {
+           return slot.context==common && (slot.camera.sample!=key->sample || !slot.camera.generation);
+       }))return *key;
+    const auto *lease=field_camera::hold_matrices_lease(common,matrices.combined,identity);
+    if(!lease)throw std::runtime_error("Invalid HiP camera matrix");
+    held={model->lifetime,*lease};
+    return *held.key;
 }
 inline scene_source::WorldModelState model_state(const scene_source::Matrix &normal,
         const std::array<unsigned,4> &coefficients,const std::array<scene_source::Vector,4> &appearance,
@@ -2370,7 +2400,7 @@ inline void draw(Cpu &c,unsigned state) {
     if(!submit_group)throw std::runtime_error("HiP persistent scene consumer is unavailable");
     const auto matrices=common_camera(binding.common);
     const auto &view_projection=matrices.combined;
-    const auto camera=model_camera(binding.common,matrices);
+    const auto camera=model_camera(binding.common,matrices,hierarchy->held_camera);
     const auto shader_program=program_index(binding.program);
     const auto mode=uv_mode(shader_program);
     const auto appearance=model_appearance(binding.common);

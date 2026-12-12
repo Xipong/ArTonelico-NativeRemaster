@@ -1203,6 +1203,57 @@ void check_model_camera_author() {
     }
 }
 
+void check_model_camera_pressure() {
+    using namespace at1_model_collection;
+    using scene_source::Matrix;
+    constexpr unsigned first=0x1870000,common=0x1880000,step=1024;
+    constexpr unsigned count=17; // Concurrent scene-facing models on the world map.
+    constexpr Matrix projection{{{2,0,0,.1f},{0,3,-.25f,0},{.25f,0,4,.5f},{7,11,13,1}}};
+    Matrix view{{{0,1,0,0},{1,0,0,0},{0,0,-1,0},{-10,15,-20,1}}};
+    const auto apply=[&] {
+        hip_pose::store(0xc26870,projection);hip_pose::store(0xc268b0,view);
+        hip_pose::store(0xc26930,hip_pose::clip_product(projection,view));
+    };
+    apply();
+    for(unsigned i=0;i<count;++i) {
+        publish(first+i*step,0,8);
+        hip_scene::bind_model_common(first+i*step,common+i*step);
+    }
+    std::array<hip_scene::ModelCameraReceipt,count> receipts;
+    const auto draw=[&](unsigned i) {
+        Cpu cpu{};
+        cpu.r[17].w[0]=first+i*step;
+        check(!hip_pose::begin_model_camera(cpu),"expected scene camera author");
+        const auto address=common+i*step;
+        return hip_scene::model_camera(address,hip_scene::common_camera(address),receipts[i]);
+    };
+    const auto old_cycles=visual_cycles;
+    visual_cycles+=kEeClock/60;
+    std::array<scene_source::Camera,count> initial;
+    for(unsigned i=0;i<count;++i) {
+        initial[i]=draw(i);
+        check(initial[i].identity==(std::uint64_t(common+i*step)<<32),
+              "a model must retain its independent camera identity");
+    }
+    const auto captured=field_camera::visual_snapshot(initial[0]);
+    for(unsigned tick=0;tick<3;++tick) {
+        visual_cycles+=kEeClock/60;
+        for(unsigned i=0;i<count;++i)
+            check(draw(i)==initial[i],"stable camera reauthored on registration pressure");
+    }
+    view[3][0]+=2;
+    apply();
+    visual_cycles+=kEeClock/60;
+    const auto next=draw(0);
+    check(next.generation!=initial[0].generation && next.view!=initial[0].view &&
+          next.identity==initial[0].identity,"camera change must cut its own endpoint");
+    check(captured->camera->endpoint()==initial[0],"new model camera changed an earlier seal");
+    for(unsigned i=0;i<count;++i)check(retire(first+i*step),"release scene model owner");
+    hip_scene::model_camera(common,hip_pose::scene_camera(),receipts[0]);
+    check(!receipts[0].key,"detached input kept a retired model receipt");
+    visual_cycles=old_cycles;
+}
+
 void check_scripted_joint_authors() {
     using hip_pose::store;
     using scene_source::Vector;
@@ -2083,6 +2134,7 @@ int main(int argc,char**argv) { try {
     check_keyed_animation();
     check_visual_animation_owner();
     check_model_camera_author();
+    check_model_camera_pressure();
     check_dynamic_blend();
     check_scripted_joint_authors();
     check_model_lifetime_authors();
