@@ -32,7 +32,7 @@ bool indirect_visible(WorldIndirectCandidate candidate) {
     precise mat4 model=world_view.model;
     bool billboard=(uint(world_view.xy_kind.z)&1u)==0u;
     bool separate=billboard || world_view.floor_info.y!=0u;
-    const bool precomposed=world_has_field_chart() || (!separate && world_shared_identity());
+    const bool precomposed=world_has_packed_chart() || (!separate && world_shared_identity());
     precise mat4 chart=world_field_projection();
     precise vec2 logical=world_view.rect.xy;
     precise vec2 physical=vec2(world_view.parameters.y,world_view.rect.z);

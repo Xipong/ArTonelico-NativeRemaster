@@ -163,13 +163,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         !particle && !state.parameters[2] && !state.floor_info[0] && !state.floor_info[1] &&
         state.xy_kind[3]<2.f && (node.mesh->count>=12 || (!held && node.mesh->count>=6)) ?
         uploads.field_chart.sample(state,sample_camera) : nullptr;
-    const auto *packed_chart=triangle_chart ? triangle_chart : field_chart;
+    // The model block already carries the camera. When the shader's full
+    // camera × local product is bit-identical (including signed zero), keep
+    // the local pose resident across camera changes. Visibility and prepared
+    // rows still consume the sampled product, not the held pose.
+    const auto *packed_chart=triangle_chart &&
+        std::memcmp(triangle_chart,&sampled_program.camera,sizeof(*triangle_chart)) ? triangle_chart : field_chart;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f && (!panel || panel->parameters[2]!=-3.f));
     if(prepared) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
             color,depth_view,sample_camera,instances,uploads.precompose_camera,room_visible,physical,
-            packed_chart,panel,field_chart!=nullptr,write_bounds,own_raster,initialize);
+            packed_chart,panel,write_bounds,own_raster,initialize);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -295,11 +300,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // A moving HiP camera changes the packed chart of every rigid part.
         // Stream those slices in the encoder's shared page until a chart
         // repeats. A later draw may retain only its own immutable allocation.
-        if(triangle_chart && preparation.uploaded_chart &&
+        if(triangle_chart && packed_chart && preparation.uploaded_chart &&
            std::memcmp(&*preparation.uploaded_chart,triangle_chart,sizeof(*triangle_chart))) {
             preparation.uniform={};
             preparation.uploaded_chart=*triangle_chart;
-        } else uniform=world_source_parameters(node,preparation,packed_chart,panel,field_chart!=nullptr).slice;
+        } else uniform=world_source_parameters(node,preparation,packed_chart,panel).slice;
     }
     auto program_uniform=world_source_program(node,program);
     const bool dirty_state=!uniform.buffer;
@@ -309,7 +314,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(dirty_state && packed_chart) {
             WorldUniform packed=bind_world_geometry(state,node);
             packed.billboard=*packed_chart;
-            if(field_chart)packed.xy_kind[2]+=float(world_field_chart_bit);
+            packed.xy_kind[2]+=float(world_packed_chart_bit);
             uniform=uploads.poses.append(packed);
         } else if(dirty_state)uniform=uploads.poses.append(bind_world_geometry(panel ? *panel : pose(),node));
         if(dirty_program)program_uniform=uploads.sampled_program(program);
