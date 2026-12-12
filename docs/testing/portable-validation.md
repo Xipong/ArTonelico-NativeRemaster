@@ -186,15 +186,14 @@ retail-функции и сохраняют явные границы внешн
 ## CI и результат
 
 [Native runtime components](https://github.com/Xipong/ArTonelico-NativeRemaster/actions/workflows/rendering-components.yml)
-запускает source/runtime, AOT и GPU проверки. Для полного набора выберите
-**Run workflow**. `--case-shard INDEX/COUNT` делит собранные pytest-кейсы,
+запускает облегчённый набор на PR с кодом; Markdown проходит отдельный navigation gate. Расширенные CPU/AOT/GPU shards выполняются при ручном **Run workflow**. Push в main не повторяет полный набор. [Объём CI](../build/windows-runtime-ci.md#проверка-правок-ci). `--case-shard INDEX/COUNT` делит собранные pytest-кейсы,
 каждая часть имеет отдельные временные каталоги. CI публикует очищенный
 `summary.json`. Retail-данные, generated AOT и полные журналы остаются локально.
 
 Linux GPU CI получает проверенный loader, Lavapipe, X11 и validation через
 [ci_vulkan_runtime.py](../../tools/ci_vulkan_runtime.py). Реальный
 `vulkaninfo --summary` подтверждает Vulkan 1.4 для устройства и loader.
-SDK и Rust test executable сверяются по SHA-256; GPU smoke запускает
+SDK и Rust test executable сверяются по SHA-256; GPU smoke в полном наборе запускает
 `--include-ignored` для API 1.3, maintenance5 и WSI с/без maintenance1.
 X11 resource smoke выполняет 20 процессов через
 `run_vulkan_compute_order.py --surface-x11 --resource-rounds 20` и останавливается

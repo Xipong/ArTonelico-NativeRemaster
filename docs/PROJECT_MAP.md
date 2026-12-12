@@ -12,8 +12,10 @@
 | Qmap и пол | [Владелец atlas/placement](../upstream/runtime/runtime/include/at1_qmap_atlas.hpp), [альфа-покрытие](../upstream/runtime/runtime/src/render/gpu/native_texture_opacity.hpp), [Qmap alpha support](../upstream/runtime/runtime/src/render/gpu/qmap_alpha_support.hpp), [геометрия](rendering/widescreen/native-scene-side-clip.md) |
 | Проецируемые эффекты и Blend | [Нативная геометрия эффектов](rendering/native-effect-geometry.md): исходные точки, жизненный цикл частиц, общая камера, выборка времени и отдельные GPU-вершины |
 | Ресурсы | [Импорт установленных компонентов](../tools/build_component_data.py), [игровой доступ к файлам](runtime/native-file-io.md) |
-| Управление и интерфейс | [Окно SDL](../upstream/runtime/host/window.cpp), [события ввода](input/core/native-input-events.md), [разметка интерфейса](ui/ui-authoring.md) |
-| Текст и звук | [Цели кампании и компилятор](../localization/ru-campaign/README.md), [нативные подписи](localization/native-texture-labels.md), [звуковые подсистемы](audio/README.md) |
+| Управление | [SDL](../upstream/runtime/host/window/input.cpp), [координатор](../native/input/desktop), [события](input/core/native-input-events.md), [мышь и PLAYER](testing/mouse-player-e2e.md) |
+| Настройки и UI | [Модель PC Settings](../native/at1_pc_settings_model.hpp), [host Session](../upstream/runtime/host/settings.hpp), [разметка интерфейса](ui/ui-authoring.md) |
+| Текст | [Цели кампании и компилятор](../localization/ru-campaign/README.md), [нативные подписи](localization/native-texture-labels.md) |
+| Звук | [AFS и MusicStream](../upstream/runtime/runtime/src/iop/at1_mono_audio.cpp), [SPU2](../upstream/runtime/runtime/src/iop/spu2.cpp), [SoundPipe](../upstream/runtime/host/stretch.cpp), [звуковые подсистемы](audio/README.md) |
 | Проверка и поставка | [Компоненты и AOT](testing/portable-validation.md), [Windows PLAYER](testing/native-player-baseline.md), [упаковка](build/portable-package.md) |
 
 ## Где находится реализация
