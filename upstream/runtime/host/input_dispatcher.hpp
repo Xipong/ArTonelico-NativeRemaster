@@ -1,7 +1,7 @@
 #pragma once
 #include "at1_input_events.hpp"
 #include "native_action_state.hpp"
-#include "native_input_protocol.hpp"
+#include "../runtime/include/native_input_protocol.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>

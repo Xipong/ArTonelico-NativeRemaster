@@ -2,7 +2,7 @@
 
 // SDL -> native-UI transport only. Actual widget hit tests, eligibility and
 // selection belong to the EE/native pointer consumer, never to this header.
-#include "native_input_protocol.hpp"
+#include "../runtime/include/native_input_protocol.hpp"
 #include "native_input_coordinates.hpp"
 #include <array>
 #include <algorithm>
