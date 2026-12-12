@@ -86,14 +86,17 @@ public:
     static constexpr auto depth_format = At1VkTextureFormat_Depth32Float;
 
 private:
-    using Pipelines = std::array<std::array<At1VkRenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
+    // Ordinary paints occupy their enum slots. Three attachment variants
+    // have a distinct shader interface and the same two depth-write policies.
+    static constexpr unsigned local_coverage=static_cast<unsigned>(Paint::count);
+    static constexpr unsigned local_nonzero=local_coverage+1;
+    static constexpr unsigned paired_source_over=local_nonzero+1;
+    using Pipelines = std::array<std::array<At1VkRenderPipeline,2>,paired_source_over+1>;
     At1VkDescriptorSetLayout materials_{},sprites_{},local_color_{};
     At1VkDevice device_{};
     NearDepth depth_ = NearDepth::small;
     std::array<At1VkSampler,2> samplers_{};
-    Pipelines pipelines_{},sprite_pipelines_{};
-    std::array<std::array<At1VkRenderPipeline,2>,2> paired_source_over_{}; // vertex stream or resident sprite
-    std::array<std::array<std::array<At1VkRenderPipeline,2>,2>,2> local_coverage_{}; // sprite, coverage rule, depth write
+    std::array<Pipelines,2> pipelines_{}; // mesh, procedural sprite
 };
 
 } // namespace at1::vulkan_scene
