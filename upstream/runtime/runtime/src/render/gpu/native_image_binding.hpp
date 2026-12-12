@@ -30,20 +30,22 @@ struct Texture {
     // Published views distinguish source lifetimes. Decoded GPU storage can
     // be shared when different owners publish the same immutable pixels.
     enum class Identity { publication, pixels };
-    using Key=std::array<std::uint64_t,12>;
+    struct Key {
+        std::uint64_t base{},palette{};
+        std::uint32_t width{},height{},levels{},palette_format{},texa{};
+        bool aem{};
+        std::array<std::uint64_t,6> mips{};
+        auto operator<=>(const Key &) const =default;
+    };
     Key key(Identity identity=Identity::publication) const {
         const auto revision=[&](unsigned level) {
             const auto &image=*images[level];
             return identity==Identity::pixels ? image.pixels->revision : image.revision;
         };
-        Key out{};
-        out[0]=revision(0);
-        out[1]=palette ? palette->revision : 0;
-        out[2]=(std::uint64_t(width)<<32)|height;
-        out[3]=levels;
-        if(expands_alpha())out[4]=(std::uint64_t(texa)<<1)|aem;
-        if(palette)out[5]=palette_format;
-        for(unsigned i=1;i<levels;++i)out[5+i]=revision(i);
+        const bool alpha=expands_alpha();
+        Key out{revision(0),palette ? palette->revision : 0,width,height,levels,
+            palette ? palette_format : 0,alpha ? texa : 0,alpha && aem};
+        for(unsigned i=1;i<levels;++i)out.mips[i-1]=revision(i);
         return out;
     }
 };

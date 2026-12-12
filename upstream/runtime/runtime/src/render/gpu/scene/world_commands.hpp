@@ -266,7 +266,15 @@ public:
         if (const auto &replacement=node.material->replacement) {
             for (const unsigned char value:replacement->source.image->key) image=(image^value)*1099511628211ull;
         } else if (const auto &texture=node.material->native_image) {
-            for (const auto word:texture->key()) image=(image^word)*1099511628211ull;
+            const auto key=texture->key();
+            const auto add=[&](std::uint64_t word){ image=(image^word)*1099511628211ull; };
+            add(key.base);
+            add(key.palette);
+            add((std::uint64_t(key.width)<<32)|key.height);
+            add(key.levels);
+            add((std::uint64_t(key.texa)<<1)|key.aem);
+            add(key.palette_format);
+            for (const auto mip:key.mips) add(mip);
         }
         const auto &scissor=node.scissor;
         std::fprintf(stderr,

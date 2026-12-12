@@ -133,44 +133,28 @@ inline Mapping mapping(const native_image::Palette *palette,unsigned format,
 // not to each texture crop that uses it. Retention is independently bounded;
 // live materials keep their exact colors after eviction or a decoder reset.
 class PaletteCache {
-    struct Key {
-        std::weak_ptr<const native_image::Palette> contents;
-        const native_image::Palette *address{};
-        unsigned alpha{};
-        bool narrow{};
-        bool same(const std::shared_ptr<const native_image::Palette> &owner,
-                  unsigned interpretation,bool short_colors) const noexcept {
-            return address==owner.get() && alpha==interpretation && narrow==short_colors &&
-                !contents.owner_before(owner) && !owner.owner_before(contents);
-        }
-        static std::size_t hash(const void *owner,unsigned interpretation,bool short_colors) noexcept {
-            auto value=std::uintptr_t(owner)>>4;
-            value^=std::size_t(interpretation)*0x85ebca6bu;
-            value^=std::size_t(short_colors)*0xc2b2ae35u;
-            value^=value>>16;value*=0x7feb352du;value^=value>>15;
-            return value;
-        }
+    struct Entry {
+        std::uint64_t revision{};
+        unsigned interpretation{};
+        std::shared_ptr<const PaletteColors> colors;
     };
-    struct Entry {Key key;std::shared_ptr<const PaletteColors> colors;std::size_t charge{};};
-    struct Set {std::array<Entry,2> ways;unsigned victim{};};
-    // Include both cached data and its fixed index. Charging a shared interned
-    // palette once per color program accounts for distinct alpha interpretations.
-    static constexpr std::size_t budget=256u<<10;
-    static constexpr auto set_count=std::bit_floor(budget/(sizeof(Set)+
-        2*(sizeof(PaletteColors)+sizeof(native_image::Palette))));
-    std::array<Set,set_count> sets_{};
-    Entry *last_{};
-    std::size_t retained_bytes_{};
+    // Budget the largest entry, including retained interned colors. A miss
+    // replaces only its slot. Existing draws still own the previous colors.
+    static constexpr std::size_t capacity=std::bit_floor((256u<<10)/
+        (sizeof(Entry)+sizeof(PaletteColors)+sizeof(native_image::Palette)));
+    std::array<Entry,capacity> entries_{};
     std::uint64_t entries_resolved_{},builds_{},hits_{};
 public:
     struct Work {std::uint64_t entries,programs,hits;std::size_t retained_bytes;};
-    Work work() const noexcept {return {entries_resolved_,builds_,hits_,retained_bytes_};}
-    PaletteCache()=default;
-    PaletteCache(const PaletteCache &)=delete;
-    PaletteCache &operator=(const PaletteCache &)=delete;
+    Work work() const noexcept {
+        std::size_t bytes=0;
+        for(const auto &entry:entries_)if(entry.colors)
+            bytes+=sizeof(PaletteColors)+(entry.colors->contents ? sizeof(native_image::Palette) : 0);
+        return {entries_resolved_,builds_,hits_,bytes};
+    }
     void clear() {
-        for(auto &set:sets_)set={};
-        last_=nullptr;retained_bytes_=0;entries_resolved_=builds_=hits_=0;
+        entries_={};
+        entries_resolved_=builds_=hits_=0;
     }
     Mapping acquire(const std::shared_ptr<const native_image::Palette> &palette,
                     unsigned format,unsigned texa,bool aem,bool *reused=nullptr) {
@@ -181,36 +165,21 @@ public:
         }
         if(!native_image::palette_format(format))
             throw std::runtime_error("Invalid native palette mapping");
-        auto contents=palette->contents.lock();
-        const auto &owner=contents ? contents : palette;
+        // A palette revision is unique across registries and survives a
+        // new publication of interned colors. Only CT16 reads TEXA and AEM.
         const bool narrow=format==2 || format==0x0a;
-        const auto alpha=narrow ? (texa&65535u)|(unsigned(aem)<<16) : 0u;
-        if(last_ && last_->key.same(owner,alpha,narrow)) {
+        const unsigned interpretation=narrow ? (1u<<17)|(unsigned(aem)<<16)|(texa&65535u) : 0u;
+        const auto key=palette->revision^(std::uint64_t(interpretation)<<24);
+        auto &entry=entries_[(key*0x9e3779b97f4a7c15ull)>>(64-std::countr_zero(capacity))];
+        if(entry.revision==palette->revision && entry.interpretation==interpretation) {
             ++hits_;
             if(reused)*reused=true;
-            return {last_->colors,texa&255u,(texa>>8)&255u,aem};
+            return {entry.colors,texa&255u,(texa>>8)&255u,aem};
         }
-        auto &set=sets_[Key::hash(owner.get(),alpha,narrow)&(set_count-1)];
-        for(unsigned i=0;i<set.ways.size();++i) {
-            auto &entry=set.ways[i];
-            if(entry.colors && entry.key.same(owner,alpha,narrow)) {
-                ++hits_;set.victim=i^1u;last_=&entry;
-                if(reused)*reused=true;
-                return {entry.colors,texa&255u,(texa>>8)&255u,aem};
-            }
-        }
-        // Construct before replacing a resident. Allocation failure preserves
-        // the prior exact colors and leaves this admission retryable.
-        Key key{owner,owner.get(),alpha,narrow};
-        auto result=mapping(palette.get(),format,texa,aem,std::move(contents));
-        entries_resolved_+=palette->valid.count();++builds_;
-        for(unsigned i=0;i<set.ways.size();++i)
-            if(!set.ways[i].colors || set.ways[i].key.contents.expired()) {set.victim=i;break;}
-        auto &entry=set.ways[set.victim];set.victim^=1u;
-        retained_bytes_-=entry.charge;
-        entry={std::move(key),result.palette,
-            sizeof(PaletteColors)+(result.palette->contents ? sizeof(native_image::Palette) : 0)};
-        retained_bytes_+=entry.charge;last_=&entry;
+        auto result=mapping(palette.get(),format,texa,aem,palette->contents.lock());
+        entries_resolved_+=palette->valid.count();
+        ++builds_;
+        entry={palette->revision,interpretation,result.palette};
         return result;
     }
 };
