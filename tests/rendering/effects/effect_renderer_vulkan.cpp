@@ -854,7 +854,7 @@ void exercise_resident_working_set(At1VkDevice device) {
     const auto render=[&](const auto &material,Pixel expected) {
         const gpu::Draw draw{material->group(),0,6,gpu::Paint::solid,{}};
         const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-        assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
+        assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,{draw}));
         read_pixels(device,color,encoder,expected,expected);
         at1VkEncoderRelease(encoder);
     };
@@ -1039,7 +1039,7 @@ void exercise_sampler_images(At1VkDevice device) {
         for (const auto material:{sampled[linear]->group(),reference.group()}) {
             const gpu::Draw draw{material,0,6,gpu::Paint::solid,{}};
             const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-            assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
+            assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,{draw}));
             read_pixels(device,color,encoder,expected,expected);
             at1VkEncoderRelease(encoder);
         }
@@ -1047,7 +1047,7 @@ void exercise_sampler_images(At1VkDevice device) {
     }
     const gpu::Draw revised{revision->group(),0,6,gpu::Paint::solid,{}};
     const auto encoder=at1VkBeginEncoding(device);assert(encoder);
-    assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,std::span(&revised,1)));
+    assert(painter.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{}},vertices,6,{revised}));
     read_pixels(device,color,encoder,Pixel{0,255,0,255},Pixel{0,255,0,255});
     at1VkEncoderRelease(encoder);
     at1VkBufferRelease(vertices);

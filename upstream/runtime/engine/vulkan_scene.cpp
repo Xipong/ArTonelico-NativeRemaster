@@ -63,42 +63,16 @@ At1VkDescriptorSet Painter::create_material(At1VkDevice device, At1VkTexture tex
 }
 
 bool Painter::encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,
-                     std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const {
-    const ScenePass entry{pass,ordered_draws};
+                     std::uint32_t vertex_count, std::vector<Draw> ordered_draws) const {
+    const ScenePass entry{pass,std::move(ordered_draws)};
     return encode_ordered(encoder,vertices,vertex_count,std::span(&entry,1));
 }
 
 bool Painter::encode_ordered(At1VkEncoder encoder, At1VkBuffer vertices,
                              std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
-    return encode_passes(encoder, {vertices}, vertex_count, passes);
-}
-
-bool Painter::encode_passes(At1VkEncoder encoder, Streams streams,
-                            std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
-    return encoder && materials_.ready() && valid_passes(streams,vertex_count,passes) &&
-           encode_validated_passes(encoder,streams,vertex_count,passes);
-}
-
-bool Painter::encode_validated_passes(At1VkEncoder encoder, Streams streams,
-                                      std::uint32_t vertex_count,std::span<const ScenePass> passes) const {
-    if (!encoder || !materials_.ready()) return false;
-    const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
-    for (const auto &entry:passes) {
-        if (can_transfer_snapshot(entry.target)) {
-            copy_snapshot(encoder,entry.target);
-            continue;
-        }
-        using LocalInput=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
-        const bool local=entry.target.local_color;
-        LocalInput input(local ? materials_.bind_local_color(entry.target.color) : nullptr,at1VkDescriptorSetRelease);
-        if (local && !input) return false;
-        const auto render=begin_pass(encoder,entry.target,nullptr,local);
-        if (!render) return false;
-        DrawState state;
-        record_draws(render,streams,size,entry.draws,state,false,nullptr,input.get());
-        at1VkRenderPassEnd(render);
-    }
-    return true;
+    const RecordingView view{{vertices},vertex_count,passes};
+    return encoder && materials_.ready() && valid_passes(view.streams,vertex_count,passes) &&
+        encode_recordings(encoder,std::span(&view,1),nullptr,nullptr,nullptr);
 }
 
 bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
@@ -146,8 +120,9 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
 bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingView> ordered,
                                 At1VkTexture scene_depth,At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
     if (!encoder || !materials_.ready() || ordered.empty()) return false;
-    // EffectRenderer verifies owner identity for the entire batch first.
-    // Each Recording already validated these immutable ranges and passes.
+    // External passes have validated ranges but no ownership proof. Keep
+    // every explicit boundary and snapshot, even for matching attachments.
+    const bool owned=scene_depth!=nullptr;
     At1VkRenderPass render=scene_pass;
     DrawState state;
     Pass previous{};
@@ -172,7 +147,7 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
         if (target.color==r.source_color) target.color=r.output_color;
         if (target.depth==r.source_depth) target.depth=r.output_depth;
         if (target.snapshot_source && target.snapshot_source==r.source_color) target.snapshot_source=r.output_color;
-        if (target.snapshot_local_candidate && !scene_pass && !exact_depth && bind_local(target.snapshot_source)) {
+        if (owned && target.snapshot_local_candidate && !scene_pass && !exact_depth && bind_local(target.snapshot_source)) {
             next_local=true;
             continue;
         }
@@ -191,7 +166,7 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
             close();
             return false;
         }
-        const bool shares=scene_pass || (render && local==previous_local &&
+        const bool shares=scene_pass || (owned && render && local==previous_local &&
             target.load==At1VkLoadOp_Load && previous.color==target.color && previous.depth==target.depth);
         if (!shares) {
             close();

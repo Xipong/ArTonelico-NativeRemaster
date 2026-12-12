@@ -366,10 +366,7 @@ At1VkBuffer SceneRenderer::upload(std::vector<Vertex> &vertices,std::uint64_t ma
 
 bool EffectPlan::record(const Painter &painter, At1VkEncoder encoder, At1VkBuffer buffer) const {
     if (batches.empty() || vertices.size()>max_vertices) return false;
-    std::vector<ScenePass> passes;
-    passes.reserve(batches.size());
-    for (const auto &b:batches) passes.push_back({b.target,b.draws});
-    return painter.encode_ordered(encoder,buffer,static_cast<std::uint32_t>(vertices.size()),passes);
+    return painter.encode_ordered(encoder,buffer,static_cast<std::uint32_t>(vertices.size()),batches);
 }
 
 bool SceneRenderer::accepts_direct(const Group &source) {
@@ -468,10 +465,10 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     std::array<bool,32> ready{}, read{};
     ready[0]=!complete_direct;
     unsigned previous=targets.size();
-    const auto push=[&](unsigned index, Rect rect, At1VkLoadOp load, At1VkColor clear) -> EffectPlan::Batch & {
+    const auto push=[&](unsigned index, Rect rect, At1VkLoadOp load, At1VkColor clear) -> ScenePass & {
         previous=index;
         const auto &dest=targets[index];
-        return plan.batches.emplace_back(EffectPlan::Batch{{dest.color,dest.depth,load,clear,rect},{}});
+        return plan.batches.emplace_back(ScenePass{{dest.color,dest.depth,load,clear,rect},{}});
     };
     std::size_t author_index=0, emitted=0;
     // Keep authored layers disjoint from ordinary pass indices. Several
@@ -479,7 +476,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     const auto sprite_author=[&](std::uint32_t layer) {
         return layer ? 0x80000000u | layer : static_cast<std::uint32_t>(author_index);
     };
-    const auto draw_batch=[&](unsigned index,Rect rect) -> EffectPlan::Batch & {
+    const auto draw_batch=[&](unsigned index,Rect rect) -> ScenePass & {
         if(previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
             return push(index,rect,At1VkLoadOp_Load,{});
         auto &batch=plan.batches.back();
@@ -643,7 +640,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         const auto capture=[&](Rect region,bool local_candidate) {
             previous=targets.size();
             if (snapshot->local_color) return;
-            auto &batch=plan.batches.emplace_back(EffectPlan::Batch{
+            auto &batch=plan.batches.emplace_back(ScenePass{
                 {snapshot->color,snapshot->depth,At1VkLoadOp_Clear,{},region,dest.color,local_candidate},{}});
             if (snapshot->original) batch.draws.push_back({snapshot->original,*snapshot_quad,6,Paint::solid,
                 {{},DepthWrite::disabled}});

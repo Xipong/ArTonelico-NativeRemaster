@@ -101,7 +101,6 @@ private:
     std::shared_ptr<Resources> prepare_resources(const effect_author::Group &,EffectTarget,
         hse_source::Opacity,hse_geometry::Trig,std::vector<SpriteKey> &identities,
         const Resources *previous,bool retain_source) const;
-    At1VkBuffer upload_geometry(std::vector<Vertex> &,std::uint64_t &offset) const;
     struct Storage;
     std::shared_ptr<Storage> storage_;
 };

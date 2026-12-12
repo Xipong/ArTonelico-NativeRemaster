@@ -28,10 +28,6 @@ struct EffectSnapshot {
     bool local_color{}; // this target's coverage needs no snapshot backing
 };
 struct EffectPlan {
-    struct Batch {
-        Pass target;
-        std::vector<Draw> draws;
-    };
     struct Sprite {
         SpriteState state;
         std::uint64_t owner{},lifetime{};
@@ -43,7 +39,7 @@ struct EffectPlan {
     };
     std::vector<Vertex> vertices;
     std::vector<Sprite> sprites;
-    std::vector<Batch> batches;
+    std::vector<ScenePass> batches;
 
     // Call before publishing the output. The caller supplies a uniquely
     // owned vertex upload range/buffer and the ordered scene encoder.

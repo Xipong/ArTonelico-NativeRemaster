@@ -70,12 +70,10 @@ std::vector<Color> render_scene(At1VkDevice device,  const gpu::Painter &p,
     at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size_bytes());
     const auto image=readback(device,target.image,[&](At1VkEncoder enc) {
         // A late invalid draw has not cleared the surface or begun a partial pass.
-        const auto draws=passes.back().draws;
+        const auto &draws=passes.back().draws;
         if (!draws.empty()) {
-            std::vector<gpu::Draw> broken(draws.begin(),draws.end());
-            broken.push_back({draws.front().material,static_cast<std::uint32_t>(vertices.size()),3,gpu::Paint::solid});
             auto malformed=std::vector<gpu::ScenePass>(passes.begin(),passes.end());
-            malformed.back().draws=broken;
+            malformed.back().draws.push_back({draws.front().material,static_cast<std::uint32_t>(vertices.size()),3,gpu::Paint::solid});
             assert(!p.encode_ordered(enc,vb,vertices.size(),malformed));
         }
         assert(p.encode_ordered(enc,vb,vertices.size(),passes));
@@ -89,7 +87,7 @@ std::vector<Color> render_scene(At1VkDevice device,  const gpu::Painter &p,
 std::vector<Color> render(At1VkDevice device,  const gpu::Painter &p,
                           const gpu::Pass &pass, const Texture &target,
                           std::span<const gpu::Vertex> vertices, std::span<const gpu::Draw> draws) {
-    const gpu::ScenePass step{pass,draws};
+    const gpu::ScenePass step{pass,{draws.begin(),draws.end()}};
     return render_scene(device,p,target,vertices,std::span(&step,1));
 }
 
@@ -129,7 +127,7 @@ void target_leases(At1VkDevice device) {
     const auto vb=buffer(device,vertices.size()*sizeof(gpu::Vertex),
         At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
     at1VkUploadBuffer(device,vb,0,vertices.data(),vertices.size()*sizeof(gpu::Vertex));
-    const std::array<gpu::Draw,1> draws{{{material.group(),0,6,gpu::Paint::solid}}};
+    const std::vector<gpu::Draw> draws{{material.group(),0,6,gpu::Paint::solid}};
     const auto record=[&](const gpu::VisualTarget &target) {
         const auto views=target.views();
         const gpu::ScenePass pass{{views.color,views.depth,At1VkLoadOp_Clear,{0,0,1,1}},draws};
@@ -405,7 +403,7 @@ void retail_effect(At1VkDevice device,char **paths) {
         vertices.resize(first+6*strips.size());
         const gpu::PlaneTransform display{-1,1,2.f/width,0,0,-2.f/height,0.3f};
         assert(gpu::project_wave(strips,display,{1,1,1,1},std::span(vertices).subspan(first)));
-        const std::array<gpu::Draw,1> composite{{{retained,first,6*strips.size(),gpu::Paint::source_over}}};
+        const std::vector<gpu::Draw> composite{{retained,first,6*strips.size(),gpu::Paint::source_over}};
         const std::array<gpu::ScenePass,2> passes{{{source_pass,parts},
             {{screen.view,depth.view,At1VkLoadOp_Clear,{0,0,0,0}},composite}}};
         const auto out=render_scene(device,p,screen,vertices,passes);
@@ -492,7 +490,7 @@ void retail_effect(At1VkDevice device,char **paths) {
         const unsigned index=hit-out.begin(), x=index%width, y=index/width;
         const unsigned cover_first=vertices.size();
         quad(vertices,x,y,x+1,y+1,0.9f);
-        const std::array<gpu::Draw,1> cover{{{occluder.group(),cover_first,6,gpu::Paint::solid}}};
+        const std::vector<gpu::Draw> cover{{occluder.group(),cover_first,6,gpu::Paint::solid}};
         const std::array<gpu::ScenePass,3> layered{{{source_pass,parts},
             {{screen.view,depth.view,At1VkLoadOp_Clear,{0,0,0,0}},cover},
             {{screen.view,depth.view,At1VkLoadOp_Load},composite}}};

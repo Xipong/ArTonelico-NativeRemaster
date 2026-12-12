@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 #include <at1/vulkan.h>
 
 namespace at1::vulkan_scene {
@@ -69,7 +70,7 @@ struct Pass {
 };
 struct ScenePass {
     Pass target;
-    std::span<const Draw> draws;
+    std::vector<Draw> draws;
 };
 
 // The renderer borrows native targets and decoded texture views. Resource
@@ -85,7 +86,7 @@ public:
     void reset();
     At1VkDescriptorSet create_material(At1VkDevice device,At1VkTexture texture,bool linear) const;
     bool encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,
-                std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const;
+                std::uint32_t vertex_count, std::vector<Draw> ordered_draws) const;
     // Compose transient surfaces and their consumers in one command encoder.
     // Malformed draw ranges and missing handles are rejected before recording.
     bool encode_ordered(At1VkEncoder encoder, At1VkBuffer vertices,
@@ -125,14 +126,8 @@ private:
         At1VkDescriptorSet backdrop{},sprite{};
         std::uint32_t sprite_offset{};
     };
-    bool encode_passes(At1VkEncoder, Streams, std::uint32_t vertex_count,
-                       std::span<const ScenePass>) const;
-    // An owning Recording may use this only after valid_passes succeeds
-    // on its final immutable ranges and draw list.
-    bool encode_validated_passes(At1VkEncoder, Streams, std::uint32_t vertex_count,
-                                 std::span<const ScenePass>) const;
-    // Only EffectRenderer can certify ordered work with owned immutable images
-    // and explicit reads of its temporary attachments.
+    // A non-null scene_depth identifies an owned effect plan. Only those
+    // plans certify attachment sharing across consecutive passes.
     bool encode_recordings(At1VkEncoder,std::span<const RecordingView>,At1VkTexture scene_depth,
                            At1VkTexture exact_depth,At1VkRenderPass scene_pass) const;
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;

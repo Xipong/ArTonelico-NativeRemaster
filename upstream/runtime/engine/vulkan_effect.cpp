@@ -32,7 +32,6 @@ struct EffectRenderer::Resources {
     EffectTarget scene_{};
     At1VkDescriptorSet scene_sample_{};
     std::vector<EffectPlan::Sprite> sprites_;
-    std::vector<EffectPlan::Batch> batches_;
     std::vector<ScenePass> passes_;
     ~Resources();
 };
@@ -130,10 +129,6 @@ bool EffectRenderer::init(At1VkDevice device,NearDepth depth) {
 }
 
 void EffectRenderer::reset() { storage_.reset(); }
-
-At1VkBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::uint64_t &offset) const {
-    return storage_ ? storage_->geometry.upload(vertices,storage_->limits.maxBufferSize,offset) : nullptr;
-}
 
 std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(const Group &source,EffectTarget scene,
         hse_source::Opacity opacity,hse_geometry::Trig trig,std::vector<SpriteKey> &identities,
@@ -259,15 +254,14 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
     out->resource_content_key_=content.key();
     if(!s.geometry.prepare_instances(*plan,s.painter.materials()))return {};
     out->sprites_=std::move(plan->sprites);
-    out->batches_=std::move(plan->batches);
-    out->passes_.reserve(out->batches_.size());
     if(!plan->vertices.empty()) {
-        out->vertices_=upload_geometry(plan->vertices,out->vertex_offset_);
+        out->vertices_=s.geometry.upload(plan->vertices,s.limits.maxBufferSize,out->vertex_offset_);
         if(!out->vertices_)return {};
     }
     out->supports_paired_depth_=s.depth==NearDepth::large && scene.depth_max==0xffffffu;
     out->main_scene_load_only_=true;
-    for (const auto &batch:out->batches_) {
+    out->passes_=std::move(plan->batches);
+    for (const auto &batch:out->passes_) {
         const auto &pass=batch.target;
         const bool scene_depth=pass.depth==scene.depth;
         out->scene_live_color_ |= pass.color==scene.color && pass.local_color;
@@ -286,7 +280,6 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
             at1VkDescriptorSetAddRef(d.material);
             if (d.backdrop) at1VkDescriptorSetAddRef(d.backdrop);
         }
-        out->passes_.push_back({pass,batch.draws});
     }
     if (!s.painter.valid_passes({.vertices=out->vertices_,.vertex_offset=out->vertex_offset_},
                                out->vertex_count_,out->passes_)) return {};
