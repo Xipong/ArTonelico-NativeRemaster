@@ -299,9 +299,11 @@ struct PublishedModel {
 
 void retained_model_reuse() {
     struct Animation final : scene_source::WorldAnimation {
+        float normal_x=1.f;
         bool sample(std::int64_t time,unsigned,scene_source::Matrix &world,scene_source::Matrix &normal) const override {
             world=normal=identity;
             world[3][0]=time ? 5.f : 0.f;
+            normal[0][0]=normal_x;
             return true;
         }
     };
@@ -343,6 +345,40 @@ void retained_model_reuse() {
         }
         need(!older->reuse_recording(*newer,*output.target,0),"older publication cannot reuse a later moved result");
         need(output.record(*older,leaf)==original,"delayed original model restores exact color and depth");
+        auto exact=single_model_scene(first,layout);
+        exact->authored_frame_ns=0;
+        need(output.record(*exact,leaf)==original,"fixed author time paints the same World endpoint");
+        const auto repeated=exact->sample_at(0);
+        const auto reused=repeated->reuse_recording(*exact,*output.target);
+        const auto recorded=exact->recorded_sample(*output.target,0);
+        need(reused && reused->content==recorded.content &&
+             repeated->work().world_requests==0,"repeat the exact paint without re-reading any world objects");
+        need(reused->camera && recorded.camera && reused->camera->identity==recorded.camera->identity &&
+             reused->camera->generation==recorded.camera->generation &&
+             reused->camera->source_sample==recorded.camera->source_sample &&
+             reused->camera->world_to_screen==recorded.camera->world_to_screen &&
+             reused->camera->x_scale==recorded.camera->x_scale,"repeat the original camera receipt without resampling");
+        if(animated) {
+            need(!exact->reuse_recording(*exact,*output.target,1),"a later pose cannot use the exact sample proof");
+            auto shared=single_model_scene(first,layout);
+            shared->authored_frame_ns=0;
+            shared->actions.emplace_back(OwnedScene::World{first});
+            auto changed=std::make_shared<WorldInstance>();
+            changed->source.object=first->source.object;
+            auto normal=std::make_shared<Animation>();
+            normal->normal_x=2.f;
+            changed->source.object.animation=std::move(normal);
+            shared->actions.emplace_back(OwnedScene::World{std::move(changed)});
+            OwnedScene::Execution sample(*shared,0);
+            ps2::visual_state::SceneSampleScope scope(*sample.sampler);
+            const auto one=sample.model(sample.world(0,true,false));
+            const auto two=sample.model(sample.world(1,true,false));
+            need(one==two && sample.work().model_evaluations==1,
+                 "consecutive animated meshes reuse identical resolved coefficients");
+            const auto three=sample.model(sample.world(2,true,false));
+            need(three.normal[0][0]==2.f && one.normal[0][0]==1.f && sample.work().model_evaluations==2,
+                 "a distinct sampled normal invalidates a shared source program");
+        }
         std::printf("World publication reuse: format=%u animated=%u equal=hit changed=reject old_new_old=exact\n",
                     format,unsigned(animated));
     }
