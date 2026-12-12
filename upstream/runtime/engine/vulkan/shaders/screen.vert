@@ -105,7 +105,7 @@ void main() {
     // A flat source ignores the interpolated delta entirely. A sloped
     // source keeps its full clamp bound rather than assuming that a vertex
     // value bounds every covered raster sample.
-    if(setups[b+49u]==0u) maximum=min(maximum,setups[b+48u]);
+    if(setups[b+33u]==0u) maximum=min(maximum,setups[b+32u]);
     precise float clip_z=min(1.0,(float(maximum)+32.0)*(1.0/16777216.0));
     screen_vertex(clip_z,0u);
 #elif defined(AT1_SCREEN_FIELD)
