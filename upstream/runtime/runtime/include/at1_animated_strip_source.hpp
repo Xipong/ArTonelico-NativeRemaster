@@ -55,7 +55,7 @@ inline std::uint64_t triangle_lifetime(std::uint64_t owner,const std::array<std:
     return entry.lifetime;
 }
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::animated_strip>())
+    if (!source_witness::matches(source_witness::Proof::animated_strip))
         throw std::runtime_error("Animated source strip changed");
 }
 inline unsigned address(unsigned at,unsigned bytes) {

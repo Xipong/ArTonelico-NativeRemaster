@@ -209,9 +209,10 @@ void guards() {
     palette_failed=false;
     seed(true);initialize();clear_events();
     for(const auto &source:cache::sources) {
-        const auto original=ld8(source.first);st8(source.first,original^1);
+        const auto first=source_witness::catalogue[unsigned(source)].front().address;
+        const auto original=ld8(first);st8(first,original^1);
         refuses([&]{cache::require_source(static_cast<cache::Author>(&source-cache::sources));});
-        st8(source.first,original);
+        st8(first,original);
     }
     cache::require_source(cache::Author::record);const auto tag=ld64(0xa76eb0);
     st64(0xa76eb0,tag^1);refuses([&]{cache::require_source(cache::Author::record);});st64(0xa76eb0,tag);

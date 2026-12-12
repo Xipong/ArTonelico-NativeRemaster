@@ -343,7 +343,7 @@ void captured_cases() {
 }
 void invalidation() {
     for(const auto writer:{Writer::sprite,Writer::stretched,Writer::mirrored,Writer::burst,Writer::tiled,Writer::quad,Writer::record_sprite}) {
-        const auto i=unsigned(writer),pc=at1_ui_texture_source::sources[i].first+4;
+        const auto i=unsigned(writer),pc=source_witness::catalogue[unsigned(at1_ui_texture_source::sources[i])].front().address+4;
         auto c=prepare(0,0,writer);execute(observers[i],c);check(!draws.empty(),"cold source proof failed");
         c=prepare(0,0,writer);st32(pc,ld32(pc)^1);
         bool failed=false;try{execute(observers[i],c);}catch(const std::runtime_error&){failed=true;}

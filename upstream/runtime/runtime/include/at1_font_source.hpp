@@ -11,45 +11,13 @@
 #include "ps2/cpu.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
-#include "source_memory_revision.hpp"
+#include "at1_source_witness.hpp"
 #include <stdexcept>
 
 namespace ps2::at1_font_source {
 namespace detail {
-enum class Author : unsigned { number, rectangle, bar };
-struct Source {unsigned address,bytes,hash;source_memory_revision::Proof proof;};
-inline constexpr Source sources[]{
-    {0x119a94,0x798,0x75c7958c,source_memory_revision::Proof::font_numbers},
-    {0x13288c,0x168,0x75ba3609,source_memory_revision::Proof::font_rectangle},
-    {0x10f6a4,0x13c,0xe332bbbd,source_memory_revision::Proof::ui_bar},
-};
-static_assert([] {
-    for (const auto &source:sources) {
-        if(!source_memory_revision::covers_code(source.proof,source.address,source.bytes))return false;
-    }
-    return true;
-}());
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 inline bool span(unsigned address,unsigned size) {return address>=0x100000 && size<=kRamSize && address<=kRamSize-size;}
-inline void authenticate(Author author) {
-    const auto index=unsigned(author);
-    const auto source=sources[index];
-    static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    require(checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[=] {
-        unsigned hash=ram_source_hash(source.address,source.bytes);
-        bool conversion=true;
-        if(author==Author::number) {
-            for(const auto &[first,bytes,expected]:std::array<std::array<unsigned,3>,2>{{
-                {0x3d25e8,0x98,0xa0f47ca0},{0x3d4950,0x58,0x5c4b244a}}}) {
-                unsigned actual=ram_source_hash(first,bytes);
-                conversion&=actual==expected;
-            }
-        }
-        return hash==source.hash && conversion && (author!=Author::rectangle ||
-            (ld64(0x58def0)==0x3003400000008001ull && ld64(0x58def8)==0xfffffffffffff551ull)) &&
-            (author!=Author::bar || (ld64(0x94b430)==0x4400000000008001ull && ld64(0x94b438)==0x5510));
-    }),"Native font source changed");
-}
 inline std::uint32_t divided(std::uint32_t value,unsigned divisor) {
     return std::uint32_t(std::int32_t(value)/int(divisor));
 }
@@ -153,7 +121,7 @@ inline void glyphs(Cpu &c) {
 // rectangles directly; there is no display queue allocation or packet tail.
 inline void numbers(Cpu &c) {
     using namespace detail;
-    authenticate(Author::number);
+    require(source_witness::matches(source_witness::Proof::font_numbers),"Native font source changed");
     const auto sp=c.r[29].w[0],first=c.r[23].w[0],count=c.r[21].w[0];
     require(span(sp,4224) && first<=256 && count<=256-first,"Native number run exceeds its source records");
     if(!count)return;
@@ -202,7 +170,7 @@ inline void numbers(Cpu &c) {
 // Their colors and the two authored corner records are ordinary values.
 inline void rectangle(Cpu &c) {
     using namespace detail;
-    authenticate(Author::rectangle);
+    require(source_witness::matches(source_witness::Proof::font_rectangle),"Native font source changed");
     const auto colors=c.r[29].w[0],first=c.r[18].w[0],last=c.r[19].w[0];
     require(span(colors,64) && span(first,16) && span(last,16),"Native font rectangle exceeds RAM");
     const auto rgba=(ld32(colors)&255u)|((ld32(colors+4)&255u)<<8)|
@@ -217,7 +185,7 @@ inline void rectangle(Cpu &c) {
 
 inline void bar(Cpu &c) {
     using namespace detail;
-    authenticate(Author::bar);
+    require(source_witness::matches(source_witness::Proof::ui_bar),"Native font source changed");
     c.r[17].d[0]=c.r[5].d[0];
     const auto source=c.r[17].w[0];
     require(span(source,16),"Native bar source exceeds RAM");

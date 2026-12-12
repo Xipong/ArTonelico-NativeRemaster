@@ -22,7 +22,7 @@ enum class Proof : unsigned {
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
     ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, ui_record_texture,
     font_numbers, font_rectangle, ui_bar, screen_material, ui_border, ui_strip, ui_stq, graphics_boot, field_material, speaker_name, projected_source,
-    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, count,
+    effect_surface, surface_rectangle, surface_strip, surface_fan, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 64);
 struct BoundRange {

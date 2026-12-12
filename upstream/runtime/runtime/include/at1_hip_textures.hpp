@@ -52,7 +52,7 @@ inline bool indexed(unsigned format) { return format==0x13 || format==0x14 || fo
 inline bool four_bit(unsigned format) { return format==0x14 || format==0x24 || format==0x2c; }
 
 inline bool source_matches() {
-    return source_witness::matches<source_witness::Proof::hip_textures>();
+    return source_witness::matches(source_witness::Proof::hip_textures);
 }
 inline void require_source() {
     if(!source_matches())unsupported("HiP texture source author changed");

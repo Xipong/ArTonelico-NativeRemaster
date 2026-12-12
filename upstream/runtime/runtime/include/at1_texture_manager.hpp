@@ -56,7 +56,7 @@ inline unsigned indexed_descriptor(unsigned index) {
     return descriptors+index*stride;
 }
 inline void require_manager_source() {
-    if (!source_witness::matches<source_witness::Proof::texture_lifecycle>())
+    if (!source_witness::matches(source_witness::Proof::texture_lifecycle))
         throw std::runtime_error("Native texture lifecycle source changed");
 }
 

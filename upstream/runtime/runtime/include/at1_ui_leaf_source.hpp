@@ -5,32 +5,16 @@
 #include "at1_screen_source.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
-#include "source_memory_revision.hpp"
+#include "at1_source_witness.hpp"
 #include <bit>
 #include <stdexcept>
 
 namespace ps2::at1_ui_leaf_source {
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
-inline void authenticate() {
-    constexpr auto proof=source_memory_revision::Proof::ui_leaf;
-    constexpr std::array<std::array<unsigned,3>,3> spans{{
-        {0x114a90,0x23c,0x32623c38},{0x114f94,0x344,0xbca7a6ca},{0x11538c,0x334,0x7796e33b}}};
-    static_assert([=]{for(const auto &s:spans)
-        if(!source_memory_revision::covers_code(proof,s[0],s[1]))return false;return true;}());
-    static_assert(source_memory_revision::covers_data(proof,0x9680a8,32));
-    static source_memory_revision::CachedCheck check;
-    require(check.matches(source_memory_revision::revision(ram_identity(),proof),[&]{
-        for(const auto &[first,bytes,expected]:spans){unsigned hash=ram_source_hash(first,bytes);
-            if(hash!=expected)return false;
-        }
-        return ld64(0x9680a8)==0xa0ba400000008001ull && ld64(0x9680b0)==0xffffff4343434316ull &&
-               ld64(0x9680b8)==0xa0ba400000008001ull && ld64(0x9680c0)==0xffffff4343434316ull;
-    }),"Native UI leaf source changed");
-}
 inline std::uint64_t signed32(unsigned value) {return std::uint64_t(std::int64_t(std::int32_t(value)));}
 inline unsigned half(unsigned address) {return unsigned(std::int32_t(std::int16_t(ld16(address))));}
 inline screen_source::Draw make(unsigned index) {
-    authenticate();
+    require(source_witness::matches(source_witness::Proof::ui_leaf),"Native UI leaf source changed");
     screen_source::Draw draw;draw.textured=true;draw.blend=true;draw.count=2;
     screen_source::bind_texture(draw,index);
     draw.frame=::at1::hud_source::source_frame();return draw;

@@ -118,7 +118,7 @@ struct PreparedBand {
 inline PreparedBand prepared_band;
 
 inline void require_source() {
-    if (!source_witness::matches<source_witness::Proof::backdrop_source>())
+    if (!source_witness::matches(source_witness::Proof::backdrop_source))
         throw std::runtime_error("Native backdrop source changed");
 }
 // Return slots relative to 1345E8's frame. The parent at 134C34 has

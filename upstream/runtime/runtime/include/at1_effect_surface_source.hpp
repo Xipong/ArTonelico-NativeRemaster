@@ -14,7 +14,7 @@ inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_er
 // The complete source owners determine the lifetime and sampling routes;
 // the SDK scope binds the exact clear/origin/test policy replaced below.
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::effect_surface>())
+    if (!source_witness::matches(source_witness::Proof::effect_surface))
         throw std::runtime_error("Native effect surface source changed");
 }
 inline std::uint64_t object(unsigned frame) {

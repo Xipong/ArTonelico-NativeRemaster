@@ -17,7 +17,7 @@ namespace display=::at1::display_resources;
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 inline bool span(unsigned address,unsigned size) {return address>=0x100000 && size<=kRamSize && address<=kRamSize-size;}
 inline void authenticate() {
-    if (!source_witness::matches<source_witness::Proof::capture_surface>())
+    if (!source_witness::matches(source_witness::Proof::capture_surface))
         throw std::runtime_error("Native capture source changed");
 }
 inline unsigned address(unsigned at) {

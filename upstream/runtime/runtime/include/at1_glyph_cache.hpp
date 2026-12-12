@@ -2,7 +2,7 @@
 
 #include "at1_tim2_transfer.hpp"
 #include "at1_scene_source.hpp"
-#include "source_memory_revision.hpp"
+#include "at1_source_witness.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -12,24 +12,13 @@ inline constexpr unsigned descriptor=0xadeae0,pixels=0xc2ee20;
 // CPU image dimensions and payload pointers, never a physical placement.
 inline constexpr std::uint64_t object=0xc900000000000001ull;
 enum class Author : unsigned { upload, text, record };
-struct Source {unsigned first,bytes,hash;source_memory_revision::Proof proof;};
-inline constexpr Source sources[]{
-    {0x131708,0x384,0xf5d4da65,source_memory_revision::Proof::glyph_upload},
-    {0x131c2c,0x2e8,0x6f14a02c,source_memory_revision::Proof::glyph_text},
-    {0x12cd90,0x3c8,0x8b69faa1,source_memory_revision::Proof::glyph_record},
+using source_witness::Proof;
+inline constexpr Proof sources[]{
+    Proof::glyph_upload,Proof::glyph_text,Proof::glyph_record,
 };
-static_assert([] {for(const auto &s:sources) {
-    if(!source_memory_revision::covers_code(s.proof,s.first,s.bytes))return false;}
-    return true;}());
 inline bool source_matches(Author author) noexcept {
-    const auto index=static_cast<unsigned>(author);
-    if(index>=std::size(sources))return false;
-    const auto source=sources[index];
-    static std::array<source_memory_revision::CachedCheck,std::size(sources)> checks;
-    return checks[index].matches(source_memory_revision::revision(ram_identity(),source.proof),[=] {
-        return ram_source_hash(source.first,source.bytes)==source.hash && (author!=Author::record ||
-            (ld64(0xa76eb0)==0xd03e400000008001ull && ld64(0xa76eb8)==0xfff4124124124126ull));
-    });
+    const auto index=unsigned(author);
+    return index<std::size(sources) && source_witness::matches(sources[index]);
 }
 inline void require_source(Author author=Author::upload) {
     if(!source_matches(author))throw std::runtime_error("Native glyph source changed");
