@@ -72,23 +72,33 @@ inline void model_camera_args(Cpu &c) {
     c.f[14]=ld32(0xa7ec08);
     c.f[15]=ld32(0xa77af0);
 }
-inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigned record) {
-    if(!field_camera::span(record,352))return {};
-    return at1_geometry::world_resources.get(record+16,321,
-        [=]{return std::span<const std::uint8_t>{ram_access_range(record+16,321),321};},
-        [](scene_source::WorldGeometry &geometry,std::span<const std::uint8_t> bytes) {
-            const auto read=[&]<class T>(unsigned offset) {
-                T value;std::memcpy(&value,bytes.data()+offset,sizeof value);return value;
-            };
-            geometry.count=bytes[320];geometry.topology=scene_source::WorldTopology::fan;
-            if(geometry.count<3 || geometry.count>10)return false;
-            for(unsigned i=0;i<geometry.count;++i) {
-                auto &vertex=geometry.vertices[i];
-                vertex.local=read.template operator()<scene_source::Vector>(160+16*i);
-                const auto stq=read.template operator()<scene_source::Vector>(16*i);
-                vertex.uv={stq[0],stq[1]};
-                vertex.q=stq[2];vertex.uv_w=stq[3];
+// STQ fans and fixed-UV strips store one position block after the UVs.
+// Observe just those blocks and the fan count, independent of material edits.
+inline std::shared_ptr<const scene_source::WorldGeometry> direct_geometry(unsigned record,bool fixed) {
+    if(!field_camera::span(record,fixed ? 148u : 352u))return {};
+    const auto size=fixed ? 128u : 321u;
+    return at1_geometry::world_resources.get(record+16,size,
+        [=]{return std::span<const std::uint8_t>(ram_access_range(record+16,size),size);},
+        [fixed](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> bytes) {
+            mesh.count=fixed ? 4 : bytes[320];
+            mesh.topology=fixed ? scene_source::WorldTopology::strip : scene_source::WorldTopology::fan;
+            if(mesh.count<3 || mesh.count>10)return false;
+            const auto *positions=bytes.data()+(fixed ? 64 : 160);
+            for(unsigned i=0;i<mesh.count;++i) {
+                auto &vertex=mesh.vertices[i];
+                std::memcpy(vertex.local.data(),positions+16*i,16);
                 vertex.rgba=0x80808080u;
+                if(fixed) {
+                    std::array<std::int32_t,2> uv;
+                    std::memcpy(uv.data(),bytes.data()+16*i,sizeof uv);
+                    vertex.uv={float(uv[0])/16.f,float(uv[1])/16.f};
+                } else {
+                    scene_source::Vector stq;
+                    std::memcpy(stq.data(),bytes.data()+16*i,sizeof stq);
+                    vertex.uv={stq[0],stq[1]};
+                    vertex.q=stq[2];
+                    vertex.uv_w=stq[3];
+                }
             }
             return true;
         });
@@ -142,7 +152,7 @@ inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
     const auto *camera=field_camera::resolve(context);
     if(!camera && pose.context)camera=field_camera::resolve(pose.context);
     if(!camera || !pose.context)throw std::runtime_error("Floor source camera is not published");
-    if(!floor_geometry(record))throw std::runtime_error("Invalid native floor resource");
+    if(!direct_geometry(record,false))throw std::runtime_error("Invalid native floor resource");
     const auto sp=c.r[29].w[0];
     for(unsigned i=0;i<16;++i) {
         std::uint32_t value;std::memcpy(&value,reinterpret_cast<const std::uint8_t *>(pose.model.data())+4*i,4);
@@ -161,7 +171,7 @@ inline void begin_floor_draw(const Cpu &c,unsigned record,unsigned context) {
 }
 inline scene_source::WorldDraw floor_draw(const Cpu &c,unsigned record) {
     scene_source::WorldDraw draw;
-    draw.geometry=floor_geometry(record);
+    draw.geometry=direct_geometry(record,false);
     draw.resource=(0x46ull<<56)|(record+16);draw.instance=(0x46ull<<56)|record;
     draw.lifetime=at1_geometry::world_resources.lifetime(record+16);
     draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::qmap_quad;
@@ -745,8 +755,6 @@ inline void author_fields(Cpu &c,unsigned pc,unsigned depth) {
     }
 }
 
-inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(unsigned);
-
 // Native field geometry author: both STQ and fixed-UV layouts use the original
 // texture-resource callback, with four positions/UVs authored here directly.
 inline void field_quad(Cpu &c,unsigned pc,unsigned depth) {
@@ -796,7 +804,7 @@ inline void field_quad(Cpu &c,unsigned pc,unsigned depth) {
                 st32(base+24+16*i,c.f[20]); st32(base+28+16*i,0);
             }
             st8(base+336,4); st16(base+340,ld16(image)); st8(base+337,ld8(image+14)); st8(base+338,c.r[20].w[0]);
-            (void)detail::floor_geometry(base);
+            (void)detail::direct_geometry(base,false);
             c.budget-=51;
         } else {
             const auto left=fp::cvt_w_s(c.f[21])<<4,right=(fp::cvt_w_s(c.f[23])<<4)+16;
@@ -807,7 +815,7 @@ inline void field_quad(Cpu &c,unsigned pc,unsigned depth) {
                 st32(base+24+16*i,0); st32(base+28+16*i,0);
             }
             st16(base+144,ld16(image)); st8(base+146,ld8(image+14)); st8(base+147,c.r[20].w[0]); c.budget-=35;
-            (void)fixed_field_geometry(base);
+            (void)detail::direct_geometry(base,true);
         }
         pc=0x15bad4;
     }
@@ -835,16 +843,18 @@ inline unsigned panorama_roster{};
 namespace detail {
 inline bool field_placement_batch=false;
 
-// End the run at every callback unwind and list exit. The bus itself splits
-// it when a callback posts another operation before that boundary.
+// Both placement coalescing and the panorama owner follow the same list
+// through nested callbacks. Close the visited prefix on unwind or exit.
 struct FieldPlacementScope {
-    bool coalesce, previous;
-    explicit FieldPlacementScope(bool enabled) noexcept
-        :coalesce(enabled),previous(std::exchange(field_placement_batch,enabled)) {}
+    bool previous;
+    unsigned previous_panorama;
+    FieldPlacementScope(bool enabled,unsigned panorama) noexcept
+        :previous(std::exchange(field_placement_batch,enabled)),
+         previous_panorama(std::exchange(stage_environment::panorama_roster,panorama)) {}
     ~FieldPlacementScope() {
-        field_placement_batch=previous;
-        if(coalesce)if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))
-            finish();
+        if(std::exchange(field_placement_batch,previous))
+            if(const auto finish=at1_geometry::finish_world_placements.load(std::memory_order_acquire))finish();
+        stage_environment::panorama_roster=previous_panorama;
     }
 };
 }
@@ -859,12 +869,8 @@ inline void field_list(Cpu &c,unsigned pc,unsigned depth,FieldList list) {
     if(entry && stage_environment::submit(c,base,role))return;
     const auto end=stage_environment::roster_end(entry ? base : c.r[16].w[0]);
     const auto has_record=[end](unsigned address){return end ? address<end : ld32(address)!=0;};
-    struct PanoramaScope {
-        unsigned previous;
-        PanoramaScope(unsigned roster):previous(std::exchange(stage_environment::panorama_roster,roster)){}
-        ~PanoramaScope(){stage_environment::panorama_roster=previous;}
-    } panorama(role==stage_environment::Role::panorama ? (entry ? base : c.r[16].w[0]) : 0u);
-    const detail::FieldPlacementScope placements(list.entry!=floor.entry);
+    const detail::FieldPlacementScope placements(list.entry!=floor.entry,
+        role==stage_environment::Role::panorama ? (entry ? base : c.r[16].w[0]) : 0u);
     constexpr std::array<unsigned,3> saved{16,17,31};
     if(pc==list.entry) {
         detail::save(c,32,0,saved);
@@ -934,27 +940,6 @@ inline unsigned field_primitive(bool fixed,unsigned context) {
 // dispatch address as an invalid continuation, not a second clip pipeline.
 inline void clip_field_plane(Cpu &c,unsigned pc,unsigned) { bad_entry(c,pc); }
 
-// Both original field mesh formats are resources. STQ polygons share the
-// floor resource; fixed-UV strips use their authored signed 10.4 UV words.
-inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(unsigned record) {
-    if(!field_camera::span(record,148))return {};
-    return at1_geometry::world_resources.get(record+16,128,
-        [=]{return std::span<const std::uint8_t>(ram_access_range(record+16,128),128);},
-        [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> bytes) {
-            mesh.count=4;mesh.topology=scene_source::WorldTopology::strip;
-            for(unsigned i=0;i<4;++i) {
-                auto &vertex=mesh.vertices[i];
-                std::memcpy(vertex.local.data(),bytes.data()+64+16*i,16);
-                for(unsigned axis=0;axis<2;++axis) {
-                    std::int32_t uv;std::memcpy(&uv,bytes.data()+16*i+4*axis,4);
-                    vertex.uv[axis]=float(uv)/16.f;
-                }
-                vertex.rgba=0x80808080u;
-            }
-            return true;
-        });
-}
-
 struct FieldDirect {
     unsigned entry,clut,upload,palette,flush,finish,restore;
     unsigned frame,data_reg,display_reg;
@@ -1020,10 +1005,6 @@ struct FieldPoseValue {
         draw.space=space;draw.model=model;draw.anchor=anchor;draw.billboard=billboard;
     }
 };
-inline auto direct_geometry(unsigned record,bool fixed) {
-    return fixed ? fixed_field_geometry(record) : floor_geometry(record);
-}
-
 inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_t lifetime,
                                     unsigned record,unsigned context,bool fixed,scene_source::PanoramaEdge panorama_edge,
                                     const scene_source::Camera &camera) {
@@ -1130,45 +1111,6 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     placement.material_proof=material_proof;placement.slot=slot;
 }
 
-inline scene_source::PanoramaEdge authored_panorama_edge(unsigned stage,unsigned mesh,unsigned count) {
-    using Edge=scene_source::PanoramaEdge;
-    constexpr unsigned record_bytes=368, descriptor_bytes=48, first_offset=160;
-    if (!field_camera::span(stage,first_offset+record_bytes) || ld16(stage+first_offset+4)!=1)
-        return Edge::none;
-    const auto first=stage+first_offset;
-    if (mesh==first+16) return Edge::left;
-    if (mesh<first+16 || (mesh-first-16)%record_bytes) return Edge::none;
-    const auto last=(mesh-first-16)/record_bytes;
-    if (last+1!=count || !field_camera::span(first,count*record_bytes)) return Edge::none;
-    // The final record must close the same ordered type-50 panorama. A list
-    // containing another material role, discontinuity, or band is ineligible.
-    const auto source=ld32(first);
-    if (!source || !field_camera::span(source,(last+1)*descriptor_bytes+4) ||
-        ld32(source+(last+1)*descriptor_bytes)) return Edge::none;
-    const auto coordinate=[](unsigned vertex,unsigned axis) {
-        return std::bit_cast<float>(ld32(vertex+4*axis));
-    };
-    const auto reference=first+192;
-    const auto top=coordinate(reference,1),bottom=coordinate(reference+32,1),depth=coordinate(reference,2);
-    if (!(top<bottom) || !std::isfinite(top) || !std::isfinite(bottom) || !std::isfinite(depth))
-        return Edge::none;
-    auto right=coordinate(reference,0);
-    for (unsigned index=0;index<=last;++index) {
-        const auto record=first+index*record_bytes, descriptor=source+index*descriptor_bytes;
-        if (ld32(record)!=descriptor || ld16(record+4)!=1 || ld8(record+352)!=4 ||
-            !ld32(descriptor) || ld16(descriptor+12)!=50) return Edge::none;
-        const auto a=record+192,b=a+16,c=a+32,d=a+48;
-        const auto x=coordinate(a,0),next=coordinate(b,0);
-        if (!std::isfinite(x) || !std::isfinite(next) || x!=right || !(x<next) ||
-            coordinate(c,0)!=next || coordinate(d,0)!=x ||
-            coordinate(a,1)!=top || coordinate(b,1)!=top ||
-            coordinate(c,1)!=bottom || coordinate(d,1)!=bottom) return Edge::none;
-        for (const auto vertex:{a,b,c,d})
-            if (coordinate(vertex,2)!=depth || coordinate(vertex,3)!=1.f) return Edge::none;
-        right=next;
-    }
-    return Edge::right;
-}
 } // namespace detail
 
 namespace stage_environment {
@@ -1298,6 +1240,45 @@ public:
 private:
     enum class RosterKind { layer, floor, decor };
 
+    static void mark_panorama(std::span<Placement> placements) {
+        using Edge=scene_source::PanoramaEdge;
+        if(placements.empty() || ld16(placements.front().record+4)!=1)return;
+        placements.front().panorama=Edge::left;
+        if(placements.size()==1)return;
+        // The last member extends right only if the entire imported roster
+        // is one ordered, continuous type-50 band ending at its sentinel.
+        constexpr unsigned descriptor_bytes=48;
+        const auto first=placements.front().record;
+        const auto source=placements.front().descriptor;
+        const auto bytes=unsigned(placements.size())*descriptor_bytes;
+        if(!field_camera::span(source,bytes+4) || ld32(source+bytes))return;
+        const auto coordinate=[](unsigned vertex,unsigned axis) {
+            return std::bit_cast<float>(ld32(vertex+4*axis));
+        };
+        const auto reference=first+192;
+        const auto top=coordinate(reference,1),bottom=coordinate(reference+32,1),depth=coordinate(reference,2);
+        if (!(top<bottom) || !std::isfinite(top) || !std::isfinite(bottom) || !std::isfinite(depth))
+            return;
+        auto right=coordinate(reference,0);
+        unsigned descriptor=source;
+        for(const auto &item:placements) {
+            const auto record=item.record;
+            if(item.descriptor!=descriptor || ld16(record+4)!=1 || ld8(record+352)!=4 ||
+                !ld32(descriptor) || ld16(descriptor+12)!=50) return;
+            const auto a=record+192,b=a+16,c=a+32,d=a+48;
+            const auto x=coordinate(a,0),next=coordinate(b,0);
+            if (!std::isfinite(x) || !std::isfinite(next) || x!=right || !(x<next) ||
+                coordinate(c,0)!=next || coordinate(d,0)!=x ||
+                coordinate(a,1)!=top || coordinate(b,1)!=top ||
+                coordinate(c,1)!=bottom || coordinate(d,1)!=bottom) return;
+            for (const auto vertex:{a,b,c,d})
+                if (coordinate(vertex,2)!=depth || coordinate(vertex,3)!=1.f) return;
+            right=next;
+            descriptor+=descriptor_bytes;
+        }
+        placements.back().panorama=Edge::right;
+    }
+
     static Roster import(unsigned stage,unsigned base,RosterKind kind) {
         // 1DC34C and 1DC650 give the field author 128 layer or floor records.
         // 1DC6A4 gives the shared battle decor 300. Once a roster is full,
@@ -1333,13 +1314,7 @@ private:
                 if(slot>4 && !(ld16(item.material_row+14)&0x100u))item.resident_run=1;
             }
         }
-        if(kind==RosterKind::layer && base==stage+roster_offset && !roster.placements.empty()) {
-            const auto count=unsigned(roster.placements.size());
-            auto &first=roster.placements.front(), &last=roster.placements.back();
-            first.panorama=detail::authored_panorama_edge(stage,first.record+16,count);
-            if(last.record!=first.record)
-                last.panorama=detail::authored_panorama_edge(stage,last.record+16,count);
-        }
+        if(kind==RosterKind::layer && base==stage+roster_offset)mark_panorama(roster.placements);
         unsigned next=0;
         for(auto it=roster.placements.rbegin();it!=roster.placements.rend();++it) {
             next=it->resident_run ? next+1u : 0u;
