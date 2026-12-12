@@ -120,6 +120,7 @@ void ordinary(const char *image, const std::vector<std::uint8_t> &data) {
     ps2::state::Writer saved; io::state(saved);
     ps2::state::Reader fields(saved.out.data(), saved.out.size());
     fields.tag("files");
+    check(fields.count(0) == 0, "no registered ioman devices in the fixture");
     check(fields.count(0) == 1, "single serialized file descriptor");
     int handle{};
     std::string name;
