@@ -1,4 +1,4 @@
-"""Real EE interrupt delivery and dispatcher rematching after FlushCache and iFlushCache."""
+"""Real EE interrupt delivery and fixed dispatch after FlushCache and iFlushCache."""
 import os
 from pathlib import Path
 from native_fixture_build import NativeProgram, ROOT, SECTIONS, run_native
@@ -28,4 +28,4 @@ def test_ee_icache(tmp_path):
     for number in (0x64, 0x68, -0x68):
         for mode in range(4):
             run_native(exe, mode, number, timeout=60, drop_prefixes=('PS2_',),
-                       expect=('PASS, image reselected and unmatched code rejected',))
+                       expect=('PASS, fixed ELF entries and holes',))

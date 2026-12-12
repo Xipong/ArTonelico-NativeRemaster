@@ -142,9 +142,26 @@ def toolchain(tmp_path_factory):
     out = tmp_path_factory.mktemp('ee-jump-table') / 'eerecomp'
     src = RUNTIME / 'recomp'
     subprocess.run([*compiler, '-std=c++20', '-O1', '-I', RUNTIME/'runtime/include',
-                    *(src/f'{name}.cpp' for name in ('main', 'r5900', 'elf', 'analysis', 'codegen', 'eerecomp_gen')),
+                    *(src/f'{name}.cpp' for name in ('main', 'r5900', 'elf', 'analysis', 'codegen')),
                     '-o', out], check=True, timeout=120)
     return compiler, out
+
+
+@pytest.mark.parametrize("option, diagnostic", [
+    ("--overlays", "usage:"),
+    ("--entries", "invalid EE entry: 00100000:0"),
+])
+def test_static_translator_rejects_module_inputs(toolchain, tmp_path, option, diagnostic):
+    _, translator = toolchain
+    elf = tmp_path / "input.elf"
+    elf_fixture(elf)
+    entries = tmp_path / "entries"
+    entries.write_text("00100000:0\n")
+    output = tmp_path / "generated"
+    result = subprocess.run([translator, elf, option, entries if option == "--entries" else tmp_path,
+                             "--out", output], capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0 and diagnostic in result.stderr
+    assert not output.exists()
 
 
 def test_zero_register_moves_and_implicit_dispatch_tail(toolchain, tmp_path, monkeypatch):

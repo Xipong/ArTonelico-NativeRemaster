@@ -92,8 +92,8 @@ constexpr unsigned kMaxNesting = 8;
 
 class Generator {
 public:
-    Generator(const Translation &t, const CodegenOptions &options)
-        : image_(*t.image), p_(*t.program), prefix_(t.prefix), options_(options),
+    Generator(const Image &image, const Program &program, const CodegenOptions &options)
+        : image_(image), p_(program), options_(options),
           layout_(p_, options.unit_bits), ids_(layout_.count()), has_code_(layout_.count()) {}
 
     std::vector<UnitRow> run() {
@@ -106,8 +106,7 @@ public:
                 rows.push_back({layout_.base_of(u), layout_.size(), unit_name(u), table_name(u)});
             }
         if (unserved_ && !options_.quiet)
-            std::fprintf(stderr, "eerecomp: note: %zu branch targets of %s had no label in their unit and leave through the dispatcher\n", unserved_,
-                         prefix_.empty() ? "the program" : prefix_.c_str());
+            std::fprintf(stderr, "eerecomp: note: %zu branch targets of the program had no label in their unit and leave through the dispatcher\n", unserved_);
         return rows;
     }
 
@@ -136,8 +135,8 @@ public:
     }
 
 private:
-    std::string unit_name(std::uint32_t u) const { return std::format("{}unit_{:04X}", prefix_, u); }
-    std::string table_name(std::uint32_t u) const { return std::format("{}entries_{:04X}", prefix_, u); }
+    std::string unit_name(std::uint32_t u) const { return std::format("unit_{:04X}", u); }
+    std::string table_name(std::uint32_t u) const { return std::format("entries_{:04X}", u); }
     std::string address(const Insn &i) const { return "(" + w(i.rs()) + offset(i.simm()) + ")"; }
 
     std::string uimm(const Insn &i) const {
@@ -204,11 +203,11 @@ private:
     bool in_unit(std::uint32_t a) const { return a >= base_ && a < base_ + layout_.size(); }
 
     const NativeRange *native_range(std::uint32_t pc) const {
-        return prefix_.empty() ? options_.native_plan.range_at(pc) : nullptr;
+        return options_.native_plan.range_at(pc);
     }
 
     const NativeCall *replacement(std::uint32_t pc) const {
-        return prefix_.empty() ? replacement_at(options_.native_plan, pc) : nullptr;
+        return replacement_at(options_.native_plan, pc);
     }
 
     bool live_entry(std::uint32_t pc) const {
@@ -236,7 +235,7 @@ private:
             }
             if (has_delay_slot(i.op) && labels_.count(a + 4) && in_unit(a + 8)) labels_.insert(a + 8);
         }
-        if (prefix_.empty()) for (const auto &[pc, calls] : options_.native_plan.calls) {
+        for (const auto &[pc, calls] : options_.native_plan.calls) {
             for (const auto &call : calls) {
                 if (call.event == NativeEvent::Replace && in_unit(pc)) labels_.insert(pc);
                 const auto target = call.result == NativeResult::CallTrue ? call.resume : call.target;
@@ -244,7 +243,7 @@ private:
                 for (auto target : call.targets) if (in_unit(target)) labels_.insert(target);
             }
         }
-        if (prefix_.empty()) for (const auto &[pc, range] : options_.native_plan.ranges) {
+        for (const auto &[pc, range] : options_.native_plan.ranges) {
             if (!range.owner) continue;
             if (in_unit(pc)) labels_.insert(pc);
             if (range.owner->target && in_unit(range.owner->target)) labels_.insert(range.owner->target);
@@ -254,7 +253,7 @@ private:
 
         out_.str({});
         if (!options_.fixture_plan) native_headers_.clear();
-        if (prefix_.empty()) for (const auto &[pc, includes] : options_.native_plan.includes)
+        for (const auto &[pc, includes] : options_.native_plan.includes)
             if (in_unit(pc)) for (const auto &[word, header] : includes) native_headers_.insert(header);
         native_traps_ = false;
         if (!options_.fixture_plan) out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
@@ -332,7 +331,7 @@ private:
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
-                flags_dead_ = !(prefix_.empty() && options_.native_plan.calls.count(a)) && vu0_flags_unseen(i);
+                flags_dead_ = !options_.native_plan.calls.count(a) && vu0_flags_unseen(i);
                 simple(i);
                 ++pending_;
                 native_events(a, NativeEvent::After);
@@ -431,15 +430,13 @@ private:
     }
 
     std::string native_load(const Insn &i, const std::string &loaded) {
-        if (prefix_.empty())
-            if (const auto event = options_.native_plan.calls.find(i.pc); event != options_.native_plan.calls.end())
-                for (const auto &call : event->second)
-                    if (call.event == NativeEvent::Load) return native_expression(i.pc, call, loaded);
+        if (const auto event = options_.native_plan.calls.find(i.pc); event != options_.native_plan.calls.end())
+            for (const auto &call : event->second)
+                if (call.event == NativeEvent::Load) return native_expression(i.pc, call, loaded);
         return loaded;
     }
 
     void native_events(std::uint32_t pc, NativeEvent kind) {
-        if (!prefix_.empty()) return;
         const auto emit = [&](const NativeCall &call) {
             const auto expression = native_expression(pc, call);
             if (call.result != NativeResult::Continue && call.result != NativeResult::Word &&
@@ -534,7 +531,7 @@ private:
     std::string jump(std::uint32_t t, std::uint32_t from) {
         std::string check;
         if (t <= from) {
-            const auto *scope = prefix_.empty() ? event_at(options_.native_plan, from, NativeEvent::Scope) : nullptr;
+            const auto *scope = event_at(options_.native_plan, from, NativeEvent::Scope);
             const auto test = scope ? "!" + native_expression(from, *scope, {}, "return !preempt(c);") : "preempt(c)";
             check = std::format("if (c.budget < 0 && {}) {{ c.pc = {} | kUnwind; return; }} ", test, hex(t));
         }
@@ -566,7 +563,7 @@ private:
     }
 
     std::string condition(const Insn &i) {
-        if (prefix_.empty() && !collecting_)
+        if (!collecting_)
             if (const auto event = options_.native_plan.calls.find(i.pc); event != options_.native_plan.calls.end())
                 for (const auto &call : event->second)
                     if (call.event == NativeEvent::Branch)
@@ -748,7 +745,7 @@ private:
         const std::uint32_t t = i.branch_target(), a = i.pc;
         if (x == 0 || t >= a || !in_unit(t) || !have_label(t)) return 0;
         const auto native = options_.native_plan.calls.lower_bound(t);
-        if (prefix_.empty() && native != options_.native_plan.calls.end() && native->first <= a + 4) return 0;
+        if (native != options_.native_plan.calls.end() && native->first <= a + 4) return 0;
         if (options_.probes.count(a) || options_.probes.count(a + 4)) return 0;
         int counts = 0;
         for (std::uint32_t p = t; p < a; p += 4) {
@@ -783,11 +780,11 @@ private:
         const std::uint32_t t = i.branch_target_of();
         switch (i.op) {
         case Jal:
-            if (const auto call = prefix_.empty() ? event_at(options_.native_plan, a, NativeEvent::Call) : nullptr) {
+            if (const auto call = event_at(options_.native_plan, a, NativeEvent::Call)) {
                 line(std::format("{{ {} {} {}; c.pc = {}; }}", link, slot, native_expression(a, *call), hex(ret)));
                 return;
             }
-            if (const auto *scope = prefix_.empty() ? event_at(options_.native_plan, a, NativeEvent::Scope) : nullptr) {
+            if (const auto *scope = event_at(options_.native_plan, a, NativeEvent::Scope)) {
                 line(std::format("{{ {} {} if (!{}) return; }}", link, slot,
                                  native_expression(a, *scope, {}, guest_call(t, ret))));
             } else line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret)));
@@ -857,7 +854,7 @@ private:
         if (vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
             if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) ||
-                    (prefix_.empty() && options_.native_plan.calls.count(a))) return false;
+                    options_.native_plan.calls.count(a)) return false;
             next = at(a);
             return flow(next.op) == Flow::None;
         });
@@ -917,7 +914,7 @@ private:
     }
 
     void simple(const Insn &i) {
-        if (prefix_.empty() && !collecting_)
+        if (!collecting_)
             if (const auto event = options_.native_plan.calls.find(i.pc); event != options_.native_plan.calls.end())
                 for (const auto &call : event->second)
                     if (call.event == NativeEvent::Instruction) {
@@ -1198,7 +1195,6 @@ private:
 
     const Image &image_;
     const Program &p_;
-    std::string prefix_;
     const CodegenOptions &options_;
     Layout layout_;
     std::vector<std::map<std::uint32_t, std::uint16_t>> ids_;
@@ -1219,36 +1215,34 @@ private:
 
 }
 
-void generate(const std::vector<Translation> &translations, const CodegenOptions &options) {
-    const auto main = std::find_if(translations.begin(), translations.end(),
-        [](const Translation &translation) { return translation.prefix.empty(); });
+void generate(const Image &image, const Program &program, const CodegenOptions &options) {
     const auto live = [&](std::uint32_t pc) {
-        return main != translations.end() && main->program->is_code(pc) &&
+        return program.is_code(pc) &&
             (!options.native_plan.range_at(pc) || replacement_at(options.native_plan, pc));
     };
     auto calls = options.native_plan.calls;
     for (const auto &[pc, includes] : options.native_plan.includes) {
-        if (main == translations.end() || !main->program->is_code(pc))
+        if (!program.is_code(pc))
             throw std::runtime_error("native include instruction is not translated: " + hex(pc));
         for (const auto &[word, header] : includes)
-            if (main->image->word(pc) != word) throw std::runtime_error("native include opcode mismatch: " + hex(pc));
+            if (image.word(pc) != word) throw std::runtime_error("native include opcode mismatch: " + hex(pc));
     }
     for (const auto &[first, range] : options.native_plan.ranges) {
-        if (main == translations.end() || !main->program->is_code(first) || range.end > main->program->end)
+        if (!program.is_code(first) || range.end > program.end)
             throw std::runtime_error("native plan range is outside translated code: " + hex(first));
         for (const auto boundary : {first, range.end})
-            if (main->program->is_code(boundary - 4) &&
+            if (program.is_code(boundary - 4) &&
                     !(boundary == first ? options.native_plan.range_at(boundary - 4) : options.native_plan.range_at(boundary)) &&
-                    has_delay_slot(decode(*main->image->word(boundary - 4), boundary - 4).op))
+                    has_delay_slot(decode(*image.word(boundary - 4), boundary - 4).op))
                 throw std::runtime_error("native plan range splits a delay slot: " + hex(boundary));
         if (range.owner) calls[first].push_back(*range.owner);
     }
     for (const auto &[pc, bindings] : calls) {
-        if (main == translations.end() || !main->program->is_code(pc))
+        if (!program.is_code(pc))
             throw std::runtime_error("native plan instruction is not translated: " + hex(pc));
         unsigned filters = 0, branches = 0, instructions = 0, replacements = 0, native_calls = 0;
         for (const auto &call : bindings) {
-            if (main->image->word(pc) != call.word)
+            if (image.word(pc) != call.word)
                 throw std::runtime_error("native plan opcode mismatch: " + hex(pc));
             if (call.event == NativeEvent::After && flow(decode(call.word, pc).op) != Flow::None)
                 throw std::runtime_error("native plan after event requires a simple instruction: " + hex(pc));
@@ -1259,14 +1253,14 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
                       call.result != NativeResult::FloatWord)))
                 throw std::runtime_error("native instruction must retain ordinary control and budget: " + hex(pc));
             if (call.event == NativeEvent::Call || call.event == NativeEvent::Scope) {
-                const auto slot = main->image->word(pc + 4);
+                const auto slot = image.word(pc + 4);
                 const auto instruction = decode(call.word, pc);
                 const bool backedge = call.event == NativeEvent::Scope && flow(instruction.op) == Flow::Branch &&
                     instruction.branch_target_of() <= pc;
                 if ((!backedge && instruction.op != Jal) || !slot || !live(pc + 8) || ++native_calls > 1 ||
                     flow(decode(*slot, pc + 4).op) != Flow::None || call.result != NativeResult::Continue ||
                     call.budget || call.condition_register < 32 ||
-                    (main->program->is_code(pc - 4) && has_delay_slot(decode(*main->image->word(pc - 4), pc - 4).op)))
+                    (program.is_code(pc - 4) && has_delay_slot(decode(*image.word(pc - 4), pc - 4).op)))
                     throw std::runtime_error("native call requires one direct call with an ordinary delay slot: " + hex(pc));
             }
             const auto loaded = std::count_if(call.arguments.begin(), call.arguments.end(),
@@ -1324,9 +1318,9 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
         if (filters && instructions) throw std::runtime_error("native load filter overlaps an instruction owner: " + hex(pc));
     }
     if (!options.native_plan.ranges.empty()) {
-        for (std::uint32_t pc = main->program->base; pc < main->program->end; pc += 4) {
-            if (!main->program->is_code(pc) || options.native_plan.range_at(pc)) continue;
-            const auto instruction = decode(*main->image->word(pc), pc);
+        for (std::uint32_t pc = program.base; pc < program.end; pc += 4) {
+            if (!program.is_code(pc) || options.native_plan.range_at(pc)) continue;
+            const auto instruction = decode(*image.word(pc), pc);
             const auto kind = flow(instruction.op);
             if (kind != Flow::Branch && kind != Flow::BranchLikely && kind != Flow::Jump && kind != Flow::Call) continue;
             if (event_at(options.native_plan, pc, NativeEvent::Call)) continue;
@@ -1338,11 +1332,9 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     }
     fs::create_directories(ps2::os::path(options.output));
     if (options.fixture_plan) {
-        if (translations.size() != 1 || main == translations.end())
-            throw std::runtime_error("bounded execution requires one main program");
         std::ostringstream output;
         output << "#pragma once\n#include \"ps2/generated.hpp\"\n#include <array>\n#include <stdexcept>\n";
-        const auto &source = *main->program;
+        const auto &source = program;
         for (const auto &[name, ranges] : options.fixture_plan->groups) {
             Program group;
             group.base = ranges.front().first;
@@ -1361,57 +1353,36 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
             }
             for (const auto &[first, end] : ranges)
                 if (group.is_code(end - 4) && !group.is_code(end) && !options.native_plan.range_at(end - 4) &&
-                    has_delay_slot(decode(*main->image->word(end - 4), end - 4).op))
+                    has_delay_slot(decode(*image.word(end - 4), end - 4).op))
                     throw std::runtime_error("fixture range splits a delay slot: " + hex(end));
-            Generator({main->image, &group, {}, {}, 0, {}}, options).write_fixture(output, name, group.base);
+            Generator(image, group, options).write_fixture(output, name, group.base);
         }
         write_generated(ps2::os::path(options.output) / "fixture.hpp", output.str());
         return;
     }
-    std::ostringstream header, table, modules;
+    std::ostringstream header, table;
     header << "#pragma once\n\n#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";
     table << "#include \"units.hpp\"\n\nnamespace gen {\n\n";
-    std::size_t written = 0, main_units = 0, module_count = 0;
-    std::vector<std::string> unit_names;
-    for (const Translation &t : translations) {
-        const std::vector<UnitRow> rows = Generator(t, options).run();
-        written += rows.size();
-        for (const UnitRow &r : rows) {
-            unit_names.push_back(r.function);
-            header << "void " << r.function << "(ps2::Cpu &c, std::uint32_t entry, std::uint32_t depth);\n";
-            header << "extern const std::uint16_t " << r.table << "[];\n";
-        }
-        table << "const ps2::UnitInfo " << (t.fixed_module ? t.prefix + "units" : "kUnits") << "[] = {\n";
-        for (const UnitRow &r : rows)
-            table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function, r.table);
-        table << "};\n\n";
-        if (!t.fixed_module) {
-            main_units = rows.size();
-            continue;
-        }
-        table << "const std::uint32_t " << t.prefix << "checks[] = {";
-        for (const auto &[at, value] : t.checks) table << std::format("{}, {}, ", hex(at), hex(value));
-        table << "};\n\n";
-        modules << std::format("    {{\"{}\", {}, {}, {}checks, {}u, {}units, {}u}},\n", t.name, hex(t.fixed_base), hex(t.size), t.prefix, t.checks.size(), t.prefix, rows.size());
-        ++module_count;
+    const auto rows = Generator(image, program, options).run();
+    std::set<std::string> kept;
+    table << "const ps2::UnitInfo kUnits[] = {\n";
+    for (const auto &r : rows) {
+        kept.insert(r.function + ".cpp");
+        header << "void " << r.function << "(ps2::Cpu &c, std::uint32_t entry, std::uint32_t depth);\n";
+        header << "extern const std::uint16_t " << r.table << "[];\n";
+        table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(r.base), r.size, r.function, r.table);
     }
     header << "}\n";
-    if (module_count) table << "const ps2::ModuleInfo kModules[] = {\n" << modules.str() << "};\n\n";
-    table << "}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, " << main_units << "u);";
-    if (module_count) table << " ps2::register_modules(gen::kModules, " << module_count << "u);";
-    table << " }\n";
+    table << "};\n\n}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, " << rows.size() << "u); }\n";
     write_generated(ps2::os::path(options.output) / "units.hpp", header.str());
     write_generated(ps2::os::path(options.output) / "table.cpp", table.str());
-    // Units of an earlier translation that this one no longer has (a module
-    // regrouped under a new name, a smaller image) would still be built.
-    std::set<std::string> kept;
-    for (const std::string &name : unit_names) kept.insert(name + ".cpp");
+    // Remove stale generated units before the build enumerates this directory.
     static const std::regex unit_file("(m_.*_)?unit_[0-9A-F]{4}\\.cpp");
     for (const auto &entry : fs::directory_iterator(ps2::os::path(options.output))) {
         const std::string file = entry.path().filename().string();
         if (std::regex_match(file, unit_file) && !kept.contains(file)) fs::remove(entry.path());
     }
-    if (!options.quiet) std::printf("%zu units written to %s\n", written, options.output.c_str());
+    if (!options.quiet) std::printf("%zu units written to %s\n", rows.size(), options.output.c_str());
 }
 
 }

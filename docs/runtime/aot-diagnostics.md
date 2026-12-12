@@ -44,28 +44,12 @@ The environment variables select passive capture points only. They do not
 compile the captured image or change the registered AOT modules. The PLAYER
 has no runtime EE/VU compiler or loadable-code cache.
 
-## Inspect a capture with the offline AOT tools
+## Static EE translation
 
-The standalone `eerecomp` still accepts `--overlays DIR` alongside an ELF.
-For this diagnostic input, copy a captured window to a separate directory
-with a name beginning with its hexadecimal base: `<base>_<name>.bin`.
-The translator analyses those images together with the ELF and emits ordinary
-AOT sources. Entry seeds can be supplied through `--entries FILE`; an overlay
-entry uses the module's name and a hexadecimal offset within that module.
-
-```powershell
-New-Item -ItemType Directory -Path qa-capture/overlays
-Copy-Item qa-capture/windows/frame_0000001200_00100000.bin `
-  qa-capture/overlays/00100000_frame1200.bin
-build/tools/eerecomp.exe game-data/boot.elf `
-  --overlays qa-capture/overlays --out qa-capture/generated
-```
-
-This is an offline inspection path, not a replacement for the source-bound
-PLAYER build. Generated C++ does not enter a running game. A shipping change
-must go through the [native compiler](../../tools/native_compilation.py) and its source checks,
-then be compiled and tested as a new PLAYER. Use [SOURCE-BUILD.md](../../SOURCE-BUILD.md) and the
-[execution contract](../build/native-only-pipeline.md) for that workflow.
+RAM captures are diagnostic evidence only. The [native compiler](../../tools/native_compilation.py)
+uses the retail ELF and absolute hexadecimal EE addresses in `--entries`.
+A missing dispatch target stops execution and reports the PC. Investigate the
+source edge and regenerate the static table before replaying the checkpoint.
 
 The movie checkpoint regression runs PLAYER twice with `AT1_RETAIL_PLAYER`,
 `AT1_INSTALLED_GAME_DATA`, `AT1_RETAIL_MOVIE_STATE` (EE 9600) and

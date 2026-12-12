@@ -1,4 +1,4 @@
-"""Actual public save/load paths must retire cached native-image matches."""
+"""Public save/load paths restore guest data under immutable ELF dispatch."""
 import os
 from pathlib import Path
 import shlex
@@ -37,7 +37,7 @@ def test_ee_hotload(tmp_path):
     result = subprocess.run([str(exe), str(tmp_path / 'synthetic.state')], env=env,
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert 'hot-load cache: 0 failed' in result.stdout
+    assert 'hot-load: 0 failed' in result.stdout
 
 
 def test_quick_file_writer_bounded_shutdown(tmp_path):

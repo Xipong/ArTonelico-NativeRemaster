@@ -120,14 +120,6 @@ Image Image::load(std::span<const std::uint8_t> data) {
     return image;
 }
 
-Image Image::raw(std::uint32_t address, std::vector<std::uint8_t> bytes, std::pair<std::uint32_t, std::uint32_t> text) {
-    Image image;
-    const auto initialized_size = static_cast<std::uint32_t>(bytes.size());
-    image.segments_.push_back(Segment{address, std::move(bytes), true, initialized_size});
-    image.text_ = text;
-    return image;
-}
-
 std::optional<std::uint32_t> Image::word(std::uint32_t address, bool initialized_only) const {
     for (const auto &segment : segments_) {
         if (address < segment.address) continue;
@@ -143,8 +135,7 @@ std::optional<std::uint32_t> Image::word(std::uint32_t address, bool initialized
 }
 
 bool Image::executable(std::uint32_t address) const {
-    // Zero-filled memory is data until the game loads code there. Translating its
-    // initial zeroes would mask a fixed-address overlay loaded into that space.
+    // Only the initialized ELF bytes can contain translated instructions.
     for (const auto &segment : segments_)
         if (segment.executable && address >= segment.address && address - segment.address < segment.initialized_size)
             return true;

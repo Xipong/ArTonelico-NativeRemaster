@@ -43,7 +43,6 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
 #include "kernel.hpp"
-#include "dispatch_cache.hpp"
 #include "load_stats.hpp"
 #include "replay_digest.hpp"
 #include "replay_journal.hpp"
@@ -719,11 +718,6 @@ void machine_state(state::Stream &s) {
         at1_desktop_pointer::session().reset_timeline(renderer::reset_source_timeline(0));
         at1_fastboot::session().cancel(); // passive alias never survives a state load
     }
-    // A hot load replaces instruction RAM without the guest executing a cache
-    // syscall. Cached window matches can otherwise point at the future image
-    // when its entry word is unchanged. Discard matches before any EE mutation,
-    // including a later partial-read failure; keep compiled modules available.
-    if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
     if(s.loading())replace_ram_image([&](auto *ram,auto bytes){s.bytes(ram,bytes);});
     else s.bytes(ram_access_all(), kRamSize);
@@ -892,8 +886,6 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     for(const auto &segment:segments)
         if(!segment.scratch)ram_overwrite(segment.at,std::max(segment.filesz,segment.memsz));
     retire_native_timeline(true);
-    // Instruction RAM changes without FlushCache: discard old window matches.
-    invalidate_window_instances();
     entry = u32(24);
     // The zero fill of every segment comes first and the file contents after it, so a later segment's zero fill (Tekken 5's
     // overlay area is a 24 MiB segment with no file contents that lies over its own loader code) never wipes the contents of an

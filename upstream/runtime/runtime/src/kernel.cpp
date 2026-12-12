@@ -1,5 +1,4 @@
 #include "kernel.hpp"
-#include "dispatch_cache.hpp"
 
 #include "hw.hpp"
 #include "load_stats.hpp"
@@ -241,13 +240,6 @@ void release(Thread &t, std::int64_t result) {
 
 std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::uint32_t a1, std::uint32_t a2, std::uint32_t gp,
                         std::uint32_t a3 = 0) {
-    // ThreadContext intentionally contains guest registers, not the host
-    // relocation base. A nested module callback must not change its caller's.
-    struct RestoreBase {
-        Cpu &cpu;
-        std::uint32_t saved;
-        ~RestoreBase() { cpu.base = saved; }
-    } restore_base{c, c.base};
     ThreadContext saved;
     save_context(c, saved);
     const bool nested = g_in_handler;
@@ -1410,12 +1402,7 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         break;
     case 0x4A: g_osd_config = ld32(arg(c, 0)); ret(c, 0); break;
     case 0x4B: st32(arg(c, 0), g_osd_config); ret(c, 0); break;
-    case 0x64: case 0x68:
-        // FlushCache(2) invalidates instructions; (3) invalidates both caches.
-        // A rewritten window must be matched again before its native code runs.
-        if (arg(c, 0) == 2 || arg(c, 0) == 3) invalidate_window_instances();
-        ret(c, 0);
-        break;
+    case 0x64: case 0x68: // FlushCache cannot change the compiled ELF.
     // KSeg0 (0x60), EnableCache (0x61), DisableCache (0x62): cache and segment controls. The numbers are those of
     // ps2sdk's syscallnr.h (AFL-2.0); EnableCache/DisableCache take CPU_DATA_CACHE (1) and CPU_INSTRUCTION_CACHE (2) in
     // their argument (ps2sdk kernel.h). The recompiled code has no caches to switch, so they do nothing and return 0.

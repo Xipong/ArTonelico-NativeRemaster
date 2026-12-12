@@ -30,8 +30,7 @@ add_executable(eerecomp
     recomp/r5900.cpp
     recomp/elf.cpp
     recomp/analysis.cpp
-    recomp/codegen.cpp
-    recomp/eerecomp_gen.cpp)
+    recomp/codegen.cpp)
 target_include_directories(eerecomp PRIVATE runtime/include)
 target_compile_options(eerecomp PRIVATE -Wall -Wextra)
 

@@ -1,19 +1,15 @@
 #include "analysis.hpp"
 #include "codegen.hpp"
-#include "eerecomp_gen.hpp"
 #include "elf.hpp"
 
 #include "ps2/os.hpp"
 
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
-#include <deque>
-#include <filesystem>
+#include <charconv>
+#include <string_view>
 #include <fstream>
-#include <iterator>
 #include <map>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,32 +25,28 @@ using namespace recomp;
 
 namespace {
 
-// Offline captures name each fixed-address image <base>_<name>.bin.
-std::vector<CodeWindow> read_overlays(const std::string &dir) {
-    std::vector<CodeWindow> overlays;
-    for (const auto &path : std::filesystem::directory_iterator(ps2::os::path(dir))) {
-        if (!path.is_regular_file() || path.path().extension() != ".bin") continue;
-        const std::string stem = ps2::os::utf8(path.path().stem());
-        const auto split = stem.find('_');
-        if (split == std::string::npos) continue;
-        const std::string base = stem.substr(0, split);
-        if (base.empty() || base.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) continue;
-        CodeWindow o;
-        std::ifstream file(path.path(), std::ios::binary);
-        o.bytes = std::vector<std::uint8_t>{std::istreambuf_iterator<char>(file), {}};
-        if (o.bytes.size() < 0x400u || o.bytes.size() & 3u) continue;
-        o.size = static_cast<std::uint32_t>(o.bytes.size());
-        o.base = static_cast<std::uint32_t>(std::stoul(base, nullptr, 16));
-        o.name = stem;
-        if (std::any_of(overlays.begin(), overlays.end(), [&](const CodeWindow &m) { return m.base == o.base && m.bytes == o.bytes; })) continue;
-        overlays.push_back(std::move(o));
+std::vector<std::uint32_t> read_entries(const std::string &path) {
+    std::ifstream file(ps2::os::path(path));
+    if (!file) throw std::runtime_error("cannot open EE entry list: " + path);
+    std::vector<std::uint32_t> entries;
+    std::string token;
+    while (file >> token) {
+        if (token[0] == '#') { std::getline(file, token); continue; }
+        std::string_view address(token);
+        if (address.starts_with("0x") || address.starts_with("0X")) address.remove_prefix(2);
+        std::uint32_t pc{};
+        const auto end = address.data() + address.size();
+        const auto parsed = std::from_chars(address.data(), end, pc, 16);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || (pc & 3))
+            throw std::runtime_error("invalid EE entry: " + token);
+        entries.push_back(pc);
     }
-    std::sort(overlays.begin(), overlays.end(), [](const CodeWindow &a, const CodeWindow &b) { return a.name < b.name; });
-    return overlays;
+    if (file.bad()) throw std::runtime_error("cannot read EE entry list: " + path);
+    return entries;
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--discover-indexed-jump-tables] [--overlays dir] [--probes file] [--native-plan file [--raw-out dir]] [--fixture-plan file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--discover-indexed-jump-tables] [--probes file] [--native-plan file [--raw-out dir]] [--fixture-plan file] [--out dir] [--stats]\n");
     return 2;
 }
 
@@ -76,7 +68,7 @@ int main(int argc, char **argv) {
     }
 #endif
     if (argc < 2) return usage();
-    std::string elf_path = argv[1], entries_path, out, probes_path, overlays_dir, native_plan, fixture_plan, raw_out;
+    std::string elf_path = argv[1], entries_path, out, probes_path, native_plan, fixture_plan, raw_out;
     Search search;
     bool stats = false;
     for (int i = 2; i < argc; ++i) {
@@ -96,7 +88,6 @@ int main(int argc, char **argv) {
         else if (arg == "--native-plan" && i + 1 < argc) native_plan = argv[++i];
         else if (arg == "--raw-out" && i + 1 < argc) raw_out = argv[++i];
         else if (arg == "--fixture-plan" && i + 1 < argc) fixture_plan = argv[++i];
-        else if (arg == "--overlays" && i + 1 < argc) overlays_dir = argv[++i];
         else return usage();
     }
 
@@ -104,8 +95,8 @@ int main(int argc, char **argv) {
 
     try {
         const Image image = Image::load(elf_path);
-        const Entries entries = entries_path.empty() ? Entries{} : read_entries(entries_path);
-        Program program = analyse(image, entries.main, search);
+        const auto entries = entries_path.empty() ? std::vector<std::uint32_t>{} : read_entries(entries_path);
+        const Program program = analyse(image, entries, search);
         const auto code = static_cast<std::size_t>(std::count(program.code.begin(), program.code.end(), 1u));
         std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu\n",
                     code, code * 4 / 1024, program.functions.size(), program.entries.size(), program.rejected.size());
@@ -123,86 +114,10 @@ int main(int argc, char **argv) {
             }
         }
 
-        std::vector<Translation> translations{{&image, &program, {}, {}, 0, {}}};
-        std::deque<Image> images;
-        std::deque<Program> programs;
-        std::set<std::uint32_t> called_out;
-        const std::vector<CodeWindow> overlays =
-            overlays_dir.empty() ? std::vector<CodeWindow>{} : read_overlays(overlays_dir);
-        // Data in a window lives and dies with the game, so captures of one
-        // image differ in bytes it wrote since. The code identifies the image:
-        // analyse every capture with the same seeds, group the ones answering
-        // to one code, and translate one image per group, so a re-captured
-        // image is never served by a translation that has not seen its entry
-        // points.
-        std::size_t overlay_code = 0;
-        std::map<std::uint32_t, std::vector<std::uint32_t>> window_seeds;
-        std::map<std::uint32_t, std::set<std::uint32_t>> window_tokens;
-        std::map<std::string, std::string> variant_of;
-        std::map<std::string, std::set<std::uint32_t>> window_offsets;
-        std::map<std::uint32_t, std::vector<std::pair<std::string, std::vector<std::pair<std::uint32_t, std::uint32_t>>>>> code_signatures;
-        std::set<std::string> representatives;
-        for (const CodeWindow &o : overlays) {
-            if (!window_seeds.count(o.base)) window_seeds[o.base] = window_entries(image, program, o.base, o.size);
-            if (const auto it = entries.modules.find(o.name); it != entries.modules.end())
-                for (const std::uint32_t entry : it->second) window_tokens[o.base].insert(entry);
-        }
-        for (const CodeWindow &o : overlays) {
-            Image candidate = Image::raw(o.base, o.bytes, {0, o.size});
-            std::vector<std::uint32_t> seeds = window_seeds[o.base];
-            for (const std::uint32_t entry : window_tokens[o.base]) seeds.push_back(o.base + entry);
-            const Program signature_program = analyse(candidate, seeds);
-            const auto signature = checks_for_window(o, signature_program);
-            bool found = false;
-            for (const auto &[name, sig] : code_signatures[o.base])
-                if (sig == signature) { found = true; variant_of[o.name] = name; break; }
-            if (!found) {
-                code_signatures[o.base].push_back({o.name, signature});
-                variant_of[o.name] = o.name;
-                representatives.insert(o.name);
-            }
-            if (const auto it = entries.modules.find(o.name); it != entries.modules.end())
-                for (const std::uint32_t entry : it->second) window_offsets[variant_of[o.name]].insert(entry);
-        }
-        for (const CodeWindow &o : overlays) {
-            if (!representatives.count(o.name)) continue;
-            images.push_back(Image::raw(o.base, o.bytes, {0, o.size}));
-            std::vector<std::uint32_t> seeds = window_seeds[o.base];
-            // Entry tokens are offsets within this fixed-address window.
-            for (const std::uint32_t entry : window_offsets[o.name]) seeds.push_back(o.base + entry);
-            programs.push_back(analyse(images.back(), seeds));
-            const auto &code = programs.back().code;
-            overlay_code += std::count(code.begin(), code.end(), 1u);
-            translations.push_back({&images.back(), &programs.back(), "m_" + o.name + "_", o.name, o.size,
-                                    checks_for_window(o, programs.back()), true, o.base});
-            for (std::uint32_t pc = o.base; pc < o.base + o.size; pc += 4) {
-                if (!programs.back().is_code(pc)) continue;
-                const Insn i = decode(*images.back().word(pc), pc);
-                const Flow f = flow(i.op);
-                const std::uint32_t t = i.jump_target();
-                if ((f == Flow::Jump || f == Flow::Call) && t >= program.base && t < program.end && !program.entries.count(t)) called_out.insert(t);
-            }
-        }
-        // Window code jumps into the program at places the program may reach
-        // only through pointers, if at all: entry points of it all the same.
-        if (!called_out.empty()) {
-            std::vector<std::uint32_t> seeds = entries.main;
-            seeds.insert(seeds.end(), called_out.begin(), called_out.end());
-            program = analyse(image, seeds, search);
-            std::printf("%zu entry points of the program called from code windows\n", called_out.size());
-        }
-        if (!overlays.empty()) {
-            std::size_t called_entries = 0;
-            for (const auto &[base, seeds] : window_seeds) called_entries += seeds.size();
-            std::printf("%zu distinct code window images of %zu captured, code %zu instructions (%zu KiB), %zu entry points called from the program\n",
-                        std::count_if(overlays.begin(), overlays.end(), [&](const CodeWindow &o) { return representatives.count(o.name) != 0; }),
-                        overlays.size(), overlay_code, overlay_code * 4 / 1024, called_entries);
-        }
-
         if (!out.empty()) {
             CodegenOptions options;
             if (!probes_path.empty())
-                for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
+                for (std::uint32_t a : read_entries(probes_path)) options.probes.insert(a);
             if (!fixture_plan.empty()) options.fixture_plan = read_fixture_plan(fixture_plan);
             // Both products consume immutable reachability. Emit the reference
             // before reading the native plan, with a fresh generator per pass.
@@ -211,11 +126,11 @@ int main(int argc, char **argv) {
                 reference.output = raw_out;
                 // Both fixture headers may coexist in the same translation unit.
                 if (reference.fixture_plan) reference.fixture_plan->name += "_raw";
-                generate(translations, reference);
+                generate(image, program, reference);
             }
             options.output = out;
             if (!native_plan.empty()) options.native_plan = read_native_plan(native_plan);
-            generate(translations, options);
+            generate(image, program, options);
         }
     } catch (const std::exception &error) {
         std::fprintf(stderr, "eerecomp: %s\n", error.what());
