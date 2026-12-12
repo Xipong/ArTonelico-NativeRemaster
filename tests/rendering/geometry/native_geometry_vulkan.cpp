@@ -278,7 +278,7 @@ void indexed_atlas_kicks() {
     }
     std::cout<<"PASS resident world material: source camera, arbitrary/cell UV, rectangle alpha, both contexts, immutable palettes, exact depth\n";
 }
-void qmap_coplanar_strips() {
+void qmap_coplanar_surfaces(scene_source::WorldTopology topology,unsigned base) {
     constexpr unsigned width=64,height=32;
     native_scene_extent(width,height,width,height,false);
     ::at1::camera::publish_x_scale(1.f);
@@ -291,28 +291,35 @@ void qmap_coplanar_strips() {
 
     // Both strips lie on z = 200.125 + 0.375*y. Only the first has
     // integer endpoints. The second must win every tie in the overlap.
-    const auto strip=[&](unsigned id,float top,U color) {
-        auto object=world_shape(id,scene_source::WorldTopology::strip,
-            {{4,top},{60,top},{4,top+16},{60,top+16}},color);
-        object.prim=4;
+    using T=scene_source::WorldTopology;
+    const auto surface=[&](unsigned id,float y,U color) {
+        const float end=y+16;
+        auto object=topology==T::fan ?
+            world_shape(id,topology,{{4,y},{60,y},{60,end},{4,end}},color) :
+            topology==T::triangles ?
+            world_shape(id,topology,{{4,y},{60,y},{4,end},{4,end},{60,y},{60,end}},color) :
+            world_shape(id,topology,{{4,y},{4,end},{32,y},{32,end},{60,y},{60,end}},color);
+        object.prim=unsigned(topology);
         auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
-        for(unsigned i=0;i<4;++i)
-            mesh->vertices[i].local[2]=2.f*(200.125f+0.375f*(top+16*(i/2)));
+        for(unsigned i=0;i<mesh->count;++i) {
+            auto &local=mesh->vertices[i].local;
+            local[2]=2.f*(200.125f+0.375f*(local[1]*.5f-1824.f));
+        }
         object.geometry=mesh;
         draw_world_geometry(state,object);
     };
-    strip(0xa40001,5,0x800000ffu);
-    strip(0xa40002,4,0x8000ff00u);
+    surface(base,5,0x800000ffu);
+    surface(base+1,4,0x8000ff00u);
     flush_all();
     hw::scene_picture({color_owner,width,height,1});
     const auto color=color_pixels(width*4);
     const auto depth=exact_depth();
     for(unsigned y=5;y<20;++y)for(unsigned x=5;x<59;++x) {
         const auto i=y*width+x;
-        need((color[i]&0xffffffu)==0xff00u,"coplanar Qmap strip lost a scanline");
-        need(depth[i]==unsigned(200.125f+0.375f*(y+0.5f)),"Qmap strip rounded depth before interpolation");
+        need((color[i]&0xffffffu)==0xff00u,"coplanar Qmap surface lost a scanline");
+        need(depth[i]==unsigned(200.125f+0.375f*(y+0.5f)),"Qmap surface rounded depth before interpolation");
     }
-    std::cout<<"PASS coplanar Qmap strips preserve GEQUAL order and pixel depth\n";
+    std::cout<<"PASS coplanar Qmap topology "<<unsigned(topology)<<" preserves GEQUAL order and pixel depth\n";
 }
 void world_z32_compare_ceiling() {
     constexpr unsigned width=64,height=32,color_bp=0x3b00,depth_bp=0x3c00;
@@ -498,7 +505,9 @@ int run(const char *folder) {
     for(unsigned scale:{1u,2u})world_surface_pixels(scale);
     world_offscreen_surface_pixels();
     indexed_atlas_kicks();
-    qmap_coplanar_strips();
+    qmap_coplanar_surfaces(scene_source::WorldTopology::strip,0xa40001);
+    qmap_coplanar_surfaces(scene_source::WorldTopology::fan,0xa40003);
+    qmap_coplanar_surfaces(scene_source::WorldTopology::triangles,0xa40005);
     world_z32_compare_ceiling();
     world_attachment_materials();
     return 0;

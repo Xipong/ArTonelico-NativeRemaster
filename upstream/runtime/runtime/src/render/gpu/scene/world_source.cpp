@@ -108,6 +108,44 @@ scene_source::Vector world_matrix_vector(const scene_source::Matrix &matrix,cons
     return result;
 }
 
+// Wider side planes alone can expose the end of a stage floor. Continue
+// repeating STQ bands before rejecting clip planes, so both fully visible
+// and clipped fans use the same positions and texture phase.
+static void extend_tiled_floor(live::WorldUniform &state,const SceneWorldDraw &draw) {
+    using R=SceneRasterState;
+    const auto &geometry=*draw.object.geometry;
+    const auto flags=draw.setup[R::draw_flags];
+    if(geometry.count!=4 || geometry.topology!=scene_source::WorldTopology::fan ||
+       !(flags&R::texturing) || (flags&16u))return; // fixed UVs are in texels
+
+    // Start on a lateral edge, independent of the fan's winding or origin.
+    const auto a=geometry.vertex(0),c=geometry.vertex(2);
+    const auto side=geometry.vertex(1).local[0]==a.local[0] ? 3u : 1u;
+    const auto b=geometry.vertex(side),d=geometry.vertex(4u-side);
+    if(a.local[0]==b.local[0] || a.local[0]!=d.local[0] || b.local[0]!=c.local[0] ||
+       a.local[1]!=b.local[1] || c.local[1]!=d.local[1] || a.local[2]==d.local[2] ||
+       a.local[2]!=b.local[2] || c.local[2]!=d.local[2] ||
+       a.q!=1.f || b.q!=1.f || c.q!=1.f || d.q!=1.f)return;
+
+    // Only the coordinate running across the floor must repeat. The
+    // other axis can clamp, as on the rear strips of battle stages.
+    const unsigned axis=a.uv[0]==b.uv[0] ? 1u : 0u;
+    const auto modes=draw.setup[R::test_blend_sample_modes];
+    auto &uv=state.uv_transform;
+    if(((modes>>(24+2*axis))&3u) || a.uv[axis]!=d.uv[axis] || b.uv[axis]!=c.uv[axis] ||
+       a.uv[1-axis]!=b.uv[1-axis] || c.uv[1-axis]!=d.uv[1-axis] ||
+       std::abs((b.uv[axis]-a.uv[axis])*uv[axis])<2.f)return;
+
+    const float factor=1.f/state.rect[3];
+    const float offset=(1.f-factor)*(a.local[0]+b.local[0])*.5f;
+    for(unsigned row=0;row<4;++row) {
+        state.model[3][row]+=offset*state.model[0][row];
+        state.model[0][row]*=factor;
+    }
+    uv[axis+2]+=(1.f-factor)*uv[axis]*(a.uv[axis]+b.uv[axis])*.5f;
+    uv[axis]*=factor;
+}
+
 live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::SampledWorld &sample,
         const live::Gen &target,const live::WorldMesh &mesh,
         const live::WorldSkinPrefix *prefix) {
@@ -162,6 +200,8 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
         }
     }
     if (pose.floor_plane_count) {
+        if(target.widescreen && target.x_scale>0.f && target.x_scale<1.f && mesh.unit_w)
+            extend_tiled_floor(state,draw);
         state.floor_info[1]=object.geometry->count;
         for (unsigned i=0;i<pose.floor_plane_count;++i) {
             const auto &p=pose.floor_planes[i];
