@@ -12,7 +12,7 @@ vu0 = NativeProgram(
 ).fixture()
 
 
-@pytest.mark.parametrize('case', ['branch', 'q', 'replacement', 'control', 'unpack'])
+@pytest.mark.parametrize('case', ['arithmetic', 'branch', 'q', 'replacement', 'control', 'unpack'])
 def test_vu0_runtime(vu0, case):
     result = run_native(vu0, case)
     assert result.stdout.strip() == case + ' PASS'

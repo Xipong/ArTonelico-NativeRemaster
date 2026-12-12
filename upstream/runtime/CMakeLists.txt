@@ -34,10 +34,6 @@ add_executable(eerecomp
 target_include_directories(eerecomp PRIVATE runtime/include)
 target_compile_options(eerecomp PRIVATE -Wall -Wextra)
 
-add_executable(vurecomp recomp/vurecomp.cpp recomp/vurecomp_gen.cpp)
-target_include_directories(vurecomp PRIVATE runtime/include)
-target_compile_options(vurecomp PRIVATE -Wall -Wextra)
-
 if(PS2_TRANSLATOR_ONLY)
     return()
 endif()

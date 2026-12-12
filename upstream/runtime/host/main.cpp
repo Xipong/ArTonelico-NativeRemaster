@@ -84,7 +84,6 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 #endif
 
 void register_generated_code();
-void register_generated_vu0();
 
 namespace {
 
@@ -825,7 +824,6 @@ static int run_game(int argc, char **argv) {
         return 0;
     };
     register_generated_code();
-    register_generated_vu0();
     const auto emulate = [&]() -> int {
         boot_mark("graphics-ready");
         if (subtitle_prepare.valid()) subtitle_prepare.get();

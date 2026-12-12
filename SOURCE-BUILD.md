@@ -2,7 +2,7 @@
 
 Профиль **at1-native-pc-v1** собирает ArTonelico.exe (Windows x64, SDL2, Vulkan 1.3+). Нужен японский retail boot.elf SLPS-25604. Полный запуск требует [импорта игровых данных](docs/content/resources/component-data-format.md).
 
-Игровой C++ генерируют eerecomp, vurecomp и [единый native-компилятор](tools/native_compilation.py), который вызывается из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните **python `tools/native_sources.py` --check**. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
+Игровой C++ генерируют eerecomp и [единый native-компилятор](tools/native_compilation.py), который вызывается из [драйвера](tools/build_windows.py). Правьте генератор, адаптеры в native/ или upstream/runtime/. После изменения состава исходников выполните **python `tools/native_sources.py` --check**. [Карта кода](docs/PROJECT_MAP.md) · [Авторинг UI](docs/ui/ui-authoring.md)
 
 ## Рабочие каталоги
 
