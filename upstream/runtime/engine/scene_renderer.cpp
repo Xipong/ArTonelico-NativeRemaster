@@ -425,10 +425,16 @@ std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &sou
     std::array<bool,32> ready{}, read{};
     ready[0]=true;
     unsigned previous=targets.size();
+    Rect previous_scissor{};
+    const auto resolved=[&](unsigned index,Rect rect) {
+        const auto &target=targets[index];
+        return rect[2] ? rect : Rect{0,0,target.width,target.height};
+    };
     const auto push=[&](unsigned index, Rect rect, At1VkLoadOp load, At1VkColor clear) -> ScenePass & {
         previous=index;
+        previous_scissor=rect;
         const auto &dest=targets[index];
-        return plan.batches.emplace_back(ScenePass{{dest.color,dest.depth,load,clear,rect},{}});
+        return plan.batches.emplace_back(ScenePass{{dest.color,dest.depth,load,clear,resolved(index,rect)},{}});
     };
     std::size_t author_index=0;
     // Keep authored layers disjoint from ordinary pass indices. Several
@@ -437,10 +443,22 @@ std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &sou
         return layer ? 0x80000000u | layer : static_cast<std::uint32_t>(author_index);
     };
     const auto draw_batch=[&](unsigned index,Rect rect) -> ScenePass & {
-        if(previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
+        if(previous!=index || (previous_scissor!=rect && !plan.batches.back().draws.empty()))
             return push(index,rect,At1VkLoadOp_Load,{});
         auto &batch=plan.batches.back();
-        if(batch.draws.empty())batch.target.scissor=rect;
+        if(batch.draws.empty()) {
+            previous_scissor=rect;
+            batch.target.scissor=resolved(index,rect);
+        }
+        return batch;
+    };
+    const auto emit_sprite=[&](unsigned index,Rect rect,At1VkDescriptorSet material,
+                               const ResolvedMaterial &shading,EffectPlan::Sprite sprite,
+                               At1VkDescriptorSet backdrop=nullptr,unsigned instances=0) -> ScenePass & {
+        auto &batch=draw_batch(index,rect);
+        const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
+        plan.sprites.push_back(std::move(sprite));
+        batch.draws.push_back({material,0,6,shading.paint,shading.policy,backdrop,{},slot,instances});
         return batch;
     };
     const auto emit=[&](unsigned index,Rect rect,At1VkDescriptorSet material,Paint paint,unsigned first,MaterialPolicy policy,
@@ -506,63 +524,44 @@ std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &sou
                 }
                 state.params[0]=dest.x_scale;
                 state.params[2]=*z;
-                const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
-                plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),part.offset});
-                auto &batch=draw_batch(index,Rect{});
-                Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
-                batch.draws.push_back(std::move(item));
+                emit_sprite(index,{},images[*image].sampled,*shading,
+                    {state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),part.offset});
             }
             continue;
         }
-        if (const auto *draw=std::get_if<ImageQuad>(&entry)) {
-            const auto image=find_image(draw->image);
-            const auto shading=resolve_material(draw->material);
-            if (!image || !shading || samples_surface(shading->paint)) return std::nullopt;
+        const auto *quad=std::get_if<ImageQuad>(&entry);
+        const auto *mesh=std::get_if<MeshDraw>(&entry);
+        if (quad || mesh) {
+            const auto image=find_image(quad ? quad->image : mesh->image);
+            const auto &material=quad ? quad->material : mesh->material;
+            const auto &bounds=quad ? quad->scissor : mesh->scissor;
+            const auto shading=resolve_material(material);
+            if (!image || !shading || samples_surface(shading->paint) || !valid_scissor(bounds)) return {};
             const auto &source_image=source.images[*image];
             if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
-                return std::nullopt;
-            if (!valid_scissor(draw->scissor)) return std::nullopt;
-            const auto tex=texture_extent(source_image);
-            if(draw->source) {
-                const auto clipped=scissor(draw->scissor,clip,dest);
+                return {};
+            const auto clipped=scissor(bounds,clip,dest);
+            const auto sampled=images[*image].sampled;
+            if (quad && quad->source) {
                 if(!clipped)continue;
-                const auto &instance=*draw->source;
+                const auto &instance=*quad->source;
                 SpriteState state;
-                if(!projected_state(state,instance,draw->material,clip,*tex,dest))return {};
-                const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
-                // Projected HSE parts already carry an authenticated record
-                // identity. Filtering or reordering preceding parts cannot
-                // change this owner's channels; the complete ID and reset
-                // incarnation stay intact through the renderer boundary.
-                const bool identified=draw->motion_part && draw->motion_lifetime;
+                if(!projected_state(state,instance,material,clip,*texture_extent(source_image),dest))return {};
+                // Authenticated HSE parts keep their full identity across source reordering.
+                const bool identified=quad->motion_part && quad->motion_lifetime;
                 const auto author=identified && !instance.motion_layer ? UINT32_MAX : sprite_author(instance.motion_layer);
-                const auto part=identified || !instance.motion_layer ? draw->motion_part : instance.local_part;
-                plan.sprites.push_back({state,source.owner,source.lifetime,author,part,
-                    instance.authored_clip.has_value(),draw->motion_lifetime});
-                auto &batch=draw_batch(index,*clipped);
-                Draw item{images[*image].sampled,0,6,shading->paint,shading->policy};item.sprite_index=slot;
-                batch.draws.push_back(std::move(item));
+                const auto part=identified || !instance.motion_layer ? quad->motion_part : instance.local_part;
+                emit_sprite(index,*clipped,sampled,*shading,{state,source.owner,source.lifetime,author,part,
+                    instance.authored_clip.has_value(),quad->motion_lifetime});
                 continue;
             }
+            // Clipped geometry still goes through input validation.
             const auto first=plan.vertices.size();
-            if (!append_quad(plan,draw->vertices,clip,*tex,dest,draw->material.tint,false)) return std::nullopt;
-            const auto clipped=scissor(draw->scissor,clip,dest);
-            if (clipped) emit(index,*clipped,images[*image].sampled,shading->paint,first,shading->policy);
-            else plan.vertices.resize(first);
-            continue;
-        }
-        if (const auto *draw=std::get_if<MeshDraw>(&entry)) {
-            const auto image=find_image(draw->image);
-            const auto shading=resolve_material(draw->material);
-            if (!image || !shading || samples_surface(shading->paint)) return std::nullopt;
-            const auto &source_image=source.images[*image];
-            if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
-                return std::nullopt;
-            if (!valid_scissor(draw->scissor)) return std::nullopt;
-            const auto first=plan.vertices.size();
-            if (!append_mesh(plan,*draw,dest)) return std::nullopt;
-            if (const auto clipped=scissor(draw->scissor,clip,dest))
-                emit(index,*clipped,images[*image].sampled,shading->paint,first,shading->policy);
+            if (mesh) {
+                if (!append_mesh(plan,*mesh,dest)) return {};
+            } else if (!append_quad(plan,quad->vertices,clip,*texture_extent(source_image),dest,material.tint,false))
+                return {};
+            if (clipped) emit(index,*clipped,sampled,shading->paint,first,shading->policy);
             else plan.vertices.resize(first);
             continue;
         }
@@ -618,82 +617,67 @@ std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &sou
             const bool local_candidate=snapshot && instance.rectangle && !wave;
             if (snapshot) {
                 if (snapshot->local_color && !local_candidate) return {};
-                capture((*clipped)[2] ? *clipped : Rect{0,0,dest.width,dest.height},local_candidate);
+                capture(resolved(index,*clipped),local_candidate);
             }
             if(wave) {
                 state.params[3]=float(6+unsigned(resident.horizontal)+2*unsigned(instance.billboard));
                 state.axis[0]=static_cast<std::int32_t>(MaterialPipeline::packed_policy(shading->policy));
             }
             state.wave=resident.wave;state.box=resident.box;
-            const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
-            plan.sprites.push_back({state,source.owner,source.lifetime,sprite_author(instance.motion_layer),0,
-                instance.authored_clip.has_value()});
-            auto &batch=draw_batch(index,*clipped);
-            Draw item{targets[draw.source].sampled,0,6,shading->paint,shading->policy,backdrop};
-            item.sprite_index=slot;item.instances=wave ? static_cast<unsigned>(resident.wave[3]) : 0;
-            batch.draws.push_back(std::move(item));
+            auto &batch=emit_sprite(index,*clipped,targets[draw.source].sampled,*shading,
+                {state,source.owner,source.lifetime,sprite_author(instance.motion_layer),0,
+                 instance.authored_clip.has_value()},backdrop,wave ? static_cast<unsigned>(resident.wave[3]) : 0);
             if (local_candidate) {
                 batch.target.local_color=snapshot->local_color;
                 previous=targets.size();
             }
             continue;
         }
-        if (snapshot) {
-            const auto compose=[&](const std::array<SpriteVertex,4> &quad) {
-                // One snapshot per authored quad preserves accumulation when
-                // two consumers overlap. Its two triangles share one copy.
-                const auto first=static_cast<unsigned>(plan.vertices.size());
-                if (!append_quad(plan,quad,clip,size,dest,draw.material.tint,true)) return false;
-                // Use the actual submitted clip vertices, including the
-                // target's aperture, to bound the copy. One pixel of padding
-                // covers viewport rounding; the effective scissor is exact.
-                double left=dest.width, top=dest.height, right=0, bottom=0;
-                for (const auto &v:std::span(plan.vertices).subspan(first,6)) {
-                    const auto x=(double(v.x)+1)*dest.width/2, y=(1-double(v.y))*dest.height/2;
-                    left=std::min(left,x); right=std::max(right,x);
-                    top=std::min(top,y); bottom=std::max(bottom,y);
-                }
-                const auto edge=[](double value,unsigned extent) {
-                    return static_cast<unsigned>(std::clamp(value,0.0,double(extent)));
-                };
-                auto l=edge(std::floor(left)-1,dest.width), r=edge(std::ceil(right)+1,dest.width);
-                auto t=edge(std::floor(top)-1,dest.height), b=edge(std::ceil(bottom)+1,dest.height);
-                if ((*clipped)[2] && (*clipped)[3]) {
-                    l=std::max(l,(*clipped)[0]); r=std::min(r,(*clipped)[0]+(*clipped)[2]);
-                    t=std::max(t,(*clipped)[1]); b=std::min(b,(*clipped)[1]+(*clipped)[3]);
-                }
-                if (l>=r || t>=b) { plan.vertices.resize(first); return true; }
-                const bool local_candidate=axis_aligned(quad);
-                if (snapshot->local_color && !local_candidate) return false;
-                capture({l,t,r-l,b-t},local_candidate);
-                emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,snapshot->sampled);
-                if (local_candidate) {
-                    plan.batches.back().target.local_color=snapshot->local_color;
-                    previous=targets.size();
-                }
-                return true;
-            };
-            for (const auto &sprite:draw.sprites) {
-                if (sprite.culled) continue;
-                const auto &[a,b]=sprite.vertices;
-                if (a.z!=b.z || !compose({a,{b.x16,a.y16,a.z,b.u16,a.v16},
-                                          {a.x16,b.y16,a.z,a.u16,b.v16},b})) return std::nullopt;
+        const auto start=plan.vertices.size();
+        const auto compose=[&](const std::array<SpriteVertex,4> &quad) {
+            // One snapshot per authored quad preserves accumulation when
+            // two consumers overlap. Its two triangles share one copy.
+            const auto first=static_cast<unsigned>(plan.vertices.size());
+            if (!append_quad(plan,quad,clip,size,dest,draw.material.tint,true)) return false;
+            if (!snapshot) return true;
+            // Use the actual submitted clip vertices, including the
+            // target's aperture, to bound the copy. One pixel of padding
+            // covers viewport rounding; the effective scissor is exact.
+            double left=dest.width, top=dest.height, right=0, bottom=0;
+            for (const auto &v:std::span(plan.vertices).subspan(first,6)) {
+                const auto x=(double(v.x)+1)*dest.width/2, y=(1-double(v.y))*dest.height/2;
+                left=std::min(left,x); right=std::max(right,x);
+                top=std::min(top,y); bottom=std::max(bottom,y);
             }
-            for (const auto &quad:draw.quads)
-                if (!quad.culled && !compose(quad.vertices)) return std::nullopt;
-            continue;
-        }
-        const unsigned first=plan.vertices.size();
+            const auto edge=[](double value,unsigned extent) {
+                return static_cast<unsigned>(std::clamp(value,0.0,double(extent)));
+            };
+            auto l=edge(std::floor(left)-1,dest.width), r=edge(std::ceil(right)+1,dest.width);
+            auto t=edge(std::floor(top)-1,dest.height), b=edge(std::ceil(bottom)+1,dest.height);
+            if ((*clipped)[2] && (*clipped)[3]) {
+                l=std::max(l,(*clipped)[0]); r=std::min(r,(*clipped)[0]+(*clipped)[2]);
+                t=std::max(t,(*clipped)[1]); b=std::min(b,(*clipped)[1]+(*clipped)[3]);
+            }
+            if (l>=r || t>=b) { plan.vertices.resize(first); return true; }
+            const bool local_candidate=axis_aligned(quad);
+            if (snapshot->local_color && !local_candidate) return false;
+            capture({l,t,r-l,b-t},local_candidate);
+            emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,snapshot->sampled);
+            if (local_candidate) {
+                plan.batches.back().target.local_color=snapshot->local_color;
+                previous=targets.size();
+            }
+            return true;
+        };
         for (const auto &sprite:draw.sprites) {
             if (sprite.culled) continue;
             const auto &[a,b]=sprite.vertices;
-            if (a.z!=b.z) return std::nullopt; // a billboard has constant depth
-            if (!append_quad(plan,{a,{b.x16,a.y16,a.z,b.u16,a.v16},
-                {a.x16,b.y16,a.z,a.u16,b.v16},b},clip,size,dest,draw.material.tint,true)) return std::nullopt;
+            if (a.z!=b.z || !compose({a,{b.x16,a.y16,a.z,b.u16,a.v16},
+                                      {a.x16,b.y16,a.z,a.u16,b.v16},b})) return {};
         }
         for (const auto &quad:draw.quads)
-            if (!quad.culled && !append_quad(plan,quad.vertices,clip,size,dest,draw.material.tint,true)) return std::nullopt;
-        emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy);
+            if (!quad.culled && !compose(quad.vertices)) return {};
+        if (!snapshot) emit(index,*clipped,targets[draw.source].sampled,shading->paint,start,shading->policy);
     }
     if (plan.batches.empty() || (plan.vertices.empty() && plan.sprites.empty())) return std::nullopt;
     return plan;

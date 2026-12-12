@@ -241,19 +241,6 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
     std::ranges::sort(order,{},key);
     if (std::ranges::adjacent_find(order,{},key)!=order.end()) return {};
 
-    const auto chart=std::span(targets).first(source.surfaces.size());
-    for (auto &batch:plan->batches) {
-        auto &pass=batch.target;
-        if (pass.scissor[2]) continue;
-        // Snapshots already have bounded physical scissors. Resolve the
-        // implicit full chart once before adopting the other owned targets.
-        const auto target=std::ranges::find_if(chart,[&](const auto &candidate) {
-            return candidate.color==pass.color && candidate.depth==pass.depth;
-        });
-        if (target==chart.end()) return {};
-        pass.scissor={0,0,target->width,target->height};
-    }
-
     auto out=std::make_shared<Resources>();
     out->owner_=storage_;
     out->opacity_=opacity;
@@ -265,15 +252,6 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
     VisualContent content;
     content.bytes(std::as_bytes(std::span(plan->vertices)));
     for (const auto &image:source.images) {content.add(image.ordinal);content.add(image.generation);}
-    for (const auto &batch:plan->batches) {
-        content.add(batch.target.load);content.add(batch.target.clear);content.add(batch.target.scissor);
-        for (const auto &draw:batch.draws) {
-            content.add(draw.material);content.add(draw.backdrop);content.add(draw.paint);
-            content.add(MaterialPipeline::packed_policy(draw.policy));
-            content.add(draw.first);content.add(draw.count);content.add(draw.instances);content.add(draw.sprite_index);
-        }
-    }
-    out->resource_content_key_=content.key();
     if(!s.geometry.prepare_instances(*plan,s.painter.materials()))return {};
     out->sprites_=std::move(plan->sprites);
     if(!plan->vertices.empty()) {
@@ -285,6 +263,7 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
     out->passes_=std::move(plan->batches);
     for (const auto &batch:out->passes_) {
         const auto &pass=batch.target;
+        content.add(pass.load);content.add(pass.clear);content.add(pass.scissor);
         const bool scene_depth=pass.depth==scene.depth;
         out->scene_live_color_ |= pass.color==scene.color && pass.local_color;
         if (pass.snapshot_source==scene.color) out->scene_sample_=bindings.source[0];
@@ -295,6 +274,9 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
         at1VkTextureAddRef(batch.target.color);
         if (pass.depth) at1VkTextureAddRef(pass.depth);
         for (const auto &d:batch.draws) {
+            content.add(d.material);content.add(d.backdrop);content.add(d.paint);
+            content.add(MaterialPipeline::packed_policy(d.policy));
+            content.add(d.first);content.add(d.count);content.add(d.instances);content.add(d.sprite_index);
             if (scene_depth) {
                 out->writes_scene_depth_ |= d.policy.writes_depth(d.paint);
                 out->supports_paired_depth_ &= d.paint==Paint::source_over;
@@ -303,6 +285,7 @@ std::shared_ptr<EffectRenderer::Resources> EffectRenderer::prepare_resources(con
             if (d.backdrop) at1VkDescriptorSetAddRef(d.backdrop);
         }
     }
+    out->resource_content_key_=content.key();
     if (!s.painter.valid_passes({.vertices=out->vertices_,.vertex_offset=out->vertex_offset_},
                                out->vertex_count_,out->passes_)) return {};
     return out;
