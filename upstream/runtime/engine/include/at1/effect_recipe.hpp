@@ -317,7 +317,7 @@ struct Source {
     // of the live resource table. No GIF-/GS-derived resource lookup.
     void *resources{};
     std::shared_ptr<const hse_source::Pose> (*pose)(void *, const Actor &){};
-    struct Atlas { model::Image::Indexed pixels; std::uint64_t generation{}; };
+    using Atlas = hse_source::Atlas;
     Atlas (*image)(void *, std::uint16_t){};
     struct HseProjection {
         effect_projection::Matrix matrix; // source context +208, before per-actor scale

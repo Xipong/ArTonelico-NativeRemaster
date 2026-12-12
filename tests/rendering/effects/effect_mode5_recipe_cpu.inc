@@ -47,7 +47,7 @@ static std::array<std::uint8_t,66080> mode5_tim(Resources &res) {
         tim[544+y*256+x]=static_cast<std::uint8_t>(7+(x/2+y/3)%3);
     auto decoded=hse::tim8(tim);
     assert(decoded && decoded->palette[7]==0x801f && decoded->indices.size()==65536);
-    res.atlas=std::make_shared<hse::IndexedImage>(std::move(*decoded));
+    res.atlas=std::make_shared<hse::IndexedImage>(*decoded);
     return tim;
 }
 

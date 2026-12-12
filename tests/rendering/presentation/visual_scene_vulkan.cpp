@@ -422,7 +422,7 @@ void retail_effect(At1VkDevice device,char **paths) {
             {3806,material[1].group()},{3808,material[2].group()}}};
         for (unsigned j=0;j<images.size();++j) {
             auto indexed=source::tim8(read(paths[3+j])); assert(indexed);
-            group.images.push_back({images[j].ordinal,std::make_shared<source::IndexedImage>(std::move(*indexed))});
+            group.images.push_back({images[j].ordinal,std::move(indexed)});
         }
         author_data::SurfaceDraw wave;
         wave.source=1;

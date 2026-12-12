@@ -309,8 +309,7 @@ struct Resources {
     }
     static recipe::Source::Atlas image(void *p,std::uint16_t ordinal) {
         auto &r=*static_cast<Resources *>(p);
-        if (const auto lease=r.session.lookup(assets::ImageId{ordinal}); lease && lease->generation)
-            return {lease->image,lease->generation};
+        if (auto atlas=r.session.lookup(assets::ImageId{ordinal})) return std::move(*atlas);
         r.refusal=Refusal::image;
         return {};
     }

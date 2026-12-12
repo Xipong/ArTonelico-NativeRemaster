@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <memory>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -140,16 +142,27 @@ struct IndexedImage {
     std::vector<std::uint8_t> indices;
 };
 
-inline std::optional<IndexedImage> tim8(std::span<const std::uint8_t> src) {
-    constexpr std::array<std::uint8_t,20> pal{16,0,0,0,9,0,0,0,12,2,0,0,0,0,0,0,0,1,1,0};
-    constexpr std::array<std::uint8_t,12> img{12,0,1,0,0,0,0,0,128,0,0,1};
+struct Atlas {
+    std::shared_ptr<const IndexedImage> image;
+    std::uint64_t generation{};
+};
+
+// TIM placement and the shape of the single CLUT are upload instructions.
+// Only the palette and indices reach the native sampler. Compare those bytes
+// before allocating when the same slot is loaded again.
+inline std::shared_ptr<const IndexedImage> tim8(std::span<const std::uint8_t> src,
+                                               const std::shared_ptr<const IndexedImage> &current={}) {
     if (src.size()!=66080) return {};
-    for (unsigned i=0;i<pal.size();++i) if (src[i]!=pal[i]) return {};
-    for (unsigned i=0;i<img.size();++i) if (src[532+i]!=img[i]) return {};
+    const auto u16=[&](unsigned at) { return unsigned(src[at])|(unsigned(src[at+1])<<8); };
+    constexpr std::array<std::uint8_t,12> header{16,0,0,0,9,0,0,0,12,2,0,0};
+    if (!std::ranges::equal(src.first(12),header) || u16(16)*u16(18)!=256 ||
+        u16(532)!=12 || u16(534)!=1 || u16(540)!=128 || u16(542)!=256) return {};
     IndexedImage result;
-    for (unsigned i=0;i<256;++i) result.palette[i]=std::uint16_t(src[20+2*i])|(std::uint16_t(src[21+2*i])<<8);
-    result.indices.assign(src.begin()+544,src.end());
-    return result;
+    for (unsigned i=0;i<256;++i) result.palette[i]=static_cast<std::uint16_t>(u16(20+2*i));
+    const auto pixels=src.subspan(544);
+    if (current && current->palette==result.palette && std::ranges::equal(current->indices,pixels)) return current;
+    result.indices.assign(pixels.begin(),pixels.end());
+    return std::make_shared<const IndexedImage>(std::move(result));
 }
 
 // Opacity is authored by the material, not inferred from the sprite or the

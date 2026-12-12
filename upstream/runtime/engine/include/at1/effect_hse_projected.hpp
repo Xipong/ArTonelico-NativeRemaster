@@ -95,10 +95,10 @@ inline std::optional<HsePartInstance> projected_hse_instance(const hse_source::P
 
 inline bool retain_image(model::Group &group,const Source &source,std::uint16_t ordinal) {
     if (std::ranges::find(group.images,ordinal,&model::Image::ordinal)!=group.images.end()) return true;
-    auto image=source.image(source.resources,ordinal);
-    if (!image.pixels || image.pixels->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height)
+    auto atlas=source.image(source.resources,ordinal);
+    if (!atlas.image || atlas.image->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height)
         return false;
-    group.images.push_back({ordinal,std::move(image.pixels),image.generation});
+    group.images.push_back({ordinal,std::move(atlas.image),atlas.generation});
     return true;
 }
 
