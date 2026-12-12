@@ -956,14 +956,14 @@ inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(u
 }
 
 struct FieldDirect {
-    unsigned entry,clut,untextured,palette,flush,finish,restore;
+    unsigned entry,clut,upload,palette,flush,finish,restore;
     unsigned frame,data_reg,display_reg;
-    bool fixed,background;
+    bool fixed;
 };
-inline constexpr FieldDirect decor_fan{0x157394,0x157420,0x157460,0x1574ac,0x1574f8,0x1575fc,0x1575fc,224,18,16,false,false};
-inline constexpr FieldDirect backdrop_fan{0x157614,0x15776c,0x1577ac,0x1577f8,0x157844,0x157948,0x15794c,224,16,17,false,true};
-inline constexpr FieldDirect decor_strip{0x155eb8,0x155f40,0x155f80,0x155fcc,0x155fec,0x156108,0x156108,128,17,16,true,false};
-inline constexpr FieldDirect backdrop_strip{0x15611c,0x156264,0x1562a4,0x1562f0,0x156310,0x15642c,0x156430,128,17,16,true,true};
+inline constexpr FieldDirect decor_fan{0x157394,0x157420,0x157460,0x1574ac,0x1574f8,0x1575fc,0x1575fc,224,18,16,false};
+inline constexpr FieldDirect backdrop_fan{0x157614,0x15776c,0x1577ac,0x1577f8,0x157844,0x157948,0x15794c,224,16,17,false};
+inline constexpr FieldDirect decor_strip{0x155eb8,0x155f40,0x155f80,0x155fcc,0x155fec,0x156108,0x156108,128,17,16,true};
+inline constexpr FieldDirect backdrop_strip{0x15611c,0x156264,0x1562a4,0x1562f0,0x156310,0x15642c,0x156430,128,17,16,true};
 
 namespace detail {
 struct FieldInput {
@@ -1009,6 +1009,7 @@ struct FieldPoseValue {
             std::memcpy(model.data(),ram_access_range(context+16,sizeof model),sizeof model);
         }
     }
+    bool operator==(const FieldPoseValue &) const =default;
     bool matches(const scene_source::WorldDraw &prior) const noexcept {
         return space==prior.space &&
             !std::memcmp(model.data(),prior.model.data(),sizeof model) &&
@@ -1019,7 +1020,6 @@ struct FieldPoseValue {
         draw.space=space;draw.model=model;draw.anchor=anchor;draw.billboard=billboard;
     }
 };
-inline bool field_surface(int slot) noexcept {return slot>=2 && slot<=4;}
 inline auto direct_geometry(unsigned record,bool fixed) {
     return fixed ? fixed_field_geometry(record) : floor_geometry(record);
 }
@@ -1034,7 +1034,7 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     const bool record_dirty=placement.record.changed();
     const bool pose_dirty=placement.pose.changed();
     const auto &prior=placement.source;
-    const bool was_surface=prior && field_surface(placement.slot);
+    const bool was_surface=prior && at1_qmap_material::is_surface(placement.slot);
     const bool csm2=prior && prior->palette_source &&
         prior->palette_source.order==scene_source::PaletteSource::Order::linear;
     const bool glyph=prior && placement.slot==0;
@@ -1086,7 +1086,7 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     auto tex0=previous.tex0;
     auto image=previous.image_source;
     auto palette=previous.palette_source;
-    const bool uses_surface=field_surface(slot);
+    const bool uses_surface=at1_qmap_material::is_surface(slot);
     const bool update_texture=!prior || slot!=placement.slot || texture_dirty;
     if(uses_surface) {
         if(!surface)surface=at1_capture_source::world_texture_material(unsigned(slot),ctx);
@@ -1202,14 +1202,10 @@ struct FrameState {
         }
     }
 
-    bool operator==(const FrameState &other) const {
-        return pose.space==other.pose.space && pose.model==other.pose.model &&
-            pose.anchor==other.pose.anchor && pose.billboard==other.pose.billboard &&
-            planes==other.planes && plane_count==other.plane_count && tint==other.tint;
-    }
+    bool operator==(const FrameState &) const =default;
 };
 struct DrawState {
-    std::shared_ptr<const at1_geometry::WorldPlacementRoster> assets;
+    std::vector<unsigned> inherited_tints;
     std::shared_ptr<const at1_geometry::WorldPlacementRoster> draws;
     std::shared_ptr<at1_geometry::WorldResources::InputChange> inputs;
     std::optional<FrameState> state;
@@ -1389,51 +1385,52 @@ inline scene_source::PanoramaEdge edge(unsigned mesh) {
     return roster->placements[(mesh-roster->base-16)/record_bytes].panorama;
 }
 
-inline std::shared_ptr<const at1_geometry::WorldPlacementRoster>
-bind_static_placements(std::span<const Placement> placements,Role role,unsigned context,
-        const std::shared_ptr<at1_geometry::WorldResources::InputChange> &inputs,
-        std::optional<unsigned> &last_palette_row) {
-    auto draws=std::make_shared<at1_geometry::WorldPlacementRoster>();
+using StageDraws=std::vector<scene_source::WorldDraw>;
+inline bool bind_static_placements(StageDraws &draws,DrawState &version,
+        std::span<const Placement> placements,Role role,unsigned context) {
     auto &resources=at1_geometry::world_resources;
-    draws->reserve(placements.size());
+    const auto &inputs=version.inputs;
+    auto &last_palette_row=version.last_palette_row;
+    draws.reserve(placements.size());
     for(const auto &item:placements) {
         // A surface capture or additive bracket still executes at its
         // authored point in the ordered scene.
-        if(ld16(item.material_row+14)&0x100u)return {};
+        if(ld16(item.material_row+14)&0x100u)return false;
         const auto record=item.record+16;
         const auto slot=std::int16_t(ld16(record+(item.fixed ? 144u : 340u)));
-        if(slot<0 || slot==0 || detail::field_surface(slot))return {};
+        if(slot<0 || slot==0 || at1_qmap_material::is_surface(slot))return false;
         const auto texture=at1_texture_manager::descriptors+unsigned(slot)*at1_texture_manager::stride;
-        if(!field_camera::span(texture,at1_texture_manager::stride))return {};
+        if(!field_camera::span(texture,at1_texture_manager::stride))return false;
         const auto palettes=ld16(texture+16);
         if(!at1_texture_manager::image_ready(texture) ||
            (palettes && (!at1_texture_manager::palette_ready(texture) ||
-                        ld16(texture+304)!=ld16(texture+306))))return {};
+                        ld16(texture+304)!=ld16(texture+306))))return false;
         const auto ctx=ld8(record+(item.fixed ? 147u : 338u));
         if(ctx>1)throw std::runtime_error("Invalid stage material context");
-        auto draw=std::make_shared<scene_source::WorldDraw>();
-        draw->geometry=detail::direct_geometry(record,item.fixed);
-        if(!draw->geometry)throw std::runtime_error("Invalid stage geometry");
-        draw->resource=(0x46ull<<56)|(record+16);
-        draw->instance=role==Role::floor ? (0x46ull<<56)|record :
+        auto &draw=draws.emplace_back();
+        draw.geometry=detail::direct_geometry(record,item.fixed);
+        if(!draw.geometry)throw std::runtime_error("Invalid stage geometry");
+        draw.resource=(0x46ull<<56)|(record+16);
+        draw.instance=role==Role::floor ? (0x46ull<<56)|record :
             (0x46ull<<56)|(std::uint64_t(context&0x1ffffffu)<<25)|record;
-        draw->lifetime=resources.lifetime(record+16);
-        draw->source.version=scene_source::qmap_version;
-        draw->source.kind=scene_source::qmap_quad;
-        draw->prim=detail::field_primitive(item.fixed,ctx);
-        draw->tint=ld32(item.descriptor+28);
-        draw->tex0=ld64(texture+32);
-        draw->image_source=at1_texture_manager::image_source(texture);
-        draw->palette_source=at1_texture_manager::palette_source(texture,*draw->tex0);
+        draw.lifetime=resources.lifetime(record+16);
+        draw.source.version=scene_source::qmap_version;
+        draw.source.kind=scene_source::qmap_quad;
+        draw.prim=detail::field_primitive(item.fixed,ctx);
+        draw.tint=ld32(item.descriptor+28);
+        if(!draw.tint)version.inherited_tints.push_back(unsigned(draws.size()-1));
+        draw.tex0=ld64(texture+32);
+        draw.image_source=at1_texture_manager::image_source(texture);
+        draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         if(palettes>=2) {
             const auto row=unsigned(std::int8_t(ld8(record+(item.fixed ? 146u : 337u))));
             last_palette_row=row;
         }
-        if(draw->palette_source && draw->palette_source.order==scene_source::PaletteSource::Order::linear) {
-            if(!last_palette_row)return {};
-            draw->palette_source.row=*last_palette_row&1023u;
+        if(draw.palette_source && draw.palette_source.order==scene_source::PaletteSource::Order::linear) {
+            if(!last_palette_row)return false;
+            draw.palette_source.row=*last_palette_row&1023u;
         }
-        if(role==Role::panorama)draw->panorama_edge=item.panorama;
+        if(role==Role::panorama)draw.panorama_edge=item.panorama;
         const auto bytes=item.fixed ? 148u : 352u;
         if(!resources.watch_input<MeshInput>(record,bytes,{{record+16,bytes-16}},inputs) ||
            !resources.watch_input<MaterialRowInput>(item.descriptor,32,{{item.descriptor+28,4}},inputs) ||
@@ -1441,30 +1438,8 @@ bind_static_placements(std::span<const Placement> placements,Role role,unsigned 
            !resources.watch_input<TextureInput>(texture+16,292,
                {{texture+16,2},{texture+32,8},{texture+304,4}},inputs))
             throw std::runtime_error("Invalid retained stage source");
-        draws->push_back(std::move(draw));
     }
-    return draws;
-}
-
-inline auto place_stage_assets(const at1_geometry::WorldPlacementRoster &assets,
-        const FrameState &state,const scene_source::Camera &camera) {
-    // A moving camera re-places the whole run. One immutable block owns every
-    // draw of this frame state; each roster entry keeps its own address and
-    // value while sharing that block's lifetime.
-    auto storage=std::make_shared<std::vector<scene_source::WorldDraw>>();
-    storage->reserve(assets.size());
-    for(const auto &asset:assets) {
-        auto &draw=storage->emplace_back(*asset);
-        if(!draw.tint)draw.tint=state.tint;
-        state.pose.apply(draw);
-        draw.floor_planes=state.planes;
-        draw.floor_plane_count=state.plane_count;
-        if(!scene_source::valid(draw,&camera))throw std::runtime_error("Invalid stage placement");
-    }
-    auto placements=std::make_shared<at1_geometry::WorldPlacementRoster>();
-    placements->reserve(storage->size());
-    for(const auto &draw:*storage)placements->emplace_back(storage,&draw);
-    return placements;
+    return true;
 }
 
 inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned start,Role role) {
@@ -1477,21 +1452,42 @@ inline bool submit_placements(Cpu &c,unsigned context,Roster &roster,unsigned st
     auto &version=roster.by_context[{context,role,start}];
     const auto material=source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::field_material);
     const auto texture=at1_tim2_transfer::descriptor_revision;
-    if(!version.assets || !version.inputs || version.inputs->pending ||
+    std::shared_ptr<StageDraws> storage;
+    if(!version.draws || version.inputs->pending ||
        version.material_revision!=material || version.texture_revision!=texture) {
         static source_memory_revision::CachedCheck material_author;
         if(!material_author.matches(material,[]{return ld32(0x992a9c)==0x159f38 && ld32(0x992aa0)==0x159f38;}))
             throw std::runtime_error("Stage material author changed");
-        auto inputs=std::make_shared<at1_geometry::WorldResources::InputChange>();
-        std::optional<unsigned> palette;
+        DrawState next;
+        next.inputs=std::make_shared<at1_geometry::WorldResources::InputChange>();
+        next.texture_revision=texture;
+        next.material_revision=material;
+        storage=std::make_shared<StageDraws>();
         const auto placements=std::span(roster.placements).subspan(start,roster.placements[start].resident_run);
-        auto assets=bind_static_placements(placements,role,context,inputs,palette);
-        if(!assets)return false;
-        version={std::move(assets),{},std::move(inputs),{},palette,texture,material};
+        if(!bind_static_placements(*storage,next,placements,role,context))return false;
+        version=std::move(next);
     }
     const FrameState state(context,floor);
     if(!version.state || *version.state!=state) {
-        version.draws=place_stage_assets(*version.assets,state,**camera);
+        // The last immutable roster already owns every resolved mesh and
+        // material. On a pose change copy it once and replace only frame
+        // inputs. Explicit tints stay fixed even when equal to the old fade.
+        if(!storage) {
+            storage=std::make_shared<StageDraws>();
+            storage->reserve(version.draws->size());
+            for(const auto &prior:*version.draws)storage->push_back(*prior);
+        }
+        for(auto index:version.inherited_tints)(*storage)[index].tint=state.tint;
+        auto draws=std::make_shared<at1_geometry::WorldPlacementRoster>();
+        draws->reserve(storage->size());
+        for(auto &draw:*storage) {
+            state.pose.apply(draw);
+            draw.floor_planes=state.planes;
+            draw.floor_plane_count=state.plane_count;
+            if(!scene_source::valid(draw,camera->get()))throw std::runtime_error("Invalid stage placement");
+            draws->emplace_back(storage,&draw);
+        }
+        version.draws=std::move(draws);
         version.state=state;
     }
     constexpr auto clamp=at1_qmap_material::AddressMode::clamp_to_edge;
@@ -1532,13 +1528,11 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
     const auto saved=flow.frame==224 ? 192u : 96u;
     const auto handle_at=flow.fixed ? 144u : 340u;
     const auto palette_at=flow.fixed ? 146u : 337u;
-    const auto slot=[&] {return std::int16_t(ld16(r[flow.data_reg].w[0]+handle_at));};
     const auto select_texture=[&](int index) {
         r[5].sd[0]=index;
         return detail::field_texture(c,r[5].w[0]);
     };
-    const auto table=[&] {return select_texture(slot());};
-    const auto surface=[&] {return detail::field_surface(slot());};
+    const auto invoke=[&](unsigned target,unsigned resume) {return detail::invoke(c,target,resume,depth);};
     if(pc==flow.entry) {
         set32(r[29],r[29].w[0]-flow.frame);
         const auto sp=r[29].w[0];
@@ -1556,36 +1550,15 @@ inline void render_field_direct(Cpu &c,unsigned pc,unsigned depth,FieldDirect fl
         st32(sp+4,unsigned(edge));
         c.budget-=10;goto material;
     }
-    if(pc==flow.clut)goto texture;
-    if(pc==flow.untextured)goto palette;
+    if(pc==flow.clut || pc==flow.upload)goto material;
     if(pc==flow.palette)goto submit;
     if(pc==flow.flush)goto submit;
     if(pc==flow.finish)goto finish;
     if(pc==flow.restore)goto restore;
     bad_entry(c,pc);return;
 material:
-    if(surface())goto submit;
-    if(ld16(table()+16)>=2) {
-        r[4].d[0]=r[flow.display_reg].d[0];
-        r[5].sd[0]=std::int8_t(ld8(r[flow.data_reg].w[0]+palette_at));
-        if(!detail::invoke(c,0x10e194,flow.clut,depth))return;
-    }
-texture: {
-        if(surface())goto submit;
-        const auto resource=table();
-        if(!at1_texture_manager::image_ready(resource)) {
-            r[4].d[0]=r[flow.display_reg].d[0];
-            if(!detail::invoke(c,0x10cbd4,flow.untextured,depth))return;
-        }
-    }
-palette: {
-        if(surface())goto submit;
-        const auto resource=table();
-        if(ld16(resource+16) && (!at1_texture_manager::palette_ready(resource) || ld16(resource+304)!=ld16(resource+306))) {
-            r[4].d[0]=r[flow.display_reg].d[0];
-            if(!detail::invoke(c,0x10cd80,flow.palette,depth))return;
-        }
-    }
+    if(!at1_qmap_material::prepare_texture(c,pc,flow,flow.display_reg,flow.data_reg,
+            handle_at,palette_at,select_texture,invoke))return;
 submit: {
         const auto sp=r[29].w[0],record=r[flow.data_reg].w[0],context=ld32(sp);
         const auto *camera=field_camera::resolve_lease(context);
@@ -1606,7 +1579,7 @@ submit: {
         if(!placement)throw std::runtime_error("Invalid environment placement resource");
         detail::refresh_field_placement(*placement,lifetime,record,context,flow.fixed,
             static_cast<scene_source::PanoramaEdge>(ld32(sp+4)),**camera);
-        if(!detail::field_surface(placement->slot))
+        if(!at1_qmap_material::is_surface(placement->slot))
             (void)select_texture(placement->slot); // Preserve the guest result of the descriptor multiply.
         const auto consumer=at1_geometry::world_placement_submit.load(std::memory_order_acquire);
         if(!consumer || !consumer(c,r[flow.display_reg].w[0],placement->source,*camera,detail::field_placement_batch))
