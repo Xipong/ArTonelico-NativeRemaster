@@ -781,7 +781,8 @@ void scene_world_draw(SceneWorldDraw &&draw) {
         (object.source.kind==scene_source::qmap_rectangle || object.source.kind==scene_source::qmap_quad);
     // Mesh equivalence does not certify the author's projection route.
     // Model and floor programs disable authored atlas and opacity charts.
-    const bool authored_chart=!object.program && !object.floor_plane_count;
+    const bool authored_chart=!object.program && !object.floor_plane_count &&
+        object.uv_transform==std::array{1.f,1.f,0.f,0.f};
     // Material geometry reads topology, UV and position rows, never the
     // independently selected skin prefix. Preserve the canonical mesh proof
     // instead of rebuilding these operands for equivalent lazy snapshots.
@@ -848,12 +849,8 @@ void scene_world_draw(SceneWorldDraw &&draw) {
             words[raster_word::chart+2]=surface.logical_w;words[raster_word::chart+3]=surface.logical_h;
             words[raster_word::chart+4]=surface_projection;words[raster_word::chart+5]=surface.color_format;
             words[raster_word::mip_policy]=0; // Rendered surfaces own level zero.
-        } else if(object.atlas_cell && !draw.mip_policy) {
-            const auto &cell=*object.atlas_cell;
-            std::uint32_t bounds{};
-            // Only the author-certified U cell is bounded; V keeps its sampler.
-            if(native_sprite_sampling::atlas_u_bounds(words.data(),{cell[0],cell[1],cell[2],cell[3]},bounds))
-                native_sprite_sampling::apply_atlas_u(words.data(),bounds);
+        } else if(object.atlas_cell && authored_chart && scene_indexed_psm(words[14])) {
+            native_sprite_sampling::apply_atlas_cell(words.data(),*object.atlas_cell);
         }
         if (!surface && object.geometry->topology==scene_source::WorldTopology::rectangle && (setup[0]&(2u|16u))==(2u|16u)) {
             const auto &a=object.geometry->vertex(0).uv,&b=object.geometry->vertex(1).uv;
@@ -893,6 +890,13 @@ void scene_world_draw(SceneWorldDraw &&draw) {
             if (native_sprite_sampling::atlas_opacity_taps(words.data(),uv,taps)) atlas_taps=taps;
         }
         const auto raster=pc_material::decode(words.data());
+        // F_FIELD_CUTOUT uses a native flag above the 16 authored bits.
+        // Only linear indexed field art with ordinary source-over may
+        // discard hidden RGB. Never change additive effects or depth gates.
+        if((qmap || object.atlas_cell) && authored_chart && draw.native_image && !surface &&
+           !draw.replacement && !draw.mip_policy && scene_indexed_psm(words[14]) &&
+           (words[0]&(16384u|1024u))==16384u && qmap_alpha_support::zero_opacity_is_inert(raster))
+            words[0]|=65536u;
         std::optional<qmap_alpha_support::Chart> qmap_chart;
         const auto &mesh_shape=*object.geometry;
         const bool billboard_chart=(mesh_shape.topology==scene_source::WorldTopology::rectangle && mesh_shape.count==2) ||
