@@ -413,7 +413,7 @@ int seal_run() {
     bool allocation_refused=false;
     try { seal_solid(0,0,width,height,0,red,true); }
     catch (const std::runtime_error &e) {
-        if (std::string_view(e.what()).find("native target allocation")==std::string_view::npos) throw;
+        if (std::string_view(e.what())!="Cannot allocate native chart color") throw;
         reset_batch(); // discard the failed producer handoff before the next witness
         allocation_refused=true;
     }
