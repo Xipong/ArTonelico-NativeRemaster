@@ -396,7 +396,7 @@ unsafe fn set_pipeline(
         render_error(device, encoder, "Pipeline belongs to another device");
         return;
     }
-    if pipeline.color_formats != state.color_formats[..state.color_count]
+    if pipeline.color_formats.as_slice() != &state.color_formats[..state.color_count]
         || pipeline.depth_format != state.depth_format
     {
         render_error(

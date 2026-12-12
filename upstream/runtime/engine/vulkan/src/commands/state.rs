@@ -26,12 +26,13 @@ impl MaterialChanges {
         changes.set(Self::DEPTH_TEST, old.is_none_or(|state| state.depth_test != material.depth_test));
         changes.set(Self::DEPTH_WRITE, old.is_none_or(|state| state.depth_write != material.depth_write));
         changes.set(Self::DEPTH_COMPARE, old.is_none_or(|state| state.depth_compare != material.depth_compare));
-        if next.device.dynamic_color.is_some() && !material.blend_enable.is_empty() {
+        if next.device.dynamic_color.is_some() && !next.color_formats.is_empty() {
+            // A depth-only draw did not establish either dynamic color lane.
+            let old = previous.filter(|pipeline| !pipeline.color_formats.is_empty()).and(old);
             changes.set(Self::BLEND_ENABLE, old.is_none_or(|state| state.blend_enable != material.blend_enable));
             changes.set(Self::WRITE_MASKS, old.is_none_or(|state| state.write_masks != material.write_masks));
             changes.set(Self::BLEND_EQUATIONS, old.is_none_or(|state|
-                state.blend_equations.len() != material.blend_equations.len()
-                || state.blend_equations.iter().zip(&material.blend_equations).any(|(a, b)|
+                state.blend_equations.iter().zip(&material.blend_equations).any(|(a, b)|
                     a.src_color_blend_factor != b.src_color_blend_factor
                     || a.dst_color_blend_factor != b.dst_color_blend_factor
                     || a.color_blend_op != b.color_blend_op

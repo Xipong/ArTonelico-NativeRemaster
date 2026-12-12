@@ -210,7 +210,7 @@ pub(crate) struct ComputePipeline {
     pub buffer_only: bool,
 }
 pub(crate) struct RenderProgram {
-    _binaries: Vec<Arc<ShaderBinary>>,
+    _binaries: (Arc<ShaderBinary>, Option<Arc<ShaderBinary>>),
     _libraries: Option<[Arc<StageLibrary>; 2]>,
     pub profile_label: Option<Arc<str>>,
     pub color_inputs: &'static [(BindingSlot, vk::Format)],
@@ -219,49 +219,35 @@ pub(crate) struct RenderProgram {
     pub layout: Arc<PipelineLayout>,
     pub used_sets: u64,
     pub used_vertex_slots: u32,
-    pub color_formats: Vec<vk::Format>,
+    pub color_formats: smallvec::SmallVec<[vk::Format; COLOR_PLANES]>,
     pub depth_format: Option<vk::Format>,
 }
 
-#[derive(Clone)]
+#[derive(Default)]
 pub(crate) struct RasterState {
     pub parameters: [u32; AT1_VK_RASTER_PARAMETER_WORDS as usize],
     pub depth_test: bool,
     pub depth_write: bool,
     pub depth_compare: vk::CompareOp,
-    pub blend_enable: Vec<vk::Bool32>,
-    pub blend_equations: Vec<vk::ColorBlendEquationEXT>,
-    pub write_masks: Vec<vk::ColorComponentFlags>,
+    pub blend_enable: [vk::Bool32; COLOR_PLANES],
+    pub blend_equations: [vk::ColorBlendEquationEXT; COLOR_PLANES],
+    pub write_masks: [vk::ColorComponentFlags; COLOR_PLANES],
 }
 impl RasterState {
-    fn new(
-        colors: &[vk::PipelineColorBlendAttachmentState],
-        depth: &vk::PipelineDepthStencilStateCreateInfo,
-    ) -> Self {
-        let mut parameters = [0; AT1_VK_RASTER_PARAMETER_WORDS as usize];
-        parameters[15] = 4; // Generic authored vertex path; every material sets its own value.
-        // Input-attachment passes use a second color target. Clear that lane
-        // for single-target draws so prior feedback state cannot specialize
-        // an otherwise identical fragment program in software drivers.
-        let unused = vk::PipelineColorBlendAttachmentState::default();
-        let attachments = || colors.iter().chain((colors.len() == 1).then_some(&unused));
-        Self {
-            parameters,
-            depth_test: depth.depth_test_enable != 0,
-            depth_write: depth.depth_write_enable != 0,
-            depth_compare: depth.depth_compare_op,
-            blend_enable: attachments().map(|c| c.blend_enable).collect(),
-            blend_equations: attachments()
-                .map(|c| vk::ColorBlendEquationEXT {
-                    src_color_blend_factor: c.src_color_blend_factor,
-                    dst_color_blend_factor: c.dst_color_blend_factor,
-                    color_blend_op: c.color_blend_op,
-                    src_alpha_blend_factor: c.src_alpha_blend_factor,
-                    dst_alpha_blend_factor: c.dst_alpha_blend_factor,
-                    alpha_blend_op: c.alpha_blend_op,
-                })
-                .collect(),
-            write_masks: attachments().map(|c| c.color_write_mask).collect(),
+    // A one-color draw resets the unused input-attachment lane as well. A
+    // depth-only program never emits color state, even when both lanes are zero.
+    fn set_colors(&mut self, colors: impl Iterator<Item = vk::PipelineColorBlendAttachmentState>) {
+        for (index, c) in colors.enumerate() {
+            self.blend_enable[index] = c.blend_enable;
+            self.write_masks[index] = c.color_write_mask;
+            self.blend_equations[index] = vk::ColorBlendEquationEXT {
+                src_color_blend_factor: c.src_color_blend_factor,
+                dst_color_blend_factor: c.dst_color_blend_factor,
+                color_blend_op: c.color_blend_op,
+                src_alpha_blend_factor: c.src_alpha_blend_factor,
+                dst_alpha_blend_factor: c.dst_alpha_blend_factor,
+                alpha_blend_op: c.alpha_blend_op,
+            };
         }
     }
 }
@@ -996,7 +982,8 @@ unsafe fn create_render_pipeline(
                 .line_width(1.0);
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-            let (mut color_formats, mut blend_attachments) = (Vec::new(), Vec::new());
+            let mut color_formats = smallvec::SmallVec::<[_; COLOR_PLANES]>::new();
+            let mut blend_attachments = smallvec::SmallVec::<[_; COLOR_PLANES]>::new();
             if let Some((f, _, _)) = fragment {
                 if f.targetCount > COLOR_PLANES {
                     return Err("color attachment count exceeds device limit".into());
@@ -1080,7 +1067,7 @@ unsafe fn create_render_pipeline(
                         depth.stencilWriteMask,
                     ));
             }
-            let mut dynamic_states = vec![
+            let mut dynamic_states: smallvec::SmallVec<[_; 16]> = smallvec::smallvec![
                 vk::DynamicState::VIEWPORT,
                 vk::DynamicState::SCISSOR,
                 vk::DynamicState::BLEND_CONSTANTS,
@@ -1097,14 +1084,22 @@ unsafe fn create_render_pipeline(
                     vk::DynamicState::DEPTH_WRITE_ENABLE,
                     vk::DynamicState::DEPTH_COMPARE_OP,
                 ]);
+                let mut state = RasterState {
+                    depth_test: depth_state.depth_test_enable != 0,
+                    depth_write: depth_state.depth_write_enable != 0,
+                    depth_compare: depth_state.depth_compare_op,
+                    ..Default::default()
+                };
+                state.parameters[15] = 4; // Generic authored vertex path.
                 if !blend_attachments.is_empty() && device.dynamic_color.is_some() {
+                    state.set_colors(blend_attachments.iter().copied());
                     dynamic_states.extend([
                         vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
                         vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
                         vk::DynamicState::COLOR_WRITE_MASK_EXT,
                     ]);
                 }
-                Some(RasterState::new(&blend_attachments, &depth_state))
+                Some(state)
             } else {
                 None
             };
@@ -1231,7 +1226,7 @@ unsafe fn create_render_pipeline(
             Ok(Arc::new(RenderPipeline {
                 raster: raster_state,
                 program: Arc::new(RenderProgram {
-                    _binaries: std::iter::once(native_vertex.clone()).chain(native_fragment.clone()).collect(),
+                    _binaries: (native_vertex.clone(), native_fragment.clone()),
                     _libraries: libraries,
                     profile_label: device.pass_timing.is_some().then(|| {
                         let label = label_view(desc.label).filter(|s| !s.is_empty());
@@ -1275,27 +1270,21 @@ pub unsafe extern "C" fn at1VkCreateRasterMaterial(
         &program.device,
         (|| {
             let desc = descriptor.as_ref().ok_or("null raster material state")?;
-            let mut state = program
-                .raster
-                .clone()
-                .ok_or("material requires a native raster program")?;
+            if program.raster.is_none() {
+                return Err("material requires a native raster program".into());
+            }
             if desc.colorCount != program.color_formats.len() {
                 return Err("material attachment signature differs from its program".into());
             }
-            state.parameters = desc.parameters;
-            state.depth_test = desc.depthTestEnabled != 0;
-            state.depth_write = desc.depthWriteEnabled != 0;
-            state.depth_compare = convert::compare(desc.depthCompare);
+            let mut state = RasterState {
+                parameters: desc.parameters,
+                depth_test: desc.depthTestEnabled != 0,
+                depth_write: desc.depthWriteEnabled != 0,
+                depth_compare: convert::compare(desc.depthCompare),
+                ..Default::default()
+            };
             if program.device.dynamic_color.is_some() {
-                let colors: Vec<_> = slice(desc.colors, desc.colorCount)
-                    .iter()
-                    .map(convert::color_blend)
-                    .collect();
-                let color =
-                    RasterState::new(&colors, &vk::PipelineDepthStencilStateCreateInfo::default());
-                state.blend_enable = color.blend_enable;
-                state.blend_equations = color.blend_equations;
-                state.write_masks = color.write_masks;
+                state.set_colors(slice(desc.colors, desc.colorCount).iter().map(convert::color_blend));
             }
             program
                 .device
