@@ -59,7 +59,13 @@ int main(int argc, char **argv) try {
         std::array<std::uint32_t,8> header{};
         read(input,header.data(),header.size());
         const auto [setup_words,arena_words,format,width,height,texture_words,pixels,workgroups]=header;
-        require(setup_words>=44 && arena_words>0 && format>=1 && format<=5,"invalid texture fixture descriptor");
+        // The style shader reads one (filter, u, v) triple per invocation
+        // immediately after the raster record. BC reads only the record.
+        const bool style=entry=="style_probe";
+        const auto expected_words=44ull+(style ? 3ull*pixels : 0);
+        require(setup_words==expected_words && (!style || workgroups==pixels),
+                "unexpected raster record or texture probe count");
+        require(arena_words>0 && format>=1 && format<=5,"invalid texture fixture descriptor");
         std::vector<std::uint32_t> setup(setup_words),arena(arena_words),image(texture_words);
         read(input,setup.data(),setup.size());
         read(input,arena.data(),arena.size());
