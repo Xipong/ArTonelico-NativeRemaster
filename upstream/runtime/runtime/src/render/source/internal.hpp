@@ -57,7 +57,6 @@ void consume_authored_scene(const queue::Header &);
 Delivery consume_world_geometry(const queue::Header &, SourceDeadline);
 void consume_screen_primitive(const queue::Header &);
 void consume_native_ui(const queue::Header &);
-bool render_dialogue(at1::dialogue_scene::Edge, const at1::dialogue_scene::Ticket &, bool);
 
 bool valid_screen(const screen_source::Draw &);
 bool valid_screen_run(const screen_source::TriangleRun &);

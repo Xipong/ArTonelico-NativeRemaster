@@ -212,8 +212,8 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             break;
         }
         case queue::kNativeDialogue:
-            render_dialogue(static_cast<at1::dialogue_scene::Edge>(h.arg1),
-                            queue::render().front_operand<at1::dialogue_scene::Ticket>(),h.arg0!=0);
+            gpu::dialogue_scope(static_cast<at1::dialogue_scene::Edge>(h.arg1),
+                                queue::render().front_operand<at1::dialogue_scene::Ticket>());
             break;
         case queue::kNativeUi:
             consume_native_ui(h);

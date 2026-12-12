@@ -83,14 +83,6 @@ void render_native_ui(const at1::native_ui::Canvas &canvas) {
         throw std::runtime_error("owned native canvas draw refused");
     }
 }
-bool render_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket,
-                     bool blocked) {
-    if (blocked) {
-        gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,ticket);
-        return false;
-    }
-    return gpu::dialogue_scope(edge,ticket);
-}
 bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     if (!queue::producing()) return false;
     // A begin that was admitted must have its exact finish/cancel delivered.

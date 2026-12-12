@@ -554,7 +554,9 @@ void queued_capture() {
         read(0,0,1);
         read(1,0,1); // same producer position; no join
         queue::render().hold();
-        queue::render().post({queue::kNativeDialogue,0,0}); // an unpublished marker still orders the next read
+        // An unpublished dialogue cancellation still orders the next read.
+        queue::render().prepare_operand<at1::dialogue_scene::Ticket>().serial=1;
+        queue::render().post({queue::kNativeDialogue,0,unsigned(at1::dialogue_scene::Edge::cancel)});
         read(2,0,2);
         read(3,0,2);
         authored_scene::invalidate_layout();

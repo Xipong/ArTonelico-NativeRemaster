@@ -545,11 +545,6 @@ struct WithMaterial {
     Values values;
     bool applied{};
 };
-// Every marker owns its actual typed cell. The authored-effect receipt
-// keeps its small optional variant because its completion guard has no
-// default constructor; ordinary draws no longer reserve that variant.
-using AuthoredOperand=std::variant<std::monostate,authored_scene::Marker>;
-
 // A scalar setter owns no resource. Until its FIFO slot is published the
 // author may complete that very operand with the next material or primitive.
 std::uint64_t pending_material_receipt;
@@ -1120,9 +1115,9 @@ void consume_world_retire(const queue::Header &h) {
 }
 
 void consume_authored_scene(const queue::Header &h) {
-    auto &slot=queue::render().front_operand<AuthoredOperand>();
+    auto &slot=queue::render().front_operand<authored_scene::Marker>();
     const auto stamp=!h.arg0 ? authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
-    const auto &request=*std::get<authored_scene::Marker>(slot).request;
+    const auto &request=*slot.request;
     authored_scene::receive(slot,stamp,[&](auto group,auto scene,auto serial,auto target) {
         if(!request.world || request.world!=graphics_world_epoch())return false;
         for(unsigned context=0;context<2;++context)if(request.display_contexts&(1u<<context)) {
@@ -1146,7 +1141,7 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
     const Target target{turn.resources->colors[turn.draw_bank].value,turn.resources->depth.value};
     if(!target)return {};
     finish_field_placements();
-    return publish<AuthoredOperand>(queue::render(),stamp,std::move(group),target,
+    return publish(queue::render(),stamp,std::move(group),target,
         +[](const Receipt &receipt,bool complete) {
             // Only the EE owns these entries until flush. A suspend, earlier
             // publication, outside draw or target switch keeps the source order.

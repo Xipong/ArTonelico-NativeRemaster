@@ -12,7 +12,6 @@ namespace effect = at1::effect_author;
 using transport::Delivery;
 using transport::Stamp;
 namespace live = ps2::renderer::authored_scene;
-using Payload = std::variant<std::monostate, live::Marker>;
 
 effect::Group group(unsigned id) {
     effect::Group value;
@@ -67,7 +66,7 @@ void bus_order() {
             receive(bus::kWorldScene, i);
             render.pop();
             receive(bus::kAuthoredScene, 0);
-            auto &payload = render.front_operand<Payload>();
+            auto &payload = render.front_operand<live::Marker>();
             const auto result = live::receive(payload, current,
                 [&](std::shared_ptr<const effect::Group> work, auto scene, auto, auto) {
                     assert(scene == current.scene && i != count / 2);
@@ -87,7 +86,7 @@ void bus_order() {
         render.hold();
         bus::render().post({bus::kWorldScene, i, 0});
         auto packet = group(i);
-        while (!live::publish<Payload>(render, source, std::move(packet)))
+        while (!live::publish(render, source, std::move(packet)))
             std::this_thread::yield();
         if (i == count / 2) ++source.scene;
         bus::render().post_boundary({bus::kPresent, i, 0});
@@ -124,11 +123,11 @@ void cutover_admission() {
     const auto stamp=live::source_stamp(551);
     bus::role()=bus::Role::Render;
     auto refused=group(9);
-    assert(!live::publish<Payload>(render,stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
+    assert(!live::publish(render,stamp,std::move(refused)) && !refused.passes.empty() && render.empty());
     bus::role()=bus::Role::Emulation;
     auto without_passes=group(0);
     without_passes.passes.clear();
-    assert(!live::publish<Payload>(render,stamp,std::move(without_passes)));
+    assert(!live::publish(render,stamp,std::move(without_passes)));
     assert(!without_passes.images.empty());
 
     // Independent guest work can cross the publication frontier with a fully
@@ -138,7 +137,7 @@ void cutover_admission() {
     for(unsigned i=1;i<=receipts.size();++i) {
         auto value=group(i);
         if(i==1)source_allocation=value.passes.data();
-        receipts[i-1]=live::publish<Payload>(render,stamp,std::move(value),{40+i,60+i});
+        receipts[i-1]=live::publish(render,stamp,std::move(value),{40+i,60+i});
         assert(receipts[i-1]);
     }
     std::shared_ptr<const effect::Group> retained;
@@ -147,7 +146,7 @@ void cutover_admission() {
         bus::Header h;
         for(unsigned i=1;i<=receipts.size();++i) {
             assert(render.peek(h) && h.type==bus::kAuthoredScene);
-            auto &slot=render.front_operand<Payload>();
+            auto &slot=render.front_operand<live::Marker>();
             try {
                 const auto result=live::receive(slot,i==3 ? Stamp{} : stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial,live::Target destination) {
                     assert((destination==live::Target{40+i,60+i}));
@@ -164,7 +163,7 @@ void cutover_admission() {
             } catch(const std::runtime_error &error) {
                 assert(i==4 && std::string_view(error.what())=="controlled renderer admission failure");
             }
-            assert(std::holds_alternative<std::monostate>(slot));
+            assert(!slot.request);
             render.pop();
         }
     });
@@ -198,7 +197,7 @@ void cutover_after_saturated_prefix() {
     // A stopped renderer leaves the admission decision pending. The EE can
     // publish both forms and dispatch the next source writer immediately.
     auto work=group(12);
-    auto receipt=live::publish<Payload>(render,stamp,std::move(work));
+    auto receipt=live::publish(render,stamp,std::move(work));
     assert(receipt);
     bus::role()=bus::Role::Render;
     bus::Header h;
@@ -207,7 +206,7 @@ void cutover_after_saturated_prefix() {
         render.pop();
     }
     assert(render.peek(h) && h.type==bus::kAuthoredScene);
-    auto &slot=render.front_operand<Payload>();
+    auto &slot=render.front_operand<live::Marker>();
     assert(live::receive(slot,stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial,live::Target) {
         assert(scene==stamp.scene && serial==receipt->serial);
         check(*group,12);
@@ -222,7 +221,7 @@ void cutover_after_saturated_prefix() {
     bounded.post({bus::kWorldScene,0,0});
     bounded.post({bus::kWorldScene,1,0});
     auto refused=group(13);
-    assert(!live::publish<Payload>(bounded,stamp,std::move(refused)));
+    assert(!live::publish(bounded,stamp,std::move(refused)));
     check(refused,13);
     for(unsigned i=0;i<2;++i) {
         assert(bounded.peek(h) && h.type==bus::kWorldScene && h.arg0==i);
@@ -234,7 +233,7 @@ void cutover_after_saturated_prefix() {
     {
         bus::Ring retired;
         retired.start(2);
-        abandoned=live::publish<Payload>(retired,stamp,std::move(refused));
+        abandoned=live::publish(retired,stamp,std::move(refused));
         assert(abandoned);
     }
     try { (void)abandoned->accepted(); assert(false); }

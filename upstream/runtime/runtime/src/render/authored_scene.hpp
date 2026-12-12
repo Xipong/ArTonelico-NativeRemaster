@@ -3,7 +3,6 @@
 #include "queue.hpp"
 #include "at1_authored_effect_ingress.hpp"
 #include <functional>
-#include <variant>
 #include "ps2/at1_hitch_history.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../../engine/include/at1/scene_transport.hpp"
@@ -41,7 +40,7 @@ struct Marker {
         }
         return false;
     }
-    explicit Marker(std::shared_ptr<Request> value) noexcept:request(std::move(value)) {}
+    Marker()=default;
     Marker(Marker &&) noexcept=default;
     ~Marker() {
         if(request) {
@@ -55,16 +54,15 @@ struct Marker {
 
 // The FIFO and the active guest continuation each own their side of a
 // single receipt. A discarded continuation cannot acknowledge a later one.
-template<class Payload>
-std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1::effect_author::Group &&group,Target target={},Receipt::Close close={},std::uint64_t world=0) {
+inline std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1::effect_author::Group &&group,Target target={},Receipt::Close close={},std::uint64_t world=0) {
     if(!stamp || group.passes.empty() || queue::role()!=queue::Role::Emulation || !ring.active())return {};
     const hitch_history::Scope admission(hitch_history::enabled() ? "hse-admission-turn" : nullptr,"ee",
         stamp.scene,stamp.layout,group.passes.size());
     try {
-        auto &slot=ring.prepare_operand<Payload>();
+        auto &slot=ring.prepare_operand<Marker>();
         auto request=std::make_shared<Request>(stamp,ring.producer_position()+1,target);
         if(!Marker::reserve())return {};
-        slot.template emplace<Marker>(request);
+        slot.request=request;
         request->group=std::move(group);
         // The graph already owns its payload. Ordinary FIFO pressure cannot
         // select the fallback writer before the renderer examines the graph.
@@ -75,7 +73,7 @@ std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1:
         if(close)request->held=ring.try_hold_owned(message);
         if(close ? !request->held.sequence : !ring.try_post(message,queue::Ring::Admission::owned)) {
             group=std::move(request->group);
-            slot.template emplace<std::monostate>();
+            Marker rejected(std::move(slot));
             return {};
         }
         if(!close)ring.flush();
@@ -84,10 +82,9 @@ std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1:
 }
 std::shared_ptr<Receipt> publish_for_cutover(transport::Stamp stamp,::at1::effect_author::Group &&group);
 
-template<class Payload,class Stage>
-transport::Delivery receive(Payload &slot,transport::Stamp current,Stage &&stage) {
-    auto marker=std::move(std::get<Marker>(slot));
-    slot.template emplace<std::monostate>();
+template<class Stage>
+transport::Delivery receive(Marker &slot,transport::Stamp current,Stage &&stage) {
+    auto marker=std::move(slot);
     const auto &request=marker.request;
     const transport::Stamp stamp{request->scene,request->layout};
     const bool trace=hitch_history::enabled();
