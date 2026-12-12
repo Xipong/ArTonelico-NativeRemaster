@@ -83,8 +83,10 @@ bool ee_takes_interrupt() {
 
 int main() {
     iop::reset();
-    hw::reset();
-    hw::dmac_set_mask(5, true);                                               // EnableDmac(DMAC_SIF0), as sceSifInitCmd does
+    // Only the SIF0 interrupt belongs to this test. A full hardware reset
+    // creates a display device and makes DMA coverage depend on Vulkan.
+    check(hw::dmac_set_mask(5, true), "SIF0 delivery starts disabled");
+    check(!ee_takes_interrupt(), "SIF0 channel starts clear");
     ee_init_cmd();
     const int id = iop::load_module_buffer(module(), "driver.irx", "");
     check(id > 0, "synthetic IOP module loads");
