@@ -54,11 +54,11 @@ int main(int argc,char **argv) {
         textures[t].palette_format=2;textures[t].texa=0x8010;
     }
     std::vector<std::shared_ptr<const image::Palette>> palettes;
-    std::bitset<512> valid;
+    std::bitset<256> valid;
     if(sparse)for(unsigned i=0;i<256;i+=16)valid.set(i);
     else valid.set();
     for(unsigned p=0;p<4096;++p) {
-        std::array<std::uint32_t,512> entries{};
+        std::array<std::uint32_t,256> entries{};
         for(unsigned i=0;i<entries.size();++i)entries[i]=(i*0x8111u+p)&65535u;
         palettes.push_back(registry.intern_palette(entries,valid));
     }

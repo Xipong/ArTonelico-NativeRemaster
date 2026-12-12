@@ -655,7 +655,7 @@ void invalid_case() {
     const auto &image=proof::published[0],&palette=proof::published[1];
     const auto pixels=owner.upload({image.id.object},{image.width,image.height,image.format},image.pixels);
     const auto colors=owner.upload({palette.id.object,1},{palette.width,palette.height,palette.format},palette.pixels);
-    const auto selected=owner.load_palette({},*colors,{0,palette.width,0,0,images::PaletteOrder::linear});
+    const auto selected=owner.load_palette(*colors,{{},0,palette.width,0,0,images::PaletteOrder::linear});
     check(selected && !images::decode(*pixels,selected.get(),0x8000000080ull,false,image.width,image.height,palette.format),
           "partial source palette invented colors absent from the source author");
 }

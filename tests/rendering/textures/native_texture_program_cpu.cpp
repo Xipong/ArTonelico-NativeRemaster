@@ -52,11 +52,11 @@ static std::vector<std::uint8_t> packed(unsigned format,unsigned width,unsigned 
 }
 
 static std::shared_ptr<const image::Palette> palette(image::Registry &registry,unsigned salt,unsigned format) {
-    std::array<std::uint32_t,512> entries{};
+    std::array<std::uint32_t,256> entries{};
     for(unsigned i=0;i<entries.size();++i)
         entries[i]=format==2 || format==0x0a ? (i*0x8111u+salt)&65535u :
             ((i*13u+salt)&255u)<<24|((i*0x10203u+salt)&0xffffffu);
-    std::bitset<512> valid;valid.set();
+    std::bitset<256> valid;valid.set();
     return registry.intern_palette(entries,valid);
 }
 
@@ -74,10 +74,9 @@ static void formats() {
             for(unsigned clut:{0u,1u,2u,0x0au})for(unsigned texa:{0u,128u|(255u<<8),255u|(1u<<8)})
                 for(bool aem:{false,true}) {
                     const auto colors=palette(registry,clut+texa,clut);
-                    const unsigned first=image::bits_per_sample(format)==4 ? 496 : 256;
-                    const auto map=program::mapping(colors.get(),clut,first,texa,aem);
+                    const auto map=program::mapping(colors.get(),clut,texa,aem);
                     const auto expected=image::decode(*input,colors.get(),
-                        std::uint64_t(texa&255u)|(std::uint64_t(texa>>8)<<32),aem,width,height,clut,first);
+                        std::uint64_t(texa&255u)|(std::uint64_t(texa>>8)<<32),aem,width,height,clut);
                     require(bool(expected),"reference source is covered");
                     const auto summary=pixels->classify(map);
                     bool binary=false;
@@ -144,16 +143,16 @@ static void atlas() {
     constexpr unsigned width=17,height=13;
     const auto source=registry.upload({1},{width,height,0x13},packed(0x13,width,height));
     const auto pixels=cache.acquire(*source,width-2,height-1);
-    std::array<std::uint32_t,512> colors{};
+    std::array<std::uint32_t,256> colors{};
     for(unsigned i=0;i<colors.size();++i)colors[i]=(i%7 ? 128u : 0u)<<24|i;
-    std::bitset<512> valid;valid.set();
+    std::bitset<256> valid;valid.set();
     std::vector<hw::AtlasOpacity> retained;
     for(unsigned revision=0;revision<4;++revision) {
         // First three publications alter only RGB. The last changes coverage.
         for(auto &color:colors)color^=0x40;
         if(revision==3)colors[0]|=0x80000000u;
         const auto clut=registry.intern_palette(colors,valid);
-        const auto mapping=program::mapping(clut.get(),0,0,0,false);
+        const auto mapping=program::mapping(clut.get(),0,0,false);
         const auto decoded=image::decode(*source,clut.get(),0,false,width-2,height-1);
         hw::AtlasOpacity oracle,candidate;
         const auto alpha=oracle.analyze(*decoded,width-2,height-1);
@@ -185,8 +184,8 @@ static void lifetime() {
     std::weak_ptr<const image::Image> publication=input;
     auto first=cache.acquire(*input,15,7);
     auto colors=palette(registry,0,2);
-    const auto mapping=program::mapping(colors.get(),2,0,0x8010,false);
-    const auto expected=image::decode(*input,colors.get(),0x8000000010ull,false,15,7,2,0);
+    const auto mapping=program::mapping(colors.get(),2,0x8010,false);
+    const auto expected=image::decode(*input,colors.get(),0x8000000010ull,false,15,7,2);
     registry.clear();input.reset();colors.reset();
     require(publication.expired(),"cached texel program retains a retired logical publication");
     require(first->expand(mapping,15,7)==*expected,"retirement destroyed immutable program input");
@@ -199,34 +198,26 @@ static void lifetime() {
     cache.clear();
     require(first->expand(mapping,15,7)==*expected,"reset invalidated a retained render input");
 
-    // Sparse palettes reject only referenced indices, while an out-of-range
-    // bank stays invalid even when the visible pixels use its first entry.
+    // Sparse palettes reject only referenced indices.
     const std::array<std::uint8_t,4> zero{};
     const auto sparse=registry.upload({2},{2,2,0x13},zero);
     const auto p=cache.acquire(*sparse,2,2);
-    std::array<std::uint32_t,512> entries{};entries[0]=0x80112233;
-    std::bitset<512> valid;valid.set(0);
+    std::array<std::uint32_t,256> entries{};entries[0]=0x80112233;
+    std::bitset<256> valid;valid.set(0);
     const auto partial=registry.intern_palette(entries,valid);
-    require(p->classify(program::mapping(partial.get(),0,0,0,false)).alpha==
+    require(p->classify(program::mapping(partial.get(),0,0,false)).alpha==
         hw::pc_material::AlphaRange::constant(128),"unused missing colors rejected a valid crop");
-    for(unsigned offset:{1u,511u}) {
-        bool rejected=false;
-        try {p->classify(program::mapping(partial.get(),0,offset,0,false));}
-        catch(const std::runtime_error &) {rejected=true;}
-        require(rejected,"missing color or incomplete bank was admitted");
-    }
-
     // Omitting one entry at any bit position must affect only images that
-    // actually reference it. Use the second 256-color bank and every bit.
+    // actually reference it.
     std::array<std::uint8_t,256> indices{};
     for(unsigned i=0;i<indices.size();++i)indices[i]=std::uint8_t(i);
     const auto full=cache.acquire(*registry.upload({3},{16,16,0x13},indices),16,16);
     entries.fill(0x80112233u);
     valid.set();
     for(unsigned hole=0;hole<indices.size();++hole) {
-        valid.reset(256+hole);
+        valid.reset(hole);
         const auto palette=registry.intern_palette(entries,valid);
-        const auto map=program::mapping(palette.get(),0,256,0,false);
+        const auto map=program::mapping(palette.get(),0,0,false);
         bool rejected=false;
         try {full->classify(map);} catch(const std::runtime_error &) {rejected=true;}
         require(rejected,"a complete index set sampled an invalid palette entry");
@@ -237,7 +228,7 @@ static void lifetime() {
             proof.alpha==hw::pc_material::AlphaRange::constant(128),
             "an unused invalid palette entry changed color or opacity");
         indices[hole]=std::uint8_t(hole);
-        valid.set(256+hole);
+        valid.set(hole);
     }
 }
 
@@ -246,7 +237,7 @@ static void allocation_retry() {
     constexpr unsigned width=15,height=12;
     const auto source=registry.upload({1},{17,13,0x13},packed(0x13,17,13));
     const auto colors=palette(registry,0,0);
-    const auto mapping=program::mapping(colors.get(),0,0,0,false);
+    const auto mapping=program::mapping(colors.get(),0,0,false);
     const auto decoded=image::decode(*source,colors.get(),0,false,width,height);
     hw::AtlasOpacity oracle;
     const auto alpha=oracle.analyze(*decoded,width,height);
@@ -283,16 +274,15 @@ static void allocation_retry() {
 static void palette_coverage() {
     image::Registry registry;
     program::PaletteCache cache;
-    constexpr unsigned bank=63;
-    std::array<std::uint32_t,512> entries{};
-    std::bitset<512> valid;
+    std::array<std::uint32_t,256> entries{};
+    std::bitset<256> valid;
     std::array<std::uint8_t,256> indices{};
     for(unsigned i=0;i<indices.size();++i) {
         indices[i]=std::uint8_t(i);
-        entries[bank+i]=i%2 ? 0x80112233u : 0x00112233u;
-        valid.set(bank+i);
+        entries[i]=i%2 ? 0x80112233u : 0x00112233u;
+        valid.set(i);
     }
-    const auto full=cache.acquire(registry.intern_palette(entries,valid),0,bank,0,false);
+    const auto full=cache.acquire(registry.intern_palette(entries,valid),0,0,false);
     const auto classify=[&](const program::Mapping &mapping,auto samples) {
         const auto width=unsigned(samples.size());
         const auto image=registry.upload({1},{width,1,0x13},samples);
@@ -305,12 +295,13 @@ static void palette_coverage() {
         even.binary && odd.binary && even.uniform_rgb_texel==0x00112233u && odd.uniform_rgb_texel==0x80112233u,
         "shared bank replaced the crop's first alpha with another texel's alpha");
 
-    // An unaligned bank with one valid index at either side of each word boundary.
+    // One valid index at either side of each word boundary.
     constexpr std::array<std::uint8_t,8> sparse{1,63,64,127,128,191,192,255};
     valid.reset();
-    for(auto i:sparse)valid.set(bank+i);
-    entries[bank+255]=0xff445566u;
-    const auto subset=cache.acquire(registry.intern_palette(entries,valid),0,bank,0,false);
+    for(auto i:sparse)valid.set(i);
+    entries[255]=0xff445566u;
+    const auto subset=cache.acquire(registry.intern_palette(entries,valid),0,0,false);
+    require(cache.work().entries==256+sparse.size(),"counted undefined colors as resolved");
     const auto all=classify(subset,sparse);
     require(!all.binary && !all.uniform_rgb_texel && all.alpha==hw::pc_material::AlphaRange{0,255,true},
         "sparse palette dropped a referenced outlier at the end of the bank");
@@ -321,63 +312,63 @@ static void palette_coverage() {
     bool rejected=false;
     try {classify(subset,std::array<std::uint8_t,2>{1,65});}
     catch(const std::runtime_error &) {rejected=true;}
-    require(rejected,"unaligned palette admitted a missing index");
+    require(rejected,"sparse palette admitted a missing index");
 }
 
 static void palette_programs() {
     image::Registry registry;
     program::PaletteCache cache;
     auto colors=palette(registry,17,2);
-    const auto first=cache.acquire(colors,2,16,0x8010,false);
+    const auto first=cache.acquire(colors,2,0x8010,false);
     for(unsigned draw=0;draw<64;++draw) {
-        const auto repeated=cache.acquire(colors,0x0a,16,0x8010,false);
+        const auto repeated=cache.acquire(colors,0x0a,0x8010,false);
         require(repeated.palette==first.palette,"identical palette interpretation rebuilt colors per texture");
     }
     require(cache.work().entries==256 && cache.work().programs==1 && cache.work().hits==64,
         "shared palette converted entries more than once");
-    for(unsigned format:{0u,1u,2u,0x0au})for(unsigned bank:{0u,16u,256u,496u})
+    for(unsigned format:{0u,1u,2u,0x0au})
         for(unsigned texa:{0u,0x8010u,0xff80u})for(bool aem:{false,true}) {
-            const auto mapped=cache.acquire(colors,format,bank,texa,aem);
+            const auto mapped=cache.acquire(colors,format,texa,aem);
             const auto bytes=packed(0x14,17,9);
             const auto source=registry.upload({1},{17,9,0x14},bytes);
             const program::Pixels pixels(*source,15,7);
             const auto expected=image::decode(*source,colors.get(),
-                std::uint64_t(texa&255u)|(std::uint64_t(texa>>8)<<32),aem,15,7,format,bank);
+                std::uint64_t(texa&255u)|(std::uint64_t(texa>>8)<<32),aem,15,7,format);
             require(bool(expected) && pixels.expand(mapped,15,7)==*expected,
                 "shared palette changed bank, TEXA, AEM or packed source pixels");
         }
-    const auto raw=cache.acquire(colors,0,0,0,false);
-    require(cache.acquire(colors,1,0,0xffff,true).palette==raw.palette,
+    const auto raw=cache.acquire(colors,0,0,false);
+    require(cache.acquire(colors,1,0xffff,true).palette==raw.palette,
         "irrelevant raw-palette TEXA or compatible format rebuilt colors");
-    require(cache.acquire(colors,2,0,0x8010,false).palette!=cache.acquire(colors,2,0,0x8011,false).palette,
+    require(cache.acquire(colors,2,0x8010,false).palette!=cache.acquire(colors,2,0x8011,false).palette,
         "distinct CT16 alpha interpretation reused colors");
     std::weak_ptr<const image::Palette> publication=colors;
     const auto entries=colors->entries;
     const auto valid=colors->valid;
-    const auto retained=cache.acquire(colors,2,16,0x8010,false);
+    const auto retained=cache.acquire(colors,2,0x8010,false);
     colors.reset();
     require(publication.expired(),"palette program pinned a retired logical CLUT publication");
     colors=registry.intern_palette(entries,valid);
-    require(cache.acquire(colors,2,16,0x8010,false).palette==retained.palette,
+    require(cache.acquire(colors,2,0x8010,false).palette==retained.palette,
         "republished interned contents lost their converted palette program");
     cache.clear();
-    require(retained.palette->rgba[0]==program::expand16(entries[16],16,128,false),
+    require(retained.palette->rgba[0]==program::expand16(entries[0],16,128,false),
         "cache reset rewrote an already published palette mapping");
 
     image::Registry other_registry;
     auto other=palette(other_registry,33,2);
-    const auto original=cache.acquire(colors,2,0,0x8010,false);
-    const auto different=cache.acquire(other,2,0,0x8010,false);
+    const auto original=cache.acquire(colors,2,0x8010,false);
+    const auto different=cache.acquire(other,2,0x8010,false);
     require(original.palette!=different.palette && original.palette->rgba!=different.palette->rgba,
         "different immutable owners with local identity numbers aliased a palette");
     auto direct=std::make_shared<image::Palette>();
     direct->entries=entries;direct->valid=valid;
     std::weak_ptr<const image::Palette> uninterned=direct;
-    const auto direct_mapping=cache.acquire(direct,2,0,0x8010,false);
+    const auto direct_mapping=cache.acquire(direct,2,0x8010,false);
     direct.reset();
     require(uninterned.expired(),"direct caller palette gained a hidden publication owner");
     for(unsigned revision=0;revision<1024;++revision)
-        cache.acquire(palette(registry,revision,2),2,0,0x8010,false);
+        cache.acquire(palette(registry,revision,2),2,0x8010,false);
     require(cache.work().retained_bytes+sizeof(cache)<=(256u<<10),
         "palette retention exceeded its finite host byte budget");
     require(original.palette->rgba[0]==program::expand16(entries[0],16,128,false) &&
@@ -385,18 +376,18 @@ static void palette_programs() {
         "palette eviction destroyed the colors of a live material");
 
     // A failed cold conversion may not evict an admitted interpretation.
-    const auto resident=cache.acquire(colors,0,0,0,false);
+    const auto resident=cache.acquire(colors,0,0,false);
     bool threw=false;
     {
         allocation_probe::Scope probe(1);
-        try {cache.acquire(colors,2,256,0xff01,true);}
+        try {cache.acquire(colors,2,0xff01,true);}
         catch(const std::bad_alloc &) {threw=true;}
     }
     require(threw && allocation_probe::failed,"palette failure injection did not reach cold allocation");
-    require(cache.acquire(colors,0,0,0,false).palette==resident.palette,
+    require(cache.acquire(colors,0,0,false).palette==resident.palette,
         "failed palette admission replaced a resident program");
-    const auto retried=cache.acquire(colors,2,256,0xff01,true);
-    require(retried.palette->rgba[0]==program::expand16(entries[256],1,255,true),
+    const auto retried=cache.acquire(colors,2,0xff01,true);
+    require(retried.palette->rgba[0]==program::expand16(entries[0],1,255,true),
         "palette allocation retry published incomplete colors");
 }
 

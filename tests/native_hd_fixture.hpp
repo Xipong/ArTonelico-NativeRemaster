@@ -88,10 +88,10 @@ inline owned::Texture image(owned::Registry &registry,const at1::hd::Request &re
     return image(registry,request,packed(unsigned((request.tex0>>20)&63),pixels),object);
 }
 inline void palette(owned::Registry &registry,owned::Texture &texture,
-                    unsigned format,const Pixels &colors,unsigned first=0) {
-    std::array<std::uint32_t,512> entries{};std::bitset<512> valid;
-    for (unsigned i=0;i<colors.size();++i) {entries[first+i]=colors[i];valid.set(first+i);}
-    texture.palette_format=format;texture.palette_first=first;
+                    unsigned format,const Pixels &colors) {
+    std::array<std::uint32_t,256> entries{};std::bitset<256> valid;
+    for (unsigned i=0;i<colors.size();++i) {entries[i]=colors[i];valid.set(i);}
+    texture.palette_format=format;
     texture.palette=registry.intern_palette(entries,valid);
 }
 struct Source {
@@ -114,10 +114,9 @@ inline Source source(unsigned format,unsigned tw,unsigned th,std::uint64_t clamp
         auto payload=bytes(width*height*owned::bits_per_sample(cpsm)/8,17+cpsm);
         if (cpsm==2 || cpsm==10) payload[0]=payload[1]=0;
         const auto palette_source=registry.upload({object,1,0},{width,height,cpsm},payload);
-        source.texture.palette_first=count==16?(csa&15u)*16:0;
+        const auto first=count==16?(csa&15u)*16:0;
         source.texture.palette_format=cpsm;
-        source.texture.palette=registry.load_palette({},*palette_source,
-            {source.texture.palette_first,count,0,0,csm?owned::PaletteOrder::linear:
+        source.texture.palette=registry.load_palette(*palette_source,{{},first,count,0,0,csm?owned::PaletteOrder::linear:
              count==16?owned::PaletteOrder::index4:owned::PaletteOrder::index8});
         check(bool(source.texture.palette),"native palette publication failed");
     }

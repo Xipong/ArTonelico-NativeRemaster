@@ -42,7 +42,7 @@ private:
     struct Set { std::array<Entry,4> ways; unsigned next{}; };
     std::array<Set,32> selections_{};
     std::map<Texture::Key,std::weak_ptr<const Texture>> images_;
-    using PaletteKey=std::array<std::uint64_t,6>;
+    using PaletteKey=std::array<std::uint64_t,5>;
     struct PaletteView {
         std::weak_ptr<const Image> source;
         std::shared_ptr<const Palette> palette;
@@ -93,12 +93,11 @@ public:
     std::shared_ptr<const Palette> palette(const std::shared_ptr<const Image> &image,
                                           const scene_source::PaletteSource &selection) {
         if(!image || selection.first>=512)return {};
-        const PaletteKey key{image->revision,selection.first,selection.count,
+        const PaletteKey key{image->revision,selection.count,
                              selection.row,selection.column,std::uint32_t(selection.order)};
         if(const auto found=palettes_.find(key);found!=palettes_.end())return found->second.palette;
         ++work_.palette_builds;
-        // Source column and row already select the bank. Sampling starts at zero.
-        auto value=registry_.load_palette({},*image,{0,selection.count,selection.column,selection.row,selection.order});
+        auto value=registry_.load_palette(*image,selection);
         if(value)palettes_.emplace(key,PaletteView{image,value});
         return value;
     }
@@ -144,8 +143,6 @@ public:
             admit(set,selection,std::move(dependencies),value);
             return value;
         }
-        if(indexed)for(unsigned color=0;color<colors;++color)
-            if(!texture.palette->valid[color])return {};
         auto value=std::make_shared<const Texture>(std::move(texture));
         images_[key]=value;
         admit(set,selection,std::move(dependencies),value);

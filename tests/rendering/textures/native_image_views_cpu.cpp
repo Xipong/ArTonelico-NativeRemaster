@@ -18,7 +18,7 @@ static std::vector<std::uint32_t> pixels(const TextureLease &texture,unsigned le
     auto result=decode(*texture->images[level],texture->palette.get(),
         (texture->texa&255u)|(std::uint64_t(texture->texa>>8)<<32),texture->aem,
         1u+((texture->width-1)>>level),1u+((texture->height-1)>>level),
-        texture->palette_format,texture->palette_first);
+        texture->palette_format);
     check(result.has_value(),"admitted image cannot be sampled");
     return *result;
 }
@@ -61,6 +61,11 @@ static void palette_and_mips() {
     const auto old=views.resolve(selection);
     check(pixels(old)==std::vector<std::uint32_t>{palette[0],palette[1],palette[2],palette[3]} &&
           pixels(old,1)==std::vector<std::uint32_t>{palette[7]},"source palette or mip selection changed");
+    selection.palette.first=256;
+    check(views.resolve(selection)==old,"guest bank changed the same source region");
+    selection.palette.first=512;
+    check(!views.resolve(selection),"cached view accepted an invalid guest bank");
+    selection.palette.first=0;
     palette[1]=0x4000ff00;
     registry.upload({3},{256,1,0},bytes(palette));
     const auto changed_palette=views.resolve(selection);

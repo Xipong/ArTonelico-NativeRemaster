@@ -132,9 +132,9 @@ struct Fixture {
         return texture;
     }
     auto palette(unsigned salt=0) {
-        std::array<std::uint32_t,512> entries{};
+        std::array<std::uint32_t,256> entries{};
         for(unsigned i=0;i<entries.size();++i)entries[i]=((i%3 ? 128u : 0u)<<24)|((i*0x10203u+salt)&0xffffffu);
-        std::bitset<512> valid;valid.set();
+        std::bitset<256> valid;valid.set();
         return images.intern_palette(entries,valid);
     }
     auto replacement(unsigned width,unsigned height,std::uint32_t color) {
@@ -466,8 +466,8 @@ void retained_texture_program() {
     source::Texture view;
     view.width=width-2;view.height=height-1;
     view.images[0]=f.images.upload({1},{width,height,0x13},indices);
-    std::array<std::uint32_t,512> palette{};
-    std::bitset<512> valid;valid.set();
+    std::array<std::uint32_t,256> palette{};
+    std::bitset<256> valid;valid.set();
     std::vector<std::shared_ptr<hw::DecodedTexture>> held;
     const auto uploads=uploaded_bytes,allocations=allocation_calls;
     for(unsigned revision=0;revision<96;++revision) {
@@ -742,8 +742,8 @@ void alpha_bounds() {
     source::Texture indexed;
     indexed.width=indexed.height=2;
     indexed.images[0]=f.images.upload({3},{2,2,0x13},indices);
-    std::array<std::uint32_t,512> palette{};
-    std::bitset<512> valid;valid.set(0);valid.set(1);
+    std::array<std::uint32_t,256> palette{};
+    std::bitset<256> valid;valid.set(0);valid.set(1);
     palette[0]=0x00445566u;palette[1]=0x80445566u;
     indexed.palette=f.images.intern_palette(palette,valid);
     const auto old_palette=f.sample(indexed);
@@ -871,10 +871,10 @@ static void shared_palette_retirement() {
         views[i].width=views[i].height=8;
         views[i].images[0]=f.images.upload({i+1},{8,8,0x13},std::vector<std::uint8_t>(64,i));
     }
-    std::array<std::uint32_t,512> colors{};
+    std::array<std::uint32_t,256> colors{};
     colors[0]=0x80010203;colors[1]=0x80040506;
     const auto old_colors=colors;
-    std::bitset<512> valid;valid.set(0);valid.set(1);
+    std::bitset<256> valid;valid.set(0);valid.set(1);
     auto alias=f.images.intern_palette(colors,valid);
     for(auto &view:views)view.palette=f.images.intern_palette(colors,valid);
     auto old_draw=f.sample(views[0]);
@@ -916,7 +916,7 @@ static void decoder_reuse() {
         Texture view;
         view.width=view.height=1;
         view.images[0]=indexed;
-        view.palette=owner.load_palette({},*image,{0,1,0,0,PaletteOrder::linear});
+        view.palette=owner.load_palette(*image,{{},0,1,0,0,PaletteOrder::linear});
         return f.sample(view);
     };
     const auto first=make();
@@ -1008,9 +1008,9 @@ static void decoder_eviction() {
     const auto view=[&](unsigned color) {
         Texture t;
         t.images[0]=indexed;t.width=t.height=size;
-        std::array<std::uint32_t,512> entries{};
+        std::array<std::uint32_t,256> entries{};
         entries[0]=color;
-        std::bitset<512> covered;covered.set(0);
+        std::bitset<256> covered;covered.set(0);
         t.palette=owner.intern_palette(entries,covered);
         return f.sample(t);
     };

@@ -20,7 +20,7 @@ inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s
 struct Texture {
     std::array<std::shared_ptr<const Image>,7> images;
     std::shared_ptr<const Palette> palette;
-    std::uint32_t width{},height{},levels{1},texa{},palette_format{},palette_first{};
+    std::uint32_t width{},height{},levels{1},texa{},palette_format{};
     bool aem{};
     bool expands_alpha() const {
         const auto format=images[0]->format;
@@ -42,7 +42,7 @@ struct Texture {
         out[2]=(std::uint64_t(width)<<32)|height;
         out[3]=levels;
         if(expands_alpha())out[4]=(std::uint64_t(texa)<<1)|aem;
-        if(palette)out[5]=(std::uint64_t(palette_format)<<32)|palette_first;
+        if(palette)out[5]=palette_format;
         for(unsigned i=1;i<levels;++i)out[5+i]=revision(i);
         return out;
     }

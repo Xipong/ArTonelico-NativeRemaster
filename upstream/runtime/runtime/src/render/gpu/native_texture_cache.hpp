@@ -452,7 +452,7 @@ public:
         upload.revision=source.images[0]->pixels->revision;
         bool reused_palette=false,reused_pixels=true;
         upload.mapping=palettes_.acquire(source.palette,source.palette_format,
-            source.palette_first,source.texa,source.aem,&reused_palette);
+            source.texa,source.aem,&reused_palette);
         pc_material::AlphaRange alpha;
         const bool atlas=source.levels==1 && source.palette;
         std::uint64_t bytes=0;

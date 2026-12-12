@@ -228,18 +228,18 @@ void lifetime() {
     seed(true);initialize();clear_events();
     const auto old_image=registry.find({cache::object,0,0});
     const auto old_source=registry.find({cache::object,1,0});
-    const auto old_palette=registry.load_palette({},*old_source,{0,16,0,0,resources::PaletteOrder::index4});
+    const auto old_palette=registry.load_palette(*old_source,{{},0,16,0,0,resources::PaletteOrder::index4});
     assert(old_palette && old_palette->entries[8]==ld32(palettes+16*4));
-    const auto before=resources::decode(*old_image,old_palette.get(),0,false,32,1,0,0);assert(before);
+    const auto before=resources::decode(*old_image,old_palette.get(),0,false,32,1,0);assert(before);
     PS2_RAM[pixels]^=0xff;st32(palettes+4,0x40102030);
     auto c=cpu();set32(c.r[16],display);set32(c.r[17],descriptor);
     cache::refresh(c,false);cache::refresh(c,true);
     const auto next=registry.find({cache::object,0,0});
     assert(next && next->revision!=old_image->revision);
-    assert(resources::decode(*old_image,old_palette.get(),0,false,32,1,0,0)==before);
+    assert(resources::decode(*old_image,old_palette.get(),0,false,32,1,0)==before);
     at1_texture_manager::retire(c,descriptor);
     assert(retired==std::vector<std::uint64_t>{cache::object} && !registry.find({cache::object,0,0}));
-    assert(resources::decode(*old_image,old_palette.get(),0,false,32,1,0,0)==before);
+    assert(resources::decode(*old_image,old_palette.get(),0,false,32,1,0)==before);
     cache::refresh(c,false);assert(registry.find({cache::object,0,0})->revision!=next->revision);
     const std::array<std::uint8_t,4> sample{1,2,3,4};
     const resources::ImageSource hip{0xc800000000000001ull},managed{descriptor+320};
@@ -248,7 +248,7 @@ void lifetime() {
     retired.clear();at1_texture_manager::retire(c,0);
     assert(retired==std::vector<std::uint64_t>({cache::object,0}));
     assert(!registry.find({cache::object,0,0}) && !registry.find(managed) && registry.find(hip)==independent);
-    assert(resources::decode(*old_image,old_palette.get(),0,false,32,1,0,0)==before);
+    assert(resources::decode(*old_image,old_palette.get(),0,false,32,1,0)==before);
 }
 }
 int main(int argc,char **argv) {

@@ -1,4 +1,4 @@
-"""Native source lifetimes, palette inheritance and observable decoded pixels."""
+"""Native source lifetimes, palette selection and observable decoded pixels."""
 import pytest
 from native_fixture_build import NativeProgram, WARNINGS, run_native
 
@@ -11,7 +11,7 @@ native_images = NativeProgram(
 ).fixture()
 
 
-@pytest.mark.parametrize("case", ["lifetime", "padding", "direct-colors", "palette-inheritance", "indexed-colors", "invalidity",
+@pytest.mark.parametrize("case", ["lifetime", "padding", "direct-colors", "palette-selection", "indexed-colors", "invalidity",
                                   "ordered-upload", "publication-receipts"])
 def test_native_image_result(native_images, case):
     run_native(native_images, case, expect=(f'PASS {case}',))

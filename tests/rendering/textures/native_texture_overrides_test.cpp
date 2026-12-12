@@ -513,12 +513,12 @@ void native_snapshots(const Path &root) {
         check(snapshot && snapshot->pixels[0]==0 && snapshot->pixels[1]==(format==1?0x3100001fu:0x310000f8u),
               "native direct-colour snapshot lost material TEXA/AEM or raw alpha");
     }
-    owned::Texture indexed;indexed.width=indexed.height=4;indexed.palette_first=64;indexed.palette_format=2;
+    owned::Texture indexed;indexed.width=indexed.height=4;indexed.palette_format=2;
     indexed.texa=0xc031;indexed.aem=true;
     const Bytes indices{0x21,0x33,0x33,0x33,0x33,0x33,0x33,0x33};
     indexed.images[0]=registry.upload({0xc800000000000200ull,0,0},{4,4,0x14},indices);
-    std::array<std::uint32_t,512> entries{};std::bitset<512> valid;
-    entries[65]=0x8000|0x1f;valid.set(65);
+    std::array<std::uint32_t,256> entries{};std::bitset<256> valid;
+    entries[1]=0x8000|0x1f;valid.set(1);
     indexed.palette=registry.intern_palette(entries,valid);
     auto request=f.a.request;request.tex0|=0x14ull<<20;
     SnapshotStatus status{};
@@ -1061,7 +1061,7 @@ void palette(const Path &root) {
     texture.images[0]=owner.upload({1,0,0},{16,16,0x13},indices);
     const Request request{256u|(1ull<<14)|(0x13ull<<20)|(4ull<<26)|(4ull<<30),0,0,false};
     const auto set_palette=[&](unsigned seed) {
-        std::array<std::uint32_t,512> entries{};std::bitset<512> valid;
+        std::array<std::uint32_t,256> entries{};std::bitset<256> valid;
         for (unsigned i=0;i<256;++i) {entries[i]=0x80000000u|((i+seed)&0xffffffu);valid.set(i);}
         texture.palette=owner.intern_palette(entries,valid);
     };

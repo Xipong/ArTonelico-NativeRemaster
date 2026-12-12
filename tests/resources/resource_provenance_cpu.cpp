@@ -47,7 +47,7 @@ Material publish(const Bytes &bytes,unsigned owner=1) {
         const auto source=registry.upload({owner,1,0},{eight?16u:8u,eight?16u:2u,PSMCT32},
             std::span(bytes).subspan(16+header+count,clut));
         check(bool(source),"TIM2 palette source incomplete");
-        result.texture.palette=registry.load_palette({},*source,{0,eight?256u:16u,0,0,
+        result.texture.palette=registry.load_palette(*source,{{},0,eight?256u:16u,0,0,
             eight?owned::PaletteOrder::index8:owned::PaletteOrder::index4});
     }
     return result;
