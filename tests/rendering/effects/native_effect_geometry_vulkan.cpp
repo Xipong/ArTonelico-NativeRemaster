@@ -213,19 +213,19 @@ void unchanged_effect_upload() {
     const auto first=source(1,8,0x901),last=source(2,8,0x901);
     const auto scene=admit(first,true,false,true);
     const auto before=render(scene,0);
-    need(scene->effect_upload && scene->effect_upload->pages.front()->buffer,"retain the compiled effect vertex allocation");
-    const auto buffer=scene->effect_upload->pages.front()->buffer;
+    need(scene->effect_upload && scene->effect_upload->pages.front().buffer,"retain the compiled effect vertex allocation");
+    const auto buffer=scene->effect_upload->pages.front().buffer;
     // A different output target forces real raster recording. A different
     // visual time does not imply different vertices of this stationary effect.
     const auto middle=render(scene,tick/2);
-    need(scene->effect_upload->pages.front()->buffer==buffer && middle.pixels==before.pixels,
+    need(scene->effect_upload->pages.front().buffer==buffer && middle.pixels==before.pixels,
         "an unchanged sampled effect records RGBA/D32 without another vertex upload");
     const auto next=source(3,32,0x901);
     const auto changed=render(scene,3*tick/2);
-    need(scene->effect_upload->pages.front()->buffer!=buffer && changed.pixels!=middle.pixels,
+    need(scene->effect_upload->pages.front().buffer!=buffer && changed.pixels!=middle.pixels,
         "new effect coefficients invalidate the upload even for an old retained scene");
-    const auto replacement=scene->effect_upload->pages.front()->buffer;
-    need(render(scene,3*tick/2).pixels==changed.pixels && scene->effect_upload->pages.front()->buffer==replacement,
+    const auto replacement=scene->effect_upload->pages.front().buffer;
+    need(render(scene,3*tick/2).pixels==changed.pixels && scene->effect_upload->pages.front().buffer==replacement,
         "changed effect upload is immutable and reusable on the next output");
 }
 
@@ -262,7 +262,7 @@ void gpu_translation_reuses_endpoint() {
     const auto scene=admit(first,true,false,false,6);
     OwnedScene::RasterStats initial{};
     const auto a=render(scene,0,&initial);
-    need(initial.effect_translated_shapes==1 && scene->effect_upload->pages.front()->buffer,
+    need(initial.effect_translated_shapes==1 && scene->effect_upload->pages.front().buffer,
         "eligible direct native triangle selects the certified GPU translation");
     const auto page=scene->effect_upload->pages.front();
     for(unsigned i=1;i<=4;++i) {
@@ -361,9 +361,9 @@ void gpu_camera_uploads_only_visible_pages() {
     const auto empty_page=scene->effect_upload->pages.front();
     need(hidden.pixels==reference(16),"offscreen effect camera agrees with independent source geometry");
     need(!hidden_stats.effect_upload_bytes && !hidden_stats.effect_upload_pages &&
-         !empty_page->buffer && hidden_stats.effect_culled==draws.size(),
+         !empty_page.buffer && hidden_stats.effect_culled==draws.size(),
          "a first offscreen effect page retains receipts without vertex upload");
-    need(std::ranges::all_of(empty_page->inputs,[](const auto &entry){return !entry.vertices;}),
+    need(std::ranges::all_of(*scene->effect_upload->inputs,[](const auto &entry){return !entry.vertices;}),
          "the deferred camera page explicitly has no resident vertex ranges");
     if(resident)need(hidden_stats.effect_camera_shapes==draws.size(),"offscreen camera keeps its admitted numerical receipt");
 
@@ -373,7 +373,7 @@ void gpu_camera_uploads_only_visible_pages() {
     const auto visible_reference=reference(48);
     need(visible.pixels!=hidden.pixels && visible.pixels==visible_reference,
          "a later visible camera cannot reuse an empty vertex page");
-    need(full_page!=empty_page && full_page->buffer && visible_stats.effect_upload_pages==1 &&
+    need(full_page!=empty_page && full_page.buffer && visible_stats.effect_upload_pages==1 &&
          visible_stats.effect_upload_bytes==draws.size()*3*(resident ? sizeof(EffectCameraVertex) : sizeof(Vtx)) &&
          visible_stats.draws==1 && visible_stats.joined==draws.size()-1,
          "first visibility publishes one complete ordered effect page");
@@ -400,7 +400,7 @@ void gpu_camera_uploads_only_visible_pages() {
         need(output.read(pixels.size()*4,pixels.data(),submission),"read an older offscreen/visible effect target");
         return pixels;
     };
-    need(read_retained(hidden)==hidden.pixels && read_retained(visible)==visible.pixels && !empty_page->buffer,
+    need(read_retained(hidden)==hidden.pixels && read_retained(visible)==visible.pixels && !empty_page.buffer,
          "later visibility never mutates old targets or their empty page receipt");
 }
 
@@ -508,7 +508,7 @@ void gpu_camera_retains_mixed_keys() {
         };
         for(unsigned i=0;i<2;++i)append(i,(i==0)==paired_first,duration);
         const auto scene=admit_many(first,true,false,false,6);
-        std::shared_ptr<const OwnedScene::EffectUpload::Page> page;
+        std::optional<OwnedScene::EffectUpload::Page> page;
         for(std::int64_t time:{0,1234567,2345678,4000000}) {
             OwnedScene::RasterStats stats{};
             const auto actual=render(scene,time,&stats);
@@ -583,8 +583,8 @@ void sampled_effect_footprints() {
     const auto scene=admit(first,true,false,false,1);
     OwnedScene::RasterStats stats{};
     const auto actual=render(scene,tick/2,&stats);
-    need(scene->effect_upload && scene->effect_upload->pages.front()->inputs.size()==1,"selected effect footprint exists");
-    const auto box=scene->effect_upload->pages.front()->inputs.front().bounds;
+    need(scene->effect_upload && scene->effect_upload->inputs->size()==1,"selected effect footprint exists");
+    const auto box=scene->effect_upload->inputs->front().bounds;
     need(box.x==19 && box.y==7 && box.w==14 && box.h==18,
         "moving triangle uses its sampled physical bounds plus raster apron");
     need(stats.copy_bytes[1]<std::uint64_t(w)*h*4 &&
@@ -598,7 +598,7 @@ void sampled_effect_footprints() {
     const auto hidden=admit(outside,true);
     OwnedScene::RasterStats hidden_stats{};
     const auto absent=render(hidden,0,&hidden_stats);
-    need(hidden->effect_upload && !hidden->effect_upload->pages.front()->inputs.front().bounds.area() &&
+    need(hidden->effect_upload && !hidden->effect_upload->inputs->front().bounds.area() &&
          hidden_stats.draws==0,"fully outside sampled effect emits no raster draw");
     const auto visible=source(2,16,0x903);
     const auto enters=render(hidden,tick);

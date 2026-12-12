@@ -317,6 +317,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
     if(!execution)execution=&standalone.emplace(*this,time,physical);
     ps2::visual_state::SceneSampleScope sample_scope(*execution->sampler);
     SampledCamera camera;
+    const auto effects=paint->sampled_effects();
     std::size_t canvas_index=0,world_index=0,effect_index=0,raster_index=0;
     // A paint lease proves the same owner's immutable tape. Check only
     // its dynamic operands on repeated visual samples; across publications
@@ -350,9 +351,9 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
                 !equal_raster_bytes(now.bounds,before.bounds))))return {};
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
             if(draw->run.effect) {
-                if(effect_index>=paint->effects.size())return {};
+                if(effect_index>=effects.size())return {};
                 const auto raster=dynamic_only ? effect_ordinals[effect_index].raster : raster_index;
-                const auto &before=paint->effects[effect_index++];
+                const auto &before=effects[effect_index++];
                 if(before.camera) {
                     if(authored_samples || !draw->run.effect->camera_recipe())return {};
                     auto selected=screen_source::select_effect_camera(*draw->run.effect->geometry,time);
@@ -455,17 +456,18 @@ scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &
     // The old displayed time is not a receipt: a live channel may have
     // published a covering interval since that image was actually recorded.
     // Compare the values and bounds that reached that particular target.
-    if(effects.size()!=effect_ordinals.size() || paint.effects.size()!=prior.effect_ordinals.size() ||
+    const auto before=paint.sampled_effects();
+    if(effects.size()!=effect_ordinals.size() || before.size()!=prior.effect_ordinals.size() ||
        paint.canvases.size()!=prior.geometry->canvas_actions.size()) {
         damage.include({0,0,width,height});
         return damage;
     }
     const auto prior_bounds=[&](const Draw &draw,std::size_t n) {
-        return draw.run.effect ? paint.effects[draw.effect_slot].bounds : prior.geometry->bounds[n];
+        return draw.run.effect ? before[draw.effect_slot].bounds : prior.geometry->bounds[n];
     };
     const auto matches=[&](const Draw &a,const Draw &b) {
         if (!same_raster_state(a,b) || !std::ranges::equal(setup_for(a),prior.setup_for(b))) return false;
-        if (a.run.effect) return effects[a.effect_slot].matches(paint.effects[b.effect_slot]);
+        if (a.run.effect) return effects[a.effect_slot].matches(before[b.effect_slot]);
         const auto left=std::span(raster_vertices()).subspan(a.run.first_vertex,a.run.vertices);
         const auto right=std::span(prior.raster_vertices()).subspan(b.run.first_vertex,b.run.vertices);
         return std::ranges::equal(left,right,[](const Vtx &x,const Vtx &y) {

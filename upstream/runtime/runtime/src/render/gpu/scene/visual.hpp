@@ -155,11 +155,16 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 return endpoint ? same_base(other) : source==other.source || source->recipe()==other.source->recipe();
             }
         };
+        // A paint can outlive the upload cache. It retains the numerical
+        // samples and their bounds, but never the pages' GPU allocations.
+        using Inputs=std::vector<Entry>;
+        std::shared_ptr<const Inputs> inputs;
         struct Page {
-            std::vector<Entry> inputs;
+            std::size_t first,count;
             Buffer buffer;
+            bool operator==(const Page &) const = default;
         };
-        std::vector<std::shared_ptr<const Page>> pages;
+        std::vector<Page> pages;
     };
     // UI raster is held at its source pose. Persistent world
     // meshes and authored effect states never enter this vertex allocation.
@@ -671,7 +676,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t time{};
         ::at1::vulkan_scene::VisualReuse sample;
         std::vector<Canvas::Sample> canvases;
-        std::vector<EffectUpload::Entry> effects; // exact selected compiler inputs and raster footprint
+        std::shared_ptr<const EffectUpload::Inputs> effects;
+        std::span<const EffectUpload::Entry> sampled_effects() const {
+            return effects ? std::span(*effects) : std::span<const EffectUpload::Entry>{};
+        }
         WorldSamples worlds;
         std::shared_ptr<const Seed> seed;
         std::shared_ptr<std::atomic_bool> model_capture;

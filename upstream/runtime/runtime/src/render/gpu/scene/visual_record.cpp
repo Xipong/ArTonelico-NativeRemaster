@@ -168,7 +168,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     assert(!effect_actions || (execution && !source_raster));
     std::vector<EffectDrawSample> effect_draws;
     effect_draws.reserve(effect_actions);
-    std::vector<EffectUpload::Entry> pending_effects;
+    EffectUpload::Inputs pending_effects;
     pending_effects.reserve(effect_actions);
     const auto direct_neighbors=[&](std::size_t a,std::size_t b) {
         const auto &x=std::get<Draw>(actions[a]),&y=std::get<Draw>(actions[b]);
@@ -339,6 +339,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(!camera_buffer)throw std::runtime_error("Cannot upload oversized effect camera table");
         }
     }
+    std::vector<Box> sampled_storage;
+    std::span<const Box> sampled=geometry->bounds;
+    auto screen_writes=geometry->screen_writes;
     const auto previous_effects=effect_actions ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
     auto selected_effects=pending_effects.empty() ? nullptr : std::make_shared<EffectUpload>();
     std::uint64_t effect_upload_bytes=0,effect_upload_pages=0,effect_reused_pages=0,effect_culled=0,effect_translated_shapes=0,effect_morphed_shapes=0,effect_perspective_shapes=0,effect_camera_shapes=0;
@@ -356,22 +359,30 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const bool morph_page=mode==2,perspective_page=mode==3,camera_page=mode==4;
         const auto inputs=std::span(pending_effects).subspan(first,end-first);
         const auto page_index=selected_effects->pages.size();
-        std::shared_ptr<const EffectUpload::Page> page;
+        auto &page=selected_effects->pages.emplace_back(first,inputs.size());
+        bool reused=false;
         if(previous_effects && page_index<previous_effects->pages.size()) {
             const auto &prior=previous_effects->pages[page_index];
-            if(std::ranges::equal(prior->inputs,inputs,[](const auto &a,const auto &b) {
-                // Compact GPU parameters can move an unchanged key into the
-                // viewport. An empty page has no bytes for that consumer;
-                // a complete resident page remains usable while offscreen.
+            const auto previous=std::span(*previous_effects->inputs).subspan(prior.first,prior.count);
+            // Compact GPU parameters can move an unchanged key into the
+            // viewport. An empty page has no bytes for that consumer.
+            reused=std::ranges::equal(previous,inputs,[](const auto &a,const auto &b) {
                 return a.same_upload(b) && (a.vertices || !b.gpu_mode() || !b.bounds.area());
-            })) {
-                page=prior;
+            });
+            if(reused) {
+                page.buffer=prior.buffer;
                 ++effect_reused_pages;
+                for(std::size_t j=0;j<inputs.size();++j) {
+                    auto &input=inputs[j];
+                    const auto &stored=previous[j];
+                    input.first=stored.first;
+                    input.vertices=stored.vertices;
+                    input.field_triangle=stored.field_triangle;
+                    if(!input.gpu_mode())input.bounds=stored.bounds;
+                }
             }
         }
-        if(!page) {
-            auto compiled=std::make_shared<EffectUpload::Page>();
-            compiled->inputs.assign(inputs.begin(),inputs.end());
+        if(!reused) {
             std::vector<Vtx> effect_vertices;
             std::vector<EffectMorphVertex> morph_vertices;
             std::vector<EffectPerspectiveVertex> perspective_vertices;
@@ -380,7 +391,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             else if(perspective_page)perspective_vertices.reserve(inputs.size()*3);
             else if(morph_page)morph_vertices.reserve(inputs.size()*3);
             else effect_vertices.reserve(inputs.size()*6);
-            for(auto &input:compiled->inputs) {
+            for(auto &input:inputs) {
                 const auto &effect=*input.source;
                 const auto append=[&](auto &page_vertices,const auto &vertices) {
                     input.first=static_cast<unsigned>(page_vertices.size());
@@ -425,23 +436,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 perspective_page ? std::as_bytes(std::span(perspective_vertices)) :
                 morph_page ? std::as_bytes(std::span(morph_vertices)) : std::as_bytes(std::span(effect_vertices));
             if(!bytes.empty()) {
-                compiled->buffer=upload_scene_range(device,bytes,At1VkBufferUsage_Vertex);
-                if(!compiled->buffer)throw std::runtime_error("Cannot upload sampled effect vertices");
+                page.buffer=upload_scene_range(device,bytes,At1VkBufferUsage_Vertex);
+                if(!page.buffer)throw std::runtime_error("Cannot upload sampled effect vertices");
                 effect_upload_bytes+=bytes.size_bytes();
                 ++effect_upload_pages;
             }
-            page=std::move(compiled);
         }
-        // The upload page can be reused at another output shift. Its byte
-        // ranges are immutable; the actual current sample and bounds belong
-        // to the current pending entry, not to that older page's receipt.
-        for(std::size_t j=0;j<page->inputs.size();++j) {
-            const auto &stored=page->inputs[j];
-            auto &input=pending_effects[first+j];
-            input.first=stored.first;input.vertices=stored.vertices;
-            if(!input.gpu_mode())input.bounds=stored.bounds;
-            input.field_triangle=stored.field_triangle;
-            auto &changed=effect_draws.emplace_back(std::get<Draw>(actions[input.action]).run,page->buffer.get(),
+        for(const auto &input:inputs) {
+            if(input.bounds.area())screen_writes=scene_snapshot_batch::unite(screen_writes,input.bounds);
+            if(input.bounds!=geometry->bounds[input.raster]) {
+                if(sampled_storage.empty())sampled_storage=geometry->bounds;
+                sampled_storage[input.raster]=input.bounds;
+            }
+            auto &changed=effect_draws.emplace_back(std::get<Draw>(actions[input.action]).run,page.buffer.get(),
                 input.parameter());
             changed.run.look.translated_effect=bool(input.translation);
             changed.run.look.morphed_effect=input.gpu_mode()==2;
@@ -458,15 +465,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             changed.run.counts.clear(); // Every sampled effect has a fixed shape stride.
             effect_culled+=!input.vertices;
         }
-        selected_effects->pages.push_back(std::move(page));
         first=end;
     }
-    // A changed page gets its own allocation. Shared pages are immutable
-    // and may be referenced by an earlier submission or another scene.
-    if(selected_effects) {
-        effect_upload=selected_effects;
-        geometry->sampled_effects=selected_effects;
-    }
+    if(!sampled_storage.empty())sampled=sampled_storage;
     if(stats) {
         stats->effect_upload_pages+=effect_upload_pages;
         stats->effect_reused_pages+=effect_reused_pages;
@@ -478,24 +479,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         stats->effect_camera_shapes+=effect_camera_shapes;
         stats->effect_camera_groups+=effect_camera_groups;
         stats->effect_camera_bytes+=camera_projectors.size()*sizeof(EffectCameraUniform);
-    }
-    // The publication keeps conservative scissors, but one output knows the
-    // actual raster footprint. Every copy, depth dependency and background
-    // repair must use this same selected footprint, not an earlier endpoint.
-    std::vector<Box> sampled_storage;
-    std::span<const Box> sampled=geometry->bounds;
-    auto screen_writes=geometry->screen_writes;
-    if(selected_effects) {
-        for(const auto &input:pending_effects) {
-            if(sampled[input.raster]==input.bounds)continue;
-            if(sampled_storage.empty())sampled_storage=geometry->bounds;
-            sampled_storage[input.raster]=input.bounds;
-        }
-        if(!sampled_storage.empty()) {
-            sampled=sampled_storage;
-            screen_writes={};
-            for(const auto box:sampled)if(box.area())screen_writes=scene_snapshot_batch::unite(screen_writes,box);
-        }
     }
     if (!physical && !applied && !seed && !clear[0] && !clear[1] && !clear[2] &&
         geometry->bounded_writers && geometry->canvas_actions.empty() && world_actions<=64 &&
@@ -622,7 +605,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             sampled_fields=local::plan_held_fields(actions,sampled,admission,false,true,
                 geometry->field_prefix ? geometry->field_prefix : std::numeric_limits<std::size_t>::max());
     }
-    if(paint)paint->effects=std::move(pending_effects);
+    if(selected_effects) {
+        selected_effects->inputs=std::make_shared<const EffectUpload::Inputs>(std::move(pending_effects));
+        effect_upload=selected_effects;
+        geometry->sampled_effects=selected_effects;
+    }
+    if(paint)paint->effects=selected_effects ? selected_effects->inputs : nullptr;
     const auto &waves=use_sampled_fields ? sampled_fields : geometry->fields;
     const Seed *initial=seed.get();
     // Both physical and display outputs own their exact-depth history.
@@ -1563,7 +1551,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // FIFO paints enter queue order before their sealed color can be published.
         paint->submitted=physical!=nullptr;
         if (can_reuse) paint->seed=seed;
-        else { paint->canvases.clear();paint->worlds.clear();paint->effects.clear(); }
+        else { paint->canvases.clear();paint->worlds.clear();paint->effects.reset(); }
         if (!paint_owner.lifetime)paint_owner.lifetime=std::make_shared<const unsigned char>(0);
         paint->lifetime=paint_owner.lifetime;
     }

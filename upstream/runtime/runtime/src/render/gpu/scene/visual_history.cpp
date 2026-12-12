@@ -644,7 +644,9 @@ void OwnedScene::prepare_source() const {
                 std::ranges::all_of(vertices,[](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;}))))
             ++candidate->zero_depth_sprite_end;
         candidate->bounds.push_back(box);
-        if(box.area())candidate->screen_writes=scene_snapshot_batch::unite(candidate->screen_writes,box);
+        // Retained effects contribute their selected bounds during recording.
+        if(box.area() && (source_raster || !draw->run.effect))
+            candidate->screen_writes=scene_snapshot_batch::unite(candidate->screen_writes,box);
         admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,box);
         if (!source_raster) {
             // All shapes in a run share the same two pipeline variants.
