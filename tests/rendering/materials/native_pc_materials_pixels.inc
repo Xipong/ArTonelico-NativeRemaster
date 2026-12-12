@@ -1028,7 +1028,7 @@ Pixels cold_and_repeated_world(Record record) {
 
 void stock_model_address_pixels(bool ordered=false) {
     const unsigned format=ordered ? PSMCT24 : PSMCT32,depth_format=ordered ? PSMZ16 : PSMZ24;
-    if (ordered && !g_gpu.covered_field_module) return;
+    if (ordered && !g_gpu.covered_field_module && !g_gpu.unlit_coverage_interlock) return;
     initialize(format,width,height,depth_format);
     // Program 8 with zero UV scroll and finite integral ST has the same
     // vertices as program 6. It exercises the general model and stock sampler.
@@ -1078,11 +1078,16 @@ void stock_model_address_pixels(bool ordered=false) {
                     publish(layer);
                 }
                 const auto shared_before=paired_repeat_draws[1],prepared_before=prepared_vertex_draws[1];
+                const auto interlock_before=interlock_coverage_draws;
                 const auto before=stock_unlit_draws,covered_before=covered_field_draws,repeat_before=covered_repeat_draws;
                 queue(item);measure_world=true;
                 const auto encoder=encode(!fractional);
                 measure_world=false;
-                if (ordered) {
+                if (ordered && g_gpu.unlit_coverage_interlock) {
+                    const bool eligible=id==6 && !(mu&1u) && !fractional;
+                    need(interlock_coverage_draws-interlock_before==unsigned(eligible),
+                         "one interlocked RGB draw for stock GEQUAL, with strict and fractional fallback");
+                } else if (ordered) {
                     need(covered_field_draws!=covered_before,"ordered alpha coverage executed on Vulkan");
                     if (g_gpu.paired_roster_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local)
                         need((paired_repeat_draws[1]!=shared_before)==(id==6 && !mu && !mv && !fractional),
@@ -1094,7 +1099,7 @@ void stock_model_address_pixels(bool ordered=false) {
                     need((covered_repeat_draws!=repeat_before)==(id==6 && !mu && !mv),
                         "repeat coverage selects the exact unlit model and texture address family");
                 }
-                if (ordered || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
+                if ((ordered && g_gpu.covered_field_module) || g_gpu.pc_dual_source) need((stock_unlit_draws!=before)==(id==6),
                     "the two model programs executed their distinct stock fragment paths");
                 return read_exact_planes(encoder,*SC.target().gen);
             });
@@ -2769,11 +2774,11 @@ void overlapping_coverage_pixels() {
 
 void disjoint_model_coverage_pixels() {
     constexpr std::array<float,9> positions{5,5,14,24,34,44,54,24,24};
-    const auto run=[&](unsigned format,bool joined,unsigned depth_format) {
+    const auto run=[&](unsigned format,bool joined,unsigned depth_format,unsigned compare=3) {
         initialize(format,width,height,depth_format);
         Layer material;
         material.blend=Blend::over;material.alpha_test=true;material.alpha_fail=1;
-        material.compare=3;material.w=6;material.h=14;
+        material.compare=compare;material.w=6;material.h=14;
         auto item=recipe(material,format,0x514f,depth_format);
         auto program=fixture_model(6);
         item.source.program=program;
@@ -2817,6 +2822,13 @@ void disjoint_model_coverage_pixels() {
         need(draws<positions.size()+1 && fragmented_draws==positions.size()*2,
              "disjoint model coverage reduces draws relative to alternating both outcomes per triangle");
         need(same_planes(joined,reference),"disjoint model spans and overlapping tails keep ordered RGBA, R32, and D32");
+    }
+    if(g_gpu.unlit_coverage_interlock) {
+        const auto reference=run(PSMCT24,false,PSMZ16,2);
+        const auto before=interlock_coverage_draws;
+        const auto joined=run(PSMCT24,true,PSMZ16,2);
+        need(interlock_coverage_draws==before+1 && same_planes(reference.first,joined.first),
+             "one interlocked mesh preserves overlapping RGB and both depth planes in submission order");
     }
     std::puts("PASS disjoint model coverage keeps ordered RGBA8/R32/D32 and reduces draw calls.");
 }

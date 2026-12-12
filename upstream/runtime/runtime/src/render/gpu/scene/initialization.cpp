@@ -312,6 +312,25 @@ void map_materials(const FixedRasterInputs &inputs, PipelineUse use) {
             g_gpu.field_color_interlock=raster_material(desc,parameters,use);
         }
     }
+    if (!local) {
+        // Keep the ordinary source-over attachment blend, including its
+        // UNORM rounding. The shader serializes only the live Z16 tests.
+        auto blend=AT1_VK_BLEND_STATE_INIT;
+        blend.color.srcFactor=At1VkBlendFactor_One;
+        blend.color.dstFactor=At1VkBlendFactor_OneMinusSrcAlpha;
+        auto rgb=AT1_VK_COLOR_TARGET_STATE_INIT;
+        rgb.format=At1VkTextureFormat_RGBA8Unorm;rgb.writeMask=7;rgb.blend=&blend;
+        auto coverage=fragment;
+        coverage.entryPoint=sv("fs_map_coverage");
+        coverage.targetCount=1;coverage.targets=&rgb;
+        auto pipeline=raster_descriptor(inputs.map_layout,"vs_world_unlit_interlock",{&world_stream,1},coverage,&z);
+        pipeline.label=sv("native World ordered coverage");
+        RasterParameters pc{};
+        pc[10]=2;pc[11]=unsigned(pc_material::Gate::passed); // exact alpha-tested filtering
+        pc[13]=unsigned(pc_material::Premultiply::weight);pc[14]=1;
+        pc[15]=unsigned(WorldPath::model);
+        g_gpu.unlit_coverage_interlock=raster_material(pipeline,pc,use);
+    }
     if (inputs.signed_color) {
         // The color input belongs to set 2; Field keeps its resident camera in set 1.
         colors[0].format=At1VkTextureFormat_RGBA8Unorm;colors[0].writeMask=7;

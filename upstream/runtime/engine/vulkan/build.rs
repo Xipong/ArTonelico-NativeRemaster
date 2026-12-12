@@ -304,6 +304,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             (0, 5, "SAMPLER"), (0, 6, "SAMPLED_IMAGE"), (2, 9, "STORAGE_IMAGE"),
             (2, 10, "STORAGE_IMAGE"), (2, 11, "SAMPLED_IMAGE"),
         ]),
+        shader("fs_map_coverage", "raster_map_coverage.frag", &[
+            (0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"),
+            (2, 1, "STORAGE_IMAGE"),
+        ]),
         shader("fs_map_ordered", "raster_map_ordered.frag", RASTER_MAP_ORDERED),
         shader("fs_map_ordered_stock", "raster_map_ordered_stock.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", STOCK),
         shader("fs_map_ordered_repeat_over", "raster_map_ordered_repeat_over.frag", RASTER_MAP_ORDERED).from_source("raster_map_ordered.frag", &["AT1_MAP_REPEAT_OVER"]),

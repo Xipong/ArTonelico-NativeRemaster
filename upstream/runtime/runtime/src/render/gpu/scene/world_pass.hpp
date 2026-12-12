@@ -605,6 +605,7 @@ class SceneRenderPass {
     At1VkRenderPass pass_{};
     At1VkEncoder pass_encoder_{};
     At1VkDescriptorSet ordered_targets_{};
+    bool interlock_rgb_attachment_{};
     NativePassCommands commands_;
     // One recorder per scene encoding; ordinary attachment pass splits do
     // not end its ownership of the tagged World scratch interval.
@@ -700,6 +701,7 @@ class SceneRenderPass {
         commands_.reset();
         pass_encoder_=nullptr;
         ordered_targets_=nullptr;
+        interlock_rgb_attachment_=false;
         contains_world_=contains_effects_=false;
     }
     void copies(At1VkEncoder encoder,const WorldAttachments &target,const WorldPaint &run) {
@@ -1162,10 +1164,12 @@ public:
         if (run.indirect) {
             return record(encoder,{color,exact,depth_view,nullptr,nullptr,targets},run);
         }
+        const bool rgb_attachment=run.pipelines[0] && run.pipelines[0]==g_gpu.unlit_coverage_interlock;
         if (g_gpu.map_ordered_local) {
             if (!flush_pending() || !begin(encoder,{color,exact,depth_view,nullptr,nullptr,targets})) return false;
             if (!contains_world_) { contains_world_=true; ++pass_count; }
-        } else if (ordered_targets_!=targets || pass_encoder_!=encoder || views_!=std::array{color,exact,depth_view} ||
+        } else if (ordered_targets_!=targets || interlock_rgb_attachment_!=rgb_attachment ||
+                   pass_encoder_!=encoder || views_!=std::array{color,exact,depth_view} ||
                    !pending_.empty()) {
             // Adjacent feedback draws share both live images. Close before
             // an ordinary attachment user or a different owner so the
@@ -1181,8 +1185,16 @@ public:
             depth.depthStoreOp=At1VkStoreOp_Store;
             depth.depthReadOnly=AT1_VK_TRUE;
             auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            desc.label=sv("native World ordered feedback");
-            desc.orderedColor=color;
+            auto rgb=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            if (rgb_attachment) {
+                desc.label=sv("native World ordered coverage");
+                rgb.view=color;rgb.loadOp=At1VkLoadOp_Load;rgb.storeOp=At1VkStoreOp_Store;
+                desc.colorAttachmentCount=1;desc.colorAttachments=&rgb;
+                interlock_rgb_attachment_=true;
+            } else {
+                desc.label=sv("native World ordered feedback");
+                desc.orderedColor=color;
+            }
             desc.orderedDepth=exact;
             desc.depthStencilAttachment=&depth;
             pass_=memlog::begin_render(encoder,&desc);

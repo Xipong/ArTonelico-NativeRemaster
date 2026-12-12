@@ -70,23 +70,23 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         bool physical,const auto &write_bounds,const auto &bind_direct,SceneBindings &bindings,
         const qmap_alpha_support::RasterCoverage &coverage,const auto &prepare_vertices,const auto &plan_for,
         const WorldTargetInitialization *initialize=nullptr) {
-    using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
-    const auto &a=material.passes[0],&b=material.passes[1];
+    const auto &a=material.passes[0];
     const auto &object=node.source.object;
     const bool billboard=path==WorldPath::field && object.source.version==scene_source::qmap_version &&
         !object.program && object.space==scene_source::WorldSpace::billboard && node.mesh->unit_w &&
         state.xy_kind[3]<2.f && vertices==6;
     const bool triangles=(path==WorldPath::model || path==WorldPath::unlit_model) &&
         paint.paired_coverage && node.mesh->arity==3 && state.xy_kind[3]==0.f;
-    if (!g_gpu.covered_field_module || (!billboard && !triangles) || instances!=1 ||
-        node.material->replacement || node.sampled_surface ||
-        !depth.z16_range ||
-        !(depth.integer ? (at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) : bool(g_gpu.covered_field_pl)) ||
-        node.material->setup[23]!=0xffffu || material.pass_count!=2 || paint.indirect ||
-        material.depth==pc_material::DepthCompare::always || a.gate!=Gate::passed || b.gate!=Gate::failed ||
-        a.color_mask!=7 || b.color_mask!=a.color_mask || !a.depth_write || b.depth_write ||
-        a.alpha_only || b.alpha_only || a.dual_source || b.dual_source) return {};
+    if ((!billboard && !triangles) || instances!=1 || node.material->replacement || node.sampled_surface ||
+        !depth.z16_range || node.material->setup[23]!=0xffffu || paint.indirect ||
+        !material.framebuffer_coverage()) return {};
+    const bool interlock=g_gpu.unlit_coverage_interlock && path==WorldPath::unlit_model &&
+        depth.exact_float_view && node.material->routes.stock_level_zero && material.interlock_source_over() &&
+        target.supports_ordered_feedback(color,floating);
+    if (!interlock && (!g_gpu.covered_field_module ||
+        !(depth.integer ? (at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) :
+            bool(g_gpu.covered_field_pl))))return {};
     if (!depth.exact_float_view && !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))return {};
     if(initialize)(*initialize)(true);
     if(!depth.integer) {
@@ -102,6 +102,16 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
         if (!depth.raster_supplies_integer())return {};
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
+    }
+    if (interlock) {
+        const auto targets=target.bind_ordered_feedback(color,floating);
+        if (!targets)return false;
+        bind_direct();
+        paint.pipelines={g_gpu.unlit_coverage_interlock};
+        pass.audit_object(node,depth,material,&paint,vertices,instances,"interlock_coverage");
+        if (!pass.record_map_ordered(encoder,floating,color,depth.integer,targets,paint))return false;
+        depth.native_write(true,0xffffu);
+        return true;
     }
     const auto &owner=*node.material;
     using namespace pc_material;
