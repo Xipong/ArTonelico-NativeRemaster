@@ -63,6 +63,25 @@ void checkpoint() {
     }
 }
 
+void alarm_reuse() {
+    events.clear();
+    register_job(kJobAlarm, mark);
+    const auto at = now() + 1;
+    schedule(at, Job{kJobAlarm, 10});
+    schedule(at, Job{kJobAlarm, 11});
+    schedule(at, Job{kJobAlarm, 10});
+    cancel_alarms(10, 0);
+    schedule(at, Job{kJobAlarm, 10});
+    ps2::state::Writer saved;
+    ps2::iop::kernel::state(saved);
+    cancel_alarms(11, 0);
+    ps2::state::Reader restore(saved.out.data(), saved.out.size());
+    ps2::iop::kernel::state(restore);
+    restore.require_end();
+    advance(2);
+    assert((events == std::vector<unsigned>{11, 10}));
+}
+
 void running_thread_lifetime() {
     const auto original = current()->id;
     ps2::state::Writer saved;
@@ -161,6 +180,7 @@ int main(int argc, char **) {
     advance(1);
     running_thread_lifetime();
     checkpoint();
+    alarm_reuse();
     masked_deadlines();
     immediate_wakeup();
     const unsigned samples = argc > 1 ? 12000 : 8;

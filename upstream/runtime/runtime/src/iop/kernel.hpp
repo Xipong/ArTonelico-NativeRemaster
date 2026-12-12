@@ -93,6 +93,7 @@ struct Job {
 using JobHandler = void (*)(const Job &);
 void register_job(std::uint32_t kind, JobHandler handler);
 void schedule(std::uint64_t at, const Job &job);
+void cancel_alarms(std::uint32_t handler, std::uint32_t arg);
 std::vector<Job> scheduled_movie_reads();
 
 // Shared credit for exact installed reads already scheduled by CDVD.

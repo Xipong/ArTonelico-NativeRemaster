@@ -63,7 +63,7 @@ struct Event {
     bool operator>(const Event &o) const { return at != o.at ? at > o.at : seq > o.seq; }
 };
 
-JobHandler g_jobs[kJobCount] = {};
+JobHandler g_jobs[kJobCount] = {[](const Job &) {}};
 
 // Hardware events stay eligible inside CpuSuspendIntr. Masking interrupts
 // changes which head is visible without moving pending jobs.
@@ -119,31 +119,23 @@ public:
         }
     }
 
+    void cancel_alarms(std::uint32_t handler, std::uint32_t arg) {
+        // Keep the original deadline, even when it ends a running CPU slice.
+        for (auto &[at, seq, job] : software_)
+            if (job.kind == kJobAlarm && job.a == handler && job.b == arg) job = {};
+    }
+
     void state(ps2::state::Stream &s) {
-        const auto count = s.count(hardware_.size() + software_.size());
-        const auto transfer = [&s](Event &event) {
-            s.fields(event.at, event.seq, event.job);
-        };
-        if (s.saving()) {
-            // Keep (cycle, sequence) wire order without draining either heap.
-            std::vector<Event *> ordered;
-            ordered.reserve(count);
-            for (Heap *heap : {&hardware_, &software_})
-                for (auto &event : *heap) ordered.push_back(&event);
-            std::sort(ordered.begin(), ordered.end(), [](const Event *a, const Event *b) { return *b > *a; });
-            for (Event *event : ordered) transfer(*event);
-        } else {
-            Events restored;
-            for (std::uint32_t i = 0; i < count; ++i) {
-                Event event{};
-                transfer(event);
-                if (event.job.kind >= kJobCount || !g_jobs[event.job.kind])
-                    throw std::runtime_error("unknown scheduled IOP job");
-                restored.heap_for(event.job).push_back(event);
-            }
-            for (Heap *heap : {&restored.hardware_, &restored.software_})
-                std::make_heap(heap->begin(), heap->end(), std::greater<Event>{});
-            *this = std::move(restored);
+        // Preserve the actual queues and tie breakers. No sorted snapshot or
+        // heap reconstruction is needed, including on rollback.
+        for (Heap *heap : {&hardware_, &software_}) {
+            s.vec(*heap, [&](Event &event) {
+                s.fields(event.at, event.seq, event.job);
+                if (s.loading() && (event.job.kind >= kJobCount || !g_jobs[event.job.kind] || &heap_for(event.job) != heap))
+                    throw std::runtime_error("invalid scheduled IOP job");
+            });
+            if (s.loading() && !std::is_heap(heap->begin(), heap->end(), std::greater<Event>{}))
+                throw std::runtime_error("invalid IOP event order");
         }
     }
 
@@ -408,6 +400,8 @@ std::uint64_t usec_to_cycles(std::uint64_t usec) { return usec * 36864u / 1000u;
 
 void register_job(std::uint32_t kind, JobHandler handler) { g_jobs[kind] = handler; }
 std::vector<Job> scheduled_movie_reads() {return g_events.movie_reads();}
+
+void cancel_alarms(std::uint32_t handler, std::uint32_t arg) { g_events.cancel_alarms(handler, arg); }
 
 void schedule(std::uint64_t at, const Job &job) {
     g_events.push(Event{at, ++g_event_seq, job});
