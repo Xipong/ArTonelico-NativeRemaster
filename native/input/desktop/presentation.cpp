@@ -409,11 +409,11 @@ void Coordinator::on_frame_submitted(SourceRam ram,std::uint64_t frame,
     last_submitted_=frame;
     const auto limit = input_receipt_base + std::min(playout_ticks, 1u);
     const bool pc=owner_==Owner::pc_page;
-    if (pc) at1_system_menu::record_pointer_source(frame,environment_.revision(),viewport_matches);
     const bool image_can_recover=pc || bool(::at1::presented_geometry::active);
     auto *source = presentation_.submit(frame, limit, image_can_recover);
     if (source) collect_submission(*source, ram, viewport_matches);
-    else if (image_can_recover && !pc) {
+    else if (pc) at1_system_menu::pointer_collect(frame,environment_.revision(),viewport_matches);
+    else if (image_can_recover) {
         // The render submission owns these actions once its source roster
         // has been sealed, even when all EE snapshot slots are occupied.
         Submitted image(frame);
@@ -436,8 +436,7 @@ void Coordinator::collect_submission(Submitted &s, SourceRam ram,
         const auto field = field_.collected(ram,frame);
         if (viewport_matches && field.frame == frame && field_unblocked(ram)) s.data = field;
     } else if (owner_ == Owner::pc_page) {
-        auto &pc = s.data.emplace<at1_system_menu::PointerSnapshot>();
-        if (!at1_system_menu::pointer_collect(frame, environment_.revision(), pc)) s.data.emplace<std::monostate>();
+        if(const auto *pc=at1_system_menu::pointer_collect(frame,environment_.revision(),viewport_matches))s.data=*pc;
     } else if (owner_ == Owner::music_hall) {
         collect_keys(music_.evidence.token(),music_.evidence.collected());
     } else if (owner_ == Owner::grathnode) {

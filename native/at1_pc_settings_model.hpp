@@ -16,13 +16,6 @@ namespace at1::pc_settings {
 using ::ps2::at1_system_menu::Section;
 using View=::ps2::at1_system_menu::HostView;
 inline constexpr unsigned source_line_glyphs=30;
-struct Page {
-    View view;
-    unsigned selected{};
-    bool waiting{},root{};
-    std::array<std::u32string,row_count> rows;
-    std::u32string title,note,entry;
-};
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
 }
@@ -70,6 +63,14 @@ inline constexpr Layout layout(const View &v) {
     p.add(back_action(v).command);
     return p;
 }
+struct Page {
+    View view;
+    unsigned selected{};
+    bool waiting{},root{};
+    std::array<std::u32string,row_count> rows;
+    std::u32string title,note,entry;
+    Layout controls=layout(view);
+};
 struct Message {
     std::string_view source, key;
     std::u32string_view default_text, japanese_text;
@@ -252,8 +253,10 @@ inline std::string_view status_key(::at1::settings::StatusCode code) {
     default:return {};
     }
 }
-inline std::string_view context_key(const View &v,unsigned selected) {
-    const auto p=layout(v);
+inline std::string_view context_key(const Page &page) {
+    const auto &v=page.view;
+    const auto &p=page.controls;
+    const auto selected=page.selected;
     if(selected>=p.count)return {};
     if(selected==p.count-1 && !v.key_capture)return back_action(v).hint;
     if(v.recovery)return "recovery.failed";
@@ -288,7 +291,7 @@ inline std::string_view context_key(const View &v,unsigned selected) {
 inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale locale,
                     const at1::pc_settings_text::Catalog *catalog=nullptr) {
     const auto &v=page.view;
-    const auto p=layout(v);
+    const auto &p=page.controls;
     out.clear();
     const bool row=index>=1&&index<=row_count;
     const auto pick=[&](std::u32string_view source,std::u32string_view ru,std::u32string_view jp) {
@@ -320,7 +323,7 @@ inline bool caption(unsigned index,const Page &page,std::u32string &out,Locale l
         }
         if(v.note.code==Code::diagnostic) {out=ascii(v.note.detail.substr(0,source_line_glyphs));return true;}
         if(const auto key=status_key(v.note.code);!key.empty())return label(key);
-        if(const auto key=context_key(v,page.selected);!key.empty())return label(key);
+        if(const auto key=context_key(page);!key.empty())return label(key);
         if(page.selected<p.count&&p.actions[page.selected]==Command::audio_output&&!v.audio_output_default)
             out=ascii(bounded(v.audio_output_name).substr(0,source_line_glyphs));
         return true;
@@ -437,7 +440,7 @@ inline bool same_controls(const Page &left,const Page &right) {
     if(a.section!=b.section || a.packs_available!=b.packs_available ||
        a.controls_page!=b.controls_page || a.key_capture!=b.key_capture ||
        a.walls_available!=b.walls_available || a.soundtrack_available!=b.soundtrack_available ||
-       a.fullscreen!=b.fullscreen || layout(a)!=layout(b))return false;
+       a.fullscreen!=b.fullscreen || left.controls!=right.controls)return false;
     const auto body=[](std::u32string_view row){return row.substr(std::min(std::size_t(2),row.size()));};
     return std::equal(left.rows.begin(),left.rows.end(),right.rows.begin(),
         [&](const auto &x,const auto &y){return body(x)==body(y);});
