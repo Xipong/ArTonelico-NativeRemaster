@@ -98,6 +98,7 @@ vkQueueSubmit2 выдаёт timeline receipt. Command pool, ресурсы и up
 | Процессорное время графического потока | `thread_cpu_ns` в VisualJournal v2 | Тот же участок записи и отправки. Анализатор указывает долю измеренных кадров |
 | GPU frame time | `AT1_VK_QUEUE_TIMING=1`, join по submission index | Аппаратные timestamp intervals; CPU fence wait не заменяет GPU время |
 | Равномерность Present | `present-gap`, VisualJournal returned timestamps | Это граница приложения, не физический scanout |
+| Паузы между новыми исходными кадрами | `distinct_source_present_gaps`, первый успешный Present для каждой пары эпоха + исходный кадр | Не засчитывает интерполяцию, повторы или переход между эпохами; это не метрика уникальных пикселей |
 | Изменение визуального состояния | `changed-visual-state-present-gap`, content fingerprint | Не учитывает смену одного токена или времени; offscreen изменения не доказывают новые пиксели |
 | Выбор исходного display bank | `display-bank-present-gap` | Дискретная игра может сохранить банк при изменении вычисляемой позы |
 | Display Latency | Внешнее display-событие, связанное с вводом и изображением | Время возврата Present и завершение GPU не дают это измерение |

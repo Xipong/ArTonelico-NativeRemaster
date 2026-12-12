@@ -187,6 +187,12 @@ def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
             first_shown.setdefault((row['shown_source_epoch'], row['source']), row)
     source_wall = [(row['returned_ns'] - row['source_ready_ns']) / 1e6
                    for row in first_shown.values() if row['source_ready_ns'] >= 0]
+    # Receipts pin the original EE source even when interpolation changes the
+    # fingerprint. Time the first successful return for each source and don't
+    # turn an epoch transition into a steady-state cadence sample.
+    source_gaps = [(b['returned_ns'] - a['returned_ns']) / 1e6
+                   for a, b in pairwise(first_shown.values())
+                   if a['shown_source_epoch'] == b['shown_source_epoch']]
     gpu_values = [gpu[r['submit']]/1e6 for r in rows if r['submit'] in gpu]
     native_values = [r['native_record_cpu_ns']/1e6 for r in rows if r.get('native_record_cpu_ns', -1) >= 0]
     total_cpu = [(r['thread_cpu_ns'] + r['native_record_cpu_ns'])/1e6 for r in rows
@@ -204,6 +210,7 @@ def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
         'gpu_render': distribution(gpu_values) if gpu_values else None,
         'gpu_coverage': len(gpu_values)/len(rows),
         'distinct_shown_sources': len(first_shown) if 'shown_source_epoch' in rows[0] else None,
+        'distinct_source_present_gaps': distribution(source_gaps) if 'shown_source_epoch' in rows[0] else None,
         'source_ready_to_first_present_return': distribution(source_wall) if source_wall else None,
         'source_ready_to_first_present_coverage': len(source_wall)/len(first_shown) if first_shown else None,
         'present_gaps': distribution(gaps),
