@@ -576,19 +576,7 @@ namespace ps2::renderer::gpu {
 
 using namespace detail;
 
-class SurfaceCapabilities {
-    At1VkSurfaceCapabilities value_ = AT1_VK_SURFACE_CAPABILITIES_INIT;
-
-public:
-    SurfaceCapabilities() = default;
-    SurfaceCapabilities(const SurfaceCapabilities &)=delete;
-    ~SurfaceCapabilities();
-
-    bool query();
-    std::span<const At1VkTextureFormat> formats() const {return {value_.formats,value_.formatCount};}
-    std::span<const At1VkPresentMode> modes() const {return {value_.presentModes,value_.presentModeCount};}
-    At1VkTextureUsage usages() const {return value_.usages;}
-};
+std::optional<At1VkSurfaceCapabilities> query_surface(At1VkTextureFormat preferred=At1VkTextureFormat_Undefined);
 
 void collect_surface_replacement();
 

@@ -141,7 +141,7 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
     }
     std::fprintf(stderr, "[gpu] Vulkan: %.*s (%.*s)%s\n", int(info.device.length), info.device.data,
                  int(info.description.length), info.description.data, software ? " (software device)" : "");
-    if (g_surface && !SurfaceCapabilities{}.query()) return give_up();
+    if (g_surface && !query_surface()) return give_up();
     if (at1VkDeviceGetLimits(g_device, &g_video_limits) != At1VkStatus_Success) return give_up();
 #ifdef _WIN32
     g_save_vulkan_pipeline_cache = target && vulkan_pipeline_cache::enable(g_device);

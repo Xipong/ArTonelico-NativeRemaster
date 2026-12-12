@@ -145,12 +145,11 @@ typedef enum At1VkCompareFunction {
 } At1VkCompareFunction;
 
 typedef enum At1VkCompositeAlphaMode {
-    At1VkCompositeAlphaMode_Auto = 0x00000000,
-    At1VkCompositeAlphaMode_Opaque = 0x00000001,
-    At1VkCompositeAlphaMode_Premultiplied = 0x00000002,
-    At1VkCompositeAlphaMode_Unpremultiplied = 0x00000003,
-    At1VkCompositeAlphaMode_Inherit = 0x00000004,
-
+    At1VkCompositeAlphaMode_Auto = 0,
+    At1VkCompositeAlphaMode_Opaque = 1,
+    At1VkCompositeAlphaMode_Premultiplied = 2,
+    At1VkCompositeAlphaMode_Unpremultiplied = 4,
+    At1VkCompositeAlphaMode_Inherit = 8,
 } At1VkCompositeAlphaMode;
 
 typedef enum At1VkCullMode {
@@ -207,13 +206,13 @@ typedef enum At1VkDevicePreference {
     At1VkDevicePreference_Software = 2,
 } At1VkDevicePreference;
 
+/* Core VkPresentModeKHR values. Extension-specific modes are not exposed. */
 typedef enum At1VkPresentMode {
-    At1VkPresentMode_Undefined = 0x00000000,
-    At1VkPresentMode_Fifo = 0x00000001,
-    At1VkPresentMode_FifoRelaxed = 0x00000002,
-    At1VkPresentMode_Immediate = 0x00000003,
-    At1VkPresentMode_Mailbox = 0x00000004,
-
+    At1VkPresentMode_Immediate = 0,
+    At1VkPresentMode_Mailbox = 1,
+    At1VkPresentMode_Fifo = 2,
+    At1VkPresentMode_FifoRelaxed = 3,
+    At1VkPresentMode_Undefined = 0x7fffffff,
 } At1VkPresentMode;
 
 typedef enum At1VkPrimitiveTopology {
@@ -533,12 +532,10 @@ typedef struct At1VkStencilFaceState {
 
 typedef struct At1VkSurfaceCapabilities {
     At1VkTextureUsage usages;
-    size_t formatCount;
-    At1VkTextureFormat const * formats;
+    At1VkTextureFormat format;
     size_t presentModeCount;
-    At1VkPresentMode const * presentModes;
-    size_t alphaModeCount;
-    At1VkCompositeAlphaMode const * alphaModes;
+    At1VkPresentMode presentModes[4];
+    uint32_t supportedAlpha;
 } At1VkSurfaceCapabilities;
 
 #define AT1_VK_SURFACE_CAPABILITIES_INIT AT1_VK_ZERO(At1VkSurfaceCapabilities)
@@ -1145,7 +1142,10 @@ uint64_t at1VkTextureSetPresentationContent(At1VkTexture texture, uint64_t conte
 // Attach a reacquired image to this submission when its retained pixels match.
 // On a miss, records the desired tag for the caller's ordinary complete paint.
 At1VkBool at1VkEncoderReusePresentation(At1VkEncoder encoder, At1VkTexture texture, uint64_t content);
-At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface surface, At1VkDevice device, At1VkSurfaceCapabilities * capabilities);
+/* Keep the preferred sRGB-space format on replacement when available.
+ * Otherwise choose a supported UNORM format first. The result owns no handles. */
+At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface surface, At1VkDevice device,
+    At1VkTextureFormat preferred, At1VkSurfaceCapabilities *capabilities);
 /* wait=false never blocks on frame admission or acquire. Exactly one successful
  * submission may use an acquired image; all its command buffers belong to that
  * submission. Vulkan presentation completion is distinct from queue completion. */
@@ -1153,7 +1153,6 @@ void at1VkSurfaceGetCurrentTexture(At1VkSurface surface, At1VkBool wait, At1VkSu
 At1VkStatus at1VkSurfacePresent(At1VkSurface surface);
 void at1VkSurfaceUnconfigure(At1VkSurface surface);
 void at1VkSurfaceRelease(At1VkSurface surface);
-void at1VkSurfaceCapabilitiesFreeMembers(At1VkSurfaceCapabilities surfaceCapabilities);
 uint32_t at1VkTextureGetDepthOrArrayLayers(At1VkTexture texture);
 At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture texture);
 uint32_t at1VkTextureGetHeight(At1VkTexture texture);
