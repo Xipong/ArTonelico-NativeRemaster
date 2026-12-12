@@ -1,6 +1,7 @@
 // Controlled source geometry, real native GPU/HW recording and pixel readback.
 // No game assets, gameplay, swapchain presents or timing claims are involved.
 #include "native_display_fixture.hpp"
+#include "at1_qmap_records.hpp"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -202,9 +203,10 @@ void indexed_atlas_kicks() {
         scene_source::PaletteSource palette{{0x600100u,1,version},0,256,0,0,scene_source::PaletteSource::Order::index8};
         const at1::hud_source::TextureSource sample{c.tex0,image_source,palette};
         need(select_palette(palette),"owned source palette selection");
-        for(unsigned kind=0;kind<3;++kind)for(bool resident:{false,true}) {
-            const bool rectangle=kind==2,apron=kind==0;
-            const unsigned x=(kind==0?32:kind==1?96:176)+unsigned(resident)*32,y=24+version*20;
+        constexpr unsigned origins[]{32,96,176,240};
+        for(unsigned kind=0;kind<4;++kind)for(bool resident:{false,true}) {
+            const bool rectangle=kind==2,apron=kind==0,mirrored=kind==3;
+            const unsigned x=origins[kind]+unsigned(resident)*32,y=24+version*20;
             s.prim=(rectangle?0x176u:0x174u)|(ctx<<9);
             Vertex stock[4]{};
             auto mesh=std::make_shared<scene_source::WorldGeometry>();
@@ -230,17 +232,25 @@ void indexed_atlas_kicks() {
                 const unsigned zi=z+version-(rectangle?2-2*i:0);
                 auto &v=stock[i];
                 v.x=(1728+x+ix*8)*16;v.y=(1824+y+iy*8)*16;v.z=zi;
-                v.u=((apron||rectangle?1:0)+ix*(apron||rectangle?2:3))*16;v.v=(1+iy*2)*16;
+                v.u=(mirrored ? 5-ix*3 : (apron||rectangle?1:0)+ix*(apron||rectangle?2:3))*16;
+                v.v=(1+iy*2)*16;
                 v.r=v.g=v.b=128;v.a=rectangle?64:128;v.f=rectangle?173:255;v.q=1.f;
                 auto &local=mesh->vertices[i];
                 local.local={float(2*(1728+x+ix*8)-6),float(2*(1824+y+iy*8)-8),float(2*zi-10),1};
                 local.uv={float(v.u)/16.f,float(v.v)/16.f};local.rgba=0x80808080u;
             }
+            if(mirrored && resident) {
+                // A reversed U must still protect the high-contrast rows on V.
+                constexpr std::array<std::int16_t,7> row{7,5,1,1,2,-5,2};
+                const auto cell=at1_qmap_records::cell(reinterpret_cast<const std::uint8_t *>(row.data()));
+                if(cell)object.atlas_cell=at1_qmap_records::atlas_bounds(*mesh,*cell,false);
+            }
             if(resident) {draw_world_geometry(s,object);continue;}
             if(rectangle)draw(s,stock,2,sample);
             else for(unsigned i=0;i<2;++i) {
                 auto reference=s;
-                if(apron)reference.ctx[ctx].clamp=10u|(1ull<<4)|(2ull<<14)|(1ull<<24)|(2ull<<34);
+                if(apron || mirrored)
+                    reference.ctx[ctx].clamp=10u|(1ull<<4)|((mirrored?5ull:2ull)<<14)|(1ull<<24)|(2ull<<34);
                 ++g_setup_generation;draw(reference,stock+i,3,sample);++g_setup_generation;
             }
         }
@@ -251,16 +261,18 @@ void indexed_atlas_kicks() {
     constexpr auto pitch=width*4;
     const auto pixels=color_pixels(pitch);
     for(unsigned version=0;version<2;++version) {
-        for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x)for(unsigned left:{32u,96u,176u}) {
+        for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x)for(unsigned left:{32u,96u,176u,240u}) {
             const auto at=(24+version*20+y)*width+x+left;
             need(pixels[at]==pixels[at+32],"resident world differs from original material/coverage");
         }
         const auto center=(28+version*20)*width+39;
         need((pixels[center]&0xffffff)==(version?0xfe00u:0xfeu),"world palette or neighboring atlas cell sampled");
+        const auto mirrored=(24+version*20)*width+272;
+        need(pixels[mirrored]!=pixels[mirrored+7],"mirrored atlas test needs distinct visible columns");
         need(pixels[center-7]!=pixels[center-7+64],"arbitrary UV was incorrectly atlas-clamped");
     }
     const auto depths=exact_depth();
-    for(unsigned version=0;version<2;++version)for(unsigned x:{36u,68u,100u,132u,180u,212u}) {
+    for(unsigned version=0;version<2;++version)for(unsigned x:{36u,68u,100u,132u,180u,212u,244u,276u}) {
         const unsigned y=28+version*20;
         need(depths[y*width+x]==z+version,"resident world exact depth changed");
     }

@@ -215,6 +215,31 @@ void atlas_at_ram_end() {
     check(!at1_qmap_atlas::source_cell(slot,end+1,1),"truncated quad admitted an atlas cell");
 }
 
+template<unsigned Kind> void mirrored_cell() {
+    // A mirrored Type 50 row has decreasing inclusive U and signed width.
+    // Losing the whole cell also leaves the *vertical* bilinear taps unbound.
+    constexpr auto record=ram_base+Kind*0x1000,descriptor=asset+64;
+    auto c=seed(record,{0,0,2,48,107,109,7,62,113},false);
+    st32(slot,descriptor);st8(slot+32,Kind);
+    st32(descriptor,asset);st16(descriptor+8,0);st32(descriptor+12,50);
+    constexpr std::array<std::int16_t,7> row{7,109,7,62,113,-48,107};
+    copy_to_ram(asset,row.data(),sizeof row);
+    author<Kind>(c);
+    const auto mesh=at1_qmap_atlas::world_geometry<Kind>(record);
+    const auto cell=at1_qmap_atlas::source_cell(slot,record,Kind);
+    constexpr bool rectangle=at1_qmap_records::rectangle(Kind);
+    check(cell && mesh && at1_qmap_records::atlas_bounds(*mesh,*cell,rectangle)==std::array{62,7,109,113},
+          "mirrored strip lost its atlas clamp");
+    check(mesh->vertex(0).uv[0]==109 && mesh->vertex(1).uv[0]==63,"mirrored source UV changed");
+    st16(asset+10,48);
+    check(!at1_qmap_atlas::source_cell(slot,record,Kind),"wrong mirror sign admitted");
+    st16(asset+10,std::uint16_t(-47));
+    check(!at1_qmap_atlas::source_cell(slot,record,Kind),"wrong mirror width admitted");
+    st16(asset+2,108);
+    const auto shifted=at1_qmap_atlas::source_cell(slot,record,Kind);
+    check(shifted && !at1_qmap_records::atlas_bounds(*mesh,*shifted,rectangle),"unrelated mirrored row admitted");
+}
+
 void mirrored_asset() {
     fill(compact_record,0x11);
     auto c=seed(compact_record,compact_pose,false);
@@ -233,6 +258,7 @@ int main() {
         run<0>();run<1>();run<2>();run<3>();run<4>();
         projected_record();projected_operands();mirrored_asset();
         atlas_at_ram_end();
+        mirrored_cell<0>();mirrored_cell<1>();mirrored_cell<2>();mirrored_cell<3>();mirrored_cell<4>();
     } catch(const std::exception &error) {
         std::fprintf(stderr,"%s\n",error.what());
         return 1;

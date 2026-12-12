@@ -843,6 +843,7 @@ inline bool submit(Cpu &c,unsigned address,Role role);
 inline unsigned submit_run(Cpu &c,unsigned context,unsigned address,Role role);
 inline unsigned roster_end(unsigned address);
 inline scene_source::PanoramaEdge edge(unsigned record);
+inline std::optional<at1_qmap_records::Cell> strip_cell(unsigned mesh,int slot);
 inline unsigned panorama_roster{};
 }
 
@@ -1020,9 +1021,6 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
     std::shared_ptr<const scene_source::WorldMaterial> surface;
     if(was_surface && !record_dirty)
         surface=at1_capture_source::world_texture_material(unsigned(placement.slot),(prior->prim>>9)&1u);
-    if(prior && !record_dirty && !pose_dirty && !texture_dirty && material_proof &&
-       placement.material_proof==material_proof && panorama_edge==prior->panorama_edge && prior->material==surface)
-        return;
 
     static const scene_source::WorldDraw empty;
     const auto &previous=prior ? *prior : empty;
@@ -1042,6 +1040,15 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
         if(!placement.record.bound())
             record_input=FieldInput(resources.watch_input<FieldRecordInput>(record,fixed ? 148u : 342u));
     }
+    // A strip resumed after material upload bypasses the retained batch.
+    // The row may change even if the mesh and texture handle are unchanged.
+    const auto cell=fixed ? stage_environment::strip_cell(record,slot) : std::nullopt;
+    const auto atlas=cell ? at1_qmap_records::atlas_bounds(*geometry,*cell,false) : std::nullopt;
+    if(prior && !record_dirty && !pose_dirty && !texture_dirty && material_proof &&
+       placement.material_proof==material_proof && panorama_edge==prior->panorama_edge && prior->material==surface &&
+       prior->atlas_cell==atlas)
+        return;
+
     if(record_dirty || !material_proof || placement.material_proof!=material_proof)
         prim=field_primitive(fixed,ctx);
     std::optional<FieldPoseValue> pose;
@@ -1077,12 +1084,13 @@ inline void refresh_field_placement(const FieldPlacement &placement,std::uint64_
         if(palette && palette.order==scene_source::PaletteSource::Order::linear)
             palette_input=FieldInput(resources.watch_input<FieldPaletteInput>(0xc26534,4));
     }
-    if(!prior || pose || geometry!=previous.geometry || tint!=previous.tint || prim!=previous.prim ||
+    if(!prior || atlas!=previous.atlas_cell || pose || geometry!=previous.geometry || tint!=previous.tint || prim!=previous.prim ||
        panorama_edge!=previous.panorama_edge || surface!=previous.material || tex0!=previous.tex0 ||
        image!=previous.image_source || palette!=previous.palette_source) {
         auto draw=std::make_shared<scene_source::WorldDraw>(previous);
         bind_field_mesh(*draw,record,context,std::move(geometry));
         draw->lifetime=lifetime;
+        draw->atlas_cell=atlas;
         draw->panorama_edge=panorama_edge;draw->tint=tint;draw->prim=prim;
         draw->material=std::move(surface);draw->tex0=tex0;
         draw->image_source=image;draw->palette_source=palette;
@@ -1114,10 +1122,23 @@ inline constexpr unsigned layer_depth_switch=47336;
 inline constexpr unsigned stage_tint=0xa7a778;
 
 struct Placement {
-    unsigned record{},descriptor{},material_row{};
+    unsigned record{},descriptor{};
     unsigned resident_run{};
     bool fixed{};
     scene_source::PanoramaEdge panorama{};
+
+    unsigned material_row() const {
+        const auto index=std::int16_t(ld16(descriptor+8));
+        const auto base=ld32(descriptor);
+        if(index<0 || !field_camera::span(base,20))return 0;
+        const auto row=base+20u*index;
+        return field_camera::span(row,20) ? row : 0;
+    }
+    std::optional<at1_qmap_records::Cell> cell(unsigned row,int slot) const {
+        if(!fixed || !row || slot<=4 || ld16(descriptor+12)!=50 || ld16(row)!=slot ||
+           (ld16(row+14)&0x100u))return {};
+        return at1_qmap_records::cell(ram_access_range(row,14));
+    }
 };
 struct FrameState {
     detail::FieldPoseValue pose;
@@ -1290,14 +1311,13 @@ private:
                 throw std::runtime_error("Invalid authored stage descriptor");
             const auto shape=ld16(item.record+4);
             const auto type=ld16(item.descriptor+12);
-            const auto index=std::int16_t(ld16(item.descriptor+8));
+            const auto row=item.material_row();
             item.fixed=kind!=RosterKind::floor && shape==2;
-            if(index>=0)item.material_row=ld32(item.descriptor)+20u*index;
             roster.end+=record_bytes;
-            if((type==50||type==51) && (shape==1||item.fixed) && field_camera::span(item.material_row,20)) {
+            if((type==50||type==51) && (shape==1||item.fixed) && row) {
                 const auto mesh=item.record+16;
                 const auto slot=std::int16_t(ld16(mesh+(item.fixed ? 144u : 340u)));
-                if(slot>4 && !(ld16(item.material_row+14)&0x100u))item.resident_run=1;
+                if(slot>4 && !(ld16(row+14)&0x100u))item.resident_run=1;
             }
         }
         if(kind==RosterKind::layer && base==stage+roster_offset)mark_panorama(roster.placements);
@@ -1312,6 +1332,14 @@ private:
 };
 
 inline StageLists stage_lists;
+inline std::optional<at1_qmap_records::Cell> strip_cell(unsigned mesh,int slot) {
+    if(mesh<16)return {};
+    const auto record=mesh-16;
+    const auto *roster=stage_lists.find(record);
+    if(!roster || record==roster->end)return {};
+    const auto &item=roster->placements[(record-roster->base)/record_bytes];
+    return item.cell(item.material_row(),slot);
+}
 inline void retire_allocation(unsigned allocation) noexcept {
     // Every stage author receives the same embedded member of its battle owner.
     constexpr unsigned stage_offset=2480;
@@ -1350,7 +1378,8 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
     for(const auto &item:placements) {
         // A surface capture or additive bracket still executes at its
         // authored point in the ordered scene.
-        if(ld16(item.material_row+14)&0x100u)return false;
+        const auto row=item.material_row();
+        if(!row || (ld16(row+14)&0x100u))return false;
         const auto record=item.record+16;
         const auto slot=std::int16_t(ld16(record+(item.fixed ? 144u : 340u)));
         if(slot<0 || slot==0 || at1_qmap_material::is_surface(slot))return false;
@@ -1372,10 +1401,8 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
         draw.tex0=ld64(texture+32);
         // Static stage strips use the same material rows as room Qmap.
         // Floors and STQ fans have a different coordinate contract.
-        if(item.fixed && ld16(item.descriptor+12)==50 && ld16(item.material_row)==slot) {
-            if(const auto cell=at1_qmap_records::cell(ram_access_range(item.material_row,14)))
-                draw.atlas_cell=at1_qmap_records::atlas_bounds(*draw.geometry,*cell,false);
-        }
+        if(const auto cell=item.cell(row,slot))
+            draw.atlas_cell=at1_qmap_records::atlas_bounds(*draw.geometry,*cell,false);
         draw.image_source=at1_texture_manager::image_source(texture);
         draw.palette_source=at1_texture_manager::palette_source(texture,*draw.tex0);
         if(palettes>=2) {
@@ -1389,8 +1416,9 @@ inline bool bind_static_placements(StageDraws &draws,DrawState &version,
         if(role==Role::panorama)draw.panorama_edge=item.panorama;
         const auto bytes=item.fixed ? 148u : 352u;
         if(!resources.watch_input<MeshInput>(record,bytes,{{record+16,bytes-16}},inputs) ||
-           !resources.watch_input<MaterialRowInput>(item.descriptor,32,{{item.descriptor+12,2},{item.descriptor+28,4}},inputs) ||
-           !resources.watch_input<MaterialRowInput>(item.material_row,20,{{item.material_row,16}},inputs) ||
+           !resources.watch_input<MaterialRowInput>(item.descriptor,32,
+               {{item.descriptor,4},{item.descriptor+8,2},{item.descriptor+12,2},{item.descriptor+28,4}},inputs) ||
+           !resources.watch_input<MaterialRowInput>(row,20,{{row,16}},inputs) ||
            !resources.watch_input<TextureInput>(texture+16,292,
                {{texture+16,2},{texture+32,8},{texture+304,4}},inputs))
             throw std::runtime_error("Invalid retained stage source");
