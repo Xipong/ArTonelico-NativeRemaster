@@ -53,9 +53,6 @@ inline void authenticate(Author author) {
 inline std::uint32_t divided(std::uint32_t value,unsigned divisor) {
     return std::uint32_t(std::int32_t(value)/int(divisor));
 }
-inline std::uint64_t position(const screen_source::Vertex &v) {
-    return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
-}
 inline screen_source::Vertex vertex(unsigned x,unsigned y,unsigned z,unsigned rgba,unsigned u=0,unsigned v=0) {
     return {x&65535u,y&65535u,z,rgba,u&16383u,v&16383u};
 }
@@ -145,8 +142,7 @@ inline void glyphs(Cpu &c) {
         draw.textured=true;draw.blend=true;draw.count=2;draw.texture=image;
         draw.vertices[0]=vertex(x,y,z,rgba,u+8,v+24);
         draw.vertices[1]=vertex(x+width,y+height,z,rgba,u+392,v+408);
-        (void)at1_widescreen::session().text_xyz(position(draw.vertices[0]));
-        (void)at1_widescreen::session().text_xyz(position(draw.vertices[1]));
+        at1_widescreen::session().text_draw();
         submit(c,draw);
     }
     c.budget-=int(count*115);
@@ -190,8 +186,6 @@ inline void numbers(Cpu &c) {
             unsigned(std::int16_t(ld16(glyph+4)))*16+8);
         draw.vertices[1]=vertex(unsigned(x)+width,unsigned(y)+height,0,rgba,
             unsigned(std::int16_t(ld16(glyph+6)))*16+24,unsigned(std::int16_t(ld16(glyph+8)))*16+24);
-        (void)at1_widescreen::session().party_number_xyz(c,position(draw.vertices[0]));
-        (void)at1_widescreen::session().party_number_xyz(c,position(draw.vertices[1]));
         at1_widescreen::session().hud_number_draw(c,draw);
         if(charge_run) {
             if(charge)charge(c,glyph,draw);
@@ -217,8 +211,7 @@ inline void rectangle(Cpu &c) {
     draw.fixed_uv=false;draw.count=2;
     draw.vertices[0]=vertex(ld32(first),ld32(first+4),ld32(first+8),rgba);
     draw.vertices[1]=vertex(ld32(last),ld32(last+4),ld32(last+8),rgba);
-    at1_widescreen::session().observe_text_cache_miss(c);
-    at1_widescreen::session().observe_text_cache_miss(c);
+    at1_widescreen::session().observe_text_cache_miss(c,2);
     submit(c,draw);
 }
 
@@ -235,8 +228,6 @@ inline void bar(Cpu &c) {
         (int(std::int16_t(ld16(source+6)))+1824)*16,unsigned(std::int16_t(ld16(source+8))),rgba);
     draw.vertices[1]=vertex((int(std::int16_t(ld16(source+10)))+1728)*16,
         (int(std::int16_t(ld16(source+12)))+1824)*16,unsigned(std::int16_t(ld16(source+14))),rgba);
-    (void)at1_widescreen::session().party_bar_xyz(c,position(draw.vertices[0]));
-    (void)at1_widescreen::session().party_bar_xyz(c,position(draw.vertices[1]));
     at1_widescreen::session().hud_bar_draw(c,draw);
     at1_battle_hud::record_party_bar(c,draw);
     submit(c,draw);

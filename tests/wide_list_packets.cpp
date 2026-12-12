@@ -64,7 +64,7 @@ int main(int argc,char**argv){try{
  render(0x411480,17,42);render(0x411480,17,66);
  check(!p.consume_list_row(0x411480,(1728+17)*16,(1824+42)*16,273*16,320),"overlapping later row reused old bounds");
  p.begin_list_capture();Cpu incomplete{};
- p.panel_xyz(incomplete,0x411480,(std::uint64_t((1824+42)*16)<<16)|((1728+17)*16));
+ p.party_panel_xyz(incomplete,0x411480,(std::uint64_t((1824+42)*16)<<16)|((1728+17)*16));
  check(!p.consume_list_row(0x411480,(1728+17)*16,(1824+42)*16,273*16,320),"partial packet accepted");
  render(0x411480,17,42);p.finish_frame(1);
  check(!p.consume_list_row(0x411480,(1728+17)*16,(1824+42)*16,273*16,320),"sealed frame witness leaked");
