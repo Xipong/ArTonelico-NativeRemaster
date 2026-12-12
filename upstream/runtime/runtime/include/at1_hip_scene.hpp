@@ -515,6 +515,7 @@ struct OrderedSource {
     std::shared_ptr<const VertexView::Table> vertices;
     std::shared_ptr<const VertexView::Order> authored;
     std::shared_ptr<const scene_source::WorldNormalPrefixPlan::Weight> uniform_weights;
+    bool fixed_position_weights{};
     std::vector<Triangle> triangles;
     struct DepthLayout {
         std::vector<VertexIndex> positions;
@@ -593,7 +594,7 @@ struct OrderedDepthRow {
                 return fp::mul(row[3],std::bit_cast<std::uint32_t>(w));
             };
             Depths result(base.size());
-            if(source->uniform_weights && !base.empty()) {
+            if(source->fixed_position_weights && !base.empty()) {
                 const auto common=offset(0);
                 for(unsigned i=0;i<base.size();++i)result[i]=fp::add(base[i],common);
             } else {
@@ -606,21 +607,22 @@ struct OrderedDepthRow {
         const auto &authored=*source->authored;
         if(source->triangles.size()*3>authored.size())
             throw std::logic_error("HiP ordered triangles exceed the authored extent");
-        OrderedSource::VertexView::Order result;
-        result.reserve(authored.size());
-        auto target=std::back_inserter(result);
-        // Sorted triangles replace the authored prefix; incomplete authored
-        // tails follow them unchanged.
-        const auto finish=[&] {
-            result.insert(result.end(),authored.begin()+std::ptrdiff_t(result.size()),authored.end());
-            return std::move(result);
+        OrderedSource::VertexView::Order result(authored.size());
+        // Sorted triangles replace only the complete authored prefix.
+        const auto prefix=std::ptrdiff_t(source->triangles.size()*3);
+        std::copy(authored.begin()+prefix,authored.end(),result.begin()+prefix);
+        auto target=result.begin();
+        const auto emit=[&](const Triangle &triangle) {
+            *target++=triangle[0];
+            *target++=triangle[1];
+            *target++=triangle[2];
         };
         if(!fp::exponent(scale)) {
             // Every product flushes to zero. The source prepends all triangles
             // to bucket zero; no projected position can affect that order.
             for(auto triangle=source->triangles.rbegin();triangle!=source->triangles.rend();++triangle)
-                target=std::ranges::copy(*triangle,target).out;
-            return finish();
+                emit(*triangle);
+            return result;
         }
         const auto &layout=source->depth_layout();
         const auto &values=project();
@@ -638,17 +640,16 @@ struct OrderedDepthRow {
         };
         depth_buckets::prepend_order(links,[&](auto i) {
             const auto &triangle=keys[i];
-            if(buckets.empty())return quantize(std::min({values[triangle[0]],values[triangle[1]],values[triangle[2]]},
-                [](auto a,auto b){return fp::key(a)<fp::key(b);}));
             const auto vertex=*std::min_element(triangle.begin(),triangle.end(),
                 [&](auto a,auto b){return fp::key(values[a])<fp::key(values[b]);});
+            if(buckets.empty())return quantize(values[vertex]);
             auto &bucket=buckets[vertex];
             if(bucket==UINT16_MAX)bucket=quantize(values[vertex]);
             return bucket;
         },[&](auto i) {
-            target=std::ranges::copy(source->triangles[i],target).out;
+            emit(source->triangles[i]);
         });
-        return finish();
+        return result;
     }
 };
 struct OrderedSection {
@@ -667,15 +668,19 @@ struct OrderedSection {
     std::size_t logical_count() const noexcept {return frozen ? frozen->authored->size() : authored_order.size();}
     void freeze_vertices(bool validated) {
         auto source=std::make_shared<OrderedSource>();
-        // A rigid section's weights are independent of triangle depth order.
-        // Certify this once while admitting its immutable source table.
+        // Position/normal follow sorted triangles. Q and UV.W can instead
+        // stay in authored slots. Compare the two pairs bitwise, including -0.
         using Weight=scene_source::WorldNormalPrefixPlan::Weight;
-        const auto weight=[](const auto &v) {return Weight{v.local[3],v.normal[3],v.q,v.uv_w};};
         if(!vertices.empty()) {
-            const auto first=weight(vertices.front());
-            if(std::ranges::all_of(vertices,[&](const auto &v) {
-                const auto next=weight(v);return !std::memcmp(&first,&next,sizeof(first));
-            }))source->uniform_weights=std::make_shared<const Weight>(first);
+            const auto &v=vertices.front();
+            const Weight first{v.local[3],v.normal[3],v.q,v.uv_w};
+            const auto bits=[](float x){return std::bit_cast<std::uint32_t>(x);};
+            bool uniform=true;
+            source->fixed_position_weights=std::ranges::all_of(vertices,[&](const auto &next) {
+                uniform&=bits(next.q)==bits(first[2]) && bits(next.uv_w)==bits(first[3]);
+                return bits(next.local[3])==bits(first[0]) && bits(next.normal[3])==bits(first[1]);
+            });
+            if(source->fixed_position_weights && uniform)source->uniform_weights=std::make_shared<const Weight>(first);
         }
         source->vertices=std::make_shared<const VertexView::Table>(std::move(vertices));
         source->authored=std::make_shared<const VertexView::Order>(std::move(authored_order));
@@ -692,6 +697,16 @@ struct OrderedSection {
         return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,
             frozen_order ? nullptr : frozen->authored,ordered_appearance ? nullptr : frozen->authored,
             frozen_order,frozen->uniform_weights);
+    }
+    bool stable_weights() const {
+        return !frozen_order || frozen->uniform_weights || (!ordered_appearance && frozen->fixed_position_weights);
+    }
+    std::shared_ptr<const VertexView> weight_window(const std::shared_ptr<const VertexView> &view,
+                                                    unsigned first,unsigned count,bool carry) const {
+        // A prefix can outlive the camera that first requested it. Read
+        // slot weights directly without retaining or sorting that camera.
+        if(!frozen_order || !stable_weights() || frozen->uniform_weights)return view;
+        return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,frozen->authored);
     }
     scene_source::WorldVertex vertex(unsigned slot) const {
         const auto &table=vertex_table();
@@ -1380,11 +1395,11 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             };
             bool same_prefix=previous && previous->normal_plan;
             // Each prepared entry belongs to a frozen part and a single
-            // capacity. Permuting rigid sections cannot change any prefix.
-            const bool rigid=ordered && same_prefix && std::ranges::all_of(ordered->sections,[](const auto &s) {
-                return !s.logical_count() || (s.frozen && s.frozen->uniform_weights);
+            // capacity. Skip the entire plan when sorting cannot change weights.
+            const bool stable=ordered && same_prefix && std::ranges::all_of(ordered->sections,[](const auto &s) {
+                return s.stable_weights();
             });
-            auto prefixes=rigid ? nullptr : std::make_shared<scene_source::WorldNormalPrefixPlan>();
+            auto prefixes=stable ? nullptr : std::make_shared<scene_source::WorldNormalPrefixPlan>();
             std::size_t next_prefix=0;
             std::array<scene_source::WorldGeometry::GuardRef,2> guard_previous{};
             unsigned guard_count=0;
@@ -1467,7 +1482,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         guard_count=std::min(2u,guard_count+count);
                         const auto prefix_group=next_prefix++;
                         if(prefixes) {
-                            prefixes->append_view(view);
+                            prefixes->append_view(ordered_section ? ordered_section->weight_window(view,cursor,count,carry_center) : view);
                             // An upstream weight change invalidates every subsequent prefix.
                             same_prefix=same_prefix && prefixes->same_group(*previous->normal_plan,prefix_group);
                         }

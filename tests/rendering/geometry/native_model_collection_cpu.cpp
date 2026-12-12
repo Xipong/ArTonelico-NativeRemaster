@@ -354,23 +354,36 @@ void uniform_ordered_weights() {
         edited.append_view(sign.vertex_window(0,9,false));
         require(!before.same_group(edited,0),"signed-zero weight edit reused a bit-distinct prefix");
     }
-    // One changed appearance weight invalidates the certificate. Its source
-    // must retain the real position/appearance ordering and normal dependency.
+    // A changed Q invalidates uniformity but stays in its authored slot
+    // unless the material also sorts appearance with position.
     hip_scene::OrderedSection mixed;
     mixed.vertices=*section.frozen->vertices;mixed.authored_order=*section.frozen->authored;
     mixed.triangles=section.frozen->triangles;mixed.vertices[4].q=.75f;
     mixed.freeze_vertices(true);
+    const auto camera=std::make_shared<const hip_scene::OrderBuckets>(
+        hip_scene::OrderBounds{{bits(1.f)},{{bits(-20.f)},{bits(20.f)},{}}});
+    mixed.project(camera);
     auto mixed_view=mixed.vertex_window(0,9,false);
     WorldNormalPrefixPlan changed,changed_oracle;
-    changed.append_view(mixed_view);changed.seal();
+    changed.append_view(mixed.weight_window(mixed_view,0,9,false));changed.seal();
+    const auto a=changed.resolve(0);
+    require(mixed.stable_weights() && !mixed.frozen_order->ready(),
+        "authored slot weights evaluated a camera order");
     changed_oracle.append(9,[&](unsigned i) {
         const auto vertex=mixed_view->vertex(i);
         return WorldNormalPrefixPlan::Weight{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
     });changed_oracle.seal();
     require(!before.same_group(changed,0),"a nonuniform weight edit reused the prior normal prefix");
-    const auto a=changed.resolve(0),b=changed_oracle.resolve(0);
+    const auto b=changed_oracle.resolve(0);
     require(a.size_bytes()==b.size_bytes() && !std::memcmp(a.data(),b.data(),a.size_bytes()),
         "nonuniform weights changed their authored recurrence");
+    mixed.ordered_appearance=true;
+    require(!mixed.stable_weights(),"sorted Q must follow its triangle");
+    mixed.ordered_appearance=false;
+    mixed.vertices=*section.frozen->vertices;mixed.authored_order=*section.frozen->authored;
+    mixed.triangles=section.frozen->triangles;mixed.vertices[4].normal[3]=-.25f;
+    mixed.freeze_vertices(true);mixed.project(camera);
+    require(!mixed.stable_weights(),"varying normal weights must follow their triangle");
 }
 
 void independent_uv_receipts() {
