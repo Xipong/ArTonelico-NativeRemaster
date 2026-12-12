@@ -11,28 +11,13 @@ SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 
 RUNTIME = r'''
 #include "at1_recipe_pointer.hpp"
-#include "ps2/generated.hpp"
-#include <algorithm>
-#include <cstring>
+#include "fixtures/ee_slice.hpp"
 #include "retail_ee_ram.hpp"
-#include <iostream>
-#include <limits>
-#include <stdexcept>
-#include <vector>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected IO load");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected IO store");}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-bool preempt(Cpu&) {throw std::runtime_error("unexpected preemption in bounded slice");}
-}
 '''
 
 RECIPE_STATE = r'''using namespace ps2;
 namespace rp=ps2::at1_recipe_pointer;
-void check(bool v,const char *s) {if(!v) throw std::runtime_error(s);}
+using ee_fixture::check;
 constexpr unsigned R=0x1900000,L=R+2400,G=L+16,SP=0x1e00000,SEL=G+58;
 constexpr unsigned list_return=0x312cb8;
 #include "input/list_selector_fixture.hpp"
@@ -63,8 +48,8 @@ STANDALONE_CASES = r'''int main(int argc,char **argv) {try {
   check(ld16(G+1088)==scroll+1&&ld16(G+1092)==scroll&&ld32(G+2144)==unsigned(scroll),"original setter retains scroll/cache");
   check(g_ram[G+48]==255&&g_ram[G+49]==0,"original setter refreshes highlight cache");
   mapping();check(ld16(F+28810)==10,"actual3132e8 recipe consumer, not previous104");
-  auto down=handle(event(rp::EventKind::primary_down));setter(down);
-  a=handle(event(rp::EventKind::primary_up));check(a.kind==rp::ActionKind::confirm,"coordinate confirm request");
+  check(read()==0,"hover does not stage a click");
+  a=handle(event(rp::EventKind::primary_down));check(a.kind==rp::ActionKind::confirm,"coordinate confirm request");
   setter(a);mapping();st32(0xadea30,0x100);auto operand=read();check(operand==0x2000,"scoped original read pulse");
   check(ld32(0xadea30)==0x100&&read()==0,"no global pad modification or duplicate pulse");
   Cpu c{};c.budget=1000000;c.r[4].w[0]=SEL;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;
@@ -79,14 +64,14 @@ STANDALONE_CASES = r'''int main(int argc,char **argv) {try {
  auto e=event(rp::EventKind::move);e.x=300;refusal(e);e=event(rp::EventKind::move);e.y=138;refusal(e);
  e=event(rp::EventKind::move);e.frame=9;refusal(e);e=event(rp::EventKind::move);e.viewport_revision=2;refusal(e);
  e=event(rp::EventKind::move);e.x=std::numeric_limits<double>::quiet_NaN();refusal(e);
- handle(event(rp::EventKind::primary_down));refusal(event(rp::EventKind::primary_up,2));
- handle(event(rp::EventKind::primary_down));st16(L+20416+2,104);refusal(event(rp::EventKind::primary_up));
- seed_recipe();st16(L+21554,0);st8(SEL+1,1);draw();handle(event(rp::EventKind::primary_down));refusal(event(rp::EventKind::primary_up));
+ refusal(event(rp::EventKind::cancel,2));
+ st16(L+20416+2,104);refusal(event(rp::EventKind::primary_down));
+ seed_recipe();st16(L+21554,0);st8(SEL+1,1);draw();refusal(event(rp::EventKind::primary_down));
  extern unsigned fixture_operand;fixture_operand=0x2000;st16(G+1088,1);Cpu c{};c.budget=1000000;c.r[4].w[0]=SEL;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;
  input_native(c,0,0);check(c.r[2].w[0]==3,"original eligibility bit1 refuses independently");
- seed_recipe();draw();handle(event(rp::EventKind::primary_down));auto a=handle(event(rp::EventKind::primary_up));
+ seed_recipe();draw();auto a=handle(event(rp::EventKind::primary_down));
  check(a.kind==rp::ActionKind::confirm&&read()==0,"missing original setter/mapping refuses confirm");
- seed_recipe();draw();handle(event(rp::EventKind::primary_down));a=handle(event(rp::EventKind::primary_up));setter(a);mapping();
+ seed_recipe();draw();a=handle(event(rp::EventKind::primary_down));setter(a);mapping();
  st16(F+28810,104);check(read()==0,"wrong selected-ID consumer refuses");
  seed_recipe();draw();st16(0x41f070+(56+1)*48+6,143);refusal(event(rp::EventKind::move));st16(0x41f070+(56+1)*48+6,42);
  // Retail hides the other highlight records with -1 and renders subframe 0.
@@ -98,7 +83,7 @@ STANDALONE_CASES = r'''int main(int argc,char **argv) {try {
   check(handle(event(rp::EventKind::move)).kind==rp::ActionKind::none,"changed recipe subframe allowed stale focus");
   check(!bridge.cancel_input(event(rp::EventKind::cancel),snapshot,bridge.binding(),ram(),{0x3132e8,R}),
         "changed recipe subframe allowed stale cancel");
-  seed_recipe(mode);draw();handle(event(rp::EventKind::primary_down));auto click=handle(event(rp::EventKind::primary_up));
+  seed_recipe(mode);draw();auto click=handle(event(rp::EventKind::primary_down));
   setter(click);mapping();st16(row+8,3);
   check(read()==0,"changed recipe subframe allowed stale confirm");
   seed_recipe(mode);draw();st8(G+2212,64);
@@ -109,14 +94,14 @@ STANDALONE_CASES = r'''int main(int argc,char **argv) {try {
  seed_recipe();draw();st32(G+2228,0xffffffff);refusal(event(rp::EventKind::move));
  seed_recipe();draw();st32(G+2144,1);refusal(event(rp::EventKind::move));
  seed_recipe();draw();st32(L+2304,0x1234);refusal(event(rp::EventKind::move));
- seed_recipe();draw();handle(event(rp::EventKind::primary_down));st16(L+21554,0);st8(SEL+1,1);refusal(event(rp::EventKind::primary_up));
+ seed_recipe();draw();st16(L+21554,0);st8(SEL+1,1);refusal(event(rp::EventKind::primary_down));
  seed_recipe();draw();
  auto old_generation=bridge.binding();bridge.lifetime(0x313558,R,0);check(!bridge.begin_draw(old_generation,11,{0,0,640,448,1}),"stage handoff deactivates");
  bridge.lifetime(0x312ec8,R);check(bridge.binding().generation!=old_generation.generation,"new native stage generation");bridge.lifetime(0x317490,R);check(!bridge.binding().active,"before-free retirement");
  rp::Bridge wrong("wrong");check(!wrong.lifetime(0x317488,R),"ELF binding");
  // Original ingredient descriptor lookup, type classification, count guard, status
  // and stage switch. Validity/dialog/result/UI endpoints are explicit boundaries.
- seed_recipe();draw();handle(event(rp::EventKind::primary_down));auto click=handle(event(rp::EventKind::primary_up));setter(click);mapping();
+ seed_recipe();draw();auto click=handle(event(rp::EventKind::primary_down));setter(click);mapping();
  check(ld16(F+28810)==10&&read()==0x2000,"ingredient witness retains actual coordinate selection, no ID writer substitute");
  st8(0xd04d98+104,2);st8(0xd04d98+101,2);
  for(int quantity:{2,1,0}) {
@@ -201,14 +186,10 @@ void unit_000F(Cpu &c,unsigned e,unsigned) {if(e!=124) throw std::runtime_error(
 
 
 def desktop_program(bodies: str, *, wide_packets=False) -> str:
-    from items_kernel_sources import controlled_geometry
-    before, after = (PROJECT / 'tests/input/recipe_desktop_fixture.cpp').read_text().split('// REUSED FIXTURE HERE')
-    includes = '\n'.join((
-        '#include "desktop_pointer.hpp"', '#include "input/desktop/coordinator.hpp"',
-        '#include AT1_KERNEL_CPP', '#include "ps2/generated.hpp"',
-        '#include <iostream>', '#include <cstring>', '#include <vector>', '#include <thread>',
-    )) + '\n'
+    from items_kernel_sources import DESKTOP_PREAMBLE, controlled_geometry
+    after = (PROJECT / 'tests/input/recipe_desktop_fixture.cpp').read_text()
+    includes = DESKTOP_PREAMBLE
     if wide_packets:
         includes = '#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n' + includes
-    return controlled_geometry(includes + before + RECIPE_STATE + bodies + after,
+    return controlled_geometry(includes + RECIPE_STATE + bodies + after,
                                wide_geometry='true' if wide_packets else 'false')

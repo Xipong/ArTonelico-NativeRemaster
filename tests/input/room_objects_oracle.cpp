@@ -307,7 +307,7 @@ Work scripted_volume_query(unsigned entry, bool host) {
 
 int main(int argc, char** argv) {
     check(argc == 2, "retail ELF required");
-    ee_fixture::load_retail_payload(argv[1], g_ram, 9974324);
+    ee_fixture::load_retail_payload(argv[1], g_ram);
     const auto set_extent = [](auto room, float left) {
         st32(room + 4, std::bit_cast<std::uint32_t>(left));
         st32(room + 8, std::bit_cast<std::uint32_t>(0.f));

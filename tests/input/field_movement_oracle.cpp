@@ -126,7 +126,7 @@ void retraction_enters_another_bucket() {
 
 int main(int argc, char** argv) {
     check(argc == 2 || argc == 4, "expected ELF and optional EVD433 and Q01 GMD");
-    ee_fixture::load_retail_payload(argv[1], g_ram, 9974324);
+    ee_fixture::load_retail_payload(argv[1], g_ram);
     if (argc == 4) {
         refusal(argv);
         return 0;

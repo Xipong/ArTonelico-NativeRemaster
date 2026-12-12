@@ -1,25 +1,21 @@
 """Packet-free wave recipes and private retail AOT comparison."""
-from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import os
-from pathlib import Path
 import re
 import subprocess
-import sys
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
-ENGINE = ROOT / 'upstream/runtime/engine'
-RUNTIME = ENGINE.parent / 'runtime/include'
+from native_fixture_build import WARNINGS, compile_objects
+from rendering.effects.effect_cpu_fixture import ENGINE, HERE, ROOT, RUNTIME, author_program, effect_inputs, run_native
 
 
 def recipe_compile_flags():
     return [os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
-            '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG', '-ffp-contract=off',
+            '-std=c++20', '-iquote', HERE, '-O1', '-UNDEBUG', '-ffp-contract=off',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
             '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'native',
-            '-I', ROOT/'tests/rendering/effects']
+            '-I', HERE]
 
 
 @pytest.fixture(scope='module')
@@ -30,15 +26,8 @@ def recipe_objects(tmp_path_factory):
     sources = (ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
                ENGINE/'hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
 
-    def compile_one(source):
-        obj = output / (source.stem + '.o')
-        subprocess.run([*recipe_compile_flags(), '-Wall', '-Wextra', '-Werror',
-                        '-c', source, '-o', obj], check=True, timeout=90)
-        return obj
-
-    # Other portable suites already run concurrently on the same runner.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        return list(pool.map(compile_one, sources))
+    compiler, *flags = recipe_compile_flags()
+    return compile_objects(sources, [compiler], [*flags, *WARNINGS], output, jobs=2, compile_timeout=90)
 
 
 def run(tmp_path, recipe_objects, *flags, args=()):
@@ -47,13 +36,13 @@ def run(tmp_path, recipe_objects, *flags, args=()):
     if '-DAT1_RECIPE_RETAIL' in flags and {'-DAT1_RECIPE_MODE5', '-DAT1_RECIPE_WAVE_FAMILY', '-DAT1_RECIPE_PLAIN'}.intersection(flags):
         objects = recipe_objects
     subprocess.run([*recipe_compile_flags(), '-I', tmp_path, *flags,
-                    ROOT/'tests/rendering/effects/effect_recipe_cpu.cpp', *objects, '-o', binary],
+                    HERE / 'effect_recipe_cpu.cpp', *objects, '-o', binary],
                    check=True, timeout=90)
-    subprocess.run([binary, *args], check=True, timeout=20)
+    run_native(binary, *args, timeout=20)
 
 
 def test_mode17_recipe(tmp_path, recipe_objects):
-    run(tmp_path, recipe_objects, '-Wall', '-Wextra', '-Werror')
+    run(tmp_path, recipe_objects, *WARNINGS)
 
 
 def test_mode17_recipe_retail(tmp_path, recipe_objects):
@@ -67,7 +56,7 @@ def test_wave_family_retail(tmp_path, recipe_objects):
 
 
 def test_mode5_recipe(tmp_path, recipe_objects):
-    run(tmp_path, recipe_objects, '-Wall', '-Wextra', '-Werror', '-DAT1_RECIPE_MODE5')
+    run(tmp_path, recipe_objects, *WARNINGS, '-DAT1_RECIPE_MODE5')
 
 
 def test_mode5_recipe_retail(tmp_path, recipe_objects):
@@ -81,30 +70,22 @@ def test_plain_recipe_retail(tmp_path, recipe_objects):
 
 
 def test_plain_cut_ownership(tmp_path):
-    binary = tmp_path/'plain-cut-ownership'
-    subprocess.run([
-        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-iquote', ROOT / 'tests/rendering/effects', '-O1', '-UNDEBUG',
-        '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-        '-I', RUNTIME, '-I', ROOT/'native', '-I', ENGINE/'include', ROOT/'tests/rendering/effects/effect_plain_cut_cpu.cpp', '-o', binary,
-    ], check=True, timeout=90)
+    binary = author_program(
+        'effect_plain_cut_cpu.cpp', includes=(RUNTIME, 'native', ENGINE / 'include'),
+        flags=('-iquote', HERE, '-UNDEBUG', *WARNINGS),
+    ).build(tmp_path / 'plain-cut-ownership')
     for trace, expected in (
         ('', []),
         ('48:48', ['[authored-writer-complete] frame=48 clear=0 hse=0 wave=0 resumes=1 receipt=541']),
     ):
-        result = subprocess.run([binary], check=True, timeout=20, text=True, capture_output=True,
-                                env={**os.environ, 'AT1_RENDER_TAIL_TRACE': trace})
+        result = run_native(binary, timeout=20, environment={'AT1_RENDER_TAIL_TRACE': trace})
         assert [line for line in result.stderr.splitlines() if line.startswith('[authored-writer-complete]')] == expected
 
 
 def test_pooled_hse_motion_retail(tmp_path, recipe_objects):
-    elf, units = os.getenv('AT1_ELF'), os.getenv('AT1_SYSTEM_MENU_GENERATED')
-    if not elf or not units:
-        if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
-            pytest.fail('HSE motion lifecycle requires pinned retail ELF/AOT')
-        return pytest.skip('requires pinned retail ELF/AOT')
-    sys.path.insert(0, str(ROOT/'tools'))
+    elf, units = effect_inputs('HSE motion lifecycle requires pinned retail ELF/AOT')
     from instrument_authored_effect_units import body, plan
-    _, transformed = plan(Path(units), Path(elf))
+    _, transformed = plan(units, elf)
     cases = (
         ('spawn', '001D', 0x175168, 0x175250, 'unsigned depth'),
         ('retire', '001D', 0x175250, 0x175274, ''),
@@ -119,10 +100,10 @@ def test_pooled_hse_motion_retail(tmp_path, recipe_objects):
     binary = tmp_path/'pooled-hse-motion'
     subprocess.run([
         *recipe_compile_flags(), '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
-        '-I', tmp_path, ROOT/'tests/rendering/effects/effect_hse_motion_cpu.cpp',
+        '-I', tmp_path, HERE / 'effect_hse_motion_cpu.cpp',
         *recipe_objects, '-o', binary,
     ], check=True, timeout=90)
-    subprocess.run([binary], check=True, timeout=20)
+    run_native(binary, timeout=20)
 
 
 def prepare_mode5_retail(tmp_path):
@@ -130,17 +111,11 @@ def prepare_mode5_retail(tmp_path):
 
 
 def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
-    elf, units = os.environ.get('AT1_ELF'), os.environ.get('AT1_SYSTEM_MENU_GENERATED')
-    if not elf or not units:
-        if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
-            pytest.fail('wave source comparison requires fresh retail AOT in CI')
-        pytest.skip('requires private pinned JP ELF and original generated units')
-        return
-    sys.path.insert(0, str(ROOT/'tools'))
+    elf, units = effect_inputs('wave source comparison requires fresh retail AOT in CI',
+                                'requires private pinned JP ELF and original generated units')
     from rendering.effects.retail_author import authenticate_elf, transform_unit
 
-    authenticate_elf(Path(elf).read_bytes())
-    units = Path(units)
+    authenticate_elf(elf.read_bytes())
 
     def unit(n):
         path = units/f'unit_{n:04X}.cpp'
@@ -176,7 +151,7 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
     producer = (units/'unit_0015.cpp').read_text('ascii')
     projection_entry = body(producer, 0x157FC8)
     assert sha256(projection_entry.encode('ascii')).hexdigest() == 'aaa2bb6f7991d841e55d48bb90096e53b0bd1ad1a08946bede58c3d5bb0919db'
-    trace = (ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp').read_text('ascii')
+    trace = (HERE / 'retail_effect_author_cpu.cpp').read_text('ascii')
     harness = trace[:trace.index('\nstatic void typed_test()')]
     hse_tail = ('L_00126410:\nL_00126EDC:\nL_00126EE0:\nL_00126EE4:\n'
                 'for (unsigned i=16;i<=23;++i) c.r[i].d[0]=ld64(c.r[29].w[0]+48+8*(i-16));\n'
@@ -246,15 +221,10 @@ def prepare_mode17_retail(tmp_path, *, family=False, mode=17, plain=False):
 
 
 def test_wave_author_finishes_before_graphics_across_yield(tmp_path):
-    elf, generated = (os.environ.get(name) for name in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
-    if not elf or not generated:
-        if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
-            pytest.fail('wave admission requires pinned retail ELF/AOT')
-        return pytest.skip('requires pinned retail ELF/AOT')
-    sys.path.insert(0, str(ROOT/'tools'))
+    elf, generated = effect_inputs('wave admission requires pinned retail ELF/AOT')
     from instrument_authored_effect_units import authenticate_elf, body
-    authenticate_elf(Path(elf).read_bytes())
-    original = (Path(generated)/'unit_001F.cpp').read_text('ascii')
+    authenticate_elf(elf.read_bytes())
+    original = (generated/'unit_001F.cpp').read_text('ascii')
     source = body(original,0x17e5f0,0x17e7ac)
     assert sha256(source.encode('ascii')).hexdigest() == '0b5336dbeb78d8a63cdf1fff965299a918f34d83d922ab569d0482262fa87962'
     (tmp_path/'hse_wave_prologue.inc').write_text(
@@ -263,6 +233,6 @@ def test_wave_author_finishes_before_graphics_across_yield(tmp_path):
         '    goto L_0017E5F0;\n'+source+'}\n', encoding='ascii')
     binary = tmp_path/'hse-wave-admission'
     subprocess.run([*recipe_compile_flags(),'-Wall','-Wextra','-Werror','-Wno-unused-label',
-                    '-I',tmp_path,ROOT/'tests/rendering/effects/hse_wave_admission_cpu.cpp','-o',binary],
+                    '-I',tmp_path,HERE / 'hse_wave_admission_cpu.cpp','-o',binary],
                    check=True,timeout=60)
-    subprocess.run([binary],check=True,timeout=10)
+    run_native(binary, timeout=10)

@@ -7,6 +7,10 @@
 // Include in the backing translation unit of CPU fixtures that only admit
 // RAM and scratchpad accesses. Production EE load/store helpers still run.
 namespace ee_fixture {
+inline void check(bool valid, const char *why) {
+    if (!valid) throw std::runtime_error(why);
+}
+
 [[noreturn]] inline void reject_mmio(const char *message) {
 #ifdef AT1_FIXTURE_ABORT_MMIO
     (void)message;

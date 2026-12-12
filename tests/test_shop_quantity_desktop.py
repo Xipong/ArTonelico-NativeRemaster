@@ -1,7 +1,7 @@
 """Original Shop quantity draw/ACK and original numeric input. No transactions."""
 import os, sys, hashlib
 from pathlib import Path
-from items_kernel_sources import run_items_kernel, shop_coordinator_source
+from items_kernel_sources import shop_coordinator_source
 from native_compilation_fixture import compilation
 import test_shop_pointer as base
 import items_list_sources as old
@@ -10,7 +10,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 
 
 
-def test_shop_quantity_desktop(raw_aot):
+def test_shop_quantity_desktop(raw_aot, desktop_kernel):
  elf,cpp=base.build_cpp();raw=raw_aot
  product=compilation('recipe_pointer',raw=raw,elf=elf)
  src={u:product.files[f'unit_{u}.cpp'].decode() for u in ('0005','0006','0007','0077','0082')}
@@ -29,4 +29,4 @@ def test_shop_quantity_desktop(raw_aot):
  cpp+=''.join(old.wrap(n,old.part(src[u],a,b)) for u,n,a,b in specs)
  support=(ROOT/'tests/shop_quantity_desktop.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
- run_items_kernel(cpp, elf)
+ desktop_kernel(cpp, elf)

@@ -118,7 +118,7 @@ void complete_calls(std::vector<unsigned> expected) {
 }
 int main(int argc,char **argv){try{
     check(argc==2,"retail ELF required");
-    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     source_memory_revision::replace_ram(g_ram);
     screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;});
     at1_battle_pointer::primitive_draw_observer=+[](const at1_battle_pointer::PrimitiveDraw &draw){pointers.push_back(draw);};

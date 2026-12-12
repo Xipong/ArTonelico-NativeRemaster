@@ -16,7 +16,7 @@ def source_parts():
  assert hashlib.sha256(src['0005'].encode()).hexdigest()==old.PINS['0005']
  assert hashlib.sha256(src['0006'].encode()).hexdigest()==old.PINS['0006']
  assert hashlib.sha256(src['008A'].encode()).hexdigest()==TARGET_PIN
- prefix=(ROOT/'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+ prefix='#include "fixtures/ee_slice.hpp"\n#include "at1_items_pointer.hpp"\nusing namespace ps2;\nnamespace rp=ps2::at1_items_pointer;\n'
  prefix+='''
 #include "at1_items_target.hpp"
 namespace target=ps2::at1_items_target;
@@ -56,7 +56,7 @@ void draw(){
  bodies=old.wrap('geometry',producer)+old.wrap('geometry_return','if(entry==76)goto L_00119030;\n'+old.part(src['0006'],0x118fe4,0x119060))+old.wrap('tail',old.part(src['0005'],0x1163b0,0x116420))+old.wrap('consumer',old.part(src['008A'],0x328050,0x32818c))
  end='''
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  fixture();draw();const auto live=bridge.binding();check(!bridge.lifetime(ram(),{P,7,true},0x3285d8,T-16),"unrelated ctor admitted");check(bridge.binding()==live&&bridge.hit(ram(),shown,250,30,5)==0,"unrelated ctor erased modal owner");check(frames==8&&fills==8,"all actual type14 frames and fills");
  for(int i=0;i<8;++i){auto r=shown.cards[i].rect;check(r.left==240+190*(i/4)&&r.top==20+95*(i%4),"actual scaled packet geometry");int ordinal=target::selector_ordinal(i);check(bridge.hit(ram(),shown,r.left+10,r.top+10,5)==ordinal,"card to row-major target");check(target::physical_card(ordinal)==i,"inverse mapping");}
  check(bridge.hit(ram(),shown,431,30,5)<0,"overlapping two-pixel frame seam rejects");

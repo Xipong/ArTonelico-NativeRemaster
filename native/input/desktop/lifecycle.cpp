@@ -57,7 +57,7 @@ void Coordinator::revoke_presented(bool end_collection) {
     items_navigation_={}; main_navigation_={}; choice_navigation_={}; recipe_navigation_={};
     battle_navigation_={}; save_navigation_={}; equipment_navigation_={};
     grathnode_navigation_={}; reyvateil_navigation_={}; gallery_navigation_={};
-    main_cancel_pending_=false; main_cancel_image_={}; menu_.cancel(); presented_valid_=false;
+    main_cancel_pending_=false; main_cancel_image_={}; presented_valid_=false;
     item_target_presented_valid_=item_confirm_presented_valid_=item_tabs_presented_valid_=false;
     item_target_pending_=item_confirm_pending_=-1; items_deferred_={};
     shop_confirm_presented_valid_=quantity_presented_valid_=shop_presented_valid_=false;
@@ -66,7 +66,7 @@ void Coordinator::revoke_presented(bool end_collection) {
     recipe_update_sp_=0;
     hovered_command_=-1;
     battle_presented_valid_=battle_pending_=false; battle_acked_.clear();
-    choice_bridge_.cancel(); choice_presented_valid_=false;
+    choice_presented_valid_=false;
 
     if (!end_collection) {
         dialogue_.revoke_presented();

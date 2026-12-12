@@ -1,5 +1,5 @@
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  prepare();show();{Cpu unrelated{};unrelated.r[29].w[0]=T-16;co.items_target_observe(unrelated,0x3285d8,ram());check(co.owner()==dp::Owner::items_target,"unrelated ctor exposed hidden parent");}click(4);{auto before=effects;run_target();check(effects==before+1&&last_actor==104,"unrelated ctor erased target lease");}
  for(int fault=0;fault<5;++fault){prepare();show();transport.click(tick,20000,20000,true);

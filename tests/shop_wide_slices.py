@@ -17,7 +17,7 @@ def numeric_fixture(template: Path, bodies: str) -> str:
         xyz = f'c.r[{reg}].d[0]'
         call = f'ps2::at1_widescreen::session().party_number_xyz(c, {xyz})'
         store = f'st64({address}, {xyz});\n    '
-        observer = store + f'(void){call};'
+        observer = store + f'{call};'
         assert bodies.count(observer) == 1, observer
         bodies = bodies.replace(observer, store + f'packet_layout::observe({address}, {xyz}, {call});')
 

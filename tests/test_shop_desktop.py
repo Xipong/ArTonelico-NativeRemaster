@@ -1,7 +1,7 @@
 """Production Shop capture/ACK/checked setter/original browse consumer."""
 import os
 from pathlib import Path
-from items_kernel_sources import run_items_kernel, shop_coordinator_source
+from items_kernel_sources import bind_selector_cancel, run_items_kernel, shop_coordinator_source
 import test_shop_pointer as base
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
@@ -25,7 +25,5 @@ def test_shop_desktop(raw_aot):
  cpp+=old.wrap('draw_native',draw)+old.wrap('tail_native',old.part(b,0x1163b0,0x116420))
  support=(ROOT/'tests/shop_desktop_fixture.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
- cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
- assert cpp.count(cancel_read)==1
- cpp=cpp.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
+ cpp=bind_selector_cancel(cpp)
  run_items_kernel(cpp, elf, optimization='-O1')

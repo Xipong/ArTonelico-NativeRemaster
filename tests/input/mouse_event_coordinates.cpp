@@ -66,7 +66,14 @@ int main() {
     e.type=SDL_MOUSEBUTTONDOWN;e.button.y=540;state.handle(e,true,false,10);
     assert(bridge.take(10,77,command) && command.action==desktop_input::PointerAction::activate);
     assert(command.y==49152 && !bridge.take(10,77,command));
-    e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
+    // Only the first physical down activates. Repeated downs and a release
+    // above a different row must not confirm again or redirect the click.
+    e.button.y=180;
+    state.handle(e,true,false,10);
+    e.type=SDL_MOUSEBUTTONUP;
+    state.handle(e,true,false,10);
+    state.handle(e,true,false,10);
+    assert(!bridge.take(10,77,command));
     motion.motion.xrel=0;state.handle(motion,true,false,10);
     assert(!bridge.take(10,77,command)); // an idle mouse cannot take focus back
     motion.motion.xrel=1;state.handle(motion,true,false,10);

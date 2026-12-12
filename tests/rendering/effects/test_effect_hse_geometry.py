@@ -40,15 +40,7 @@ def test_hse_geometry_retail_author(tmp_path):
         label = f'L_{pc:08X}:\n'
         assert author.count(label) == 1
         author = author.replace(label, label+f'    draws.emplace_back(c.r[13].w[0], {rotated});\n')
-    trig = source_unit(gen/'unit_00B2.cpp', '00B2', 0x3cae98, 0x3cb018,
-                       '347c7f0afa5d06a1996ac6638df8d48504925516c8308fe20c4881fde9e8e077')
-    kernels = ((0x3cdec0, 0x3ce258, 'reduction', 'cb1aee8d9099e605e655c5b7b9ac0011f43f236299dd7ecc17c2ab630b18782d'),
-               (0x3cf198, 0x3cf2e8, 'cosine', 'b6c0e169a680ff28814c281748e2e11e0ff29f141511e551de73e98a469c292e'),
-               (0x3cfb08, 0x3cfc00, 'sine', '4c532e84d571ab565878998e9f10220b96bec73a29b7a2a58f74acaf77db392a'))
-    helpers = ''.join(source_unit(gen/'unit_00B3.cpp', '00B3', start, end, sha)
-                      .replace('void unit_00B3(Cpu&c,unsigned entry,unsigned depth)',
-                               f'void {name}(Cpu&c,unsigned entry,[[maybe_unused]] unsigned depth)', 1)
-                      for start, end, name, sha in kernels)
+    from rendering.effects.test_effect_projected_hse import retail_trig_slices
     (tmp_path/'hse_geometry_author.hpp').write_text(prefix + r'''
 #include <algorithm>
 namespace gen {
@@ -60,14 +52,6 @@ void unit_0003(Cpu &c, unsigned entry, unsigned) {
     c.pc=c.r[31].w[0]; // No texture residency or graphics state in the CPU fixture.
 }
 void unit_0001(Cpu &, unsigned, unsigned) { throw std::runtime_error("unexpected writer flush"); }
-''' + author + trig + helpers + r'''
-void unit_00B3(Cpu &c, unsigned entry, unsigned depth) {
-    if (entry==171) reduction(c,entry,depth);
-    else if (entry==327) cosine(c,entry,depth);
-    else if (entry==362) sine(c,entry,depth);
-    else throw std::runtime_error("outside tested source trig reduction");
-}
-}
-''')
+''' + author + retail_trig_slices(gen) + '}\n')
     elf = Path(os.environ['AT1_EFFECT_DATA'])/'boot.elf'
     run_geometry(tmp_path, elf, *assets[:3])

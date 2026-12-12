@@ -1,52 +1,11 @@
-
-#include "at1_items_pointer.hpp"
-#include "ps2/generated.hpp"
-#include <algorithm>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <limits>
-#include <stdexcept>
-#include <vector>
-namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected IO load");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected IO store");}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-bool preempt(Cpu&) {throw std::runtime_error("unexpected preemption in bounded slice");}
-}
-using namespace ps2;
-namespace rp=ps2::at1_items_pointer;
-void check(bool v,const char *s) {if(!v) throw std::runtime_error(s);}
-constexpr unsigned R=0x1900000,L=R+2688,G=L+16,SP=0x1e00000,SEL=G+58;
-constexpr unsigned list_return=0x2c497c;
-#include "input/list_selector_fixture.hpp"
-void fixture(int mode=4,int count=16,int scroll=0) {
- std::memset(g_ram+R,0,29472);bridge.reset();
- check(bridge.lifetime(0x2c54a4,R),"original Items registered owner");
- st32(R+8,R);st32(R+1032,1);st32(R+20,0x2c48ec);st32(R+24,0x2c492c);st32(R+432,0x2c4aa4);
- st32(R+29432,0);st16(R+2556,0);st32(R+29436,104);
- seed_list(mode,count,scroll);
-}
-rp::Action handle(rp::Event e) {return bridge.handle(e,snapshot,bridge.binding(),ram(),{0x2c4ca8,R});}
-void mapping() {
- Cpu c{};c.budget=1000000;c.r[17].w[0]=R;c.r[15].sd[0]=static_cast<std::int16_t>(ld16(G+1088));
- mapping_native(c,0,0);
-
-}
-unsigned read(unsigned original=0) {
- constexpr unsigned S=R-128;st32(S+32,0x31ade8);st32(S+48,0x2c490c);st32(S+72,0x13ccf8);
- return bridge.pressed_read(ram(),bridge.binding(),{0x11e870,SEL,S,0x1422b0},original);
-}
+#include "fixtures/ee_slice.hpp"
+#include "input/items_list_state.hpp"
 int main(int argc,char **argv){try{
- check(argc==2,"ELF path");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
- check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+ check(argc==2,"ELF path");ee_fixture::load_retail_payload(argv[1],g_ram);
  for(int mode:{3,4})for(int scroll:{0,4}){
   fixture(mode,16,scroll);draw();auto saved=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
   auto a=handle(event(rp::EventKind::primary_down));check(a.item_id==10&&a.ordinal==scroll+1,"coordinate maps filtered item, not previous104");
-  a=handle(event(rp::EventKind::primary_up));check(a.kind==rp::ActionKind::confirm,"native Items confirm request");
+  check(a.kind==rp::ActionKind::confirm,"native Items confirm request");
   check(std::equal(saved.begin(),saved.end(),g_ram),"semantic bridge does not write guest state");
   setter(a);mapping();check(ld32(R+29436)==10,"original source updates selected Item ID");
   st32(0xadea30,0x100);auto operand=read();check(operand==0x2000&&read()==0&&ld32(0xadea30)==0x100,"scoped single confirm, no global pad writes");
@@ -94,7 +53,7 @@ int main(int argc,char **argv){try{
   check(handle(event(rp::EventKind::move)).kind==rp::ActionKind::none,"changed Items subframe allowed stale focus");
   check(!bridge.cancel_input(event(rp::EventKind::cancel),snapshot,bridge.binding(),ram(),{0x2c4ca8,R}),
         "changed Items subframe allowed stale cancel");
-  fixture(mode);draw();handle(event(rp::EventKind::primary_down));auto click=handle(event(rp::EventKind::primary_up));
+  fixture(mode);draw();auto click=handle(event(rp::EventKind::primary_down));
   setter(click);mapping();st16(row+8,3);
   check(read()==0,"changed Items subframe allowed stale confirm");
   fixture(mode);draw();st8(G+2212,64);
@@ -102,9 +61,9 @@ int main(int argc,char **argv){try{
         !bridge.cancel_input(event(rp::EventKind::cancel),snapshot,bridge.binding(),ram(),{0x2c4ca8,R}),
         "transient Items list retained settled input");
  }
- fixture();draw();handle(event(rp::EventKind::primary_down));auto a=handle(event(rp::EventKind::primary_up));setter(a);check(read()==0,"confirm waits for original ID consumer");
- fixture();draw();handle(event(rp::EventKind::primary_down));a=handle(event(rp::EventKind::primary_up));setter(a);mapping();st16(R,1);check(read()==0,"nested Item use dialog cannot consume parent pulse");
- fixture();st16(L+21554,0);st8(SEL+1,1);draw();handle(event(rp::EventKind::primary_down));check(handle(event(rp::EventKind::primary_up)).kind==rp::ActionKind::none,"ineligible item cannot confirm");
+ fixture();draw();auto a=handle(event(rp::EventKind::primary_down));setter(a);check(read()==0,"confirm waits for original ID consumer");
+ fixture();draw();a=handle(event(rp::EventKind::primary_down));setter(a);mapping();st16(R,1);check(read()==0,"nested Item use dialog cannot consume parent pulse");
+ fixture();st16(L+21554,0);st8(SEL+1,1);draw();check(handle(event(rp::EventKind::primary_down)).kind==rp::ActionKind::none,"ineligible item cannot confirm");
  fixture();draw();auto old=bridge.binding();bridge.lifetime(0x2c54bc,R);check(!bridge.begin_draw(old,11,{0,0,640,448,1}),"stack owner retirement");
  bridge.lifetime(0x2c54a4,R);check(bridge.binding().generation!=old.generation,"stack reuse gets new generation");
  std::cout<<"Items source bridge PASS: real generic list geometry/setter/ID mapping/selector; no live game\n";

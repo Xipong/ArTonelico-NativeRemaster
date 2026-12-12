@@ -140,7 +140,7 @@ void dimensions(unsigned w,unsigned h){st16(gp-26614,w);st16(gp-26612,h);}
 
 int main(int argc,char **argv){try {
     check(argc==2,"retail ELF required");
-    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     source_memory_revision::replace_ram(g_ram);
     const std::vector<std::uint8_t> retail(g_ram,g_ram+kRamSize);
     screen_source::submit=+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;};

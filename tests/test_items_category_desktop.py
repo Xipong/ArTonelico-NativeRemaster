@@ -1,12 +1,11 @@
 """Category actual packet chain plus production coordinator and native selector."""
 from pathlib import Path
-from items_kernel_sources import run_items_kernel, WIDE_LIST_KERNEL_SOURCES, controlled_geometry, wide_list_producers, selector_fixture
+from items_kernel_sources import bind_selector_cancel, DESKTOP_PREAMBLE, WIDE_LIST_EXTRAS, controlled_geometry, wide_list_producers, selector_fixture
 import os, sys
 import test_items_categories as source
 ROOT=Path(__file__).resolve().parents[1]
-def test_items_category_desktop(raw_aot, wide_stage):
+def test_items_category_desktop(raw_aot, wide_stage, desktop_kernel):
  prefix,endpoints,bodies=source.source_parts()
- prefix=prefix[prefix.index('using namespace ps2;'):]
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
  import items_list_sources as old
  bodies+=old.wrap('category_move_native',old.part((raw/'unit_0007.cpp').read_text(),0x11efbc,0x11f238))
@@ -21,9 +20,7 @@ def test_items_category_desktop(raw_aot, wide_stage):
  bodies=bodies.replace('L_002C4CA8:\n','L_002C4CA8:\nps2::at1_desktop_pointer::session().items_observe(c,0x2c4ca8,ram());\n',1)
  bodies=bodies.replace('set32(c.r[15],fixture_operand);','set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
 
- cancel='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
- assert bodies.count(cancel)==1
- bodies=bodies.replace(cancel,cancel.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
+ bodies=bind_selector_cancel(bodies)
  import items_empty_source_support
  bodies,endpoints=items_empty_source_support.attach(bodies,endpoints,raw)
  # Exercise category captures alongside the real widescreen list producer.
@@ -35,8 +32,8 @@ def test_items_category_desktop(raw_aot, wide_stage):
  endpoints=endpoints.replace('void unit_0004(Cpu&,unsigned,unsigned){throw std::runtime_error("unselected alternate renderer");}', 'void unit_0004(Cpu &c,unsigned,unsigned){if(!packet_mode)throw std::runtime_error("unselected alternate renderer");c.pc=c.r[31].w[0];}')
  endpoints+='namespace ps2 {void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected EE breakpoint");}}\nvoid unit_0003(Cpu &c,unsigned e,unsigned){if(e==251)throw std::runtime_error("admitted row local scissor");c.pc=c.r[31].w[0];}\nvoid unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA flush");}\n'
  fixture=selector_fixture('category')
- support=fixture[1].split('int main(')[0]
+ support=fixture.split('int main(')[0]
  support=support.replace('void render_items(){','void render_items(){if(packet_mode){st32(0x100,0x1c01000);st32(0x130,1);std::memset(g_ram+0x1c01000,0,1024);}')
  end=Path(__file__).with_name('items_category_desktop.cpp').read_text()
- harness=controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+fixture[0]+prefix+endpoints+bodies+support+end, wide_geometry='true')
- run_items_kernel(harness, os.environ['AT1_ELF'], owners=WIDE_LIST_KERNEL_SOURCES)
+ harness=controlled_geometry('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n'+DESKTOP_PREAMBLE+prefix+endpoints+bodies+support+end, wide_geometry='true')
+ desktop_kernel(harness, os.environ['AT1_ELF'], extra=WIDE_LIST_EXTRAS)

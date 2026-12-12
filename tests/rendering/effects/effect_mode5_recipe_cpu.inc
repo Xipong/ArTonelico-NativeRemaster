@@ -2,7 +2,7 @@
 // the dispatch, actor rewriting, wave builders and projector are retail AOT.
 // This is differential source coverage, not a captured campaign scene.
 #ifdef AT1_MODE5_VULKAN
-void at1_mode5_vulkan_compare(const model::Group &retail, const model::Group &native);
+#include "effect_mode5_vulkan.hpp"
 #endif
 #ifdef AT1_RECIPE_RETAIL
 #include "at1_effect_recipe_binding.hpp"
@@ -173,10 +173,11 @@ static void mode5_compare(const model::Group &native,const model::Group &retail)
 }
 
 static void mode5_retail_test(Resources &res,recipe::Source src) {
+#ifdef AT1_MODE5_VULKAN
+    effect_test::Mode5Witness pixels;
+#endif
     using namespace ps2;
-    // Half-layout vertical bands are substantially wider than mode 17's
-    // horizontal fixture; keep packet output clear of gp-relative globals.
-    constexpr unsigned owner=0x18000,actor=0x13000,gp=0x40000,sp=0x1000000,buffer=0x200000;
+    using namespace retail_fixture;
     const auto tim=mode5_tim(res);
     namespace binding=at1_effect_recipe_binding;
     namespace assets=at1_native_effect_assets;
@@ -206,14 +207,8 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         const auto before=std::vector<std::uint8_t>(g_ram+owner,g_ram+owner+264);
         auto compiled=recipe::Compiler::compile(*state,src);
         assert(std::memcmp(before.data(),g_ram+owner,before.size())==0);
-        st32(gen::queue,buffer);st32(gen::queue+48,0);st32(0xd01850,gen::queue);
-        st8(gp-26616,1);st8(gp-26615,flags&0x200 ? 1 : 0);
-        st16(gp-26614,256);st16(gp-26612,256);st8(gp-26610,8);st8(gp-26609,8);
-        st16(gp-26608,1);st16(gp-26606,31);st16(gp-26604,19);st16(gp-26602,610);st16(gp-26600,411);
-        Cpu c{};c.budget=1000000;
-        std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
-        c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
-        set32(c.r[4],owner);set32(c.r[16],owner);set32(c.r[29],sp);set32(c.r[28],gp);
+        auto c = retail_cpu(src, flags);
+        set32(c.r[4],owner);
         st64(sp+8,0x1db8e8);
         bind_source_camera(c,src,owner);
         st32(0xd01850+1156,1);
@@ -226,13 +221,9 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
             if (!compiled->passes.empty()) mode5_compare(*compiled,bound.value->group);
             compiled=std::move(bound.value->group);
         }
-        struct Output { Resources *resources; std::optional<model::Group> group; } observed{&res,{}};
+        AuthorCapture observed{res};
         {
-            at1_effect_author::ScopedCapture capture({&observed,
-                [](void *p,std::uint16_t ordinal) noexcept -> std::shared_ptr<const hse::IndexedImage> {
-                    assert(ordinal==11);return static_cast<Output*>(p)->resources->atlas;
-                },
-                [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
+            auto witness = observed.scope();
             namespace cut=ps2::at1_effect_graph_cut;
             auto receipt=std::make_shared<at1_authored_effect_ingress::Receipt>(1,1,1);
             receipt->complete(at1_authored_effect_ingress::Admission::staged);
@@ -254,7 +245,7 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         assert(observed.group && ld32(gen::queue)>buffer);
         mode5_compare(*compiled,*observed.group);
 #ifdef AT1_MODE5_VULKAN
-        if (count==3 && (flags==0x500 || flags==0x700)) at1_mode5_vulkan_compare(*observed.group,*compiled);
+        if (count==3 && (flags==0x500 || flags==0x700)) pixels.compare(*observed.group,*compiled);
 #endif
       }
     assert(admitted==40 && refused==0);

@@ -24,7 +24,7 @@ def test_items_confirmation(raw_aot):
  prefix,endpoints,bodies=source_parts()
  end='''
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  for(int selected=0;selected<2;++selected){
   fixture();const auto W=R+28224,S=W+28;st16(R,1);st16(R+2,1);st32(R+1032,2);st16(R+834,0);st32(R+36,0x2c514c);st32(R+436,0x2c5204);
   st32(W,0x417c30);st32(W+4,225);st32(W+8,200);st32(W+12,2);st32(W+16,1);st32(W+20,0);st32(W+24,R+29304);st8(W+1070,128);st32(W+1076,0x3f800000);
@@ -37,4 +37,4 @@ int main(int argc,char**argv){try{
  std::cout<<"Items confirmation actual source geometry PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- run_items_kernel(prefix+endpoints+bodies+end, os.environ['AT1_ELF'], optimization='-O1', owners=(ROOT/'native/at1_items_confirmation.cpp', ROOT/'native/at1_items_categories.cpp', ROOT/'native/at1_items_pointer.cpp'))
+ run_items_kernel('#include "fixtures/ee_slice.hpp"\n'+prefix+endpoints+bodies+end, os.environ['AT1_ELF'], optimization='-O1', owners=(ROOT/'native/at1_items_confirmation.cpp', ROOT/'native/at1_items_categories.cpp', ROOT/'native/at1_items_pointer.cpp'))

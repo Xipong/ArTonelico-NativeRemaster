@@ -484,7 +484,7 @@ void guards() {
 int main(int argc,char **argv) {
     try {
         check(argc==3,"arguments");
-        ee_fixture::load_retail_payload(argv[1], ps2::g_ram, 9974324);
+        ee_fixture::load_retail_payload(argv[1], ps2::g_ram);
         const std::string action=argv[2];if(action=="stq")stq_continuation();else if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else if(action=="math")native_values();else if(action=="camera")camera_sampling();else if(action=="producer")camera_producer();else if(action=="state")projection_state();else check(false,"unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}

@@ -174,17 +174,15 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         // Preserve the native edge/held navigation before touching focus. A
         // queued pointer command must not replace Cancel or replay afterwards.
         if (original || native_pad_activity(ram)) {
-            choice_bridge_.cancel();
             desktop_input::PointerCommand discarded{};
             for(unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,discarded);++n) {}
             return original;
         }
         if (!image_fresh(choice_presented_.frame)) {
-            choice_bridge_.cancel();choice_presented_valid_=false;transport_.clear();return original;
+            choice_presented_valid_=false;transport_.clear();return original;
         }
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
-            choice_bridge_.cancel();
             const auto action = row_action(command, choice_presented_, [&](auto event) {
                 return choice_bridge_.handle(event, choice_presented_, binding, ram, c.r[4].w[0]);
             });
@@ -198,7 +196,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
     const auto live=main_menu_binding();
     // A native edge must discard a queued cancel before an early confirm return.
     if (owner_==Owner::main_menu && (original || native_pad_activity(ram))) {
-        main_cancel_pending_=false; main_cancel_image_={}; menu_.cancel();
+        main_cancel_pending_=false; main_cancel_image_={};
         desktop_input::PointerCommand discarded{};
         for(unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,discarded);++n) {}
         return original;
@@ -211,7 +209,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
     if (!image_fresh(presented_.frame)) {
         // Retire only this obsolete click image. The separately authenticated
         // menu lifetime still owns a held keyboard direction and game repeat.
-        main_cancel_pending_=false;menu_.cancel();presented_valid_=false;transport_.clear();return original;
+        main_cancel_pending_=false;presented_valid_=false;transport_.clear();return original;
     }
     const at1_crafting_pointer::SelectorCall cancel_call{0x11e830,c.r[4].w[0],c.r[29].w[0]+16,c.r[31].w[0]};
     if (cancelling) {
@@ -227,7 +225,6 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
     if(main_cancel_pending_) return original;
     desktop_input::PointerCommand command{};
     for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
-        menu_.cancel();
         if(command.action==desktop_input::PointerAction::cancel) {
             if(menu_.cancel_input({at1_pointer::EventKind::cancel,0,0,presented_.frame,environment_.revision()},presented_,live,ram,cancel_call)) {
                 pending_input_frame_=command.frame;main_cancel_image_=presented_;main_cancel_pending_=true;transport_.clear();return original;

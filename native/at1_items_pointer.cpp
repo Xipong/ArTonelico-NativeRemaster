@@ -47,29 +47,10 @@ bool Bridge::lifetime(unsigned pc,unsigned owner,int) {
     if(pc==0x2c54bc && live_.owner==owner){reset();return true;}
     return false;
 }
-bool Bridge::cancel_input(Event e,const Snapshot&p,Binding live,Ram ram,Update c) {
-    cancel();LiveList now{};
-    if(!supported_||live!=live_||p.binding!=live||!live.active||c.pc!=0x2c4ca8||c.owner!=live.owner||
-       !::at1::ui_coordinates::source::valid(p.viewport)||e.frame!=p.frame||e.viewport_revision!=p.viewport.revision||
-       !read_list(ram,live,now,p.count==0)||!matches(p,now)||now.selected!=p.selected||!(now.selector_flags&0x400))return false;
-    pending_=p;pending_row_=-2;return true;
-}
-std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t original) {
-    const int row=pending_row_;pending_row_=-1;
-    if (row==-1 || live!=live_ || pending_.binding!=live || !live.active || read.pc!=(row==-2?0x11e900u:0x11e870u) ||
-        read.selector!=live.owner+2762 || read.return_pc!=0x1422b0 || !ram.range(read.stack,76) ||
-        read.stack+128!=live.owner || ram.u32(read.stack+32)!=0x31ade8 || ram.u32(read.stack+48)!=0x2c490c ||
-        ram.u32(read.stack+72)!=0x13ccf8) return original;
-    LiveList now{};
-    if(row==-2){
-        if(!read_list(ram,live,now,pending_.count==0)||!matches(pending_,now)||now.selected!=pending_.selected||!(now.selector_flags&0x400))return original;
-        return original|0x4000;
-    }
-    if(row<0||row>=10)return original;
-    const auto &r=pending_.rows[row];
-    if (!read_list(ram,live,now) || !matches(pending_,now) || now.selected!=r.ordinal ||
-        static_cast<std::int32_t>(ram.u32(live.owner+29436))!=r.id || !(now.records.flags[r.ordinal]&2) ||
-        !(now.selector_flags&0x200)) return original;
-    return original|0x2000;
+bool selector_ready(Ram ram,Binding live,Read read,const LiveList &now,bool cancelling,unsigned) {
+    return ram.range(read.stack,76) && read.stack+128==live.owner &&
+        ram.u32(read.stack+32)==0x31ade8 && ram.u32(read.stack+48)==0x2c490c &&
+        ram.u32(read.stack+72)==0x13ccf8 &&
+        (cancelling || static_cast<std::int32_t>(ram.u32(live.owner+29436))==now.records.id(now.selected));
 }
 } // namespace ps2::at1_items_pointer

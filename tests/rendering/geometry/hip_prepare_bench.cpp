@@ -20,7 +20,7 @@ int main(int argc,char **argv) try {
         if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t))throw std::runtime_error("thread CPU clock");
         return t.tv_sec*1'000'000'000LL+t.tv_nsec;
     };
-    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     constexpr unsigned shape=0x1000000,part=shape+16,section=part+16,descriptor=section+48,state=0x1600000;
     auto &owned=hip_scene::ordered_shapes[shape];owned.object=shape;owned.lifetime=1;
     auto &piece=owned.parts.emplace_back();auto &chunk=piece.sections.emplace_back();

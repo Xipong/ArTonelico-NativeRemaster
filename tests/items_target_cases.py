@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import re
 
-from items_kernel_sources import controlled_geometry, run_items_kernel
+from items_kernel_sources import bind_selector_cancel, DESKTOP_PREAMBLE, controlled_geometry
 import test_items_target as source
 import items_list_sources as old
 
@@ -11,7 +11,8 @@ TESTS = Path(__file__).parent
 
 
 def target_sources(all_party):
-    prefix,bodies,_=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
+    prefix,bodies,_=source.source_parts()
+    prefix=prefix.replace('#include "fixtures/ee_slice.hpp"', 'using ee_fixture::check;')
     prefix=prefix.replace('constexpr unsigned P=', 'namespace dp=ps2::at1_desktop_pointer;auto&co=dp::session();auto&transport=desktop_input::pointer_bridge();\nconstexpr unsigned P=')
     prefix=prefix.replace('void unit_0070(Cpu&c,unsigned e,unsigned){','void grid_input(Cpu&,unsigned,unsigned);void unit_0070(Cpu&c,unsigned e,unsigned d){if(e==207){grid_input(c,0,d);return;}if(e==165){c.pc=c.r[31].w[0];return;}')
     prefix=prefix.replace('void unit_0007(Cpu&c,unsigned e,unsigned){','void input_native(Cpu&,unsigned,unsigned);void unit_0007(Cpu&c,unsigned e,unsigned d){if(e==135){input_native(c,0,d);return;}')
@@ -33,9 +34,7 @@ def target_sources(all_party):
     bodies=bodies.replace('check(bridge.row(ram(),c.r[29].w[0],c.r[21].w[0]),"completed target frame capture");','co.items_target_observe(c,0x11715c,ram());')
     raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']);s=(raw/'unit_0007.cpp').read_text();g=(raw/'unit_0070.cpp').read_text()
     selector=old.part(s,0x11e830,0x11efbc).replace('    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));','    set32(c.r[15],co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32((c.r[15].w[0] - 5584u))));',1)
-    cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
-    assert selector.count(cancel_read)==1
-    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
+    selector=bind_selector_cancel(selector)
     prefix='void target_hide(ps2::Cpu&,unsigned,unsigned);\n'+prefix
     prefix=prefix.replace('void unit_0070(Cpu&c,unsigned e,unsigned d){','void unit_0070(Cpu&c,unsigned e,unsigned d){if(e==229){target_hide(c,0,d);return;}if(e==178){c.pc=c.r[31].w[0];return;}')
     bodies+=old.wrap('target_hide',old.part(g,0x2c2498,0x2c24d8))
@@ -64,7 +63,7 @@ def wide_frame(prefix, bodies, support, all_party):
     reset_selector = "if(e==41){c.pc=c.r[31].w[0];return;}" if all_party else ""
     prefix=re.sub(r'void unit_0007\(Cpu&c,unsigned e,unsigned d\)\{[^\n]+', '''void unit_0007(Cpu&c,unsigned e,unsigned d){''' + reset_selector + '''if(e==135){input_native(c,0,d);return;}if(e==185){frame_init(c,0,d);return;}if(e==188){frame(c,0,d);return;}throw std::runtime_error("wide target frame boundary");}''',prefix)
     prefix=prefix.replace('check(e==247,"alpha endpoint");','check(e==175||e==92||e==108||e==247||e==251,"alpha endpoint");')
-    prefix+='\nvoid unit_0004(Cpu&c,unsigned e,unsigned d){if(e==248)rotate_x(c,0,d);else if(e==249)rotate_y(c,0,d);else{check(e==290,"residency");c.pc=c.r[31].w[0];}}\nvoid unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("DMA flush");}\nnamespace ps2 {void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("IO128");}void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("breakpoint");}}\n'
+    prefix+='\nvoid unit_0004(Cpu&c,unsigned e,unsigned d){if(e==248)rotate_x(c,0,d);else if(e==249)rotate_y(c,0,d);else{check(e==290,"residency");c.pc=c.r[31].w[0];}}\nvoid unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("DMA flush");}\nnamespace ps2 {void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("breakpoint");}}\n'
     prefix=prefix.replace('g_ram+0x418230,48);','g_ram+0x418230,14*48);')
     prefix=prefix.replace('c.r[4].w[0]=0x100;','c.r[4].w[0]=0x1c00000;')
     needle='check(c.pc==0x2c09b8,"original type14 returned");}'
@@ -76,7 +75,7 @@ def wide_frame(prefix, bodies, support, all_party):
     return prefix, bodies, support
 
 
-def run_target(objects, *, all_party, widescreen):
+def run_target(desktop_kernel, *, all_party, widescreen):
     name = 'items_all_target' if all_party else 'items_target'
     prefix, bodies = target_sources(all_party)
     setup = (TESTS / (name + '_setup.inc')).read_text()
@@ -85,9 +84,8 @@ def run_target(objects, *, all_party, widescreen):
         prefix, bodies, setup = wide_frame(prefix, bodies, setup, all_party)
         name = 'wide_' + name
         includes = '#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n'
-    includes += '#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'
-    kernel = (TESTS / 'items_kernel_host.hpp').read_text()
+    includes += DESKTOP_PREAMBLE
     case = (TESTS / (name + '_case.inc')).read_text()
-    source = controlled_geometry(includes + kernel + prefix + bodies + setup + case,
+    source = controlled_geometry(includes + prefix + bodies + setup + case,
                                  wide_geometry='true' if widescreen else 'false')
-    run_items_kernel(source, os.environ['AT1_ELF'], owners=(), link=objects)
+    desktop_kernel(source, os.environ['AT1_ELF'])

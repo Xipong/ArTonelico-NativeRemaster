@@ -1,27 +1,11 @@
 #include "retail_ee_ram.hpp"
 #include "at1_widescreen.hpp"
-#include "ps2/generated.hpp"
-#include <algorithm>
-#include <cstring>
-#include <iostream>
-#include <limits>
+#include "fixtures/ee_slice.hpp"
 #include <bit>
 #include <cmath>
-#include <stdexcept>
-#include <vector>
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("unexpected IO load");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("unexpected IO store");}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-bool preempt(Cpu&) {throw std::runtime_error("unexpected preemption in bounded slice");}
-void breakpoint(Cpu&,std::uint32_t) {throw std::runtime_error("unexpected EE breakpoint");}
+void breakpoint(Cpu&,std::uint32_t) { throw std::runtime_error("unexpected EE breakpoint"); }
 }
-using namespace ps2;
-void check(bool v,const char*s){if(!v)throw std::runtime_error(s);}
-namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("IO128");} void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("IO128");} }
 
 void identity(Cpu&,unsigned);void multiply(Cpu&,unsigned);void projection(Cpu&,unsigned);void camera(Cpu&,unsigned);
 void unit_0090(Cpu&c,unsigned e,unsigned d){if(e==165)identity(c,d);else if(e==151)multiply(c,d);else if(e==199)projection(c,d);else throw std::runtime_error("unexpected matrix endpoint");}

@@ -59,7 +59,7 @@ void textured(unsigned count) {
 }
 int main(int argc,char **argv){try{
     check(argc==2,"retail ELF required");
-    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     screen_source::submit.store(+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;});
     st64(at1_glyph_cache::descriptor+32,20ull<<20);
     st32(0xa7a798,0x89abcdef);

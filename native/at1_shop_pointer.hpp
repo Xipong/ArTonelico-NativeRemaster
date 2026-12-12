@@ -27,18 +27,18 @@ struct ListState {
 struct Snapshot : at1_pointer::ListSnapshot<ListState,5> {};
 bool same_surface(const Snapshot&,const Snapshot&);
 struct Action {ActionKind kind{};int ordinal{-1},item_id{-1};std::uint32_t setter_pc{},widget{};};
-class Bridge : public at1_pointer::ListBridge<Snapshot, Action> {
+using LiveList=at1_pointer::InventoryView<ListState>;
+bool read_list(SourceRamView,Binding,LiveList &,bool allow_empty=false);
+bool same_header(const ListState &,const ListState &);
+bool valid_update(Binding,Update);
+bool selector_ready(SourceRamView,Binding,Read,const LiveList &,bool cancelling,unsigned original);
+class Bridge : public at1_pointer::ListBridge<ListState,Snapshot,Action,Update,2224> {
 public:
     using ListBridge::ListBridge;
  void bind(Binding);
  bool active(SourceRamView) const;
  bool row_draw(SourceRamView,RowDraw);
  bool finish_draw(SourceRamView,FinishDraw,Snapshot&);
- Action handle(Event,const Snapshot&,Binding,SourceRamView,Update);
- bool cancel_input(Event,const Snapshot&,Binding,SourceRamView,Update);
- Action scroll(Event,int,const Snapshot&,Binding,SourceRamView,Update, int from=-1);
- std::uint32_t pressed_read(SourceRamView,Binding,Read,std::uint32_t);
-
 };
 }
 

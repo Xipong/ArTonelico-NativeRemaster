@@ -44,7 +44,10 @@ static void equal_plain_group(const model::Group &candidate,const model::Group &
 static void plain_retail_test(Resources &res,recipe::Source src,
                              ps2::at1_native_effect_assets::Session &session) {
     using namespace ps2;
-    constexpr unsigned owner=0x18000, actor=0x13000, gp=0x40000, sp=0x1000000, buffer=0x200000;
+    using namespace retail_fixture;
+#ifdef AT1_WAVE_FAMILY_VULKAN
+    effect_test::FamilyWitness pixels;
+#endif
     // The real source opacity shadow is a required binding input. The
     // declared TIM policy (clear=0, all nonzero texels=opaque) matches it.
     st32(0xc26520,128); st32(0xc26524,128); st32(0xc26528,1);
@@ -86,14 +89,9 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         }
         assert(std::memcmp(g_ram+owner,input.effect.data(),input.effect.size())==0);
         assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
-        st32(gen::queue,buffer); st32(gen::queue+48,0); st32(0xd01850,gen::queue);
-        st8(gp-26616,scene_output); st8(gp-26615,flags&0x200 ? 1 : 0);
-        st16(gp-26614,256); st16(gp-26612,256); st8(gp-26610,8); st8(gp-26609,8);
-        st16(gp-26608,1); st16(gp-26606,31); st16(gp-26604,19); st16(gp-26602,610); st16(gp-26600,411);
-        Cpu c{}; c.budget=1000000;
-        std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
-        c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
-        set32(c.r[4],owner); set32(c.r[16],owner); set32(c.r[29],sp); set32(c.r[28],gp); set32(c.r[31],0x130448);
+        auto c = retail_cpu(src, flags, scene_output);
+        set32(c.r[4],owner);
+        set32(c.r[31],0x130448);
         if (flags&0x400) {
             auto source_call=c;
             set32(source_call.r[4],actor); set32(source_call.r[5],1);
@@ -120,13 +118,9 @@ static void plain_retail_test(Resources &res,recipe::Source src,
             assert(std::memcmp(g_ram+owner,input.effect.data(),input.effect.size())==0);
             assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
         }
-        struct Output { Resources *resources; std::optional<model::Group> group; } observed{&res,{}};
+        AuthorCapture observed{res};
         {
-            at1_effect_author::ScopedCapture witness({&observed,
-                [](void *p,std::uint16_t ordinal) noexcept -> std::shared_ptr<const hse::IndexedImage> {
-                    assert(ordinal==11); return static_cast<Output*>(p)->resources->atlas;
-                },
-                [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
+            auto witness = observed.scope();
             gen::unit_001F(c,183,0);
         }
         assert(c.pc==0x130448 && c.r[29].w[0]==sp);
@@ -143,7 +137,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         }
         equal_plain_group(*compiled,*observed.group);
 #ifdef AT1_PLAIN_FAMILY_VULKAN
-        at1_wave_family_vulkan_compare(*observed.group,*compiled,mode,0);
+        pixels.compare(*observed.group,*compiled,mode,0);
 #endif
         for (const auto &pass:compiled->passes) if (const auto *draw=std::get_if<model::SurfaceDraw>(&pass))
             for (const auto &sprite:expanded_surface(*draw).sprites) { if (sprite.culled) ++culled; else ++visible; }
@@ -197,14 +191,9 @@ static void plain_retail_test(Resources &res,recipe::Source src,
             std::fprintf(stderr,"layered refusal mode=%u subtype=%u flags=%x blend=%u\n",mode,subtype,flags,blend);
             std::abort();
         }
-        st32(gen::queue,buffer); st32(gen::queue+48,0); st32(0xd01850,gen::queue);
-        st8(gp-26616,1); st8(gp-26615,flags&0x200 ? 1 : 0);
-        st16(gp-26614,256); st16(gp-26612,256); st8(gp-26610,8); st8(gp-26609,8);
-        st16(gp-26608,1); st16(gp-26606,31); st16(gp-26604,19); st16(gp-26602,610); st16(gp-26600,411);
-        Cpu c{}; c.budget=1000000;
-        std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
-        c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
-        set32(c.r[4],owner); set32(c.r[16],owner); set32(c.r[29],sp); set32(c.r[28],gp); set32(c.r[31],0x130448);
+        auto c = retail_cpu(src, flags);
+        set32(c.r[4],owner);
+        set32(c.r[31],0x130448);
         auto source_call=c;
         set32(source_call.r[29],sp-16); st64(sp-8,0x130448);
         bind_source_camera(source_call,src,owner);
@@ -220,13 +209,9 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         }
         assert(std::memcmp(g_ram+owner,input.effect.data(),input.effect.size())==0);
         assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
-        struct Output { Resources *resources; std::optional<model::Group> group; } observed{&res,{}};
+        AuthorCapture observed{res};
         {
-            at1_effect_author::ScopedCapture witness({&observed,
-                [](void *p,std::uint16_t ordinal) noexcept -> std::shared_ptr<const hse::IndexedImage> {
-                    assert(ordinal==11); return static_cast<Output*>(p)->resources->atlas;
-                },
-                [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
+            auto witness = observed.scope();
             gen::unit_001F(c,183,0);
         }
         assert(c.pc==0x130448 && c.r[29].w[0]==sp);
@@ -242,7 +227,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
         equal_plain_group(*compiled,*observed.group);
 #ifdef AT1_PLAIN_FAMILY_VULKAN
         if (((mode==1 && subtype==2) || (mode==13 && subtype==15)) && (flags==0x500 || flags==0x700))
-            at1_wave_family_vulkan_compare(*observed.group,*compiled,mode,subtype);
+            pixels.compare(*observed.group,*compiled,mode,subtype);
 #endif
         ++layered_cases;
     }

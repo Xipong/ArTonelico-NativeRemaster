@@ -16,8 +16,8 @@ class ItemsDesktop(unittest.TestCase):
     def test_native_kernel_and_coordinator(self):
         elf, raw = (Path(os.environ[key]) for key in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
         bodies = desktop_list_bodies(elf, raw)
-        head, tail = (TESTS / 'items_desktop_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
-        run_items_kernel(desktop_items_source(head, tail, bodies), elf, optimization='-O1',
+        tail = (TESTS / 'items_desktop_fixture.cpp').read_text()
+        run_items_kernel(desktop_items_source(tail, bodies), elf, optimization='-O1',
                          sanitize=os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1')
 
 

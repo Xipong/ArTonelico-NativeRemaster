@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_pointer.hpp"
 #include "at1_list_records.hpp"
+#include <utility>
 
 namespace ps2::at1_pointer {
 
@@ -21,15 +22,22 @@ struct ListSnapshot : State {
 
 // The original selector and focus setter are shared by Items, Recipe and Shop.
 // Each adapter authenticates its own owner, call site and current list records.
-template<class Snapshot, class Action>
+template<class State> struct InventoryView : State { ::at1::source_ui::ListRecordView records; };
+template<class Snapshot,class State>
+bool matches(const Snapshot &snapshot,const InventoryView<State> &live) {
+    return same_header(snapshot,live) && snapshot.records.matches(live.records);
+}
+
+template<class State,class Snapshot,class Action,class UpdateCall,unsigned WidgetOffset>
 class ListBridge {
+    using LiveView=InventoryView<State>;
+    using ListRam=::at1::source_ui::SourceRamView;
     using OwnerBinding = decltype(Snapshot::binding);
 public:
     explicit ListBridge(std::string_view sha = {}) : supported_(sha == retail_sha256) {}
 
     void cancel_actions() {
-        armed_row_ = pending_row_ = -1;
-        armed_.records = {};
+        pending_row_ = -1;
         pending_.records = {};
     }
 
@@ -42,6 +50,7 @@ public:
 
     bool begin_draw(OwnerBinding binding, std::uint64_t frame, Viewport view) {
         drawing_ = draw_failed_ = false;
+        observed_ = false;
         seen_.fill(false);
         staged_.rows = {};
         if (!supported_ || binding != live_ || !binding.active || !frame || !valid(view)) return false;
@@ -52,20 +61,80 @@ public:
         return true;
     }
 
-protected:
-    bool current_event(Event e, const Snapshot &p, OwnerBinding live) const {
-        return supported_ && live == live_ && live.active && p.binding == live &&
-            valid(p.viewport) && e.frame == p.frame && e.viewport_revision == p.viewport.revision;
+    Action handle(Event e,const Snapshot &shown,OwnerBinding live,ListRam ram,UpdateCall call) {
+        LiveView now{};
+        if (!std::isfinite(e.x) || !std::isfinite(e.y) ||
+            !current(e,shown,live,ram,call,now)) return refuse();
+        return handle_row(e,shown,now.records,live.owner+WidgetOffset);
     }
 
-    template<class State, class LiveState>
-    bool observe_row(unsigned index, const LiveState &state, bool (*same_header)(const State &, const State &)) {
+    // A burst runs synchronously on the EE thread. Validate the live record
+    // spans once and keep them local until the caller applies the last focus.
+    template<class Next=bool(*)(Event &,int &)>
+    Action scroll(Event e,int direction,const Snapshot &shown,OwnerBinding live,ListRam ram,
+                  UpdateCall call,Next next=[](Event &,int &){return false;}) {
+        cancel();
+        LiveView now{};
+        if (!current(e,shown,live,ram,call,now)) return {};
+        Action action{};
+        int ordinal=now.selected;
+        do {
+            if (direction!=-1 && direction!=1) break;
+            const int target=ordinal+direction;
+            if (target>=0 && target<now.count &&
+                (now.records.flags[target]&1) && list_scroll_hit(shown,e)) {
+                ordinal=target;
+                action={ActionKind::focus,ordinal,now.records.id(ordinal),0x142f00,live.owner+WidgetOffset};
+            }
+        } while (action.kind==ActionKind::focus && next(e,direction));
+        return action;
+    }
+
+    bool cancel_input(Event e,const Snapshot &shown,OwnerBinding live,ListRam ram,UpdateCall call) {
+        cancel();
+        LiveView now{};
+        if (e.kind!=EventKind::cancel || !current(e,shown,live,ram,call,now,shown.count==0) ||
+            now.selected!=shown.selected || !(now.selector_flags&0x400)) return false;
+        pending_=shown;
+        pending_row_=-2;
+        return true;
+    }
+
+    // Only the original selector can consume the intent, once, after its
+    // focus setter and owner-specific selected-ID mapping have completed.
+    std::uint32_t pressed_read(ListRam ram,OwnerBinding live,Read read,std::uint32_t original) {
+        const int row=std::exchange(pending_row_,-1);
+        const bool cancelling=row==-2;
+        if ((!cancelling && (row<0 || row>=pending_.visible)) ||
+            live!=live_ || pending_.binding!=live || !live.active ||
+            read.pc!=(cancelling?0x11e900u:0x11e870u) ||
+            read.selector!=live.owner+WidgetOffset+58 || read.return_pc!=0x1422b0) return original;
+        LiveView now{};
+        if (!read_list(ram,live,now,cancelling && pending_.count==0) || !matches(pending_,now) ||
+            now.selected!=(cancelling ? pending_.selected : pending_.rows[row].ordinal) ||
+            !selector_ready(ram,live,read,now,cancelling,original)) return original;
+        if (cancelling) return (now.selector_flags&0x400) ? original|0x4000 : original;
+        if (!(now.records.flags[now.selected]&2) || !(now.selector_flags&0x200)) return original;
+        return original|0x2000;
+    }
+
+protected:
+    bool current(Event e,const Snapshot &p,OwnerBinding live,ListRam ram,UpdateCall call,
+                 LiveView &now,bool allow_empty=false) const {
+        return supported_ && live==live_ && live.active && p.binding==live && p.frame &&
+            valid(p.viewport) && e.frame==p.frame && e.viewport_revision==p.viewport.revision &&
+            call.owner==live.owner && valid_update(live,call) &&
+            read_list(ram,live,now,allow_empty) && matches(p,now);
+    }
+
+    bool observe_row(unsigned index, const LiveView &state) {
         if (index >= seen_.size() || seen_[index]) return false;
-        if (std::ranges::any_of(seen_, [](bool seen) { return seen; })) {
-            if (!same_header(staged_, state) || !staged_.records.matches(state.records)) return false;
+        if (observed_) {
+            if (!matches(staged_,state)) return false;
         } else {
             if (!staged_.records.retain(state.records)) return false;
             static_cast<State &>(staged_) = state;
+            observed_ = true;
         }
         seen_[index] = true;
         return true;
@@ -83,9 +152,9 @@ protected:
 
     // The guest emits only the selected highlight. Its draw authenticates the
     // frame, then native layout records supply bounds for all visible rows.
-    template<class LiveState, class Rectangle>
-    bool finish_rows(const LiveState &state, Rectangle rectangle, Snapshot &out) {
-        if (!seen_[state.selected - state.scroll]) return false;
+    template<class Rectangle>
+    bool finish_rows(const LiveView &state, Rectangle rectangle, Snapshot &out) {
+        if (!observed_ || !seen_[state.selected - state.scroll]) return false;
         for (int i = 0; i < state.visible; ++i) {
             Rect rect{};
             if (!rectangle(i, rect)) return false;
@@ -104,7 +173,7 @@ protected:
     Action handle_row(Event e, const Snapshot &p, const ::at1::source_ui::ListRecordView &records,
                       std::uint32_t widget) {
         pending_row_ = -1;
-        if (e.kind == EventKind::cancel) return refuse();
+        if (e.kind != EventKind::move && e.kind != EventKind::primary_down) return refuse();
         const auto point = ::at1::ui_coordinates::source::to_logical(p.viewport, {e.x, e.y});
         int hit = -1;
         for (int i = 0; i < p.visible; ++i) {
@@ -118,47 +187,20 @@ protected:
             !(records.flags[row.ordinal] & 1)) return refuse();
 
         Action action{ActionKind::focus, row.ordinal, row.id, 0x142f00, widget};
-        switch (e.kind) {
-        case EventKind::primary_up:
-            if (armed_row_ != hit || !same_surface(armed_, p) ||
-                !(records.flags[row.ordinal] & 2) || !(p.selector_flags & 0x200)) return refuse();
+        if (e.kind == EventKind::primary_down) {
+            if (!(records.flags[row.ordinal] & 2) || !(p.selector_flags & 0x200)) return refuse();
             cancel();
             pending_ = p;
             pending_row_ = hit;
             action.kind = ActionKind::confirm;
-            break;
-        case EventKind::primary_down:
-            if (armed_row_ != -1) return refuse();
-            armed_ = p;
-            armed_row_ = hit;
-            break;
-        case EventKind::move:
-            break;
-        default:
-            return refuse();
         }
         return action;
     }
 
-    template<class LiveList>
-    static Action scroll_row(Event event, int direction, const Snapshot &p, const LiveList &now,
-                             int from, std::uint32_t widget) {
-        if (!list_scroll_hit(p, event)) return {};
-        const int selected = from < 0 ? now.selected : from;
-        if (selected < 0 || selected >= now.count) return {};
-        const int ordinal = selected + direction;
-        if (ordinal < 0 || ordinal >= now.count || !(now.records.flags[ordinal] & 1)) return {};
-        return {ActionKind::focus, ordinal, now.records.id(ordinal), 0x142f00, widget};
-    }
-
-    bool supported_{}, drawing_{}, draw_failed_{};
+    bool supported_{}, drawing_{}, draw_failed_{}, observed_{};
     OwnerBinding live_{};
     Snapshot staged_{}, pending_{};
     std::array<bool, std::tuple_size_v<decltype(Snapshot::rows)>> seen_{};
     int pending_row_{-1};
-
-private:
-    Snapshot armed_{};
-    int armed_row_{-1};
 };
 }

@@ -25,8 +25,8 @@ class WideItemsDesktop(unittest.TestCase):
         endpoints = (TESTS / 'items_source_endpoints.hpp').read_text()
         endpoints=endpoints.replace('void unit_0005(Cpu &c,unsigned e,unsigned d) {','void unit_0005(Cpu &c,unsigned e,unsigned d) {\n if(e==24){caps(c,d);return;}if(e==39){fill(c,d);return;}')
         endpoints=endpoints.replace('if(e==270) {c.pc=c.r[31].w[0];return;}','if(e==270) {if(packet_mode)strip(c,d);else c.pc=c.r[31].w[0];return;}')
-        head, tail = (TESTS / 'items_desktop_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
-        source = desktop_items_source(head, tail, bodies, endpoints=endpoints, wide=True)
+        tail = (TESTS / 'items_desktop_fixture.cpp').read_text()
+        source = desktop_items_source(tail, bodies, endpoints=endpoints, wide=True)
         run_items_kernel(source, elf, optimization='-O1', owners=WIDE_LIST_KERNEL_SOURCES,
                          sanitize=os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1',
                          flags=('-DAT1_TEST_WIDE_PACKETS',))

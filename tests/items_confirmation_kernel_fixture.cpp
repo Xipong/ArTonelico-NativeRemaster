@@ -8,7 +8,7 @@ void setup_confirmation(int selected){
  st32(R-176+16,0x13cd18);st32(R-176+64,0x2c4f90);st32(R-176+112,0x13cd18);st32(R-176+160,0x2c54b0);
 }
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  for(int selected=0;selected<2;++selected)for(int target=0;target<2;++target){
   setup_confirmation(selected);auto saved=g_cpu;const auto count=dispatch_count;
   check(kernel::select_items_confirmation(g_cpu,R,target),"confirmation setter refused");

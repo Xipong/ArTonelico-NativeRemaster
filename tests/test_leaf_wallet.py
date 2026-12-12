@@ -13,8 +13,7 @@ from native_compilation_fixture import compilation
 
 def test_shop_and_ordinary_wallet_transactions(raw_aot, tmp_path):
     product = compilation('resource', raw=raw_aot)
-    cpp = '#include "at1_campaign_source.hpp"\n'
-    cpp += (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+    cpp = '#include "at1_campaign_source.hpp"\n#include "fixtures/ee_slice.hpp"\n'
     cpp += r"""
 int ready, sold, sounds;
 void unit_000F(Cpu& c, unsigned entry, unsigned) {
@@ -102,6 +101,6 @@ int main() {
     path, exe = tmp_path / 'wallet.cpp', tmp_path / 'wallet'
     path.write_text(cpp)
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-mavx2',
-                    '-Wno-attributes', '-I' + str(ROOT/'native'), '-I' + str(ROOT/'upstream/runtime/runtime/include'),
+                    '-Wno-attributes', '-I' + str(ROOT / 'tests'), '-I' + str(ROOT/'native'), '-I' + str(ROOT/'upstream/runtime/runtime/include'),
                     str(path), '-o', str(exe)], check=True, timeout=60)
     subprocess.run([str(exe)], check=True, timeout=10)

@@ -34,7 +34,7 @@ struct DrawCapture {
 struct Item {
     Rect rect{};
     std::uint32_t source{};
-    bool selectable{}, confirmable{};
+    std::uint8_t flags{};
     bool operator==(const Item &) const = default;
 };
 struct Snapshot {
@@ -46,14 +46,14 @@ struct Snapshot {
     int count{}, selected{};
     std::array<Item, 9> items{};
 };
-enum class EventKind { move, primary_down, primary_up, cancel };
+enum class EventKind { move, primary_down, cancel };
 struct Event {
     EventKind kind{EventKind::cancel};
     double x{}, y{};
     std::uint64_t frame{}, viewport_revision{};
 };
 // Choice and main-menu rows share the native selector and frame layout.
-// Focus and frame may change between press and release, actions may not.
+// Focus can advance between presentation and input without changing the rows.
 template<class Menu>
 bool same_rows(const Menu &a, const Menu &b) {
     return a.binding==b.binding && a.viewport==b.viewport && a.native_bounds==b.native_bounds &&
@@ -123,6 +123,19 @@ struct Action {
     // Only focus_address (menu+1058) is written by handle().
     // pressed_mask=0x2000 is an INTENT for THIS selector call, NOT a global pad write.
 };
+// SDL owns physical button state. One activation resolves against exactly
+// one validated image and can produce only one scoped selector pulse.
+template<class Menu>
+Action select_row(Event e, const Menu &shown, const Menu &now,
+                  ::at1::source_ui::WritableSourceRamView ram, unsigned selector) {
+    if (e.kind!=EventKind::move && e.kind!=EventKind::primary_down) return {};
+    const int row=hit_row(e,shown);
+    if (row<0 || !(shown.items[row].flags&1)) return {};
+    const bool confirm=e.kind==EventKind::primary_down && (shown.items[row].flags&2);
+    const auto address=selector+1030;
+    if (now.selected!=row) ram.store_u16(address,static_cast<std::uint16_t>(row));
+    return {confirm ? ActionKind::confirm : ActionKind::focus,row,selector,address,confirm ? 0x2000u : 0u};
+}
 class Bridge {
 public:
     // Caller must supply the independently COMPUTED hash of the booted ELF.
@@ -134,11 +147,8 @@ public:
     // Parent must suppress competing controller navigation/confirm for this call,
     // scope a returned confirm pulse to it, and execute the original function.
     Action handle(Event event, const Snapshot &presented, Binding live,
-                  ::at1::source_ui::WritableSourceRamView ram, std::uint32_t selector);
-    void cancel();
+                  ::at1::source_ui::WritableSourceRamView ram, std::uint32_t selector) const;
 private:
     bool enabled_{};
-    Snapshot armed_{};
-    int armed_item_{-1};
 };
 } // namespace ps2::at1_pointer

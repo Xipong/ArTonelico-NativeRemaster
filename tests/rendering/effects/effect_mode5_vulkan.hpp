@@ -1,3 +1,5 @@
+#pragma once
+
 // Linked into the retail recipe witness. Both inputs originate in that test:
 // the first from the original AOT author, the second from the native recipe.
 #include "effect_test_device.hpp"
@@ -6,10 +8,9 @@
 #include <cassert>
 #include <iostream>
 
-namespace {
-using namespace effect_test;
+namespace effect_test {
 
-class Witness : private EffectDevice {
+class Mode5Witness : private EffectDevice {
     unsigned cases{}, visible{}, wave_controls{}, order_controls{}, world_cases{};
 
     Readback render(const model::Group *group,const model::ClipTransform &clip,
@@ -31,8 +32,8 @@ class Witness : private EffectDevice {
     }
 
 public:
-    Witness() : EffectDevice("Effect") {}
-    ~Witness() {
+    Mode5Witness() : EffectDevice("Effect") {}
+    ~Mode5Witness() {
         at1VkDevicePoll(device,true,nullptr);
         if (!world_cases) {
             if (!cases || !visible || !wave_controls || !order_controls || errors.load())
@@ -66,11 +67,7 @@ public:
             assert(expected.color[207*target.width]==background.color[207*target.width]);
             assert(expected.color[208*target.width]!=background.color[208*target.width]);
         }
-        unsigned rgba=0,depth=0;
-        for (std::size_t i=0;i<expected.color.size();++i) {
-            rgba+=expected.color[i]!=actual.color[i];
-            depth+=expected.depth[i]!=actual.depth[i];
-        }
+        const auto [rgba, depth] = mismatches(expected, actual);
         ++world_cases;
         std::cerr << "PROJECTED_HSE_VULKAN case=" << (depth_tie ? "depth" : "aperture")
                   << " rgba_mismatches=" << rgba << " depth_mismatches=" << depth << std::endl;
@@ -86,16 +83,7 @@ public:
             const auto background = render(nullptr,clip,target,aperture);
             const auto expected = render(&original,clip,target,aperture);
             const auto actual = render(&native,clip,target,aperture);
-            if (expected!=actual) {
-                unsigned colors=0,depths=0;
-                for (std::size_t i=0;i<expected.color.size();++i) {
-                    colors += expected.color[i]!=actual.color[i];
-                    depths += expected.depth[i]!=actual.depth[i];
-                }
-                std::cerr << "mode5 readback case=" << cases << " wide=" << wide << " rgba=" << colors << " depth=" << depths << '\n';
-                std::abort();
-            }
-            visible += expected.color!=background.color;
+            visible += check_pixels("mode5", cases, wide, background, expected, actual);
             // A match must be sensitive to the wave itself and its ordering,
             // rather than merely comparing two blank or identical HSE paints.
             auto shifted = native;
@@ -115,11 +103,6 @@ public:
             reordered.passes.insert(reordered.passes.end(),composites.begin(),composites.end());
             wave_controls += render(&shifted,clip,target,aperture).color!=expected.color;
             order_controls += render(&reordered,clip,target,aperture).color!=expected.color;
-            // The surrounding depth writer must survive every admitted effect.
-            for (std::size_t i=0;i<background.depth.size();++i) if (background.depth[i]>0) {
-                assert(actual.depth[i]==background.depth[i]);
-                assert(actual.color[i]==background.color[i]);
-            }
             if (cases<2) {
                 assert(render(&native,clip,target,aperture,true,false)==background);
                 assert(render(&native,clip,target,aperture,false,true)==background);
@@ -128,15 +111,4 @@ public:
         }
     }
 };
-}
-
-void at1_mode5_vulkan_compare(const at1::effect_author::Group &original,const at1::effect_author::Group &native) {
-    static Witness witness;
-    witness.compare(original,native);
-}
-
-bool compare_projected_hse_world(const at1::effect_author::Group &original,const at1::effect_author::Group &native,
-                                 bool depth_tie) {
-    static Witness witness;
-    return witness.compare_projected_world(original,native,depth_tie);
 }

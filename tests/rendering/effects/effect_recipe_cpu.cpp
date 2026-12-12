@@ -19,8 +19,7 @@ namespace model=at1::effect_author;
 namespace hse=at1::hse_source;
 
 #ifdef AT1_WAVE_FAMILY_VULKAN
-void at1_wave_family_vulkan_compare(const model::Group &, const model::Group &,
-                                   std::uint32_t mode, std::uint32_t subtype);
+#include "effect_wave_family_vulkan.hpp"
 #endif
 
 // Independent test-only expansion of source instance parameters. Production
@@ -171,6 +170,56 @@ static Resources resources() {
 #endif
     return res;
 }
+
+#ifdef AT1_RECIPE_RETAIL
+namespace retail_fixture {
+// Keep even the wider vertical half-layout output clear of gp-relative globals.
+constexpr unsigned owner=0x18000, actor=0x13000, sp=0x1000000, buffer=0x200000;
+
+ps2::Cpu retail_cpu(const recipe::Source &src, unsigned flags, bool scene_output=true) {
+    using namespace ps2;
+    constexpr unsigned gp=0x40000;
+    st32(gen::queue,buffer);
+    st32(gen::queue+48,0);
+    st32(0xd01850,gen::queue);
+    st8(gp-26616,scene_output);
+    st8(gp-26615,flags&0x200 ? 1 : 0);
+    st16(gp-26614,256);
+    st16(gp-26612,256);
+    st8(gp-26610,8);
+    st8(gp-26609,8);
+    st16(gp-26608,1);
+    st16(gp-26606,31);
+    st16(gp-26604,19);
+    st16(gp-26602,610);
+    st16(gp-26600,411);
+    Cpu c{};
+    c.budget=1000000;
+    std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
+    c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
+    set32(c.r[16],owner);
+    set32(c.r[29],sp);
+    set32(c.r[28],gp);
+    return c;
+}
+
+struct AuthorCapture {
+    Resources &resources;
+    std::optional<model::Group> group{};
+
+    auto scope() {
+        return ps2::at1_effect_author::ScopedCapture({this,
+            [](void *p,std::uint16_t ordinal) noexcept -> std::shared_ptr<const hse::IndexedImage> {
+                assert(ordinal==11);
+                return static_cast<AuthorCapture*>(p)->resources.atlas;
+            },
+            [](void *p,model::Group &&group) noexcept {
+                static_cast<AuthorCapture*>(p)->group=std::move(group);
+            }});
+    }
+};
+} // namespace retail_fixture
+#endif
 
 #if defined(AT1_RECIPE_RETAIL) && (defined(AT1_RECIPE_PLAIN) || defined(AT1_RECIPE_MODE5))
 static void equal_atlases(const model::Group &a,const model::Group &b) {
@@ -345,11 +394,9 @@ static void family_test() {
 #ifdef AT1_RECIPE_RETAIL
 static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts) {
     using namespace ps2;
-    ee_fixture::load_retail_payload(elf,g_ram,9974324);
-    constexpr unsigned owner=0x18000, actor=0x13000, gp=0x40000, sp=0x1000000;
-    // Vertical half-layout strips need more packet storage than horizontal ones.
-    // Keep the complete observed output clear of the gp-relative globals.
-    constexpr unsigned table=0x14000, start=0x15000, parts=0x16000, buffer=0x200000;
+    ee_fixture::load_retail_payload(elf,g_ram);
+    using namespace retail_fixture;
+    constexpr unsigned table=0x14000, start=0x15000, parts=0x16000;
     auto res=resources();
     auto src=source(res);
     std::memcpy(g_ram+start,res.bytes.data(),res.bytes.size());
@@ -380,6 +427,9 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
 #elif defined(AT1_RECIPE_MODE5)
     mode5_retail_test(res,src);
 #else
+#ifdef AT1_WAVE_FAMILY_VULKAN
+    effect_test::FamilyWitness pixels;
+#endif
 #ifdef AT1_RECIPE_WAVE_FAMILY
     constexpr std::pair<std::uint32_t,std::uint32_t> modes[]={{3,0},{4,0},{12,19},{17,0},{18,0xffffffffu},{19,8},{20,3},{21,4},{10,0},{10,1}};
 #else
@@ -408,15 +458,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             const auto plan=recipe::plan_wave(*state,src.scene_output);
             auto compiled=recipe::Compiler::compile(*state,src);
             assert(compiled && ld32(owner+88)==17 && ld8(owner+256)==0x17);
-            st32(gen::queue,buffer); st32(gen::queue+48,0);
-            st32(0xd01850,gen::queue);
-            st8(gp-26616,1); st8(gp-26615,flags&0x200 ? 1 : 0);
-            st16(gp-26614,256); st16(gp-26612,256); st8(gp-26610,8); st8(gp-26609,8);
-            st16(gp-26608,1); st16(gp-26606,31); st16(gp-26604,19); st16(gp-26602,610); st16(gp-26600,411);
-            Cpu c{}; c.budget=1000000;
-            std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
-            c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
-            set32(c.r[16],owner); set32(c.r[29],sp); set32(c.r[28],gp);
+            auto c = retail_cpu(src, flags);
 #ifdef AT1_RECIPE_WAVE_FAMILY
             // The source caller reaches the hook after the dispatcher has
             // pushed its 16-byte frame. Binding runs before the first original
@@ -434,13 +476,9 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             assert(binding::bind_wave(wrong_axis,{src.scene,src.scissor},session).refusal==binding::Refusal::call);
             compiled=std::move(bound.value->group);
 #endif
-            struct Output { Resources *resources; std::optional<model::Group> group; } observed{&res,{}};
+            AuthorCapture observed{res};
             {
-                at1_effect_author::ScopedCapture witness({&observed,
-                    [](void *p,std::uint16_t ordinal) noexcept -> std::shared_ptr<const hse::IndexedImage> {
-                        assert(ordinal==11); return static_cast<Output*>(p)->resources->atlas;
-                    },
-                    [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
+                auto witness = observed.scope();
 #ifdef AT1_RECIPE_WAVE_FAMILY
                 set32(c.r[4],owner); set32(c.r[31],0x130448);
                 gen::unit_001F(c,183,0); // actual dispatcher and ELF jump table
@@ -493,7 +531,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             }
             assert(consumer==compiled->passes.end());
 #ifdef AT1_WAVE_FAMILY_VULKAN
-            at1_wave_family_vulkan_compare(*observed.group,*compiled,state->mode,state->subtype);
+            pixels.compare(*observed.group,*compiled,state->mode,state->subtype);
 #endif
         }
     }

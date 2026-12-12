@@ -28,7 +28,7 @@ void setup(int ordinal){using namespace ps2::kernel;
 '''
  end='''
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  for(int from=0;from<8;++from)for(int to=0;to<8;++to){setup(from);auto saved=g_cpu;auto count=dispatch_count;check(kernel::select_items_target(g_cpu,T,P,to),"target setter refused");check(dispatch_count==count+unsigned(from!=to)&&ld16(S+1028)==to%2&&ld16(S+1030)==to/2,"original 2D movement");saved.budget=g_cpu.budget;check(!std::memcmp(&saved,&g_cpu,sizeof saved),"full target ABI");check(ld32(T+54924)==104&&ld32(T+54928)==0,"setter manufactured effect target");}
  for(int fault=0;fault<14;++fault){setup(0);switch(fault){case 0:st32(T+1032,2);break;case 1:st16(T,1);break;case 2:st32(T+54960,0);break;case 3:st32(T-16,0);break;case 4:g_cpu.r[29].w[0]+=16;break;case 5:g_cpu.r[31].w[0]=0;break;case 6:g_cpu.budget=255;break;case 7:st32(P+29436,105);break;case 8:st8(G+16+4*5360+40,0);break;case 9:g_cpu.r[17].w[0]=0;break;case 10:g_cpu.cop0[12]|=2;break;case 11:st8(S+1,0);break;case 12:st16(S+1038,0x40);break;case 13:st16(G+16+4*5360+112,0xffff);break;}
  auto saved=g_cpu;auto count=dispatch_count;std::vector<std::uint8_t>bytes(g_ram,g_ram+kRamSize);check(!kernel::select_items_target(g_cpu,T,P,1),"unsafe target setter accepted");check(!std::memcmp(&saved,&g_cpu,sizeof saved)&&count==dispatch_count&&std::equal(bytes.begin(),bytes.end(),g_ram),"guard mutated state");}

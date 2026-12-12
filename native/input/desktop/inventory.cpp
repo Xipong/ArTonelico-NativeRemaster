@@ -122,17 +122,6 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
     }
     desktop_input::PointerCommand command{};
     for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
-        if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
-            const auto action=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
-                return recipe_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),recipe_presented_.frame,environment_.revision()},
-                    step.action==desktop_input::PointerAction::increment?-1:1,recipe_presented_,b,ram,{0x3132e8,b.owner},from);
-            });
-            if(action.kind!=at1_pointer::ActionKind::focus)continue;
-            if(!kernel::scroll_recipe_pointer_focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)){revoke();return;}
-            // The original clamp may shift rows. Require a fresh ACK before
-            // another pointer command, and never turn a wheel into crafting.
-            recipe_.cancel();recipe_presented_valid_=false;transport_.clear();return;
-        }
         if(command.action==desktop_input::PointerAction::cancel) {
             // Exact source getter continuation and original 48-byte stage frame.
             if(c.r[17].w[0]!=b.owner+0x28000 || c.r[28].w[0]!=0xa7ea70 ||
@@ -145,11 +134,18 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
             }
             continue;
         }
-        const auto action = row_action(command, recipe_presented_, [&](auto event) {
-            return recipe_.handle(event, recipe_presented_, b, ram, {0x3132e8, b.owner});
-        });
+        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
+                                     recipe_,recipe_presented_,b,ram,at1_pointer::Update{0x3132e8,b.owner});
         if (!needs_list_focus(command,action,ram)) continue;
-        if (!kernel::set_recipe_pointer_focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)) { revoke(); return; }
+        const bool scrolling=scrolls_list(command.action);
+        const auto focus=scrolling ? kernel::scroll_recipe_pointer_focus : kernel::set_recipe_pointer_focus;
+        if (!focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)) { revoke(); return; }
+        if (scrolling) {
+            recipe_.cancel();
+            recipe_presented_valid_=false;
+            transport_.clear();
+            return;
+        }
         if (action.kind == at1_pointer::ActionKind::confirm) {
             recipe_pending_=true;pending_input_frame_=command.frame; recipe_update_sp_=sp;
         }
@@ -297,21 +293,15 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     desktop_input::PointerCommand command{};
     for(unsigned n=0;n<16 && transport_.take(frame_,menu_surface_,command);++n) {
         const at1_shop_pointer::Update update{pc,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]};
-        at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),shop_presented_.frame,environment_.revision()};
         if(command.action==desktop_input::PointerAction::cancel){
+            at1_pointer::Event e{at1_pointer::EventKind::cancel,0,0,shop_presented_.frame,environment_.revision()};
             if(shop_.cancel_input(e,shop_presented_,b,ram,update)){shop_pending_=true;shop_pending_frame_=command.frame;}
             return;
         }
-        const bool scrolling=command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement;
-        at1_shop_pointer::Action action{};
-        if(scrolling)action=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
-            return shop_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),shop_presented_.frame,environment_.revision()},
-                step.action==desktop_input::PointerAction::increment?-1:1,shop_presented_,b,ram,update,from);
-        });
-        else action = row_action(command, shop_presented_, [&](auto event) {
-            return shop_.handle(event, shop_presented_, b, ram, update);
-        });
-        if(!needs_list_focus(command,action,ram))continue;
+        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
+                                     shop_,shop_presented_,b,ram,update);
+        if (!needs_list_focus(command,action,ram)) continue;
+        const bool scrolling=scrolls_list(command.action);
         if(!kernel::set_shop_pointer_focus(c,pc,b.owner,b.stack,action.ordinal,action.item_id,scrolling)){revoke();return;}
         if(scrolling){shop_.cancel();shop_presented_valid_=false;transport_.clear();}
         else if(action.kind==at1_pointer::ActionKind::confirm){shop_pending_=true;shop_pending_frame_=command.frame;}
@@ -451,22 +441,18 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
             if(c.r[16].w[0]==b.owner+1524&&std::uint64_t(sp)+96==b.owner&&c.r[31].w[0]==0x2c4ad0&&ram.range(sp,84)&&ram.u32(sp+32)==0x13cd18&&ram.u32(sp+80)==0x2c54b0&&items_.cancel_input(e,items_presented_,b,ram,{pc,b.owner})){items_pending_=true;items_pending_frame_=command.frame;}
             return;
         }
-        if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
-            const auto a=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
-                return items_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),items_presented_.frame,environment_.revision()},
-                    step.action==desktop_input::PointerAction::increment?-1:1,items_presented_,b,ram,{pc,b.owner},from);
-            });
-            if(a.kind!=at1_pointer::ActionKind::focus) continue;
-            if(!kernel::scroll_items_pointer_focus(c,pc,b.owner,a.ordinal,a.item_id)) { revoke(); return; }
-            // Native setter may move the viewport. No click can reuse old rows,
-            // and wheel navigation never turns into an item-use confirmation.
-            items_.cancel();items_presented_valid_=false;transport_.clear();return;
+        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
+                                     items_,items_presented_,b,ram,at1_pointer::Update{pc,b.owner});
+        if (!needs_list_focus(command,action,ram)) continue;
+        const bool scrolling=scrolls_list(command.action);
+        const auto focus=scrolling ? kernel::scroll_items_pointer_focus : kernel::set_items_pointer_focus;
+        if (!focus(c,pc,b.owner,action.ordinal,action.item_id)) { revoke(); return; }
+        if (scrolling) {
+            items_.cancel();
+            items_presented_valid_=false;
+            transport_.clear();
+            return;
         }
-        const auto action = row_action(command, items_presented_, [&](auto event) {
-            return items_.handle(event, items_presented_, b, ram, {pc, b.owner});
-        });
-        if(!needs_list_focus(command,action,ram)) continue;
-        if(!kernel::set_items_pointer_focus(c,pc,b.owner,action.ordinal,action.item_id)) { revoke(); return; }
         if (action.kind == at1_pointer::ActionKind::confirm) {
             items_pending_=true; items_pending_frame_=command.frame;
         }

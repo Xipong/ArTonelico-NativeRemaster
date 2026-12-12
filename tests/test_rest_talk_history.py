@@ -14,7 +14,7 @@ def test_rest_session_keeps_all_selected_talk_matters(raw_aot, tmp_path):
     native = compilation('resource', raw=raw_aot).files['unit_007B.cpp'].decode()
     event = (raw_aot / 'unit_007B.cpp').read_text()
     flags = (raw_aot / 'unit_0022.cpp').read_text()
-    cpp = '#include "at1_campaign_source.hpp"\n' + (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+    cpp = '#include "at1_campaign_source.hpp"\n#include "fixtures/ee_slice.hpp"\n'
     cpp += r"""
 void unit_007B(Cpu&,unsigned,unsigned);
 void unit_0022(Cpu&,unsigned,unsigned);

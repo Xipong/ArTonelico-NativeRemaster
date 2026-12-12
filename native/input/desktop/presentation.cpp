@@ -236,7 +236,7 @@ void Coordinator::flush(SourceRam ram) {
             owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && owner_!=Owner::gallery && owner_!=Owner::grathnode && owner_!=Owner::reyvateil && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
         if (!viewport_matches) {
             main_cancel_pending_=false;main_cancel_image_={};
-            transport_.clear();menu_.cancel();recipe_.cancel_actions();items_.cancel_actions();items_pending_=false;battle_.cancel();
+            transport_.clear();recipe_.cancel_actions();items_.cancel_actions();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
             battle_acked_.clear();
         }
@@ -395,7 +395,7 @@ void Coordinator::flush(SourceRam ram) {
             const auto ui = projected(std::get<at1_pointer::Snapshot>(actions->data));
             if (!(ui.binding==choice_.binding()) || consumed_choice_==ui.binding.generation) continue;
             if (!present_selector(choice_presented_,choice_presented_valid_,ui,choice_navigation_,ui.binding,
-                                  false,false,[&]{choice_bridge_.cancel();})) return;
+                                  false,false,[]{})) return;
         } else if (owner_==Owner::dialogue) {
             const auto &ui = std::get<at1_dialogue_pointer::Snapshot>(actions->data);
             if (!geometry || !ui.frame) {
@@ -410,7 +410,6 @@ void Coordinator::flush(SourceRam ram) {
                                   ui.selector_flags&0x400,false,[&]{
                 main_cancel_pending_=false;
                 main_cancel_image_={};
-                menu_.cancel();
             })) return;
         }
     }

@@ -1,3 +1,5 @@
+#pragma once
+
 // Linked into the source-bound effect-family witnesses. The reference Group
 // comes from the original retail dispatcher and author; the candidate Group
 // comes from the packet-free native recipe. Neither is reconstructed from GS.
@@ -9,15 +11,14 @@
 #include <set>
 #include <tuple>
 
-namespace {
-using namespace effect_test;
+namespace effect_test {
 #ifdef AT1_PLAIN_FAMILY_VULKAN
 constexpr std::string_view family_name="plain/layered", result_name="PLAIN_LAYERED_VULKAN";
 #else
 constexpr std::string_view family_name="wave-family", result_name="WAVE_FAMILY_VULKAN";
 #endif
 
-class Witness : private EffectDevice {
+class FamilyWitness : private EffectDevice {
     unsigned cases{}, visible{}, wave_controls{}, order_controls{}, blend_controls{}, depth_controls{};
     unsigned layered_cases{}, coverage_cases{};
     std::set<std::tuple<std::uint32_t,std::uint32_t,std::size_t,unsigned>> selected;
@@ -60,8 +61,8 @@ class Witness : private EffectDevice {
     }
 
 public:
-    Witness() : EffectDevice(family_name) {}
-    ~Witness() {
+    FamilyWitness() : EffectDevice(family_name) {}
+    ~FamilyWitness() {
         at1VkDevicePoll(device,true,nullptr);
         if (!cases || visible!=cases || wave_controls!=cases || order_controls!=cases ||
             blend_controls!=cases || !depth_controls || errors.load())
@@ -135,16 +136,7 @@ public:
             const auto background = render(nullptr,clip,target,aperture);
             const auto expected = render(&original,clip,target,aperture);
             const auto actual = render(&native,clip,target,aperture);
-            if (expected!=actual) {
-                unsigned colors=0,depths=0;
-                for (std::size_t i=0;i<expected.color.size();++i) {
-                    colors += expected.color[i]!=actual.color[i];
-                    depths += expected.depth[i]!=actual.depth[i];
-                }
-                std::cerr << family_name << " readback case=" << cases << " wide=" << wide << " rgba=" << colors << " depth=" << depths << '\n';
-                std::abort();
-            }
-            visible += expected.color!=background.color;
+            visible += check_pixels(family_name, cases, wide, background, expected, actual);
             // A match must be sensitive to the geometry and its ordering,
             // rather than merely comparing two blank or identical HSE paints.
             auto shifted = native;
@@ -207,11 +199,6 @@ public:
                 std::cerr<<family_name<<" insensitive control mode="<<mode<<" subtype="<<subtype<<" shape="<<strips
                          <<" wide="<<wide<<" visible="<<(visible!=old_visible)<<" geometry="<<(wave_controls!=old_geometry)
                          <<" order="<<(order_controls!=old_order)<<" blend="<<(blend_controls!=old_blend)<<'\n';
-            // The surrounding depth writer must survive every admitted effect.
-            for (std::size_t i=0;i<background.depth.size();++i) if (background.depth[i]>0) {
-                assert(actual.depth[i]==background.depth[i]);
-                assert(actual.color[i]==background.color[i]);
-            }
             if (exercise_refusal) {
                 assert(render(&native,clip,target,aperture,true,false)==background);
                 assert(render(&native,clip,target,aperture,false,true)==background);
@@ -244,11 +231,4 @@ public:
         }
     }
 };
-}
-
-void at1_wave_family_vulkan_compare(const at1::effect_author::Group &original,
-                                  const at1::effect_author::Group &native,
-                                  std::uint32_t mode,std::uint32_t subtype) {
-    static Witness witness;
-    witness.compare(original,native,mode,subtype);
 }

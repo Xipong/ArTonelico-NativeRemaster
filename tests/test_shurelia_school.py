@@ -89,10 +89,6 @@ def test_level_five_school_offer(raw_aot, tmp_path, fixed):
     cpp += f'constexpr bool fixed = {str(fixed).lower()};\n'
     cpp += r"""
 int launched;
-namespace ps2 {
-void slow_ld128(unsigned, Reg128&) { throw std::runtime_error("save read outside guest RAM"); }
-void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("save write outside guest RAM"); }
-}
 void done(unsigned event, bool value) { st8(0xd05fc8 + 8 * event, value); }
 
 int enter_dive(unsigned heroine) {
