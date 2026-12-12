@@ -2518,7 +2518,7 @@ void viewport_gradient_pixels() {
         ++g_setup_generation;
         for(unsigned i=0;i<2;++i)gpu::draw(state,corners.data()+i,3,{},0,nullptr,viewport);
         auto &batch=gpu::detail::g_batch;
-        gpu::detail::record_scene_input(batch,gpu::detail::scene_input(batch));
+        gpu::hw::scene_batch(gpu::detail::scene_input(batch),batch.mip_selection);
         gpu::detail::reset_batch();
         scene_prepare();
         const vulkan_test::Readback output(g_device,std::uint64_t(width)*height*4);

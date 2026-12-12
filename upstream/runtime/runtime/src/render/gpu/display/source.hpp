@@ -6,7 +6,7 @@ namespace ps2::renderer::gpu::detail {
 
 extern std::atomic<std::uint64_t> g_hud_accepted, g_hud_refused;
 const material_program::Program &compiled_material(const MaterialState &,std::uint64_t,const Context * = nullptr);
-at1::hd::Request hd_request(const State &, std::uint64_t);
+at1::hd::Request hd_request(const MaterialState &, std::uint64_t);
 void hd_bind_sources();
 hw::SceneTextureBinding scene_sprite_image(const at1::hud_source::TextureSource &,const std::uint32_t *,unsigned mip_top,
                                       const at1::hd::Request &request={},const screen_source::CaptionPaint *caption=nullptr);
@@ -22,13 +22,11 @@ struct Batch {
     hw::SceneBatch descriptor{.minx=1<<30,.miny=1<<30,.maxx=-1,.maxy=-1};
     std::vector<hw::ScenePrimitive> primitives;
     std::vector<hw::SceneMaterial> materials;
-    // Optional source evidence for replacement selection. Scene consumers
-    // receive only the effective material, even while the observer is armed.
-    struct MaterialEvidence {
-        at1::hd::Request request{}; // retains raw source selectors
-        bool counted_override{}; // HD diagnostics only; never caption selection
-    };
-    std::vector<MaterialEvidence> material_evidence;
+    // Only the open material can accept another primitive. Close its
+    // replacement request when the next run starts or the batch is sealed.
+    at1::hd::Request request{};
+    std::size_t first_primitive{};
+    void finish_material();
     std::array<hw::ScenePortrait, hw::kScenePortraitLimit> portraits;
     unsigned portrait_count = 0;
     std::array<hw::ScenePortrait, at1::presented_geometry::parts_capacity> pointer_parts;
@@ -39,7 +37,6 @@ struct Batch {
 };
 extern Batch g_batch;
 hw::SceneBatch scene_input(const Batch &);
-void record_scene_input(const Batch &,hw::SceneBatch);
 hw::SceneReplacement hd_replacement(const std::shared_ptr<const at1::image::Data> &,unsigned,unsigned,unsigned,unsigned);
 
 } // namespace ps2::renderer::gpu::detail

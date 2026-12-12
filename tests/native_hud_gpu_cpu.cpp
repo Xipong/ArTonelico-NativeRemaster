@@ -19,7 +19,6 @@ void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
 void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}
 void at1VkRenderPipelineRelease(At1VkRenderPipeline) {std::abort();}
 }
-namespace ps2::renderer::gpu::detail {void plan_hd();}
 namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
 
 // An attached surface is an opaque identity at the CPU HUD boundary.
@@ -491,16 +490,16 @@ void caption_override_priority() {
     const auto override=g_hd.lookup_native(request,owned);
     check(bool(override),"HD precedence fixture never admitted its conflicting override");
     const auto paint=selected_caption(battle::names,localized(),source.catalog);
-    g_batch={};g_batch.materials.resize(1);g_batch.material_evidence.push_back({request});
-    g_batch.primitives.resize(1);
+    g_batch={};g_batch.materials.resize(1);g_batch.request=request;
+    g_batch.primitives.resize(4);g_batch.first_primitive=1;
     auto &material=g_batch.materials.front();material.raster.words[0]=2;material.image=owned;
     material.replacement=caption_replacement(request,owned,&paint);
     const auto lookups=g_hd.stats().lookup,draws=g_hd.stats().draw;
-    plan_hd();
+    g_batch.finish_material();
     check(material.replacement.image==paint.image && g_hd.stats().lookup==lookups && g_hd.stats().draw==draws,
           "scene replacement planning overrode source-selected caption or counted it as file art");
-    material.replacement={};plan_hd();
-    check(material.replacement.image==override && g_hd.stats().draw==draws+1,
+    material.replacement={};g_batch.finish_material();
+    check(material.replacement.image==override && g_hd.stats().draw==draws+3,
           "ordinary scene material lost the actual file override or draw accounting");
     g_batch={};
     const auto p=pair(500,100,564,118,500,564);const auto v=vertices(p,54.5,22.5,118.5,40.5);
