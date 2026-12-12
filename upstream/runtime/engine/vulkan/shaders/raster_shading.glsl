@@ -167,7 +167,7 @@ PcSource pc_source_blend(ivec4 source, uint b) {
 PcSource pc_material_source(RasterVertex frag, uint b) {
     precise vec3 dsx=dFdxFine(frag.st);
     precise vec3 dsy=dFdyFine(frag.st);
-    if (frag.line_info.x<0.0) { discard; }
+    if (frag.line_info.x<0.0) { return PcSource(vec4(0.0),0.0); }
     ivec4 source=shade_source(frag,b,dsx,dsy);
     // The host has already classified unconditional native material passes.
     // Avoid reading and evaluating the source alpha gate for every pixel
