@@ -17,6 +17,7 @@ void at1VkUploadReceiptRelease(At1VkUploadReceipt) {std::abort();}
 void at1VkDescriptorSetRelease(At1VkDescriptorSet) {std::abort();}
 void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
 void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}
+void at1VkRenderPipelineRelease(At1VkRenderPipeline) {std::abort();}
 }
 namespace ps2::renderer::gpu::detail {void plan_hd();}
 namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
