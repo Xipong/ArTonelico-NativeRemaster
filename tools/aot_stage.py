@@ -179,7 +179,7 @@ def source_inventory(project):
                     'upstream/runtime/runtime/include/**/*', 'upstream/runtime/runtime/src/**/*',
                     'upstream/runtime/engine/**/*', 'upstream/runtime/recomp/**/*'):
         for path in project.glob(pattern):
-            if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.rs', '.toml') or not path.is_file():
+            if path.suffix not in ('.json', '.hpp', '.h', '.cpp', '.inc', '.inl', '.rs', '.toml') or not path.is_file():
                 continue
             plain_path(path)
             files[path.relative_to(project).as_posix()] = sha(path.read_bytes())

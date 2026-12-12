@@ -131,8 +131,9 @@ def compile_contract(native, runtime, generated):
     # Admit only the exact CMake outputs inside this mapped build tree.
     # Clang compiles a separate CMake-generated source for each private PCH.
     runtime_targets = ('ps2runtime', 'at1_source_objects', 'at1_display_objects', 'at1_scene_objects')
+    game_targets = ('ps2game', 'ps2game_camera', 'ps2game_input', 'ps2game_hip', 'ps2game_projected')
     embedded = {p.name.casefold(): bound(p) for p in native.glob('*.cpp')}
-    for target in (*runtime_targets, 'ps2game', 'ps2run'):
+    for target in (*runtime_targets, *game_targets, 'ps2run'):
         stub = native / 'CMakeFiles' / (target + '.dir') / 'cmake_pch.hxx.cxx'
         if stub.is_file():
             embedded[stub.relative_to(native).as_posix().casefold()] = bound(stub)
@@ -162,7 +163,8 @@ def compile_contract(native, runtime, generated):
     expected = {p.name for p in generated.glob('*.cpp')}
     if units != expected or not expected:
         raise ValueError('generated compile source set mismatch')
-    game_objects = list((native / 'CMakeFiles/ps2game.dir').rglob('*.obj'))
+    game_objects = [p for target in game_targets
+                    for p in (native / 'CMakeFiles' / (target + '.dir')).rglob('*.obj')]
     runtime_objects = [p for target in runtime_targets
                        for p in (native / 'CMakeFiles' / (target + '.dir')).rglob('*.obj')]
     if len(game_objects) != len(expected) or not runtime_objects:

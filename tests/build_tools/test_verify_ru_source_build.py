@@ -73,15 +73,15 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         generated = self.root / 'generated'
         build = self.root / 'build'
         group = build / 'CMakeFiles/at1_scene_objects.dir'
-        game = build / 'CMakeFiles/ps2game.dir'
+        game = build / 'CMakeFiles/ps2game_camera.dir'
         for directory in (runtime, generated, group, game):
             directory.mkdir(parents=True)
         for path in (generated / 'unit.cpp', game / 'unit.cpp.obj', group / 'scene.cpp.obj',
                      build / 'CMakeCache.txt', build / 'build.ninja', build / 'libps2game.a',
-                     build / 'libps2runtime.a', group / 'cmake_pch.hxx.cxx'):
+                     build / 'libps2runtime.a', group / 'cmake_pch.hxx.cxx', game / 'cmake_pch.hxx.cxx'):
             path.touch()
         files = [self.root / 'native/port_launcher.cpp', runtime / 'host/window.cpp',
-                 generated / 'unit.cpp', group / 'cmake_pch.hxx.cxx']
+                 generated / 'unit.cpp', game / 'cmake_pch.hxx.cxx', group / 'cmake_pch.hxx.cxx']
         plan = build / 'compile_commands.json'
 
         def verify():

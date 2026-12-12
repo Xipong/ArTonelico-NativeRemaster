@@ -148,7 +148,8 @@ function(at1_runtime_compile target)
     target_include_directories(${target} PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
     target_link_libraries(${target} PUBLIC at1_vulkan)
-    set_property(TARGET ${target} PROPERTY PCH_INSTANTIATE_TEMPLATES OFF)
+    # Instantiate templates from the shared header once, when writing its PCH.
+    set_property(TARGET ${target} PROPERTY PCH_INSTANTIATE_TEMPLATES ON)
 endfunction()
 
 if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
@@ -190,7 +191,8 @@ at1_runtime_compile(ps2runtime)
 # header must not cause unrelated audio, filesystem and UI rebuilds.
 set(AT1_STANDARD_HEADERS
     <algorithm> <array> <atomic> <bit> <chrono> <cmath> <cstdint> <cstring>
-    <memory> <mutex> <optional> <span> <string> <string_view> <utility> <vector>)
+    <memory> <mutex> <optional> <span> <string> <string_view> <utility> <vector>
+    <filesystem> <map> <set> <ranges> <thread> <unordered_set>)
 target_precompile_headers(ps2runtime PRIVATE ${AT1_STANDARD_HEADERS})
 
 # Each group already includes this private header in every translation unit.
@@ -225,7 +227,10 @@ at1_render_objects(at1_display_objects runtime/src/render/gpu/display/state.hpp
 
 file(GLOB PS2_SCENE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/render/gpu/scene/*.cpp")
-at1_render_objects(at1_scene_objects runtime/src/render/gpu/scene/raster.hpp ${PS2_SCENE_SOURCES})
+# Only the raster and diagnostic units stop short of the scene source layer.
+set_source_files_properties(runtime/src/render/gpu/scene/raster.cpp
+    runtime/src/render/gpu/scene/diagnostics.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+at1_render_objects(at1_scene_objects runtime/src/render/gpu/scene/source.hpp ${PS2_SCENE_SOURCES})
 target_sources(ps2runtime PRIVATE
     engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp
     engine/scene_renderer.cpp engine/vulkan_effect.cpp engine/visual_scene.cpp
@@ -287,21 +292,55 @@ at1_runtime_test(ps2viftest tests/vif_cycle.cpp)
 at1_runtime_test(ps2vifunpacktest tests/vif_unpack_modes.cpp)
 if(PS2_GENERATED)
     file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
-    add_library(ps2game STATIC ${PS2_UNITS})
-    target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
-    target_link_libraries(ps2game PUBLIC ps2runtime)
-    target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
-    at1_apply_player_optimization(ps2game)
-    # All generated units compile the same EE/VU definitions. Share only the
-    # stable runtime header, not generated declarations or per-unit adapters,
-    # so editing one translated unit doesn't invalidate unrelated objects.
-    # Scene and resource adapters pull in the same expensive libc++ headers
-    # across dozens of units. Share those headers without putting adapters
-    # themselves into the dependency set of every translated unit.
-    target_precompile_headers(ps2game PRIVATE <ps2/generated.hpp>
-        <deque> <map> <set> <unordered_set> <ranges> <sstream> <filesystem>)
-    # Reuse parsed definitions, but let each unit instantiate its own templates.
-    set_property(TARGET ps2game PROPERTY PCH_INSTANTIATE_TEMPLATES OFF)
+    # Reuse only an exact leading sequence of includes. Pulling an adapter
+    # ahead of another header can reorder inline variable initialization.
+    # Direct Ninja builds must reclassify units whose preamble has changed.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PS2_UNITS})
+    set(PS2_ADAPTERS camera input hip projected)
+    set(camera_headers at1_effect_camera.hpp)
+    set(input_headers at1_guest_source_ram.hpp input/desktop/coordinator.hpp)
+    set(hip_headers at1_hip_scene.hpp)
+    set(projected_headers at1_projected_source.hpp)
+    foreach(adapter IN LISTS PS2_ADAPTERS)
+        set(${adapter}_prefix "")
+        foreach(header IN LISTS ${adapter}_headers)
+            string(APPEND ${adapter}_prefix "#include \"${header}\"\n")
+            list(APPEND ${adapter}_pch "<${header}>")
+        endforeach()
+    endforeach()
+    foreach(unit IN LISTS PS2_UNITS)
+        file(READ "${unit}" prefix LIMIT 256)
+        set(group common)
+        foreach(adapter IN LISTS PS2_ADAPTERS)
+            string(FIND "${prefix}" "${${adapter}_prefix}" match)
+            if(match EQUAL 0)
+                set(group ${adapter})
+                break()
+            endif()
+        endforeach()
+        list(APPEND ${group}_units "${unit}")
+    endforeach()
+
+    function(at1_game_compile target)
+        target_include_directories(${target} PRIVATE "${PS2_GENERATED}")
+        target_link_libraries(${target} PUBLIC ps2runtime)
+        target_compile_options(${target} PRIVATE -Wno-unused-label -Wno-unused-variable)
+        at1_apply_player_optimization(${target})
+        target_precompile_headers(${target} PRIVATE <ps2/generated.hpp>
+            <deque> <map> <set> <unordered_set> <ranges> <sstream> <filesystem> ${ARGN})
+        set_property(TARGET ${target} PROPERTY PCH_INSTANTIATE_TEMPLATES ON)
+    endfunction()
+
+    add_library(ps2game STATIC ${common_units})
+    at1_game_compile(ps2game)
+    foreach(adapter IN LISTS PS2_ADAPTERS)
+        if(${adapter}_units)
+            set(target ps2game_${adapter})
+            add_library(${target} OBJECT ${${adapter}_units})
+            at1_game_compile(${target} ${${adapter}_pch})
+            target_sources(ps2game PRIVATE $<TARGET_OBJECTS:${target}>)
+        endif()
+    endforeach()
 
     add_executable(ps2run host/main.cpp host/crash.cpp)  # crash.cpp: the lines a crash writes to the log
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")

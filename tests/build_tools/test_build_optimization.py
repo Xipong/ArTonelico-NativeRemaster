@@ -164,3 +164,40 @@ extern "C" int game_value(int x) {
                            capture_output=True, text=True, timeout=180)
     assert stale.returncode != 0, stale.stdout + stale.stderr
     assert 'hash mismatch' in (stale.stdout + stale.stderr), stale.stdout + stale.stderr
+
+
+def test_game_pch_uses_only_a_matching_prefix_and_reclassifies(tmp_path):
+    """Exercise CMake and Ninja regeneration without requiring retail game data."""
+    cmake, compiler = compiler_tools()
+    ninja = shutil.which('ninja')
+    if not ninja:
+        pytest.skip('Ninja is required for automatic regeneration')
+    generated, build = tmp_path / 'generated', tmp_path / 'obj'
+    generated.mkdir()
+    prefix = '#include "at1_effect_camera.hpp"\n'
+    unit = generated / 'unit_0000.cpp'
+    unit.write_text(prefix + '#include "units.hpp"\n')
+    (generated / 'unit_0001.cpp').write_text('#include "units.hpp"\n')
+    (generated / 'unit_0002.cpp').write_text(prefix)
+    # Only the configure step needs these targets. Do not download or link an SDK.
+    archive = tmp_path / 'libfixture.a'
+    archive.touch()
+    (tmp_path / 'SDL2Config.cmake').write_text(
+        'add_library(SDL2::SDL2 SHARED IMPORTED)\n'
+        'set_target_properties(SDL2::SDL2 PROPERTIES IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/SDL2.dll" '
+        'IMPORTED_IMPLIB "${CMAKE_CURRENT_LIST_DIR}/libfixture.a")\n')
+    subprocess.run([cmake, '-G', 'Ninja', '-S', ROOT / 'upstream/runtime', '-B', build,
+                    '-DCMAKE_CXX_COMPILER=' + compiler, '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
+                    '-DPS2_GENERATED=' + str(generated), '-DSDL2_DIR=' + str(tmp_path),
+                    '-DAT1_VULKAN_LIBRARY=' + str(archive)], check=True)
+
+    def plan():
+        records = json.loads((build / 'compile_commands.json').read_text())
+        return [r['command'] for r in records if Path(r['file']).name == unit.name]
+
+    commands = plan()
+    assert len(commands) == 1 and 'ps2game_camera.dir' in commands[0]
+    unit.write_text('#include "units.hpp"\n' + prefix)
+    subprocess.run([ninja, '-C', build, 'build.ninja'], check=True)
+    commands = plan()
+    assert len(commands) == 1 and 'ps2game.dir' in commands[0]

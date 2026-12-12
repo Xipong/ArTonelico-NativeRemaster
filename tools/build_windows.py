@@ -304,6 +304,15 @@ _DIRECTIVE_CACHE_LIMIT = 4096
 
 def _scan_include_directives(data: bytes) -> tuple[str, ...]:
     text = data.decode('utf-8').replace('\\\n', '')
+    # Generated units put a few includes before hundreds of KB of code.
+    # After line splicing no directive can start past the last '#'. A block
+    # comment may span that line and join tokens, so keep the full scan then.
+    last = text.rfind('#')
+    if last < 0:
+        return ()
+    end = text.find('\n', last)
+    if end >= 0 and text.find('/*', 0, end) < 0:
+        text = text[:end]
     text = re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
     return tuple(re.findall(r'^\s*#\s*include\s+([^\n]+)', text, flags=re.M))
 

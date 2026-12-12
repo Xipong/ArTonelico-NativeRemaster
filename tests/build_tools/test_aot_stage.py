@@ -64,3 +64,15 @@ def test_raw_cannot_change_between_admission_and_publication(tmp_path, monkeypat
     with pytest.raises(ValueError, match='changed during translation'):
         native_compilation.compile_native_sources(source, elf, tmp_path, through='text').write(output)
     assert not output.exists()
+
+
+def test_inline_implementation_is_a_compilation_input(tmp_path, monkeypatch):
+    import aot_stage
+
+    monkeypatch.setattr(aot_stage, 'aot_tool_inventory', lambda project: {})
+    implementation = tmp_path / 'upstream/runtime/runtime/include/ps2/ram_publication.inl'
+    implementation.parent.mkdir(parents=True)
+    implementation.write_bytes(b'original')
+    before = aot_stage.source_inventory(tmp_path)
+    implementation.write_bytes(b'edited')
+    assert before != aot_stage.source_inventory(tmp_path)
