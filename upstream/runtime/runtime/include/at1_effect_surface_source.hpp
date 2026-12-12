@@ -9,8 +9,6 @@ namespace ps2::at1_effect_surface_source {
 namespace detail {
 namespace resources=::at1::surface_resources;
 namespace display=::at1::display_resources;
-using Context=scene_source::WorldMaterialContext;
-using Values=scene_source::WorldMaterialValues;
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 
 // The complete source owners determine the lifetime and sampling routes;
@@ -39,30 +37,9 @@ inline resources::Lease existing(const Cpu &c,unsigned frame) {
         "Native effect surface has no preceding source clear");
     return found->second;
 }
-inline void turn(const resources::Turn &value) {
-    const auto consume=resources::consumer.load(std::memory_order_acquire);
-    require(resources::valid(value) && consume && consume(value),"Native effect target publication failed");
-}
 inline void publish(Cpu &c,const scene_source::WorldMaterial &value) {
     const auto consume=at1_geometry::world_material.load(std::memory_order_acquire);
     require(consume && consume(c,c.r[4].w[0],value),"Native effect material publication failed");
-}
-inline scene_source::WorldMaterial inherited_policy(bool offscreen) {
-    scene_source::WorldMaterial result;
-    auto &v=result.values;
-    v.fields=Values::color_clamp|Values::dither;
-    v.color_clamp_value=1;v.dither_value=offscreen;
-    return result;
-}
-inline scene_source::WorldMaterial target_material(display::SurfaceSpec s,bool offscreen) {
-    auto result=inherited_policy(offscreen);auto &out=result.values.contexts[0];
-    out.fields=Context::origin|Context::scissor|Context::color_policy|Context::depth_policy|Context::test;
-    out.origin_value=((2048ull-s.height/2)*16<<32)|((2048ull-s.width/2)*16);
-    out.scissor_value=(std::uint64_t(s.width-1)<<16)|(std::uint64_t(s.height-1)<<48);
-    out.color_value=std::uint64_t(offscreen?2u:1u)<<24;
-    out.depth_value=offscreen?(1ull<<32):(10ull<<24);
-    out.test_value=offscreen?0x30000:0x50000;
-    return result;
 }
 }
 
@@ -70,20 +47,11 @@ inline scene_source::WorldMaterial target_material(display::SurfaceSpec s,bool o
 // retained: the source setup explicitly disables writes to that plane.
 inline void clear(Cpu &c) {
     using namespace detail;authenticate();
-    if(at1_effect_graph_cut::restored_surface_turn(c,false)) {
-        // The admitted graph already owns its private target and clear.
-        // Its public inherited policies survive, without exposing a private
-        // attachment as a global resource or repeating a clear/draw.
-        auto material=inherited_policy(true);
-        material.values.contexts[0].fields=Context::test;
-        material.values.contexts[0].test_value=0x30000;publish(c,material);
-    } else {
-        const auto shape=spec(c);
-        const auto lease=resources::create(object(c.r[29].w[0]),
-            scene_source::world_epoch.load(std::memory_order_acquire),shape);
-        turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false,at1_effect_graph_cut::surface_turn_serial(c,false)});
-        publish(c,target_material(shape,true));
-    }
+    const auto shape=spec(c);
+    const auto lease=resources::create(object(c.r[29].w[0]),
+        scene_source::world_epoch.load(std::memory_order_acquire),shape);
+    at1_surface_source::turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false,at1_effect_graph_cut::surface_turn_serial(c,false)});
+    publish(c,at1_surface_source::target_material(shape,at1_surface_source::Target::effect));
     c.budget-=275;c.pc=c.r[31].w[0];
 }
 
@@ -91,31 +59,24 @@ inline void clear(Cpu &c) {
 // texture is the just-painted effect lease, independently of r6's policy.
 inline void restore_display(Cpu &c) {
     using namespace detail;authenticate();
-    if(!at1_effect_graph_cut::restored_surface_turn(c,true))
-        at1_surface_source::select_texture(existing(c,c.r[29].w[0]));
+    at1_surface_source::select_texture(existing(c,c.r[29].w[0]));
     const auto &display=at1_display_source::owner.current();
     require(display && display->epoch==scene_source::world_epoch.load(std::memory_order_acquire) &&
         display->spec==detail::display::SurfaceSpec{640,448,detail::display::ColorFormat::rgb8,
             detail::display::DepthFormat::unsigned16},"Native effect restore has no matching display");
-    turn({{},1,{}, {},false,true,at1_effect_graph_cut::surface_turn_serial(c,true)});publish(c,target_material(display->spec,false));
+    at1_surface_source::turn({{},1,{}, {},false,true,at1_effect_graph_cut::surface_turn_serial(c,true)});
+    publish(c,at1_surface_source::target_material(display->spec,at1_surface_source::Target::display));
     c.budget-=80;c.pc=c.r[31].w[0];
 }
 
-// Return true only for geometry already submitted by a complete native
-// graph. Every other route proceeds through the same native source writers.
-inline bool begin(Cpu &c,unsigned kind) {
+// Every writer starts with the selected source attachment.
+inline void begin(Cpu &c) {
     using namespace detail;authenticate();
-    require(kind<4,"Native effect surface kind is invalid");
-    if(at1_effect_graph_cut::surface_owned(c,kind)) {
-        c.pc=c.r[31].w[0];
-        return true;
-    }
     auto frame=c.r[29].w[0];
     // The zero-angle and mask helpers are children of the source author,
     // not new surface owners. Their exact frames are pinned above.
     if(c.r[31].w[0]==0x17b71c)frame+=208;
     if(c.r[31].w[0]==0x17c4a0)frame+=256;
     at1_surface_source::select_texture(existing(c,frame));
-    return false;
 }
 } // namespace ps2::at1_effect_surface_source

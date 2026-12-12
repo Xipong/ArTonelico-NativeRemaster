@@ -139,21 +139,9 @@ def test_original_actor_visibility_and_packets(tmp_path):
     for name,text in (('original_hse',raw['unit_0009.cpp']),('resident_hse',authored['unit_0009.cpp'])):
         body=text[text.index('L_00126328:\n'):text.index('L_00126F18:\n')]
         body = retarget_boundary(body, 'material_call')
-        output+=('namespace '+name+' { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
-                 ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x126328,0x12670c,0x126784))+
-                 'default:throw std::runtime_error("unknown HSE continuation");}\n'+body+'} }\n')
-    surface=effects.graph_unit('unit_001E.cpp',(generated/'unit_001E.cpp').read_text())
-    output+='namespace resident_surface { using namespace ps2; void run(Cpu &c) { switch(c.pc) {\n'
-    for pc in (0x17b454,0x17b6cc,0x17bb2c,0x17bf44):
-        hook=surface.split(f'\nL_{pc:08X}:\n',1)[1].splitlines()[0]
-        assert '::begin(c,' in hook
-        output+=f'case 0x{pc:08X}: {{ '+hook.replace(',depth)',',0)')+' break; }\n'
-    output+='} throw std::runtime_error("surface entered retired vertex writer"); } }\n'
-    body=effects.body(surface,0x17b1dc,0x17b348)
-    body = retarget_boundary(body, 'material_call')
-    output+=('namespace resident_clear { using namespace ps2; void run(Cpu &c) { switch(c.pc) {'+
-             ''.join(f'case 0x{pc:08X}:goto L_{pc:08X};' for pc in (0x17b1dc,))+
-             'default:throw std::runtime_error("unknown clear continuation");}\n'+body+'} }\n')
+        output += (f'namespace {name} {{ using namespace ps2; void run(Cpu &c) {{\n'
+                   'if (c.pc != 0x126328) throw std::runtime_error("unknown HSE continuation");\n'
+                   + body + '} }\n')
     battle_source = product.original['unit_0033.cpp'].decode()
     battle_hooked = observed['unit_0033.cpp'].decode()
     camera_fit = '    ps2::at1_widescreen::session().fit_battle_camera(c);\n'

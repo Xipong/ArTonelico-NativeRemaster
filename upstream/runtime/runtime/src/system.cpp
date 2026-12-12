@@ -774,7 +774,7 @@ void machine_state(state::Stream &s) {
     at1_card_service::state(s);
     at1_movie_file::source_state(s);
     at1_movie_read_source::state(s);
-    at1_effect_graph_cut::checkpoint(s,g_cpu);
+    at1_effect_graph_cut::checkpoint(s);
     at1_room_objects_source::state(s);
     at1_scene_registry::actors.state(s);
     at1_field_rooms::source_state(s);

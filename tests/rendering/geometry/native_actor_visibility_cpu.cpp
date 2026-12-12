@@ -3,8 +3,6 @@
 #include "state_checkpoint.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_scene_capture.hpp"
-#include "at1_effect_surface_source.hpp"
-#include "at1_effect_graph_state.hpp"
 #include "at1_hse_screen.hpp"
 #include "ps2/generated.hpp"
 #include "at1/effect_hse_projected.hpp"
@@ -112,10 +110,6 @@ bool world_actor_pose(Cpu &,unsigned,
     return true;
 }
 bool accept_upload(Cpu &,unsigned,const at1_tim2_transfer::Upload &) { return true; }
-std::vector<scene_source::WorldMaterial> material_tails;
-bool world_material(Cpu &,unsigned,const scene_source::WorldMaterial &tail) {
-    boundaries.push_back(0x10000000u);material_tails.push_back(tail);return true;
-}
 std::vector<std::pair<unsigned,unsigned>> retired_actors;
 void world_retire(unsigned address,unsigned bytes) { retired_actors.emplace_back(address,bytes); }
 void dispatch(Cpu &,std::uint32_t,std::uint32_t) {
@@ -561,28 +555,9 @@ void verify_battle_camera_fit() {
     ::at1::camera::publish_x_scale(.75f);
 }
 
-// v61 stored a committed effect and the exact suspended retail writer. The
-// host retired material tails only when resuming this saved continuation.
-at1_effect_graph_cut::Snapshot committed_root(const Cpu &c, at1_effect_graph_cut::Author author) {
-    namespace cut = at1_effect_graph_cut;
-    check(cut::can_begin(c, author), "invalid source owner for saved effect");
-    const auto stack = c.r[29].w[0];
-    return {true, stack, c.r[16].w[0], ld64(stack+8), 1, 0, 0, 0,
-            unsigned(cut::detail::eligible_route(c, author)), c.r[31].w[0]};
-}
-void resume_committed(at1_effect_graph_cut::Snapshot checkpoint, Cpu &c) {
-    namespace cut = at1_effect_graph_cut;
-    checkpoint.next_pc = c.pc;
-    checkpoint.next_sp = c.r[29].w[0];
-    checkpoint.next_ra = c.r[31].d[0];
-    cut::restore(checkpoint, c);
-    cut::before_dispatch(c, checkpoint.guest, false);
-    check(cut::pending(), "saved effect owner did not resume");
-}
-
-void verify_effect_sources() {
-    namespace cut=at1_effect_graph_cut;
-    constexpr unsigned object=actor+64,writer=0xade9c0,resource=0x1680000,slot=17,owner=0x1660000;
+void verify_live_hse() {
+    constexpr unsigned object=actor+64,writer=0xade9c0,resource=0x1680000,slot=17;
+    constexpr unsigned descriptor=0xadeae0+320*slot;
     const auto setup=[&] {
         std::memset(g_ram+object,0,160);std::memset(g_ram+resource,0,128);
         st32(object+8,resource);st32(resource+4,resource+32);st32(resource+12,resource+48);
@@ -593,16 +568,15 @@ void verify_effect_sources() {
         st16(component,11);st16(component+2,17);st16(component+4,128);st16(component+6,128);
         st32(component+8,0);st16(component+12,32);st16(component+14,48);st16(component+16,0);
         st32(component+20,0);st16(component+24,4096);st16(component+26,4096);
-        st32(0xadeae0+320*slot,0);st32(0xadeae0+320*slot+4,0);st16(0xadeae0+320*slot+16,8);
-        st16(0xadeae0+320*slot+304,2);st16(0xadeae0+320*slot+306,2);st32(0xc26534,7);
-        st64(0xadeae0+320*slot+32,0x2000000400000000ull|(0x14ull<<20)|(2ull<<51)|(1ull<<55)|(3ull<<56));
+        st32(descriptor,0);st32(descriptor+4,0);st16(descriptor+16,8);
+        st16(descriptor+304,2);st16(descriptor+306,2);st32(0xc26534,7);
+        st64(descriptor+32,0x2000000400000000ull|(0x14ull<<20)|(2ull<<51)|(1ull<<55)|(3ull<<56));
         st32(writer,scratch);st32(writer+4,scratch);st32(writer+48,0);st32(context,writer);st32(context+1156,1);
-        boundaries.clear();material_tails.clear();material_calls=0;
+        boundaries.clear();material_calls=0;
     };
     setup();Cpu original{};original.pc=0x126328;original.budget=1000000;
     set32(original.r[4],object);set32(original.r[29],sp);set32(original.r[31],0xdeadbeef);
     original_hse::run(original);check(original.pc==0xdeadbeef,"original HSE source returned");
-    const auto expected_policy=ld64(scratch+16)&scene_source::material_texture_fields;
     const auto packet = ld32(writer) - 112; // retail two-vertex HSE rectangle
     std::array<std::uint32_t, 28> words{};
     for (unsigned i=0; i<words.size(); ++i) words[i] = ld32(packet + i*4);
@@ -622,7 +596,14 @@ void verify_effect_sources() {
     check(live.pc==original.pc && shapes.size()==1, "live HSE did not return one completed draw");
     const auto &draw = shapes.front();
     check(draw.topology==scene_source::WorldTopology::rectangle && draw.count==2 && draw.textured &&
-          draw.texture.tex0==ld64(0xadeae0+320*slot+32), "live HSE source material or topology changed");
+          draw.texture.tex0==ld64(descriptor+32), "live HSE source material or topology changed");
+    check(draw.texture.image==scene_source::ImageSource{descriptor,0,0},
+          "live HSE lost the texture manager image");
+    const auto &palette=draw.texture.palette;
+    check(palette.image==scene_source::ImageSource{descriptor,1,2} &&
+          palette.row==7 && palette.first==48 && palette.count==16 &&
+          palette.order==scene_source::PaletteSource::Order::linear,
+          "live HSE lost its completed palette selection");
     const auto rgba = (words[8]&255) | ((words[9]&255)<<8) | ((words[10]&255)<<16) | ((words[11]&255)<<24);
     for (unsigned i=0; i<draw.count; ++i) {
         const auto &v=draw.vertices[i]; const auto *retail=words.data()+12+8*i;
@@ -631,128 +612,6 @@ void verify_effect_sources() {
               v.fog==std::uint8_t(retail[7]>>4) && v.rgba==rgba, "live HSE geometry differs from retail packet");
     }
     check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}), "live HSE wrote a retired packet");
-    for(bool projected:{false,true})for(bool yielding:{false,true}) {
-        setup();const auto root=projected ? sp+560 : sp+128;
-        st32(owner+8,object);st32(owner+20,0);st32(owner+24,0);st32(owner+36,0);st64(owner+256,0x500);
-        st64(root+8,0x1db8e8);
-        Cpu c{};c.budget=1000000;set32(c.r[16],owner);set32(c.r[4],object);set32(c.r[5],1);
-        set32(c.r[29],root);set32(c.r[31],0x17f190);
-        cut::cancel();at1_geometry::world_material.store(&world_material);
-        {
-            const auto checkpoint = committed_root(c, cut::Author::plain);
-            const auto wrapper=projected ? sp+432 : sp;
-            st64(wrapper+32,owner);st64(wrapper+104,0x17f190);
-            set32(c.r[29],sp);set32(c.r[4],object);set32(c.r[31],0x179bc4);
-            if(projected) {
-                set32(c.r[20],object);set32(c.r[19],component);set32(c.r[30],context);
-                st64(sp+296,0x127a58);st64(sp+352+72,0x179a80);st32(sp+208,0);
-                start_test_projection(c);fixture_pose(c);
-                at1_geometry::world_material.store(nullptr);
-                set32(c.r[22],65);set32(c.r[23],91);
-                check(!cut::projected_hse_prepare(c) && c.r[22].d[0]==65 && c.r[23].d[0]==91,
-                      "an unclaimed effect must preserve the source registers");
-                at1_geometry::world_material.store(world_material);
-            }
-            std::fill(g_spr,g_spr+1024,0xa5);st32(writer,scratch+16);pause_material=yielding;
-            c.pc=projected ? 0x127ca4 : 0x126328;
-            resume_committed(checkpoint, c);
-            if(projected)resident_effect::run(c);else resident_hse::run(c);
-            if(yielding) {
-                check(c.pc==(0x10d954u|kUnwind) && material_tails.empty(),"HSE must wait for its source image");
-                if(projected)check(c.r[22].d[0]==32 && c.r[23].d[0]==48,
-                                   "projected effect texture callback lost the source part dimensions");
-                st8(object+130,9); // The earlier source selector write is already complete.
-                cut::cancel(); // saved guest phase, no host continuation after load
-                c.pc=c.r[31].w[0];
-                if(projected)resident_effect::run(c);else resident_hse::run(c);
-            }
-            check(material_tails.size()==1,"HSE publishes one material after its source image is ready");
-            const auto &tail=material_tails.front();
-            const auto &policy=tail.values.contexts[0];
-            check(policy.fields==scene_source::WorldMaterialContext::texture &&
-                  policy.texture_mask==scene_source::material_texture_fields &&
-                  policy.texture_value==expected_policy && policy.replaces_image,
-                  "HSE inherited texture policy changed");
-            check(tail.image_source==scene_source::ImageSource{0xadeae0+320*slot,0,0},
-                  "HSE material must retain its manager-owned source resource");
-            check(tail.palette_source.image==scene_source::ImageSource{0xadeae0+320*slot,1,2} &&
-                  tail.palette_source.row==7 && tail.palette_source.first==48 && tail.palette_source.count==16 &&
-                  tail.palette_source.order==scene_source::PaletteSource::Order::linear,
-                  "HSE material captures the completed source palette selection across a yield");
-            check(std::all_of(g_spr,g_spr+1024,[](auto byte){return byte==0xa5;}),"HSE generated a replaced vertex packet");
-            check(boundaries.back()==0x10000000u &&
-                  std::find(boundaries.begin(),boundaries.end(),0x10d954)!=boundaries.end(),
-                  "HSE typed material state must follow image readiness");
-            check(ld32(writer)==scratch+16 && !ld32(writer+48),"HSE must not access the retired writer");
-        }
-        at1_geometry::world_material.store(nullptr);cut::cancel();
-    }
-}
-
-void verify_surface_sources() {
-    namespace cut=at1_effect_graph_cut;
-    constexpr unsigned object=actor+64,writer=0xade9c0,owner=0x1660000,gp=0x100000;
-    std::memcpy(g_ram,initial.data(),kRamSize);
-    const auto prepare=[&](Cpu &c,unsigned kind,bool half) {
-        const bool wave=kind>=2;
-        const auto root=sp+128+(wave ? 1456 : 0);
-        std::memset(g_ram+object,0,160);std::memset(g_ram+owner,0,264);
-        st32(object+116,0x53627f11);st32(object+140,bits(1));st32(object+144,bits(1));st32(object+148,32);
-        st32(owner+8,object);st32(owner+20,wave ? (kind==2 ? 4 : 17) : 0);
-        st64(owner+256,wave ? cut::observed_flags : 0x500);
-        st64(root+8,0x1db8e8);st32(context,writer);st32(writer,scratch+16);st32(writer+4,scratch);st32(writer+48,1);
-        st16(gp-26614,256);st16(gp-26612,256);st8(gp-26615,half);
-        set32(c.r[16],owner);set32(c.r[4],wave ? owner : object);set32(c.r[5],wave ? kind==3 : 1);
-        set32(c.r[29],root);set32(c.r[31],wave ? 0x17f24c : 0x17f190);set32(c.r[28],gp);c.budget=100000;
-        boundaries.clear();material_tails.clear();material_calls=0;
-        cut::cancel();at1_geometry::world_material.store(world_material);
-    };
-    for(unsigned kind=0;kind<4;++kind)for(bool half:{false,true}) {
-        Cpu c{};prepare(c,kind,half);
-        const auto caller=kind==0 ? 0x179d14 : kind==1 ? 0x179d30 : kind==2 ? 0x17b07c : 0x17b0c0;
-        const auto entry=kind==0 ? 0x17b454 : kind==1 ? 0x17b6cc : kind==2 ? 0x17bb2c : 0x17bf44;
-        const auto checkpoint = committed_root(c, kind<2 ? cut::Author::plain : cut::Author::wave);
-        st64(sp+32,owner);st64(sp+104,kind<2 ? 0x17f190 : 0x17e7ac);
-        if(kind>=2) { st64(sp+128+1440,0x17f24c);st64(sp+128+1408,owner); }
-        set32(c.r[29],sp);set32(c.r[5],object);c.r[6].d[0]=0x2000000400200000ull;
-        set32(c.r[7],kind==1 ? 19 : 0);set32(c.r[31],caller);
-        if(half) renderer::authored_scene::invalidate_layout();
-        c.pc=entry;
-        const auto vu=c.vu0;const auto selected=at1_surface_source::snapshot();
-        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);
-        resume_committed(checkpoint, c);
-        resident_surface::run(c);
-        check(c.pc==unsigned(caller) && c.r[29].w[0]==sp,"private graph must preserve caller continuation");
-        check(material_tails.empty(),"private graph must not publish a nonexistent public texture");
-        check(!std::memcmp(&vu,&c.vu0,sizeof vu),"private graph repeated its source projector");
-        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}),"private graph emitted retired output");
-        check(at1_surface_source::snapshot().surface==selected.surface,"private graph changed public texture selection");
-        cut::cancel();
-    }
-    {
-        Cpu c{};prepare(c,0,false);st32(writer,scratch);st32(writer+48,0);
-        const auto checkpoint = committed_root(c, cut::Author::plain);
-        st64(sp+32,owner);st64(sp+104,0x17f190);
-        set32(c.r[29],sp);set32(c.r[4],writer);set32(c.r[5],0x1234);set32(c.r[31],0x179b38);c.pc=0x17b1dc;
-        const auto saved16=c.r[16].d[0],saved17=c.r[17].d[0],saved18=c.r[18].d[0];
-        resume_committed(checkpoint, c);
-        std::fill(g_spr,g_spr+kScratchpadSize,0xa5);resident_clear::run(c);
-        check(c.pc==0x179b38 && c.r[29].w[0]==sp && c.r[16].d[0]==saved16 && c.r[17].d[0]==saved17 && c.r[18].d[0]==saved18,
-              "clear must preserve source callee state");
-        check(!material_calls && material_tails.size()==1,"private clear must publish only inherited policy");
-        check(ld32(writer)==scratch && !ld32(writer+48),"private clear modified retired writer state");
-        check(std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0xa5;}),"private clear emitted old setup output");
-        const auto &policy=material_tails.front().values.contexts[0];
-        const auto &values=material_tails.front().values;
-        check(policy.test_value==0x30000 && policy.fields==scene_source::WorldMaterialContext::test,
-              "private clear inherited test changed");
-        check(values.fields==(scene_source::WorldMaterialValues::color_clamp|scene_source::WorldMaterialValues::dither) &&
-                  values.color_clamp_value==1 && values.dither_value==1,
-              "private clear inherited global policy changed");
-        check(boundaries==std::vector<unsigned>{0x10000000},"private clear dispatched an old graphics helper");
-        cut::cancel();
-    }
-    at1_geometry::world_material.store(nullptr);
 }
 
 void verify_motion() {
@@ -1074,6 +933,7 @@ void verify_motion() {
 }
 
 void verify_field_billboard() {
+    std::memcpy(g_ram,initial.data(),kRamSize);
     using at1_model_transform::Vector;
     using at1_model_transform::Matrix;
     constexpr unsigned turn_stack=sp+368;
@@ -1494,8 +1354,7 @@ int main(int argc,char **argv) { try {
     verify_source_transform();
     verify_normalized_pose();
     verify_battle_camera_fit();
-    verify_effect_sources();
-    verify_surface_sources();
+    verify_live_hse();
     verify_field_billboard();
     verify_private_billboards();
     verify_motion();

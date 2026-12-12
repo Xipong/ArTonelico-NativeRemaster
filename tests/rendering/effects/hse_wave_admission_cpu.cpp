@@ -36,7 +36,7 @@ void unit_001E(Cpu &c,unsigned entry,unsigned) {
     set32(c.r[29],author_sp-128);
     st64(author_sp-128+104,ra);
     set32(c.r[31],horizontal ? 0x17b0c0 : 0x17b07c);
-    assert(!cut::surface_owned(c,horizontal ? 3 : 2));
+    assert(!cut::surface_alternative(c)); // only completed corners carry the receipt
     const auto writer_ra=c.r[31].w[0];
     set32(c.r[29],author_sp-128-208);st64(c.r[29].w[0]+168,writer_ra);
     set32(c.r[31],horizontal ? 0x17c308 : 0x17bef0);
@@ -99,12 +99,16 @@ int main() {
                     // The ordered checkpoint fence has consumed the graph,
                     // but the guest has not yet reached a dependent writer.
                     render_reply();
-                    const auto saved=cut::snapshot(c);
-                    assert(!saved.active);
-                    cut::restore(saved,c);
+                    state::Writer saved;
+                    cut::checkpoint(saved);
+                    assert(cut::pending());
+                    state::Reader restored(saved.out.data(),saved.out.size());
+                    cut::checkpoint(restored);
+                    restored.require_end();
+                    assert(!cut::pending());
                 }
                 cut::before_dispatch(c,guest+1,false);
-                assert(!cut::surface_owned(c,horizontal ? 3 : 2));
+                assert(!cut::surface_alternative(c));
                 cut::before_dispatch(c,guest,false);
                 prologue(c); // original preempt return is the same authenticated caller
                 set32(c.r[29],root);set32(c.r[16],owner);cut::finish(c,cut::Author::wave);

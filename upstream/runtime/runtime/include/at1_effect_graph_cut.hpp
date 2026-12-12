@@ -15,8 +15,7 @@
 #include <utility>
 
 namespace ps2::at1_effect_graph_cut {
-// Authenticate the source writer that produced an alternative. An older saved
-// continuation can still own a retired writer across a guest yield.
+// Authenticate the live source writer that produced an alternative.
 enum class Author { wave, mode5, plain, layered };
 inline constexpr std::uint64_t observed_flags=0x6464445444460f80ULL;
 inline constexpr std::uint64_t wave_tag=0x60ab400000008001ULL, wave_regs=0xffffffffff535361ULL;
@@ -84,7 +83,6 @@ struct Continuation {
     Route route{};
     std::uint32_t return_pc{};
     std::shared_ptr<const at1_authored_effect_ingress::Receipt> receipt{};
-    bool legacy_cut{};
 };
 inline thread_local Continuation continuation{};
 inline thread_local bool resume_dispatch=false;
@@ -194,7 +192,7 @@ public:
     Scoped &operator=(const Scoped &)=delete;
 };
 
-// The live receipt and a restored v61 graph authenticate the same surface turn.
+// A surface turn can only be claimed by the current producer.
 [[nodiscard]] inline bool surface_turn_writer(const Cpu &c,bool restore) {
     const auto caller=c.r[31].w[0];
     const auto middle=restore ? 0x179bccu : 0x179b38u;
@@ -205,66 +203,11 @@ inline std::uint64_t surface_turn_serial(const Cpu &c,bool restore) {
     const auto &request=detail::continuation.receipt;
     return request && surface_turn_writer(c,restore) ? request->serial : 0;
 }
-inline bool restored_surface_turn(const Cpu &c,bool restore) {
-    return detail::continuation.legacy_cut && surface_turn_writer(c,restore);
-}
-// The admitted HSE leaf retains only resource callbacks and material state.
-// The unused source-frame word survives a save/load or yielding upload; a
-// resumed leaf must never enter the removed writer with absent corner scratch.
-inline constexpr std::uint32_t hse_phase=0x48534532u;
-inline void hse_entry(const Cpu &c) {
-    const auto sp=c.r[29].w[0];
-    if(at1_geometry::world_material.load(std::memory_order_acquire) && sp>=144 && sp<=kRamSize)
-        st32(sp-144+44,0);
-}
 [[nodiscard]] inline bool hse_writer(const Cpu &c) {
     const auto caller=detail::saved(c,120);
     if(caller!=0x17ad90 && caller!=0x179bc4 && caller!=0x17b00c && caller!=0x179a90)return false;
     return detail::resuming(c,144,caller==0x179a90 || caller==0x179bc4);
 }
-[[nodiscard]] inline bool hse_prepare(Cpu &c) {
-    if(!detail::continuation.legacy_cut || !hse_writer(c) || !at1_geometry::world_material.load(std::memory_order_acquire))return false;
-    const auto actor=c.r[18].w[0],part=c.r[19].w[0],sp=c.r[29].w[0];
-    if(!actor || actor>kRamSize-160 || !part || part>kRamSize-28 || !sp || sp>kRamSize-144)
-        throw std::runtime_error("Resident HSE source allocation is invalid");
-    const auto image=static_cast<std::int16_t>(ld16(actor+52+((ld32(part+20)>>13)&62)));
-    if(image<0)throw std::runtime_error("Resident HSE source image changed after publication");
-    set32(c.r[12],static_cast<unsigned>(image));set32(c.r[22],static_cast<unsigned>(image));
-    st32(sp+44,hse_phase^actor);
-    return true;
-}
-inline void publish_hse_material(Cpu &c,unsigned image,unsigned context_index) {
-    const auto descriptor=at1_texture_manager::descriptors+std::uint64_t{at1_texture_manager::stride}*image;
-    if(image>32767 || descriptor>kRamSize-at1_texture_manager::stride)
-        throw std::runtime_error("Resident HSE material descriptor is invalid");
-    const auto address=static_cast<unsigned>(descriptor);
-    scene_source::WorldMaterial material;
-    auto &policy=material.values.contexts[context_index];
-    policy.fields=scene_source::WorldMaterialContext::texture;
-    policy.texture_mask=scene_source::material_texture_fields;
-    policy.texture_value=ld64(address+32)&policy.texture_mask;
-    policy.replaces_image=true;
-    material.image_source=at1_texture_manager::image_source(address);
-    material.palette_source=at1_texture_manager::palette_source(address,policy.texture_value);
-    const auto publish=at1_geometry::world_material.load(std::memory_order_acquire);
-    if(!publish || !publish(c,c.r[16].w[0],material))throw std::runtime_error("Resident hse material publication failed");
-}
-[[nodiscard]] inline bool hse_complete(Cpu &c) {
-    const auto sp=c.r[29].w[0],actor=c.r[18].w[0],part=c.r[19].w[0];
-    if(!sp || (sp&15) || sp>kRamSize-144 || !actor || actor>kRamSize-160 ||
-       ld32(sp+44)!=(hse_phase^actor))return false;
-    const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((ld32(part+20)>>13)&62))));
-    const auto angle=(int(ld16(part+16))+static_cast<std::int16_t>(ld16(actor+132)))%4096;
-    const bool rotated=angle!=0 && angle!=4095;
-    const auto context_index=unsigned((ld64(rotated ? 0xa76df8 : 0xa76df0)>>56)&1u);
-    publish_hse_material(c,image,context_index);
-    st32(sp+44,0);
-    return true;
-}
-
-// Direct HSE shares the same persistent unit mesh, with a raw world camera.
-// Preserve its original resource calls and cumulative context side effects;
-// local corner projection and all three packet writers are retired together.
 [[nodiscard]] inline bool projected_hse_writer(const Cpu &c) {
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
     if(detail::saved(c,296)!=0x127a58)return false;
@@ -275,37 +218,7 @@ inline void publish_hse_material(Cpu &c,unsigned image,unsigned context_index) {
     const bool middle=caller==0x179a80;
     return (middle || (route==detail::Route::layered && caller==0x17aff8)) && detail::resuming(c,352+80,middle);
 }
-[[nodiscard]] inline bool projected_hse_prepare(Cpu &c) {
-    if(!detail::continuation.legacy_cut || !projected_hse_writer(c) || !at1_geometry::world_material.load(std::memory_order_acquire))return false;
-    const auto actor=c.r[20].w[0];
-    const auto *part=at1_actor_projection::current_source(c);
-    if(!part)
-        throw std::runtime_error("Resident projected HSE source allocation is invalid");
-    const auto image=static_cast<std::int16_t>(ld16(actor+52+((part->flags>>13)&62)));
-    if(image<0)throw std::runtime_error("Resident projected HSE source image changed after publication");
-    set32(c.r[21],static_cast<unsigned>(image));set32(c.r[2],0);
-    at1_actor_projection::set_part_dimensions(c,*part);
-    at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::effect_graph);
-    return true;
-}
-[[nodiscard]] inline bool projected_hse_complete(Cpu &c) {
-    if(!at1_actor_projection::uses_material(c,at1_actor_projection::MaterialRoute::effect_graph))return false;
-    const auto actor=c.r[20].w[0],context=c.r[30].w[0];
-    const auto *part=at1_actor_projection::current_source(c);
-    if(!part)throw std::runtime_error("Resident projected HSE source allocation is invalid");
-    const auto image=static_cast<unsigned>(static_cast<std::int16_t>(ld16(actor+52+((part->flags>>13)&62))));
-    if(context>kRamSize-1160)throw std::runtime_error("Resident projected HSE context is invalid");
-    const auto angle=(int(part->rotation)+static_cast<std::int16_t>(ld16(actor+132)))%4096;
-    const bool rotated=angle!=0 && angle!=4095;
-    const auto context_index=unsigned((ld64(!rotated && ld32(context+1156) ? 0xa76e28 : 0xa76e30)>>56)&1u);
-    publish_hse_material(c,image,context_index);
-    at1_actor_projection::material_route(c,at1_actor_projection::MaterialRoute::regular);
-    set32(c.r[14],at1_actor_projection::ordinal(c));
-    return true;
-}
-
-// The four source leaves can be elided only when the complete authored
-// graph has already rendered them. Other routes use native surface geometry.
+// Match the exact surface writer before associating its draw with the live receipt.
 [[nodiscard]] inline bool surface_writer(const Cpu &c,unsigned kind,std::uint64_t caller,unsigned child_bytes) {
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
     const auto middle=kind==0 ? 0x179d14u : kind==1 ? 0x179d30u : kind==2 ? 0x179d54u : 0x179d78u;
@@ -318,9 +231,6 @@ inline void publish_hse_material(Cpu &c,unsigned image,unsigned context_index) {
     return (caller==middle || caller==outer) && detail::resuming(c,child_bytes,caller==middle);
 }
 
-inline bool surface_owned(const Cpu &c,unsigned kind) {
-    return detail::continuation.legacy_cut && surface_writer(c,kind,c.r[31].w[0],0);
-}
 inline auto hse_alternative(const Cpu &c,bool projected) {
     const auto &token=detail::continuation.receipt;
     return token && (projected ? projected_hse_writer(c) : hse_writer(c)) ? token : nullptr;
