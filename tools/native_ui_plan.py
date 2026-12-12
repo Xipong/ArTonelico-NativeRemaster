@@ -5,7 +5,7 @@ import struct
 from aot_stage import retail_elf_binding, sha
 from compile_native_text_overlay import BINDING, exact_keys
 from game_source_bindings import UI_PROFILE_PATH, inspect_system_menu, load_profile
-from native_sources import UI_INSTRUMENTATION_SOURCES
+from native_sources import DESKTOP_SOURCES, TEXTURE_LABEL_NATIVE_SOURCES, UI_INSTRUMENTATION_SOURCES
 
 PROFILE = load_profile()
 
@@ -665,7 +665,6 @@ def names(plan, image):
 def labels(plan, image):
     from build_native_labels import profile, binding_header
     from native_service_plan import instruction
-    from native_sources import TEXTURE_LABEL_NATIVE_SOURCES
     p, digest = profile()
     name = 'at1_texture_label_bindings.hpp'
     boot = 'at1_texture_label_startup.hpp'
@@ -697,7 +696,6 @@ def save_backgrounds(plan, image):
 def menu(plan, image, *, stages):
     from native_input_plan import keyboard
     from native_service_plan import instruction
-    from input_source_profiles import DESKTOP_SOURCES
     keyboard(plan)
     plan.branch(0x2d390c, 0x15e00008, 'input/desktop/coordinator.hpp',
                 'ps2::at1_desktop_pointer::session().title_idle_complete', 'cpu')

@@ -42,6 +42,10 @@ struct Thread {
     std::uint32_t event_bits{}, event_mode{}, event_result{};
     bool suspended{};
     std::function<void()> on_exit;
+
+    bool waiting(WaitKind kind, int object = 0) const {
+        return status == kWait && wait == kind && wait_id == object;
+    }
 };
 
 void fault(const char *reason);
@@ -134,6 +138,7 @@ struct Module {
     std::uint32_t base, size, entry, gp;
 };
 const std::map<int, Module> &modules();
+std::uint32_t module_buffer_size(std::uint32_t offset);
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode);
 void release_interrupt(unsigned line);
@@ -148,7 +153,7 @@ void install_sif();
 void install_cdvdfsv();
 void install_cdvd();
 void install_io();
-void install_io_stubs();  // after every other install_*: see io.cpp
+void install_io_stubs();
 
 void trace_hle(const char *library, const char *function, const Cpu &c);
 
@@ -158,6 +163,11 @@ inline std::uint32_t arg(const Cpu &c, unsigned index) {
 
 extern bool g_trace_hle;
 extern bool g_trace_modules;
+
+// Constant exports with the same result share the handler type and dispatch
+// code. Each import still carries its own ordinal and trace name.
+template<int Result>
+inline constexpr auto fixed_result = [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(Result); };
 
 // Keep one erased call per import. Empty handlers share the two pointers'
 // storage and tracing can still be toggled after module registration.

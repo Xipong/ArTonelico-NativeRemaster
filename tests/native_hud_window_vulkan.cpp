@@ -486,7 +486,7 @@ int main(int argc,char **argv) {
         g_surface_width=width;g_surface_height=height;
         g_surface_format=At1VkTextureFormat_RGBA8Unorm;
         fixture::check(select_surface_programs(),"prepare window compositor");
-        auto first_window=g_window_pipeline;
+        auto first_window=g_programs->window;
         auto window_layout=g_window_layout;
         auto info=AT1_VK_DEVICE_INFO_INIT;
         fixture::check(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"read GPU adapter");
@@ -498,7 +498,7 @@ int main(int argc,char **argv) {
         while(std::cin>>frame>>x>>y>>w>>h>>bgra) {
             g_surface_format=bgra ? At1VkTextureFormat_BGRA8Unorm : At1VkTextureFormat_RGBA8Unorm;
             fixture::check(select_surface_programs() && g_window_layout==window_layout,"retain window bindings across formats");
-            fixture::check(bgra || g_window_pipeline==first_window,"reuse returning window format");
+            fixture::check(bgra || g_programs->window==first_window,"reuse returning window format");
             const auto result=render(frame,x,y,w,h,replaced);
             std::ofstream out(directory/(std::to_string(index++)+".rgba"),std::ios::binary);
             out.write(reinterpret_cast<const char *>(result.pixels.data()),result.pixels.size());

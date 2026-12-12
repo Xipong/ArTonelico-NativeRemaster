@@ -10,7 +10,7 @@ void show(bool ok=true,bool aspect=true){
 void clickrow(int row){transport.click(tick,(30*65536+639)/640,((110+54*row)*65536+447)/448,false);}
 void input(int phase){g_cpu.r[4].w[0]=O;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;g_cpu.budget=100000;(phase==3?original_2dc1f0:original_2dcc9c)(g_cpu,0,0);}
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ check(argc==2,"ELF");ee_fixture::load_retail_payload(argv[1],g_ram);
  check(co.bind_cold_boot(shop::retail_sha256),"cold boot");
  for(unsigned phase:{3u,10u}){birth(phase);show();check(transport.click(tick,20000,20000,true).owned,"browse right-click surface");input(phase);check(ld16(O)==1,"original browse cancel phase");check(!ld32(0xadea30),"cancel global pad mutation");}
  for(int fault=0;fault<6;++fault){birth(3);show();transport.click(tick,20000,20000,true);

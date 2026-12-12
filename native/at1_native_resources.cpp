@@ -111,10 +111,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
 void Session::reset() { pending_={}; occupied_=0; active_=installed_; }
 std::array<char,64> Session::state_binding(std::uint32_t mask) const {
     std::array<char,64> result{};
-    if (mask==1) {
-        const auto digest=packages_[0].digest();
-        std::copy(digest.begin(),digest.end(),result.begin()); // unchanged primary-only v12
-    } else if (mask) {
+    if (mask) {
         std::array<std::uint8_t,64*package_count> ordered{};
         for (std::size_t i=0; i<package_count; ++i) if (mask&(1u<<i)) {
             const auto digest=packages_[i].digest();

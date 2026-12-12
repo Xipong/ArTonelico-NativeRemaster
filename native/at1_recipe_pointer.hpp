@@ -38,21 +38,17 @@ struct Action {
     // Preserve original CPU continuation/registers and native budget/yield rules.
 };
 using LiveList=at1_pointer::InventoryView<ListState>;
-bool read_list(SourceRamView,Binding,LiveList &);
+bool read_list(SourceRamView,Binding,LiveList &,bool allow_empty=false);
 bool same_header(const ListState &,const ListState &);
-class Bridge : public at1_pointer::InventoryBridge<ListState,Snapshot,Action,{2416,0x312cb8,0x3132e8}> {
+inline bool valid_update(Binding,Update call) { return call.pc==0x3132e8; }
+bool selector_ready(SourceRamView,Binding,Read,const LiveList &,bool cancelling,unsigned original);
+class Bridge : public at1_pointer::InventoryBridge<ListState,Snapshot,Action,{2416,0x312cb8}> {
 public:
     using InventoryBridge::InventoryBridge;
     // Exact native observations. 317488 after registration; 312ec8 stage init;
     // 313558 (r14 return value): -1 continues, anything else suspends recipe;
     // 317490 retires BEFORE free. Call reset on reset/load/unwind/boot change.
     bool lifetime(std::uint32_t pc, std::uint32_t owner, int result = -1);
-    bool cancel_input(Event event, const Snapshot &presented, Binding live,
-                      SourceRamView ram, Update call);
-    // Identity unless a coordinate confirm was requested AND the ORIGINAL setter
-    // and selected-ID consumer have now run. Never modifies global 0xadea30.
-    std::uint32_t pressed_read(SourceRamView ram, Binding live,
-                               Read read, std::uint32_t original_word);
 };
 enum class Seam { allocation_ready, recipe_enter, recipe_return, allocation_retire,
                   list_begin, row_rendered, list_rendered, before_mapping };

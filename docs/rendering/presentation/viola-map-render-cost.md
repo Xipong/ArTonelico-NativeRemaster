@@ -12,7 +12,7 @@
 mkdir -p "$OUT/user" "$OUT/cache"
 cp "$CARD" "$OUT/user/card.ps2"
 PS2_PRESENT_MODE=fifo PS2_RENDER_PERCENT=100 PS2_WINDOW_WIDTH=640 PS2_WINDOW_HEIGHT=360 \
-PS2_PRESENT_FPS=120 PS2_PC_DEFAULT_CARD=1 PS2_FRAME_LATENCY=0 PS2_FULLSCREEN=0 \
+PS2_PRESENT_FPS=120 PS2_FRAME_LATENCY=0 PS2_FULLSCREEN=0 \
 PS2_AUDIO_BUFFER=1024 PS2_AUDIO_BACKGROUND=play PS2_MASTER_VOLUME=100 PS2_PLAYER_LANGUAGE=japanese \
 PS2_PLAYER_SETTINGS="$OUT/user/player-settings.ini" PS2_NO_WATCHDOG=1 \
 PS2_FRAME_LOG="$OUT/frame.log" AT1_FRAME_LOG_DEFER_FLUSH_QA=1 \
@@ -58,11 +58,11 @@ FIFO и при необходимости материализует R32 чер�
 Этот прогон включает чтение поверхностей. Снимок с авторитетной D32 хранит
 24-битное значение R32 через `roundEven(D32 × 2²⁴)` с насыщением.
 
-На Linux для каждой ревизии соберите отдельный QA PLAYER. Понадобятся подготовленный из своей retail-копии AOT именно этой ревизии, Vulkan SDK от её исходников, SDL2, FreeType и рабочий дисплей X11. `BUILD` задаёт новый каталог. Сборщик сохраняет хеши AOT, SDK, QA-патчей и инструментированных исходников.
+На Linux для каждой ревизии соберите отдельный QA PLAYER. Понадобятся подготовленный из своей retail-копии AOT именно этой ревизии, Vulkan SDK от её исходников, SDL2 и рабочий дисплей X11. Штатный обработчик надписей использует шрифты из поставки. Для сравнения обе ревизии должны поддерживать один и тот же набор измерительных модулей. `BUILD` задаёт новый каталог. Сборщик сохраняет хеши AOT, SDK, QA-патчей и инструментированных исходников.
 
 ```bash
 python3 tools/retail_workload/build.py --repo "$REPO" --revision "$REV" \
-  --generated "$AOT" --sdk "$SDK" --out "$BUILD" --software --physical-planes --freetype-labels
+  --generated "$AOT" --sdk "$SDK" --out "$BUILD" --software --physical-planes
 ```
 
 Для каждого запуска подготовьте новый `OUT` и копию исходной карты памяти, как в команде маршрута выше. Используйте QA PLAYER в `$BUILD/ps2run`. Примените эти дополнительные настройки и к записи на main, и к двум повторам. Переменная `SEED` должна содержать абсолютный путь к каталогу записи.

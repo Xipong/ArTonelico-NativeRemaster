@@ -29,11 +29,6 @@
 #define AT1_SPU2_INPUT_SSE2 1
 #endif
 
-namespace ps2::iop {
-// libs.cpp: a guest address that reaches past the end of memory is said there (rate-limited).
-void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-}
-
 namespace ps2::iop::spu2 {
 
 namespace {
@@ -91,7 +86,7 @@ struct Core {
     std::deque<Transfer> transfers;
     std::uint16_t regs[0x200] = {};
     std::optional<ReverbAddressing> reverb_addressing;
-    // reads of STATX that still say "not ready" after the core was just enabled (not part of a save state: it ends within moments)
+    // reads of STATX that still say "not ready" after the core was just enabled
     std::uint32_t statx_settling = 0;
 };
 
@@ -463,8 +458,7 @@ std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_
 // each register sits (the 22 addresses from 0x2E4, the 10 volumes in the master block from 0x10) is read from what libsd writes:
 // the values of its "Studio Large" preset (dAPF1 0x38C = 0xE3 * 4, volumes 6F60 4FA8 BCE0 4510 BEF0 A680 5680 52C0 8000 8000, which sit
 // in the master block at 0x14 to 0x26 of each core; 0x10 and 0x12 are two more words nobody here uses).
-// The master block from 0x10 on is kept in the unused end of the core's register array (0x3E0 on), so a saved state needs nothing new
-// (a state saved before this existed has no volumes in it: its reverb stays silent until the game sets the reverb again).
+// The master block lives at the end of each core register array.
 enum { kRevAddress = 0x2E4, kRevVolume = 0x3E4 };
 constexpr std::array<std::uint16_t, 22> studio_taps{
     0xe3, 0xa9, 0xdfb, 0xb58, 0xd09, 0xa3c, 0xbd9, 0x973, 0xb59, 0x8da, 0x8d9,
@@ -586,7 +580,7 @@ void write_rings(int core, const std::int16_t (*rings)[kBatch]) {
     const auto pos = static_cast<std::uint32_t>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);
     for (std::uint32_t r = 0; r < 8; ++r) {
         const std::uint32_t at = (r < 4 ? 0u : 0x1000u) + core * 0x800u + (r & 3u) * kRingWords + pos;
-        for (unsigned n = 0; n < kBatch; ++n) g_ram[at + n] = static_cast<std::uint16_t>(rings[r][n]);
+        std::memcpy(g_ram.data() + at, rings[r], sizeof rings[r]);
         check_irq(at, kBatch);
     }
 }
@@ -596,7 +590,7 @@ void tick() {
     const bool capture_audio=audio_clock::enabled();
     const auto input_before=capture_audio?std::array<std::uint64_t,2>{g_cores[0].input_count,g_cores[1].input_count}:std::array<std::uint64_t,2>{};
     std::int16_t out[kBatch * 2];
-    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
+    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
     std::int32_t stream[kBatch][2]{};
     const bool stream_present = g_native_stream_input && g_native_stream_input(stream, kBatch);
@@ -628,26 +622,26 @@ void tick() {
         render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1],
                       c && stream_present ? stream : nullptr);
         if (route.reverb) {
-            run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], g_reverb_history[c]);
+            std::int32_t echo[kBatch][2];
+            run_reverb(core, g_next_tick / (2 * kCyclesPerSample), wet[c], echo, g_reverb_history[c]);
+            const auto left = master(core.evol[0]), right = master(core.evol[1]);
             for (unsigned n = 0; n < kBatch; ++n) {
                 rings[c][6][n] = clamp16(wet[c][n][0]);
                 rings[c][7][n] = clamp16(wet[c][n][1]);
-                sum[c][n][0] += scale15(echo[c][n][0], master(g_cores[c].evol[0]));
-                sum[c][n][1] += scale15(echo[c][n][1], master(g_cores[c].evol[1]));
+                sum[c][n][0] += scale15(echo[n][0], left);
+                sum[c][n][1] += scale15(echo[n][1], right);
             }
         }
     }
+    const auto left0 = master(g_cores[0].mvol[0]), right0 = master(g_cores[0].mvol[1]);
+    const auto left1 = master(g_cores[1].mvol[0]), right1 = master(g_cores[1].mvol[1]);
     for (unsigned n = 0; n < kBatch; ++n) {
         audio::native_pcm::StereoMixer mix;
-        for (int c = 0; c < 2; ++c) {
-            const auto source = mix.add(sum[c][n][0], sum[c][n][1],
-                                        master(g_cores[c].mvol[0]), master(g_cores[c].mvol[1]));
-            if (!c) {
-                const auto ring = source.pcm16();
-                rings[1][0][n] = ring[0];
-                rings[1][1][n] = ring[1];
-            }
-        }
+        // Only the diagnostic ring clips core 0 before summation.
+        const auto ring = mix.add(sum[0][n][0], sum[0][n][1], left0, right0).pcm16();
+        rings[1][0][n] = ring[0];
+        rings[1][1][n] = ring[1];
+        mix.add(sum[1][n][0], sum[1][n][1], left1, right1);
         const auto pcm = mix.pcm16();
         out[n * 2] = pcm[0];
         out[n * 2 + 1] = pcm[1];
@@ -1119,16 +1113,7 @@ void state(ps2::state::Stream &s) {
         audio_clock::discontinuity(true);
     }
     s.tag("spu2");
-    // Current checkpoints include both voice interpolation and wet-mixer history.
-    // Keep their counted framing stable; system.cpp admits only this player's
-    // checkpoint version, so absent/older DSP trailers are corrupt input.
-    constexpr std::uint32_t mixer_words = 4 +
-        (sizeof g_history + sizeof g_reverb_history) / sizeof(std::uint16_t);
-    const std::uint32_t words = s.count(kRamWords + mixer_words);
-    if (words != kRamWords + mixer_words)
-        throw std::runtime_error("unsupported SPU2 RAM/history state size");
     s.bytes(g_ram.data(), kRamWords * sizeof(std::uint16_t));
-    s.tag("spu2g02");
     s.fields(g_history, g_reverb_history);
     for (Core &k : g_cores) {
         s.pod(k.voices);
@@ -1140,7 +1125,7 @@ void state(ps2::state::Stream &s) {
                 for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
             }
         }
-        s.fields(k.attr, k.admas, k.irqa, k.tsa);
+        s.fields(k.attr, k.admas, k.irqa, k.tsa, k.statx_settling);
         s.fields(k.mvol, k.bvol, k.avol, k.evol, k.irq);
         s.fields(k.input, k.input_read, k.input_count);
         s.deque(k.transfers, [&s](Transfer &t) {

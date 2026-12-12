@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_native_controller.hpp"
 #include "ps2/memory.hpp"
 
@@ -49,7 +50,7 @@ int main() {
     // Polling the pad during a menu capture must not observe unrelated RAM.
     constexpr auto capture = 0x1e00000u;
     unsigned unrelated = 0;
-    defer_ram_write(capture,1,[&](std::uint8_t *bytes) { ++unrelated; *bytes=0x5a; });
+    publish_ram_probe(capture,1,[&](std::uint8_t *bytes) { ++unrelated; *bytes=0x5a; });
     assert(input::refresh() == input::Update::sample);
     assert(!unrelated && deferred_ram::pending.load());
     assert(ld8(capture)==0x5a && unrelated==1);

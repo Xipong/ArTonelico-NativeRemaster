@@ -1,11 +1,4 @@
 #include "adx_differential_fixture.hpp"
-namespace ps2 {
-
-unsigned mono_pairs=0,stereo_pairs=0;
-void mono_pair(Cpu&c){at1_native_music::decode_adx_pair(c);++mono_pairs;}
-void stereo_pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++stereo_pairs;}
-
-}
 #include "native_adx_scheduler_aot.inc"
 
 using fixture::AdxJob;

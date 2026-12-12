@@ -916,45 +916,20 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             LV.runs.back().effect=std::move(effect);
         }
         if (l.native_compose && !backdrop_draw) {
-            // These are the vertices the shader actually consumes: display
-            // projection and GS-cell edge adjustments have already run.
-            // Compute both axes in one walk, scaling just the extrema.
-            float lo[]{LV.vertices[vertex_begin].x, LV.vertices[vertex_begin].y};
-            float hi[]{lo[0], lo[1]};
-            bool finite = true;
-            for (auto v = vertex_begin; v < LV.vertices.size(); ++v) {
-                const auto &p = LV.vertices[v];
-                if (!std::isfinite(p.x) || !std::isfinite(p.y)) { finite = false; break; }
-                lo[0] = std::min(lo[0], p.x); hi[0] = std::max(hi[0], p.x);
-                lo[1] = std::min(lo[1], p.y); hi[1] = std::max(hi[1], p.y);
-            }
-            std::uint32_t rect[4]{sc[0], sc[1], sc[2], sc[3]};
-            bool empty = false, clipped = false;
-            const double scale[]{double(SC.chart().width)/SC.chart().logical_w, double(SC.chart().height)/SC.chart().logical_h};
-            const auto covered_axis=[&](float min,float max,unsigned axis) {
-                // Keep one physical pixel for GPU transform and raster rounding.
-                const auto lo_px=std::floor(min*scale[axis])-1.0;
-                const auto hi_px=std::ceil(max*scale[axis])+1.0;
-                const auto start=std::max(double(sc[axis]),lo_px);
-                const auto end=std::min(double(sc[axis])+sc[axis+2],hi_px);
-                return std::tuple{start,end,start!=lo_px || end!=hi_px};
-            };
+            const ScreenExtent extent{std::span(LV.vertices).subspan(vertex_begin)};
+            const bool finite=extent.finite;
+            const scene_snapshot_batch::Rect scissor{sc[0],sc[1],sc[2],sc[3]};
+            const std::array scale{double(SC.chart().width)/SC.chart().logical_w,
+                                   double(SC.chart().height)/SC.chart().logical_h};
             // A retained effect can leave its authored footprint at the next
-            // presentation. Its copy owns the full material scissor; endpoint
-            // bounds never authorize culling or a smaller destination image.
-            if (finite && !r.effect) {
-                for (unsigned axis = 0; axis < 2; ++axis) {
-                    const auto [start,end,axis_clipped]=covered_axis(lo[axis],hi[axis],axis);
-                    clipped |= axis_clipped;
-                    if (end <= start) { empty = true; break; }
-                    rect[axis] = std::uint32_t(start);
-                    rect[axis+2] = std::uint32_t(end-start);
-                }
-            }
+            // presentation. Its copy owns the full material scissor.
+            bool clipped=false;
+            const auto rect=r.effect ? scissor : extent.clip(scissor,scale,&clipped);
+            bool empty=!rect.area();
             // The boxes can overlap even when a triangle misses a scissor
             // corner. Test SAT's triangle-edge axes only for clipped
             // triangles: the rectangle axes were checked above.
-            if (clipped && !empty && finite && LV.vertices.size()-vertex_begin == 3) {
+            if (clipped && !empty && LV.vertices.size()-vertex_begin == 3) {
                 const auto *v = LV.vertices.data()+vertex_begin;
                 const auto cross = [](const Vtx &a, const Vtx &b, double x, double y) {
                     return (double(b.x)-a.x)*(y-a.y) - (double(b.y)-a.y)*(x-a.x);
@@ -963,8 +938,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 if (winding != 0) {
                     // Expand the scissor rather than shrink the triangle;
                     // preserve the same physical raster rounding allowance.
-                    const double left = (double(sc[0])-1.0)/scale[0], right = (double(sc[0])+sc[2]+1.0)/scale[0];
-                    const double top = (double(sc[1])-1.0)/scale[1], bottom = (double(sc[1])+sc[3]+1.0)/scale[1];
+                    constexpr auto pad=scene_snapshot_batch::raster_pad;
+                    const double left=(double(sc[0])-pad)/scale[0],right=(double(sc[0])+sc[2]+pad)/scale[0];
+                    const double top=(double(sc[1])-pad)/scale[1],bottom=(double(sc[1])+sc[3]+pad)/scale[1];
                     for (unsigned i = 0; i < 3; ++i) {
                         const auto &a = v[i], &z = v[(i+1)%3];
                         const double x = ((z.y > a.y) == (winding > 0)) ? left : right;
@@ -984,11 +960,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             if (copy_destination) {
                 if (dx) {
                     shifted.copy=LV.ops.size();
-                    const auto [left,right,clipped_x]=covered_axis(lo[0]+dx,hi[0]+dx,0);
-                    const auto [top,bottom,clipped_y]=covered_axis(lo[1],hi[1],1);
-                    if (left<right && top<bottom)
-                        shifted.copy_rect={std::uint32_t(left),std::uint32_t(top),
-                            std::uint32_t(right-left),std::uint32_t(bottom-top)};
+                    const auto moved=extent.clip(scissor,scale,nullptr,dx);
+                    if (moved.area()) shifted.copy_rect={moved.x,moved.y,moved.w,moved.h};
                 }
                 auto &copy = push_op(LOp::Copy, SC.target().gen.get());
                 copy.copy_exact_depth = scene_copy_exact_depth(l);
@@ -1003,7 +976,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     ((triangle && LV.vertices.size()-vertex_begin==3) ||
                      (primitive_kind==1 && LV.vertices.size()-vertex_begin==6)))
                     LV.runs.back().snapshot_afail=(s[7]>>4)&3u;
-                copy.snapshot_shape = !r.effect && fixed_placement && (triangle || primitive_kind==1);
                 if (capture_snapshot_gate) {
                     // Batch portraits, batch party, wide-only, feedback, bank,
                     // replacement, this portrait, this party.
@@ -1013,7 +985,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                         (unsigned(part!=nullptr)<<7);
                     copy.snapshot_probe=static_cast<std::uint16_t>(primitive_kind | (gate<<2));
                 }
-                if (!empty) std::copy_n(rect,4,copy.rect);
+                if (!empty) {
+                    const std::array bounds{rect.x,rect.y,rect.w,rect.h};
+                    std::copy(bounds.begin(),bounds.end(),copy.rect);
+                }
             }
         }
         Run &run = LV.runs.back();

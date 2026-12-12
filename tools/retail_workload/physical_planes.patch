@@ -56,49 +56,44 @@
 +            }
              if (g_file_state_request) {
                  g_file_state_request = false;
---- a/upstream/runtime/runtime/src/render/renderer.cpp
-+++ b/upstream/runtime/runtime/src/render/renderer.cpp
-@@ -3118,5 +3118,6 @@
- }
- 
--struct CheckpointRequest {
-+struct CheckpointRequest {
+--- a/upstream/runtime/runtime/src/render/source/checkpoint.cpp
++++ b/upstream/runtime/runtime/src/render/source/checkpoint.cpp
+@@ -104,4 +104,5 @@
+
+ struct CheckpointRequest {
 +    bool planes_only;
      ps2::state::Stream &stream;
      std::uint64_t source_frame,world_epoch;
-@@ -3124,5 +3125,9 @@
- };
+@@ -110,4 +111,8 @@
  void render_state(const CheckpointRequest &request) {
--    auto &s=request.stream;
-+    auto &s=request.stream;
+     auto &s=request.stream;
 +    if (request.planes_only) {
 +        gpu::surface_state(s,true);
 +        return;
 +    }
      // Saving reads ordered host state and surface_state joins the producing
      // submission for missing planes. A restore also replaces live owners.
-@@ -3164,7 +3169,5 @@
+@@ -149,7 +154,5 @@
  }
- 
+
 -void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
 -    s.tag("native-scene");
 -    const CheckpointRequest request{s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts};
 +static void enqueue_checkpoint(const CheckpointRequest &request) {
-     if (!queue::active()) {
-         render_state(request);
-@@ -3177,4 +3180,12 @@
-     queue::render().post_boundary({queue::kState, 0, 0, target});
-     while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
-     if (g_state_error) std::rethrow_exception(g_state_error);
-+}
-+
+     if(!queue::producing())throw std::logic_error("renderer checkpoint requires the EE producer");
+     g_state_error = {};
+@@ -162,3 +165,11 @@
+ }
+
 +void qa_surface_capture(ps2::state::Stream &s) {
 +    enqueue_checkpoint({true,s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),nullptr});
-+}
+ }
 +void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
 +    s.tag("native-scene");
 +    enqueue_checkpoint({false,s,frame_count(),scene_source::world_epoch.load(std::memory_order_acquire),receipts});
- }
++}
++
++}
 --- a/upstream/runtime/runtime/src/render/gpu/gpu.hpp
 +++ b/upstream/runtime/runtime/src/render/gpu/gpu.hpp
 @@ -92,5 +92,5 @@
@@ -108,8 +103,8 @@
 +void surface_state(ps2::state::Stream &, bool read_physical_planes = false);
  enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
  // The FIFO head retains its selected source across visual deadlines and credit waits.
---- a/upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc
-+++ b/upstream/runtime/runtime/src/render/gpu/native_surface_capture.inc
+--- a/upstream/runtime/runtime/src/render/gpu/display/capture.cpp
++++ b/upstream/runtime/runtime/src/render/gpu/display/capture.cpp
 @@ -131,5 +131,5 @@
  }
  

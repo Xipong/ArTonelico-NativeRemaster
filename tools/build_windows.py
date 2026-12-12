@@ -77,19 +77,8 @@ def digest(path: Path) -> str:
 
 
 _NATIVE_SOURCES = load_tool(Path(__file__).with_name('native_sources.py'))
-input_source_profiles = _NATIVE_SOURCES.input_source_profiles
-DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.DESKTOP_NATIVE_SOURCES
-RECIPE_DESKTOP_NATIVE_SOURCES = _NATIVE_SOURCES.RECIPE_DESKTOP_NATIVE_SOURCES
-SYSTEM_NATIVE_SOURCES = _NATIVE_SOURCES.SYSTEM_NATIVE_SOURCES
-UI_INSTRUMENTATION_SOURCES = _NATIVE_SOURCES.UI_INSTRUMENTATION_SOURCES
-NAME_NATIVE_SOURCES = _NATIVE_SOURCES.NAME_NATIVE_SOURCES
-TEXTURE_LABEL_NATIVE_SOURCES = _NATIVE_SOURCES.TEXTURE_LABEL_NATIVE_SOURCES
-BATTLE_NATIVE_SOURCES = _NATIVE_SOURCES.BATTLE_NATIVE_SOURCES
-HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
-SLICE_NATIVE_SOURCES = _NATIVE_SOURCES.SLICE_NATIVE_SOURCES
-GAME_DATA_NATIVE_SOURCES = _NATIVE_SOURCES.GAME_DATA_NATIVE_SOURCES
 ADX_SOURCES = _NATIVE_SOURCES.ADX_SOURCES
-native_profile_sources = _NATIVE_SOURCES.native_profile_sources
+HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
 
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/build_native_labels.py',
@@ -107,7 +96,6 @@ TEXTURE_LABEL_DEPENDENCIES = (
     'config/game-bindings/slps-25604-ui.json',
     'tools/native_input_plan.py', 'tools/native_service_plan.py',
     'tools/native_visual_plan.py',
-    'tools/native_plan.py', 'tools/input_source_profiles.py',
 )
 
 
@@ -125,15 +113,14 @@ EMBEDDED_ENTRY_SOURCES = (
 )
 
 
-def bind_native_sources(project: Path, runtime: Path, mappings: dict) -> dict:
-    """Bind canonical sources to the runtime mirrors selected by the consumer."""
-    sources = {**mappings, **{p: p for p in _NATIVE_SOURCES.DIRECT_NATIVE_SOURCES}}
-    result = {}
-    for public, staged in sources.items():
-        expected = digest(_NATIVE_SOURCES.source_file(project, public))
-        if public != staged and digest(_NATIVE_SOURCES.source_file(runtime, staged)) != expected:
-            raise ValueError('canonical native/runtime source mismatch: ' + staged)
-        result[public] = expected
+def bind_native_sources(project: Path, runtime: Path) -> dict:
+    """Hash each canonical path once and compare detached runtime inputs."""
+    sources = _NATIVE_SOURCES
+    result = {name: digest(sources.source_file(project, name)) for name in sources.CANONICAL_SOURCES}
+    if runtime.absolute() != (project / sources.RUNTIME_PREFIX).absolute():
+        for name in sources.RUNTIME_MODULES:
+            if digest(sources.source_file(runtime, name)) != result[sources.RUNTIME_PREFIX + name]:
+                raise ValueError('canonical native/runtime source mismatch: ' + name)
     ui_layout_tools().check_generated(project, runtime)
     resource_profile(project).validate_manifest(project)
     return result
@@ -142,7 +129,7 @@ def bind_native_sources(project: Path, runtime: Path, mappings: dict) -> dict:
 def validate_native_sources(runtime: Path) -> dict:
     for name in (*_NATIVE_SOURCES.SCENE_CAMERA_HEADERS, *ADX_SOURCES, 'host/game_data_boot.hpp'):
         _NATIVE_SOURCES.source_file(runtime, name)
-    return bind_native_sources(Path(__file__).resolve().parents[1], runtime, native_profile_sources())
+    return bind_native_sources(Path(__file__).resolve().parents[1], runtime)
 
 
 def resource_profile(project: Path | None = None):

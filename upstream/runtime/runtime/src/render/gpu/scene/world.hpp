@@ -873,6 +873,13 @@ struct WorldInstance {
     const std::shared_ptr<DecodedTexture> &sampled_texture() const {
         return texture ? texture : material->texture;
     }
+    // Proofs, recording and retained receipts must name the same image.
+    const std::shared_ptr<DecodedTexture> &resolved_texture() const {
+        return material->replacement ? material->replacement->texture : sampled_texture();
+    }
+    bool resident_material() const {
+        return !sampled_surface && sampled_texture()==material->texture;
+    }
     std::array<std::uint32_t,4> scissor{};
     std::shared_ptr<const WorldProgram> program;
     const WorldModelUniform &program_state() const {

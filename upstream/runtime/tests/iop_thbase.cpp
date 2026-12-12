@@ -23,7 +23,7 @@ void check_eq(std::int64_t got, std::int64_t want, const char *message) {
 }
 
 // Import tables inside the loaded image: thbase at 0x000, thsemap at 0x100. Code: 0x1E0 is the module start (jr ra).
-const std::vector<unsigned> kThbase{22, 24, 26};
+const std::vector<unsigned> kThbase{6, 10, 22, 24, 26, 33};
 const std::vector<unsigned> kThsemap{4, 6, 8};
 
 std::vector<std::uint8_t> module() {
@@ -77,6 +77,20 @@ int main() {
     run();
     check_eq(status(S), kernel::kDormant, "the sleeper returns after waking");
 
+    // Each run advances ~222 us. The 300 us timer from the old execution
+    // expires during the second run, well before the restarted thread is due.
+    const int delayed = kernel::create_thread(stub_address(kThbase, 33, 0), 0x1000, 10, 0, 0, 0);
+    kernel::start_thread(delayed, 300);
+    run();
+    check_eq(status(delayed), kernel::kWait, "first delay is pending");
+    check_eq(th(10, delayed), 0, "terminate a delayed thread");
+    check_eq(th(6, delayed, 600), 0, "restart with a longer delay");
+    run();
+    check_eq(status(delayed), kernel::kWait, "an older delay cannot wake the new execution");
+    run();
+    run();
+    check_eq(status(delayed), kernel::kDormant, "the current delay returns once");
+
     iop::set_ram32(g_scratch + 12, 1);
     iop::set_ram32(g_scratch + 8, 0);
     const auto sema = call(g_thsemap, 4, g_scratch);
@@ -89,6 +103,14 @@ int main() {
     check_eq(call(g_thsemap, 6, sema), 0, "SignalSema releases the waiter");
     run();
     check_eq(status(waiter), kernel::kDormant, "the semaphore waiter returns");
+    check_eq(th(6, waiter, sema), 0, "start a second wait");
+    run();
+    check_eq(status(waiter), kernel::kWait, "no token before termination");
+    check_eq(th(10, waiter), 0, "terminate a semaphore waiter");
+    check_eq(call(g_thsemap, 6, sema), 0, "signal after termination retains one token");
+    check_eq(th(6, waiter, sema), 0, "restart the waiter");
+    run();
+    check_eq(status(waiter), kernel::kDormant, "restarted thread consumes the retained token");
 
     std::printf("thbase: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;

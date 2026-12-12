@@ -27,7 +27,7 @@ def source(raw_aot, candidate_data=None, extra_regions=None):
     }
     if extra_regions:
         regions.update(extra_regions)
-    cpp = '#include "at1_campaign_source.hpp"\n' + (ROOT / 'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+    cpp = '#include "at1_campaign_source.hpp"\n#include "fixtures/ee_slice.hpp"\n'
     cpp += 'void unexpected(Cpu&, unsigned) { throw std::runtime_error("unexpected retail service"); }\n'
     cpp += ''.join(f'void {name}(Cpu&, unsigned);\n' for name, _, _ in regions.values())
     for pc, (name, unit, end) in regions.items():
@@ -46,10 +46,7 @@ def source(raw_aot, candidate_data=None, extra_regions=None):
         cpp += f'void {name}(Cpu& c, unsigned depth) {{\n{body}}}\n'
     return cpp + r"""
 void load_story_elf(const char* path) {
-    std::ifstream file(path, std::ios::binary);
-    std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
-    check(bytes.size() == 9974324, "retail ELF size");
-    std::memcpy(g_ram + 0x100000, bytes.data() + 0x1000, 9938616);
+    ee_fixture::load_retail_payload(path, g_ram);
 }
 bool admit(unsigned id, unsigned type, unsigned value) {
     Cpu c{};
@@ -70,7 +67,7 @@ def run_fixture(tmp_path, cpp, elf):
     program = tmp_path / 'story'
     source_file = tmp_path / 'story.cpp'
     source_file.write_text(cpp)
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-Wno-attributes',
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-Wno-attributes', '-I' + str(ROOT / 'tests'),
                     '-mavx2', '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     str(source_file), '-o', str(program)], check=True, timeout=90)
     subprocess.run([str(program), str(elf)], check=True, timeout=15)

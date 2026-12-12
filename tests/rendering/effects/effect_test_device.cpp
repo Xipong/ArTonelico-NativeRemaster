@@ -1,6 +1,7 @@
 #include "effect_test_device.hpp"
 
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <utility>
@@ -30,6 +31,33 @@ At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device, const At1VkBuffer
 
 namespace effect_test {
 unsigned texture_refusals{}, vertex_refusals{};
+
+Mismatches mismatches(const Readback &expected, const Readback &actual) {
+    assert(expected.color.size() == actual.color.size() && expected.depth.size() == actual.depth.size());
+    assert(expected.color.size() == expected.depth.size());
+    Mismatches result;
+    for (std::size_t i=0; i<expected.color.size(); ++i) {
+        result.color += expected.color[i] != actual.color[i];
+        result.depth += expected.depth[i] != actual.depth[i];
+    }
+    return result;
+}
+
+bool check_pixels(std::string_view family, unsigned index, bool wide, const Readback &background,
+                  const Readback &expected, const Readback &actual) {
+    if (expected != actual) {
+        const auto [colors, depths] = mismatches(expected, actual);
+        std::cerr << family << " readback case=" << index << " wide=" << wide << " rgba=" << colors
+                  << " depth=" << depths << '\n';
+        std::abort();
+    }
+    // The surrounding depth writer must survive every admitted effect.
+    for (std::size_t i=0; i<background.depth.size(); ++i) if (background.depth[i]>0) {
+        assert(actual.depth[i] == background.depth[i]);
+        assert(actual.color[i] == background.color[i]);
+    }
+    return expected.color != background.color;
+}
 
 Attachment::Attachment(At1VkDevice device, unsigned w, unsigned h, At1VkTextureUsage extra_color_usage)
     : width(w), height(h) {

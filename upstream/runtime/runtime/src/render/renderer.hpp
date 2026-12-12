@@ -56,7 +56,6 @@ void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts=nullp
 void reset();
 at1::hud_source::TextureSource source_texture(unsigned context);
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context);
-void render_reset();
 // Render-owner entry for a completed source-authored shape.
 void render_screen(const screen_source::Draw &draw);
 bool render_screen(const screen_source::TriangleRun &run);
@@ -64,7 +63,7 @@ void render_surface(const ::at1::surface_resources::Turn &);
 
 void reset_source_surfaces();
 void advance_world_epoch();
-void vblank(bool start);
+void vblank();
 
 // A source-selected native picture. Display registers and video-memory
 // addresses never cross the queue or select a renderer surface.
@@ -76,7 +75,6 @@ struct DisplayPicture {
 DisplayPicture display_picture();
 
 bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-void flush_and_wait();
 void profile_frame_boundary(std::uint64_t first,std::uint64_t frame);
 bool profile_report_pending() noexcept;
 // Last VBlank consumed by the render owner and the following input/drawing interval.

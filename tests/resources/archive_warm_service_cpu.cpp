@@ -88,6 +88,7 @@ struct Mount {
     }
 };
 auto mounted=std::make_shared<Mount>(1);
+bool admit_warm=true;
 }
 
 namespace ps2 {
@@ -106,7 +107,7 @@ std::uint64_t mount_revision() {return mounted->revision;}
 bool native_read_current(std::uint64_t generation) {return generation==mounted->revision;}
 std::function<void()> prepare_archive_warm(ArchiveMember member) {
     auto pin=mounted;
-    if(!pin->cache.can_warm(member.ordinal,member.bytes))return {};
+    if(!admit_warm || !pin->cache.can_warm(member.ordinal,member.bytes))return {};
     return [pin,member] {
         (void)pin->read(member,true);
         pin->log->finish(pin->revision,member.ordinal);
@@ -273,6 +274,17 @@ int main(int argc,char **) try {
         demand(7);
         check(events->reads(2,7)==1,"new mount demand missed its prepared battle resource");
     }
+    // Two observed A/B/C transitions teach B -> C. With B already
+    // resident, the worker still has to wake for C alone.
+    at1_archive_io::reset();
+    mounted=std::make_shared<Mount>(3);
+    admit_warm=false;
+    for(unsigned member:{0u,1u,2u,0u,1u,2u,0u})warm(member);
+    demand(1);
+    admit_warm=true;
+    warm(1);
+    events->await(3,2,"resident current root suppressed its predicted successor");
+    check(events->reads(3,1)==1 && events->reads(3,2)==1,"incorrect predicted read count");
     at1_archive_io::reset();
     std::cout << "archive warm service: demand priority, replacement, reset, mount lifetime, validation and guest invariance PASS\n";
 } catch(const std::exception &error) {

@@ -133,8 +133,6 @@ def _imports(data):
 AOT_TOOL_ROOTS = (
     'tools/aot_stage.py', 'tools/native_compilation.py', 'tools/compile_native_ui_text.py',
     'tools/build_native_resources.py', 'tools/at1_lzr.py', 'tools/at1_iso_root.py',
-    # native_sources loads the input profiles by path rather than importing them.
-    'tools/input_source_profiles.py',
 )
 
 

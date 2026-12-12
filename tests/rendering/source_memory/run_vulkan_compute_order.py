@@ -16,13 +16,18 @@ def windows(path):
     return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
 
 
-def check_validation(log):
+def check_validation(log, offset=0, expect=()):
     # The layer can diagnose invalid image layout/synchronization and still
     # return VK_SUCCESS. Warnings are not errors; no layer is required.
+    missing = set(expect)
     with log.open(errors='replace') as stream:
+        stream.seek(offset)
         for line in stream:
+            missing.discard(line.rstrip())
             if line.startswith(('Validation Error:', '[at1-vulkan-validation] ERROR:')):
                 raise RuntimeError(f'{log}: {line.rstrip()}')
+    if missing:
+        raise RuntimeError(f'{log}: missing resource results {sorted(missing)}')
 
 
 def main():
@@ -45,47 +50,47 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     out = Path(os.environ.get('AGENT_OUT_DIR', work))
     out.mkdir(parents=True, exist_ok=True)
-    source = Path(__file__).with_name('vulkan_compute_order.cpp')
-    binary = work / ('vulkan-compute.exe' if args.sdk_root else 'vulkan-compute')
     if args.sdk_root:
         sys.path.insert(0, str(ROOT / 'tools'))
         from build_vulkan import build, shared_cache_dir, WINDOWS_TARGET
         cxx = args.sdk_root / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
         cache = shared_cache_dir(args.sdk_root / 'at1-vulkan-target')
         library = build(target=WINDOWS_TARGET, target_dir=cache, linker=cxx)
-        command = [str(cxx), '-O3', '-std=c++20', '-I', windows(HEADERS),
-                   '-static-libgcc', '-static-libstdc++', windows(source), windows(library),
-                   '-lws2_32', '-luserenv', '-lntdll', '-ldbghelp', '-lsynchronization',
-                   '-lbcrypt', '-ladvapi32', '-luser32', '-lshell32', '-lole32',
-                   '-o', windows(binary)]
+        compiler = [str(cxx), '-O3', '-std=c++20', '-I', windows(HEADERS),
+                    '-static-libgcc', '-static-libstdc++']
+        link = [windows(library), '-lws2_32', '-luserenv', '-lntdll', '-ldbghelp', '-lsynchronization',
+                '-lbcrypt', '-ladvapi32', '-luser32', '-lshell32', '-lole32']
     else:
         library = library_path()
-        command = [os.environ.get('CXX', 'g++'), '-O2', '-std=c++20', '-I', str(HEADERS),
-                   str(source), str(library), '-Wl,-rpath,' + str(library.parent),
-                   '-pthread', '-o', str(binary)]
-    subprocess.run(command, check=True)
-    resource_source = source.with_name('vulkan_resource_order.cpp')
-    resource_binary = binary.with_name('vulkan-resource-order' + binary.suffix)
-    path = windows if args.sdk_root else str
-    resource_command = [path(resource_source) if arg == path(source)
-                        else path(resource_binary) if arg == path(binary) else arg
-                        for arg in command]
-    if args.surface_x11:
-        resource_command.extend(('-DAT1_TEST_XLIB=1', '-lX11'))
-    subprocess.run(resource_command, check=True)
+        compiler = [os.environ.get('CXX', 'g++'), '-O2', '-std=c++20', '-I', str(HEADERS)]
+        link = [str(library), '-Wl,-rpath,' + str(library.parent), '-pthread']
+
+    def compile_probe(source, name, *extra):
+        path = windows if args.sdk_root else str
+        target = work / (name + '.exe' if args.sdk_root else name)
+        subprocess.run([*compiler, path(Path(__file__).with_name(source)), *link, '-o', path(target), *extra],
+                       check=True)
+        return target
+
+    binary = compile_probe('vulkan_compute_order.cpp', 'vulkan-compute')
+    x11 = ('-DAT1_TEST_XLIB=1', '-lX11') if args.surface_x11 else ()
+    resource_binary = compile_probe('vulkan_resource_order.cpp', 'vulkan-resource-order', *x11)
     resource_log = out / f'{args.backend}-resources.log'
     argv = [str(resource_binary), args.backend]
+    expect = ['PASS Vulkan renderer resource semantics']
     if args.surface_x11:
         argv.append('surface-x11')
+        expect.append('PASS X11 swapchain discard, direct reacquisition, reconfiguration and present')
     try:
         with resource_log.open('w') as log:
             for round_index in range(args.resource_rounds):
                 print(f'Resource round {round_index + 1}/{args.resource_rounds}', file=log, flush=True)
+                offset = log.tell()
                 subprocess.run(argv, cwd=work, stdout=log, stderr=log, check=True, timeout=60)
+                check_validation(resource_log, offset, expect)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         print(resource_log.read_text(errors='replace'), file=sys.stderr)
         raise
-    check_validation(resource_log)
     samples = {}
     for case in ('dependent', 'grouped', 'debug'):
         times = {phase: [] for phase in ('record', 'finish', 'submit', 'total')}
@@ -100,8 +105,12 @@ def main():
             rows = (out / f'{label}.csv').read_text().splitlines()
             if len(rows) != 120:
                 raise RuntimeError(f'{label}: expected 120 checked readbacks')
-            for row in rows[20:]:
-                _, record, finish, submit = map(int, row.split(','))
+            for trial, row in enumerate(rows):
+                index, record, finish, submit = map(int, row.split(','))
+                if index != trial or min(record, finish, submit) < 0:
+                    raise RuntimeError(f'{label}: invalid readback at trial {trial}: {row}')
+                if trial < 20:
+                    continue
                 for phase, value in zip(times, (record, finish, submit, record + finish + submit)):
                     times[phase].append(value / 1e6)
         samples[case] = {

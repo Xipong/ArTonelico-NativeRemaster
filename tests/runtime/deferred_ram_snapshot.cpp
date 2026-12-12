@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "ps2/memory.hpp"
 #include <array>
 #include <cassert>
@@ -24,17 +25,14 @@ struct Bytes final : ps2::DeviceRamBytes {
 // A thread that drained its own writes may still have allocated RAM bookkeeping.
 // Once another EE thread owns a publication, even disjoint guest accesses on
 // the former owner must fail before reading or overwriting the backing array.
-static void check_owner_handoff(bool callback) {
+static void check_owner_handoff() {
     using namespace ps2;
     constexpr auto address=kRamSize-1;
     std::latch published{1},checked{1};
     std::thread owner([&] {
-        if(callback)defer_ram_write(address,1,[](auto *dst){*dst='G';});
-        else {
-            auto pixel=std::make_shared<Bytes>("G");
-            pixel->ready=true;
-            publish_device_ram(address,1,pixel);
-        }
+        auto pixel=std::make_shared<Bytes>("G");
+        pixel->ready=true;
+        publish_device_ram(address,1,pixel);
         published.count_down();
         checked.wait();
         // The last byte of this unaligned word is device-owned.
@@ -74,29 +72,28 @@ static void check_writes_between_captures() {
     assert(ram_uncontended_span(middle-1,4).size()==1);
     assert(ld32(middle)==0x41424752u);
 
-    // A cached gap concerns only device projections. FIFO callbacks in the
-    // same gap still complete in original order on a real guest access.
+    // Publishing in a cached gap invalidates it.
     assert(ld8(middle)=='R');
     bool complete=false;
-    defer_ram_write(middle,1,[&](auto *out){*out='C';complete=true;});
+    publish_ram_probe(middle,1,[&](auto *out){*out='C';complete=true;});
     assert(ld8(middle+1)=='G' && !complete);
     assert(ld8(middle)=='C' && complete);
     ram_observe_all();
     assert(ld8(left)=='R' && ld8(right)=='P');
 }
 
-// The access cache is a proof about both ownership mechanisms, including
+// The access cache must preserve independent device intervals, including
 // two alternating gaps and accesses that start outside but cross a boundary.
 static void check_combined_owner_gaps() {
     using namespace ps2;
     constexpr unsigned base=0x40000;
     fill_ram(base,0,256);
     std::vector<unsigned> order;
-    defer_ram_write(base,1,[&](auto *out){*out='L';order.push_back(1);});
+    publish_ram_probe(base,1,[&](auto *out){*out='L';order.push_back(1);});
     auto pixel=std::make_shared<Bytes>("P");
     pixel->ready=true;
     publish_device_ram(base+64,1,pixel);
-    defer_ram_write(base+192,1,[&](auto *out){*out='R';order.push_back(2);});
+    publish_ram_probe(base+192,1,[&](auto *out){*out='R';order.push_back(2);});
     for(unsigned i=0;i<32;++i) {
         assert(ld32(base+32)==0 && ld32(base+96)==0);
     }
@@ -104,10 +101,10 @@ static void check_combined_owner_gaps() {
     assert(load<std::uint16_t>(g_ram+base+63)==('P'<<8));
     assert(order.empty());
     assert(ld8(base+32)==0 && ld8(base+96)==0);
-    // A later callback inside a proven gap must retire its ordered prefix.
-    defer_ram_write(base+32,1,[&](auto *out){*out='C';order.push_back(3);});
+    // A new projection in a cached gap leaves disjoint intervals alone.
+    publish_ram_probe(base+32,1,[&](auto *out){*out='C';order.push_back(3);});
     assert(ld8(base+96)==0 && order.empty());
-    assert(ld8(base+32)=='C' && (order==std::vector<unsigned>{1,2,3}));
+    assert(ld8(base+32)=='C' && (order==std::vector<unsigned>{3}));
     assert(ld8(base)=='L' && ld8(base+192)=='R');
 
     auto unreadable=std::make_shared<Bytes>("U");
@@ -117,7 +114,7 @@ static void check_combined_owner_gaps() {
     store_ram(base+52,std::uint8_t('Q'));
     move_ram(base+56,base+52,1);
     assert(ld8(base+56)=='Q' && !unreadable->readable());
-    // A fresh device publication must invalidate the old combined gap,
+    // A fresh device publication must invalidate the cached gap,
     // including an unaligned read whose first byte is still CPU-owned.
     publish_device_ram(base+48,1,pixel);
     assert(load<std::uint16_t>(g_ram+base+47)==('P'<<8));
@@ -154,21 +151,16 @@ int main() {
     using namespace ps2;
     constexpr unsigned base=0x2000;
     std::memset(g_ram+base,'_',32);
-    std::vector<unsigned> completions;
-    auto publish=[&](unsigned at,std::string_view text,unsigned id) {
+    const auto publish=[&](unsigned at,std::string_view text) {
         auto source=std::make_shared<Bytes>(text);
-        defer_ram_write(base+at,text.size(),[source,id,&completions](std::uint8_t *dst) {
-            std::memcpy(dst,source->contents.data(),source->contents.size());
-            completions.push_back(id);
-        },source);
+        publish_device_ram(base+at,text.size(),source);
         return source;
     };
-    auto left=publish(10,"abcde",1);
-    auto right=publish(13,"XYZ",2);
-    defer_ram_write(base+28,1,[&](std::uint8_t *dst){*dst='!';completions.push_back(3);});
+    auto left=publish(10,"abcde");
+    auto right=publish(13,"XYZ");
     assert(!snapshot_deferred_ram_region(base+19,2));
     auto image=snapshot_deferred_ram_region(base+11,7);
-    assert(image && !image->ready() && completions.empty());
+    assert(image && !image->ready());
     bool rejected=false;
     std::thread other([&] {
         try { (void)snapshot_deferred_ram_region(base,1); }
@@ -179,12 +171,14 @@ int main() {
     left->ready=true;
     assert(!image->ready());
     right->ready=true;
-    assert(image->ready() && completions.empty());
+    assert(image->ready());
     // Mutating a byte outside the overlapping writes changes only live RAM.
     store_ram(base+17,std::uint8_t{'*'});
-    assert(completions.empty());
+    assert(g_ram[base+11]=='_');
     store_ram(base+14,std::uint8_t{'?'});
-    assert((completions==std::vector<unsigned>{1,2}));
+    // Discard the live references. The recorder still owns the original slices.
+    assert(ld8(base+14)=='?' && ld8(base+13)=='X' && ld8(base+15)=='Z');
+    assert(ld8(base+11)=='b');
     std::weak_ptr<Bytes> held=right;
     left.reset();right.reset();
     assert(!held.expired());
@@ -194,20 +188,12 @@ int main() {
         assert(image->ready() && image->resolve().data()==bytes.data());
     });
     recorder.join();
-    assert(held.expired() && (completions==std::vector<unsigned>{1,2}));
-    // One legacy observer in the requested region joins the exact FIFO
-    // prefix. A subsequent unrelated write stays pending.
-    auto projected=publish(27,"123",4);
-    defer_ram_write(base,1,[&](std::uint8_t *){completions.push_back(5);});
-    assert(!snapshot_deferred_ram_region(base+28,1));
-    assert(g_ram[base+28]=='2' && (completions==std::vector<unsigned>{1,2,3,4}));
-    ram_observe_all();
-    assert(completions.back()==5);
+    assert(held.expired());
     // A saturated writer revising a single byte cannot make this one-byte
     // observation retain an unbounded chain of older device versions.
     std::vector<std::weak_ptr<Bytes>> old;
-    for(unsigned i=0;i!=256;++i)old.emplace_back(publish(3,"x",6));
-    auto latest=publish(3,"z",7);
+    for(unsigned i=0;i!=256;++i)old.emplace_back(publish(3,"x"));
+    auto latest=publish(3,"z");
     latest->ready=true;
     auto byte=snapshot_deferred_ram_region(base+3,1);
     assert(byte && byte->ready());
@@ -373,8 +359,7 @@ int main() {
     }
     ram_observe_all();
     assert(std::ranges::equal(std::span(g_ram+base,expected.size()),expected));
-    check_owner_handoff(false);
-    check_owner_handoff(true);
+    check_owner_handoff();
     check_writes_between_captures();
     check_combined_owner_gaps();
 }

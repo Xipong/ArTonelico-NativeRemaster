@@ -1,4 +1,5 @@
 // The optional Python driver extracts authenticated retail bodies privately.
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_scene_camera.hpp"
 #include <algorithm>
@@ -196,7 +197,7 @@ void battle_camera() {
 void publication_lifetime() {
     auto value=produce(17);
     bool padding_observed=false;
-    defer_ram_write(context+208,1,[&](std::uint8_t *bytes){*bytes=0x81;padding_observed=true;});
+    publish_ram_probe(context+208,1,[&](std::uint8_t *bytes){*bytes=0x81;padding_observed=true;});
     field_camera::publish(value.cpu,context,source,world);
     check(field_camera::find(context) && !padding_observed,
           "camera accessed unrelated bytes in the larger context");
@@ -209,7 +210,7 @@ void publication_lifetime() {
           "picker's world matrix differs from the original draw producer");
     auto world_clip=value.world_to_screen;world_clip[3][0]+=1;
     bool projection_observed=false;
-    defer_ram_write(context+960,sizeof world_clip,[&](std::uint8_t *bytes){
+    publish_ram_probe(context+960,sizeof world_clip,[&](std::uint8_t *bytes){
         std::memcpy(bytes,world_clip.data(),sizeof world_clip);
         projection_observed=true;
     });

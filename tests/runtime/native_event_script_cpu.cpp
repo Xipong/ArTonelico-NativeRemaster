@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
 #include "ps2/disc.hpp"
@@ -91,7 +92,7 @@ void compare_event(const std::filesystem::path &root, unsigned id) {
     query.r[31].w[0] = return_pc;
     unsigned captured=0;
     constexpr auto unrelated=kRamSize-32;
-    defer_ram_write(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++captured;});
+    publish_ram_probe(unrelated,1,[&](std::uint8_t *out) {*out=0x5a;++captured;});
     at1_event::size(query);
     check(captured==0,"event catalog observed an unrelated framebuffer while reading opcode widths");
     check(ld8(unrelated)==0x5a && captured==1,"event read lost an unrelated deferred write");

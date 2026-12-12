@@ -1,4 +1,4 @@
-// Public save_state/load_state + production native-module dispatch. No game data.
+// Public save_state/load_state + production ELF dispatch. No game data.
 #include "ps2/generated.hpp"
 #include "at1_native_resources.hpp"
 #include "ps2/system.hpp"
@@ -11,7 +11,12 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
-namespace ps2::quick { void save(); void load(); void finish(); }
+namespace ps2::quick {
+void save();
+void load();
+void finish();
+std::vector<std::uint8_t> make_png(const std::uint32_t *, std::uint32_t, std::uint32_t);
+}
 namespace fixture {
 extern bool fail_snapshot;
 extern bool text_cold_boot;
@@ -29,35 +34,33 @@ void Session::state(ps2::state::Stream& s,bool){
 namespace {
 int failed=0;
 void check(bool ok,const char* why) { if(!ok){++failed;std::printf("FAIL %s\n",why);} }
-void before(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::set32(c.r[2],1);c.pc=c.r[31].w[0];}
-void after(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::set32(c.r[2],2);c.pc=c.r[31].w[0];}
-// Each guest module calls the next syscall and appends its own data digit
-// after returning. Reading with a callee's relocation base changes the result.
-void append_module_digit(ps2::Cpu &c, unsigned, unsigned) {
-    const auto next = ps2::ld32(c.base + 4);
+void read_data(ps2::Cpu &c, unsigned, unsigned) {
+    ps2::set32(c.r[2], ps2::ld32(c.pc+508));
+    c.pc=c.r[31].w[0];
+}
+
+void append_digit(ps2::Cpu &c, unsigned, unsigned) {
+    const auto at = c.pc;
+    const auto next = ps2::ld32(at + 4);
     ps2::set32(c.r[2], 0);
     if (next) {
         ps2::set32(c.r[3], next);
         ps2::syscall(c, c.pc);
     }
-    ps2::set32(c.r[2], 10 * c.r[2].w[0] + ps2::ld32(c.base + 8));
+    ps2::set32(c.r[2], 10 * c.r[2].w[0] + ps2::ld32(at + 8));
     c.pc = c.r[31].w[0];
 }
 
 void check_nested_guest_calls(ps2::Cpu &c) {
-    static constexpr std::uint16_t entries[]{1};
-    static constexpr ps2::UnitInfo unit{0, 4, append_module_digit, entries};
-    static constexpr std::array modules{
-        ps2::ModuleInfo{"A", 0x1100000, 4, nullptr, 0, &unit, 1},
-        ps2::ModuleInfo{"B", 0x1101000, 4, nullptr, 0, &unit, 1},
-        ps2::ModuleInfo{"C", 0x1102000, 4, nullptr, 0, &unit, 1},
-    };
-    ps2::register_modules(modules.data(), modules.size());
-    constexpr unsigned first_call = 0xd0;
-    for (unsigned i = 0; i < modules.size(); ++i) {
-        const auto base = modules[i].fixed_base;
-        ps2::st32(base + 4, i + 1 < modules.size() ? first_call + i + 1 : 0);
-        ps2::st32(base + 8, i + 1);
+    static constexpr std::uint16_t entries[4]{1};
+    constexpr unsigned base0=0x1100000, first_call=0xd0;
+    static constexpr ps2::UnitInfo units[]={{base0,16,append_digit,entries},{base0+16,16,append_digit,entries},
+                                 {base0+32,16,append_digit,entries}};
+    ps2::register_units(units, std::size(units));
+    for (unsigned i = 0; i < std::size(units); ++i) {
+        const auto base = units[i].base;
+        ps2::st32(base + 4, i+1<std::size(units) ? first_call+i+1 : 0);
+        ps2::st32(base + 8, i+1);
         ps2::set32(c.r[3], 0x74);  // SetSyscall
         ps2::set32(c.r[4], first_call + i);
         ps2::set32(c.r[5], base);
@@ -86,17 +89,19 @@ void check_input_reset() {
 }
 int main(int argc,char** argv) {
     if(argc!=2)return 2;
+    // The first stored DEFLATE block ends inside a pixel on the second row.
+    const std::vector<std::uint32_t> pixels(16000 * 2, 0x7f332211u);
+    const auto png = ps2::quick::make_png(pixels.data(), 16000, 2);
+    std::ofstream(std::string(argv[1]) + ".png", std::ios::binary)
+        .write(reinterpret_cast<const char *>(png.data()), png.size());
     ps2::hip_scene::reset_source(true); // the synthetic fixture starts with cold, zeroed source memory
     constexpr std::uint32_t base=0x1000000;
-    // 126 NOPs then jr ra / addiu v0: only the last (delay-slot) word differs.
-    // Spot checks of unchanged early words must not be mistaken for a rematch.
-    std::uint32_t a[128]{},b[128]{},ca[256]{},cb[256]{};
-    a[126]=b[126]=0x03e00008;a[127]=0x24020001;b[127]=0x24020002;
-    for(unsigned i=0;i<128;++i){ca[2*i]=cb[2*i]=4*i;ca[2*i+1]=a[i];cb[2*i+1]=b[i];}
+    // A single compiled entry reads the last data word of each restored image.
+    std::uint32_t a[128]{}, b[128]{};
+    a[127]=1;b[127]=2;
     const std::uint16_t entries[128]={1};
-    const ps2::UnitInfo units[]={{0,sizeof a,before,entries},{0,sizeof b,after,entries}};
-    const ps2::ModuleInfo modules[]={{"before",base,sizeof a,ca,128,&units[0],1},{"after",base,sizeof b,cb,128,&units[1],1}};
-    const ps2::UnitInfo empty{};ps2::register_units(&empty,0);ps2::register_modules(modules,2);
+    const ps2::UnitInfo unit{base,sizeof a,read_data,entries};
+    ps2::register_units(&unit,1);
     auto& c=ps2::g_cpu;
     auto run=[&](){c.pc=base;c.r[31].w[0]=0x100000;ps2::dispatch(c,0,0);return c.r[2].w[0];};
     auto flush=[&](){c.r[3].w[0]=0x64;c.r[4].w[0]=2;ps2::syscall(c,0x100000);};
@@ -106,26 +111,26 @@ int main(int argc,char** argv) {
     check(ps2::native_input_frame().down[0]==at1::input::bit(at1::input::Action::confirm),"save preserves native held input");
     std::memcpy(ps2::g_ram+base,b,sizeof b);
     check(ps2::save_state(argv[1]),"public save B");const auto state_b=read(argv[1]);
-    check(run()==1,"save does not invalidate cached execution");
-    flush();check(run()==2,"future execution cached native image B");
+    check(run()==2,"save preserves the current data image");
+    flush();check(run()==2,"cache syscall leaves image B readable");
     check(ps2::load_state(state_a.data(),state_a.size()),"public hot load A");
     check_input_reset();
-    check(run()==1,"load rematches A despite identical entry word");
+    check(run()==1,"load exposes restored data A to the same entry");
     queue_input();check(ps2::load_state(state_b.data(),state_b.size()),"public hot load B");
     check_input_reset();
-    check(run()==2,"reverse hot load rematches B without recompilation");
+    check(run()==2,"reverse hot load restores data B");
     auto invalid=state_a;invalid[0]^=1;
     std::memcpy(ps2::g_ram+base,a,sizeof a);
     queue_input();check(!ps2::load_state(invalid.data(),invalid.size()),"bad magic rejected before RAM mutation");
     check(ps2::native_input_frame().down[0]==at1::input::bit(at1::input::Action::confirm),
           "early refused load preserves the current input timeline");
     ps2::reset_native_input();
-    check(run()==2,"preflight rejection leaves cached image untouched");
+    check(run()==1,"preflight rejection leaves live RAM untouched");
     std::memcpy(ps2::g_ram+base,b,sizeof b);flush();check(run()==2,"cache B before partial read");
     auto partial=state_a;partial.erase(partial.end()-12,partial.end()-8);
     queue_input();check(!ps2::load_state(partial.data(),partial.size()),"valid envelope with damaged payload fails after RAM read");
     check_input_reset();
-    check(run()==1,"partial-read failure cannot retain future-image cache");
+    check(run()==1,"direct partial read reached the RAM block before failure");
     auto trailing = state_a;
     trailing.insert(trailing.end(), state_a.end() - 8, state_a.end());
     check(!ps2::load_state(trailing.data(), trailing.size()), "refuse a checkpoint with bytes after its end section");
@@ -183,7 +188,7 @@ int main(int argc,char** argv) {
     ps2::quick::load();
     expect_quick(2, "F8 reports successful load", ps2::QuickKey::load, "Игра загружена (F8)");
     check_input_reset();
-    check(run() == 2, "F8 restores executable image B");
+    check(run() == 2, "F8 restores data B");
     check(fixture::input_timeline_audio_resets == audio_resets + 1 &&
           fixture::archive_audio_resets == archive_audio_resets + 1,
           "F8 retires queued host PCM and archive audio sources");
@@ -241,18 +246,17 @@ int main(int argc,char** argv) {
     check(ps2::deferred_ram::pending.load(),"surviving capture remains device-owned after ELF load");
     delayed->ready=true;
     check(ps2::ld16(boundary)==0x4342,"partial ELF overlay kept original capture offsets");
-    check(run()==2,"warm ELF load rematches new native image B");
-    // EI dispatches a registered native module handler while another module
-    // is interrupted; its host relocation base must survive the public route.
+    check(run()==2,"warm ELF load replaces data without changing native code");
+    // EI dispatch must restore the interrupted CPU context.
     c.cop0[12]=1;
     c.r[3].w[0]=0x12;c.r[4].w[0]=1;c.r[5].w[0]=base;
     c.r[6].w[0]=0;c.r[7].w[0]=0;ps2::syscall(c,0x100000);
     ps2::hw::dmac_set_mask(1,true);ps2::hw::dmac_raise(1);
-    c.pc=0x120004;c.base=0x1800000;c.r[2].d[0]=0x12345678;
+    c.pc=0x120004;c.r[2].d[0]=0x12345678;
     ps2::set_interrupts(c,true);
     check(!ps2::hw::dmac_pending(),"EI dispatches the registered native handler");
-    check(c.base==0x1800000 && c.pc==0x120004 && c.r[2].d[0]==0x12345678,
-          "nested native handler restores interrupted module base and caller state");
+    check(c.pc==0x120004 && c.r[2].d[0]==0x12345678,
+          "nested native handler restores interrupted caller state");
     ps2::quick_request(ps2::QuickKey::save);
     expect_quick(0, "F5 acknowledges a pending save", ps2::QuickKey::save);
     ps2::quick::save();
@@ -261,5 +265,5 @@ int main(int argc,char** argv) {
     ps2::quick_request(ps2::QuickKey::report);
     expect_quick(0, "F9 progress remains out of the picture", ps2::QuickKey::report);
     check_nested_guest_calls(c);
-    std::remove(argv[1]);std::printf("hot-load cache: %d failed\n",failed);return failed?1:0;
+    std::remove(argv[1]);std::printf("hot-load: %d failed\n",failed);return failed?1:0;
 }

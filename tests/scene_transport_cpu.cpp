@@ -99,7 +99,7 @@ void bus_order() {
 
 void held_boundaries() {
     auto &render = bus::render();
-    for (const auto boundary : {bus::kReset, bus::kSoftReset, bus::kVblank, bus::kState, bus::kFlush, bus::kPresent}) {
+    for (const auto boundary : {bus::kReset, bus::kSoftReset, bus::kVblank, bus::kState, bus::kProfileBoundary, bus::kPresent}) {
         // The producer can reuse its source as soon as the marker is posted.
         std::uint8_t owned[16];
         std::memset(owned, 0x7d, sizeof owned);

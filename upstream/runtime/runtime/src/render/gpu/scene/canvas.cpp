@@ -98,7 +98,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     if (next->texture) {
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=next->texture;
-        next->capture=make_group(ctx.device,g_gpu.canvas_capture_layout,entries);
+        next->capture=make_group(ctx.device,g_gpu.scene_canvas_layout,entries);
     }
     if (!next->capture) throw std::runtime_error("cannot allocate native canvas storage");
     *available={next,false};

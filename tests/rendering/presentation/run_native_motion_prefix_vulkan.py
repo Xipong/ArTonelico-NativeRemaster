@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from native_renderer_build import build_painter
+from vulkan_fixture import linux_run_env
 
 
 FRAME_KEY = ('route', 'source', 'next', 'serial')
@@ -214,7 +215,7 @@ def main():
     flags = ['-O2' if args.optimize else '-O0', '-UNDEBUG']
     if args.pc_material_only:
         flags.append('-DAT1_NATIVE_PC_ONLY')
-    wraps = ('at1VkDeviceRelease', 'at1VkDeviceCreateTexture', 'at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
+    wraps = ('at1VkDeviceRelease', 'at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
              'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple',
              'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
              'at1VkEncoderDispatch', 'at1VkRenderPassDraw', 'at1VkRenderPassDrawWithState',
@@ -231,10 +232,7 @@ def main():
     if args.build_only:
         print(binary, flush=True)
         return
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'))
-    if not args.hardware:
-        env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
+    env = linux_run_env(obj, obj / 'cache', drop_prefixes=('PS2_', 'AT1_'), software=not args.hardware)
     if os.environ.get('AT1_VK_VALIDATION') == '1':
         env['AT1_VK_VALIDATION'] = '1'
     if 'AT1_VK_PIXEL_INTERLOCK' in os.environ:

@@ -3,7 +3,6 @@ from pathlib import Path
 import hashlib
 import os
 import sys
-from native_renderer_sources import painter_boundary, scene_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / 'upstream/runtime/runtime'
@@ -32,9 +31,3 @@ def sha(path):
 
 def winpath(path):
     return _winpath(path).replace('\\', '/')
-
-
-def painter_sources(obj):
-    sources = [painter_boundary(ROOT, obj), *scene_sources(ROOT), G / 'at1_hd_textures.cpp']
-    sources += [R.parent/'engine'/name for name in ('visual_scene.cpp',)]
-    return sources

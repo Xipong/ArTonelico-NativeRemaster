@@ -1123,7 +1123,7 @@ public:
         return pass_ && !ordered_targets_ && pass_encoder_==encoder && views_==views;
     }
     At1VkRenderPass open_effects(At1VkEncoder encoder,At1VkTexture color,At1VkTexture exact,
-                                 At1VkTexture depth,bool writes_exact) {
+                                 At1VkTexture depth) {
         if (!flush_pending() || !begin(encoder,{.color=color,.exact=exact,.depth=depth})) return nullptr;
         if (draw_audit_) draw_audit_->frontier(world_split_order);
         if (!contains_effects_) {
@@ -1131,7 +1131,6 @@ public:
             mixed_passes+=contains_world_;
         }
         color_snapshot_.invalidate();
-        if (writes_exact) exact_snapshot_.invalidate();
         // Painter supplies its own command state. Reassert World bindings
         // and dynamic state at the next resident draw.
         commands_.reset(pass_);
@@ -1275,6 +1274,16 @@ public:
         }
         return true;
     }
+    // Step both native and feedback draws in authored primitive order.
+    // The material's coverage policy selects a mesh or one primitive per step.
+    bool record_ranges(At1VkEncoder encoder,const WorldAttachments &target,WorldPaint &paint,
+                       unsigned vertices,unsigned instances) {
+        const auto first=paint.first;
+        for (paint.instance=0;paint.instance<instances;++paint.instance)
+            for (paint.first=first;paint.first<first+vertices;paint.first+=paint.count)
+                if (!record(encoder,target,paint)) return false;
+        return true;
+    }
 };
 
 // Freeze the source's native raster contract once. Interpolated cameras and
@@ -1285,35 +1294,33 @@ public:
 struct WorldPreparedNative {
     WorldPaint paint;
     pc_material::Material material;
-    SceneBindingKey key;
-    At1VkDescriptorSet source_group{},sample_group{};
+    At1VkDescriptorSet sample_group{};
     At1VkBuffer sample_pose_page{};
-    unsigned vertices{},instances{};
+    unsigned vertices{};
     bool ready{};
 
     WorldPreparedNative()=default;
     WorldPreparedNative(const WorldPreparedNative &)=delete;
     ~WorldPreparedNative() { reset(); }
     void reset() {
-        if (source_group) at1VkDescriptorSetRelease(std::exchange(source_group,nullptr));
+        if (paint.material) at1VkDescriptorSetRelease(std::exchange(paint.material,nullptr));
         if (sample_group) at1VkDescriptorSetRelease(std::exchange(sample_group,nullptr));
         for (auto &pipeline:paint.pipelines)
             if (pipeline) at1VkRenderPipelineRelease(std::exchange(pipeline,nullptr));
         sample_pose_page=nullptr;ready=false;
     }
     void prepare(const WorldPaint &source,const pc_material::Material &contract,
-                 const SceneBindingKey &binding,unsigned vertex_count,unsigned instance_count) {
+                 const SceneBindingKey &binding,unsigned vertex_count) {
         reset();
-        paint=source;material=contract;key=binding;
-        vertices=vertex_count;instances=instance_count;
-        source_group=source.material;
-        at1VkDescriptorSetAddRef(source_group);
+        paint=source;
+        paint.indirect_key=binding;
+        material=contract;
+        vertices=vertex_count;
+        at1VkDescriptorSetAddRef(paint.material);
         for (const auto pipeline:paint.pipelines) if(pipeline) at1VkRenderPipelineAddRef(pipeline);
         ready=true;
     }
 };
-
-void reset_world_preparation(WorldInstance &node);
 
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

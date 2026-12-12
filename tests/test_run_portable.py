@@ -313,7 +313,7 @@ def prepared_aot(tmp_path, monkeypatch):
     (project / 'tools').mkdir()
     (project / 'native').mkdir()
     source = recomp / 'main.cpp'
-    for name in ('main', 'r5900', 'elf', 'analysis', 'codegen', 'eerecomp_gen'):
+    for name in ('main', 'r5900', 'elf', 'analysis', 'codegen'):
         (recomp / (name + '.cpp')).write_text('#include "bridge.hpp"\nint '+name+'_value = VALUE;\n')
     (recomp / 'bridge.hpp').write_text('#include "used.hpp"\n#if __has_include("optional.hpp")\n#include "optional.hpp"\n#endif\n')
     header = include / 'used.hpp'
@@ -329,7 +329,7 @@ def prepared_aot(tmp_path, monkeypatch):
     monkeypatch.setattr(run_portable, 'RUNTIME', runtime)
     _, bound = run_portable.aot_source_files(compiler)
     assert set(bound) == {*(recomp / (name + '.cpp') for name in
-                           ('main', 'r5900', 'elf', 'analysis', 'codegen', 'eerecomp_gen')),
+                           ('main', 'r5900', 'elf', 'analysis', 'codegen')),
                           recomp / 'bridge.hpp', header}
     directory = tmp_path / 'aot'
     generated = directory / 'generated-raw'

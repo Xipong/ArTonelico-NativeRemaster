@@ -20,9 +20,6 @@
 
 namespace ps2::iop {
 
-// libs.cpp: a guest size that reaches past the end of memory is said there (rate-limited).
-void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-
 namespace kernel {
 
 namespace {
@@ -225,13 +222,13 @@ void install_cdvd() {
         complete_iop_disc_read(j);
         finish_read();
     });
-    def("cdvdman", 4, "sceCdInit", [](Cpu &c) { c.r[2] = 1; });
-    def("cdvdman", 5, "sceCdStandby", [](Cpu &c) { c.r[2] = 1; });
+    def("cdvdman", 4, "sceCdInit", fixed_result<1>);
+    def("cdvdman", 5, "sceCdStandby", fixed_result<1>);
     def("cdvdman", 6, "sceCdRead", [](Cpu &c) {
         if (g_trace_hle) std::fprintf(stderr, "[cdvd] read lsn %u count %u to 0x%08X\n", arg(c, 0), arg(c, 1), arg(c, 2));
         c.r[2] = start_read(arg(c, 0), arg(c, 1), arg(c, 2)) ? 1u : 0u;
     });
-    def("cdvdman", 7, "sceCdSeek", [](Cpu &c) { c.r[2] = 1; });
+    def("cdvdman", 7, "sceCdSeek", fixed_result<1>);
     def("cdvdman", 8, "sceCdGetError", [](Cpu &c) { c.r[2] = g_cd.error; });
     def("cdvdman", 10, "sceCdSearchFile", [](Cpu &c) {
         const std::string name = ram_string(arg(c, 1), 256);
@@ -251,10 +248,10 @@ void install_cdvd() {
         g_cd.sync_waiters.push_back(current()->id);
         block(c, kWaitHle, 0);
     });
-    def("cdvdman", 12, "sceCdGetDiskType", [](Cpu &c) { c.r[2] = 0x14; });
-    def("cdvdman", 13, "sceCdDiskReady", [](Cpu &c) { c.r[2] = 2; });
+    def("cdvdman", 12, "sceCdGetDiskType", fixed_result<0x14>);
+    def("cdvdman", 13, "sceCdDiskReady", fixed_result<2>);
     def("cdvdman", 14, "sceCdTrayReq", [](Cpu &c) { if (arg(c, 1)) write32(arg(c, 1), 0); c.r[2] = 1; });
-    def("cdvdman", 15, "sceCdStop", [](Cpu &c) { c.r[2] = 1; });
+    def("cdvdman", 15, "sceCdStop", fixed_result<1>);
     def("cdvdman", 22, "sceCdRI", [](Cpu &c) {
         for (std::uint32_t i = 0; i < 8; ++i) write8(arg(c, 0) + i, 0);
         if (arg(c, 1)) write32(arg(c, 1), 0);
@@ -304,9 +301,9 @@ void install_cdvd() {
     });
     def("cdvdman", 28, "sceCdStatus", [](Cpu &c) { c.r[2] = g_cd.busy ? 0x06u : 0x0Au; });
     def("cdvdman", 37, "sceCdCallback", [](Cpu &c) { c.r[2] = g_cd.callback; g_cd.callback = arg(c, 0); });
-    def("cdvdman", 38, "sceCdPause", [](Cpu &c) { c.r[2] = 1; });
-    def("cdvdman", 39, "sceCdBreak", [](Cpu &c) { c.r[2] = 1; });
-    def("cdvdman", 61, "sceCdStStop", [](Cpu &c) { c.r[2] = 1; });
+    def("cdvdman", 38, "sceCdPause", fixed_result<1>);
+    def("cdvdman", 39, "sceCdBreak", fixed_result<1>);
+    def("cdvdman", 61, "sceCdStStop", fixed_result<1>);
 }
 
 bool cd_busy() { return g_cd.busy; }
@@ -333,8 +330,6 @@ void cdvd_state(ps2::state::Stream &s) {
     s.tag("cdvd");
     s.fields(g_cd.busy, g_cd.callback, g_cd.error);
     s.vec(g_cd.sync_waiters);
-    std::uint32_t unused_stream[5]{};  // reserved in version 61 retail checkpoints
-    s.pod(unused_stream);
 }
 
 }

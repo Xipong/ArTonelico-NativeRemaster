@@ -1059,7 +1059,7 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
     op.rgb24_surround=surround;
     op.rgb24_grid=grid;
     op.surface_layout.color=true;op.surface_layout.depth=false;
-    generation->motion.reset();generation->motion_refusal="native-rgb24-write";
+    generation->motion.reset();
     generation->published_scene.reset();generation->requires_visual_scene=false;
     generation->last_motion_op=0;generation->motion_clean_color={};
     generation->encounter_field=0;generation->portrait_paint={};

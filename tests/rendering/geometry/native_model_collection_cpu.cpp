@@ -1,5 +1,7 @@
 // Run the native owner through its guest callback boundaries, including a
 // checkpoint taken while a draw is suspended and a second collection is live.
+#include "../../fixtures/ram_probe.hpp"
+#include "state_checkpoint.hpp"
 #include "at1_scene_lists.hpp"
 #include <algorithm>
 #include <array>
@@ -315,7 +317,7 @@ void uniform_ordered_weights() {
     const auto project=[&](float direction) {
         const hip_scene::DepthRow row{bits(direction),0,0,0};
         section.project(std::make_shared<const hip_scene::OrderBuckets>(
-            hip_scene::OrderBounds{row,hip_scene::OrderBounds::Endpoints{bits(-20.f),bits(20.f)}}));
+            hip_scene::OrderBounds{row,{{bits(-20.f)},{bits(20.f)},{}}}));
     };
     section.freeze_vertices(true);project(1.f);
     auto first=section.vertex_window(0,9,false);
@@ -352,23 +354,36 @@ void uniform_ordered_weights() {
         edited.append_view(sign.vertex_window(0,9,false));
         require(!before.same_group(edited,0),"signed-zero weight edit reused a bit-distinct prefix");
     }
-    // One changed appearance weight invalidates the certificate. Its source
-    // must retain the real position/appearance ordering and normal dependency.
+    // A changed Q invalidates uniformity but stays in its authored slot
+    // unless the material also sorts appearance with position.
     hip_scene::OrderedSection mixed;
     mixed.vertices=*section.frozen->vertices;mixed.authored_order=*section.frozen->authored;
     mixed.triangles=section.frozen->triangles;mixed.vertices[4].q=.75f;
     mixed.freeze_vertices(true);
+    const auto camera=std::make_shared<const hip_scene::OrderBuckets>(
+        hip_scene::OrderBounds{{bits(1.f)},{{bits(-20.f)},{bits(20.f)},{}}});
+    mixed.project(camera);
     auto mixed_view=mixed.vertex_window(0,9,false);
     WorldNormalPrefixPlan changed,changed_oracle;
-    changed.append_view(mixed_view);changed.seal();
+    changed.append_view(mixed.weight_window(mixed_view,0,9,false));changed.seal();
+    const auto a=changed.resolve(0);
+    require(mixed.stable_weights() && !mixed.frozen_order->ready(),
+        "authored slot weights evaluated a camera order");
     changed_oracle.append(9,[&](unsigned i) {
         const auto vertex=mixed_view->vertex(i);
         return WorldNormalPrefixPlan::Weight{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
     });changed_oracle.seal();
     require(!before.same_group(changed,0),"a nonuniform weight edit reused the prior normal prefix");
-    const auto a=changed.resolve(0),b=changed_oracle.resolve(0);
+    const auto b=changed_oracle.resolve(0);
     require(a.size_bytes()==b.size_bytes() && !std::memcmp(a.data(),b.data(),a.size_bytes()),
         "nonuniform weights changed their authored recurrence");
+    mixed.ordered_appearance=true;
+    require(!mixed.stable_weights(),"sorted Q must follow its triangle");
+    mixed.ordered_appearance=false;
+    mixed.vertices=*section.frozen->vertices;mixed.authored_order=*section.frozen->authored;
+    mixed.triangles=section.frozen->triangles;mixed.vertices[4].normal[3]=-.25f;
+    mixed.freeze_vertices(true);mixed.project(camera);
+    require(!mixed.stable_weights(),"varying normal weights must follow their triangle");
 }
 
 void independent_uv_receipts() {
@@ -480,7 +495,7 @@ void lazy_shape_order() {
     const at1_model_collection::Bounds bounds{{bits(1.f),0,0,bits(1.f)},
         {bits(3.f),0,0,bits(1.f)},{bits(2.f),0,0,bits(1.f)}};
     const OrderBounds forward{{bits(1.f),0,0,0},bounds};
-    const OrderProjection reverse{{bits(-1.f),0,0,0},bits(-3.f),bits(-1.f)};
+    const OrderBounds reverse{{bits(-1.f),0,0,0},bounds};
     OrderedPart single;
     auto &face=single.sections.emplace_back();
     face.vertices.resize(4);
@@ -488,8 +503,7 @@ void lazy_shape_order() {
     face.triangles={{0,1,2}};
     face.freeze_vertices(true);
     single.resolve(std::make_shared<const OrderBuckets>(forward));
-    single.resolve(std::make_shared<const OrderBuckets>(
-        OrderBounds{reverse.row,OrderBounds::Endpoints{reverse.lower,reverse.upper}}));
+    single.resolve(std::make_shared<const OrderBuckets>(reverse));
     require(single.revision==1 && !face.depth && face.order_indices()==*face.frozen->authored,
             "camera change rebuilt a single fixed triangle and its tail");
     shape.update(forward);
@@ -569,17 +583,11 @@ void lazy_shape_order() {
 }
 
 void roundtrip() {
-    state::Writer writer;
-    at1_model_collection::source_state(writer);
-    state::Reader broken(writer.out.data(),writer.out.size()-1);
-    bool refused=false;
-    try { at1_model_collection::source_state(broken); }
-    catch(const std::runtime_error &) { refused=true; }
-    require(refused && at1_model_collection::registry.find(object(0)),
+    const geometry_fixture::Checkpoint writer(at1_model_collection::source_state);
+    require(writer.rejects_truncation() && at1_model_collection::registry.find(object(0)),
             "truncated checkpoint replaced the current model registry");
     at1_model_collection::reset();
-    state::Reader reader(writer.out.data(),writer.out.size());
-    at1_model_collection::source_state(reader);
+    writer.restore();
 }
 }
 
@@ -595,12 +603,9 @@ void check_ordered_positions() {
     section.triangles={{0,1,2},{3,4,5},{6,7,8}};
     section.authored_order={0,1,2,3,4,5,6,7,8,9}; // authentic un-sorted tail
     section.freeze_vertices(true);
-    hip_scene::OrderProjection projection{};
-    projection.row[0]=0x3f800000u;
-    projection.lower=bits(4095.f);
+    hip_scene::OrderBounds projection{{bits(-1.f)},{{},{bits(4095.f)},{}}};
     const auto select=[&] {
-        return section.project(std::make_shared<const hip_scene::OrderBuckets>(
-            hip_scene::OrderBounds{projection.row,hip_scene::OrderBounds::Endpoints{projection.lower,projection.upper}}));
+        return section.project(std::make_shared<const hip_scene::OrderBuckets>(projection));
     };
     require(select() &&
         section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
@@ -609,13 +614,11 @@ void check_ordered_positions() {
         "shared depth lost independent appearance slots");
     section.ordered_appearance=true;
     require(section.vertex(0).uv[0]==6.f,"ordered appearance lost its authored vertex");
-    projection.row[0]=0xbf800000u;
-    projection.upper=std::bit_cast<std::uint32_t>(-4.f);
-    projection.lower=bits(4091.f);
+    projection.row[0]=bits(1.f);
     select();
     require(section.order_indices()==std::vector<std::uint32_t>({3,4,5,0,1,2,6,7,8,9}),
         "new camera did not reproject exact source depths");
-    projection.lower=projection.upper;
+    projection.bounds={};
     require(select() &&
         section.order_indices()==std::vector<std::uint32_t>({6,7,8,3,4,5,0,1,2,9}),
         "new scale reused old buckets for a matching camera row");
@@ -687,18 +690,19 @@ int main() try {
     const auto initial=at1_model_transform::identity;
     std::memcpy(g_ram+transform,&initial,sizeof initial);
     bool unrelated_ready=false;
-    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+    publish_ram_probe(unrelated,4,[&](std::uint8_t *out) {
         unrelated_ready=true;
         const auto value=bits(9.f);
         std::memcpy(out,&value,sizeof value);
     });
     require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform+7)==initial &&
             !unrelated_ready,"reading an aligned model transform observed unrelated pixels");
-    defer_ram_write(transform+16,16,[](std::uint8_t *out) {std::memset(out,0,16);});
+    publish_ram_probe(transform+16,16,[](std::uint8_t *out) {std::memset(out,0,16);});
     auto changed=initial;
     changed[1]={};
     require(at1_model_transform::read_aligned<at1_model_transform::Matrix>(transform)==changed &&
-            unrelated_ready,"reading an aligned model transform skipped intersecting work");
+            !unrelated_ready,"reading an aligned model transform must consume just its own bytes");
+    require(ld32(unrelated)==bits(9.f) && unrelated_ready,"unrelated device bytes were lost");
     material_publication();
     callback_order();
     retained_uv_input_words();

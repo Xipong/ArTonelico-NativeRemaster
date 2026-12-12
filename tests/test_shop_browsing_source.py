@@ -13,7 +13,7 @@ def source_parts():
  for u,s in src.items():assert hashlib.sha256(s.encode()).hexdigest()==PINS[u],u
  bodies=''.join(old.wrap(f'original_{a:x}',old.part(src[u],a,b)) for u,a,b in SPECS)
  decl=''.join(f'void original_{a:x}(Cpu&,unsigned,unsigned);\n' for u,a,b in SPECS)
- prefix=(ROOT/'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+ prefix='#include "fixtures/ee_slice.hpp"\n'
  fixture=(ROOT/'tests/shop_browsing_source.cpp').read_text()
  return elf,prefix,decl,fixture,bodies
 

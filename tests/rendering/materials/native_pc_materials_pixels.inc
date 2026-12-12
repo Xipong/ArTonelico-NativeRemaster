@@ -965,6 +965,55 @@ void indirect_sections_pixels() {
 }
 
 
+// A depth comparison here is bitwise, including signed zero. Some probes
+// deliberately do not export R32. Keep that choice explicit at each call.
+bool same_d32(const Pixels &a,const Pixels &b) {
+    return std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
+}
+
+bool same_color_depth(const Pixels &a,const Pixels &b) {
+    return a.color==b.color && same_d32(a,b);
+}
+
+bool same_planes(const Pixels &a,const Pixels &b) {
+    return same_color_depth(a,b) && a.exact==b.exact;
+}
+
+struct PlaneSeed {
+    unsigned color,integer;
+    float depth;
+};
+
+template<class Sample>
+void seed_fixture_planes(Sample sample) {
+    std::vector<SceneSurfaceValue> values(1);
+    auto &seed=values.front();
+    seed.color_resource=fixture_color;
+    seed.depth_resource=fixture_depth;
+    seed.width=seed.logical_w=width;
+    seed.height=seed.logical_h=height;
+    seed.scale=1;
+    seed.color.reserve(width*height);
+    seed.integer.reserve(width*height);
+    seed.depth.reserve(width*height);
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const auto pixel=sample(x,y);
+        seed.color.push_back(pixel.color);
+        seed.integer.push_back(pixel.integer);
+        seed.depth.push_back(std::bit_cast<unsigned>(pixel.depth*depth_unit));
+    }
+    scene_restore_surface_values(std::move(values));
+}
+
+auto fixture_model(unsigned program,float limit=1000000.f) {
+    auto model=std::make_shared<scene_source::WorldModelState>();
+    model->program=program;
+    model->camera=model->normal=identity;
+    model->clip={0,0,0,limit};
+    model->color={1,1,1,1};
+    return model;
+}
+
 // A first observation may use device projection. Replay the same source in a
 // different recording to certify its prepared route, and compare both images
 // before the caller checks them against the independent general program.
@@ -972,8 +1021,7 @@ template<class Record>
 Pixels cold_and_repeated_world(Record record) {
     auto cold=record(false);
     const auto repeated=record(true);
-    need(cold.color==repeated.color && cold.exact==repeated.exact &&
-         std::ranges::equal(std::as_bytes(std::span(cold.depth)),std::as_bytes(std::span(repeated.depth))),
+    need(same_planes(cold,repeated),
          "cold and repeated World source preserve exact RGBA8/R32/D32");
     return cold;
 }
@@ -1017,25 +1065,16 @@ void stock_model_address_pixels(bool ordered=false) {
         item.state.ctx[0].clamp=mu|(mv<<2)|(std::uint64_t(ulo)<<4)|(std::uint64_t(uhi)<<14)|
             (std::uint64_t(vlo)<<24)|(std::uint64_t(vhi)<<34);
         const auto draw=[&](unsigned id) {
-            auto model=std::make_shared<scene_source::WorldModelState>();
-            model->program=id;model->camera=model->normal=identity;
-            model->clip={0,0,0,1000000};model->color={1,1,1,1};
-            item.source.program=std::move(model);
+            item.source.program=fixture_model(id);
             item.source.instance=0x5100+id;
             return cold_and_repeated_world([&](bool repeated) {
                 if(repeated)++item.source.frame;
                 if (fractional) {
                     initialize_fixture_target(item.state);
-                    SceneSurfaceValue seed;
-                    seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-                    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
-                    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+                    seed_fixture_planes([&](unsigned x,unsigned) {
                         const float prior=layer.z+(x<width/2 ? -.5f : .5f);
-                        seed.color.push_back(background);
-                        seed.integer.push_back(unsigned(prior));
-                        seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
-                    }
-                    scene_restore_surface_values({std::move(seed)});
+                        return PlaneSeed{background,unsigned(prior),prior};
+                    });
                     publish(layer);
                 }
                 const auto shared_before=paired_repeat_draws[1],prepared_before=prepared_vertex_draws[1];
@@ -1061,8 +1100,7 @@ void stock_model_address_pixels(bool ordered=false) {
             });
         };
         const auto reference=draw(8),actual=draw(6);
-        need(actual.color==reference.color && actual.exact==reference.exact &&
-             std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(reference.depth))),
+        need(same_planes(actual,reference),
              "stock triangle GS address modes retain exact RGBA8, R32 and D32");
         if (!layer.alpha_test) need(std::ranges::any_of(actual.color,[](auto color) { return color!=background; }),
                                    "stock triangle sampler rasterized the comparison geometry");
@@ -1073,10 +1111,6 @@ void stock_model_address_pixels(bool ordered=false) {
 
 void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
     if (!g_gpu.covered_field_module || !g_gpu.map_ordered_local) return;
-    const auto same=[](const Pixels &a,const Pixels &b) {
-        return a.color==b.color && a.exact==b.exact &&
-            std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
-    };
     initialize(PSMCT24,width,height,PSMZ16);
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x554e49464f52ull;
     constexpr std::array<std::uint8_t,8> indices{0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe};
@@ -1120,10 +1154,8 @@ void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
             }
             item.source.geometry=geometry;
             const auto draw=[&](unsigned program,bool paired=true) {
-                auto model=std::make_shared<scene_source::WorldModelState>();
-                model->program=program;model->camera=model->normal=identity;
-                model->clip={0,0,0,1000000};model->color={1,1,1,1};
-                item.source.program=std::move(model);item.source.instance+=1;
+                item.source.program=fixture_model(program);
+                ++item.source.instance;
                 return cold_and_repeated_world([&](bool repeated) {
                     if(repeated)++item.source.frame;
                     const auto roster=g_gpu.paired_roster_layout;
@@ -1147,12 +1179,12 @@ void uniform_repeat_feedback_pixels(unsigned log_width,unsigned log_height) {
                 });
             };
             const auto reference=draw(8),actual=draw(6);
-            need(same(actual,reference),"uniform repeat seams, finite large ST and fractional alpha preserve RGBA8/R32/D32");
+            need(same_planes(actual,reference),"uniform repeat seams, finite large ST and fractional alpha preserve RGBA8/R32/D32");
             if (uv_case==0) {
                 need(std::ranges::any_of(actual.exact,[](auto z){return z!=0;}) &&
                      std::ranges::any_of(actual.color,[](auto color){return color!=background;}),
                      "uniform repeat comparison paints color and accepted depth");
-                need(same(draw(6,false),reference),
+                need(same_planes(draw(6,false),reference),
                      "fallback ordered coverage and map repeat sampling retain all three planes");
             }
         }
@@ -1222,14 +1254,13 @@ void repeat_modulate_pixels(unsigned depth_format) {
                  !rigid_math::packed_position(projected,codes),
                  "integer Z boundary exercises device projection with nonunit source W");
         }
-        bool expect_fallback=false,ambiguous_color=false;
-        const auto draw=[&](unsigned id) {
-            auto m=std::make_shared<scene_source::WorldModelState>();
-            m->program=id;m->camera=m->normal=identity;m->clip={0,0,0,1000000};m->color={1,1,1,1};
+        enum class Projection { ordinary, device_only, ambiguous_gain };
+        const auto draw=[&](unsigned id,Projection projection=Projection::ordinary) {
+            auto m=fixture_model(id);
             if (id==7 || id==9 || id==10) {
                 m->camera[0][3]=0.00017f;m->camera[1][3]=-.00006f;
                 m->eye={.079f,-.127f,0,0};m->color={1.01f,.87f,.92f,1.25f};
-                if (ambiguous_color)m->color[0]=1.f+0x1p-23f;
+                if (projection==Projection::ambiguous_gain)m->color[0]=1.f+0x1p-23f;
                 if (id==10) {
                     auto expression=std::make_shared<scene_source::WorldUvExpression>();
                     expression->literal={std::bit_cast<unsigned>(.321f),std::bit_cast<unsigned>(-.139f)};
@@ -1273,7 +1304,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                              "ordinary repeat replaces RGB directly and only writes the configured depth planes");
                     }
                 }
-                const bool prepared=rigid && !expect_fallback && !ambiguous_color && id!=8 && depth_format==PSMZ16;
+                const bool prepared=rigid && projection==Projection::ordinary && id!=8 && depth_format==PSMZ16;
                 if (g_gpu.paired_vertex_layout && g_gpu.world_indirect && g_gpu.pc_dual_source && g_gpu.map_ordered_local &&
                     (repeated || !prepared))
                     need((prepared_vertex_draws[0]!=prepared_before)==prepared,
@@ -1285,11 +1316,11 @@ void repeat_modulate_pixels(unsigned depth_format) {
             });
         };
         const auto ref=draw(8),actual=draw(6);
-        need(actual.color==ref.color && actual.exact==ref.exact &&
-             std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(ref.depth))) &&
+        need(same_planes(actual,ref) &&
              std::ranges::count(actual.color,background)<int(width*height-16),
              "repeated 128x128 indexed model and untextured tint match general RGBA8/R32/D32");
-        if (depth_format==PSMZ16 && texture==Texture::mixed && blend==Blend::replace) {
+        if (depth_format!=PSMZ16 || texture!=Texture::mixed || blend!=Blend::replace) continue;
+        {
             item.state.ctx[0].zbuf|=1ull<<32;
             const auto readonly_ref=draw(8),readonly_repeat=draw(6);
             item.state.ctx[0].zbuf&=~(1ull<<32);
@@ -1298,12 +1329,23 @@ void repeat_modulate_pixels(unsigned depth_format) {
                  std::ranges::all_of(readonly_repeat.depth,[](auto z){return z==0;}),
                  "paired read-only repeat preserves both depth planes while comparing and painting the same samples");
         }
-        if (g_gpu.paired_vertex_layout && depth_format==PSMZ16 && texture==Texture::mixed && blend==Blend::replace) {
+        if (g_gpu.paired_vertex_layout) {
             const auto group_program=item.source.program; // program 6 on both device routes
+            // The reference and candidate use the same material inputs. Only
+            // the reference is forbidden from using the prepared layout.
+            const auto resident_draw=[&](unsigned id,Projection projection=Projection::ordinary) {
+                struct Restore {
+                    decltype(g_gpu.paired_vertex_layout) layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
+                    ~Restore() { g_gpu.paired_vertex_layout=layout; }
+                } restore;
+                return draw(id,projection);
+            };
+            const auto check_device_projection=[&](unsigned id,const char *label,Projection projection=Projection::device_only) {
+                const auto reference=resident_draw(id,projection);
+                need(reference==draw(id,projection),label);
+            };
             for (unsigned id:{7u,9u,10u}) {
-                const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
-                const auto old=draw(id);
-                g_gpu.paired_vertex_layout=layout;
+                const auto old=resident_draw(id);
                 const auto expanded=draw(id);
                 need(old==expanded &&
                      std::ranges::count(expanded.color,background)<int(width*height-16),
@@ -1333,9 +1375,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                     item.source.geometry=geometry;
                     item.source.prim=(original_prim&~7u)|unsigned(topology);item.state.prim=item.source.prim;
                     ++item.source.resource;
-                    const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
-                    const auto resident=draw(6);
-                    g_gpu.paired_vertex_layout=layout;
+                    const auto resident=resident_draw(6);
                     const auto before=prepared_vertex_draws[0];const auto prepared=draw(6);
                     need(prepared_vertex_draws[0]>before && resident==prepared &&
                          std::ranges::count(prepared.color,background)<int(width*height-16),
@@ -1407,9 +1447,7 @@ void repeat_modulate_pixels(unsigned depth_format) {
                 winding->vertices[6]=mesh->vertices[0];winding->vertices[7]=mesh->vertices[2];
                 winding->vertices[8]=mesh->vertices[1];
                 item.source.geometry=winding;item.source.resource+=10;
-                const auto original=std::exchange(g_gpu.paired_vertex_layout,nullptr);
-                const auto all=draw(6);
-                g_gpu.paired_vertex_layout=original;
+                const auto all=resident_draw(6);
                 std::vector<unsigned> sizes;captured_prepared_sizes=&sizes;
                 const auto culled=draw(6);
                 captured_prepared_sizes=nullptr;
@@ -1422,67 +1460,41 @@ void repeat_modulate_pixels(unsigned depth_format) {
             if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
                 auto colored=std::make_shared<scene_source::WorldGeometry>(*mesh);
                 for(auto &v:colored->vertices)v.extra[0]=1.f-0x1p-23f;
-                item.source.geometry=colored;item.source.resource+=20;ambiguous_color=true;
-                const auto original=std::exchange(g_gpu.paired_vertex_layout,nullptr);
-                const auto reference=draw(9);
-                g_gpu.paired_vertex_layout=original;
-                const auto fallback=draw(9);
-                need(reference==fallback,
-                     "a gain crossing the signed-byte conversion step keeps the original device arithmetic");
-                ambiguous_color=false;
-            }
-            if (g_gpu.world_indirect && g_gpu.pc_dual_source) {
+                item.source.geometry=colored;
+                item.source.resource+=20;
+                check_device_projection(9,"a gain crossing the signed-byte conversion step keeps the original device arithmetic",
+                                        Projection::ambiguous_gain);
+
                 auto distant=std::make_shared<scene_source::WorldGeometry>(*mesh);
                 for (auto &v:distant->vertices)v.local[2]=0x1p28f;
-                item.source.geometry=distant;item.source.resource+=30;expect_fallback=true;
-                const auto original=std::exchange(g_gpu.paired_vertex_layout,nullptr);
-                const auto reference=draw(6);
-                g_gpu.paired_vertex_layout=original;
-                const auto fallback=draw(6);
-                need(reference==fallback,
-                     "out-of-domain GS fixed-point conversion retains the original device arithmetic");
-                expect_fallback=false;
+                item.source.geometry=distant;
+                item.source.resource+=30;
+                check_device_projection(6,"out-of-domain GS fixed-point conversion retains the original device arithmetic");
             }
-            {
-                const auto original_rounding=std::fegetround();
-                if (std::fesetround(FE_DOWNWARD)==0) {
-                    const auto saved=std::exchange(g_gpu.paired_vertex_layout,nullptr);
-                    const auto expected=draw(7);
-                    g_gpu.paired_vertex_layout=saved;
-                    expect_fallback=true;
-                    const auto actual=draw(7);
-                    expect_fallback=false;
-                    std::fesetround(original_rounding);
-                    need(expected==actual,
-                         "non-default host rounding retains the device projection and all depth samples");
+            const auto original_rounding=std::fegetround();
+            if (std::fesetround(FE_DOWNWARD)==0) {
+                check_device_projection(7,"non-default host rounding retains the device projection and all depth samples");
+                std::fesetround(original_rounding);
+            }
+
+            // Sparse and oversized meshes stress distinct per-corner storage limits.
+            struct SizeCase { unsigned vertices,resource_step; bool sparse; const char *label; };
+            constexpr SizeCase cases[]{
+                {60003,50,true,"sparse geometry bounds per-corner storage and keeps the original three attachment planes"},
+                {40002,100,false,"large meshes retain the original raster path and do not allocate a partial vertex stream"}
+            };
+            for (const auto &test:cases) {
+                auto geometry=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                geometry->count=test.vertices;
+                geometry->vertices.resize(test.vertices,mesh->vertices[0]);
+                if (!test.sparse) for (unsigned i=6;i<test.vertices;++i) {
+                    geometry->vertices[i]=mesh->vertices[i%3];
+                    geometry->vertices[i].local[0]+=float(1000+i/3);
                 }
+                item.source.geometry=geometry;
+                item.source.resource+=test.resource_step;
+                check_device_projection(7,test.label);
             }
-            expect_fallback=true;
-            auto large=std::make_shared<scene_source::WorldGeometry>(*mesh);
-            constexpr unsigned count=40002;
-            large->count=count;large->vertices.resize(count);
-            for (unsigned i=6;i<count;++i) {
-                large->vertices[i]=mesh->vertices[i%3];
-                large->vertices[i].local[0]+=float(1000+i/3);
-            }
-            {
-                auto sparse=std::make_shared<scene_source::WorldGeometry>(*mesh);
-                sparse->count=60003;sparse->vertices.resize(sparse->count,mesh->vertices[0]);
-                item.source.geometry=sparse;item.source.resource+=50;
-                const auto saved=std::exchange(g_gpu.paired_vertex_layout,nullptr);
-                const auto expected=draw(7);
-                g_gpu.paired_vertex_layout=saved;
-                const auto actual=draw(7);
-                need(expected==actual,
-                     "sparse geometry bounds per-corner storage and keeps the original three attachment planes");
-            }
-            item.source.geometry=large;item.source.resource+=100;
-            const auto layout=std::exchange(g_gpu.paired_vertex_layout,nullptr);
-            const auto old=draw(7);
-            g_gpu.paired_vertex_layout=layout;
-            const auto fallback=draw(7);
-            need(old==fallback,
-                 "large meshes retain the original raster path and do not allocate a partial vertex stream");
         }
     }
     std::puts("PASS indirect repeated indexed materials preserve stock modulation, tints, blend and Z.");
@@ -1506,18 +1518,12 @@ void opaque_repeat_over_snapshot() {
             auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
             for (auto &v:mesh->vertices) v.extra={213,86,17,39};
             item.source.geometry=mesh;
-            auto model=std::make_shared<scene_source::WorldModelState>();
-            model->program=6;model->camera=model->normal=identity;
-            model->clip={0,0,0,1000000};model->color={1,1,1,1};item.source.program=model;
-            SceneSurfaceValue seed;
-            seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-            seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
-            for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            auto model=fixture_model(6);
+            item.source.program=model;
+            seed_fixture_planes([&](unsigned x,unsigned y) {
                 const unsigned prior=x<width/2 ? 70 : 130;
-                seed.color.push_back(seed_color(x,y));seed.integer.push_back(prior);
-                seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
-            }
-            scene_restore_surface_values({std::move(seed)});
+                return PlaneSeed{seed_color(x,y),prior,float(prior)};
+            });
             const auto copies=world_color_copies,draws=repeat_modulate_draws;
             queue(item);measure_world=true;
             const auto enc=encode(false);
@@ -1530,8 +1536,7 @@ void opaque_repeat_over_snapshot() {
             return read(enc,surface.color.color,surface.depth,width,height,surface.integer);
         };
         const auto reference=draw(true),actual=draw(false);
-        need(actual.color==reference.color && actual.exact==reference.exact &&
-             std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(reference.depth))),
+        need(same_planes(actual,reference),
              "opaque repeat matches the destination snapshot in RGBA8, R32 and D32");
         for (const unsigned x:{16u,24u,40u}) {
             constexpr unsigned y=20;
@@ -1564,21 +1569,14 @@ void unlit_depth_bound_pixels() {
             item.state.ctx[0].test=(item.state.ctx[0].test&~(3ull<<17))|(std::uint64_t(compare)<<17);
             const auto draw=[&](unsigned id) {
                 initialize_fixture_target(item.state);
-                SceneSurfaceValue seed;
-                seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-                seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
-                for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
-                    // High band fully occludes a flat triangle, the middle
-                    // band checks GEQUAL/GT at equality, the low band passes.
+                // The high band occludes, the middle tests GEQUAL/GT at
+                // equality and the low band passes. Only R32 saturates.
+                seed_fixture_planes([&](unsigned,unsigned y) {
                     const auto prior=std::max(0.f,c.prior+(y<14 ? 64.5f : y<30 ? 0.f : -64.5f));
-                    seed.color.push_back(background);
-                    seed.integer.push_back(std::min(unsigned(prior),c.mask));
-                    seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
-                }
-                scene_restore_surface_values({std::move(seed)});
+                    return PlaneSeed{background,std::min(unsigned(prior),c.mask),prior};
+                });
                 publish(leaf);
-                auto m=std::make_shared<scene_source::WorldModelState>();
-                m->program=id;m->camera=m->normal=identity;m->clip={0,0,0,1000000};m->color={1,1,1,1};
+                auto m=fixture_model(id);
                 item.source.program=m;item.source.instance=0x4440+id;
                 queue(item);
                 const auto encoder=encode(false);
@@ -1587,8 +1585,7 @@ void unlit_depth_bound_pixels() {
                 return read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
             };
             const auto ref=draw(8),actual=draw(6);
-            need(actual.color==ref.color && actual.exact==ref.exact &&
-                 std::ranges::equal(std::as_bytes(std::span(actual.depth)),std::as_bytes(std::span(ref.depth))),
+            need(same_planes(actual,ref),
                  "unlit native bounds preserve full RGBA8/R32/D32 at wrap, equality and alpha failure");
             if (c.left<60000.f) need(actual.color[width*8+42]==background && actual.color[width*34+18]!=background,
                                     "fractional blocker occludes the upper band while the lower band remains visible");
@@ -1618,9 +1615,7 @@ void prepared_depth_bound_pixels() {
             // The reference export establishes the resident R32 replay owner.
             // Keep it for the prepared draw; encode() clears all three planes.
             if(program==8)initialize(PSMCT24,width,height,format);
-            auto seed_model=std::make_shared<scene_source::WorldModelState>();
-            seed_model->program=6;seed_model->camera=seed_model->normal=identity;
-            seed_model->clip={0,0,0,1000000};seed_model->color={1,1,1,1};
+            auto seed_model=fixture_model(6);
             // Author four ordinary depth writers in this same pass. A restored
             // composition may copy D32 into a new output and defer its R32
             // export, which correctly prevents prepared-pair admission.
@@ -1634,9 +1629,7 @@ void prepared_depth_bound_pixels() {
                     float((background>>16)&255u),128.f};
                 seed.source.geometry=mesh;seed.source.program=seed_model;seeds.push_back(std::move(seed));
             }
-            auto model=std::make_shared<scene_source::WorldModelState>();
-            model->program=program;model->camera=model->normal=identity;
-            model->clip={0,0,0,c.clipped ? .5f : 1000000.f};model->color={1,1,1,1};
+            auto model=fixture_model(program,c.clipped ? .5f : 1000000.f);
             item.source.program=model;item.source.instance=0x444500+program;
             return cold_and_repeated_world([&](bool repeated) {
                 for(auto &seed:seeds) {
@@ -2561,10 +2554,7 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
             const auto folded=render_map(false,false,true);
             need(world_feedback_gathers,"exercise portable World feedback gather");
             need(!stock_gather || world_stock_feedback_gathers,"execute the stock gather for proven level-zero materials");
-            need(folded.color==baseline.color && folded.exact==baseline.exact &&
-                std::ranges::equal(folded.depth,baseline.depth,[](float a,float b) {
-                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-                }),"folded map feedback preserves RGBA, R32 and D32 at every pixel");
+            need(same_planes(folded,baseline),"folded map feedback preserves RGBA, R32 and D32 at every pixel");
             std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
                 <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
                 <<world_color_copies+world_depth_copies<<'\n';
@@ -2639,19 +2629,13 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
         }
         if (series) {
             const auto resumed=render_map(false,true);
-            need(resumed.color==baseline.color && resumed.exact==baseline.exact &&
-                std::ranges::equal(resumed.depth,baseline.depth,[](float a,float b) {
-                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-                }),"map metadata ahead of device admission preserves RGBA, R32 and D32");
+            need(same_planes(resumed,baseline),"map metadata ahead of device admission preserves RGBA, R32 and D32");
         }
         if (gather && paletted && format==PSMCT24 && zfmt==PSMZ16S) {
             const auto mixed=render_map(false,false,false,true);
             const auto interleaved=render_map(false,false,true,true);
             need(world_field_passes && world_feedback_gathers,"interleave resident World folds with gathered Screen samples");
-            need(interleaved.color==mixed.color && interleaved.exact==mixed.exact &&
-                std::ranges::equal(interleaved.depth,mixed.depth,[](float a,float b) {
-                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-                }),"interleaved World fold preserves every pending Screen sample and final plane");
+            need(same_planes(interleaved,mixed),"interleaved World fold preserves every pending Screen sample and final plane");
         }
         if (ordered_pipeline) {
             const auto actual=render_map(true);
@@ -2663,9 +2647,7 @@ void map_ordered_feedback(bool benchmark_feedback=false) {
             }
             need(actual.color==baseline.color && actual.exact==baseline.exact,
                  "ordered feedback preserves every RGBA8 and raw integer depth bit");
-            need(std::ranges::equal(actual.depth,baseline.depth,[](float a,float b) {
-                return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-                }),"ordered feedback preserves every D32 bit");
+            need(same_d32(actual,baseline),"ordered feedback preserves every D32 bit");
             if (!additional_equation && paletted && format==PSMCT24 && zfmt==PSMZ16) {
                 // Compare every WMS/WMT pair with asymmetric indexed taps.
                 // Half-texel crossings at negative ST exercise exact AREF as
@@ -2793,9 +2775,7 @@ void disjoint_model_coverage_pixels() {
         material.blend=Blend::over;material.alpha_test=true;material.alpha_fail=1;
         material.compare=3;material.w=6;material.h=14;
         auto item=recipe(material,format,0x514f,depth_format);
-        auto program=std::make_shared<scene_source::WorldModelState>();
-        program->program=6;program->camera=program->normal=identity;
-        program->clip={0,0,0,1000000};program->color={1,1,1,1};
+        auto program=fixture_model(6);
         item.source.program=program;
         const auto corner=item.source.geometry->vertices;
         auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
@@ -2836,10 +2816,7 @@ void disjoint_model_coverage_pixels() {
                  "joined model FB_ONLY preserves primitive order in one color-input draw");
         need(draws<positions.size()+1 && fragmented_draws==positions.size()*2,
              "disjoint model coverage reduces draws relative to alternating both outcomes per triangle");
-        need(joined.color==reference.color && joined.exact==reference.exact &&
-            std::ranges::equal(joined.depth,reference.depth,[](float a,float b) {
-                return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-            }),"disjoint model spans and overlapping tails keep ordered RGBA, R32, and D32");
+        need(same_planes(joined,reference),"disjoint model spans and overlapping tails keep ordered RGBA, R32, and D32");
     }
     std::puts("PASS disjoint model coverage keeps ordered RGBA8/R32/D32 and reduces draw calls.");
 }
@@ -3071,12 +3048,6 @@ void precomposed_field_planes() {
             const auto authored=read_exact_planes(encode(),*SC.target().gen);
             auto &target=*SC.target().gen;
             const auto &source=node->source.object;
-            const auto equal=[](const Pixels &a,const Pixels &b) {
-                return a.color==b.color && a.exact==b.exact &&
-                    std::ranges::equal(a.depth,b.depth,[](float x,float y) {
-                        return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
-                    });
-            };
             const auto paint=[&](bool precompose,bool physical,const scene_source::WorldPose &pose,
                                  const scene_source::Camera &sample_camera,bool check_held,bool admitted) {
                 const auto encoder=at1VkBeginEncoding(g_device);
@@ -3120,7 +3091,7 @@ void precomposed_field_planes() {
             };
             for(bool physical:{false,true}) {
                 const auto raw=paint(false,physical,source,camera,true,false);
-                need(equal(raw,authored) && std::ranges::any_of(raw.exact,[](auto z){return z!=0;}) &&
+                need(same_planes(raw,authored) && std::ranges::any_of(raw.exact,[](auto z){return z!=0;}) &&
                      std::ranges::any_of(raw.color,[](auto c){return c!=background;}),
                      "Field fixture covers color and both depth planes");
                 const auto resident=node->preparation(physical).uniform.slice;
@@ -3130,14 +3101,14 @@ void precomposed_field_planes() {
                     need(now.buffer==resident.buffer && now.offset==resident.offset,
                          "camera-only update retains the object's existing pose slice");
                 };
-                need(equal(raw,paint(true,physical,source,camera,true,true)),
+                need(same_planes(raw,paint(true,physical,source,camera,true,true)),
                      "precomposed Field chart preserves RGBA8/R32/D32");
                 stable_pose();
                 auto changed=camera;
                 changed.view[3][0]+=3.f;changed.projection[3][1]+=.75f;
                 const auto moved=paint(false,physical,source,changed,true,false);
                 need(moved.color!=raw.color &&
-                     equal(moved,paint(true,physical,source,changed,true,true)),
+                     same_planes(moved,paint(true,physical,source,changed,true,true)),
                      "held Field pose follows the new camera, including prepared recording");
                 stable_pose();
                 auto pose=static_cast<const scene_source::WorldPose &>(source);
@@ -3145,7 +3116,7 @@ void precomposed_field_planes() {
                 else pose.model[3][0]+=2.25f;
                 const auto dynamic=paint(false,physical,pose,changed,false,false);
                 need(dynamic.color!=moved.color &&
-                     equal(dynamic,paint(true,physical,pose,changed,false,true)),
+                     same_planes(dynamic,paint(true,physical,pose,changed,false,true)),
                      "dynamic Field pose retains the sampled chart and both depth views");
                 if(route==Route::camera_axes) {
                     // A different camera basis must not be borrowed by the
@@ -3154,12 +3125,12 @@ void precomposed_field_planes() {
                     other.axes=camera.axes;
                     other.axes[0]={1,0,0,0};other.axes[1]={0,1,0,0};
                     const auto baseline=paint(false,physical,source,other,false,false);
-                    need(equal(baseline,paint(true,physical,source,other,false,false)),
+                    need(same_planes(baseline,paint(true,physical,source,other,false,false)),
                          "unmatched billboard axes retain the original GPU chart");
                 }
                 changed.projection[0][2]=std::numeric_limits<float>::denorm_min();
                 const auto uncertain=paint(false,physical,source,changed,true,false);
-                need(equal(uncertain,paint(true,physical,source,changed,true,false)),
+                need(same_planes(uncertain,paint(true,physical,source,changed,true,false)),
                      "uncertain matrix returns to the original GPU chart");
                 stable_pose();
             }
@@ -3229,11 +3200,6 @@ void hip_snapshot_bounds() {
         }
         return render({backdrop,ahead,input});
     };
-    const auto depth_equal=[](const Pixels &a,const Pixels &b) {
-        return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
-            return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
-        });
-    };
     const auto baseline=render_model(model);
     const auto without_model=render({backdrop,ahead});
     const auto accepted=12*width+12,rejected=12*width+29,occluded=12*width+18;
@@ -3244,7 +3210,7 @@ void hip_snapshot_bounds() {
     auto hip=model;
     hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
     const auto candidate=render_model(hip);
-    need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
+    need(same_color_depth(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
     for (auto space:{scene_source::WorldSpace::world,scene_source::WorldSpace::billboard}) {
         auto field=recipe(leaf,PSMCT24,118,depth_format);
         field.source.space=space;
@@ -3259,7 +3225,7 @@ void hip_snapshot_bounds() {
         const auto actual=render_model(field);
         const auto shared_bytes=world_color_copy_bytes-bytes-split_bytes;
         measure_world=false;
-        need(depth_equal(expected,actual) && actual.color!=without_model.color,
+        need(same_color_depth(expected,actual) && actual.color!=without_model.color,
              "field triangles preserve overlapping blended colors and exact Z on the moving camera chart");
         std::cout<<"Field framebuffer bytes, space="<<unsigned(space)
                  <<" unrestricted="<<split_bytes<<" projected="<<shared_bytes<<'\n';
@@ -3274,7 +3240,7 @@ void hip_snapshot_bounds() {
     overlap_hip.source.instance=103;overlap_hip.source.resource=(1ull<<63)|103;
     const auto overlap_baseline=render_model(overlap_model);
     const auto overlap_candidate=render_model(overlap_hip);
-    need(depth_equal(overlap_candidate,overlap_baseline),
+    need(same_color_depth(overlap_candidate,overlap_baseline),
         "overlapping triangles preserve ordered color and depth");
 
     // The packed strip expands to the same two triangles; its shared source
@@ -3289,7 +3255,7 @@ void hip_snapshot_bounds() {
     strip_hip.source.instance=105;strip_hip.source.resource=(1ull<<63)|105;
     const auto strip_baseline=render_model(strip_model);
     const auto strip_candidate=render_model(strip_hip);
-    need(depth_equal(strip_candidate,strip_baseline),
+    need(same_color_depth(strip_candidate,strip_baseline),
         "strip preserves color and depth at shared edges");
 
     auto winding=std::make_shared<scene_source::WorldModelState>(*program);
@@ -3297,7 +3263,7 @@ void hip_snapshot_bounds() {
     model.source.program=hip.source.program=winding;
     const auto winding_baseline=render_model(model);
     const auto winding_candidate=render_model(hip);
-    need(depth_equal(winding_candidate,winding_baseline),
+    need(same_color_depth(winding_candidate,winding_baseline),
         "HiP winding preserves exact overlap");
     auto back_faces=std::make_shared<scene_source::WorldGeometry>(*geometry);
     for (unsigned at=0;at<back_faces->count;at+=3)
@@ -3306,13 +3272,13 @@ void hip_snapshot_bounds() {
     back_model.source.geometry=back_hip.source.geometry=back_faces;
     back_model.source.resource=back_model.source.instance=106;
     back_hip.source.resource=(1ull<<63)|107;back_hip.source.instance=107;
-    need(depth_equal(render_model(back_model),without_model) && depth_equal(render_model(back_hip),without_model),
+    need(same_color_depth(render_model(back_model),without_model) && same_color_depth(render_model(back_hip),without_model),
         "back-facing model triangles preserve both attachments");
     auto strip_winding=std::make_shared<scene_source::WorldModelState>(*winding);
     strip_winding->program=1;
     strip_model.source.program=strip_hip.source.program=strip_winding;
     const auto strip_winding_reference=render_model(strip_model);
-    need(depth_equal(render_model(strip_hip),strip_winding_reference) &&
+    need(same_color_depth(render_model(strip_hip),strip_winding_reference) &&
          strip_winding_reference.depth[accepted]==200*depth_unit,
         "lit triangle strip honors alternating winding and still reaches the attachment");
     auto edge=std::make_shared<scene_source::WorldModelState>(*program);
@@ -3320,7 +3286,7 @@ void hip_snapshot_bounds() {
     model.source.program=hip.source.program=edge;
     const auto edge_baseline=render_model(model);
     const auto edge_candidate=render_model(hip);
-    need(depth_equal(edge_candidate,edge_baseline),
+    need(same_color_depth(edge_candidate,edge_baseline),
         "a model at the clip threshold preserves exact color and depth");
 
     // A projective pole leaves some source corners behind the camera.
@@ -3330,7 +3296,7 @@ void hip_snapshot_bounds() {
     model.source.program=hip.source.program=pole;
     const auto pole_baseline=render_model(model);
     const auto pole_candidate=render_model(hip);
-    need(depth_equal(pole_candidate,pole_baseline),
+    need(same_color_depth(pole_candidate,pole_baseline),
         "geometry crossing clip W preserves exact color and depth");
     std::puts("PASS HiP shared edges, ordered overlap, strips, winding and clipping preserve exact RGBA8 and D32.");
 }
@@ -3392,11 +3358,6 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
         return read(encoder,SC.target().gen->color,SC.target().gen->depth,physical_w,physical_h,
                     check_local ? SC.target().gen->depth_owner->integer : nullptr);
     };
-    const auto compare=[](const Pixels &a,const Pixels &b) {
-        return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
-            return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
-        });
-    };
     const auto local_passes=covered_field_passes;
     const auto baseline=draw(&sprite);
     const auto at=[&](unsigned x,unsigned y) {
@@ -3416,7 +3377,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
         if(module)need(covered_field_passes>local_passes,"overlapping FB_ONLY material used ordered integer depth");
         const auto control=draw(&sprite);
         g_gpu.covered_field_module=module;
-        need(compare(baseline,control) && baseline.exact==control.exact,
+        need(same_planes(baseline,control),
              "one Qmap raster preserves all color, R32, and D32 samples against both coverage passes");
         if (module) {
             OwnedScene scene;
@@ -3437,7 +3398,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
             g_gpu.covered_field_module=nullptr;
             const auto separate=replay();
             g_gpu.covered_field_module=module;
-            need(compare(fused,separate) && fused.exact==separate.exact && fused.color.front()==0xc72f1d0du,
+            need(same_planes(fused,separate) && fused.color.front()==0xc72f1d0du,
                 "first Qmap preserves authored RGBA and both Z planes including empty background");
             // A partial Screen writer leaves the clear visible and exercises
             // the ordinary fixed-function D32 path before the field material.
@@ -3469,7 +3430,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
             };
             for (const unsigned origin:{0u,91u}) {
                 const auto checked=after_screen(origin,true),split=after_screen(origin,false);
-                need(compare(checked,split) && checked.exact==split.exact &&
+                need(same_planes(checked,split) &&
                      checked.exact.front()==origin && checked.depth.front()==origin*depth_unit,
                      "Screen followed by Qmap preserves RGBA, raw Z and all D32 bits");
             }
@@ -3498,7 +3459,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
         const auto fixed_reference=draw(&fixed);
         g_gpu.covered_field_module=module;
         const auto clear_texel=at(44,36);
-        need(compare(fixed_result,fixed_reference) && fixed_result.exact==fixed_reference.exact &&
+        need(same_planes(fixed_result,fixed_reference) &&
              fixed_result.color[clear_texel]!=without_sprite.color[clear_texel] &&
              baseline.color[clear_texel]==without_sprite.color[clear_texel] &&
              baseline.exact[clear_texel]==fixed_result.exact[clear_texel],
@@ -3533,7 +3494,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
             g_gpu.covered_field_module=nullptr;
             const auto ordinary=draw(&filtered);
             g_gpu.covered_field_module=module;
-            need(compare(sampled,ordinary) && sampled.exact==ordinary.exact &&
+            need(same_planes(sampled,ordinary) &&
                  sampled.color!=without_sprite.color && sampled.exact!=without_sprite.exact,
                  "transparent, fractional and accepted Qmap texels preserve all three attachments");
         }
@@ -3548,8 +3509,8 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
         const auto equal_control=draw(&sprite);
         const auto strict_control=draw(&strict);
         g_gpu.covered_field_module=module;
-        need(compare(equal,equal_control) && equal.exact==equal_control.exact &&
-             compare(rejected,strict_control) && rejected.exact==strict_control.exact &&
+        need(same_planes(equal,equal_control) &&
+             same_planes(rejected,strict_control) &&
              equal.color[pass]!=rejected.color[pass],"ordered Qmap depth equality and strict rejection");
 
         // A retained fractional D32 must distinguish incoming native Z from
@@ -3557,16 +3518,10 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
         if (module) {
             const auto fractional=[&] {
                 initialize_fixture_target(sprite.state);
-                SceneSurfaceValue seed;
-                seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-                seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
-                for (unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+                seed_fixture_planes([&](unsigned x,unsigned) {
                     const float prior=float(z)+(x>=width/4 ? -.5f : .5f);
-                    seed.color.push_back(background);
-                    seed.integer.push_back(unsigned(prior));
-                    seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
-                }
-                scene_restore_surface_values({std::move(seed)});
+                    return PlaneSeed{background,unsigned(prior),prior};
+                });
                 publish(leaf);
                 for(unsigned i=0;i<2;++i) {
                     ++sprite.source.instance;
@@ -3588,7 +3543,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
             g_gpu.covered_field_module=nullptr;
             const auto separate=fractional();
             g_gpu.covered_field_module=module;
-            need(compare(folded,separate) && folded.exact==separate.exact &&
+            need(same_planes(folded,separate) &&
                  folded.depth[at(12,12)]==(float(z)+.5f)*depth_unit && folded.depth[pass]==float(z)*depth_unit &&
                  folded.depth[fail]==(float(z)-.5f)*depth_unit,
                  "Qmap occlusion and alpha failure retain fractional D32 and its later R32 export");
@@ -3634,7 +3589,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     for (const unsigned kind:{0u,2u,4u}) {
         sprite.source.instance+=1;
         sprite.source.resource=scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|100u;
-        need(compare(draw(&sprite),baseline),"Qmap resource kinds preserve RGBA8 and D32 bitwise");
+        need(same_color_depth(draw(&sprite),baseline),"Qmap resource kinds preserve RGBA8 and D32 bitwise");
     }
 
     auto &projection=sprite.source.source.camera.projection;
@@ -3643,7 +3598,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     sprite.source.resource=100;
     const auto near_reference=draw(&sprite);
     sprite.source.resource=scene_source::field_qmap_resource|100u;
-    need(compare(draw(&sprite),near_reference),"Qmap across the near plane preserves reference color and depth");
+    need(same_color_depth(draw(&sprite),near_reference),"Qmap across the near plane preserves reference color and depth");
     std::cout<<"PASS Qmap kinds 0/2/4 and near-plane crossing: bitwise RGBA8/D32; dual="
              <<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
 }
@@ -4042,10 +3997,7 @@ void canvas_damage_pixels(DamageFixture fixture) {
     battle_gpu_work=nullptr;
     g_gpu.local_color_pl=local;
     const auto expected=distant ? distant_bounds : raw_screen ? raster_damage : patch;
-    const auto same_depth=std::ranges::equal(repaired.depth,reference.depth,[](float a,float b) {
-        return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-    });
-    need(repaired.color==reference.color && same_depth && repaired.exact==reference.exact &&
+    need(same_planes(repaired,reference) &&
          repaired.color!=original.color,"clipped replay matches the full translucent stack on all planes");
     if (raw_screen) {
         const auto removed=350*w+54,covered=distant ? 1133*w+2483 : 360*w+64;
@@ -4231,8 +4183,7 @@ void qmap_triangle_depth() {
         const auto shader=std::exchange(g_gpu.covered_field_module,nullptr);
         const auto reference=draw();
         g_gpu.covered_field_module=shader;
-        need(candidate.color==reference.color && candidate.exact==reference.exact &&
-             std::memcmp(candidate.depth.data(),reference.depth.data(),candidate.depth.size()*sizeof(float))==0,
+        need(same_planes(candidate,reference),
              "flat, sloped and camera-plane field triangles preserve RGBA, raw Z and D32 bits");
     }
 }
@@ -4539,9 +4490,6 @@ void texture_motion() {
 
     // The image, material setup and pose stay fixed. The new tint crosses
     // AREF, writing depth while preserving every channel of the clear color.
-    const auto same_d32=[](const Pixels &a,const Pixels &b) {
-        return std::ranges::equal(std::as_bytes(std::span(a.depth)),std::as_bytes(std::span(b.depth)));
-    };
     const auto tint=recipe0.source.tint;
     recipe0.source.tint=(tint&0x00ffffffu)|0x40000000u;
     ++recipe0.source.frame;++camera.sample;
@@ -4833,15 +4781,10 @@ void interlock_depth_publication_pixels() {
     auto &sync=native_depth_sync;
     initialize(PSMCT24,width,height,PSMZ16);
     need(sync.prepare_interlock(),"prepare depth publication without requiring fragment interlock");
-    SceneSurfaceValue seed;
-    seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
     constexpr std::array<unsigned,4> pattern{0,1,32767,65535};
-    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
-        seed.color.push_back(background);seed.integer.push_back(pattern[x%pattern.size()]);
-        seed.depth.push_back(std::bit_cast<unsigned>((123.25f+float(y))*depth_unit));
-    }
-    scene_restore_surface_values({std::move(seed)});
+    seed_fixture_planes([&](unsigned x,unsigned y) {
+        return PlaneSeed{background,pattern[x%pattern.size()],123.25f+float(y)};
+    });
     const auto surface=scene_read_surface(fixture_color);
     need(surface && surface.integer,"retain imported raw and raster depth for publication test");
     NativeDepthSync::CachedGroup cache;
@@ -4916,15 +4859,10 @@ void field_feedback_extrapolated_pixels() {
             g_gpu.field_feedback_ordered=enabled ? saved[0] : nullptr;
             g_gpu.field_feedback_stock=enabled && stock ? saved[1] : nullptr;
             if (fractional) {
-                SceneSurfaceValue seed;
-                seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-                seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
-                for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+                seed_fixture_planes([](unsigned x,unsigned) {
                     const float prior=400.f+(x<width/2 ? .5f : -.5f);
-                    seed.color.push_back(background);seed.integer.push_back(unsigned(prior));
-                    seed.depth.push_back(std::bit_cast<unsigned>(prior*depth_unit));
-                }
-                scene_restore_surface_values({std::move(seed)});
+                    return PlaneSeed{background,unsigned(prior),prior};
+                });
             }
             Layer effect;effect.blend=Blend::over;effect.alpha_test=true;effect.alpha_fail=1;effect.reference=64;
             auto item=recipe(effect,format,0x6840,zfmt);

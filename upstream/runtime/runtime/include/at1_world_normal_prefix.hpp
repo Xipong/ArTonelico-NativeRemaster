@@ -1,7 +1,7 @@
 #pragma once
 
+#include "at1_deferred_order.hpp"
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -49,10 +49,9 @@ private:
         }
     };
     std::vector<Group> groups_;
-    std::unique_ptr<std::atomic<const Rows*>[]> rows_;
+    std::unique_ptr<DeferredResult<Rows>[]> rows_;
     bool sealed_{};
     bool explicit_{};
-    static_assert(std::atomic<const Rows*>::is_always_lock_free);
 
     static void advance(WorldNormalPrefix &prefix,const Weight &w) noexcept {
         const float remain=1.f-(((w[0]+w[1])+w[2])+w[3]);
@@ -66,9 +65,6 @@ public:
     WorldNormalPrefixPlan()=default;
     WorldNormalPrefixPlan(const WorldNormalPrefixPlan&)=delete;
     WorldNormalPrefixPlan &operator=(const WorldNormalPrefixPlan&)=delete;
-    ~WorldNormalPrefixPlan() {
-        if(rows_)for(std::size_t i=0;i<groups_.size();++i)delete rows_[i].load(std::memory_order_relaxed);
-    }
     template<class Generate> std::size_t append(unsigned count,Generate generate) {
         if(sealed_ || !count)throw std::logic_error("Invalid HiP normal prefix group");
         std::vector<Weight> weights;weights.reserve(count);
@@ -86,8 +82,7 @@ public:
     }
     void seal() {
         if(sealed_)throw std::logic_error("HiP normal prefix plan is already sealed");
-        rows_=std::make_unique<std::atomic<const Rows*>[]>(groups_.size());
-        for(std::size_t i=0;i<groups_.size();++i)rows_[i].store(nullptr,std::memory_order_relaxed);
+        rows_=std::make_unique<DeferredResult<Rows>[]>(groups_.size());
         sealed_=true;
     }
     std::size_t group_size(std::size_t group) const noexcept {
@@ -116,26 +111,23 @@ public:
     }
     template<class BeforeBuild> std::span<const WorldNormalPrefix> resolve(std::size_t group,BeforeBuild before_build) const {
         if(!sealed_ || group>=groups_.size())throw std::logic_error("Invalid HiP normal prefix reader");
-        const auto ready=[&](std::size_t i){return rows_[i].load(std::memory_order_acquire);};
-        if(const auto *cached=ready(group))return std::span(*cached).first(group_size(group));
+        if(const auto *cached=rows_[group].ready())return std::span(*cached).first(group_size(group));
         auto first=group;
         const Rows *previous=nullptr;
-        while(first && !(previous=ready(first-1)))--first;
+        while(first && !(previous=rows_[first-1].ready()))--first;
         for(auto g=first;g<=group;++g) {
-            if(const auto *cached=ready(g)) {previous=cached;continue;}
-            before_build(g);
-            auto candidate=std::make_unique<Rows>();
-            candidate->reserve(group_size(g)+1);
-            auto prefix=previous ? previous->back() : WorldNormalPrefix{};
-            for(std::size_t i=0;i<group_size(g);++i) {
+            previous=rows_[g].acquire([&] {
+                before_build(g);
+                auto candidate=std::make_unique<Rows>();
+                candidate->reserve(group_size(g)+1);
+                auto prefix=previous ? previous->back() : WorldNormalPrefix{};
+                for(std::size_t i=0;i<group_size(g);++i) {
+                    candidate->push_back(prefix);
+                    advance(prefix,groups_[g].weight(i));
+                }
                 candidate->push_back(prefix);
-                advance(prefix,groups_[g].weight(i));
-            }
-            candidate->push_back(prefix);
-            const Rows *expected=nullptr;
-            if(rows_[g].compare_exchange_strong(expected,candidate.get(),std::memory_order_acq_rel,std::memory_order_acquire))
-                previous=candidate.release();
-            else previous=expected;
+                return candidate;
+            });
         }
         return std::span(*previous).first(group_size(group));
     }
@@ -148,7 +140,7 @@ public:
         plan->groups_.push_back({rows.size(),Weight{}});
         plan->explicit_=true;
         plan->seal();
-        plan->rows_[0].store(new Rows(std::move(rows)),std::memory_order_release);
+        plan->rows_[0].get([&] {return std::move(rows);});
         return plan;
     }
 };

@@ -5,7 +5,7 @@
 | Участок | Текущая реализация |
 |---|---|
 | VU0 macro | EE AOT вызывает C++/SIMD helpers из [ps2/vu.hpp](../../upstream/runtime/runtime/include/ps2/vu.hpp); сохраняются наблюдаемые численные результаты и состояние. |
-| VU0 micro | [Компиляция и точное исполнение](vu0.md) обслуживают ключи microprogram; неизвестные ключи исполняются интерпретатором. Это существующий исполнитель, а не требование сохранить его архитектуру. |
+| VU0 micro | [Исполнитель VU0](vu0.md) читает текущую микропрограмму из 4 КиБ памяти команд при запуске через VIF0 или VCALLMS. |
 | VU1 | HiP передаёт геометрию, позы, материалы и камеры нативной сцене; прежние VU1 execution/transport inputs отвергаются. [Графические владельцы](../rendering/native-render-ownership.md). |
 | Projected effects | [Projected source](../../upstream/runtime/runtime/include/at1_projected_source.hpp) вычисляет проекцию нативно, публикует исходную геометрию для выбора времени и камеры. |
 | Ribbon и animated strips | [Ribbon](../../upstream/runtime/runtime/include/at1_ribbon_source.hpp) и [animated strips](../../upstream/runtime/runtime/include/at1_animated_strip_source.hpp) сохраняют исходные точки, поколения и порядок публикаций. |

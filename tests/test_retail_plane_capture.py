@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
 from build import PLANE_OWNERS, PLANE_PATCH, install_qa_patch, renderer_archive
-from plane_hashes import inspect
+from plane_hashes import CURRENT_STATE_VERSION, inspect
 
 
 class RetailRendererArchive(unittest.TestCase):
@@ -74,7 +74,7 @@ class RetailPlaneCapture(unittest.TestCase):
             self.assertIn('gpu::surface_state(s,true);', (tree / PLANE_OWNERS[1]).read_text())
 
     def test_physical_depth_must_be_present_once_per_shared_allocation(self):
-        def make(raw, version=61):
+        def make(raw, version=CURRENT_STATE_VERSION):
             data = bytearray(struct.pack('<8sIQ8sI', b'QAPLANES', version, 1440, b'surfaces', 2))
             for color in (1, 2):
                 data.extend(struct.pack('<QQIIIIB', color, 3, 1, 58, 2, 1, 1))
@@ -90,11 +90,15 @@ class RetailPlaneCapture(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / 'planes.bin'
             words = struct.pack('<II', 0, 0x800000)
-            for version in range(57, 62):
-                capture.write_bytes(make(struct.pack('<I', 2) + words, version))
-                result = inspect(capture)
-                self.assertEqual(set(result['colors']), {1, 2})
-                self.assertEqual(result['depths'][3]['r32'], hashlib.sha256(words).hexdigest())
+            planes = struct.pack('<I', 2) + words
+            capture.write_bytes(make(planes))
+            result = inspect(capture)
+            self.assertEqual(set(result['colors']), {1, 2})
+            self.assertEqual(result['depths'][3]['r32'], hashlib.sha256(words).hexdigest())
+            for version in (CURRENT_STATE_VERSION - 1, CURRENT_STATE_VERSION + 1):
+                capture.write_bytes(make(planes, version))
+                with self.assertRaisesRegex(ValueError, 'unsupported physical plane capture'):
+                    inspect(capture)
             capture.write_bytes(make(struct.pack('<I', 0)))
             with self.assertRaisesRegex(ValueError, 'expected 2 physical texels, found 0'):
                 inspect(capture)

@@ -58,7 +58,6 @@ def test_native_card_save_load(tmp_path, witness, kind):
         }
         path.write_bytes(original)
     env = os.environ.copy()
-    env.pop('PS2_PC_DEFAULT_CARD', None)
     result = subprocess.run([witness, path, kind], env=env, capture_output=True, text=True, timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -88,7 +87,6 @@ def test_card_retail_aot(raw_aot, tmp_path):
     executable = tmp_path / 'authored-card-menu'
     build_witness(executable, '-DAT1_CARD_MENU_WITNESS', '-Wno-unused-label', '-I' + str(raw_aot), source)
     env = os.environ.copy()
-    env.pop('PS2_PC_DEFAULT_CARD', None)
     result = subprocess.run([executable, tmp_path / 'menu.ps2', 'blank'], env=env, capture_output=True,
                             text=True, timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr

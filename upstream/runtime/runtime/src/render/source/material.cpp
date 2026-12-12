@@ -59,9 +59,7 @@ void update_native_display_control(const ::at1::display_resources::Turn &turn) {
 
 bool submit_native_display(const ::at1::display_resources::Turn &turn) {
     if(!gpu_on() || !valid_native_display(turn))return false;
-    if(queue::active()) {
-        if(!queue_display(turn))return false;
-    } else apply_native_display(turn);
+    if(!queue_display(turn))return false;
     update_native_display_control(turn);
     return true;
 }
@@ -93,9 +91,8 @@ void apply_native_display(const ::at1::display_resources::Turn &turn) {
 
 bool submit_native_surface(const ::at1::surface_resources::Turn &turn) {
     if(!gpu_on() || !::at1::surface_resources::valid(turn))return false;
-    if (!queue::active()) {apply_native_surface(turn);return true;}
     if (!turn.restore_display || turn.effect_serial) return queue_surface(turn);
-    if (queue::role()!=queue::Role::Emulation) return false;
+    if (!queue::producing()) return false;
     // A restore names render-owned display state and has no source lease.
     // Carry only its selected contexts at the ordered draw position.
     finish_field_placements();

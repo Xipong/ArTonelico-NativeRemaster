@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "../keyboard_policy.hpp"
 
@@ -39,102 +40,26 @@ void refresh_title() {
     SDL_SetWindowTitle(g_window, title.c_str());
 }
 
-// F1 (or the help key, H by default): the key card. A message box of the system. The buttons are the quick save and the quick load,
-// for laptops where F5 and F8 need the Fn key.
-//
-// Windows and macOS: the box blocks the window thread while it is open (Windows keeps answering the window's messages inside the box;
-// the game holds: the picture stands, the sound goes quiet, and it goes on where it was when the box closes).
-//
-// Everywhere else (Linux, the BSDs): the box runs on a thread of its own and the game keeps running behind it. SDL's box there is a
-// separate program (zenity) or a window of the compositor, and the window thread must never wait for it: a box that is hidden by the
-// compositor, opened on another workspace, or simply not noticed stopped the whole game for as long as it stood (the window thread
-// answers the compositor, draws the pictures and takes the emulation's frames; GTA III froze 14 s that way on 2026-10-29,
-// docs/linux.md "The window freeze"). The answer is taken in poll(), on the window thread.
+// Linux/BSD message boxes can disappear behind the compositor. Keep SDL's
+// window loop responsive there; Windows and macOS require the window owner.
 #if !defined(_WIN32) && !defined(__APPLE__)
 #define PS2_KEY_CARD_ON_A_THREAD 1
 #endif
 
-enum KeyCardChoice { kCardClose, kCardSave, kCardLoad, kCardEdit };
+// SDL button IDs are nonnegative. One atomic publishes the dialog state
+// or its answer. The detached worker owns its text, including during exit.
+enum KeyCardChoice { kCardIdle=-3, kCardOpen=-2, kCardFailed=-1, kCardClose=0, kCardSave, kCardLoad, kCardEdit };
+std::atomic<int> g_card{kCardIdle};
+Uint32 g_focus_gained_ticks = 0;
 
-struct KeyCard {
-    std::string text;
-    std::atomic<int> state{0};  // 0 no box, 1 the box is open (its thread is in SDL_ShowMessageBox), 2 closed, the answer waits in poll()
-    std::atomic<int> chosen{kCardClose};
-    std::atomic<bool> failed{false};
-    ps2::hitch::Clock::time_point opened{};
-};
-// never destroyed: a box that is still open when the program ends must not meet a destroyed object
-KeyCard &g_card = *new KeyCard;
-Uint32 g_focus_gained_ticks = 0;  // when the window last got the keyboard focus, for the log line when the card opens
-
-// what happens after the box: restore the cursor and handle the button that was chosen
-void key_card_answer(int chosen) {
-    refresh_cursor();
-    if (chosen == kCardSave || chosen == kCardLoad)
-        request_quick(chosen == kCardSave ? ps2::QuickKey::save : ps2::QuickKey::load, "a button of the key card");
-#ifdef _WIN32
-    else if (chosen == kCardEdit) edit_keys_file();
-#endif
+void clear_start_notice() {
+    if (g_notice_text != kStartNotice) return;
+    g_notice_text.clear();
+    refresh_title();
 }
 
-// the window thread, once per pass of poll(): the box on its thread has closed
-void take_key_card_answer() {
-#ifdef PS2_KEY_CARD_ON_A_THREAD
-    if (g_card.state.load(std::memory_order_acquire) != 2) return;
-    const double seconds = ps2::hitch::ms_since(g_card.opened) / 1000.0;
-    if (!g_card.failed.load()) std::fprintf(stderr, "[keys] the key card was closed after %.1f s (the game ran on behind it)\n", seconds);
-    const int chosen = g_card.chosen.load();
-    g_card.state.store(0, std::memory_order_release);
-    key_card_answer(chosen);
-#endif
-}
-
-// why: the name of the key that opened it, for the log (how a card opens that nobody meant to open is the question this answers)
-void show_key_card(const char *why) {
-#ifdef PS2_KEY_CARD_ON_A_THREAD
-    if (g_card.state.load(std::memory_order_acquire) != 0) return;  // one box at a time
-#endif
-    reload_keys_if_changed();
-    g_card.text = keymap::card_text(g_keys);
-    if (!g_keys_path.empty())
-        g_card.text += "\nTo change keys: \"Change keys\" in the quick menu, or edit this file (the game reads it again when you come back):\n" + g_keys_path + "\n";
-    if (g_notice_text == kStartNotice) {
-        g_notice_text.clear();
-        refresh_title();
-    }
-    const Uint32 since_focus = SDL_GetTicks() - g_focus_gained_ticks;
-    std::fprintf(stderr, "[keys] the key card opens (%s; the window got the keyboard focus %s)\n", why,
-                 g_focus_gained_ticks && since_focus < 3000 ? (std::to_string(since_focus) + " ms before").c_str() : "more than 3 s before or never");
-    SDL_ShowCursor(SDL_ENABLE);
-    g_card.opened = ps2::hitch::Clock::now();
-#ifdef PS2_KEY_CARD_ON_A_THREAD
-    g_card.failed.store(false);
-    g_card.chosen.store(kCardClose);
-    g_card.state.store(1, std::memory_order_release);
-    std::thread([] {
-        SDL_MessageBoxButtonData buttons[] = {
-            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, kCardClose, "Close"},
-            {0, kCardSave, "Quick save (F5)"},
-            {0, kCardLoad, "Quick load (F8)"},
-        };
-        SDL_MessageBoxData box{};
-        box.flags = SDL_MESSAGEBOX_INFORMATION;
-        box.window = nullptr;  // the box is not tied to the game window, whose thread is not the one that waits for it
-        box.title = "Keys (F1)";
-        box.message = g_card.text.c_str();
-        box.numbuttons = static_cast<int>(std::size(buttons));
-        box.buttons = buttons;
-        int chosen = kCardClose;
-        if (SDL_ShowMessageBox(&box, &chosen) != 0) {
-            std::fprintf(stderr, "[keys] cannot show the key card: %s\n", SDL_GetError());
-            g_card.failed.store(true);
-            chosen = kCardClose;
-        }
-        g_card.chosen.store(chosen);
-        g_card.state.store(2, std::memory_order_release);
-    }).detach();
-#else
-    SDL_MessageBoxButtonData buttons[] = {
+int key_card_dialog(SDL_Window *parent, const std::string &text) {
+    const SDL_MessageBoxButtonData buttons[] = {
         {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, kCardClose, "Close"},
         {0, kCardSave, "Quick save (F5)"},
         {0, kCardLoad, "Quick load (F8)"},
@@ -144,19 +69,61 @@ void show_key_card(const char *why) {
     };
     SDL_MessageBoxData box{};
     box.flags = SDL_MESSAGEBOX_INFORMATION;
-    box.window = g_window;
+    box.window = parent;
     box.title = "Keys (F1)";
-    box.message = g_card.text.c_str();
+    box.message = text.c_str();
     box.numbuttons = static_cast<int>(std::size(buttons));
     box.buttons = buttons;
     int chosen = kCardClose;
-    if (SDL_ShowMessageBox(&box, &chosen) != 0) {
-        std::fprintf(stderr, "[keys] cannot show the key card: %s\n", SDL_GetError());
-        chosen = kCardClose;
-    }
+    if (SDL_ShowMessageBox(&box, &chosen) == 0) return chosen < 0 ? kCardClose : chosen;
+    std::fprintf(stderr, "[keys] cannot show the key card: %s\n", SDL_GetError());
+    return kCardFailed;
+}
+
+void key_card_answer(int chosen) {
+    refresh_cursor();
+    if (chosen == kCardSave || chosen == kCardLoad)
+        request_quick(chosen == kCardSave ? ps2::QuickKey::save : ps2::QuickKey::load, "a button of the key card");
+#ifdef _WIN32
+    else if (chosen == kCardEdit) edit_keys_file();
+#endif
+}
+
+void take_key_card_answer() {
+#ifdef PS2_KEY_CARD_ON_A_THREAD
+    const int chosen = g_card.load(std::memory_order_acquire);
+    if (chosen == kCardIdle || chosen == kCardOpen) return;
+    g_card.store(kCardIdle, std::memory_order_release);
     key_card_answer(chosen);
 #endif
 }
+
+void show_key_card(const char *why) {
+#ifdef PS2_KEY_CARD_ON_A_THREAD
+    if (g_card.load(std::memory_order_acquire) != kCardIdle) return;
+#endif
+    reload_keys_if_changed();
+    auto text = keymap::card_text(g_keys);
+    if (!g_keys_path.empty())
+        text += "\nTo change keys: \"Change keys\" in the quick menu, or edit this file (the game reads it again when you come back):\n" + g_keys_path + "\n";
+    clear_start_notice();
+    const Uint32 since_focus = SDL_GetTicks() - g_focus_gained_ticks;
+    std::fprintf(stderr, "[keys] the key card opens (%s; the window got the keyboard focus %s)\n", why,
+                 g_focus_gained_ticks && since_focus < 3000 ? (std::to_string(since_focus) + " ms before").c_str() : "more than 3 s before or never");
+    SDL_ShowCursor(SDL_ENABLE);
+#ifdef PS2_KEY_CARD_ON_A_THREAD
+    g_card.store(kCardOpen, std::memory_order_release);
+    std::thread([text=std::move(text), opened=ps2::hitch::Clock::now()] {
+        const int chosen = key_card_dialog(nullptr, text);
+        if (chosen != kCardFailed)
+            std::fprintf(stderr, "[keys] the key card was closed after %.1f s (the game ran on behind it)\n", ps2::hitch::ms_since(opened) / 1000.0);
+        g_card.store(chosen, std::memory_order_release);
+    }).detach();
+#else
+    key_card_answer(key_card_dialog(g_window, text));
+#endif
+}
+
 void request_quick(ps2::QuickKey key, const char *why) {
     close_menu(why ? why : key == ps2::QuickKey::save ? "Quick save" : key == ps2::QuickKey::load ? "Quick load" : "F9");
     // A load may restore guest page bytes but cannot replay an old host request.
@@ -202,10 +169,7 @@ void open_menu(const char *why) {
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
     g_cursor.update(g_window);
-    if (g_notice_text == kStartNotice) {
-        g_notice_text.clear();
-        refresh_title();
-    }
+    clear_start_notice();
     std::fprintf(stderr, "[menu] the quick menu opens (%s) at frame %llu; the game waits\n", why, static_cast<unsigned long long>(ps2::frames_run()));
     menu_paint();
 }
@@ -496,7 +460,7 @@ void show_notice() {
     }
 }
 
-int key_card_state() { return g_card.state.load(); }
+bool key_card_open() { return g_card.load(std::memory_order_acquire) == kCardOpen; }
 bool menu_holding() { return g_menu_hold.load(std::memory_order_acquire); }
 void wait_for_menu_close() { g_menu_hold.wait(true, std::memory_order_acquire); }
 

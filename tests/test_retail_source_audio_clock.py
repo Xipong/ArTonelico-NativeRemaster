@@ -10,34 +10,40 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from source_audio_overlay import SOURCE_AUDIO, render
+from source_audio_overlay import SOURCE_AUDIO, SOURCE_AUDIO_HEADER, WINDOW, install, render
 
 
 class RetailSourceAudioClock(unittest.TestCase):
     def test_observe_both_native_adx_publication_contracts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp)
+            for path in (SOURCE_AUDIO, WINDOW):
+                (tree / path).parent.mkdir(parents=True, exist_ok=True)
+                (tree / path).write_bytes((ROOT / path).read_bytes())
+            install(tree)
+            mixer = (tree / SOURCE_AUDIO).read_text()
+            shutdown = (tree / WINDOW).read_text()
+            self.assertEqual((tree / SOURCE_AUDIO_HEADER).read_bytes(),
+                             (ROOT / 'tools/retail_workload/source_audio_clock.hpp').read_bytes())
+            self.assertIn('finish_audio();\n    ::at1::workload_clock::finish_native_adx_clock();', shutdown)
+            self.assertIn('native_adx_clock.begin(game_tick, static_cast<unsigned>(frames));', mixer)
+            self.assertIn('ready.wait(false, std::memory_order_acquire);', mixer)
+            self.assertIn('const bool actual = slot.clip || (slot.request', mixer)
+            for flag in ('chunk.ready', 'work->ready', 'slot.request->ready'):
+                self.assertEqual(mixer.count(f'{flag}.notify_all();'), 1)
+            for flag in ('chunk.ready', 'slot.request->ready'):
+                self.assertEqual(mixer.count(f'wait_for_audio({flag})'), 1)
+
+    def test_refuse_missing_producer_or_duplicate_fetch(self):
         source = (ROOT / SOURCE_AUDIO).read_text()
-        current = render(source)
-        self.assertIn('chunk.ready.wait(false, std::memory_order_acquire);', current)
-        self.assertIn('const bool actual = slot.clip || (slot.request', current)
-        for flag in ('chunk.ready', 'work->ready', 'slot.request->ready'):
-            self.assertEqual(current.count(f'{flag}.notify_all();'), 1)
         with self.assertRaisesRegex(ValueError, 'observer anchor changed'):
             render(source.replace('work->ready.store(true,', 'work->ready.store(success,'))
-        with self.assertRaisesRegex(ValueError, 'released-chunk refill'):
-            render(source.replace('music_loader->set(index, slot.stream);', 'submit_music(slot);', 1))
-
-        historical = """ready.store(true, std::memory_order_release);
-    }
-};
-
-class Loader
-if (!chunk.ready.load(std::memory_order_acquire)) {
-bool produced = mix_music(bus, frames);
-if (slot.phase == Phase::queued) ready(slot);
-"""
-        previous = render(historical)
-        self.assertIn('slot.stream->scheduled.wait(true, std::memory_order_acquire);', previous)
-        self.assertIn('if (slot.phase == Phase::queued && slot.request)', previous)
+        refill = 'music_loader->set(index, slot.stream);'
+        no_fetch = source.replace(refill, '', 1)
+        for changed in (no_fetch, no_fetch.replace(refill, refill + '\n' + refill),
+                        source.replace('chunk.ready.store(false,', 'chunk.ready.store(true,')):
+            with self.assertRaisesRegex(ValueError, 'released-chunk refill'):
+                render(changed)
 
     def test_record_and_replay_native_availability(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -56,8 +62,12 @@ if (slot.phase == Phase::queued) ready(slot);
                                       text=True, check=check, timeout=15)
 
             run('RECORD', 'full', 'normal')
-            run('REPLAY', 'full', 'normal')
-            self.assertEqual(len((directory / 'full.sources.tsv').read_text().splitlines()), 6)
+            replay = run('REPLAY', 'full', 'normal')
+            self.assertIn('lane=music ready=2 empty=1 waited=2 held=1 events=3', replay.stderr)
+            self.assertIn('lane=voice ready=1 empty=2 waited=1 held=1 events=3', replay.stderr)
+            expected = [f'{lane} {n+1} {10000+n} 64 {cue} {64*n} {int(ready)}' for n in range(3)
+                        for lane, cue, ready in (('V', '1 2 75', n == 1), ('M', '0 0 26', n != 2))]
+            self.assertEqual((directory / 'full.sources.tsv').read_text().splitlines(), expected)
             wrong = run('REPLAY', 'full', 'wrong-cue', check=False)
             self.assertNotEqual(wrong.returncode, 0)
             self.assertIn('ADX request or mixer cursor diverged', wrong.stderr)

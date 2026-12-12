@@ -38,8 +38,6 @@ def envelope(payload):
 def validate_baseline(blob, receipt, profile):
     rp.validate_profile(profile)
     rp.package_binding(receipt, profile)
-    if 'assets' not in receipt:
-        raise ValueError('baseline requires full indexed producer receipt; regenerate original package')
     if len(blob) != receipt['blob_bytes'] or digest(blob) != receipt['blob_sha256']:
         raise ValueError('baseline blob size/digest mismatch')
     if blob[:HEADER.size] != header(receipt):
@@ -122,60 +120,17 @@ def unique_object(pairs):
     return result
 
 
-RECOVERED_FORMAT = 'at1-native-resource-recovered-baseline-v1'
-# Independent code pin: changing a supplied profile cannot redefine the default.
-RECOVERY_PROFILE_SHA256 = 'dc8bf53371af05eb225eafc3642f1e7a44a785b428180dc40f8afcb005fc90f0'
+# A supplied profile cannot redefine the shipped package.
+DEFAULT_PROFILE_SHA256 = '071dec4eeddac6fd0d185fe53a0567e999791a1c0141d9799d04027f0d2673aa'
 
 
-def default_indexed_package(blob, raw_profile):
-    if digest(raw_profile) != RECOVERY_PROFILE_SHA256:
-        raise ValueError('recovery requires the exact reviewed default profile')
-    profile = json.loads(raw_profile, object_pairs_hook=unique_object)
-    rp.validate_profile(profile)
-    package = copy.deepcopy(profile['default_package'])
-    if len(blob) != package['blob_bytes'] or digest(blob) != package['blob_sha256']:
-        raise ValueError('recovery requires the exact reviewed default blob')
-    from asset_registry import asset_id
-    assets = []
-    for i in range(package['asset_count']):
-        row = ROW.unpack_from(blob, HEADER.size + i * ROW.size)
-        original, logical = (field.split(b'\0',1)[0].decode('ascii') for field in row[:2])
-        assets.append(dict(ordinal=row[2], source_ordinal=i,
-            asset_id=asset_id(('RPK.BIN', package['root_name']), original),
-            original=original, logical=logical, sector=row[3], compressed_size=row[4],
-            decoded_size=row[5], payload_offset=row[6], compressed_sha256=row[8].hex(),
-            sha256=row[9].hex(), gpu=dict(status='unresolved',keys=[])))
-    package.update(assets=assets, scope='recovered indexed default package; no RPK read or decompression')
-    return package, profile
-
-
-def recovered_record(package, profile):
-    return dict(format=RECOVERED_FORMAT, package=package,
-        evidence=dict(profile_sha256=RECOVERY_PROFILE_SHA256,
-            elf_sha256=profile['elf_sha256'], blob_sha256=package['blob_sha256'],
-            rpk_read=False, decompression_performed=False,
-            compressed_hashes='inherited-from-pinned-default-blob'))
-
-
-def recovered_baseline(receipt, blob, raw_profile):
-    rp.fields(receipt, ('format','package','evidence'), label='recovered baseline')
-    package, profile = default_indexed_package(blob, raw_profile)
-    rp.package_binding(receipt['package'], profile)
-    evidence = receipt['evidence']
-    if (not isinstance(evidence,dict) or evidence.get('rpk_read') is not False
-            or evidence.get('decompression_performed') is not False
-            or receipt != recovered_record(package,profile)):
-        raise ValueError('recovered baseline evidence/content mismatch')
-    return package
-
-
-def publish(destination, payloads, *, prefix='.at1-edit-'):
+def publish(destination, payloads):
     parent, name = parent_fd(destination); fd = None
     try:
         try: os.stat(name, dir_fd=parent, follow_symlinks=False)
         except FileNotFoundError: pass
         else: raise FileExistsError('output already exists')
-        stage = prefix + secrets.token_hex(16)
+        stage = '.at1-edit-' + secrets.token_hex(16)
         os.mkdir(stage, 0o700, dir_fd=parent)
         fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         for member, data in payloads:
@@ -195,36 +150,36 @@ def publish(destination, payloads, *, prefix='.at1-edit-'):
         # Leave failed stages; never unlink paths another process could now own.
 
 
-def recover_to_directory(blob_path, elf_path, profile_path, destination):
-    blob = bounded_read(blob_path, rp.MAX_PACKAGE_BYTES)
-    raw_profile = bounded_read(profile_path, 1 << 20)
-    # Profile pin is checked before trusting its ELF length bound.
-    package, profile = default_indexed_package(blob, raw_profile)
-    validate_baseline(blob, package, profile)
+def checked_default(profile, raw_profile, elf_path):
+    if digest(raw_profile) != DEFAULT_PROFILE_SHA256:
+        raise ValueError('default edit requires the reviewed profile')
+    package = profile['default_package']
     elf = bounded_read(elf_path, profile['elf_size'])
     rp.validate_elf(elf, profile)
     # Actual ELF descriptor traversal, not receipt assertions about source rows.
     root_bound = package['root_sector'] * ar.SECTOR + package['root_size']
     root = ar.read_fp_index(elf, package['root_table_offset'], 1, root_bound)[0]
     if (root.name,root.sector,root.size) != (package['root_name'],package['root_sector'],package['root_size']):
-        raise ValueError('recovered root differs from ELF descriptor')
+        raise ValueError('default root differs from ELF descriptor')
     members = ar.read_fp_index(elf,package['inner_elf_offset'],package['asset_count'],package['root_size'])
     for ordinal,(member,row) in enumerate(zip(members,package['assets'])):
         if (member.name,member.sector,member.size,ordinal) != (row['original'],row['sector'],row['compressed_size'],row['source_ordinal']):
-            raise ValueError('recovered row differs from ELF descriptor')
-    receipt = recovered_record(package, profile)
-    publish(destination, [('recovered-baseline.json',json_bytes(receipt))], prefix='.at1-baseline-')
-    return receipt
+            raise ValueError('default row differs from ELF descriptor')
+    return package
 
 
-def produce(blob_path, receipt_path, profile_path, replacements, destination):
+def produce(blob_path, receipt_path, profile_path, replacements, destination, *, default_elf=None):
+    if (receipt_path is None) == (default_elf is None):
+        raise ValueError('choose one resource baseline')
     blob = bounded_read(blob_path, rp.MAX_PACKAGE_BYTES)
-    raw_receipt = bounded_read(receipt_path, 64 << 20)
     raw_profile = bounded_read(profile_path, 1 << 20)
-    receipt = json.loads(raw_receipt, object_pairs_hook=unique_object)
     profile = json.loads(raw_profile, object_pairs_hook=unique_object)
-    if receipt.get('format') == RECOVERED_FORMAT:
-        receipt = recovered_baseline(receipt, blob, raw_profile)
+    if default_elf is not None:
+        receipt = checked_default(profile, raw_profile, default_elf)
+        raw_receipt = json_bytes(receipt)
+    else:
+        raw_receipt = bounded_read(receipt_path, 64 << 20)
+        receipt = json.loads(raw_receipt, object_pairs_hook=unique_object)
     if receipt.get('resource_profile_sha256') not in (None, digest(raw_profile)):
         raise ValueError('baseline/profile source digest mismatch')
     output, evidence, manifest = rebind(blob, receipt, profile, replacements,
@@ -238,25 +193,18 @@ def produce(blob_path, receipt_path, profile_path, replacements, destination):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('blob', 'profile', 'output'): p.add_argument('--'+name, type=Path, required=True)
-    p.add_argument('--receipt',type=Path)
-    p.add_argument('--recover-default-elf',type=Path,help='Recover default baseline receipt only; no RPK decode or build selection')
-    p.add_argument('--replace', action='append', metavar='ORDINAL=TIM2')
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--receipt', type=Path)
+    source.add_argument('--default-elf', type=Path, help='Use the indexed default package from the reviewed profile')
+    p.add_argument('--replace', required=True, action='append', metavar='ORDINAL=TIM2')
     a = p.parse_args(argv)
-    if a.recover_default_elf:
-        if a.receipt or a.replace:
-            p.error('default recovery cannot be combined with receipt or replacements')
-        try: result = recover_to_directory(a.blob,a.recover_default_elf,a.profile,a.output)
-        except (ValueError,OSError) as error: p.exit(1,str(error)+'\n')
-        print(json.dumps(result,indent=2)); return 0
-    if not a.receipt or not a.replace:
-        p.error('edit requires --receipt and --replace')
     try:
         replacements = []
-        for item in a.replace or ():
+        for item in a.replace:
             ordinal, path = item.split('=', 1)
             if not ordinal.isascii() or not ordinal.isdecimal(): raise ValueError('invalid ordinal')
             replacements.append((int(ordinal), Path(path)))
-        result = produce(a.blob, a.receipt, a.profile, replacements, a.output)
+        result = produce(a.blob, a.receipt, a.profile, replacements, a.output, default_elf=a.default_elf)
     except (ValueError, OSError) as error: p.exit(1, str(error)+'\n')
     print(json.dumps(result, indent=2)); return 0
 

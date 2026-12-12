@@ -1,3 +1,4 @@
+#include "../../fixtures/ram_probe.hpp"
 #include "../../fixtures/retail_ee_image.hpp"
 #include "at1_texture_manager.hpp"
 #include "at1_native_effect_assets.hpp"
@@ -206,7 +207,7 @@ void deferred_upload(bool palette) {
     source_memory_revision::replace_ram(ram_identity());
     std::vector<unsigned> completed;
     const auto defer=[&](unsigned at,unsigned bytes,std::uint8_t value) {
-        defer_ram_write(at,bytes,[&,at,bytes,value](std::uint8_t *dest) {
+        publish_ram_probe(at,bytes,[&,at,bytes,value](std::uint8_t *dest) {
             completed.push_back(at);
             std::fill_n(dest,bytes,value);
         });
@@ -218,11 +219,12 @@ void deferred_upload(bool palette) {
     defer(after,1,2);
     run(c,palette,true,false);
 
-    assert((completed==std::vector<unsigned>{before,read+size-1}));
+    assert((completed==std::vector<unsigned>{read+size-1}));
     assert(images.size()==1 && images.front().pixels.size()==size &&
            images.front().pixels.back()==0x6a);
     assert(ld8(after)==2);
-    assert((completed==std::vector<unsigned>{before,read+size-1,read+size,after}));
+    assert((completed==std::vector<unsigned>{read+size-1,after}));
+    assert(ld8(before)==1 && ld8(read+size)==0xa5 && completed.size()==4);
 
     c=seed(test,palette,false);
     completed.clear();

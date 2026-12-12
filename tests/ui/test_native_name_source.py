@@ -1,95 +1,72 @@
 """Actual retail name owner -> native painter; deterministic synthetic font."""
-from pathlib import Path
 import hashlib
-import os
-import shlex
-import subprocess
-import sys
+import re
+
 import pytest
+from aot_slices import block
+from native_compilation_fixture import compilation, emit_features
+from ui_component import ASAN, RUNTIME, NativeProgram, painter, run_native
 from retail_test_inputs import private_path
-ROOT=Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'tests'))
-from native_ui_text_build import ui_text_sources
-from native_compilation_fixture import compilation
-GENERATED=private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
 
 
-def test_native_name_source(tmp_path):
-    elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
-    if elf is None or not elf.is_file():pytest.skip('requires authenticated retail AT1_ELF')
-    assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-    binary=tmp_path/'name-source'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g',
-        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-        '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-        str(ROOT/'tests/ui/native_name_source_cpu.cpp'), *ui_text_sources(ROOT),'-o',str(binary)],check=True,timeout=120)
-    subprocess.run([str(binary),str(elf)],check=True,timeout=60,
-        env=os.environ|{'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
+@pytest.fixture(scope='module')
+def elf():
+    path = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
+    if not path or not path.is_file():
+        pytest.skip('requires authenticated retail AT1_ELF')
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+    return path
 
 
-def test_retail_style_one_name_producer(tmp_path):
-    import re
-    import sys
+def test_native_name_source(tmp_path, elf):
+    binary = painter('native_name_source', debug=True, timeout=120).build(tmp_path / 'name-source')
+    run_native(binary, elf, timeout=60, environment=ASAN)
 
-    elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
-    unit=GENERATED/'unit_0010.cpp' if GENERATED else None
-    if elf is None or unit is None or not elf.is_file() or not unit.is_file():
+
+def producer(elf, unit):
+    generated = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_WIDE_GENERATED', 'AT1_GENERATED')
+    if not generated or not (generated / unit).is_file():
         pytest.skip('requires authenticated retail ELF and AOT')
-    assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-    sys.path.insert(0,str(ROOT/'tools'))
-    source=compilation('text',elf=elf).original['unit_0010.cpp'].decode()
-    assert hashlib.sha256(source.encode()).hexdigest()=='634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61'
-    body=source[source.index('L_00140064:'):source.index('L_0014021C:')]
-    jumps=set(re.findall(r'goto (L_[0-9A-F]+);',body))
-    labels=set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
-    assert jumps<=labels
-    probe=tmp_path/'style-one.cpp'
-    probe.write_text(STYLE_ONE.replace('/* original producer */',body))
-    binary=tmp_path/'style-one'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1',
-        '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(probe),'-o',str(binary)],check=True,timeout=60)
-    subprocess.run([str(binary),str(elf)],check=True,timeout=20)
+    return compilation('text', elf=elf)
 
 
-def test_retail_type25_frame_consumes_native_width(tmp_path):
-    import sys
-
-    elf=private_path('retail-files/SLPS_256.04', 'AT1_ELF')
-    unit=GENERATED/'unit_0005.cpp' if GENERATED else None
-    if elf is None or not elf.is_file() or unit is None or not unit.is_file():
-        pytest.skip('requires authenticated retail ELF and AOT')
-    sys.path.insert(0,str(ROOT/'tools'))
-    from native_compilation_fixture import emit_features
-    product=compilation('text',elf=elf)
-    files, metadata=emit_features(product, elf, ('name_text',))
-    transformed=files['unit_0005.cpp'].decode()
-    source=transformed[transformed.index('L_00117D78:'):transformed.index('L_00117DEC:')]
-    assert metadata['name_text']['hooks']['00117DA4']['event']=='load'
-    assert source.count('ps2::at1_name_text::frame_width_pixels(')==1
-    probe=tmp_path/'type25-width.cpp'
-    memory_fixture=STYLE_ONE.split('constexpr unsigned slot=')[0]
-    probe.write_text(memory_fixture+TYPE25.replace('/* original type-25 producer */',source))
-    binary=tmp_path/'type25-width'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1',
-        '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(probe),'-o',str(binary)],check=True,timeout=60)
-    subprocess.run([str(binary)],check=True,timeout=20)
+def run_probe(tmp_path, name, source, *args):
+    probe = tmp_path / (name + '.cpp')
+    probe.write_text(MEMORY + source)
+    program = NativeProgram((probe,), includes=(RUNTIME, 'tests'), flags=('-O1',), compiler='g++', timeout=60)
+    run_native(program.build(tmp_path / name), *args, timeout=20)
 
 
-STYLE_ONE=r'''
+def test_retail_style_one_name_producer(tmp_path, elf):
+    unit = 'unit_0010.cpp'
+    source = producer(elf, unit).original[unit]
+    assert hashlib.sha256(source).hexdigest() == '634abf9c0b1ce179dc84736c1c1f9a7dcaf2262cb73a351585023e70f1450c61'
+    body = block(source.decode(), 0x140064, 0x14021c)
+    assert set(re.findall(r'goto (L_[0-9A-F]+);', body)) <= set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
+    run_probe(tmp_path, 'style-one', STYLE_ONE.replace('/* original producer */', body), elf)
+
+
+def test_retail_type25_frame_consumes_native_width(tmp_path, elf):
+    unit = 'unit_0005.cpp'
+    files, metadata = emit_features(producer(elf, unit), elf, ('name_text',))
+    body = block(files[unit].decode(), 0x117d78, 0x117dec)
+    assert metadata['name_text']['hooks']['00117DA4']['event'] == 'load'
+    assert body.count('ps2::at1_name_text::frame_width_pixels(') == 1
+    run_probe(tmp_path, 'type25-width', TYPE25.replace('/* original type-25 producer */', body))
+
+
+MEMORY=r'''
 #include "ps2/generated.hpp"
 #include <cassert>
 #include <fstream>
 #include <iterator>
 #include <vector>
+#define AT1_FIXTURE_ABORT_MMIO
+#include "fixtures/ee_ram_only.hpp"
 namespace ps2 {
-alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t){std::abort();}
-#define STORE(N,T) void slow_st##N(std::uint32_t,T){std::abort();}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-#undef LOAD
-#undef STORE
+'''
+
+STYLE_ONE=r'''
 constexpr unsigned slot=0xc3fb98, stack=0x1e00000, caller=0x12345678, fixed_panel=0x4179f0, name=0x417ab0;
 unsigned calls{};
 namespace at1_text {

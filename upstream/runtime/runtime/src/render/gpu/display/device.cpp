@@ -115,7 +115,6 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
         at1VkInstanceRelease(g_instance);
         g_device = nullptr;
         g_surface = nullptr;
-        g_surface_target = {};
         g_instance = nullptr;
         return false;
     };
@@ -237,14 +236,11 @@ bool init(const WindowTarget *target) {
     if (!early_locale) configure_hd(hd_loading);
     g_cache=make_buffer(OutlineAtlas::bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
 
-    At1VkDescriptorSetLayoutEntry le[3]{AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-    constexpr unsigned binding[]{2,3,6};
-    for(unsigned i=0;i<3;++i) {
-        le[i].binding=binding[i];le[i].visibility=At1VkShaderStage_Compute;
-        le[i].type=i ? At1VkDescriptor_StorageBuffer : At1VkDescriptor_DynamicUniformBuffer;
-    }
-    At1VkDescriptorSetLayoutDescriptor ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount=3;ld.entries=le;g_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&ld);
+    g_layout=descriptors::layout(g_device,{
+        {2,At1VkShaderStage_Compute,At1VkDescriptor_DynamicUniformBuffer},
+        {3,At1VkShaderStage_Compute,At1VkDescriptor_StorageBuffer},
+        {6,At1VkShaderStage_Compute,At1VkDescriptor_StorageBuffer},
+    });
     if (!g_layout) throw std::runtime_error("Cannot create native canvas layout");
 
     ensure_capacity();
@@ -300,12 +296,7 @@ void shutdown_native(bool process_exit) noexcept {
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
-    for(auto &program:g_surface_programs)release_surface_programs(program);
-    for(auto *shader:{&g_blit_shader,&g_window_shader,&g_overlay_shader}) {
-        release(shader->layout,at1VkPipelineLayoutRelease);
-        release(shader->module,at1VkShaderModuleRelease);
-    }
-    g_surface_programs.clear();g_blit=g_native_size_blit=g_area_blit=g_window_pipeline=g_overlay.pipeline=nullptr;
+    reset_surface_programs();
     release(g_overlay.group,at1VkDescriptorSetRelease);
     release(g_overlay.layout,at1VkDescriptorSetLayoutRelease);
     release(g_overlay.pixels,at1VkBufferRelease);

@@ -1,6 +1,7 @@
 // Actual constructor, offset setter and double-buffer packer versus native
 // owners. SDK DMA boundaries copy their real inputs; the RGB conversion and
 // all caller backdrop_state machines execute the pinned original AOT.
+#include "fixtures/ram_probe.hpp"
 #include "at1_backdrop_source.hpp"
 #include "at1_ui_screen.hpp"
 #include "ps2/generated.hpp"
@@ -150,8 +151,8 @@ Result run(bool native,unsigned x,unsigned y,unsigned seed) {
     constexpr unsigned separate=kRamSize-32;
     unsigned required=0,later=0;
     if(native) {
-        defer_ram_write(address+1,1,[&](std::uint8_t *out) {*out=before[1];++required;});
-        defer_ram_write(separate,1,[&](std::uint8_t *out) {*out=0x5a;++later;});
+        publish_ram_probe(address+1,1,[&](std::uint8_t *out) {*out=before[1];++required;});
+        publish_ram_probe(separate,1,[&](std::uint8_t *out) {*out=0x5a;++later;});
     }
     c=cpu();c.r[4].w[0]=address;(native?native::unit_000D:original::unit_000D)(c,22,0);returned(c);
     if(native) {

@@ -104,15 +104,7 @@ class NativeTextHeapQueryTests(unittest.TestCase):
         if prefix.count(include) != 1:
             raise ValueError('controlled fixture include drift')
         # Reuse the CPU/clock/dispatch setup, not the unrelated layout main.
-        # The canonical general syscall handler also links EE cache maintenance.
-        # None of these heap cases may invalidate code windows.
-        (cls.out / 'heap_kernel_fixture.hpp').write_text(prefix.replace(include, '') + '''
-namespace ps2 {
-void invalidate_window_instances() {
-    throw std::runtime_error("unexpected EE code-window invalidation in heap query fixture");
-}
-}
-''')
+        (cls.out / 'heap_kernel_fixture.hpp').write_text(prefix.replace(include, ''))
         seed = ['inline void seed_heap_query_words(){\n']
         for pc in WORDS:
             seed.append(f'ps2::st32(0x{pc:x},0x{source_word(data, pc):x});\n')

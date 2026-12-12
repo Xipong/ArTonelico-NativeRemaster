@@ -1,6 +1,8 @@
 // Exact retail model projection, viewport rejection and caller control flow.
 // Resource/material/DMA execution is an explicit controlled boundary here;
 // compilation verifies the retail source before replacing its projection and sort owners.
+#include "../../fixtures/ram_probe.hpp"
+#include "state_checkpoint.hpp"
 #include "at1_scene_lists.hpp"
 #include "at1_hip_scene.hpp"
 #include "at1_hip_game_pose.hpp"
@@ -58,65 +60,16 @@ bool yield_model_camera_setup=false;
 namespace ps2 {
 void model_call(Cpu &c, unsigned address) {
     switch (address) {
-    case 0x151898: return original_matrix::run(c);
-    case 0x14f4bc: return original_cull::run(c);
-    case 0x12e070: return original_angles::run(c);
-    case 0x341ec0: return original_translate::run(c);
-    case 0x12ec28: return original_sort::run(c);
-    case 0x341c70: return original_clip_matrix::run(c);
-    case 0x342898: return original_clip_bounds::run(c);
-    case 0x33b9d8: return original_joint_row::run(c);
-    case 0x33b9e8: return original_pivot_row::run(c);
-    case 0x33b998: return original_clip_row::run(c);
-    case 0x33c580: return original_blend_joint::run(c);
-    case 0x33c300: return original_blend_rigid::run(c);
-    case 0x33c398: return original_blend_scaled::run(c);
-    case 0x33c4a8: return original_blend_vu_input::run(c);
-    case 0x33c478: return original_dynamic_init::run(c);
-    case 0x33cf98: return original_dynamic_identity::run(c);
-    case 0x33c5c0: return original_blend_basis::run(c);
-    case 0x33c648: return original_dynamic_single::run(c);
-    case 0x33c708: return original_dynamic_weighted::run(c);
-    case 0x33c8a0: return original_dynamic_normalized::run(c);
-    case 0x33c960: return original_dynamic_normal::run(c);
+#include "model_visibility_calls.inc"
     case 0x33c2b0: c.r[2].d[0]=0x1234;break; // controlled error publisher
 
-    case 0x33bbb0: return original_animation_track::run(c);
-    case 0x339810: case 0x339880: case 0x3398d8: case 0x339a50:
-    case 0x339bc8: case 0x339be8: case 0x339db0: return original_animation::run(c,address);
     case 0x33b7a8: set32(c.r[2],c.r[4].w[0]==scroll_group_stub ? scroll_shape_stub : ld32(c.r[4].w[0])); break; // controlled Clip resource link
-    case 0x33b7d0: return original_part::run(c);
-    case 0x33b800: return original_section::run(c);
-    case 0x33b888: return original_descriptor::run(c);
-    case 0x33b8f8: return original_first_coefficient::run(c);
-    case 0x33b928: return original_position::run(c);
     case 0x32bd50: st32(c.r[6].w[0],scroll_group_stub); c.r[2].d[0]=0; break;
     case 0x343360: c.r[2].d[0]=0; break; // controlled FlushCache system call
     case 0x33b9b0: set32(c.r[2],ld32(c.r[4].w[0]+4)); break; // controlled joint resource link
-    case 0x12dfec: return original_attachment_rotation::run(c);
-    case 0x12eb00: return original_attachment_forward::run(c);
-    case 0x12eb94: return original_attachment_angles::run(c);
-    case 0x341d00: return original_normalize_vector::run(c);
-    case 0x341f90: return original_sin_cos::run(c);
-    case 0x342008: return original_rotate_z::run(c);
-    case 0x3420b0: return original_rotate_x::run(c);
-    case 0x342158: return original_rotate_y::run(c);
     case 0x3cb090: // Both callers use the standard atan2f ABI.
         c.f[0]=hip_pose::bits(std::atan2(hip_pose::value(c.f[12]),hip_pose::value(c.f[13])));
         break;
-    case 0x3387d0: return original_joint_pose::run(c);
-    case 0x338e90: return original_axis_quaternions::run(c);
-    case 0x338f98: return original_compose_quaternions::run(c);
-    case 0x339058: return original_normal_root::run(c);
-    case 0x339090: return original_pivot::run(c);
-    case 0x339120: return original_joint_matrix::run(c);
-    case 0x339220: return original_normal_matrix::run(c);
-    case 0x341c40: return original_transform_vector::run(c);
-    case 0x341ef0: return original_clip_copy::run(c);
-    case 0x342788: return original_eye_copy::run(c);
-    case 0x341f00: return original_copy_matrix::run(c);
-    case 0x341f68: return original_identity_matrix::run(c);
-    case 0x3427d8: return original_multiply_scalar::run(c);
     case 0x14f364: break; // controlled model program callback
     case 0x34c108:
         c.r[2].d[0]=account_dynamic_controls && dynamic_interrupts;
@@ -832,30 +785,19 @@ void check_hierarchy_and_attachment() {
 
     const auto expected_world=pose->at(0).world;
     const auto expected_normal=pose->at(0).normal;
-    state::Writer checkpoint;
-    hip_pose::clip_state(checkpoint);
-    state::Writer joint_checkpoint;
-    hip_pose::joint_state(joint_checkpoint);
+    const geometry_fixture::Checkpoint checkpoint(hip_pose::clip_state);
+    const geometry_fixture::Checkpoint joint_checkpoint(hip_pose::joint_state);
     at1_geometry::world_resources.clear();
     const auto authored_joint=hip_pose::read<hip_pose::LocalJoint>(pose_joints+16+64*2);
-    state::Reader truncated_joints(joint_checkpoint.out.data(),joint_checkpoint.out.size()-1);
-    bool refused_joint=false;
-    try { hip_pose::joint_state(truncated_joints); }
-    catch(const std::runtime_error &) { refused_joint=true; }
-    check(refused_joint && hip_pose::joint_channels(pose_joints).rows[2].local.translation==authored_joint.translation,
+    check(joint_checkpoint.rejects_truncation() &&
+          hip_pose::joint_channels(pose_joints).rows[2].local.translation==authored_joint.translation,
           "truncated Joint state leaves the authored resource intact");
-    state::Reader restored_joints(joint_checkpoint.out.data(),joint_checkpoint.out.size());
-    hip_pose::joint_state(restored_joints);
+    joint_checkpoint.restore();
     check(hip_pose::joint_channels(pose_joints).rows[2].local.translation==changed.translation,
           "Joint checkpoint restores the live local channel");
-    state::Reader truncated(checkpoint.out.data(),checkpoint.out.size()-1);
-    bool refused=false;
-    try { hip_pose::clip_state(truncated); }
-    catch(const std::runtime_error &) { refused=true; }
-    check(refused && hip_pose::clip_transforms(pose_clips)->at(0).world==source_before,
+    check(checkpoint.rejects_truncation() && hip_pose::clip_transforms(pose_clips)->at(0).world==source_before,
           "truncated Clip state leaves the source pose intact");
-    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-    hip_pose::clip_state(restored);
+    checkpoint.restore();
     const auto live_pose=hip_pose::clip_transforms(pose_clips);
     check(live_pose->at(0).world==expected_world && live_pose->at(0).normal==expected_normal,
           "Clip restores its last published pose before another hierarchy update");
@@ -1251,11 +1193,9 @@ void check_model_camera_author() {
                   "Bank8 can inherit the source camera words in their original slots");
         }
         const auto before=hip_scene::common_camera(native_common);
-        state::Writer checkpoint;
-        registry.state(checkpoint);
+        const geometry_fixture::Checkpoint checkpoint([](state::Stream &stream) { registry.state(stream); });
         reset();
-        state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-        registry.state(restored);
+        checkpoint.restore();
         const auto after=hip_scene::common_camera(native_common);
         check(after.view==before.view && after.combined==before.combined &&
               registry.find(native)->facing==mode,"camera matrices and facing survive a checkpoint");
@@ -1418,7 +1358,7 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     const auto vertex=hip_scene::ordered_shapes.at(shape).parts.at(0).sections.at(0).descriptor+16;
     const auto vertex_word=ld32(vertex);
     bool observed_vertex=false;
-    defer_ram_write(vertex,4,[&](std::uint8_t *out) {
+    publish_ram_probe(vertex,4,[&](std::uint8_t *out) {
         std::memcpy(out,&vertex_word,4);
         observed_vertex=true;
     });
@@ -1498,13 +1438,11 @@ void check_ordered_model(const std::vector<std::uint8_t> &asset,bool retail) {
     const auto last=owner.parts.front().applied_projection;
     hip_scene::update_model_order(object,bounds,std::bit_cast<hip_scene::DepthRow>(cameras.front()));
     check(!owner.buckets,"an undrawn camera already projected the source bounds");
-    state::Writer checkpoint;
-    hip_scene::source_state(checkpoint);
+    const geometry_fixture::Checkpoint checkpoint(hip_scene::source_state);
     check(!owner.buckets && owner.parts.front().applied_projection==last,
           "checkpoint ordered triangles while serializing their source depth range");
     hip_scene::reset_source(false);
-    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-    hip_scene::source_state(restored);
+    checkpoint.restore();
     compare(*expected[1],*hip_scene::prepare_part(shape_state,0),1);
     invoke(hip_scene::retire_model_order);
     check(!ld32(object+96),"released model kept its gameplay activation");
@@ -1644,8 +1582,7 @@ void check_original_auv(const char *model_file,const char *auv_file) {
             }
         }
         if(!enabled)continue;
-        state::Writer checkpoint;
-        hip_scene::scroll_state(checkpoint);
+        const geometry_fixture::Checkpoint checkpoint(hip_scene::scroll_state);
         const auto before=hip_scene::coefficient_value(now.rows[0]);
         Reg128 seed{};
         seed.w[0]=bits(.7f); seed.w[1]=bits(.3f);
@@ -1653,8 +1590,7 @@ void check_original_auv(const char *model_file,const char *auv_file) {
         hip_scene::seed_shape_coefficients(now.rows[0],seed);
         check(hip_scene::coefficient_value(now.rows[0])[0]==.7f && ld32(now.rows[0]+8)==seed.w[2],
               "seed updates native phase and the live rate author");
-        state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-        hip_scene::scroll_state(restored);
+        checkpoint.restore();
         check(hip_scene::coefficient_value(now.rows[0])[0]==before[0],"restored UV accumulator");
         at1_geometry::world_resources.release(now.shape,4096);
         check(hip_scene::coefficient_value(now.rows[0])[0]==.9f,"retired UV allocation releases its accumulator");
@@ -1774,12 +1710,10 @@ void check_appearance_authors() {
     }
     check(checked==244,"retail Banks 6, 7, 9 and 10 descriptor coverage");
     const auto expected=*at1_model_collection::registry.appearance_for(new_common);
-    state::Writer checkpoint;
-    at1_model_collection::registry.state(checkpoint);
+    const geometry_fixture::Checkpoint checkpoint([](state::Stream &stream) { at1_model_collection::registry.state(stream); });
     at1_model_collection::reset();
     check(!at1_model_collection::registry.appearance_for(new_common),"model reset removes Common ownership");
-    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-    at1_model_collection::registry.state(restored);
+    checkpoint.restore();
     check(at1_model_collection::registry.appearance_for(new_common)->phase==expected.phase &&
           at1_model_collection::registry.appearance_for(new_common)->clip==expected.clip,
           "HiP appearance round trip reconstructs reverse Common ownership");
@@ -2083,9 +2017,9 @@ void long_mixed_model_sections() {
     std::array<hip_scene::UvWord,1024> endpoints;
     for(unsigned at=0;at<endpoints.size();++at)
         endpoints[at]=*scene_source::world_uv_words(hip_scene::binding.uv.sample(at,0));
-    state::Writer checkpoint;hip_scene::source_state(checkpoint);
+    const geometry_fixture::Checkpoint checkpoint(hip_scene::source_state);
     hip_scene::reset_source(false);
-    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());hip_scene::source_state(restored);
+    checkpoint.restore();
     check(hip_scene::binding.input_side==side,"long bank8 checkpoint changed the next input bank");
     for(unsigned at=0;at<expected.size();++at) {
         const auto value=hip_scene::binding.uv.sample(at,0);

@@ -142,8 +142,7 @@ inline screen_source::Vertex sorted_vertex(const Cpu &c,unsigned index) {
 // RAM and replay. Publish authored face keys independently of its exact stores.
 namespace depth_effect {
 using Mesh=screen_source::DepthMesh;
-constexpr unsigned face_offset=2624,bucket_offset=4496;
-constexpr unsigned old_tag=0x44505448u;
+constexpr unsigned bucket_offset=4496;
 constexpr unsigned face_table=0x890000-7744;
 static_assert(source_memory_revision::covers_data(source_memory_revision::Proof::effect_mesh,face_table,6*Mesh::faces));
 
@@ -157,9 +156,6 @@ inline Source source;
 inline bool current(const Cpu &c) {
     return source.generation && source.generation==source_memory_revision::ram_generation && source.stack==c.r[29].w[0];
 }
-// A checkpoint from the earlier private tagged layout can finish that one
-// invocation. Retail and new checkpoints keep the original nodes and links.
-inline bool tagged(const Cpu &c) {return !current(c) && ld32(c.r[29].w[0]+face_offset+4)==old_tag;}
 struct Cache {
     unsigned stack{};
     std::uint64_t revision{};
@@ -178,12 +174,6 @@ inline void note(const Cpu &c,unsigned face,unsigned bucket) {
         ++source.counts[bucket];
     }
 }
-inline void admit_tagged(const Cpu &c,unsigned face,unsigned bucket) {
-    const auto stack=c.r[29].w[0];
-    st32(stack+face_offset+12*face,bucket);
-    const auto count=stack+bucket_offset+8*bucket+4;
-    st32(count,ld32(count)+1);
-}
 inline std::shared_ptr<const Mesh> snapshot(const Cpu &c) {
     const auto stack=c.r[29].w[0];
     const auto revision=source_memory_revision::revision(ram_identity(),source_memory_revision::Proof::effect_mesh);
@@ -197,7 +187,7 @@ inline std::shared_ptr<const Mesh> snapshot(const Cpu &c) {
     }
     for(unsigned i=0;i<faces.size();++i) {
         auto &face=faces[i];
-        const auto bucket=current(c) ? source.keys[i] : ld32(stack+face_offset+12*i);
+        const auto bucket=source.keys[i];
         if(bucket>=Mesh::buckets)throw std::runtime_error("invalid source depth key");
         face.bucket=std::uint16_t(bucket);
         for(unsigned j=0;j<3;++j) {
@@ -211,16 +201,13 @@ inline std::shared_ptr<const Mesh> snapshot(const Cpu &c) {
 }
 
 inline void section(Cpu &c) {
-    const auto stack=c.r[29].w[0],heads=stack+bucket_offset,ledger=stack+face_offset;
-    const bool canonical=current(c);
-    const auto start_bucket=canonical ? source.bucket : (c.r[17].w[0]-heads)/8;
-    const auto start_visited=canonical ? source.visited : ld32(ledger+20);
-    auto bucket=start_bucket,visited=start_visited;
-    const auto first=canonical ? source.ordinal : ld32(ledger+8);
+    const auto heads=source.stack+bucket_offset;
+    auto bucket=source.bucket,visited=source.visited;
+    const auto first=source.ordinal;
     unsigned drawn=0;
     do {
         if(bucket>=Mesh::buckets)throw std::runtime_error("invalid depth mesh continuation");
-        const auto count=canonical ? source.counts[bucket] : ld32(heads+8*bucket+4);
+        const unsigned count=source.counts[bucket];
         if(!visited) { // the sentinel is visited before the faces in this bucket
             c.budget-=4;
             ++visited;
@@ -246,20 +233,13 @@ inline void section(Cpu &c) {
         if(!submit || !submit(c,std::move(run)))throw std::runtime_error("depth mesh range was not accepted");
     }
     auto node=bucket==Mesh::buckets ? 0u : heads+8*bucket;
-    if(canonical) {
-        source.bucket=bucket;source.visited=visited;source.ordinal=first+drawn;
-        // Only the exact next-node address is observable at the suspension.
-        // Completed buckets need no face traversal. Resume within the current
-        // bucket from the previously exposed guest cursor.
-        if(node && visited) {
-            auto links=visited;
-            if(start_bucket==bucket) {node=c.r[17].w[0];links-=start_visited;}
-            while(links--)node=ld32(node);
-        }
-    } else {
-        st32(ledger+8,first+drawn);
-        st32(ledger+20,visited);
+    // Advance only the observable guest cursor, skipping completed buckets.
+    if(node && visited) {
+        auto links=visited;
+        if(source.bucket==bucket) {node=c.r[17].w[0];links-=source.visited;}
+        while(links--)node=ld32(node);
     }
+    source.bucket=bucket;source.visited=visited;source.ordinal=first+drawn;
     set32(c.r[17],node);
     if(!node){source_cache={};source.generation=0;}
     c.budget+=2; // 1DF9CC executes the final loop tail and preemption test.

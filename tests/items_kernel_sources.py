@@ -27,17 +27,22 @@ def kernel_compiler():
     return shlex.split(os.environ.get('CXX', 'g++ -mavx2'))
 
 
+def compile_flags(flags, sanitize):
+    instrumentation = (flag for flag in SANITIZERS if flag != '-no-pie') if sanitize else ()
+    return [*KERNEL_FLAGS, *flags, *instrumentation]
+
+
 def build_kernel_fixture(source, binary, owners, flags, *, sanitize=False, compiler=None, jobs=2, link=()):
     sanitizer = SANITIZERS if sanitize else ()
     return build_fixture(binary, [source, *owners], compiler or kernel_compiler(),
-                         [*KERNEL_FLAGS, *flags, *sanitizer],
+                         compile_flags(flags, sanitize),
                          ['-Wl,--gc-sections', '-pthread', *sanitizer, *link], jobs=jobs)
 
 
-def target_objects(directory):
-    """Only the generated target driver varies with actor/party and aspect."""
-    return compile_objects(ITEMS_KERNEL_SOURCES, kernel_compiler(),
-                           [*KERNEL_FLAGS, '-O0', '-g', '-Wno-attributes', *SANITIZERS], directory)
+def desktop_objects(directory, optimization, sanitize):
+    """Build only the common sources, without driver-specific macros."""
+    flags = compile_flags((optimization, '-g', '-Wno-attributes'), sanitize)
+    return compile_objects(ITEMS_KERNEL_SOURCES, kernel_compiler(), flags, directory)
 
 
 def run_items_kernel(source, elf, *, optimization='-O0', case_args=((),),
@@ -54,30 +59,57 @@ def run_items_kernel(source, elf, *, optimization='-O0', case_args=((),),
         cpp, exe = directory / 'items.cpp', directory / 'items'
         cpp.write_text(source)
         build_kernel_fixture(cpp, exe, owners, [optimization, '-g', '-Wno-attributes', *flags],
-                             sanitize=sanitize, jobs=1, link=libs)
+                             sanitize=sanitize, jobs=2, link=libs)
         for args in case_args:
             subprocess.run([exe, elf, *args], check=True, timeout=60)
 
 
-def selector_fixture(name: str) -> tuple[str, str]:
+DESKTOP_PREAMBLE = '''#include "desktop_pointer.hpp"
+#include "input/desktop/coordinator.hpp"
+#include AT1_KERNEL_CPP
+#include "ps2/generated.hpp"
+#include <fstream>
+#include <iostream>
+#include <cstring>
+#include <vector>
+#include <thread>
+#include "items_kernel_host.hpp"
+'''
+
+
+def selector_fixture(name: str) -> str:
     tests = _ROOT / "tests"
     support = (tests / "items_selector_support.hpp").read_text()
-    return '#include "items_kernel_host.hpp"\n', support + (tests / f"items_{name}_kernel_fixture.cpp").read_text()
+    return support + (tests / f"items_{name}_kernel_fixture.cpp").read_text()
 
 
 def shop_coordinator_source(source, declarations):
-    head, host_boundary, source = source.partition('namespace ps2 {')
-    _, guest_boundary, body = source.partition('using namespace ps2;')
-    assert host_boundary and guest_boundary, 'Shop fixture host boundary drift'
+    host = '#include "fixtures/ee_slice.hpp"'
+    assert source.count(host) == 1, 'Shop fixture host boundary drift'
+    head, body = source.split(host)
     row_draw = 'capture_ok=bridge.row_draw(ram(),{0x11715c,c.r[29].w[0],c.r[21].w[0]});'
     assert body.count(row_draw) == 1, 'Shop fixture draw seam drift'
     body = body.replace(row_draw, row_draw + 'co.items_target_observe(c,0x11715c,ram());')
-    return head + '''#include "items_kernel_host.hpp"
+    return head + '''#include "ps2/generated.hpp"
+#include "items_kernel_host.hpp"
+#include <iostream>
+#include <fstream>
+#include <vector>
 using namespace ps2;
+using ee_fixture::check;
 namespace dp=ps2::at1_desktop_pointer;
 auto &co=dp::session();
 auto &transport=desktop_input::pointer_bridge();
 ''' + declarations + '\n' + body
+
+
+def bind_selector_cancel(source):
+    operand = 'ld32((c.r[15].w[0] - 5584u))'
+    read = f'    set32(c.r[15], {operand});\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
+    assert source.count(read) == 1, 'Expected one cancel read before the selector mask'
+    bound = ('ps2::at1_desktop_pointer::session().selector_pressed('
+             'c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)')
+    return source.replace(read, read.replace(operand, bound))
 
 
 def desktop_list_bodies(elf, raw, *, cancel=False):
@@ -94,46 +126,31 @@ def desktop_list_bodies(elf, raw, *, cancel=False):
         'L_002C4CA8:\n': 'L_002C4CA8:\n' + coordinator + '.items_observe(c,0x2c4ca8,ram());\n',
         'set32(c.r[15],fixture_operand);': f'set32(c.r[15],{coordinator}.selector_pressed(c{read});',
     }
-    if cancel:
-        original_cancel = 'ld32((c.r[15].w[0] - 5584u))'
-        cancel_read = f'    set32(c.r[15], {original_cancel});\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
-        patches[cancel_read] = cancel_read.replace(original_cancel, f'{coordinator}.selector_pressed(c{read[:-1]},true)')
     for before, after in patches.items():
         assert bodies.count(before) == 1, f'Items fixture seam drift: {before}'
         bodies = bodies.replace(before, after)
-    return bodies
+    return bind_selector_cancel(bodies) if cancel else bodies
 
 
-def desktop_items_source(head, tail, bodies, *, endpoints=None, wide=False):
+def desktop_items_source(tail, bodies, *, endpoints=None, wide=False):
     tests = _ROOT / 'tests'
     if endpoints is None:
         endpoints = (tests / 'items_source_endpoints.hpp').read_text()
-    support = (tests / 'items_pointer_fixture.cpp').read_text()
-    support = support[support.index('using namespace ps2;'):support.index('int main(')]
-    includes = '''#include "desktop_pointer.hpp"
-#include "input/desktop/coordinator.hpp"
-#include AT1_KERNEL_CPP
-#include "ps2/generated.hpp"
-#include <fstream>
-#include <iostream>
-#include <cstring>
-#include <vector>
-#include <thread>
-'''
+    support = '#include "input/items_list_state.hpp"\n'
+    includes = DESKTOP_PREAMBLE
     if wide:
         includes = '#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n' + includes
-    return controlled_geometry(includes + head + support + endpoints + bodies + tail,
+    return controlled_geometry(includes + support + endpoints + bodies + tail,
                                wide_geometry='true' if wide else 'false')
 
 
-def run_items_selector(name):
+def run_items_selector(name, desktop_kernel):
     elf, raw = (Path(os.environ[key]) for key in ('AT1_ELF', 'AT1_SYSTEM_MENU_GENERATED'))
     bodies = desktop_list_bodies(elf, raw)
     mover = (raw / 'unit_0007.cpp').read_text()
     bodies += wrap('category_move_native', part(mover, 0x11efbc, 0x11f238))
-    head, tail = selector_fixture(name)
-    run_items_kernel(desktop_items_source(head, tail, bodies), elf, optimization='-O1',
-                     sanitize=os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1')
+    tail = selector_fixture(name)
+    desktop_kernel(desktop_items_source(tail, bodies), elf, optimized=True)
 
 
 def controlled_geometry(source: str, *, wide_geometry: str = "false") -> str:
@@ -188,10 +205,13 @@ bool presented(ps2::at1_desktop_pointer::Coordinator &co,std::uint64_t frame,
 ''' + source
 
 
-WIDE_LIST_KERNEL_SOURCES = ITEMS_KERNEL_SOURCES + (
+WIDE_LIST_EXTRAS = (
     _NATIVE / "at1_text_overlay.cpp",
     _NATIVE / "at1_texture_labels.cpp",
 )
+
+
+WIDE_LIST_KERNEL_SOURCES = ITEMS_KERNEL_SOURCES + WIDE_LIST_EXTRAS
 
 
 def wide_list_producers(text_stage: Path, elf: Path) -> str:

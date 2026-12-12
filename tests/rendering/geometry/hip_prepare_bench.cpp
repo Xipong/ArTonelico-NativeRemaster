@@ -20,7 +20,7 @@ int main(int argc,char **argv) try {
         if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t))throw std::runtime_error("thread CPU clock");
         return t.tv_sec*1'000'000'000LL+t.tv_nsec;
     };
-    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     constexpr unsigned shape=0x1000000,part=shape+16,section=part+16,descriptor=section+48,state=0x1600000;
     auto &owned=hip_scene::ordered_shapes[shape];owned.object=shape;owned.lifetime=1;
     auto &piece=owned.parts.emplace_back();auto &chunk=piece.sections.emplace_back();
@@ -48,8 +48,8 @@ int main(int argc,char **argv) try {
     std::uint64_t checksum=0;std::size_t meshes=0;
     double cold_us=0;
     for(unsigned i=0;i<samples+8;++i) {
-        owned.update(hip_scene::OrderProjection{{bits(.25f),bits(.75f),bits(.25f),bits(float(i))},
-            bits(float(i)),bits(float(i+2*side))});
+        owned.update({{0,0,0,bits(1.f)},{bits(float(side)),bits(float(side)),bits(float(4*side)),bits(1.f)},
+                      {0,0,0,bits(1.f)}}, {bits(.25f),bits(.75f),bits(.25f),bits(float(i))});
         const auto begin=cpu_now();
         const auto next=hip_scene::prepare_part(state,0);
         const auto prepared=cpu_now();meshes=next->meshes.size();

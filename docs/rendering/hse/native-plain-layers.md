@@ -16,7 +16,7 @@
 | Продолжения и состояние материала принятых участков | `runtime/include/at1_effect_graph_cut.hpp` |
 | Source clear, target restore и четыре surface consumers | `runtime/include/at1_effect_surface_source.hpp` |
 | Прямоугольник, strip и indexed quad из source records | `runtime/include/at1_surface_geometry_source.hpp` |
-| Выбор текстуры и сохранение активной source continuation | `runtime/include/at1_surface_source.hpp`, `runtime/include/at1_effect_graph_state.hpp` |
+| Выбор текстуры | `runtime/include/at1_surface_source.hpp` |
 | Аутентификация AOT и постановка hooks | `tools/instrument_authored_effect_units.py` |
 
 Пути таблицы относятся к upstream/runtime, кроме tools/. Color/depth IDs и аренды задаёт native/at1_surface_resources.hpp. Исходные setup/update и callbacks исполняются один раз и в исходном порядке.
@@ -38,7 +38,7 @@
 
 К трем границам direct dispatch и к layered author привязаны исходные продолжения. Принятая группа переиспользует локальный mesh, а GPU проецирует его на выбранное игровое время. WorldMaterial передаёт унаследованные параметры. Проверка непубликованной пачки допускает замену фигур её графом только в исходном порядке. Смена цели, чужой draw и наблюдение кадра ограничивают план.
 
-Аутентификация связывает тела, таблицы и predecessor hooks при холодной активации. Запись в эти диапазоны отзывает proof. Динамические входы проверяются в точке использования. После yield автор продолжает по исходным PC/SP/RA, потоку и фазе с прежними ресурсами. Checkpoint хранит surface IDs, содержимое целей и выбранную текстуру. Checkpoint с уже записанной группой восстанавливает её продолжение по guest frame и контексту. [Передача позы](ordered-pose-handoff.md) · [Владение рендером](../native-render-ownership.md)
+Аутентификация связывает тела, таблицы и predecessor hooks при холодной активации. Запись в эти диапазоны отзывает proof. Динамические входы проверяются в точке использования. После yield автор продолжает по исходным PC/SP/RA, потоку и фазе с прежними ресурсами. Checkpoint хранит surface IDs, содержимое целей и выбранную текстуру. При загрузке сохранённые пиксели остаются на поверхности, а следующий вызов снова получает её как текстуру. [Передача позы](ordered-pose-handoff.md) · [Владение рендером](../native-render-ownership.md)
 
 ## Воспроизводимые проверки
 

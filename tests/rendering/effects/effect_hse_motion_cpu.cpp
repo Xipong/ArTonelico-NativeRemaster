@@ -1,3 +1,4 @@
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_effect_recipe_binding.hpp"
 #include "at1_hse_timeline.hpp"
 #include "ps2/generated.hpp"
@@ -88,7 +89,7 @@ int main() {
     st64(effect+256,0);
     constexpr unsigned deferred_image=0x1d00000;
     bool image_observed=false;
-    defer_ram_write(deferred_image,1,[&](std::uint8_t *pixel){image_observed=true;*pixel=77;});
+    publish_ram_probe(deferred_image,1,[&](std::uint8_t *pixel){image_observed=true;*pixel=77;});
     c=lifecycle(owner); spawn(c,0);
     assert(c.pc==ret && setup_steps==3 && ld32(owner+3812)==effect);
     assert(!image_observed && deferred_ram::pending.load());

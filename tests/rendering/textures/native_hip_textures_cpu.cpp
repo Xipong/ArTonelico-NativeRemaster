@@ -1,3 +1,4 @@
+#include "../../fixtures/ram_probe.hpp"
 #include "../../fixtures/ee_ram_only.hpp"
 #include "at1_hip_scene.hpp"
 #include "at1_texture_manager.hpp"
@@ -373,7 +374,7 @@ void section_material_case() {
     };
     write_blend(table+16,1,0x44);write_blend(table+48,2,0x48);
     bool observed_skipped=false;
-    defer_ram_write(table+32,8,[&](std::uint8_t *out) {
+    publish_ram_probe(table+32,8,[&](std::uint8_t *out) {
         observed_skipped=true;
         const std::uint64_t value=0x44;
         std::memcpy(out,&value,sizeof(value));
@@ -529,7 +530,7 @@ void submission_case() {
     callback(true,true,3);c=before;
     constexpr unsigned unrelated=0x1b01000;
     bool completed=false;
-    defer_ram_write(unrelated,1,[&](std::uint8_t *out) { *out=0x9a;completed=true; });
+    publish_ram_probe(unrelated,1,[&](std::uint8_t *out) { *out=0x9a;completed=true; });
     st32(hierarchy+16+8,1); // a culled Shape returns with the same missing consumer
     hip_scene::submission(c);
     check(proof::published.size()==1 && c.pc==before.r[31].w[0] && c.r[29].d[0]==before.r[29].d[0],
@@ -624,14 +625,14 @@ void guards_case() {
     st32(palette,0x04030201);st32(palette+8,0x08070605);
     bool completed=false;
     source_memory_revision::replace_ram(ram_identity());
-    defer_ram_write(palette+4,4,[&](std::uint8_t *out) {
+    publish_ram_probe(palette+4,4,[&](std::uint8_t *out) {
         std::fill_n(out,4,0xa7);completed=true;
     });
     check(hip_textures::source_matches() && !completed,"HiP proof waited for unrelated pixels");
     const auto before=hip_textures::capture(samples);
     check(!completed && before.pixels==std::vector<std::uint8_t>{1,2,3,4,5,6,7,8},
           "unselected HiP palette color delayed selected samples");
-    defer_ram_write(palette+11,1,[](std::uint8_t *out) { *out=0xf0; });
+    publish_ram_probe(palette+11,1,[](std::uint8_t *out) { *out=0xf0; });
     check(hip_textures::capture(samples).pixels==std::vector<std::uint8_t>{1,2,3,4,5,6,7,0xf0}
               && completed && ld8(palette+4)==0xa7,
           "HiP palette capture missed a selected byte or changed write order");

@@ -10,11 +10,6 @@
 
 #include <cstdio>
 
-namespace ps2::iop {
-// libs.cpp: a guest size that reaches past the end of memory is said there (rate-limited).
-void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-}
-
 namespace ps2::iop::kernel {
 
 namespace {
@@ -59,8 +54,7 @@ void set_ee32(std::uint32_t a, std::uint32_t v) {write_ee(a,&v,sizeof v);}
 
 bool g_streaming = false;
 std::uint32_t g_stream_pos = 0;
-// The stream buffer the game set up with sceCdStInit (ps2sdk cdvdstm.c, command 5: the buffer's size in sectors and its number of banks);
-// not part of a save state (0 after loading one: sceCdStStat then answers kStreamBufferDefault until the game sets the stream up again).
+// sceCdStInit supplies the sector capacity and bank count used by sceCdStStat.
 std::uint32_t g_stream_buffer = 0;
 std::uint32_t g_stream_banks = 0;
 constexpr std::uint32_t kStreamBufferDefault = 16;
@@ -245,7 +239,7 @@ namespace ps2::iop::kernel {
 
 void cdvdfsv_state(ps2::state::Stream &s) {
     s.tag("cdvdfsv");
-    s.fields(g_streaming, g_stream_pos);
+    s.fields(g_streaming, g_stream_pos, g_stream_buffer, g_stream_banks);
 }
 
 }

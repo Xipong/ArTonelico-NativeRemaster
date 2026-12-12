@@ -57,7 +57,6 @@ bool layout(::at1::source_ui::SourceRamView r, Binding b, Rect bounds, Snapshot 
 }
 }
 Bridge::Bridge(std::string_view hash) : enabled_(hash==retail_sha256) {}
-void Bridge::cancel() { armed_ordinal_=-1; }
 bool Bridge::capture(::at1::source_ui::SourceRamView r, Binding b, DrawCapture d,
                      Viewport v, Snapshot &out) const {
     out={};
@@ -68,43 +67,29 @@ bool Bridge::capture(::at1::source_ui::SourceRamView r, Binding b, DrawCapture d
     if (!at1_pointer::row_bounds(r,d.stack,bounds) || !layout(r,b,bounds,s)) return false;
     s.frame=d.frame; s.viewport=v; out=s; return true;
 }
-bool Bridge::cancel_input(Event e, const Snapshot &s, Binding live,
-                          ::at1::source_ui::SourceRamView r, SelectorCall call) const {
-    Snapshot now;
-    if (!enabled_ || e.kind!=EventKind::cancel || !s.frame || e.frame!=s.frame ||
-        e.viewport_revision!=s.viewport.revision || !(live==s.binding) ||
-        call.pc!=0x11e830 || call.return_pc!=0x2bec6c ||
+bool Bridge::current(Event e, const Snapshot &s, Binding live, ::at1::source_ui::SourceRamView r,
+                     SelectorCall call, Snapshot &now) const {
+    if (!enabled_ || !s.frame || e.frame!=s.frame || e.viewport_revision!=s.viewport.revision ||
+        live!=s.binding || call.pc!=0x11e830 || call.return_pc!=0x2bec6c ||
         std::uint64_t(call.stack)+16!=live.menu || std::uint64_t(live.menu)+28!=call.selector ||
         !r.eq32(call.stack,0x2bf5b0) || !layout(r,live,s.native_bounds,now)) return false;
     now.viewport=s.viewport;
-    return (now.selector_flags&0x400) && now.selected==s.selected && same_surface(now,s);
+    return same_surface(now,s);
+}
+bool Bridge::cancel_input(Event e, const Snapshot &s, Binding live,
+                          ::at1::source_ui::SourceRamView r, SelectorCall call) const {
+    Snapshot now;
+    return e.kind==EventKind::cancel && current(e,s,live,r,call,now) &&
+        (now.selector_flags&0x400) && now.selected==s.selected;
 }
 Action Bridge::handle(Event e, const Snapshot &s, Binding live, ::at1::source_ui::WritableSourceRamView r,
-                      SelectorCall call) {
-    if (e.kind==EventKind::cancel) { cancel(); return {}; }
+                      SelectorCall call) const {
     Snapshot now;
-    if (!enabled_ || (e.kind!=EventKind::move && e.kind!=EventKind::primary_down && e.kind!=EventKind::primary_up) ||
-        !s.frame || e.frame!=s.frame || e.viewport_revision!=s.viewport.revision ||
-        !(live==s.binding) || call.pc!=0x11e830 || call.return_pc!=0x2bec6c ||
-        std::uint64_t(call.stack)+16!=live.menu || std::uint64_t(live.menu)+28!=call.selector ||
-        !r.eq32(call.stack,0x2bf5b0) || !layout(r,live,s.native_bounds,now)) { cancel(); return {}; }
-    now.viewport=s.viewport;
-    if (!same_surface(now,s)) { cancel(); return {}; }
-    const int i=at1_pointer::hit_row(e,s);
-    if (i<0 || !(now.items[i].flags&1)) { cancel(); return {}; }
-    bool confirm=false;
-    if (e.kind==EventKind::primary_down) {
-        if (armed_ordinal_!=-1) { cancel(); return {}; }
-        armed_=s; armed_ordinal_=i;
-    } else if (e.kind==EventKind::primary_up) {
-        confirm=armed_ordinal_==i && same_surface(armed_,s) && (now.items[i].flags&2);
-        cancel();
-        if (!confirm) return {};
-    }
-    const auto address=live.menu+1058;
-    if (now.selected!=i) r.store_u16(address, static_cast<std::uint16_t>(i));
-    return {confirm?ActionKind::confirm:ActionKind::focus,i,now.items[i].action_id,
-            call.selector,address,confirm?0x2000u:0u};
+    if (!current(e,s,live,r,call,now)) return {};
+    const auto action=at1_pointer::select_row(e,s,now,r,call.selector);
+    if (action.item<0) return {};
+    return {action.kind,action.item,now.items[action.item].action_id,call.selector,
+            action.focus_address,action.pressed_mask};
 }
 } // namespace ps2::at1_crafting_pointer
 

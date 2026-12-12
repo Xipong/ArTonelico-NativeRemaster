@@ -357,12 +357,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     using Clock=std::chrono::steady_clock;
     const bool bounded=deadline!=Clock::time_point::max();
     LV.encoded_work=false;
-    SceneRenderPass world_pass;
-    bool world_ok=true;
-    const auto close_world=[&] { world_ok=world_pass.close() && world_ok; };
-    const auto check_world=[&] {
-        if (!world_ok) throw std::runtime_error("Resident world snapshot frontier failed");
-    };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
     if (!scene_plan_until(upto,scene_data.rows,deadline))return false;
@@ -452,10 +446,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             frozen_sources.clear();
             LV.frozen_frontier=op.after;
         }
-        if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv && op.kind!=LOp::LayoutCut && op.kind!=LOp::Absorbed &&
-            op.kind!=LOp::VisualResolve) {
-            close_world(); check_world();
-        }
         if (op.g) switch (op.kind) {
         case LOp::SceneFork:
             // Color COW transfers the recipe only if its physical depth
@@ -472,10 +462,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
             op.g->motion_clean_color=op.src->motion_clean_color;
             op.g->motion_alpha_from_mover=op.src->motion_alpha_from_mover;
-            op.g->motion_refusal=op.src->motion_refusal;
-            op.g->motion_reseeded=std::exchange(op.src->motion_reseeded,0u);
-            op.g->motion_no_history=std::exchange(op.src->motion_no_history,0u);
-            op.g->motion_prefix_audit=std::exchange(op.src->motion_prefix_audit,{});
             op.src->motion.reset();
             break;
         default: break;
@@ -483,7 +469,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         if (op.g && op.g->motion && op.g->depth_owner &&
             op.g->motion->depth_revision!=op.g->depth_owner->motion_revision &&
             (op.kind==LOp::World || op.kind==LOp::Authored || op.kind==LOp::Draw || op.kind==LOp::SceneCanvas)) {
-            op.g->motion_refusal="shared-depth-intervening-write";
             op.g->motion.reset();
         }
         if (op.snapshot_consumer_distance) {
@@ -521,12 +506,12 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         const auto resolve=[&](Gen *surface) {
             if(surface && surface->visual_dirty) {
-                close_world();check_world();materialize_visual_surface(enc,*surface,op.kind==LOp::VisualResolve);
+                materialize_visual_surface(enc,*surface,op.kind==LOp::VisualResolve);
             }
         };
         const auto resolve_depth=[&](Gen *surface) {
             if (surface && surface->depth_owner && surface->depth_owner->pending_recipe) {
-                close_world();check_world();materialize_shared_depth(enc,*surface->depth_owner);
+                materialize_shared_depth(enc,*surface->depth_owner);
             }
         };
         if(op.src && op.src!=op.g && op.kind!=LOp::SceneFork && op.kind!=LOp::SurfaceResize)resolve(op.src);
@@ -554,75 +539,50 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             break;
         case LOp::Authored: {
             const auto &work=LV.authored[op.param];
-            if (work.resident && work.motion) {
+            if (const auto *effect=std::get_if<SceneWork::Effect>(&work)) {
+                const auto group=effect->resident->authored_group();
                 auto &surface=*op.g;
                 surface.requires_visual_scene=true;
                 if (!surface.motion) {
-                    close_world();check_world();
                     motion_begin_native(surface,op);
                     if (!motion_snapshot_seed(enc,surface)) throw std::runtime_error("Cannot retain authored surface dependency");
                 }
-                record_motion_authored(op,work);
+                record_motion_authored(op,*effect,*group);
                 if (!surface.motion || !surface.motion->native) throw std::runtime_error("Authored visual owner unavailable");
                 auto &scene=*surface.motion->native;
-                scene.source_time_ns=std::max(scene.source_time_ns,work.motion->time_ns);
+                scene.source_time_ns=std::max(scene.source_time_ns,group->time_ns);
                 surface.defer_visual(surface.motion->native);
                 break;
             }
             resolve_depth(op.g);
             resolve(op.g);
-            const auto record=work.record;
-            using Recording=::at1::vulkan_scene::EffectRenderer::Recording;
-            static_assert(kSceneAuthoredLimit<=::at1::vulkan_scene::EffectRenderer::max_recordings);
+            const auto &callback=std::get<SceneWork::Callback>(work);
             std::array<const void *,kSceneAuthoredLimit> callbacks;
-            std::array<const Recording *,kSceneAuthoredLimit> recordings;
-            bool shares_scene_pass=bool(work.resident);
-            const auto collect=[&](const SceneWork::AuthoredWork &entry,std::size_t i) {
-                if (record) callbacks[i]=entry.owned.get();
-                else {
-                    recordings[i]=entry.resident.get();
-                    shares_scene_pass &= entry.resident->shares_scene_pass();
-                }
-            };
-            collect(work,0);
+            callbacks[0]=callback.owned.get();
             std::size_t count=1;
             while (count<kSceneAuthoredLimit && LV.cursor<LV.ops.size()) {
                 const auto &next=LV.ops[LV.cursor];
                 if (next.kind!=LOp::Authored || next.after!=op.after || next.g!=op.g) break;
-                if(next.motion_marked && !op.motion_marked)break;
-                const auto &next_work=LV.authored[next.param];
-                if (next_work.record!=record) break;
+                const auto *item=std::get_if<SceneWork::Callback>(&LV.authored[next.param]);
+                if (!item || item->record!=callback.record) break;
                 authored_depth|=next.surface_layout.depth;
-                collect(next_work,count++);
+                callbacks[count++]=item->owned.get();
                 ++LV.cursor;
             }
             auto &owner=*op.g->depth_owner;
             const SceneAuthoredDepth depth(owner,op.g->depth,unsigned(op.g->w),unsigned(op.g->h),authored_depth);
-            const bool share=shares_scene_pass && (depth.exact_attachment() ||
-                (depth.write==SceneAuthoredDepth::Write::none &&
-                 world_pass.has_pass(enc,op.g->color,owner.integer,op.g->depth)));
-            if (!share) close_world();
-            if (op.motion_marked) motion_prefix_before_draw(enc,op,true,close_world);
-            check_world();
-            // Prefix capture above can establish a receipt after the op's
-            // entry check. This authored call now writes the actual planes.
             LV.applied_raster={};
             LV.encoded_work=true;
             depth.before(enc);
-            const auto shared=share ? world_pass.open_effects(enc,op.g->color,owner.integer,op.g->depth,authored_depth) : nullptr;
-            if (share && !shared) throw std::runtime_error("Cannot open shared native scene pass");
-            const auto exact=share ? owner.integer : depth.exact_attachment();
-            if (record) record(enc,std::span(callbacks).first(count));
-            else if (!visual_effect_renderer().record_batch(enc,std::span(recordings).first(count),exact,shared))
-                throw std::runtime_error("Resident authored draw failed");
-            depth.after(enc);
-            if (trace_copies && depth.write==SceneAuthoredDepth::Write::deferred) {
+            callback.record(enc,std::span(callbacks).first(count));
+            depth.after();
+            if (trace_copies && authored_depth) {
                 ++depth_calls[0];
                 depth_pixels[0]+=std::uint64_t(depth.width)*depth.height;
             }
             for (auto i=LV.cursor-count;i<LV.cursor;++i) {
                 const auto &active=LV.ops[i];
-                record_motion_authored(active,LV.authored[active.param]);
+                motion_write(active,active.surface_layout.depth);
             }
             break;
         }
@@ -834,7 +794,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 g.discard_deferred();
                 g.requires_visual_scene=false;
                 g.motion_clean_color={};
-                g.motion_refusal="native-rgb24-write";
             };
             // A recorded import is visible to later commands in its own prefix.
             // Another prefix can only reuse pixels actually handed to the queue.
@@ -937,12 +896,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if(!material.native_image && !material.replacement && source_needs_decode(material.setup.data(),false)) {
                 throw std::runtime_error("World material has no owned image");
             }
-            {
-                motion_prefix_before_draw(enc,op,true,close_world);
-                check_world();
-            }
+            motion_prefix_before_draw(enc,op);
             if (!g.motion) {
-                close_world();check_world();
                 motion_begin_native(g,op);
                 if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native surface resource");
             }
@@ -1103,7 +1058,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (std::ranges::any_of(std::span(ordered).first(op_count),uses_depth))
                     resolve_depth(&g);
             }
-            if (op.motion_marked) motion_prefix_before_draw(enc,op,true);
+            if (op.motion_marked) motion_prefix_before_draw(enc,op);
             // A newly captured seed is about to be consumed by this physical
             // draw, rather than left untouched for deferred materialization.
             LV.applied_raster={};
@@ -1240,17 +1195,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     const auto start=std::exchange(slot,slot+draw.run_count);
                     if (!motion_write(draw,draw.surface_layout.depth || draw.clear)) continue;
                     const ResourcePrefixStamp prefix{draw.motion_epoch,draw.picture_layout};
-                    if (LV.motion_audit) {
-                        auto &a=g.motion_prefix_audit;
-                        a.color_reset+=unsigned(draw.motion_reset_color);
-                        a.depth_reset+=unsigned(draw.motion_reset_z);
-                        if (draw.motion_full_solid && !a.frontier && draw.run_count) {
-                            ++a.full_solid;
-                            const auto *s=texture_setup(LV.runs[draw.run_first]).second;
-                            a.solid_flags=s[0]; a.solid_modes=s[7];
-                            a.solid_alpha=unsigned(LV.vertices[LV.runs[draw.run_first].first_vertex].a);
-                        }
-                    }
                     if (draw.motion_reset_color) {
                         if (draw.surface_layout.color_format==0) g.motion_alpha_from_mover=false;
                         g.motion_clean_color=g.motion_alpha_from_mover ? ResourcePrefixStamp{} : prefix;
@@ -1282,13 +1226,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         }
                         if (!g.motion || !g.motion->native || draw.clear || draw.clear_color || draw.clear_depth ||
                             draw.sampled_color || (draw.src && (draw.src!=draw.g || !draw.src_frozen))) {
-                            if (draw.motion_marked && !g.motion && g.motion_no_history!=UINT32_MAX) ++g.motion_no_history;
-                            if (g.motion) g.motion_refusal="unretained-draw-source-or-load";
                             g.motion.reset(); continue;
                         }
                         auto &t=*g.motion->native;
                         if (draw.src && !t.has_source_copy) {
-                            g.motion.reset(); g.motion_refusal="feedback-before-ordered-prefix"; continue;
+                            g.motion.reset(); continue;
                         }
                         for (auto j=start;j<slot;++j) {
                             const auto &item=std::get<OwnedScene::Draw>(program.actions[j]);
@@ -1311,20 +1253,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
 
     }
-    world_ok=world_pass.finish() && world_ok;
-    check_world();
-    if (trace_copies && world_pass.draw_count) {
-        std::fprintf(stderr,"[world-materials] route=source frame=%llu native_direct_draws=%u effect_direct_draws=%u color_copies=%u depth_copies=%u copy_bytes=%llu\n",
-            static_cast<unsigned long long>(trace_frame),world_pass.native_draws,world_pass.effect_draws,
-            world_pass.color_copies,world_pass.depth_copies,static_cast<unsigned long long>(world_pass.copied_bytes));
-        std::fprintf(stderr,"[world-indirect] route=source frame=%llu candidates=%u buckets=%u dispatches=%u count=%u\n",
-            static_cast<unsigned long long>(trace_frame),world_pass.indirect_candidates,world_pass.indirect_buckets,
-            world_pass.indirect_dispatches,unsigned(g_gpu.world_indirect_count));
-        world_pass.binding_audit.trace("source",trace_frame);
-    }
-
-    // The caller resets its GS pipeline/bindings before dispatching again,
-    // and ends any pass still open at the end of the source command stream.
     if (trace_copies) {
         const auto end=tail_trace::Clock::now();
         scene_time->report(trace_frame);
@@ -1340,14 +1268,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if (depth_calls[i]) tail_trace::event(depth_event_names[i],trace_frame,depth_calls[i],depth_pixels[i],trace_start,end);
         if (render_passes)
             tail_trace::event("scene-render-passes",trace_frame,render_passes,batched_ops,trace_start,end);
-        if (world_pass.pass_count) {
-            tail_trace::event("scene-world-render-passes",trace_frame,world_pass.pass_count,world_pass.draw_count,trace_start,end);
-            if (world_pass.mixed_passes)
-                tail_trace::event("scene-world-effect-pass-share",trace_frame,world_pass.mixed_passes,0,trace_start,end);
-            tail_trace::event("scene-world-material-direct-draws",trace_frame,world_pass.native_draws,world_pass.effect_draws,trace_start,end);
-            tail_trace::event("scene-world-effect-copy",trace_frame,world_pass.color_copies+world_pass.depth_copies,world_pass.copied_bytes,trace_start,end);
-            tail_trace::event("scene-world-depth-snapshot",trace_frame,world_pass.depth_copies,world_pass.depth_snapshot_reuses,trace_start,end);
-        }
         if (draw_calls)
             tail_trace::event("scene-draw-calls",trace_frame,draw_calls,joined_runs,trace_start,end);
         if (backdrop_copies)

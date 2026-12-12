@@ -1,5 +1,5 @@
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int fault=0;fault<5;++fault){prepare();show();transport.click(tick,20000,20000,true);
   if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(T+54924,999);if(fault==2)tick+=3;if(fault==3)transport.publish_environment({true,true,false,2});if(fault==4)st16(S+1036,ld16(S+1036)&~0x400u);

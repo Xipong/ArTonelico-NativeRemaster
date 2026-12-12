@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_native_memory.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
@@ -71,7 +72,7 @@ int main(int argc,char**argv){try{
  auto valid=c;check(at1_native_memory::fill_blocks(c)>0);
  constexpr unsigned deferred_pixel=0x1b00000;
  bool materialized=false;
- defer_ram_write(deferred_pixel,1,[&](std::uint8_t *bytes){*bytes=0x71;materialized=true;});
+ publish_ram_probe(deferred_pixel,1,[&](std::uint8_t *bytes){*bytes=0x71;materialized=true;});
  c=valid;const auto filled=at1_native_memory::fill_blocks(c)*32;
  check(filled>0 && !materialized);
  check(std::all_of(g_ram+valid.r[7].w[0],g_ram+valid.r[7].w[0]+filled,

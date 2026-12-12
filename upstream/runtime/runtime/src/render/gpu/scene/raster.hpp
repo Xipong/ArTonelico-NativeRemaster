@@ -305,7 +305,7 @@ struct Gpu {
     At1VkShaderModule raster_utility_module{},effect_projection_module{};
     At1VkDescriptorSetLayout scene_canvas_layout = nullptr;
     At1VkComputePipeline scene_canvas = nullptr;
-    At1VkDescriptorSetLayout canvas_capture_layout{},canvas_replay_layout{};
+    At1VkDescriptorSetLayout canvas_replay_layout{};
     At1VkComputePipeline canvas_capture{},canvas_replay{};
     At1VkDescriptorSetLayout field_layout{};
     At1VkPipelineLayout field_pl{},world_feedback_pl{};

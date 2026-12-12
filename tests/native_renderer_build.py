@@ -32,6 +32,7 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=(), *, wit
     gpu = runtime / 'src/render/gpu'
     engine = runtime.parent / 'engine'
     sources = [TESTS / fixture, TESTS / 'native_vulkan_boundaries.cpp',
+               source_root / 'native/at1_texture_labels.cpp',
                *display_sources(TESTS / fixture, gpu),
                runtime / 'src/render/renderer.cpp', *sorted((runtime / 'src/render/source').glob('*.cpp')),
                runtime / 'src/graphics_sync.cpp',

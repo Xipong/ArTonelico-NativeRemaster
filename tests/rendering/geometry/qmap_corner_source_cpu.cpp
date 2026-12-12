@@ -1,6 +1,7 @@
 // Exact retail local writers are the oracle for source vertices, fog and
 // material calls. The production owner publishes an immutable mesh reference
 // and pose; the old packet path exists only in the generated test oracle.
+#include "../../fixtures/ram_probe.hpp"
 #include "at1_qmap_atlas.hpp"
 #include "units.hpp"
 #include <array>
@@ -477,7 +478,7 @@ static void exercise_registered_room_qmap() {
     constexpr unsigned unrelated=0x1858000;
     unsigned completed=0;
     const auto queue_capture=[&] {
-        defer_ram_write(unrelated,1,[&](std::uint8_t *out) {
+        publish_ram_probe(unrelated,1,[&](std::uint8_t *out) {
             *out=0x5a;
             ++completed;
         });
@@ -1045,7 +1046,7 @@ static void exercise_deferred_mesh_bytes() {
     constexpr unsigned mesh=0x1870000, unrelated=0x1880000;
     for(unsigned i=0;i<64;i+=4)st32(mesh+i,0);
     unsigned completed=0;
-    defer_ram_write(unrelated,4,[&](std::uint8_t *out) {
+    publish_ram_probe(unrelated,4,[&](std::uint8_t *out) {
         ++completed;
         std::memset(out,0xa5,4);
     });
@@ -1053,15 +1054,16 @@ static void exercise_deferred_mesh_bytes() {
     check(before && before->count==4 && before->vertices[0].local[0]==0.f,
           "Qmap geometry did not read the authored quad");
     check(completed==0,"Qmap mesh decoding waited for unrelated deferred pixels");
-    defer_ram_write(mesh,4,[&](std::uint8_t *out) {
+    publish_ram_probe(mesh,4,[&](std::uint8_t *out) {
         ++completed;
         const float x=17.f;
         std::memcpy(out,&x,sizeof x);
     });
     const auto after=at1_qmap_atlas::world_geometry<1>(mesh);
-    check(completed==2 && after && after!=before &&
+    check(completed==1 && after && after!=before &&
           after->vertices[0].local[0]==17.f && before->vertices[0].local[0]==0.f,
-          "Overlapping deferred writes did not invalidate Qmap geometry in order");
+          "Only the mesh write should invalidate Qmap geometry");
+    check(ld32(unrelated)==0xa5a5a5a5 && completed==2,"unrelated device bytes were lost");
 }
 static void exercise_equal_mesh_backing() {
     constexpr unsigned left=0x1871000,right=0x1871100;

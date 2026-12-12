@@ -8,7 +8,7 @@ This directory contains the runtime and recompilers used by **Ar tonelico Native
 - [Player settings and controls](../../docs/player/README.md)
 - [VU0 compilation and differential checks](../../docs/runtime/vu0.md)
 - [Diagnostic host and installed data](../../docs/runtime/native-file-io.md#загрузка-данных-в-диагностическом-host)
-- [Offline AOT capture](../../docs/runtime/aot-diagnostics.md)
+- [Static AOT diagnostics and frame capture](../../docs/runtime/aot-diagnostics.md)
 
 The standalone `at1_engine`, translator, and runtime regression targets remain available for development. Building one of these targets does not produce a complete PLAYER. Use the root build instructions for the complete mandatory native profile.
 

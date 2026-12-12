@@ -163,15 +163,6 @@ struct Gen {
     std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
     ResourcePrefixStamp motion_clean_color; // follows the actual native color bank, including COW
     bool motion_alpha_from_mover{};
-    const char *motion_refusal="no-complete-clear";
-    unsigned motion_reseeded{}, motion_no_history{};
-    struct PrefixAudit {
-        const char *frontier{}, *previous_refusal{};
-        std::uint64_t color_resource{},depth_resource{};
-        unsigned command{},color_format{},depth_format{},flags{};
-        unsigned color_reset{}, depth_reset{}, host_import{}, other_import{};
-        unsigned full_solid{}, solid_alpha{}, solid_flags{}, solid_modes{};
-    } motion_prefix_audit;
     int w = 0, h = 0;
     std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     bool widescreen = false;
@@ -295,7 +286,7 @@ struct LOp {
     bool motion_seed = false;
     bool motion_reset_color = false, motion_reset_z = false; // complete original solid coverage
     bool full_exact_depth_write = false; // paired native raster replaces the entire plane unconditionally
-    bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
+    bool motion_full_solid = false; // Full coverage alone does not grant overwrite authority.
     std::uint64_t canvas_content_key{};
     bool canvas_preserve_alpha{};
     at1::native_ui::VisualOwner canvas_owner{};
@@ -306,7 +297,6 @@ struct LOp {
     bool destination_snapshot = false;
     std::uint8_t snapshot_consumer_distance{}; // Copy/SourceCopy to its owning Draw
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
-    bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
     std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
     std::uint16_t snapshot_probe = 0;
@@ -433,13 +423,9 @@ struct SceneWork {
     WorldImageKey world_image_cursor{};
     std::array<SceneBuffer,3> world_sample_pose_pages,world_indirect_input_pages,effect_camera_pages;
     WorldVertexPages world_vertex_pages;
-    struct AuthoredWork {
-        std::shared_ptr<const void> owned;
-        RecordSceneWork record;
-        std::shared_ptr<const ::at1::effect_author::Group> motion;
-        std::uint64_t motion_layout{};
-        std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
-    };
+    struct Effect { OwnedScene::Authored resident; std::uint64_t layout; };
+    struct Callback { std::shared_ptr<const void> owned; RecordSceneWork record; };
+    using AuthoredWork=std::variant<Effect,Callback>;
     std::vector<AuthoredWork> authored;
     // Composition admission and geometry storage outlive submit-local commands.
     // Epoch changes retire a replaced world or device, never an output frame.
@@ -667,29 +653,18 @@ struct SceneAuthoredDepth {
     SceneDepth &target;
     At1VkTexture floating;
     unsigned width,height;
-    enum class Write { none, deferred };
-    Write write;
+    bool writes;
 
-    SceneAuthoredDepth(SceneDepth &target,At1VkTexture floating,unsigned width,unsigned height,
-                       bool writes)
-        : target(target),floating(floating),width(width),height(height),
-          write(writes ? Write::deferred : Write::none) {}
-
-    At1VkTexture exact_attachment() const noexcept {
-        return nullptr;
-    }
     void before(At1VkEncoder encoder) const {
         // A saturated 32-bit integer can carry information absent from D32.
         // Publish an intervening change before another authored group could
         // return that texel to the same float value. Ordinary <=24-bit scene
         // depth has no such history dependency.
-        if (write!=Write::none && !target.z24_range)
+        if (writes && !target.z24_range)
             target.ensure_integer(encoder,width,height,floating);
     }
-    void after(At1VkEncoder encoder) const {
-        (void)encoder;
-        if (write==Write::none) return;
-        target.mark_native_depth_write();
+    void after() const {
+        if (writes) target.mark_native_depth_write();
     }
 };
 
@@ -734,7 +709,6 @@ struct Scene {
     }
     const char *reason = "no full clear";
     std::uint32_t culprit[6] = {};
-    std::uint64_t last_wide_source = 0;
     bool selection_allows_motion = false;
     bool selection_allows_pointer = false;
     bool selection_live=false;

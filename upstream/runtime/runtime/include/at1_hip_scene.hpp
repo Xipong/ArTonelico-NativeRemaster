@@ -22,7 +22,6 @@
 #include <iterator>
 #include <optional>
 #include <stdexcept>
-#include <variant>
 
 namespace ps2::hip_scene {
 inline unsigned physical(unsigned address) noexcept {return address&0x1fffffffu;}
@@ -460,29 +459,20 @@ struct Part {
 using VertexIndex = std::uint32_t;
 using Triangle = std::array<VertexIndex,3>;
 using DepthRow = std::array<std::uint32_t,4>;
-struct OrderProjection {
-    DepthRow row{};
-    std::uint32_t lower{},upper{};
-    bool operator==(const OrderProjection &) const = default;
-};
-// A Shape keeps the source inputs by value. Only a selected part needs a
-// shareable lease, and only an actual index reader needs projected bounds.
-// Older checkpoints already contain the projected endpoints.
+// Checkpoints store the same source inputs as live shapes. Only an index
+// reader needs the projected endpoints.
 struct OrderBounds {
-    using Endpoints=std::array<std::uint32_t,2>;
-    DepthRow row;
-    std::variant<at1_model_collection::Bounds,Endpoints> limits;
+    DepthRow row{};
+    at1_model_collection::Bounds bounds;
     bool operator==(const OrderBounds &) const = default;
 
-    OrderProjection projected() const {
-        if(const auto *known=std::get_if<Endpoints>(&limits))return {row,(*known)[0],(*known)[1]};
-        const auto &bounds=std::get<at1_model_collection::Bounds>(limits);
+    auto projected() const {
         auto low=at1_model_transform::dot(row,bounds.lower),high=low;
         for(unsigned i=1;i<9;++i) {
             const auto depth=at1_model_transform::dot(row,i==8 ? bounds.center : bounds.corner(i));
             low=fp::vu_min(low,depth);high=fp::vu_max(high,depth);
         }
-        return {row,low,high};
+        return std::pair{low,high};
     }
 };
 struct OrderBuckets {
@@ -492,13 +482,11 @@ struct OrderBuckets {
     explicit OrderBuckets(const OrderBounds &source):input(source) {}
     bool known_flat(const Parameters *known) const {
         if(known)return !fp::exponent(known->scale);
-        if(const auto *ends=std::get_if<OrderBounds::Endpoints>(&input.limits))
-            return fp::key((*ends)[0])==fp::key((*ends)[1]);
         // The spatial terms flush to zero. A constant homogeneous term
         // then gives the same depth key for every corner and the center.
         const auto &row=input.row;
         if(fp::exponent(row[0]|row[1]|row[2]))return false;
-        const auto &bounds=std::get<at1_model_collection::Bounds>(input.limits);
+        const auto &bounds=input.bounds;
         return !fp::exponent(row[3]) || (bounds.lower[3]==bounds.upper[3] && bounds.lower[3]==bounds.center[3]);
     }
     bool same_order(const OrderBuckets &other) const {
@@ -511,11 +499,11 @@ struct OrderBuckets {
     }
     const Parameters &get() const {
         return parameters.get([&] {
-            const auto range=input.projected();
+            const auto [lower,upper]=input.projected();
             std::uint32_t status=0;
-            const auto scale=fp::key(range.lower)==fp::key(range.upper) ? 0u : fp::ee::div(status,
-                std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,range.lower,range.upper));
-            return Parameters{range.upper,scale};
+            const auto scale=fp::key(lower)==fp::key(upper) ? 0u : fp::ee::div(status,
+                std::bit_cast<std::uint32_t>(4095.f),fp::ee::sub(status,lower,upper));
+            return Parameters{upper,scale};
         });
     }
 };
@@ -527,6 +515,7 @@ struct OrderedSource {
     std::shared_ptr<const VertexView::Table> vertices;
     std::shared_ptr<const VertexView::Order> authored;
     std::shared_ptr<const scene_source::WorldNormalPrefixPlan::Weight> uniform_weights;
+    bool fixed_position_weights{};
     std::vector<Triangle> triangles;
     struct DepthLayout {
         std::vector<VertexIndex> positions;
@@ -605,7 +594,7 @@ struct OrderedDepthRow {
                 return fp::mul(row[3],std::bit_cast<std::uint32_t>(w));
             };
             Depths result(base.size());
-            if(source->uniform_weights && !base.empty()) {
+            if(source->fixed_position_weights && !base.empty()) {
                 const auto common=offset(0);
                 for(unsigned i=0;i<base.size();++i)result[i]=fp::add(base[i],common);
             } else {
@@ -618,21 +607,22 @@ struct OrderedDepthRow {
         const auto &authored=*source->authored;
         if(source->triangles.size()*3>authored.size())
             throw std::logic_error("HiP ordered triangles exceed the authored extent");
-        OrderedSource::VertexView::Order result;
-        result.reserve(authored.size());
-        auto target=std::back_inserter(result);
-        // Sorted triangles replace the authored prefix; incomplete authored
-        // tails follow them unchanged.
-        const auto finish=[&] {
-            result.insert(result.end(),authored.begin()+std::ptrdiff_t(result.size()),authored.end());
-            return std::move(result);
+        OrderedSource::VertexView::Order result(authored.size());
+        // Sorted triangles replace only the complete authored prefix.
+        const auto prefix=std::ptrdiff_t(source->triangles.size()*3);
+        std::copy(authored.begin()+prefix,authored.end(),result.begin()+prefix);
+        auto target=result.begin();
+        const auto emit=[&](const Triangle &triangle) {
+            *target++=triangle[0];
+            *target++=triangle[1];
+            *target++=triangle[2];
         };
         if(!fp::exponent(scale)) {
             // Every product flushes to zero. The source prepends all triangles
             // to bucket zero; no projected position can affect that order.
             for(auto triangle=source->triangles.rbegin();triangle!=source->triangles.rend();++triangle)
-                target=std::ranges::copy(*triangle,target).out;
-            return finish();
+                emit(*triangle);
+            return result;
         }
         const auto &layout=source->depth_layout();
         const auto &values=project();
@@ -658,9 +648,9 @@ struct OrderedDepthRow {
             if(bucket==UINT16_MAX)bucket=quantize(values[vertex]);
             return bucket;
         },[&](auto i) {
-            target=std::ranges::copy(source->triangles[i],target).out;
+            emit(source->triangles[i]);
         });
-        return finish();
+        return result;
     }
 };
 struct OrderedSection {
@@ -679,15 +669,19 @@ struct OrderedSection {
     std::size_t logical_count() const noexcept {return frozen ? frozen->authored->size() : authored_order.size();}
     void freeze_vertices(bool validated) {
         auto source=std::make_shared<OrderedSource>();
-        // A rigid section's weights are independent of triangle depth order.
-        // Certify this once while admitting its immutable source table.
+        // Position/normal follow sorted triangles. Q and UV.W can instead
+        // stay in authored slots. Compare the two pairs bitwise, including -0.
         using Weight=scene_source::WorldNormalPrefixPlan::Weight;
-        const auto weight=[](const auto &v) {return Weight{v.local[3],v.normal[3],v.q,v.uv_w};};
         if(!vertices.empty()) {
-            const auto first=weight(vertices.front());
-            if(std::ranges::all_of(vertices,[&](const auto &v) {
-                const auto next=weight(v);return !std::memcmp(&first,&next,sizeof(first));
-            }))source->uniform_weights=std::make_shared<const Weight>(first);
+            const auto &v=vertices.front();
+            const Weight first{v.local[3],v.normal[3],v.q,v.uv_w};
+            const auto bits=[](float x){return std::bit_cast<std::uint32_t>(x);};
+            bool uniform=true;
+            source->fixed_position_weights=std::ranges::all_of(vertices,[&](const auto &next) {
+                uniform&=bits(next.q)==bits(first[2]) && bits(next.uv_w)==bits(first[3]);
+                return bits(next.local[3])==bits(first[0]) && bits(next.normal[3])==bits(first[1]);
+            });
+            if(source->fixed_position_weights && uniform)source->uniform_weights=std::make_shared<const Weight>(first);
         }
         source->vertices=std::make_shared<const VertexView::Table>(std::move(vertices));
         source->authored=std::make_shared<const VertexView::Order>(std::move(authored_order));
@@ -704,6 +698,16 @@ struct OrderedSection {
         return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,
             frozen_order ? nullptr : frozen->authored,ordered_appearance ? nullptr : frozen->authored,
             frozen_order,frozen->uniform_weights);
+    }
+    bool stable_weights() const {
+        return !frozen_order || frozen->uniform_weights || (!ordered_appearance && frozen->fixed_position_weights);
+    }
+    std::shared_ptr<const VertexView> weight_window(const std::shared_ptr<const VertexView> &view,
+                                                    unsigned first,unsigned count,bool carry) const {
+        // A prefix can outlive the camera that first requested it. Read
+        // slot weights directly without retaining or sorting that camera.
+        if(!frozen_order || !stable_weights() || frozen->uniform_weights)return view;
+        return std::make_shared<const VertexView>(frozen->vertices,source_vertices_valid,first,count,carry,frozen->authored);
     }
     scene_source::WorldVertex vertex(unsigned slot) const {
         const auto &table=vertex_table();
@@ -764,9 +768,6 @@ struct OrderedShape {
     }
     void update(const at1_model_collection::Bounds &next,const DepthRow &row) {
         update(OrderBounds{row,next});
-    }
-    void update(const OrderProjection &ready) {
-        update(OrderBounds{ready.row,OrderBounds::Endpoints{ready.lower,ready.upper}});
     }
     OrderedPart &resolve_part(unsigned index) {
         auto &part=parts.at(index);
@@ -1248,28 +1249,25 @@ inline void update_model_order(unsigned object,const Bounds &bounds,const DepthR
 
 inline void ordered_shape_state(state::Stream &stream) {
     stream.tag("hiporder");
-    struct Record {
-        unsigned object;
-        bool projected;
-        OrderProjection projection;
-    };
-    std::vector<Record> records;
-    if(stream.saving())
-        for(const auto &[address,shape]:ordered_shapes) {
+    const auto count=stream.count(ordered_shapes.size());
+    if(stream.saving()) {
+        for(auto &[address,shape]:ordered_shapes) {
             (void)address;
-            records.push_back({shape.object,bool(shape.bounds),shape.bounds ? shape.bounds->projected() : OrderProjection{}});
+            bool present=shape.bounds.has_value();
+            stream.fields(shape.object,present);
+            if(present)stream.pod(*shape.bounds);
         }
-    stream.vec(records,[&](Record &record) {
-        stream.pod(record.object);stream.pod(record.projected);stream.pod(record.projection);
-    });
-    if(stream.loading()) {
-        ordered_shapes.clear();ordered_models.clear();
-        for(const auto &record:records) {
-            if(!read<std::uint32_t>(record.object+96))
-                throw std::runtime_error("HiP checkpoint ordered model is inactive");
-            auto &shape=admit_ordered_shape(record.object);
-            if(record.projected)shape.update(record.projection);
-        }
+        return;
+    }
+    ordered_shapes.clear();ordered_models.clear();
+    for(unsigned i=0;i<count;++i) {
+        unsigned object{};
+        bool present{};
+        stream.fields(object,present);
+        if(!read<std::uint32_t>(object+96))
+            throw std::runtime_error("HiP checkpoint ordered model is inactive");
+        auto &shape=admit_ordered_shape(object);
+        if(present)stream.pod(shape.bounds.emplace());
     }
 }
 // Compile only the source program and input bank actually selected by a
@@ -1398,11 +1396,11 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
             };
             bool same_prefix=previous && previous->normal_plan;
             // Each prepared entry belongs to a frozen part and a single
-            // capacity. Permuting rigid sections cannot change any prefix.
-            const bool rigid=ordered && same_prefix && std::ranges::all_of(ordered->sections,[](const auto &s) {
-                return !s.logical_count() || (s.frozen && s.frozen->uniform_weights);
+            // capacity. Skip the entire plan when sorting cannot change weights.
+            const bool stable=ordered && same_prefix && std::ranges::all_of(ordered->sections,[](const auto &s) {
+                return s.stable_weights();
             });
-            auto prefixes=rigid ? nullptr : std::make_shared<scene_source::WorldNormalPrefixPlan>();
+            auto prefixes=stable ? nullptr : std::make_shared<scene_source::WorldNormalPrefixPlan>();
             std::size_t next_prefix=0;
             std::array<scene_source::WorldGeometry::GuardRef,2> guard_previous{};
             unsigned guard_count=0;
@@ -1485,7 +1483,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
                         guard_count=std::min(2u,guard_count+count);
                         const auto prefix_group=next_prefix++;
                         if(prefixes) {
-                            prefixes->append_view(view);
+                            prefixes->append_view(ordered_section ? ordered_section->weight_window(view,cursor,count,carry_center) : view);
                             // An upstream weight change invalidates every subsequent prefix.
                             same_prefix=same_prefix && prefixes->same_group(*previous->normal_plan,prefix_group);
                         }

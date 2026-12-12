@@ -2,13 +2,10 @@
 import hashlib
 import os
 from pathlib import Path
-import shlex
-import subprocess
 import tempfile
 import unittest
 
-
-ROOT = Path(__file__).resolve().parents[2]
+from ui_component import CORE, WARNINGS, NativeProgram, run_native
 
 
 class NativePromptIcons(unittest.TestCase):
@@ -20,14 +17,10 @@ class NativePromptIcons(unittest.TestCase):
         self.assertEqual(hashlib.sha256(elf.read_bytes()).hexdigest(),
                          "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15")
         with tempfile.TemporaryDirectory() as directory:
-            binary = str(Path(directory) / "native-prompt-icons")
-            command = [*shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1",
-                       "-Wall", "-Wextra", "-Werror", "-pthread",
-                       "-I" + str(ROOT / "native"),
-                       "-I" + str(ROOT / "upstream/runtime/runtime/include"),
-                       str(ROOT / "tests/ui/native_prompt_icons_cpu.cpp"), "-o", binary]
-            subprocess.run(command, check=True, timeout=90)
-            subprocess.run([binary, str(elf)], check=True, timeout=30)
+            program = NativeProgram(('tests/ui/native_prompt_icons_cpu.cpp',), CORE,
+                                    ('-O1', *WARNINGS, '-pthread'), compiler='g++', timeout=90)
+            run_native(program.build(Path(directory) / 'native-prompt-icons'), elf)
 
-if __name__ == "__main__":
+
+if __name__ == '__main__':
     unittest.main()

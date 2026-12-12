@@ -47,7 +47,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         const ExtraPopup *popup=nullptr;
         if (owner_==Owner::title) {
             const auto live=title_binding(ram);
-            if (!live.object || live!=title_navigation_ || std::uint64_t(sp)+96!=live.object ||
+            if (!live.object || navigation_!=Navigation{live} || std::uint64_t(sp)+96!=live.object ||
                 c.r[31].w[0]!=0x2d3c0c || ram.u32(sp+8)!=0x2d3c0c || ram.u32(sp+32)!=0x13cd18 ||
                 selector!=live.object+1348) return original;
         } else {
@@ -91,7 +91,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         if((shop_confirm_pending_!=-1||shop_pending_)&&(original||native_pad_activity(ram))){revoke();return original;}
         if(cancelling!=cancel_pending)return original;
         if(shop_confirm_pending_!=-1){
-            const auto b=shop_confirmation_binding(ram);const auto sp=c.r[29].w[0];
+            const auto b=shop_binding(ShopWidget::confirmation);const auto sp=c.r[29].w[0];
             const int target=shop_confirm_pending_;shop_confirm_pending_=-1;
             const bool valid=b.active && b==shop_confirm_presented_.binding && shop_confirm_presented_valid_ && image_fresh(shop_confirm_presented_.frame) &&
                 c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack && ram.range(sp,64) &&
@@ -101,7 +101,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
             return commit_modal_input(target, valid, original);
         }
         if(!shop_pending_)return original;
-        const auto b=shop_binding(ram);
+        const auto b=shop_binding(ShopWidget::list);
         if(!b.active || !shop_presented_valid_ || !image_fresh(shop_presented_.frame) || !input_fresh(shop_pending_frame_)){revoke();return original;}
         const auto result=shop_.pressed_read(ram,b,{cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
         shop_pending_=false;shop_.cancel();shop_presented_valid_=false;transport_.clear();return result;
@@ -174,17 +174,15 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
         // Preserve the native edge/held navigation before touching focus. A
         // queued pointer command must not replace Cancel or replay afterwards.
         if (original || native_pad_activity(ram)) {
-            choice_bridge_.cancel();
             desktop_input::PointerCommand discarded{};
             for(unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,discarded);++n) {}
             return original;
         }
         if (!image_fresh(choice_presented_.frame)) {
-            choice_bridge_.cancel();choice_presented_valid_=false;transport_.clear();return original;
+            choice_presented_valid_=false;transport_.clear();return original;
         }
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
-            choice_bridge_.cancel();
             const auto action = row_action(command, choice_presented_, [&](auto event) {
                 return choice_bridge_.handle(event, choice_presented_, binding, ram, c.r[4].w[0]);
             });
@@ -198,7 +196,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
     const auto live=main_menu_binding();
     // A native edge must discard a queued cancel before an early confirm return.
     if (owner_==Owner::main_menu && (original || native_pad_activity(ram))) {
-        main_cancel_pending_=false; main_cancel_image_={}; menu_.cancel();
+        main_cancel_pending_=false; main_cancel_image_={};
         desktop_input::PointerCommand discarded{};
         for(unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,discarded);++n) {}
         return original;
@@ -211,7 +209,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
     if (!image_fresh(presented_.frame)) {
         // Retire only this obsolete click image. The separately authenticated
         // menu lifetime still owns a held keyboard direction and game repeat.
-        main_cancel_pending_=false;menu_.cancel();presented_valid_=false;transport_.clear();return original;
+        main_cancel_pending_=false;presented_valid_=false;transport_.clear();return original;
     }
     const at1_crafting_pointer::SelectorCall cancel_call{0x11e830,c.r[4].w[0],c.r[29].w[0]+16,c.r[31].w[0]};
     if (cancelling) {
@@ -227,7 +225,6 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c,::at1::source_ui::WritableSou
     if(main_cancel_pending_) return original;
     desktop_input::PointerCommand command{};
     for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
-        menu_.cancel();
         if(command.action==desktop_input::PointerAction::cancel) {
             if(menu_.cancel_input({at1_pointer::EventKind::cancel,0,0,presented_.frame,environment_.revision()},presented_,live,ram,cancel_call)) {
                 pending_input_frame_=command.frame;main_cancel_image_=presented_;main_cancel_pending_=true;transport_.clear();return original;

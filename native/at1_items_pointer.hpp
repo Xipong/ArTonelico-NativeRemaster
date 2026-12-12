@@ -41,7 +41,9 @@ struct Action {
 using LiveList=at1_pointer::InventoryView<ListState>;
 bool read_list(SourceRamView,Binding,LiveList &,bool allow_empty=false);
 bool same_header(const ListState &,const ListState &);
-class Bridge : public at1_pointer::InventoryBridge<ListState,Snapshot,Action,{2704,0x2c497c,0x2c4ca8}> {
+inline bool valid_update(Binding,Update call) { return call.pc==0x2c4ca8; }
+bool selector_ready(SourceRamView,Binding,Read,const LiveList &,bool cancelling,unsigned original);
+class Bridge : public at1_pointer::InventoryBridge<ListState,Snapshot,Action,{2704,0x2c497c}> {
 public:
     using InventoryBridge::InventoryBridge;
     // Ready after original Items framework callback registration; retire before stack restoration.
@@ -50,10 +52,5 @@ public:
     // Cancel-only empty inventory snapshot; never authorizes a row hit or setter.
     bool empty_active(SourceRamView) const;
     bool empty_snapshot(SourceRamView,std::uint64_t,Viewport,Snapshot&) const;
-    bool cancel_input(Event, const Snapshot &, Binding, SourceRamView, Update);
-    // Identity unless a coordinate confirm was requested AND the ORIGINAL setter
-    // and selected-ID consumer have now run. Never modifies global 0xadea30.
-    std::uint32_t pressed_read(SourceRamView ram, Binding live,
-                               Read read, std::uint32_t original_word);
 };
 } // namespace ps2::at1_items_pointer

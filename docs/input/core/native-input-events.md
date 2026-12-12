@@ -31,6 +31,6 @@ Run `python -m pytest -q tests/input/test_native_input_events.py tests/input/tes
 
 Build and diagnostic tools use the following inputs.
 
-- The [input profiles](../../../tools/input_source_profiles.py) supply Windows build and instrumentation inputs. The [relocated SOURCE test](../../../tests/input/test_input_profile_package.py) launches the exported commands from a clean directory.
+- The [source inventory](../../../tools/native_sources.py) supplies the same desktop input files to the compiler, Windows build and package verifier. The [relocated SOURCE test](../../../tests/input/test_input_profile_package.py) launches the exported commands from a clean directory.
 - The [desktop mouse fixture](../../../tests/input/test_native_pc_mouse.py) links the input consumers and exercises mouse actions. Its SDL cases use the SDK described above.
 - The [native compiler](../../../tools/native_compilation.py) binds the admitted raw translation, all source edits and their native consumers in one `at1-native-compilation.json`. The [identity regression](../../../tests/test_instrument_input_identity.py) recompiles from a relocated SOURCE tree, compares emitted bytes and rejects current source owners that differ from the compilation record.

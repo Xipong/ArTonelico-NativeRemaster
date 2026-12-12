@@ -13,7 +13,6 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
-#include <exception>
 #include <stdexcept>
 #include <string>
 
@@ -26,8 +25,6 @@ using namespace source;
 MaterialState g_state;
 std::uint32_t g_setup_generation = 0;
 
-void serve_state(const void *payload);
-
 static void init_for_window(const WindowTarget *target) {
     static bool built = false;
     if (built) return;
@@ -37,27 +34,19 @@ static void init_for_window(const WindowTarget *target) {
     built = true;
 }
 
-void render_reset() {
-
-    init_for_window(nullptr);
+static void soft_reset() {
     g_state={};
     reset_render_rooms();
     g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
     ++g_setup_generation;
-    g_primitives = 0;
 }
 
-// A source reset discards material and surface ownership.
-void soft_reset() {
-
-    g_state={};
-    reset_render_rooms();
-    g_world_material_bindings={};g_second_material_context=false;
-    g_native_display_render.reset();g_native_surface.reset();
-    if(gpu_on())gpu::restore_display(nullptr);
-    ++g_setup_generation;
+static void render_reset() {
+    init_for_window(nullptr);
+    soft_reset();
+    g_primitives=0;
 }
 
 void reset() {
@@ -78,28 +67,10 @@ void reset_source_surfaces() {
     else soft_reset();
 }
 
-void vblank(bool start) {
-    if (start) {
-        const auto frame=frame_count();
-        motion_ingress::ee.turn(motion_ingress::range(),frame,"ee");
-        if (queue::active()) queue::render().publish_vblank(static_cast<std::uint32_t>(frame));
-        else {
-            motion_ingress::render.turn(motion_ingress::range(),frame,"render");
-            g_render_frame=frame_count();
-            if (tail_trace::range().first) draw_trace::begin_source(g_render_frame);
-            const draw_trace::Current trace(draw_trace::source_frame);
-            if (gpu_on()) gpu::flush_until(SourceDeadline::max());
-        }
-    }
-}
-
-// Only the EE waits here. The queue publishes its request to the owner and
-// the completion counter publishes the owner's result back to the EE.
-static std::atomic<std::uint32_t> g_flush_done{0};
-static std::exception_ptr g_flush_error;
-
-static void wait_gpu_idle() {
-    if (gpu_on()) gpu::wait_idle();
+void vblank() {
+    const auto frame=frame_count();
+    motion_ingress::ee.turn(motion_ingress::range(),frame,"ee");
+    queue::render().publish_vblank(static_cast<std::uint32_t>(frame));
 }
 
 struct ProfileBoundary {
@@ -110,7 +81,7 @@ static void measure_boundary(const ProfileBoundary &marker) {
     using Clock=std::chrono::steady_clock;
     static Clock::time_point start;
     static std::uint64_t epoch,start_frame;
-    wait_gpu_idle();
+    if(gpu_on())gpu::wait_idle();
     const auto now=Clock::now();
     if(marker.frame==marker.first) {
         start=now;
@@ -133,34 +104,9 @@ bool profile_report_pending() noexcept {
 }
 void profile_frame_boundary(std::uint64_t first,std::uint64_t frame) {
     const ProfileBoundary marker{first,frame,scene_source::world_epoch.load(std::memory_order_acquire)};
-    if(!queue::active()) {measure_boundary(marker);return;}
     finish_field_placements();
     queue::render().post_boundary({queue::kProfileBoundary,0,0,marker});
     if(frame!=first)profile_issued.fetch_add(1,std::memory_order_release);
-}
-
-static void serve_flush() {
-    try {
-        wait_gpu_idle();
-    } catch (...) {
-        g_flush_error = std::current_exception();
-    }
-    g_flush_done.fetch_add(1, std::memory_order_release);
-    queue::notify(g_flush_done);
-}
-
-void flush_and_wait() {
-    if (!queue::active() || queue::role() == queue::Role::Render) {
-        wait_gpu_idle();
-        return;
-    }
-    g_flush_error = {};
-    const auto seen = g_flush_done.load(std::memory_order_acquire);
-    const tail_trace::Scope span("ee-render-flush", frame_count(), seen);
-    const hitch_history::Scope wait("render-flush", "ee", frame_count(), seen);
-    queue::render().post_boundary({queue::kFlush, 0, 0});
-    while (g_flush_done.load(std::memory_order_acquire) == seen) queue::wait(g_flush_done, seen);
-    if (g_flush_error) std::rethrow_exception(g_flush_error);
 }
 
 static Rendered consume_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present,
@@ -211,7 +157,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
         const draw_trace::Current draw_scope(draw_capture);
         const bool trace_message = hitch_history_on && (h.type == queue::kScreenPrimitive || h.type == queue::kWorldScene || h.type == queue::kImageRetire ||
             h.type == queue::kRestoreDisplay || h.type == queue::kAuthoredScene ||
-            h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kFlush ||
+            h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kState ||
             h.type == queue::kNativeCapture || h.type == queue::kVblank);
         const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "graphics", next_seal, h.type, h.arg0,
                                           std::chrono::microseconds(250));
@@ -262,8 +208,6 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
             break;
         case queue::kState:
             serve_state(payload); break;
-        case queue::kFlush:
-            serve_flush(); break;
         case queue::kProfileBoundary: {
             ProfileBoundary marker{};
             if(h.bytes!=sizeof marker)throw std::logic_error("invalid profiling boundary");
@@ -326,7 +270,7 @@ static Rendered consume_pending(bool surface,const std::function<void(const Disp
                 }
                 if (total > hitch::threshold_ms()) {
                     std::fprintf(stderr, "[hitch] window thread, picture after frame %u: %.1f ms busy (CPU %.1f ms):", last_frame, total, hitch::thread_cpu_ms() - cpu_at_start);
-                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "profile-boundary", "world-epoch", "other"};
+                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "profile-boundary", "world-epoch", "other"};
                     static_assert(std::size(names)==queue::kTypeCount+1);
                     for (unsigned k = 0; k < messages.size(); ++k)
                         if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", names[k], messages[k], busy[k]);

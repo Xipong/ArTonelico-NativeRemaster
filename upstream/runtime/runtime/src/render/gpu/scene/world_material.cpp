@@ -69,7 +69,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             else vertices=pc_material::model_alpha(node.mesh->model_alpha_min,node.mesh->model_alpha_max,
                 program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
         }
-        const auto &texture=material.replacement ? material.replacement->texture : node.sampled_texture();
+        const auto &texture=node.resolved_texture();
         const auto tint=sample.pose.tint>>24;
         inputs.source_alpha=pc_material::shaded_alpha(raster,
             texture ? texture->alpha : pc_material::AlphaRange{},vertices,tint);

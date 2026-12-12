@@ -14,8 +14,6 @@ namespace ps2::at1_capture_source {
 namespace detail {
 namespace resources=::at1::surface_resources;
 namespace display=::at1::display_resources;
-using Context=scene_source::WorldMaterialContext;
-using Values=scene_source::WorldMaterialValues;
 inline void require(bool valid,const char *why) {if(!valid)throw std::runtime_error(why);}
 inline bool span(unsigned address,unsigned size) {return address>=0x100000 && size<=kRamSize && address<=kRamSize-size;}
 inline void authenticate() {
@@ -40,32 +38,16 @@ inline resources::Lease existing(unsigned at) {
         found->second->spec==spec(at),"Native capture has no matching source allocation");
     return found->second;
 }
-inline void turn(const resources::Turn &value) {
-    const auto consume=resources::consumer.load(std::memory_order_acquire);
-    require(resources::valid(value) && consume && consume(value),"Native capture target publication failed");
-}
 inline void material(Cpu &c,const scene_source::WorldMaterial &value) {
     const auto consume=screen_source::submit_material.load(std::memory_order_acquire);
     require(consume && consume(c,value),"Native capture material publication failed");
-}
-inline scene_source::WorldMaterial target_material(display::SurfaceSpec shape,bool offscreen) {
-    scene_source::WorldMaterial value;auto &out=value.values.contexts[0];
-    value.values.fields=Values::color_clamp|Values::dither;
-    value.values.color_clamp_value=1;value.values.dither_value=offscreen;
-    out.fields=Context::origin|Context::scissor|Context::color_policy|Context::depth_policy|Context::test;
-    out.origin_value=((2048ull-shape.height/2)*16<<32)|((2048ull-shape.width/2)*16);
-    out.scissor_value=(std::uint64_t(shape.width-1)<<16)|(std::uint64_t(shape.height-1)<<48);
-    out.color_value=std::uint64_t(offscreen?10u:1u)<<24;
-    out.depth_value=offscreen?(1ull<<32):(10ull<<24);
-    out.test_value=offscreen?0x30000:0x50000;
-    return value;
 }
 inline void begin(Cpu &c,unsigned at) {
     const auto lease=existing(at);const auto &shape=lease->spec;
     // Allocation only assigns the identity. This full authored clear may
     // materialize its attachments; an existing depth plane is preserved.
-    turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false});
-    material(c,target_material(shape,true));
+    at1_surface_source::turn({lease,1,{0,0,shape.width,shape.height},{true,0,0},true,false});
+    material(c,at1_surface_source::target_material(shape,at1_surface_source::Target::capture));
 }
 inline void restore(Cpu &c,unsigned at) {
     const auto &display=at1_display_source::owner.current();
@@ -74,7 +56,8 @@ inline void restore(Cpu &c,unsigned at) {
         display->spec==detail::display::SurfaceSpec{640,448,detail::display::ColorFormat::rgb8,
             detail::display::DepthFormat::unsigned16},"Native capture restore has no matching display");
     at1_surface_source::select_texture(existing(at));
-    turn({{},1,{}, {},false,true});material(c,target_material(display->spec,false));
+    at1_surface_source::turn({{},1,{}, {},false,true});
+    material(c,at1_surface_source::target_material(display->spec,at1_surface_source::Target::display));
 }
 inline void submit(Cpu &c,screen_source::Draw &draw) {
     draw.frame=::at1::hud_source::source_frame();

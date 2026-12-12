@@ -9,24 +9,17 @@ from pathlib import Path
 import re
 import shutil
 import struct
-import subprocess
 import sys
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from retail_test_inputs import private_path
+from native_fixture_build import NativeProgram, SECTIONS, WARNINGS, run_native
 
 PROJECT = Path(__file__).resolve().parents[3]
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 GENERATED = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
 RUNTIME = PROJECT / 'upstream/runtime/runtime/include'
 SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-
-
-def checked(args):
-    result = subprocess.run(list(map(str,args)),capture_output=True,text=True,timeout=120)
-    if result.returncode:
-        raise AssertionError(f'{args}: exit={result.returncode}\n{result.stdout}\n{result.stderr}')
-    return result.stdout
 
 
 def slices(output):
@@ -95,13 +88,14 @@ class WidescreenTests(unittest.TestCase):
         binary=self.out/'widescreen-contract'
         cxx=os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
         self.assertTrue(cxx,'existing C++20 compiler required')
-        checked([cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror',
-                 '-Wno-unused-label','-Wno-unused-parameter',
-                 '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-                 '-I'+str(PROJECT/'upstream/runtime/engine/include'),'-I'+str(PROJECT/'native'),'-I'+str(RUNTIME),
-                 PROJECT/'native/at1_widescreen.cpp',PROJECT/'tests/native_widescreen_test.cpp',source,'-o',binary])
-        result=checked([binary,ELF])
-        print(result,end='')
+        program = NativeProgram(
+            ('native/at1_widescreen.cpp', 'tests/native_widescreen_test.cpp', source.resolve()),
+            ('upstream/runtime/engine/include', 'native', RUNTIME),
+            ('-O1', *WARNINGS, '-Wno-unused-label', '-Wno-unused-parameter', *SECTIONS, '-Wl,--gc-sections'),
+            compiler=cxx, compiler_env=None,
+        )
+        result = run_native(program.build(binary, jobs=1), ELF, timeout=120,
+                            expect=('PASS exact-retail binding, read-only observations, original 3D matrix',)).stdout
         receipt={'elf_sha256':SHA,'sources':{},'private_slice_sha256':receipts,'result':result,
                  'game_launched':False,'gs_checked':False,'hud_fmv_checked':False}
         for u in ('0090','0028','0015'):

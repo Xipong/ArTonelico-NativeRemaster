@@ -12,7 +12,7 @@ def source_parts():
  assert hashlib.sha256(elf.read_bytes()).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
  src={u:(raw/f'unit_{u}.cpp').read_text() for u in PINS}
  for u,s in src.items():assert hashlib.sha256(s.encode()).hexdigest()==PINS[u],u
- prefix=(ROOT/'tests/items_pointer_fixture.cpp').read_text().split('constexpr unsigned R=')[0]
+ prefix='#include "fixtures/ee_slice.hpp"\n'
  declarations=''.join(f'void original_{a:x}(Cpu&,unsigned,unsigned);\n' for u,e,a,b in SPECS)
  dispatchers=''
  for u in sorted(src):
@@ -34,5 +34,6 @@ def source_parts():
 def test_items_original_effects(raw_aot):
  elf=Path(os.environ['AT1_ELF'])
  prefix,declarations,dispatchers,bodies=source_parts()
- cpp=prefix+declarations+(ROOT/'tests/items_original_effects.cpp').read_text().split('// GENERATED BODIES')[0]+dispatchers+bodies+(ROOT/'tests/items_original_effects.cpp').read_text().split('// GENERATED BODIES')[1]
+ before, after = (ROOT / 'tests/items_original_effects.cpp').read_text().split('// GENERATED BODIES')
+ cpp=prefix+declarations+before+dispatchers+bodies+after
  run_items_kernel(cpp, elf, optimization='-O1', owners=())

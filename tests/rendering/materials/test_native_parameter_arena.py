@@ -1,12 +1,10 @@
 """Mapped immutable parameters preserve values, atom ownership and retained allocation lifetime."""
 import os
 from pathlib import Path
-import shlex
-import subprocess
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
+from native_fixture_build import NativeProgram, ROOT, WARNINGS, run_native
 
 
 def test_immutable_parameter_pages(tmp_path):
@@ -14,14 +12,9 @@ def test_immutable_parameter_pages(tmp_path):
     lib = sdk/'lib/libat1_vulkan.so'
     if not lib.is_file():
         pytest.skip('requires the native Vulkan fixture SDK')
-    binary = tmp_path / 'native-parameter-arena'
-    subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
-        '-Wall', '-Wextra', '-Werror',
-        '-I' + str(ROOT / 'upstream/runtime/runtime/src/render/gpu'),
-        '-I' + str(ROOT / 'upstream/runtime/engine/vulkan/include'),
-        str(Path(__file__).with_name('native_parameter_arena_vulkan.cpp')),
-        str(lib), f'-Wl,-rpath,{lib.parent}', '-o', str(binary),
-    ], check=True)
-    result = subprocess.run([binary], text=True, capture_output=True)
-    assert result.returncode == 0, result.stdout + result.stderr
+    binary = NativeProgram(
+        (Path(__file__).with_name('native_parameter_arena_vulkan.cpp'),),
+        includes=('upstream/runtime/runtime/src/render/gpu', 'upstream/runtime/engine/vulkan/include'),
+        flags=('-O2', *WARNINGS), link=(lib, f'-Wl,-rpath,{lib.parent}'), compiler='g++', timeout=None,
+    ).build(tmp_path / 'native-parameter-arena')
+    run_native(binary, timeout=None)

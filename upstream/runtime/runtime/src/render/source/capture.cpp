@@ -114,10 +114,7 @@ struct CaptureContinuation {
 std::shared_ptr<const ::at1::display_resources::CaptureReceipt>
 issue_native_capture(const ::at1::display_resources::CaptureSpan &source) {
     if(!gpu_on() || !source.valid())return {};
-    if(!queue::active()) {
-        return std::make_shared<::at1::display_resources::ReadyCapture>(gpu::capture_span(source));
-    }
-    if(queue::role()!=queue::Role::Emulation)return {};
+    if(!queue::producing())return {};
     finish_field_placements();
     return publish_native_capture(source);
 }

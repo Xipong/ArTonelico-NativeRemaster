@@ -17,6 +17,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -74,7 +75,32 @@ void check_screen_source() {
     using namespace ps2::renderer;
     using ContextValues=scene_source::WorldMaterialContext;
     Cpu cpu{};
-    const auto submit=[&](const auto &shape){return screen_source::submit.load()(cpu,shape);};
+    auto &ring=queue::render();
+    const auto drain=[&](std::string_view refusal={}) {
+        const auto end=ring.producer_work_end();
+        ring.flush();
+        assert(!ring.empty());
+        try {
+            assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
+            assert(refusal.empty());
+        } catch(const std::runtime_error &error) {
+            if(refusal.empty() || !std::string_view(error.what()).starts_with(refusal))throw;
+            // render_pending retires a marker only after successful delivery.
+            // Discard just the deliberately refused draw before the next case.
+            assert(!ring.empty() && ring.consumed_work()+1==end);
+            ring.pop();
+        }
+        assert(ring.empty());
+        queue::role()=queue::Role::Emulation;
+    };
+    const auto submit=[&](const screen_source::Draw &shape,std::string_view refusal={}) {
+        const auto before=ring.producer_work_end();
+        const auto draws=gpu::rendered.size();
+        const bool accepted=screen_source::submit.load()(cpu,shape);
+        assert(gpu::rendered.size()==draws && ring.producer_work_end()==before+accepted);
+        if(accepted)drain(refusal);
+        return accepted;
+    };
     screen_source::Draw draw;
     draw.textured=true;draw.blend=true;draw.count=2;draw.context=1;
     draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
@@ -85,6 +111,14 @@ void check_screen_source() {
     c.blend_value=0x44;c.test_value=0x50001;
     g_state.ctx[1].native_color=77;g_state.ctx[1].native_depth=99;
     g_state.ctx[1].native_width=640;g_state.ctx[1].native_height=448;
+
+    // Neither an inactive queue nor the render owner may bypass the FIFO.
+    assert(!screen_source::submit.load()(cpu,draw));
+    ring.start(64);
+    queue::role()=queue::Role::Render;
+    assert(!screen_source::submit.load()(cpu,draw));
+    queue::role()=queue::Role::Emulation;
+    assert(gpu::rendered.empty() && !ring.producer_work_end());
     assert(submit(draw));
     auto first=gpu::rendered.back();
     assert(first.material.ctx[1].native_color==77 && first.material.ctx[1].native_depth==99);
@@ -155,11 +189,9 @@ void check_screen_source() {
     assert(image.image==caption.paint->texture.image && g_state.ctx[1].tex0==draw.texture.tex0);
     assert(source_texture(1).image==draw.texture.image);
     gpu::fail_draw=true;
-    bool paint_refused=false;
-    try {submit(caption);}catch(const std::runtime_error &){paint_refused=true;}
+    assert(submit(caption,"test refusal"));
     gpu::fail_draw=false;
-    assert(paint_refused && source_texture(1).image==draw.texture.image &&
-           g_state.ctx[1].tex0==draw.texture.tex0);
+    assert(source_texture(1).image==draw.texture.image && g_state.ctx[1].tex0==draw.texture.tex0);
     caption.paint->uv[2]=0x4000;
     assert(!submit(caption));
     gpu::rendered.pop_back();
@@ -179,9 +211,9 @@ void check_screen_source() {
     assert(submit(draw));
     assert(gpu::rendered.size()==4 && gpu::rendered.back().canvas);
     gpu::allow_canvas=false;
-    bool rejected=false;
-    try {assert(submit(draw));}catch(const std::runtime_error &){rejected=true;}
-    assert(rejected && gpu::rendered.size()==4);
+    assert(submit(draw,"source screen canvas refused: missing native target"));
+    gpu::allow_canvas=true;
+    assert(gpu::rendered.size()==4);
     draw.canvas.reset();draw.texture={};assert(!submit(draw));
     draw.textured=false;draw.context=2;assert(!submit(draw));
     draw.context=0;draw.vertices[0].q=INFINITY;assert(!submit(draw));
@@ -204,11 +236,14 @@ void check_screen_source() {
     update.values.contexts[0].blend_value=0x8000000044ull;
     update.values.contexts[0].test_value=0x7100b;
     assert(screen_source::submit_material.load()(cpu,update));
+    drain();
     assert(g_state.ctx[0].alpha==0x8000000044ull && g_state.ctx[0].test==0x7100b);
     assert(gpu::rendered.size()==4);
     gpu::initialized=false;
     assert(!submit(corner) && !screen_source::submit_material.load()(cpu,update));
-    assert(gpu::rendered.size()==4);
+    gpu::initialized=true;
+    ring.flush();
+    assert(ring.empty() && gpu::rendered.size()==4);
 }
 
 void check_queued_screen_fan() {

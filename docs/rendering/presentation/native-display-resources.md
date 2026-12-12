@@ -55,7 +55,7 @@ half-texel coordinates в edge coordinates с последней колонко�
 ## Жизненный цикл и сохранения
 
 [`system.cpp`](../../../upstream/runtime/runtime/src/system.cpp) сохраняет
-source owner до графического состояния. При восстановлении owner получает новую эпоху
+source owner до графического состояния. При загрузке owner получает новую эпоху
 RAM с восстановленными идентификаторами, lifetime, serial и clear state.
 Следующий `0x10682c` продолжает работу. Другой ELF сбрасывает владельца.
 `gpu::surface_state` хранит цвет отдельно, общую глубину по одному ID.

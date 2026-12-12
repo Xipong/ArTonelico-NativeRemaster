@@ -44,13 +44,12 @@ bool layout(::at1::source_ui::SourceRamView r, Binding b, Rect bounds, Snapshot 
                 !r.eq16(item + k * 8 + 2, 1) || !r.eq32(item + k * 8 + 4, width)) return false;
         const unsigned bits = r[m + 28 + i];
         s.items[i] = {{int(x), int(y + i * 26), int(x) + bounds.right,
-                       int(y + (i + 1) * 26)}, source, bool(bits & 1), bool(bits & 2)};
+                       int(y + (i + 1) * 26)}, source, std::uint8_t(bits & 3)};
     }
     return true;
 }
 }
 Bridge::Bridge(std::string_view hash) : enabled_(hash == retail_sha256) {}
-void Bridge::cancel() { armed_item_ = -1; }
 bool Bridge::capture(::at1::source_ui::SourceRamView r, Binding b,
                      DrawCapture draw, Viewport v, Snapshot &out) const {
     out = {}; // never leave an older clickable snapshot on refusal
@@ -62,30 +61,13 @@ bool Bridge::capture(::at1::source_ui::SourceRamView r, Binding b,
     result.frame = draw.frame; result.viewport = v; out = result; return true;
 }
 Action Bridge::handle(Event e, const Snapshot &s, Binding live,
-                      ::at1::source_ui::WritableSourceRamView r, std::uint32_t selector) {
-    if (e.kind == EventKind::cancel) { cancel(); return {}; }
+                      ::at1::source_ui::WritableSourceRamView r, std::uint32_t selector) const {
     Snapshot now;
     if (!enabled_ || live!=s.binding || !s.frame || e.frame!=s.frame ||
         e.viewport_revision!=s.viewport.revision || selector!=s.menu+28 ||
-        !layout(r,live,s.native_bounds,now)) { cancel(); return {}; }
+        !layout(r,live,s.native_bounds,now)) return {};
     now.viewport=s.viewport;
-    if (!same_surface(now,s)) { cancel(); return {}; }
-    const int i=hit_row(e,s);
-    if (i < 0 || !now.items[i].selectable) { cancel(); return {}; }
-    bool confirm = false;
-    if (e.kind == EventKind::primary_down) {
-        // Repeated down is not a new click and must not re-arm after a transition.
-        if (armed_item_ != -1) { cancel(); return {}; }
-        armed_=s;
-        armed_item_=i;
-    } else if (e.kind == EventKind::primary_up) {
-        confirm = armed_item_==i && same_surface(armed_,s) && now.items[i].confirmable;
-        cancel();
-        if (!confirm) return {};
-    }
-    const auto address = s.menu + 1058;
-    if (now.selected!=i) r.store_u16(address, static_cast<std::uint16_t>(i)); // exact native current row, NOT result/VM
-    return {confirm ? ActionKind::confirm : ActionKind::focus, i, selector,
-            address, confirm ? 0x2000u : 0u};
+    if (!same_surface(now,s)) return {};
+    return select_row(e,s,now,r,selector);
 }
 } // namespace ps2::at1_pointer

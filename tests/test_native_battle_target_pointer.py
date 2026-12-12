@@ -106,8 +106,7 @@ void target_evaluate(unsigned pad=0){
  check(ld32(0xadea30)==pad&&ld32(0xadea28)==0,"target confirm is not global pad pulse");
 }
 int main(int argc,char**argv){try{
- check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
- check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+ check(argc==2,"ELF");ee_fixture::load_retail_payload(argv[1],g_ram);
  screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
  bp::set_hooks({target_observe,target_pressed,nullptr,nullptr,nullptr,nullptr,
                 [](const bp::BodyDraw &draw){if(bridge.body_draw(ram(),draw))++body_captures;},primitive_drawn});
@@ -150,7 +149,7 @@ int main(int argc,char**argv){try{
   check(std::equal(before.begin(),before.end(),g_ram),"target refusal wrote RAM");
  }
  target_fixture();render_target();target_handle(bp::EventKind::primary_down);bridge.cancel();
- check(target_handle(bp::EventKind::primary_up).kind==bp::ActionKind::none,"button release is not another activation");
+ check(target_handle(bp::EventKind::cancel).kind==bp::ActionKind::none,"cancel cannot activate a target");
  target_fixture();render_target();env.now=12;
  auto action=target_handle(bp::EventKind::primary_down);check(action.kind==bp::ActionKind::confirm,"target age2 admitted");
  c={};c.budget=1000;focus_target(c,action);
@@ -267,7 +266,7 @@ class TargetTests(unittest.TestCase):
         if not cxx:self.skipTest('existing Clang unavailable')
         source=out/'target-private.cpp';source.write_text(build_source());binary=out/'target-private'
         for cmd in [[cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-misleading-indentation','-Wno-attributes',
-                     '-I'+str(P/'native'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
+                     '-I'+str(P/'native'),'-I'+str(P/'tests'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
                     [binary,ELF]]:
             result=subprocess.run(list(map(str,cmd)),capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

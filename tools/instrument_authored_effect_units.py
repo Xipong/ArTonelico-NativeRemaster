@@ -75,12 +75,6 @@ EFFECT_AUTHORS = {
     0x17f22c: ('001F',150,0x17f234,'layered'),
 }
 
-PROJECTED_HSE_WRITERS = (
-    (0x127ca4,'if (ps2::at1_effect_graph_cut::projected_hse_prepare(c)) goto L_00127E40;'),
-    (0x127ee0,'if (ps2::at1_effect_graph_cut::projected_hse_complete(c)) { [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
-    (0x127efc,'if (ps2::at1_effect_graph_cut::projected_hse_complete(c)) { [[clang::musttail]] return unit_000A(c, 26u, depth); }'),
-)
-
 SCOPES = {
     'unit_001F.cpp': (
         (0x17f244,0x17f24c),
@@ -654,9 +648,9 @@ def surface_source_unit(text):
     ):
         text=replace_hip_source_scope(text,lo,hi,
             f'\nL_{lo:08X}:\n    ps2::at1_effect_surface_source::{method}(c); return;\n',owner='effect surface')
-    for kind,pc in enumerate((0x17b454,0x17b6cc,0x17bb2c,0x17bf44)):
+    for pc in (0x17b454,0x17b6cc,0x17bb2c,0x17bf44):
         anchor=f'\nL_{pc:08X}:\n'
-        text=exact(text,anchor,anchor+f'    if (ps2::at1_effect_surface_source::begin(c,{kind})) return;\n')
+        text=exact(text,anchor,anchor+'    ps2::at1_effect_surface_source::begin(c);\n')
     return '#include "at1_effect_surface_source.hpp"\n'+text
 
 
@@ -741,15 +735,6 @@ def graph_unit(name, text, *, original=None):
     if name=='unit_0009.cpp':
         from instrument_hse_screen_writers import transform as native_hse_screen
         text=native_hse_screen(text)
-        for pc,statement in (
-            (0x126328,'ps2::at1_effect_graph_cut::hse_entry(c);'),
-            (0x1264d8,'if (ps2::at1_effect_graph_cut::hse_prepare(c)) goto L_001266D0;'),
-            (0x126768,'if (ps2::at1_effect_graph_cut::hse_complete(c)) goto L_00126EA0;'),
-            (0x126784,'if (ps2::at1_effect_graph_cut::hse_complete(c)) goto L_00126EA0;'),
-            *PROJECTED_HSE_WRITERS,
-        ):
-            anchor=f'\nL_{pc:08X}:\n'
-            text=exact(text,anchor,anchor+'    '+statement+'\n')
     if name=='unit_001E.cpp':
         text=surface_source_unit(text)
     if name=='unit_000A.cpp':

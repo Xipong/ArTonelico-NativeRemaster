@@ -17,31 +17,15 @@ HARNESS = r'''
 #include "at1_battle_pointer.hpp"
 #include "at1_battle_initiative.hpp"
 #include "at1_primitive_source.hpp"
-#include "ps2/generated.hpp"
-#include <algorithm>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <stdexcept>
-#include <vector>
+#include "fixtures/ee_slice.hpp"
 namespace ps2 {
-alignas(16) std::uint8_t g_ram[kRamSize]{};
-alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
-#define LOAD(N,T) T slow_ld##N(std::uint32_t) {throw std::runtime_error("IO load");}
-LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
-#define STORE(N,T) void slow_st##N(std::uint32_t,T) {throw std::runtime_error("IO store");}
-STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
-void slow_ld128(std::uint32_t,Reg128&) {throw std::runtime_error("IO load128");}
-void slow_st128(std::uint32_t,const Reg128&) {throw std::runtime_error("IO store128");}
 // Exact runtime cop.cpp register16 contract, other COP2 accesses trap.
 std::uint32_t cfc2(Cpu &c,std::uint32_t reg){if(reg!=16)throw std::runtime_error("COP2 read");return c.vu0.status;}
 void ctc2(Cpu &c,std::uint32_t reg,std::uint32_t value){if(reg!=16)throw std::runtime_error("COP2 write");c.vu0.status=(c.vu0.status&0x3fu)|(value&0xfc0u);}
 void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("unexpected native breakpoint");}
-bool preempt(Cpu&) {throw std::runtime_error("unexpected bounded slice preemption");}
 }
 using namespace ps2;
 namespace bp=ps2::at1_battle_pointer;
-void check(bool b,const char *m) {if(!b) throw std::runtime_error(m);}
 constexpr unsigned B=0x1000000,A=B+0xdfee0,W=B+bp::ring_offset,SP=0x1f00000;
 bp::Bridge bridge(bp::retail_sha256);
 bp::Binding live{B,A,1,bp::Stage::command,true};
@@ -110,8 +94,7 @@ void observe(Cpu &c,bp::Seam seam){
 unsigned pressed(Cpu &c,unsigned original){return bridge.pressed_read(ram(),live,{0x11e870,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},env,original);}
 void accept(){Cpu c{};c.budget=1000000;c.r[4].w[0]=B;c.r[29].w[0]=SP+48;c.r[31].w[0]=0x77777770;accepted_native(c,0,0);check(c.pc==0x77777770,"original battle consumer returned");}
 int main(int argc,char **argv){try{
- check(argc==2,"ELF path");std::ifstream f(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(f)),{});
- check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
+ check(argc==2,"ELF path");ee_fixture::load_retail_payload(argv[1],g_ram);
  screen_source::submit.store(+[](Cpu&,const screen_source::Draw &){return true;});
  bp::set_hooks({observe,pressed,nullptr,nullptr,nullptr,nullptr,nullptr,primitive_drawn});
  fixture();draw();update();
@@ -157,7 +140,7 @@ int main(int argc,char **argv){try{
  fixture();draw();st8(W+13,0);refusal(event(bp::EventKind::primary_down));
  fixture();draw();st32(W+1464,1);refusal(event(bp::EventKind::primary_down));
  fixture();draw();clicked=activate(event(bp::EventKind::primary_down));setter(clicked);bridge.cancel();
- check(bridge.pressed_read(ram(),live,{0x11e870,W+40,SP-48,0x2b9dfc},env,0)==0,"cancel retires pending selector intent");refusal(event(bp::EventKind::primary_up));
+ check(bridge.pressed_read(ram(),live,{0x11e870,W+40,SP-48,0x2b9dfc},env,0)==0,"cancel retires pending selector intent");refusal(event(bp::EventKind::cancel));
  fixture();draw();clicked=activate(event(bp::EventKind::primary_down));setter(clicked);
  check(bridge.pressed_read(ram(),live,{0x11e870,W+40,SP-48,0x2bec6c},env,0)==0,"wrong shared selector caller refused");
  fixture();draw();clicked=activate(event(bp::EventKind::primary_down));setter(clicked);st32(0xadea30,0x4000);
@@ -294,7 +277,7 @@ class BattleTests(unittest.TestCase):
         harness=self.out/'battle-private.cpp';harness.write_text(HARNESS+headers+bodies)
         binary=self.out/'battle-private'
         self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-Wno-misleading-indentation','-Wno-attributes',
-            '-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),
+            '-I'+str(PROJECT/'native'),'-I'+str(PROJECT/'tests'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(RUNTIME/'engine/include'),
             PROJECT/'native/at1_battle_pointer.cpp',harness,'-o',binary])
         print(self.run_checked([binary,self.elf]),end='')
 

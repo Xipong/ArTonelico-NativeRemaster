@@ -2,88 +2,68 @@
 from pathlib import Path
 
 SOURCE_AUDIO = Path('upstream/runtime/runtime/src/iop/at1_mono_audio.cpp')
-WINDOW = Path('upstream/runtime/host/window.cpp')
+WINDOW = Path('upstream/runtime/host/window/presentation.cpp')
 SOURCE_AUDIO_HEADER = Path('upstream/runtime/host/retail_workload_source_audio.hpp')
 
+
 def render(source):
-    def replace(old, new):
+    # A replay wait can complete only if both initial fetch and chunk release
+    # schedule a producer. Two calls in the same path are not equivalent.
+    refill = 'music_loader->set(index, slot.stream);'
+    fetch, _, mix = source.partition('void fetch_music(')[2].partition('bool mix_music(')
+    music_body = mix.partition('bool mix(')[0]
+    released = music_body.partition('chunk.ready.store(false, std::memory_order_release);')[2]
+    if source.count(refill) != 2 or refill not in fetch or refill not in released:
+        raise ValueError('native ADX observer expected initial music fetch and released-chunk refill')
+
+    def replace(line, updated):
         nonlocal source
-        if source.count(old) != 1:
-            raise ValueError(f'native ADX observer anchor changed: {old!r}')
-        source = source.replace(old, new)
-    source = ('#include "../../../host/retail_workload_source_audio.hpp"\n'
-              'namespace { at1::workload_clock::SourceAudioClock native_adx_clock; }\n'
-              'void at1::workload_clock::finish_native_adx_clock() { native_adx_clock.finish(); }\n' + source)
-    replace('bool produced = mix_music(bus, frames);', '''native_adx_clock.begin(game_tick, static_cast<unsigned>(frames));
-    bool produced = mix_music(bus, frames);''')
-    if 'class VoiceReaders {' in source:
-        # The asynchronous voice reader and synchronous restore publish the
-        # same flag. The ring producer publishes a chunk after writing its PCM.
-        if source.count('music_loader->set(index, slot.stream);') != 2:
-            raise ValueError('native ADX observer expected the initial music fetch and released-chunk refill')
-        for flag, indent in (('chunk.ready', 12), ('work->ready', 12), ('slot.request->ready', 8)):
-            publication = f'{flag}.store(true, std::memory_order_release);'
-            replace(publication, publication + '\n' + ' ' * indent + f'{flag}.notify_all();')
-        replace('if (!chunk.ready.load(std::memory_order_acquire)) break;', """const bool available = native_adx_clock.available(
-                'M', index, 0, slot.member, slot.played, chunk.ready.load(std::memory_order_acquire), [&] {
-                    // First fetch and releasing each consumed chunk already grant a worker refill.
-                    chunk.ready.wait(false, std::memory_order_acquire);
-                    return chunk.ready.load(std::memory_order_acquire);
-                });
-            if (!available) break;""")
-        replace('if (slot.phase == Phase::queued) ready(slot);', """if (slot.phase == Phase::queued) {
+        anchor = '\n' + line + '\n'
+        if source.count(line) != 1 or anchor not in source:
+            raise ValueError(f'native ADX observer anchor changed: {line!r}')
+        source = source.replace(anchor, '\n' + updated + '\n')
+
+    for flag, indent in (('chunk.ready', 12), ('work->ready', 12), ('slot.request->ready', 8)):
+        publication = ' ' * indent + flag + '.store(true, std::memory_order_release);'
+        replace(publication, publication + '\n' + ' ' * indent + flag + '.notify_all();')
+
+    begin = '    bool produced = mix_music(bus, frames);'
+    replace(begin, '    native_adx_clock.begin(game_tick, static_cast<unsigned>(frames));\n' + begin)
+    replace('            if (!chunk.ready.load(std::memory_order_acquire)) break;', """\
+            if (!native_adx_clock.available('M', index, 0, slot.member, slot.played,
+                chunk.ready.load(std::memory_order_acquire), [&] { return wait_for_audio(chunk.ready); })) break;""")
+    replace('        if (slot.phase == Phase::queued) ready(slot);', """\
+        if (slot.phase == Phase::queued) {
             const bool actual = slot.clip || (slot.request && slot.request->ready.load(std::memory_order_acquire));
-            const bool visible = native_adx_clock.available('V', static_cast<unsigned>(&slot - slots.data()),
-                slot.bank, slot.member, slot.output_frame, actual, [&] {
-                    if (!slot.request) return false;
-                    auto &flag = slot.request->ready;
-                    flag.wait(false, std::memory_order_acquire);
-                    return flag.load(std::memory_order_acquire);
-                });
-            if (visible) ready(slot);
+            if (native_adx_clock.available('V', static_cast<unsigned>(&slot - slots.data()),
+                slot.bank, slot.member, slot.output_frame, actual,
+                [&] { return slot.request && wait_for_audio(slot.request->ready); })) ready(slot);
         }""")
-    else:
-        replace('ready.store(true, std::memory_order_release);\n    }\n};\n\nclass Loader',
-                'ready.store(true, std::memory_order_release);\n        ready.notify_all();\n    }\n};\n\nclass Loader')
-        replace('if (!chunk.ready.load(std::memory_order_acquire)) {', '''const auto available = native_adx_clock.available(
-                'M', index, 0, slot.member, slot.played, chunk.ready.load(std::memory_order_acquire), [&] {
-                    // A worker may have checked a still-full ring just before
-                    // the consumer returned its slot. Requeue once after it exits.
-                    for (unsigned attempt = 0; attempt < 2; ++attempt) {
-                        fill_music(index);
-                        slot.stream->scheduled.wait(true, std::memory_order_acquire);
-                        if (chunk.ready.load(std::memory_order_acquire)) return true;
-                    }
-                    return false;
-                });
-            if (!available) {''')
-        replace('if (slot.phase == Phase::queued) ready(slot);', '''if (slot.phase == Phase::queued && slot.request) {
-            auto &flag = slot.request->ready;
-            const bool visible = native_adx_clock.available('V', static_cast<unsigned>(&slot - slots.data()), slot.bank,
-                slot.member, slot.output_frame, flag.load(std::memory_order_acquire), [&] {
-                    flag.wait(false, std::memory_order_acquire);
-                    return flag.load(std::memory_order_acquire);
-                });
-            if (visible) ready(slot);
-        }''')
-    return source
+    return """\
+#include "../../../host/retail_workload_source_audio.hpp"
+#include <atomic>
+namespace {
+at1::workload_clock::SourceAudioClock native_adx_clock;
+bool wait_for_audio(std::atomic<bool> &ready) {
+    ready.wait(false, std::memory_order_acquire);
+    return ready.load(std::memory_order_acquire);
+}
+}
+void at1::workload_clock::finish_native_adx_clock() { native_adx_clock.finish(); }
+""" + source
+
 
 def install(root):
-    source = root / SOURCE_AUDIO
+    source, window = root / SOURCE_AUDIO, root / WINDOW
     instrumented = render(source.read_text())
-    # The threaded PLAYER intentionally uses _Exit after draining its owners.
-    # The mixer has joined at this point, so its last real block is observable.
-    window = root / WINDOW.parent / 'window/presentation.cpp'
-    if not window.is_file():
-        window = root / WINDOW
+    # Threaded shutdown uses _Exit. Flush once the final audio block is drained.
     text = window.read_text()
-    boundary = '    g_frame_log.finish();  // _Exit bypasses the guard in threaded player builds.'
-    if text.count(boundary) != 1:
+    boundary = '    finish_audio();\n'
+    if text.count(boundary) != 1 or '    std::_Exit(result);' not in text.partition(boundary)[2]:
         raise ValueError('Native PLAYER shutdown anchor changed')
-    text = text.replace(boundary, '    at1::workload_clock::finish_native_adx_clock();\n' + boundary)
+    text = text.replace(boundary, boundary + '    ::at1::workload_clock::finish_native_adx_clock();\n')
+    clock = Path(__file__).with_name('source_audio_clock.hpp').read_bytes()
+    with (root / SOURCE_AUDIO_HEADER).open('xb') as target:
+        target.write(clock)
     source.write_text(instrumented)
-    relative = '../' if window.parent.name == 'window' else ''
-    window.write_text(f'#include "{relative}retail_workload_source_audio.hpp"\n' + text)
-    header = root / SOURCE_AUDIO_HEADER
-    with header.open('xb') as target:
-        target.write(Path(__file__).with_name('source_audio_clock.hpp').read_bytes())
+    window.write_text('#include "../retail_workload_source_audio.hpp"\n' + text)

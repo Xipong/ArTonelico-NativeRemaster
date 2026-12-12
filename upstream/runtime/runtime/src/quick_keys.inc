@@ -23,7 +23,7 @@ constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has 
 std::atomic<unsigned> g_requests{0};
 std::atomic<std::int64_t> g_asked_at{0};         // when the oldest unanswered request was made
 const Clock::time_point g_started = Clock::now();
-std::size_t g_size_hint = 48u << 20;             // size of the last state, so the next one does not grow its buffer step by step
+
 
 std::int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
 
@@ -108,11 +108,12 @@ bool write_whole(const fs::path &target, const void *data, std::size_t size, std
     return os::replace_file(os::utf8(target), data, size, &why);
 }
 
-bool read_whole(const fs::path &file, std::vector<std::uint8_t> &out) {
+template<class Buffer> bool read_whole(const fs::path &file, Buffer &out, std::size_t extra) {
     std::ifstream in(file, std::ios::binary | std::ios::ate);
     const std::streamoff size = in.tellg();
-    if (size < 0 || static_cast<std::uintmax_t>(size) > out.max_size() ||
+    if (size < 0 || static_cast<std::uintmax_t>(size) > out.max_size() - extra ||
         size > std::numeric_limits<std::streamsize>::max() || !in.seekg(0)) return false;
+    if (extra) out.reserve(static_cast<std::size_t>(size) + extra);
     out.resize(static_cast<std::size_t>(size));
     if (size && !in.read(reinterpret_cast<char *>(out.data()), size)) return false;
     return in.peek() == std::char_traits<char>::eof() && !in.bad();
@@ -140,15 +141,12 @@ int g_tries[3] = {};
 enum class Serialized { done, busy, failed };
 
 Serialized serialize(state::Writer &w, std::string &why) {
-    w.out.clear();
-    w.out.reserve(g_size_hint);
     try {
-        machine_state(w);
+        capture_checkpoint(w);
     } catch (const std::exception &e) {
         why = e.what();
         return why.find("interrupt handler") != std::string::npos ? Serialized::busy : Serialized::failed;
     }
-    g_size_hint = w.out.size() + (1u << 20);
     return Serialized::done;
 }
 
@@ -172,9 +170,7 @@ bool retry_later(unsigned bit, int slot) {
 // about 0.1 ms a frame: measured 90 us for a slice of 512 KB), the scratchpad, the main registers of the CPU, the frame number and the emulated time. Everything chains: a
 // checkpoint also holds all the ones before it.
 
-constexpr unsigned kCheckEvery = 15;
-constexpr unsigned kSlices = 64;
-unsigned g_slices = kSlices;  // a replay uses the recording's own number
+const std::string kCheckHeader = "check-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices);
 constexpr int kFlushEvery = 60;        // frames between requested flushes; a stalled writer can increase the crash-loss window
 constexpr std::size_t kKeepRuns = 10;  // run_*.inputs files kept
 
@@ -264,7 +260,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     std::fpos_t start{};
     const bool seekable=std::fgetpos(opened,&start)==0;
     try {
-        g_rec.sink=std::make_unique<AsyncReplayRecord>(opened,seekable,kCheckEvery);
+        g_rec.sink=std::make_unique<AsyncReplayRecord>(opened,seekable);
     } catch(const std::system_error &error) {
         std::fclose(opened);
         recording_error("start writer for",error.code());
@@ -278,7 +274,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     g_rec.first = true;
     g_rec.began = g_frames;
     g_rec.last_frame = g_frames;
-    std::string header = "ps2-inputs 1\ncheck-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices) + "\n";
+    std::string header = "ps2-inputs 1\n" + kCheckHeader + "\n";
     header += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
     header += "game-data " + g_options.game_data_dir + "\n";
     if (state.empty()) header += "start power-on frame 0\n";
@@ -373,7 +369,7 @@ void frame_check() {
         // Capture every chained term through the last requested comparison.
         if (!g_rep.first_bad && !g_rep.checks.empty() && g_frames <= g_rep.checks.rbegin()->first) {
             constexpr auto checked = [](std::uint64_t, std::uint64_t) {};
-            g_rep.digests.sample(g_frames, g_slices, checked);
+            g_rep.digests.sample(g_frames, checked);
             const auto it = g_rep.checks.find(g_frames);
             if (it != g_rep.checks.end()) {
                 g_rep.digests.drain(true, checked);
@@ -406,7 +402,7 @@ void frame_check() {
     if (!recording_active()) return;
     g_rec.last_frame=g_frames;
     try {
-        auto sample=capture_frame_digest(g_frames,g_slices);
+        auto sample=capture_frame_digest(g_frames);
         const bool flush=++g_rec.unflushed>=kFlushEvery;
         if(!g_rec.sink->post(std::move(sample),std::exchange(g_rec.pad_lines,{}),flush))
             (void)recording_active();
@@ -681,7 +677,8 @@ bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uin
     }
     std::unique_lock<std::mutex> hold(g_shot_lock);
     if (!g_shot_cv.wait_for(hold, std::chrono::milliseconds(500), [] { return g_shot_done; }) || !g_shot_ok) return false;
-    pixels = g_shot;
+    pixels = std::move(g_shot);
+    g_shot_done = false;
     w = g_shot_w;
     h = g_shot_h;
     return true;
@@ -690,55 +687,59 @@ bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uin
 // A PNG with the pixels as they are: the data is stored in the zlib stream without compression, which needs no library. About
 // 0.9 MB for a normal picture.
 std::vector<std::uint8_t> make_png(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
-    std::vector<std::uint8_t> raw;
-    raw.reserve(static_cast<std::size_t>(h) * (1 + 3u * w));
-    for (std::uint32_t y = 0; y < h; ++y) {
-        raw.push_back(0);  // filter: none
-        for (std::uint32_t x = 0; x < w; ++x) {
-            const std::uint32_t p = rgba[static_cast<std::size_t>(y) * w + x];
-            raw.push_back(static_cast<std::uint8_t>(p));
-            raw.push_back(static_cast<std::uint8_t>(p >> 8));
-            raw.push_back(static_cast<std::uint8_t>(p >> 16));
-        }
-    }
-    std::vector<std::uint8_t> z{0x78, 0x01};
-    std::uint32_t a = 1, b = 0;
-    for (std::uint8_t byte : raw) {
-        a = (a + byte) % 65521u;
-        b = (b + a) % 65521u;
-    }
-    for (std::size_t at = 0; at < raw.size() || at == 0;) {
-        const std::size_t n = std::min<std::size_t>(65535, raw.size() - at);
-        const bool last = at + n >= raw.size();
-        z.push_back(last ? 1 : 0);
-        z.push_back(static_cast<std::uint8_t>(n));
-        z.push_back(static_cast<std::uint8_t>(n >> 8));
-        z.push_back(static_cast<std::uint8_t>(~n));
-        z.push_back(static_cast<std::uint8_t>(~n >> 8));
-        z.insert(z.end(), raw.begin() + static_cast<std::ptrdiff_t>(at), raw.begin() + static_cast<std::ptrdiff_t>(at + n));
-        at += n;
-        if (last) break;
-    }
-    const std::uint32_t adler = (b << 16) | a;
-    for (int shift = 24; shift >= 0; shift -= 8) z.push_back(static_cast<std::uint8_t>(adler >> shift));
-    std::vector<std::uint8_t> png{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    const auto chunk = [&](const char *type, const std::vector<std::uint8_t> &body) {
-        const auto be32 = [&](std::uint32_t v) {
-            for (int shift = 24; shift >= 0; shift -= 8) png.push_back(static_cast<std::uint8_t>(v >> shift));
-        };
-        be32(static_cast<std::uint32_t>(body.size()));
-        const std::size_t from = png.size();
-        png.insert(png.end(), type, type + 4);
-        png.insert(png.end(), body.begin(), body.end());
-        be32(crc32(std::span(png).subspan(from)));
+    const std::size_t stride = std::size_t(w) * 3 + 1;
+    const std::size_t raw = stride * h;
+    const std::size_t idat = 2 + raw + 5 * ((raw + 65534) / 65535) + 4;
+    if (idat > 0x7fffffffu) throw std::length_error("screenshot exceeds one PNG chunk");
+    std::vector<std::uint8_t> png;
+    png.reserve(57 + idat); // signature, IHDR, IDAT framing and IEND
+    png.insert(png.end(), {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A});
+    const auto be32 = [&](std::uint32_t v) {
+        for (int shift = 24; shift >= 0; shift -= 8) png.push_back(static_cast<std::uint8_t>(v >> shift));
     };
-    std::vector<std::uint8_t> header;
-    for (std::uint32_t v : {w, h})
-        for (int shift = 24; shift >= 0; shift -= 8) header.push_back(static_cast<std::uint8_t>(v >> shift));
-    header.insert(header.end(), {8, 2, 0, 0, 0});  // 8 bits, RGB, the usual compression, filter and no interlace
-    chunk("IHDR", header);
-    chunk("IDAT", z);
-    chunk("IEND", {});
+    const auto chunk = [&](const char *type, std::uint32_t length, auto emit) {
+        be32(length);
+        const auto start = png.size();
+        png.insert(png.end(), type, type + 4);
+        emit();
+        be32(crc32(std::span(png).subspan(start)));
+    };
+    chunk("IHDR", 13, [&] {
+        be32(w);
+        be32(h);
+        png.insert(png.end(), {8, 2, 0, 0, 0});
+    });
+    chunk("IDAT", static_cast<std::uint32_t>(idat), [&] {
+        png.insert(png.end(), {0x78, 0x01});
+        std::vector<std::uint8_t> row(stride); // byte zero selects no filter
+        std::uint64_t a = 1, b = 0;
+        std::size_t left = raw, block = 0;
+        for (std::size_t y = 0; y < h; ++y) {
+            pack_rgb(row.data() + 1, reinterpret_cast<const std::uint8_t *>(rgba + y * w), w);
+            for (std::size_t x = 0; x < stride;) {
+                if (!block) {
+                    block = std::min<std::size_t>(65535, left);
+                    png.push_back(block == left);
+                    for (auto v : {block, ~block}) {
+                        png.push_back(static_cast<std::uint8_t>(v));
+                        png.push_back(static_cast<std::uint8_t>(v >> 8));
+                    }
+                }
+                const auto n = std::min(block, stride - x);
+                const auto *src = row.data() + x;
+                png.insert(png.end(), src, src + n);
+                // At most 65535 bytes between reductions, safe in 64 bits.
+                for (std::size_t i = 0; i < n; ++i) { a += src[i]; b += a; }
+                a %= 65521;
+                b %= 65521;
+                left -= n;
+                block -= n;
+                x += n;
+            }
+        }
+        be32(static_cast<std::uint32_t>((b << 16) | a));
+    });
+    chunk("IEND", 0, [] {});
     return png;
 }
 
@@ -835,29 +836,30 @@ void report(bool emergency) {
     const bool has_card = memory_card_image(card, !emergency);
     std::vector<std::uint32_t> pixels;
     std::uint32_t w = 0, h = 0;
-    const bool has_picture = take_picture(pixels, w, h, emergency) && w && h;
+    const bool has_picture = take_picture(pixels, w, h, emergency) && w && h && pixels.size() == std::uint64_t(w) * h;
     // the pad recording since the last quick save or load (or the start of the run), and the state it began from: with those the
     // report can be replayed (docs/replay.md)
     std::string inputs;
     fs::path inputs_state, inputs_card;
     std::string inputs_error;
     if (!emergency && rec_flush(true)) {
-        std::vector<std::uint8_t> bytes;
-        if (read_whole(g_rec.path, bytes)) {
-            inputs.assign(bytes.begin(), bytes.end());
+        if (read_whole(g_rec.path, inputs, 32)) {
             inputs += "e " + std::to_string(g_rec.last_frame) + "\n";
             inputs_state = g_rec.state;
             inputs_card = with_suffix(g_rec.path, ".ps2");  // the recording's own card copy, if it has one (header line "card file")
         } else {
+            inputs.clear();
             inputs_error = "cannot read recording " + os::utf8(g_rec.path);
         }
     } else if (!emergency) {
         inputs_error = g_rec.error;
     }
-    const std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
+    std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
     std::string info = report_info(emergency, dir, has_state, has_card, has_picture, state.size());
     if (!inputs_error.empty()) info += "\nInput recording: " + inputs_error + "\n";
-    if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card, inputs_error]() {
+    if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h,
+                        log = std::move(log), info = std::move(info), has_state, has_card, has_picture,
+                        inputs = std::move(inputs), inputs_state, inputs_card, inputs_error]() {
         std::string why;
         bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
         ok = write_whole(dir / "log.txt", log.data(), log.size(), why) && ok;
@@ -940,15 +942,23 @@ bool replay_begin() {
     }
     quick::Replay &r = quick::g_rep;
     char line[256];
-    bool magic = false;
-    bool retired_pacing = false;
-    while (std::fgets(line, sizeof line, f)) {
+    const auto read_line = [&] {
+        if (!std::fgets(line, sizeof line, f)) return false;
+        line[std::strcspn(line, "\r\n")] = 0;
+        return true;
+    };
+    bool valid = read_line() && std::string_view(line) == "ps2-inputs 1";
+    bool checkpoints = false;
+    while (valid && read_line()) {
         unsigned long long frame = 0, begin = 0;
         unsigned buttons, a0, a1, a2, a3, l2, r2, conn;
         char name[200];
         int port = 0;
-        if (std::strncmp(line, "ps2-inputs 1", 12) == 0) magic = true;
-        else if (std::sscanf(line, "p%d %llu %x %u %u %u %u %u %u %u", &port, &frame, &buttons, &a0, &a1, &a2, &a3, &l2, &r2, &conn) == 10 && (port == 1 || port == 2)) {
+        const std::string_view text(line);
+        if (text.starts_with("check-every")) {
+            valid = !checkpoints && text == quick::kCheckHeader;
+            checkpoints = true;
+        } else if (std::sscanf(line, "p%d %llu %x %u %u %u %u %u %u %u", &port, &frame, &buttons, &a0, &a1, &a2, &a3, &l2, &r2, &conn) == 10 && (port == 1 || port == 2)) {
             PadSample s;
             s.buttons = static_cast<std::uint16_t>(buttons);
             s.axes[0] = static_cast<std::uint8_t>(a0);
@@ -961,6 +971,7 @@ bool replay_begin() {
             r.pads[frame].emplace_back(port - 1, s);
             r.end = std::max<std::uint64_t>(r.end, frame);
         } else if (std::sscanf(line, "h %llu %x", &frame, &a0) == 2) {
+            valid = checkpoints;
             r.checks[frame] = a0;
             r.end = std::max<std::uint64_t>(r.end, frame);
         } else if (std::sscanf(line, "e %llu", &frame) == 1) {
@@ -969,21 +980,14 @@ bool replay_begin() {
             r.began = begin;
         } else if (std::strncmp(line, "pace", 4) == 0 &&
                    (!line[4] || std::isspace(static_cast<unsigned char>(line[4])))) {
-            retired_pacing = true;
+            valid = false;
         } else if (std::sscanf(line, "rtc %llu", &begin) == 1) {
             if (!g_options.rtc_epoch) g_options.rtc_epoch = begin;  // the clock the game read when this was recorded (--rtc wins)
-        } else if (std::sscanf(line, "check-every %u slices %u", &a0, &a1) == 2 && a0 == quick::kCheckEvery && a1 >= 1 && a1 <= 4096 && kRamSize % a1 == 0) {
-            quick::g_slices = a1;
         }
     }
     std::fclose(f);
-    if (!magic || r.pads.empty()) {
+    if (!valid || r.pads.empty()) {
         std::fprintf(stderr, "[replay] %s is not a recording of this program\n", g_options.replay_path.c_str());
-        r.status = 5;
-        return false;
-    }
-    if (retired_pacing) {
-        std::fprintf(stderr, "[replay] %s contains retired replay pacing\n", g_options.replay_path.c_str());
         r.status = 5;
         return false;
     }

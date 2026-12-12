@@ -269,6 +269,7 @@ def test_complete_final_screen_units_compile_against_native_runtime(composed, ch
     command = [*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-mavx2',
                '-ffp-contract=off', '-Wno-attributes', '-fsyntax-only',
                '-I'+str(ROOT/'native'), '-I'+str(ROOT/'upstream/runtime/runtime/include'),
+               '-I'+str(ROOT/'upstream/runtime/host'),
                '-I'+str(ROOT/'upstream/runtime/engine/include'), '-I'+str(final)]
 
     def compile_unit(path):

@@ -6,30 +6,55 @@
 
 namespace ps2::renderer::gpu::hw::internal {
 
-// The same conservative physical raster apron as ordinary Screen admission.
-// Use the vertices actually supplied to the unit-W raster program, after
-// widescreen projection and logical-cell/feedback edge adjustments. A
-// nonfinite coordinate cannot authorize narrowing or skipping a draw.
+// Source copies, damage repair and sampled effects all rasterize the
+// projected unit-W vertices. Scale their extrema once, retaining a physical
+// pixel for transform and raster rounding on each side.
+struct ScreenExtent {
+    std::array<float,2> lo,hi;
+    bool finite=true;
+
+    explicit ScreenExtent(std::span<const Vtx> vertices) noexcept
+        :lo{vertices.front().x,vertices.front().y},hi(lo) {
+        for(const auto &v:vertices) {
+            if(!std::isfinite(v.x) || !std::isfinite(v.y)) {
+                finite=false;
+                break;
+            }
+            lo[0]=std::min(lo[0],v.x);
+            lo[1]=std::min(lo[1],v.y);
+            hi[0]=std::max(hi[0],v.x);
+            hi[1]=std::max(hi[1],v.y);
+        }
+    }
+
+    bool inside(unsigned width,unsigned height) const noexcept {
+        return finite && lo[0]>=0 && lo[1]>=0 && double(hi[0])<=width && double(hi[1])<=height;
+    }
+
+    scene_snapshot_batch::Rect clip(scene_snapshot_batch::Rect scissor,std::array<double,2> scale,
+                                    bool *clipped=nullptr,float dx=0) const noexcept {
+        if(!finite)return scissor;
+        std::array box{scissor.x,scissor.y,scissor.w,scissor.h};
+        for(unsigned axis=0;axis<2;++axis) {
+            const float shift=axis ? 0.f : dx;
+            const auto left=std::floor((lo[axis]+shift)*scale[axis])-scene_snapshot_batch::raster_pad;
+            const auto right=std::ceil((hi[axis]+shift)*scale[axis])+scene_snapshot_batch::raster_pad;
+            const auto first=std::max(double(box[axis]),left);
+            const auto end=std::min(double(box[axis])+box[axis+2],right);
+            if(end<=first)return {};
+            if(clipped && (first!=left || end!=right))*clipped=true;
+            box[axis]=static_cast<std::uint32_t>(first);
+            box[axis+2]=static_cast<std::uint32_t>(end-first);
+        }
+        return {box[0],box[1],box[2],box[3]};
+    }
+};
+
 inline scene_snapshot_batch::Rect sampled_screen_bounds(std::span<const Vtx> vertices,
         scene_snapshot_batch::Rect scissor,unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) noexcept {
     if(vertices.empty() || !scissor.area())return {};
     if(!logical_w || !logical_h)return scissor;
-    std::array<double,2> lo{vertices.front().x,vertices.front().y},hi=lo;
-    for(const auto &v:vertices) {
-        if(!std::isfinite(v.x) || !std::isfinite(v.y))return scissor;
-        lo[0]=std::min(lo[0],double(v.x));hi[0]=std::max(hi[0],double(v.x));
-        lo[1]=std::min(lo[1],double(v.y));hi[1]=std::max(hi[1],double(v.y));
-    }
-    const std::array ratio{double(width)/logical_w,double(height)/logical_h};
-    std::array<std::uint32_t,4> box{scissor.x,scissor.y,scissor.w,scissor.h};
-    for(unsigned axis=0;axis<2;++axis) {
-        const auto first=std::max(double(box[axis]),std::floor(lo[axis]*ratio[axis])-scene_snapshot_batch::raster_pad);
-        const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi[axis]*ratio[axis])+scene_snapshot_batch::raster_pad);
-        if(end<=first)return {};
-        box[axis]=static_cast<std::uint32_t>(first);
-        box[axis+2]=static_cast<std::uint32_t>(end-first);
-    }
-    return {box[0],box[1],box[2],box[3]};
+    return ScreenExtent(vertices).clip(scissor,{double(width)/logical_w,double(height)/logical_h});
 }
 
 // Projected cells can have fractional edges even when their source XY

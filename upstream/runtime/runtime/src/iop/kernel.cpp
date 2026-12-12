@@ -41,11 +41,16 @@ constexpr std::int64_t kSlice = 512;
 
 // Only the outer execute() advances the IOP clock. A nested HLE call can
 // schedule work for this slice, but must first return its guest result.
-std::uint64_t g_slice_end = 0;
 struct ActiveSlice {
-    explicit ActiveSlice(std::uint64_t end) { g_slice_end = end; }
+    static inline const ActiveSlice *current{};
+    const std::int64_t &remaining;
+    const std::uint64_t end;
+
+    ActiveSlice(std::uint64_t start, std::int64_t &budget) : remaining(budget), end(start + budget) {
+        current = this;
+    }
     ~ActiveSlice() {
-        g_slice_end = 0;
+        current = nullptr;
         g_slice_shortened = false;
     }
 };
@@ -93,9 +98,10 @@ public:
     }
 
     void reconsider_deadline() const {
-        if (!g_slice_end) return;
+        const auto *slice = ActiveSlice::current;
+        if (!slice) return;
         const auto *event = next(preemption_allowed());
-        if (event && event->at < g_slice_end) g_slice_shortened = true;
+        if (event && event->at < slice->end) g_slice_shortened = true;
     }
 
     template<class F>
@@ -237,9 +243,7 @@ void link_imports(std::uint32_t base, std::uint32_t size, ImportLink mode) {
     const std::uint32_t expected = restoring ? kHleOpcode << 26 : 0x03E00008u;
     for (std::uint32_t a = base; a + 20 <= end; a += 4) {
         if (ram32(a) != 0x41E00000u) continue;
-        char raw[9] = {};
-        std::memcpy(raw, ram_ptr(a + 12), 8);
-        const std::string library(raw);
+        const std::string library = ram_string(a + 12, 8);
         const auto guest = restoring ? g_libraries.end() : g_libraries.find(library);
         for (std::uint32_t stub = a + 20; stub + 8 <= end; stub += 8) {
             const std::uint32_t w0 = ram32(stub), w1 = ram32(stub + 4);
@@ -267,19 +271,20 @@ void relink_hle_imports() {
 // A module comes from the disc or from the game's memory, so it is untrusted: every read is checked against the file, and a read
 // past its end gives 0 and marks the module bad (the loader then refuses it).
 struct Elf {
-    const std::vector<std::uint8_t> &data;
+    std::span<const std::uint8_t> data;
     mutable bool bad = false;
+
     bool has(std::uint64_t o, std::uint64_t n) const { return o <= data.size() && n <= data.size() - o; }
-    std::uint32_t u32(std::uint64_t o) const {
-        std::uint32_t v = 0;
-        if (has(o, 4)) std::memcpy(&v, data.data() + o, 4); else bad = true;
+    template<class T>
+    T read(std::uint64_t o) const {
+        T v{};
+        if (has(o, sizeof v)) std::memcpy(&v, data.data() + o, sizeof v);
+        else bad = true;
         return v;
     }
-    std::uint16_t u16(std::uint64_t o) const {
-        std::uint16_t v = 0;
-        if (has(o, 2)) std::memcpy(&v, data.data() + o, 2); else bad = true;
-        return v;
-    }
+    std::uint32_t u32(std::uint64_t o) const { return read<std::uint32_t>(o); }
+    std::uint16_t u16(std::uint64_t o) const { return read<std::uint16_t>(o); }
+    bool valid_header() const { return data.size() >= 52 && !std::memcmp(data.data(), "\x7F" "ELF", 4); }
 };
 
 void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
@@ -299,6 +304,14 @@ void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
     };
     auto get = [&](std::int64_t o) { std::uint32_t v; std::memcpy(&v, word(o), 4); return v; };
     auto put = [&](std::int64_t o, std::uint32_t v) { std::memcpy(word(o), &v, 4); };
+    auto relocated_low = [base](std::uint32_t insn) {
+        return static_cast<std::uint32_t>(static_cast<std::int16_t>(insn)) + base;
+    };
+    auto put_high = [&](std::int64_t at, std::uint32_t insn, std::uint32_t low) {
+        // HI16 includes the carry from a sign-extended LO16.
+        const auto high = ((insn << 16) + low + 0x8000u) >> 16;
+        put(at, (insn & ~0xFFFFu) | high);
+    };
     for (std::uint32_t i = 0; i < shnum; ++i) {
         const std::size_t sh = shoff + i * shentsize;
         if (elf.u32(sh + 4) != 9) continue;
@@ -315,27 +328,21 @@ void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
             case 5:
                 if (v2 && k + 1 < count) {
                     const auto next = static_cast<std::int64_t>(static_cast<std::int32_t>(elf.u32(off + (k + 1) * 8)));
-                    std::uint32_t value = static_cast<std::uint32_t>(static_cast<std::int16_t>(get(next))) + (insn << 16) + base;
-                    if (value & 0x8000u) value += 0x10000u;
-                    put(at, (insn & ~0xFFFFu) | (value >> 16));
+                    put_high(at, insn, relocated_low(get(next)));
                 } else {
                     hi_at = at;
                     hi_word = insn;
                 }
                 break;
-            case 6:
-                if (v2) {
-                    put(at, (insn & ~0xFFFFu) | ((static_cast<std::uint32_t>(static_cast<std::int16_t>(insn)) + base) & 0xFFFFu));
-                } else if (hi_at >= 0) {
-                    std::uint32_t value = static_cast<std::uint32_t>(static_cast<std::int16_t>(insn)) + (hi_word << 16) + base;
-                    put(at, (insn & ~0xFFFFu) | (value & 0xFFFFu));
-                    if (value & 0x8000u) value += 0x10000u;
-                    put(hi_at, (hi_word & ~0xFFFFu) | (value >> 16));
+            case 6: {
+                const auto low = relocated_low(insn);
+                put(at, (insn & ~0xFFFFu) | (low & 0xFFFFu));
+                if (!v2 && hi_at >= 0) {
+                    put_high(hi_at, hi_word, low);
                     hi_at = -1;
-                } else {
-                    put(at, (insn & ~0xFFFFu) | ((static_cast<std::uint32_t>(static_cast<std::int16_t>(insn)) + base) & 0xFFFFu));
                 }
                 break;
+            }
             default:
                 if (g_trace_modules) std::fprintf(stderr, "[iop] relocation type %u ignored\n", type);
                 break;
@@ -356,6 +363,27 @@ std::string module_name_of(const std::string &path) {
     return name;
 }
 
+}
+
+// LOADFILE supplies an IOP address without a file length. Use the same
+// bounded ELF reader as the linker before snapshotting the guest image.
+std::uint32_t module_buffer_size(std::uint32_t offset) {
+    const Elf elf{{ram_ptr(offset), kRamSize - ram_offset(offset)}};
+    if (!elf.valid_header()) return 0;
+    const std::uint64_t phoff = elf.u32(28), shoff = elf.u32(32);
+    const std::uint64_t phsize = elf.u16(42), phnum = elf.u16(44);
+    const std::uint64_t shsize = elf.u16(46), shnum = elf.u16(48);
+    std::uint64_t end = shoff + shsize * shnum;
+    for (auto ph = phoff, n = phnum; n && !elf.bad; --n, ph += phsize)
+        end = std::max(end, std::uint64_t{elf.u32(ph + 4)} + elf.u32(ph + 16));
+    for (auto sh = shoff, n = shnum; n && !elf.bad; --n, sh += shsize)
+        if (elf.u32(sh + 4) != 8u) // SHT_NOBITS has no file contents.
+            end = std::max(end, std::uint64_t{elf.u32(sh + 16)} + elf.u32(sh + 20));
+    if (elf.bad) {
+        bad_span("loadfile module headers", offset, end, "module refused");
+        return 0;
+    }
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(end, elf.data.size()));
 }
 
 void fault(const char *reason) {
@@ -380,7 +408,15 @@ void syscall(Cpu &c, std::uint32_t pc) {
 
 void set_status(Cpu &c, std::uint32_t value) { c.status = value; }
 
-std::uint64_t now() { return g_now; }
+std::uint64_t now() {
+    const auto *slice = ActiveSlice::current;
+    if (!slice) return g_now;
+    // The interpreter publishes its budget after charging the issuing
+    // instruction. Device latency starts at the beginning of that cycle.
+    const auto after = slice->end - slice->remaining;
+    return after > g_now ? after - 1 : g_now;
+}
+
 std::uint64_t usec_to_cycles(std::uint64_t usec) { return usec * 36864u / 1000u; }
 
 void schedule(std::uint64_t at, std::function<void()> action) {
@@ -710,6 +746,7 @@ void call_hle(Cpu &c, std::uint32_t id) {
 }
 
 void reset() {
+    kernel::g_ee_remainder = 0;
     hw::reset();
     kernel::boot();
 }
@@ -722,7 +759,7 @@ void soft_reset() {
     kernel::g_target = target;
 }
 
-std::uint64_t cycles() { return kernel::g_now; }
+std::uint64_t cycles() { return kernel::now(); }
 
 void run(std::uint64_t ee_cycles) {
     using namespace kernel;
@@ -758,7 +795,7 @@ void run(std::uint64_t ee_cycles) {
         const std::int64_t given = budget;
         {
             const cost::Timer exec_time(cost::kIopExec);
-            const ActiveSlice slice(g_now + given);
+            const ActiveSlice slice(g_now, budget);
             execute(g_cpu, budget);
         }
         if (cost::g_on) cost::g_exec_cycles += static_cast<std::uint64_t>(given - std::max<std::int64_t>(0, budget));
@@ -784,11 +821,11 @@ namespace {
 std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::string &path) {
     using namespace kernel;
     const std::string name = module_name_of(path);
-    if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) {
+    const Elf elf{data};
+    if (!elf.valid_header()) {
         std::fprintf(stderr, "[iop] %s is not an ELF module\n", path.c_str());
         return -1;
     }
-    const Elf elf{data};
     const auto refuse = [&](const char *why) {
         std::fprintf(stderr, "[iop] %s is damaged: %s (module refused)\n", path.c_str(), why);
         return -1;
@@ -925,8 +962,7 @@ void state(ps2::state::Stream &s) {
         s.fields(t.wakeups, t.wait, t.wait_id, t.order, t.context);
         s.fields(t.rpc_queue, t.rpc_server);
         s.fields(t.event_bits, t.event_mode, t.event_result);
-        std::uint32_t mailbox_output = 0;  // reserved in the thread state layout
-        s.fields(mailbox_output, t.suspended);
+        s.pod(t.suspended);
     });
     s.map(g_modules, [&s](Module &m) {
         s.pod(m.id);

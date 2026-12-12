@@ -267,17 +267,33 @@ void depth_domain() {
     Layer passing=below;passing.x=24;passing.z=z+1;passing.color=0x80684828u;
     Layer tied=passing;tied.compare=3;tied.color=0x802080e0u;
     std::array layers{recipe(below,PSMCT32,1),recipe(passing,PSMCT32,2),recipe(tied,PSMCT32,3)};
-    const auto endpoint=[&](std::uint64_t picture,float offset) {
+    const auto endpoint=[&](std::uint64_t picture,float offset,At1VkBuffer probe=nullptr) {
         scene_extent(width,height,width,height);
         screen_prefix(PSMCT32,background,0);
         const auto attachment=scene_attachment_for_color(fixture_color);
         need(attachment.color && append_authored_scene(attachment,std::make_shared<const ::at1::effect_author::Group>(effect),0,0),"publish fractional authored depth");
+        // A read at either boundary must observe only the commands before it,
+        // even when all of them share the same source position and submission.
+        struct Sample { std::array<At1VkTexture,2> views; At1VkBuffer buffer; std::uint64_t offset; };
+        const auto observe=[&](std::uint64_t at) {
+            if (!probe) return;
+            auto sample=std::make_shared<Sample>(Sample{{attachment.color,attachment.depth},probe,at});
+            need(scene_append(attachment.generation,std::move(sample),
+                +[](At1VkEncoder encoder,std::span<const void *const> jobs) noexcept {
+                    for (auto job:jobs) {
+                        const auto &s=*static_cast<const Sample *>(job);
+                        copy_planes(encoder,s.buffer,s.views,width,height,1,s.offset);
+                    }
+                },SceneDepthAccess::read_only),"queue authored/World boundary read");
+        };
+        observe(0);
         for(auto &layer:std::span(layers).subspan(1))layer.source.model[3][0]=offset;
         for(auto &layer:layers) {
             layer.source.frame=picture;
             layer.source.source.camera.sample=picture;
             gpu::draw_world_geometry(layer.state,layer.source);
         }
+        observe(width*height*8);
         return seal_material_endpoint(picture);
     };
     const auto verify=[&](const Pixels &actual,float offset,const char *label) {
@@ -314,6 +330,19 @@ void depth_domain() {
     verify(sample_material_endpoints(left,right,*output,abandoned),displacement*3.f/4.f,
            "a discarded pose can be recorded afresh and displayed");
 
+    constexpr unsigned pixels=width*height;
+    std::array<unsigned,4*pixels> samples{};
+    const vulkan_test::Readback probe(g_device,sizeof samples);
+    const auto observed=endpoint(3,0.f,probe.get());
+    verify(observed.pixels,0.f,"World after ordered effect read");
+    need(probe.read(sizeof samples,samples.data(),last_submission),"ordered color and D32 reads");
+    for(unsigned i=0;i<pixels;++i) {
+        need(samples[i]==prefix_color && std::abs(std::bit_cast<float>(samples[pixels+i])-prefix)<=depth_unit/16,
+             "first read must see the fractional depth and color before World");
+        need(samples[2*pixels+i]==observed.pixels.color[i] &&
+             samples[3*pixels+i]==std::bit_cast<unsigned>(observed.pixels.depth[i]),
+             "second read must see the World result before the seal");
+    }
     std::puts("PASS PC depth domain: authored fractional D32 occludes a lower World draw and preserves strict ties in both sources and interior poses.");
 }
 } // namespace pc_material_test

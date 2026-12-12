@@ -48,11 +48,8 @@ disc::AssetBytes disc::named_resource(std::string_view name, std::size_t limit) 
 
 namespace at1_text {
 // Presentation omitted; observe the shared load prologue and epilogue seams.
-bool observe(Cpu &, std::uint32_t pc) {
-    check(pc == 0x195d74 || pc == 0x196014, "unexpected text boundary");
-    ++text_boundaries;
-    return false;
-}
+bool parser_entry(Cpu &) { ++text_boundaries; return false; }
+bool parser_complete(Cpu &) { ++text_boundaries; return false; }
 }
 }
 

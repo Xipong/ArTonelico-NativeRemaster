@@ -2,6 +2,7 @@
 #include "at1_surface_geometry_source.hpp"
 #include <cmath>
 #include "../../fixtures/retail_ee_image.hpp"
+#include "../../native_image_source_fixture.hpp"
 #include <iostream>
 #include <random>
 #include <vector>
@@ -140,7 +141,7 @@ void dimensions(unsigned w,unsigned h){st16(gp-26614,w);st16(gp-26612,h);}
 
 int main(int argc,char **argv){try {
     check(argc==2,"retail ELF required");
-    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     source_memory_revision::replace_ram(g_ram);
     const std::vector<std::uint8_t> retail(g_ram,g_ram+kRamSize);
     screen_source::submit=+[](Cpu&,const screen_source::Draw &draw){draws.push_back(draw);return true;};
@@ -204,7 +205,14 @@ int main(int argc,char **argv){try {
         st64(0xa7a778,random()|(std::uint64_t(std::bit_cast<unsigned>(0.5f+variant*0.1f))<<32));
         auto capture=surfaces::create(0x182cb80000ull+width,1,{width,256,display::ColorFormat::rgba5551,display::DepthFormat::unsigned16});
         at1_surface_source::select_texture(capture);
-        auto old=cpu();oracle_indexed(old);const auto expected=indexed_output();const auto callbacks=calls;
+        auto old=cpu();oracle_indexed(old);const auto expected=indexed_output();
+        auto callbacks=calls;
+        if(index!=4) {
+            // Residency is now a TIM2 publication. The placement callback is
+            // gone, while a cold image must still request the source upload.
+            native_image_fixture::seed(descriptor);
+            std::erase(callbacks,0x10d954u);
+        }
         auto native=cpu();native_indexed(native);unchanged(old,native);
         check(draws.size()==1,"indexed surface did not publish one strip");equal(expected,draws[0]);
         if(index==4) {
@@ -302,7 +310,8 @@ int main(int argc,char **argv){try {
     dimensions(32,16);auto source=cpu();native_clear(source);source=cpu();native_restore(source);
     const auto saved_surfaces=surfaces::snapshot();const auto saved_selection=at1_surface_source::snapshot();
     scene_source::world_epoch=2;surfaces::restore(saved_surfaces,2);at1_surface_source::restore(saved_selection);
-    auto c=cpu(actor);check(!at1_effect_surface_source::begin(c,0),"restored native surface unexpectedly became private");
+    auto c=cpu(actor);const auto pc=c.pc;at1_effect_surface_source::begin(c);
+    check(c.pc==pc,"restored native surface skipped its writer");
     check(at1_surface_source::selection().epoch==2,"surface restore retained old RAM epoch");
     dimensions(2049,16);bool bad_extent=false;
     try {auto invalid=cpu();native_clear(invalid);}catch(const std::runtime_error&){bad_extent=true;}

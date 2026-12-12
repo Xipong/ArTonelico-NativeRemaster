@@ -74,13 +74,12 @@ public:
     bool capture(::at1::source_ui::SourceRamView ram, Binding binding,
                  DrawCapture draw, Viewport viewport, Snapshot &out) const;
     Action handle(Event event, const Snapshot &presented, Binding live,
-                  ::at1::source_ui::WritableSourceRamView ram, SelectorCall call);
+                  ::at1::source_ui::WritableSourceRamView ram, SelectorCall call) const;
     bool cancel_input(Event event, const Snapshot &presented, Binding live,
                       ::at1::source_ui::SourceRamView ram, SelectorCall call) const;
-    void cancel(); // drops pointer arm only; original native cancel/cleanup untouched
 private:
+    bool current(Event, const Snapshot &, Binding, ::at1::source_ui::SourceRamView,
+                 SelectorCall, Snapshot &) const;
     bool enabled_{};
-    int armed_ordinal_{-1};
-    Snapshot armed_{};
 };
 } // namespace ps2::at1_crafting_pointer

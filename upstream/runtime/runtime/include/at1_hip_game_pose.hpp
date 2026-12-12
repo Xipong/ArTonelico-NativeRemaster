@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_deferred_order.hpp"
 #include "at1_geometry.hpp"
 #include "at1_model_collection.hpp"
 #include "at1_model_transform.hpp"
@@ -21,6 +22,7 @@
 #include <optional>
 #include <ranges>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace ps2::hip_pose {
@@ -139,15 +141,18 @@ inline Vector joint_orientation(const Vector &euler, unsigned order) {
     std::array<Vector,3> axis_rotation{};
     if(euler[0]==0.f && euler[1]==0.f && euler[2]==0.f)return origin;
     for (unsigned axis=0;axis<3;++axis) {
-        const auto angle=euler[axis];
-        if(angle==0.f) {
+        float reduced=euler[axis];
+        if(reduced==0.f) {
             axis_rotation[axis][3]=half_sine(.5f*value(0x40490fdbu));
             continue;
         }
-        const auto steps=std::int64_t(std::bit_cast<std::int32_t>(
-            fp::cvt_w_s(fp::mul(bits(angle),0x3ea2f983u))));
-        const auto turns=(steps+(steps<0 ? -1 : 1))/2;
-        const float reduced=angle-float(turns)*value(0x40c90fdbu);
+        // The VU product truncates towards zero. Below pi it cannot
+        // yield a whole step; keep the exact reduction at either boundary.
+        if((bits(reduced)&fp::kAbs)>=0x40490fdbu) {
+            const auto steps=std::int64_t(std::bit_cast<std::int32_t>(
+                fp::cvt_w_s(fp::mul(bits(reduced),0x3ea2f983u))));
+            reduced-=float((steps+(steps<0 ? -1 : 1))/2)*value(0x40c90fdbu);
+        }
         axis_rotation[axis][axis]=half_sine(.5f*reduced);
         axis_rotation[axis][3]=half_sine(.5f*(value(0x40490fdbu)-std::abs(reduced)));
     }
@@ -178,47 +183,18 @@ struct LocalJoint {
 static_assert(sizeof(LocalJoint)==48);
 
 enum class Interpolation : unsigned { linear, step=1, hermite=4, bezier=8, hold=16 };
-// No reader owns a shared "preparing" state. A suspended renderer cannot
-// hold an EE Anime callback behind a once flag. Both can calculate the same
-// immutable interval, and only the winning allocation is kept by the clip.
-class CubicIntervalCache {
-    static_assert(std::atomic<const Vector *>::is_always_lock_free);
-    const std::size_t count_;
-    std::unique_ptr<std::atomic<const Vector *>[]> published_;
-public:
-    explicit CubicIntervalCache(std::size_t count)
-        :count_(count),published_(std::make_unique<std::atomic<const Vector *>[]>(count)) {
-        for(std::size_t i=0;i<count_;++i)published_[i].store(nullptr,std::memory_order_relaxed);
-    }
-    CubicIntervalCache(const CubicIntervalCache &)=delete;
-    CubicIntervalCache &operator=(const CubicIntervalCache &)=delete;
-    ~CubicIntervalCache() {
-        // Readers retain the immutable clip, which owns this cache.
-        for(std::size_t i=0;i<count_;++i)delete[] published_[i].load(std::memory_order_relaxed);
-    }
-    template<class Build> const Vector *get(unsigned index,Build &&build) const {
-        auto &slot=published_[index];
-        if(const auto *ready=slot.load(std::memory_order_acquire))return ready;
-        auto candidate=build();
-        const Vector *expected=nullptr;
-        if(slot.compare_exchange_strong(expected,candidate.get(),
-                                        std::memory_order_acq_rel,std::memory_order_acquire))
-            return candidate.release();
-        return expected;
-    }
-};
-
+// EE and rendering can prepare the same interval independently.
 class CubicKeys {
     const std::vector<Vector> controls_;
     const unsigned stride_;
     const Interpolation interpolation_;
-    CubicIntervalCache coefficients_;
+    std::vector<scene_source::DeferredResult<Vector[]>> coefficients_;
 public:
     CubicKeys(std::vector<Vector> keys,unsigned stride,Interpolation interpolation)
         :controls_(std::move(keys)),stride_(stride),interpolation_(interpolation),
          coefficients_(controls_.size()/stride) {}
     const Vector *interval(unsigned index) const {
-        return coefficients_.get(index,[&] {
+        return coefficients_[index].acquire([&] {
             constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
             constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
             const auto &basis=interpolation_==Interpolation::hermite ? hermite : bezier;
@@ -511,8 +487,14 @@ struct JointChannels {
         update(row,local);
     }
 
-    void apply_animation(unsigned index,const LocalJoint &local) const {
+    void apply_animation(unsigned index,const AnimationClip &clip) const {
         auto &row=rows[index];
+        // Unkeyed channels belong to scripts, even on a repeated frame.
+        const auto &keyed=clip.keyed_channels(index);
+        auto &local=clip_sample[index];
+        if(!keyed[0])local.translation=row.local.translation;
+        if(!keyed[1])local.euler=row.local.euler;
+        if(!keyed[2])local.scale=row.local.scale;
         if(std::memcmp(&row.local,&local,sizeof(local)))update(row,local);
     }
     VisualChannelOwnership visual_ownership() const {
@@ -656,7 +638,8 @@ inline JointTransform compose_joint(const LocalJoint &channels,const Vector &piv
     }
     translation[3]=1.f;local[3]=translation;
     const auto position=scene_camera::multiply(parent_world,local);
-    basis=scene_camera::multiply(parent_normal,basis);basis[3]=origin;
+    for(unsigned axis=0;axis<3;++axis)basis[axis]=transform(parent_normal,basis[axis]);
+    basis[3]=origin;
     return {position,basis};
 }
 
@@ -1203,21 +1186,21 @@ struct Hierarchy {
 
     void rebuild(const JointChannels &joints,unsigned pivot) const {
         const auto count=unsigned(joints.rows.size());
-        std::vector<std::vector<unsigned>> children(count+1);
-        for (unsigned index=0;index<count;++index) {
+        // Link siblings backwards so a depth-first walk keeps authored
+        // order without a separate allocation for every parent's children.
+        std::vector<unsigned> first(count+1,root),next(count);
+        for(auto index=count;index--;) {
             const auto parent=joints.rows[index].parent;
-            if (parent==root || parent<count)
-                children[parent==root ? count : parent].push_back(index);
+            if(parent==root || parent<count)
+                next[index]=std::exchange(first[parent==root ? count : parent],index);
         }
         std::vector<Joint> topology;
         topology.reserve(count);
-        std::vector<std::pair<unsigned,unsigned>> pending;
-        for (auto index:children[count] | std::views::reverse) pending.emplace_back(index,root);
-        while (!pending.empty()) {
-            const auto [index,parent]=pending.back();
-            pending.pop_back();
-            topology.push_back({index,parent,pivot ? read<Vector>(pivot+block_header+16*index) : Vector{}});
-            for (auto child:children[index] | std::views::reverse) pending.emplace_back(child,index);
+        for(auto i=first[count];i!=root;) {
+            topology.push_back({i,joints.rows[i].parent,pivot ? read<Vector>(pivot+block_header+16*i) : Vector{}});
+            if(first[i]!=root) {i=first[i];continue;}
+            while(i!=root && next[i]==root)i=joints.rows[i].parent;
+            if(i!=root)i=next[i];
         }
         order=std::make_shared<const SkeletonTopology>(std::move(topology));
     }
@@ -1435,8 +1418,14 @@ inline bool update_hierarchy_node(unsigned node) {
 struct Animation {
     mutable std::shared_ptr<const AnimationClip> clip;
     mutable std::array<Word,5> binding{};
-    mutable bool decoded{};
     mutable bool valid{};
+    template<class T> static std::vector<T> read_keys(unsigned at,std::uint64_t count) {
+        if(!count)return {};
+        const auto bytes=extent(at,count*sizeof(T));
+        std::vector<T> keys(count);
+        std::memcpy(keys.data(),ram_access_range(at,bytes),bytes);
+        return keys;
+    }
     mutable std::uint64_t joint_generation{};
     void decode(const std::array<Word,5> &link,const JointChannels &joints) const {
         const auto track_header=link[0], modes=link[2], times=link[3], values=link[4];
@@ -1458,21 +1447,14 @@ struct Animation {
             Track track;
             track.joint=target;
             track.interpolation=static_cast<Interpolation>(mode);
-            if (count) {
-                extent(timestamps,4ull*count);
-                track.times.reserve(count);
-                for (unsigned key=0;key<count;++key) track.times.push_back(ld32(timestamps+4*key));
-            }
+            track.times=read_keys<Word>(timestamps,count);
             track.ordered=std::ranges::is_sorted(track.times);
             if (track.interpolation!=Interpolation::hold) {
                 auto flags=ld32(params-16);
                 if (!flags) flags=4608u;
                 track.group={bool(flags&0x200u),bool(flags&0xfc00u),bool(flags&0x10000u)};
                 const auto vectors=std::uint64_t(count)*track.groups()*(track.cubic() ? 3u : 1u);
-                if (vectors) extent(params,16ull*vectors);
-                std::vector<Vector> keys;keys.reserve(vectors);
-                for (unsigned key=0;key<vectors;++key) keys.push_back(read<Vector>(params+16*key));
-                track.set_keys(std::move(keys));
+                track.set_keys(read_keys<Vector>(params,vectors));
             }
             tracks.push_back(std::move(track));
         }
@@ -1480,33 +1462,21 @@ struct Animation {
         binding=link;
         joint_generation=joints.generation;
         valid=complete;
-        decoded=true;
     }
     bool sample(unsigned state, Word frame,bool external_clock=false) const {
         auto link=read<std::array<Word,5>>(state);
         for (auto &entry:link) entry=address(entry);
         const auto &joints=joint_channels(link[1]);
-        if (!decoded || joint_generation!=joints.generation || binding!=link) decode(link,joints);
+        if (!clip || joint_generation!=joints.generation || binding!=link) decode(link,joints);
         const auto time=visual_time();
         const bool same_frame=joints.animation.clip==clip && joints.animation.frame==frame;
         if(!same_frame) {
-            auto &sampled=joints.clip_sample;
-            sampled.resize(joints.rows.size());
-            for(const auto joint:clip->destinations)sampled[joint]=joints.rows[joint].local;
-            clip->sample(frame,sampled);
-            for(const auto joint:clip->destinations)joints.apply_animation(joint,sampled[joint]);
+            joints.clip_sample.resize(joints.rows.size());
+            clip->sample(frame,joints.clip_sample);
+            for(auto joint:clip->destinations)joints.apply_animation(joint,*clip);
         } else {
-            // Anime reasserts only channels it authored. All other rows still
-            // hold this frame's last sample; a camera or script can edit any axis.
-            for(auto joint=joints.first_edit;joint!=~0u;joint=joints.rows[joint].next_edit) {
-                auto local=joints.rows[joint].local;
-                const auto &sample=joints.clip_sample[joint];
-                const auto &keyed=clip->keyed_channels(joint);
-                if(keyed[0])local.translation=sample.translation;
-                if(keyed[1])local.euler=sample.euler;
-                if(keyed[2])local.scale=sample.scale;
-                joints.apply_animation(joint,local);
-            }
+            for(auto joint=joints.first_edit;joint!=~0u;joint=joints.rows[joint].next_edit)
+                joints.apply_animation(joint,*clip);
         }
         joints.first_edit=~0u;
         joints.clip_sample_revision=joints.revision;

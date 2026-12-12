@@ -22,20 +22,10 @@ at1_shop_pointer::Binding Coordinator::shop_live_binding(KeyboardMenuBinding b) 
     if(owner_!=Owner::shop || framework_depth_<2 || !b.object)return {};
     return {b.object,framework_[framework_depth_-1].stack,b.phase,shop_id_,b.generation,b.scope,true};
 }
-at1_shop_pointer::Binding Coordinator::shop_confirmation_binding(SourceRam ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2)return {};
-    const auto b=keyboard_menu_binding(ram);
-    return b.phase==1 || b.phase==7 || b.phase==14 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
-}
-at1_shop_pointer::Binding Coordinator::shop_quantity_binding(SourceRam ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2)return {};
-    const auto b=keyboard_menu_binding(ram);
-    return b.phase==6 || b.phase==13 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
-}
-at1_shop_pointer::Binding Coordinator::shop_binding(SourceRam ram) const {
-    if(owner_!=Owner::shop || framework_depth_<2)return {};
-    const auto b=keyboard_menu_binding(ram);
-    return b.phase==3 || b.phase==10 ? shop_live_binding(b) : at1_shop_pointer::Binding{};
+at1_shop_pointer::Binding Coordinator::shop_binding(ShopWidget widget) const {
+    // frame_boundary already authenticated the framework and its current phase.
+    if (owner_!=Owner::shop || at1_shop_pointer::widget(shop_identity_.phase)!=widget) return {};
+    return shop_identity_;
 }
 
 void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRam ram) {
@@ -59,7 +49,10 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
             if(c.r[21].w[0]==0x417c90)shop_confirm_.row(ram,c.r[29].w[0],c.r[21].w[0]);
             return;
         }
-        const auto b=shop_binding(ram);const auto g=b.owner+2224,sp=c.r[29].w[0];
+        const auto b=shop_binding(ShopWidget::list);
+        // The end-of-draw seam deliberately skips frame_boundary.
+        if (seam==Seam::list_rendered && b!=shop_live_binding(keyboard_menu_binding(ram))) return;
+        const auto g=b.owner+2224,sp=c.r[29].w[0];
         if(!b.active)return;
         if(seam==Seam::list_begin && c.r[5].w[0]==g) {
             shop_collected_valid_=false;
@@ -122,17 +115,6 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
     }
     desktop_input::PointerCommand command{};
     for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
-        if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
-            const auto action=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
-                return recipe_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),recipe_presented_.frame,environment_.revision()},
-                    step.action==desktop_input::PointerAction::increment?-1:1,recipe_presented_,b,ram,{0x3132e8,b.owner},from);
-            });
-            if(action.kind!=at1_pointer::ActionKind::focus)continue;
-            if(!kernel::scroll_recipe_pointer_focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)){revoke();return;}
-            // The original clamp may shift rows. Require a fresh ACK before
-            // another pointer command, and never turn a wheel into crafting.
-            recipe_.cancel();recipe_presented_valid_=false;transport_.clear();return;
-        }
         if(command.action==desktop_input::PointerAction::cancel) {
             // Exact source getter continuation and original 48-byte stage frame.
             if(c.r[17].w[0]!=b.owner+0x28000 || c.r[28].w[0]!=0xa7ea70 ||
@@ -145,11 +127,18 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, SourceRa
             }
             continue;
         }
-        const auto action = row_action(command, recipe_presented_, [&](auto event) {
-            return recipe_.handle(event, recipe_presented_, b, ram, {0x3132e8, b.owner});
-        });
+        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
+                                     recipe_,recipe_presented_,b,ram,at1_pointer::Update{0x3132e8,b.owner});
         if (!needs_list_focus(command,action,ram)) continue;
-        if (!kernel::set_recipe_pointer_focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)) { revoke(); return; }
+        const bool scrolling=scrolls_list(command.action);
+        const auto focus=scrolling ? kernel::scroll_recipe_pointer_focus : kernel::set_recipe_pointer_focus;
+        if (!focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)) { revoke(); return; }
+        if (scrolling) {
+            recipe_.cancel();
+            recipe_presented_valid_=false;
+            transport_.clear();
+            return;
+        }
         if (action.kind == at1_pointer::ActionKind::confirm) {
             recipe_pending_=true;pending_input_frame_=command.frame; recipe_update_sp_=sp;
         }
@@ -245,7 +234,7 @@ void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(!word||!ram.range(pc,4)||ram.u32(pc)!=word){cancel();return;}
     frame_boundary(ram);const auto sp=c.r[29].w[0];
     if(pc==0x11fa74){if(sp==quantity_stack_){quantity_operand_=quantity_stack_=0;}return;}
-    const auto b=shop_quantity_binding(ram);if(!b.active)return;
+    const auto b=shop_binding(ShopWidget::quantity);if(!b.active)return;
     if(pc==0x30944c){
         quantity_collected_valid_=false;
         quantity_.begin(ram,b,collection_token_,{0,0,65536,65536,environment_.revision()},c.r[5].w[0],c.r[31].w[0]);return;
@@ -272,7 +261,7 @@ void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
 }
 std::uint32_t Coordinator::shop_quantity_pressed(Cpu&c,SourceRam ram,std::uint32_t original){
     if(!quantity_operand_)return original;
-    frame_boundary(ram);const auto b=shop_quantity_binding(ram);const auto sp=c.r[29].w[0];
+    frame_boundary(ram);const auto b=shop_binding(ShopWidget::quantity);const auto sp=c.r[29].w[0];
     if(original||native_pad_activity(ram)||!b.active||b!=quantity_pending_.binding||
        sp!=quantity_stack_||c.r[16].w[0]!=b.owner+73408||!ram.range(sp,64)||
        ram.u32(sp+8)!=0x309400||ram.u32(sp+32)!=(b.phase==6?0x2dc608u:0x2dcfbcu)||ram.u32(sp+56)!=0x13cd18||
@@ -286,7 +275,7 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     if(!enabled_)return;
     if((pc!=0x2dc1f0 && pc!=0x2dcc9c)||!ram.range(pc,4)||ram.u32(pc)!=0x27bdfff0){cancel();return;}
     frame_boundary(ram);if(owner_!=Owner::shop)return;
-    const auto b=shop_binding(ram);
+    const auto b=shop_binding(ShopWidget::list);
     if(!b.active || !shop_.active(ram)){shop_.cancel();shop_pending_=false;return;}
     if(shop_pending_) {
         if(input_fresh(shop_pending_frame_))return;
@@ -297,21 +286,15 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,SourceRam ram) {
     desktop_input::PointerCommand command{};
     for(unsigned n=0;n<16 && transport_.take(frame_,menu_surface_,command);++n) {
         const at1_shop_pointer::Update update{pc,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]};
-        at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),shop_presented_.frame,environment_.revision()};
         if(command.action==desktop_input::PointerAction::cancel){
+            at1_pointer::Event e{at1_pointer::EventKind::cancel,0,0,shop_presented_.frame,environment_.revision()};
             if(shop_.cancel_input(e,shop_presented_,b,ram,update)){shop_pending_=true;shop_pending_frame_=command.frame;}
             return;
         }
-        const bool scrolling=command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement;
-        at1_shop_pointer::Action action{};
-        if(scrolling)action=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
-            return shop_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),shop_presented_.frame,environment_.revision()},
-                step.action==desktop_input::PointerAction::increment?-1:1,shop_presented_,b,ram,update,from);
-        });
-        else action = row_action(command, shop_presented_, [&](auto event) {
-            return shop_.handle(event, shop_presented_, b, ram, update);
-        });
-        if(!needs_list_focus(command,action,ram))continue;
+        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
+                                     shop_,shop_presented_,b,ram,update);
+        if (!needs_list_focus(command,action,ram)) continue;
+        const bool scrolling=scrolls_list(command.action);
         if(!kernel::set_shop_pointer_focus(c,pc,b.owner,b.stack,action.ordinal,action.item_id,scrolling)){revoke();return;}
         if(scrolling){shop_.cancel();shop_presented_valid_=false;transport_.clear();}
         else if(action.kind==at1_pointer::ActionKind::confirm){shop_pending_=true;shop_pending_frame_=command.frame;}
@@ -329,7 +312,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
     }
     frame_boundary(ram);
     if(owner_==Owner::shop){
-        const auto b=shop_confirmation_binding(ram);if(!b.active)return;
+        const auto b=shop_binding(ShopWidget::confirmation);if(!b.active)return;
         if(pc==0x2bec78){
             if(ram.u32(pc)!=0x27bdffa0){cancel();return;}
             shop_confirm_collected_valid_=false;
@@ -451,22 +434,18 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, SourceRam ram) {
             if(c.r[16].w[0]==b.owner+1524&&std::uint64_t(sp)+96==b.owner&&c.r[31].w[0]==0x2c4ad0&&ram.range(sp,84)&&ram.u32(sp+32)==0x13cd18&&ram.u32(sp+80)==0x2c54b0&&items_.cancel_input(e,items_presented_,b,ram,{pc,b.owner})){items_pending_=true;items_pending_frame_=command.frame;}
             return;
         }
-        if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
-            const auto a=list_scroll_batch(transport_,frame_,menu_surface_,command,[&](const auto &step,int from) {
-                return items_.scroll({at1_pointer::EventKind::move,double(step.x),double(step.y),items_presented_.frame,environment_.revision()},
-                    step.action==desktop_input::PointerAction::increment?-1:1,items_presented_,b,ram,{pc,b.owner},from);
-            });
-            if(a.kind!=at1_pointer::ActionKind::focus) continue;
-            if(!kernel::scroll_items_pointer_focus(c,pc,b.owner,a.ordinal,a.item_id)) { revoke(); return; }
-            // Native setter may move the viewport. No click can reuse old rows,
-            // and wheel navigation never turns into an item-use confirmation.
-            items_.cancel();items_presented_valid_=false;transport_.clear();return;
+        const auto action=list_action(transport_,frame_,menu_surface_,environment_.revision(),command,
+                                     items_,items_presented_,b,ram,at1_pointer::Update{pc,b.owner});
+        if (!needs_list_focus(command,action,ram)) continue;
+        const bool scrolling=scrolls_list(command.action);
+        const auto focus=scrolling ? kernel::scroll_items_pointer_focus : kernel::set_items_pointer_focus;
+        if (!focus(c,pc,b.owner,action.ordinal,action.item_id)) { revoke(); return; }
+        if (scrolling) {
+            items_.cancel();
+            items_presented_valid_=false;
+            transport_.clear();
+            return;
         }
-        const auto action = row_action(command, items_presented_, [&](auto event) {
-            return items_.handle(event, items_presented_, b, ram, {pc, b.owner});
-        });
-        if(!needs_list_focus(command,action,ram)) continue;
-        if(!kernel::set_items_pointer_focus(c,pc,b.owner,action.ordinal,action.item_id)) { revoke(); return; }
         if (action.kind == at1_pointer::ActionKind::confirm) {
             items_pending_=true; items_pending_frame_=command.frame;
         }

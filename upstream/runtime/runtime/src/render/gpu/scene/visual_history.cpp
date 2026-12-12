@@ -458,8 +458,6 @@ void OwnedScene::prepare_source() const {
     const auto input_vertices=raster_vertices();
     const auto &input_setups=raster_setups();
     effect_ordinals.clear();
-    std::vector<Vtx> static_vertices;
-    auto immutable_vertices=input_vertices;
     ::at1::VisualContent content;
     std::uint64_t geometry_key{},raster_key{};
     std::size_t leading_actions=source_raster ? actions.size() : 0,leading_topology_words=0;
@@ -513,13 +511,7 @@ void OwnedScene::prepare_source() const {
                     r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
                 for(const auto count:r.counts)topology.push_back(count);
                 if(r.effect) {
-                    // Ignore sampled coordinates in the static geometry key.
-                    // Discover the separate effect slots during this same walk.
-                    if(effect_ordinals.empty()) {
-                        static_vertices.assign(input_vertices.begin(),input_vertices.end());
-                        immutable_vertices=static_vertices;
-                    }
-                    std::fill_n(static_vertices.begin()+r.first_vertex,r.vertices,Vtx{});
+                    draw->effect_slot=static_cast<std::uint32_t>(effect_ordinals.size());
                     effect_ordinals.push_back({i,raster});
                     const auto recipe=r.effect->recipe();
                     topology.insert(topology.end(),recipe.begin(),recipe.end());
@@ -543,21 +535,21 @@ void OwnedScene::prepare_source() const {
         }
         const auto matches=[&](const Geometry &cached) {
             return cached.topology==topology && std::ranges::equal(cached.source_setups,input_setups) &&
-                cached.source_vertices.size()==immutable_vertices.size() &&
-                (immutable_vertices.empty() || !std::memcmp(cached.source_vertices.data(),immutable_vertices.data(),immutable_vertices.size()*sizeof(Vtx)));
+                cached.source_vertices.size()==input_vertices.size() &&
+                (input_vertices.empty() || !std::memcmp(cached.source_vertices.data(),input_vertices.data(),input_vertices.size()*sizeof(Vtx)));
         };
         if(geometry && matches(*geometry)) {publish(geometry);return;}
         // The usual consecutive publication needs no hash or history walk.
         if(auto cached=LV.visual_geometry.latest();cached && cached!=geometry && matches(*cached))
             {publish(std::move(cached));return;}
-        if(!immutable_vertices.empty() || !input_setups.empty()) {
+        if(!input_vertices.empty() || !input_setups.empty()) {
             ::at1::VisualContent raster;
-            raster.bytes(std::as_bytes(immutable_vertices));
+            raster.bytes(std::as_bytes(input_vertices));
             raster.bytes(std::as_bytes(std::span(input_setups)));
             raster_key=raster.key();
         }
         ::at1::VisualContent lookup;
-        lookup.add(raster_key);lookup.add(immutable_vertices.size());lookup.add(input_setups.size());
+        lookup.add(raster_key);lookup.add(input_vertices.size());lookup.add(input_setups.size());
         lookup.bytes(std::as_bytes(std::span(topology)));
         geometry_key=lookup.key();
         if(auto cached=LV.visual_geometry.find(geometry_key,matches)) {publish(std::move(cached));return;}
@@ -571,18 +563,17 @@ void OwnedScene::prepare_source() const {
     }
     if (!source_raster) {
         candidate->topology=topology;
-        if(effect_ordinals.empty())candidate->source_vertices.assign(input_vertices.begin(),input_vertices.end());
-        else candidate->source_vertices=std::move(static_vertices);
-        immutable_vertices=candidate->source_vertices;
+        candidate->source_vertices.assign(input_vertices.begin(),input_vertices.end());
         candidate->source_setups.assign(input_setups.begin(),input_setups.end());
     }
     if (!source_raster)candidate->raster_content=raster_key;
-    const auto draw_capacity=std::min(screen_end,input_vertices.size());
+    const auto draw_capacity=std::min(screen_end,input_vertices.size()+effect_ordinals.size());
     std::array<std::uint8_t,32> source_admission;
     std::vector<std::uint8_t> held_admission;
     if (screen_end>source_admission.size()) held_admission.resize(screen_end);
     const auto admission=held_admission.empty() ? std::span(source_admission) : std::span(held_admission);
     std::size_t admitted=0;
+    bool raster_only=effect_ordinals.empty() && leading_actions==actions.size();
     candidate->bounds.reserve(draw_capacity);
     // Only the most recent source snapshot can supply a self-sampling draw.
     std::size_t source_copy=actions.size();
@@ -597,15 +588,16 @@ void OwnedScene::prepare_source() const {
             else candidate->bounded_writers=false;
             continue;
         }
-        if(source_raster && draw->run.effect)effect_ordinals.push_back({i,admitted});
+        if(source_raster && draw->run.effect)raster_only=false;
         if (draw->self_source && source_copy<actions.size()) {
             candidate->sampled_source_copies.push_back(source_copy);
             source_copy=actions.size();
         }
         const bool snapshots=draw->destination || scene_copy_exact_depth(draw->run.look);
-        const auto vertices=std::span(input_vertices).subspan(draw->run.first_vertex,draw->run.vertices);
+        const auto vertices=draw->run.effect && !source_raster ? std::span<const Vtx>(draw->run.effect->authored_vertices) :
+            input_vertices.subspan(draw->run.first_vertex,draw->run.vertices);
         const auto *sc=draw->run.scissor;
-        std::array box{sc[0],sc[1],sc[2],sc[3]};
+        scene_snapshot_batch::Rect box{sc[0],sc[1],sc[2],sc[3]};
         if (vertices.empty()) throw std::logic_error("Screen draw has no retained vertices");
         if (!source_raster && !draw->run.effect && !i)candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
         if (!source_raster && !draw->run.effect && i==candidate->black_clear_prefix && preserves_black_clear(*draw,vertices,setup_for(*draw)))
@@ -618,46 +610,25 @@ void OwnedScene::prepare_source() const {
             !draw->self_source && !look.reads_fork_alpha &&
             std::ranges::all_of(vertices,[](const Vtx &v) { return v.z>=0.f && v.z<=1.f; });
         if (sampled_bounds || pixel_local) {
-            const auto scissor=box;
-            const double logical[]{double(logical_w),double(logical_h)};
-            const double ratio[]{double(width)/logical[0],double(height)/logical[1]};
-            for(unsigned axis=0;axis<2;++axis) {
-                const auto at=[&](const Vtx &v){return double(axis ? v.y : v.x);};
-                auto lo=at(vertices.front()),hi=lo;
-                for(const auto &v:vertices) {
-                    const auto value=at(v);
-                    if(!std::isfinite(value))candidate->bounded_writers=false;
-                    lo=std::min(lo,value);hi=std::max(hi,value);
-                }
-                // Ordinary CT24 writes have the same unit-W Screen projection.
-                // Use raster coverage rather than the hardware scissor as their
-                // retained damage bound. Uncertain clip edges keep the scissor.
-                if (!sampled_bounds && (!candidate->bounded_writers || !logical[axis] || lo<0 || hi>logical[axis])) {
-                    box=scissor;
-                    break;
-                }
-                if(!std::isfinite(lo) || !std::isfinite(hi))continue;
-                const auto pad=scene_snapshot_batch::raster_pad;
-                const auto first=std::max(double(box[axis]),std::floor(lo*ratio[axis])-pad);
-                const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi*ratio[axis])+pad);
-                if(end<=first) {box[axis+2]=0;break;}
-                box[axis]=static_cast<std::uint32_t>(first);box[axis+2]=static_cast<std::uint32_t>(end-first);
-            }
+            const ScreenExtent extent(vertices);
+            candidate->bounded_writers &= extent.finite;
+            // Keep the entire scissor for uncertain CT24 clip edges.
+            if (logical_w && logical_h &&
+                (sampled_bounds || (candidate->bounded_writers && extent.inside(logical_w,logical_h))))
+                box=extent.clip(box,{double(width)/logical_w,double(height)/logical_h});
         }
-        candidate->bounds.push_back({box[0],box[1],box[2],box[3]});
-        if(candidate->bounds.back().area())candidate->screen_writes=scene_snapshot_batch::unite(
-            candidate->screen_writes,candidate->bounds.back());
-        admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,candidate->bounds.back());
+        candidate->bounds.push_back(box);
+        if(box.area())candidate->screen_writes=scene_snapshot_batch::unite(candidate->screen_writes,box);
+        admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,box);
         if (!source_raster) {
-            bool ready=true;
-            const auto pipeline=[&](At1VkRenderPipeline p,const Look &,bool,std::uint32_t,std::uint32_t){ready &= p!=nullptr;};
-            if(draw->run.look.two_pass)record_split_shapes(draw->run,draw->run.look,0,pipeline);
-            else ready=pipeline_for(draw->run.look,false)!=nullptr;
-            if (!ready) throw std::runtime_error("Cannot prepare retained Screen raster pipeline");
+            // All shapes in a run share the same two pipeline variants.
+            const auto [color,depth]=prepare_raster_pipelines(look);
+            if (!color || (look.two_pass && !depth))
+                throw std::runtime_error("Cannot prepare retained Screen raster pipeline");
         }
     }
-    candidate->raster_only=effect_ordinals.empty() && leading_actions==actions.size();
-    if(!input_vertices.empty()) {
+    candidate->raster_only=raster_only;
+    if(admitted) {
         if (!source_raster && effect_ordinals.empty()) cull_covered_screen_draws(*this,candidate->bounds);
         candidate->view_words={float(logical_w),float(logical_h),float(height),0};
         // A roster edit invalidates the action plan, not the immutable GPU
@@ -665,9 +636,9 @@ void OwnedScene::prepare_source() const {
         // consult only the same recent live geometry window as Field.
         if (!source_raster) {
             const auto adopt_screen=[&](const Geometry &prior) {
-                if (!candidate->vertices && prior.vertices &&
-                    prior.source_vertices.size()==immutable_vertices.size() &&
-                    !std::memcmp(prior.source_vertices.data(),immutable_vertices.data(),immutable_vertices.size()*sizeof(Vtx)))
+                if (!candidate->vertices && !input_vertices.empty() && prior.vertices &&
+                    prior.source_vertices.size()==input_vertices.size() &&
+                    !std::memcmp(prior.source_vertices.data(),input_vertices.data(),input_vertices.size()*sizeof(Vtx)))
                     candidate->vertices=prior.vertices;
                 if (!candidate->setups && prior.setups && std::ranges::equal(prior.source_setups,input_setups))
                     candidate->setups=prior.setups;
@@ -676,16 +647,16 @@ void OwnedScene::prepare_source() const {
             };
             if (geometry) adopt_screen(*geometry);
             for (const auto &weak:LV.visual_geometry.recent()) {
-                if (candidate->vertices && candidate->setups && candidate->view) break;
+                if ((input_vertices.empty() || candidate->vertices) && candidate->setups && candidate->view) break;
                 if (auto prior=weak.lock(); prior && prior!=geometry) adopt_screen(*prior);
             }
-            if (!candidate->vertices)
-                candidate->vertices=upload_scene_range(device,std::as_bytes(immutable_vertices),At1VkBufferUsage_Vertex);
+            if (!candidate->vertices && !input_vertices.empty())
+                candidate->vertices=upload_scene_range(device,std::as_bytes(input_vertices),At1VkBufferUsage_Vertex);
             if (!candidate->setups)
                 candidate->setups=upload_scene_range(device,std::as_bytes(std::span(input_setups)),At1VkBufferUsage_Storage);
             if (!candidate->view)
                 candidate->view=upload_scene_range(device,std::as_bytes(std::span(candidate->view_words)),At1VkBufferUsage_Uniform);
-            if (!candidate->vertices || !candidate->setups || !candidate->view)
+            if ((!input_vertices.empty() && !candidate->vertices) || !candidate->setups || !candidate->view)
                 throw std::runtime_error("Cannot upload retained Screen vertices, setups or view");
         }
         if(!source_raster && !effect_ordinals.empty() && g_gpu.field_ordered)

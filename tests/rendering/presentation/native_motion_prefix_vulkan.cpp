@@ -1016,7 +1016,7 @@ void native_depth_owner_fixture() {
     SceneAuthoredDepth next(*target->depth_owner,target->depth,width,height,true);
     next.before(encoder);
     depth_clear(encoder,target->depth,float(0xffffffu)/16777216.f);
-    next.after(encoder);
+    next.after();
     const auto changed=read(encoder,*target->depth_owner,target->depth);
     need(std::ranges::all_of(changed,[](unsigned value){return value==0xffffffu;}),
          "authored high-bit transition does not resurrect older integer values");
@@ -2800,7 +2800,7 @@ void seed_pool_fixture() {
         op.g=&g; op.after=1; op.picture=token; op.picture_layout=layout;
         op.motion_epoch=live::LV.motion_epoch;
         g.motion_clean_color=g.depth_owner->motion_clean_z={op.motion_epoch,layout};
-        live::motion_prefix_before_draw(encoder,op,true);
+        live::motion_prefix_before_draw(encoder,op);
         const bool captured=g.motion && g.motion->native && g.motion->native->seed;
         need(captured==admitted,"bounded production prefix");
         // The retained seed itself is the complete, drawable composition.

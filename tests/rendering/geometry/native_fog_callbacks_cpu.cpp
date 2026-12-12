@@ -25,7 +25,7 @@ int main(int argc, char **argv) { try {
     using namespace ps2;
     using Color = std::array<std::uint8_t,4>;
     if (argc != 2) throw std::runtime_error("retail ELF required");
-    ee_fixture::load_retail_payload(argv[1],g_ram,9974324);
+    ee_fixture::load_retail_payload(argv[1],g_ram);
     constexpr unsigned output=0x1200000, stack=0x1f00000;
     constexpr unsigned callbacks[]{0x135644,0x13578c,0x13584c,0x1358a8,
                                     0x135958,0x1359f4,0x135ac0,0x135b4c};

@@ -1,14 +1,14 @@
 """Original Buy/Sell root and Yes/No confirmation draw, acknowledgement and input."""
 from pathlib import Path
-from items_kernel_sources import run_items_kernel
+from items_kernel_sources import bind_selector_cancel, DESKTOP_PREAMBLE
 import os, hashlib
 import test_items_confirmation as source
 import items_list_sources as old
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def test_shop_choice_desktop(raw_aot):
- prefix,endpoints,bodies=source.source_parts();prefix=prefix[prefix.index('using namespace ps2;'):]
+def test_shop_choice_desktop(raw_aot, desktop_kernel):
+ prefix,endpoints,bodies=source.source_parts()
  raw=raw_aot;s=(raw/'unit_006F.cpp').read_text();shop=(raw/'unit_0077.cpp').read_text()
  assert hashlib.sha256(shop.encode()).hexdigest()=='01e6cb2a9ea9fd9260b0d2315f16e55050a36f4854454a0ec9094c1e455ecaf2'
  bodies+=old.wrap('category_move_native',old.part((raw/'unit_0007.cpp').read_text(),0x11efbc,0x11f238))
@@ -26,12 +26,9 @@ def test_shop_choice_desktop(raw_aot):
  bodies=bodies.replace('check(confirm.finish(ram(),c.r[29].w[0],c.r[16].w[0],shown),"confirm finish");','ps2::at1_desktop_pointer::session().items_observe(c,0x2bee10,ram());')
  bodies=bodies.replace('L_002BEC78:\n','L_002BEC78:\nps2::at1_desktop_pointer::session().items_observe(c,0x2bec78,ram());\n')
  bodies=bodies.replace('set32(c.r[15],fixture_operand);','set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
- cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
- assert bodies.count(cancel_read)==1
- bodies=bodies.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
+ bodies=bind_selector_cancel(bodies)
  endpoints='void input_native(Cpu&,unsigned,unsigned);\n'+endpoints.replace('void unit_0007(Cpu &c,unsigned e,unsigned d) {','void unit_0007(Cpu &c,unsigned e,unsigned d) {if(e==135){input_native(c,0,d);return;}')
  endpoints+='\nvoid confirm_input(Cpu&,unsigned,unsigned);void unit_006F(Cpu&c,unsigned e,unsigned d){check(e==274,"confirmation input only, not a transaction initializer");confirm_input(c,0,d);}\n'
- f=(ROOT/'tests/items_kernel_host.hpp').read_text()
  support=(ROOT/'tests/shop_choice_desktop.cpp').read_text()
- cpp='#include "desktop_pointer.hpp"\n#include "input/desktop/coordinator.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+endpoints+bodies+support
- run_items_kernel(cpp, os.environ['AT1_ELF'], case_args=(('root',), ('confirmation',)))
+ cpp=DESKTOP_PREAMBLE+prefix+endpoints+bodies+support
+ desktop_kernel(cpp, os.environ['AT1_ELF'], case_args=(('root',), ('confirmation',)))

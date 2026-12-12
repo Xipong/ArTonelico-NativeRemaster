@@ -35,19 +35,17 @@ shop::Action event(shop::EventKind kind,int row,const shop::Snapshot &shown=pres
 }
 int main(int argc,char**argv) {
  try {
- check(argc==2,"private ELF argument");std::ifstream in(argv[1],std::ios::binary);
- std::vector<char>b((std::istreambuf_iterator<char>(in)),{});check(b.size()==9974324,"ELF size");
- std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ check(argc==2,"private ELF argument");ee_fixture::load_retail_payload(argv[1],g_ram);
  for(int phase:{3,10})for(int scroll:{0,7,11})for(int row=0;row<5;++row){
   setup(phase,16,scroll+4);
-  auto down=event(shop::EventKind::primary_down,row);check(down.kind==shop::ActionKind::focus,"pointer down");
-  run(original_142f00,G,down.ordinal);
-  auto up=event(shop::EventKind::primary_up,row);check(up.kind==shop::ActionKind::confirm,"pointer up");
-  run(original_142f00,G,up.ordinal);
+  auto hover=event(shop::EventKind::move,row);check(hover.kind==shop::ActionKind::focus,"pointer hover");
+  run(original_142f00,G,hover.ordinal);
+  auto click=event(shop::EventKind::primary_down,row);check(click.kind==shop::ActionKind::confirm,"pointer click");
+  run(original_142f00,G,click.ordinal);
   Cpu c{};c.budget=100000;c.r[4].w[0]=O;c.r[29].w[0]=SP;c.r[31].w[0]=0x13cd18;
   (phase==3?original_2dc1f0:original_2dcc9c)(c,0,0);
   check(c.pc==0x13cd18 && ld16(O)==(phase==3?4:11),"coordinate action through original Shop stage");
-  check(ld16(O+1044)==119+up.ordinal,"pointer original preview mapping");
+  check(ld16(O+1044)==119+click.ordinal,"pointer original preview mapping");
  }
  // Keep the first presentation while the same Shop owner publishes another list.
  setup(3);const auto first=presented;
@@ -58,8 +56,8 @@ int main(int argc,char**argv) {
  check(event(shop::EventKind::move,0,second).kind==shop::ActionKind::none,"intervening presentation retains its own records");
  check(event(shop::EventKind::move,0,first).kind==shop::ActionKind::focus,"restored original list accepts its own presentation");
  for(int fault=0;fault<11;++fault){
-  setup(3);auto down=event(shop::EventKind::primary_down,1);run(original_142f00,G,down.ordinal);
-  check(event(shop::EventKind::primary_up,1).kind==shop::ActionKind::confirm,"stage pending action");
+  setup(3);auto hover=event(shop::EventKind::move,1);run(original_142f00,G,hover.ordinal);
+  check(event(shop::EventKind::primary_down,1).kind==shop::ActionKind::confirm,"stage pending action");
   if(fault==0)st16(O,10);if(fault==1)st16(O+1038,8);if(fault==2)st8(G+58+1,1);
   if(fault==3)st16(O+63376+2,42);if(fault==4)st8(G+2288,1);if(fault==5)st8(G+2212,64);
   if(fault==6)st16(G+1094,0);if(fault==7)st32(G+2144,4);

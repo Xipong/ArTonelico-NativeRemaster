@@ -182,7 +182,7 @@ struct PhysicalWorldObservation {
         std::shared_ptr<const WorldModelUniform> held_program;
         if(program)held_program=prior && prior->program && *prior->program==*program ? prior->program :
             std::make_shared<const WorldModelUniform>(*program);
-        const auto &selected=node->material->replacement ? node->material->replacement->texture : node->sampled_texture();
+        const auto &selected=node->resolved_texture();
         return {node->mesh,node->skin_prefix,node->material,selected,parameters,{camera->view,camera->projection},recipe,
             node->scissor,std::move(held_program)};
     }
@@ -211,7 +211,7 @@ std::optional<PhysicalWorldObservation> physical_world_observation(
     if(sample.program && sample.program->uv)return {};
     resolve_world_texture(node);
     const auto &material=*node.material;
-    const auto &texture=material.replacement ? material.replacement->texture : node.sampled_texture();
+    const auto &texture=node.resolved_texture();
     if ((material.replacement || node.source.native_image) && !texture) return {};
     std::optional<WorldDrawParameters> evaluated;
     const auto &parameters=sampled_world_uniform(evaluated,node,sample,target,execution.physical);

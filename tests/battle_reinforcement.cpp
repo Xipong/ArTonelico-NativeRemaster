@@ -154,40 +154,6 @@ void run(UnitFn unit, bool stock, unsigned species, unsigned defeated, unsigned 
     check(live==expected+std::min(attempts,capacity),"number of reinforcements");
 }
 
-void resume_legacy_turn() {
-    // An old checkpoint can resume at the common completion seam with the
-    // original -1 sentinel and a raw target pointer. The native timeline
-    // still identifies the admitted actor after the roster moved.
-    auto& initiative=at1_battle_initiative::encounter;
-    initiative.begin(battle);
-    initiative.require(timeline).force(boss_id);
-    st32(timeline+36*2+4,0);
-    st32(timeline+36*3+4,0);
-    st32(stack+48,0x12345678);
-    Cpu c{};
-    c.budget=100000;
-    set32(c.r[18],actor(2)); set32(c.r[19],battle); set32(c.r[20],~0u);
-    set32(c.r[21],actor(2)); set32(c.r[29],stack);
-    candidate::unit_0038(c,candidate::entries_0038[0x1824/4],0);
-    check(c.pc==0x12345678 && ld32(timeline+36*2+4)==1 &&
-          ld32(timeline+36*3+4)==0,"original checkpoint action identity");
-    initiative.end(battle);
-}
-
-void resume_legacy_presenter() {
-    // Old checkpoints store only a 32-bit source address at the end of the
-    // pass. A still-live source must deliver its current action kind.
-    presenters.clear();
-    unsigned active=at1_battle_targets::resolve(battle,boss_id);
-    st16(active+598,6);
-    st32(stack+64,0x12345678);
-    Cpu c{};
-    c.budget=100000;
-    set32(c.r[20],battle+0xcd920); set32(c.r[22],22); set32(c.r[23],active); set32(c.r[29],stack);
-    candidate::unit_0044(c,candidate::entries_0044[0x3f14/4],0);
-    check(c.pc==0x12345678 && presenters==std::vector<unsigned>{6},"legacy presenter");
-}
-
 void check_explicit_ids() {
     // The explicit registrar has no row-ID range check. It may update the
     // same model or reject a collision. Only a successful new ownership of
@@ -229,6 +195,7 @@ void check_explicit_ids() {
     complete(22,before+1,0);
     assign(0,22);
     complete(22,before+1,0);
+    complete(22,0,0); // Missing ownership cannot credit the current occupant.
     complete(22,effect_incarnation(battle,22),1);
     assign(0,128);
     st32(timeline+8,128);
@@ -249,6 +216,6 @@ int main(int argc,char**argv) {
         run(fn,stock,112,1,4,true);
         run(fn,stock,112,0,3); // empty position, no compaction
         run(fn,stock,120,11,4); // original three-spawn variant
-        if (!stock) { resume_legacy_turn(); resume_legacy_presenter(); check_explicit_ids(); }
+        if (!stock) check_explicit_ids();
     }
 }

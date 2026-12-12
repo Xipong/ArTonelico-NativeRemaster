@@ -1,14 +1,12 @@
 """Private retail AOT source probe: real authors and writer; no live GPU or game."""
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
-RUNTIME = ROOT / 'upstream/runtime/runtime/include'
-ENGINE = ROOT / 'upstream/runtime/engine'
+from rendering.effects.effect_cpu_fixture import ENGINE, ROOT, RUNTIME, author_program, run_native
+
 sys.path.insert(0, str(ROOT/'tools'))
 from rendering.effects.retail_author import authenticate_elf, transform_unit
 
@@ -57,11 +55,10 @@ def test_retail_effect_author(tmp_path):
                 'c.r[30].d[0]=ld64(c.r[29].w[0]+112); c.r[31].d[0]=ld64(c.r[29].w[0]+120);\n'
                 'set32(c.r[29],c.r[29].w[0]+144); c.pc=c.r[31].w[0]; return;\n'),
     ]))
-    binary = tmp_path/'retail_effect_author_cpu'
-    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX',os.environ.get('CXX','clang++')), '-std=c++20', '-O1', '-ffp-contract=off',
-                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(RUNTIME), '-I'+str(tmp_path),
-                    '-I'+str(ROOT/'native'), '-I'+str(ENGINE/'include'),
-                    str(ROOT/'tests/rendering/effects/retail_effect_author_cpu.cpp'),
-                    str(ENGINE/'effect_wave.cpp'), '-o', str(binary)], check=True)
-    for args in ([], ['--wave']):
-        subprocess.run([binary, elf, *args], check=True, timeout=20)
+    binary = author_program(
+        'retail_effect_author_cpu.cpp', ENGINE / 'effect_wave.cpp',
+        includes=(RUNTIME, tmp_path, 'native', ENGINE / 'include'),
+        flags=('-ffp-contract=off',), timeout=None,
+    ).build(tmp_path / 'retail_effect_author_cpu')
+    for args in ((), ('--wave',)):
+        run_native(binary, elf, *args, timeout=20)

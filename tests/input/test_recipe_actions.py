@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot_stage import replace_once
-from items_kernel_sources import build_kernel_fixture, WIDE_LIST_KERNEL_SOURCES, wide_list_producers
+from items_kernel_sources import bind_selector_cancel, build_kernel_fixture, WIDE_LIST_KERNEL_SOURCES, wide_list_producers
 
 
 def test_recipe_actions(tmp_path, raw_aot, wide_stage):
@@ -25,9 +25,7 @@ def test_recipe_actions(tmp_path, raw_aot, wide_stage):
     a,b=bodies.index('void input_native(Cpu &c,'),bodies.index('void accept_native(Cpu &c,')
     selector=original.part((raw_aot/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
     selector=original.confirm_operand(selector,'ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))')
-    cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
-    assert selector.count(cancel_read)==1
-    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30),true)'))
+    selector=bind_selector_cancel(selector)
     bodies=bodies[:a]+original.wrap('input_native',selector)+bodies[b:]
     # These raw units were fully hashed by the reused source fixture above.
     u10=(raw_aot/'unit_0010.cpp').read_text();u84=(raw_aot/'unit_0084.cpp').read_text();u86=(raw_aot/'unit_0086.cpp').read_text()

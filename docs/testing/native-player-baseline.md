@@ -43,7 +43,7 @@ Defaults are QHD/100% at cap 60, three alternating CPU/GPU pairs, fresh processe
 
 ### Matching the continuous renderer on Linux
 
-Use retail AOT from matching inputs, CMake, Ninja, Rust, SDL2, Vulkan and a visible window with stereo audio. Build per revision. Seed a free-running baseline, then replay identical source/epoch/game-time samples and actual SPU callback, tempo and decoder-availability decisions. Both revisions still read and decode audio. The builder records the Vulkan archive, AOT, compiler and executable. By default it builds only the production static renderer and shares the Cargo cache at `REPO/build/vulkan-target` across revisions. Use `--vulkan-target-dir` to select an existing cache or `--sdk` to reuse a source-matched SDK. Use the same mode for both revisions.
+Use retail AOT from matching inputs, CMake, Ninja, Rust, SDL2, Vulkan and a visible window with stereo audio. Build both revisions with the same observer, plane capture settings and bundled fonts. The observer targets the split display and window modules. Seed a free-running baseline, then replay identical source/epoch/game-time samples and actual SPU callback, tempo and decoder-availability decisions. Both revisions still read and decode audio. The builder records the Vulkan archive, AOT, compiler and executable. By default it builds only the production static renderer and shares the Cargo cache at `REPO/build/vulkan-target` across revisions. Use `--vulkan-target-dir` to select an existing cache or `--sdk` to reuse a source-matched SDK. Use the same mode for both revisions.
 
 ```sh
 python tools/retail_workload/build.py --revision "$BASE_SHA" --generated "$BASE_GENERATED" --out run/base
@@ -67,7 +67,9 @@ Compare pad inputs, 15-tick EE checkpoints, source/device PCM and the final memo
 
 ### Guest checkpoints in input recordings
 
-ps2-inputs 1 records registers, scratchpad, guest clock and rotating RAM slices. Pending GPU-owned bytes retain their receipt. VBlank orders hashes after pad events. Seekable files replace temporary end markers and pipes drain before periodic flush. Close resolves pending samples. Write/flush/close failure exits with 2. Playback stops at the first mismatch.
+The recorder writes `ps2-inputs 1` and `check-every 15 slices 64`. Each frame hashes registers, scratchpad, guest clock and one of 64 rotating RAM slices. Replays with checkpoints require that exact schedule. Input-only scripts may omit the schedule. Playback rejects other versions and the retired `pace` directive.
+
+Pending GPU-owned bytes retain their receipt. VBlank orders hashes after pad events. Seekable files replace temporary end markers and pipes drain before periodic flush. Close resolves pending samples. Write/flush/close failure exits with 2. Playback stops at the first mismatch.
 
 ## Timing in a separate run
 
@@ -86,7 +88,7 @@ python tools/compare_frame_timing.py --before BASE.txt --after CANDIDATE.txt \
 
 ### EE-to-render handoff and freeze history
 
-Set AT1_RENDER_TAIL_TRACE=FIRST:LAST for a window of up to 256 source frames. Follow ee-present-enqueue, ee-render-flush, producer-backpressure, worker drain, fence, encode, acquire and Present on one monotonic clock. For memory use a separate PS2_GPU_MEMLOG interval in source frames.
+Set AT1_RENDER_TAIL_TRACE=FIRST:LAST for a window of up to 256 source frames. Follow ee-present-enqueue, render-message, producer-backpressure, worker drain, fence, encode, acquire and Present on one monotonic clock. For memory use a separate PS2_GPU_MEMLOG interval in source frames.
 
 For long runs use AT1_HITCH_HISTORY_MS=40 (20–5000 ms) with [opening input](../../tests/fixtures/opening-wave-inputs.txt) or the real route. The journal keeps up to 16 EE/source ACK gaps with 125 ms context on either side. Match end=0 to completion by span ID. history_wrapped, omitted, windows_omitted and active_omitted mark incomplete evidence. menu-hold marks pause. Use ETW/WPR stacks for driver/application attribution. Measure audio PCM/cue, pause, stop and reload separately.
 
@@ -104,13 +106,13 @@ Include preceding source ticks. Keep missing source IDs visible. Match the fence
 
 | Trace event | Fields a and b |
 |---|---|
-| scene-render-passes, scene-world-render-passes | Passes and draw operations for all scene work or resident World |
-| scene-world-material-direct-draws | Native and destination-effect direct draws |
-| scene-world-depth-snapshot | Exact-Z copy commands and requests reusing an existing snapshot |
-| scene-{source,destination,exact-z,masked-import,authored-z,fork}-copy, scene-world-effect-copy | Copy count and bytes |
+| scene-render-passes | Source raster passes and batched operations |
+| scene-{source,destination,exact-z,masked-import,authored-z,fork}-copy | Copy count and bytes |
 | scene-fork-* | Fork counts and bytes by requesting operation or first consuming boundary. The dead-color and ct24-elided events count avoided work |
 | scene-depth-export | Pure D32 (1) or preserve-high-bits (0), then pixels |
 | scene-bind-groups | Descriptor creation and reuse |
+
+For the selected visual audit picture, read World passes and runs from [visual-render]. It also reports direct draws, color and depth copies, copied bytes and world_depth_snapshot_reuses. [visual-authored-depth] counts deferred depth writes and shared passes. The source tape only schedules these draws.
 
 [draw-frame] uses route, source and serial as its key. submissions counts command buffers. For route=visual, sample_offset is absolute game nanoseconds. source_objects counts World records before elimination. visible_objects and indirect_draws use GPU results; -1 means unavailable. Direct calls include World, Screen, effects and native surface passes. Distinguish indirect_api_calls from backend calls, candidates, and nonempty GPU arguments. Model batches, actor rosters and field placement runs each report their group and draw counts.
 

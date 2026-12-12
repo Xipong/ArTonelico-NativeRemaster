@@ -2,16 +2,13 @@
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
-import subprocess
-import sys
 
 import pytest
 from native_compilation_fixture import compilation
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / 'tools'))
+from native_fixture_build import NativeProgram, ROOT, SANITIZERS, run_native
+from rendering.geometry.geometry_probe import ASAN, HERE, INCLUDES, WIDESCREEN
 from ui_source_oracle import wide_features
 from aot_stage import sha
 
@@ -89,13 +86,11 @@ def test_title_packets(tmp_path):
     code += wrap('0074', [(0x2d3464, 0x2d35ac), (0x2d36f4, 0x2d379c), (0x2d3a48, 0x2d3bec)])
     source = tmp_path / 'title-aot.cpp'
     source.write_text(code + (ROOT / 'tests/rendering/geometry/widescreen_title_cpu.cpp').read_text())
-    exe = tmp_path / 'title-consumer'
     cxx = os.environ.get('CXX') or shutil.which('g++') or shutil.which('clang++')
     assert cxx, 'C++20 compiler required'
-    subprocess.run([*shlex.split(cxx), '-std=c++20', '-iquote', ROOT / 'tests/rendering/geometry', '-O1', '-g', '-Wno-attributes', '-fsanitize=address,undefined',
-                    '-fno-sanitize-recover=all', '-no-pie', '-I' + str(ROOT / 'native'),
-                    '-I' + str(include), '-I' + str(ROOT / 'upstream/runtime/engine/include'), str(source),
-                    str(ROOT / 'native/at1_widescreen.cpp'),
-                    '-o', str(exe)], check=True, timeout=120)
-    subprocess.run([str(exe), str(elf)], check=True, timeout=30,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    program = NativeProgram(
+        (source, WIDESCREEN), INCLUDES,
+        ('-iquote', HERE, '-O1', '-g', '-Wno-attributes', *SANITIZERS), compiler=cxx, compiler_env=None,
+    )
+    run_native(program.build(tmp_path / 'title-consumer', jobs=1), elf, environment=ASAN,
+               expect=('PASS: title source packets, root/child and 12 selector variants, nine ordered native captions',))

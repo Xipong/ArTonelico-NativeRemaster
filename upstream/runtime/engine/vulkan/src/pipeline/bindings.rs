@@ -177,7 +177,7 @@ pub unsafe extern "C" fn at1VkDescriptorSetLayoutGetWorkCounts(handle: At1VkDesc
     let plan = &layout.binding_plan;
     let created = plan.created.load(Ordering::Relaxed);
     *out = At1VkDescriptorWorkCounts {
-        requests: plan.requests.load(Ordering::Relaxed), reused: 0, materializations: created,
+        requests: plan.requests.load(Ordering::Relaxed), materializations: created,
         failures: plan.failed.load(Ordering::Relaxed),
         nativeUpdates: if layout.entries.is_empty() { 0 } else { created },
     };

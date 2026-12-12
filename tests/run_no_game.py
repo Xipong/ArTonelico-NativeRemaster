@@ -65,7 +65,7 @@ RUNTIME = CORE + (
     "tests/ui/test_native_settings_schema.py",
     "tests/input/test_native_input_protocol.py",
     "tests/input/test_native_input_events.py::test_live_and_recorded_controller_ticks",
-    "tests/input/test_pointer_presentation_retirement.py",
+    "tests/input/test_input_contracts.py::test_pointer_presentation_retirement",
     "tests/input/test_keymap_atomic_file.py",
     "tests/audio/test_audio_codec_boundary.py",
     "tests/audio/test_player_music_pack.py::test_authored_pack_probes_and_decodes_selected_window[checker-16]",

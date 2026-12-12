@@ -1,5 +1,3 @@
-#include "items_kernel_host.hpp"
-// ORIGINAL FIXTURE HERE
 namespace dp=ps2::at1_desktop_pointer;
 auto &co=dp::session();auto &transport=desktop_input::pointer_bridge();
 namespace ps2 {

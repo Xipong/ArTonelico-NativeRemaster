@@ -27,6 +27,7 @@ ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 
 HARNESS = r'''
 #include "at1_dialogue_pointer.hpp"
+#include "fixtures/ram_probe.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_presented_geometry.hpp"
@@ -155,8 +156,8 @@ int main(int argc,char **argv){try{
  unsigned seen=0,unrelated=0;
  constexpr auto capture=ps2::kRamSize-32;
  const auto before=ram[SLOT+63];
- ps2::defer_ram_write(SLOT+63,1,[&](std::uint8_t *out) {*out=before;++seen;});
- ps2::defer_ram_write(capture,1,[&](std::uint8_t *out) {*out=0x5a;++unrelated;});
+ ps2::publish_ram_probe(SLOT+63,1,[&](std::uint8_t *out) {*out=before;++seen;});
+ ps2::publish_ram_probe(capture,1,[&](std::uint8_t *out) {*out=0x5a;++unrelated;});
  native_draw(c,0,0);check(dialogue_fixture_render::completed(10),"transformed final draw hooks");
  check(seen==1 && unrelated==0,"dialogue draw did not observe just the live source data");
  check(ps2::ld8(capture)==0x5a && unrelated==1,"dialogue draw lost the unrelated GPU write");
@@ -539,7 +540,7 @@ bool observe(Cpu &,std::uint32_t pc){
         binary=self.out/'dialogue-contract'
         checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-pthread',
                  '-Wno-unused-label','-Wno-unused-parameter','-I'+str(PROJECT/'native'),
-                 '-I'+str(RUNTIME/'host'),'-I'+str(RUNTIME/'runtime/include'),
+                 '-I'+str(RUNTIME/'host'),'-I'+str(RUNTIME/'runtime/include'),'-I'+str(PROJECT/'tests'),
                  PROJECT/'native/at1_dialogue_pointer.cpp',harness,slices,'-o',binary])
         print(checked([binary,image]),end='')
 

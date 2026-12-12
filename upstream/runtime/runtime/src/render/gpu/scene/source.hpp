@@ -48,53 +48,22 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role=SeedRole::attach
 // the particular plane is overwritten again. Z authority follows shared Z.
 void motion_mark_written(const LOp &op) noexcept;
 
-template<class BeforeCopy=decltype([] {})>
-void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op,bool spare,BeforeCopy before_copy={}) {
+inline void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op) {
     auto &g=*op.g;
+    if (!op.picture_layout || op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
+        op.clear || op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear ||
+        owns_motion_prefix(op)) return;
+    // Never seed over an unsupported suffix or an already-drawn mover.
     const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
-    const bool clean_color=g.motion_clean_color==prefix;
-    const bool clean_z=g.depth_owner && g.depth_owner->motion_clean_z==prefix;
-    auto &audit=g.motion_prefix_audit;
-    const bool trace=LV.motion_audit && !audit.frontier;
-    const auto note=[&](const char *why) { if (trace) audit.frontier=why; };
-    if (trace) {
-        audit.previous_refusal=g.motion_refusal;
-        audit.command=op.after;
-        const auto &l=op.surface_layout;
-        audit.color_resource=l.color_resource;audit.depth_resource=l.depth_resource;
-        audit.color_format=l.color_format;audit.depth_format=l.depth_format;
-        audit.flags=unsigned(clean_color)|(unsigned(clean_z)<<1)|(unsigned(g.motion_alpha_from_mover)<<2)|
-            (unsigned(bool(g.motion))<<3)|(unsigned(spare)<<4);
-    }
-    if (op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
-        op.clear || op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear) return note("unowned-or-clear-draw");
-    if (owns_motion_prefix(op)) return note("existing-tape");
-    // An unsupported suffix must stay a refusal; never hide it or an
-    // already-drawn mover in a newly seeded raster prefix.
-    if (!clean_color || !clean_z) {
-        const char *reason=!clean_color ? "missing-clean-color-prefix" : "missing-clean-depth-prefix";
-        if (g.motion_refusal==std::string_view("no-trackable-draw") ||
-            g.motion_refusal==std::string_view("no-complete-clear")) g.motion_refusal=reason;
-        return note(reason);
-    }
-    if (!spare || !op.picture_layout || !g.color || !g.depth || !g.depth_owner->integer ||
-        g.depth_owner->motion_revision==UINT64_MAX) {
-        g.motion_refusal="ordered-prefix-unavailable";
-        return note(g.motion_refusal);
-    }
+    if (g.motion_clean_color!=prefix || g.depth_owner->motion_clean_z!=prefix ||
+        !g.color || !g.depth || !g.depth_owner->integer || g.depth_owner->motion_revision==UINT64_MAX) return;
     motion_begin_native(g,op);
-    before_copy();
     if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native feedback resource prefix");
-    note(g.motion ? "copied-before-first-owner" : g.motion_refusal);
-}
-
-bool motion_draw_identity(const auto &draw) noexcept {
-    return draw.motion_part && draw.motion_lifetime;
 }
 
 void publish_visual_scene(const LOp &op);
 
-void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work);
+void record_motion_authored(const LOp &op,const SceneWork::Effect &work,const ::at1::effect_author::Group &group);
 
 void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0);
 
@@ -531,8 +500,7 @@ void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource);
 
 SceneSavedSurface scene_saved_surface(std::uint64_t resource);
 
-// Older checkpoints and direct imports may describe independently supplied
-// planes. Grant the exact-grid proof only for the samples being restored.
+// Imported planes can differ. Grant the exact-grid proof only for the restored samples.
 bool checkpoint_has_exact_float(const SceneSurfaceValue &value);
 
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values);
@@ -554,10 +522,6 @@ void scene_close_visual_roster(std::int64_t game_ns);
 std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns);
 
 bool scene_accepts_authored(std::uint64_t generation) noexcept;
-
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
-                  SceneDepthAccess depth,const ::at1::effect_author::Group *recipe,
-                  std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident);
 
 bool scene_pending();
 bool scene_needs_encoder() noexcept;

@@ -25,6 +25,11 @@ void report(const char *name,const BattleGpuWork &work) {
         static_cast<unsigned long long>(work.attachment_copy_bytes));
 }
 
+bool uniform_depth(const Pixels &image,unsigned z) {
+    return std::ranges::all_of(image.exact,[=](auto value){return value==z;}) &&
+           std::ranges::all_of(image.depth,[=](auto value){return value==z*depth_unit;});
+}
+
 void rgb24_color() {
     initialize(PSMCT24,w,h,PSMZ16S);
     constexpr unsigned rgb=0x00125476u,prior_z=17;
@@ -75,8 +80,7 @@ void rgb24_color() {
         defer();BattleGpuWork first;
         const auto imported=observe(first);check_color(imported);
         need(first.passes==1 && first.direct_draws==1 &&
-            std::ranges::all_of(imported.exact,[](auto value){return value==prior_z;}) &&
-            std::ranges::all_of(imported.depth,[](auto value){return value==prior_z*depth_unit;}),
+            uniform_depth(imported,prior_z),
             "RGB24 import executed an unread clear recipe or changed shared Z");
         report(captured ? "captured-rgb-with-pending-depth" : sibling ?
             "rgb24-with-sibling-pending-depth" : "rgb24-with-empty-pending-depth",first);
@@ -126,8 +130,7 @@ void rgb24_color() {
             need(hw::scene_encode(encoder,~0u),"clear only Z after RGB24 import");submit(encoder);fence();
             defer();BattleGpuWork after_z;
             const auto reused=observe(after_z);check_color(reused);
-            need(std::ranges::all_of(reused.exact,[](auto value){return value==0;}) &&
-                 std::ranges::all_of(reused.depth,[](auto value){return value==0.f;}),
+            need(uniform_depth(reused,0),
                  "RGB24 reuse changed the cleared depth");
             need(!after_z.passes && !after_z.direct_draws,
                 "a depth-only clear invalidated submitted RGB24 pixels");
@@ -165,8 +168,7 @@ void rgb24_color() {
                 "a refused RGB24 pass published a reuse receipt before writing its pixels");
             encoder=at1VkBeginEncoding(g_device);materialize_shared_depth(encoder,*bank->depth_owner);
             const auto final=read_exact_planes(encoder,*bank,w,h);check_color(final,changed);
-            need(std::ranges::all_of(final.exact,[](auto value){return value==0;}) &&
-                 std::ranges::all_of(final.depth,[](auto value){return value==0.f;}),
+            need(uniform_depth(final,0),
                  "a refused RGB24 pass lost the pending empty depth recipe");
         }
     }
@@ -198,8 +200,7 @@ void latest_color() {
     }
     const auto actual=read_exact_planes(encoder,*bank,w,h);
     need(actual.color==expected.color,"latest source color must match its submitted visual image");
-    const bool untouched=std::ranges::all_of(actual.exact,[](auto value){return value==0;}) &&
-        std::ranges::all_of(actual.depth,[](auto value){return value==0.f;});
+    const bool untouched=uniform_depth(actual,0);
     report("latest-color-after-unrelated-output",work);
     std::printf("LATEST_COLOR_CONSUMERS color=1 depth=0 retained_depth_clear=%u\n",unsigned(untouched));
     need(!work.direct_draws && untouched,
@@ -324,68 +325,54 @@ void latest_color() {
 
 void lifetime() {
     initialize(PSMCT24,w,h,PSMZ16S);
-    {
-        constexpr unsigned width=w+24;
+    enum class Retirement { reset, recycle, leased };
+    struct Case { Retirement mode; unsigned width,index; };
+    for (const auto [mode,width,index]:{Case{Retirement::reset,w+24,4},
+                                       Case{Retirement::recycle,w+32,4},
+                                       Case{Retirement::leased,w+40,5}}) {
         auto bank=make_gen(width,h,width,h);
-        auto encoder=at1VkBeginEncoding(g_device);clear(encoder,*bank,poison);submit(encoder);fence();
-        auto scene=recipe(4,width,h);
+        auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,*bank,poison);
+        submit(encoder);
+        fence();
+        auto scene=recipe(index,width,h);
         const std::weak_ptr<const OwnedScene> history=scene;
         bank->defer_visual(std::move(scene));
-        const auto depth=bank->depth_owner;
-        const auto color=bank->color_storage;
+
+        // Recycling requires dropping both references before submission.
+        // Reset and lease cases observe the original physical attachments.
+        const bool recycle=mode==Retirement::recycle;
+        const auto depth=recycle ? nullptr : bank->depth_owner;
+        const auto color=recycle ? nullptr : bank->color_storage;
         LV.retired.push_back(std::move(bank));
-        hw::scene_visual_reset();
-        need(history.expired(),"a source epoch reset must release its unread depth recipe");
+        if (mode==Retirement::reset) hw::scene_visual_reset();
+        else hw::scene_submitted();
+        need(history.expired()==(mode!=Retirement::leased),
+             "only an independent live depth reader may retain its producer across retirement");
+        if (recycle) bank=make_gen(width,h,width,h);
         encoder=at1VkBeginEncoding(g_device);
-        BattleGpuWork work;
-        {output::Measure measure;materialize_shared_depth(encoder,*depth);work=measure.work;}
-        const auto actual=read(encoder,color.get(),depth->texture,width,h,depth->integer);
-        need(!work.direct_draws && std::ranges::all_of(actual.color,[](auto value){return value==poison;}) &&
-             std::ranges::all_of(actual.exact,[](auto value){return value==0;}) &&
-             std::ranges::all_of(actual.depth,[](auto value){return value==0.f;}),
-             "reset must not reconstruct the preceding source epoch into retained physical planes");
-    }
-    {
-        constexpr unsigned width=w+32;
-        auto bank=make_gen(width,h,width,h);
-        auto encoder=at1VkBeginEncoding(g_device);clear(encoder,*bank,poison);submit(encoder);fence();
-        auto scene=recipe(4,width,h);
-        const std::weak_ptr<const OwnedScene> history=scene;
-        bank->defer_visual(std::move(scene));
-        LV.retired.push_back(std::move(bank));
-        hw::scene_submitted();
-        need(history.expired(),"unobserved recycled depth must not retain an author recipe outside its backing budget");
-        auto reused=make_gen(width,h,width,h);
-        encoder=at1VkBeginEncoding(g_device);
-        BattleGpuWork work;
-        {output::Measure measure;materialize_shared_depth(encoder,*reused->depth_owner);work=measure.work;}
-        const auto actual=read_exact_planes(encoder,*reused,width,h);
-        need(!work.direct_draws && std::ranges::all_of(actual.exact,[](auto value){return value==0;}) &&
-             std::ranges::all_of(actual.depth,[](auto value){return value==0.f;}),
-             "recycled backing must not inherit the retired generation's pending depth value");
-    }
-    {
-        constexpr unsigned width=w+40;
-        auto bank=make_gen(width,h,width,h);
-        auto encoder=at1VkBeginEncoding(g_device);clear(encoder,*bank,poison);submit(encoder);fence();
-        auto scene=recipe(5,width,h);
-        const std::weak_ptr<const OwnedScene> history=scene;
-        bank->defer_visual(std::move(scene));
-        const auto depth=bank->depth_owner;
-        const auto color=bank->color_storage;
-        LV.retired.push_back(std::move(bank));
-        hw::scene_submitted();
-        need(!history.expired(),"an independent depth lease must retain its producer after color retirement");
-        encoder=at1VkBeginEncoding(g_device);
-        materialize_shared_depth(encoder,*depth);
-        depth->ensure_integer(encoder,width,h,depth->texture);
-        const auto actual=read(encoder,color.get(),depth->texture,width,h,depth->integer);
-        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<width;++x) {
-            const auto at=y*width+x,z=raw(5,x,y,width,h);
-            need(actual.color[at]==poison && actual.exact[at]==z && actual.depth[at]==z*depth_unit,
-                 "a live depth lease lost its producer or repainted a retired source color");
+        if (mode==Retirement::leased) {
+            materialize_shared_depth(encoder,*depth);
+            depth->ensure_integer(encoder,width,h,depth->texture);
+            const auto actual=read(encoder,color.get(),depth->texture,width,h,depth->integer);
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<width;++x) {
+                const auto at=y*width+x,z=raw(index,x,y,width,h);
+                need(actual.color[at]==poison && actual.exact[at]==z && actual.depth[at]==z*depth_unit,
+                     "a live depth lease lost its producer or repainted a retired source color");
+            }
+            need(history.expired(),"the consumed independent depth recipe must release its source operands");
+            continue;
         }
-        need(history.expired(),"the consumed independent depth recipe must release its source operands");
+        {
+            output::Measure measure;
+            materialize_shared_depth(encoder,recycle ? *bank->depth_owner : *depth);
+            need(!measure.work.direct_draws,"retirement replayed an unread depth recipe");
+        }
+        const auto actual=recycle ? read_exact_planes(encoder,*bank,width,h)
+                                  : read(encoder,color.get(),depth->texture,width,h,depth->integer);
+        need(uniform_depth(actual,0),"reset or recycled backing inherited the previous depth value");
+        if (!recycle) need(std::ranges::all_of(actual.color,[](auto value){return value==poison;}),
+                           "reset repainted the preceding source epoch");
     }
     std::puts("PASS source depth lifetime: reset, unobserved backing reuse and independent live readers own exactly their recipes");
 }
@@ -416,26 +403,30 @@ void demand() {
         copy_to_buffer(encoder,texture,buffer.get(),{w,h,1},{slot*pixels*4,w*4,h},
             depth ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_Undefined);
     };
-    for(unsigned i=0;i<count;++i) observe(i,banks[i]->color);
-    banks[0]->depth_owner->ensure_integer(encoder,w,h,banks[0]->depth);
-    observe(count,banks[0]->depth_owner->integer);observe(count+1,banks[0]->depth,true);
-    submit(encoder);
     std::array<std::array<unsigned,pixels>,count+2> result{};
-    need(buffer.read(sizeof result,result.data(),last_submission),"read independent source colors and latest shared depth");
-    unsigned untouched=0;
-    for(unsigned i=0;i<count;++i) {
-        const bool still_poison=std::ranges::all_of(result[i],[](unsigned value){return value==poison;});
-        if(i+1<count && still_poison)++untouched;
-        if(i+1<count)need(still_poison,"unconsumed source color performed physical raster work");
-        if(!still_poison || i+1==count)
-            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
-                need(result[i][y*w+x]==rgba(i,x,y),"source color differs from its authored rectangle and clear");
-    }
-    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
-        const auto z=raw(count-1,x,y),at=y*w+x;
-        need(result[count][at]==z && result[count+1][at]==std::bit_cast<unsigned>(z*depth_unit),
-             "latest shared integer and floating depth disagree with the independent oracle");
-    }
+    // Only the first consumer exports the integer attachment. On replay
+    // read it as-is, so a stale write cannot be masked by a second export.
+    const auto check_consumers=[&](unsigned first_visible) {
+        for(unsigned i=0;i<count;++i) observe(i,banks[i]->color);
+        if(first_visible) banks[0]->depth_owner->ensure_integer(encoder,w,h,banks[0]->depth);
+        observe(count,banks[0]->depth_owner->integer);
+        observe(count+1,banks[0]->depth,true);
+        submit(encoder);
+        need(buffer.read(sizeof result,result.data(),last_submission),"read source colors and shared depth");
+        unsigned untouched=0;
+        for(unsigned i=0;i<first_visible;++i)
+            untouched+=std::ranges::all_of(result[i],[](unsigned value){return value==poison;});
+        need(untouched==first_visible,"unconsumed source color performed physical raster work");
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            const auto z=raw(count-1,x,y),at=y*w+x;
+            for(unsigned i=first_visible;i<count;++i)
+                need(result[i][at]==rgba(i,x,y),"source color differs from its authored rectangle and clear");
+            need(result[count][at]==z && result[count+1][at]==std::bit_cast<unsigned>(z*depth_unit),
+                 "latest shared integer and floating depth disagree with the independent oracle");
+        }
+        return untouched;
+    };
+    const auto untouched=check_consumers(count-1);
     need(last.direct_draws==1,"one shared-depth consumer rasterized more than its latest producer");
     report("latest-depth",last);
     std::printf("SOURCE_DEPTH_CONSUMERS authored=%u demanded=1 unused_colors=%u\n",count,untouched);
@@ -449,17 +440,7 @@ void demand() {
         for(unsigned i=0;i+1<count;++i)materialize_visual_surface(encoder,*banks[i],true);
         colors=measure.work;
     }
-    for(unsigned i=0;i<count;++i) observe(i,banks[i]->color);
-    observe(count,banks[0]->depth_owner->integer);observe(count+1,banks[0]->depth,true);
-    submit(encoder);
-    need(buffer.read(sizeof result,result.data(),last_submission),"read old source colors without changing newer depth");
-    for(unsigned i=0;i<count;++i)for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
-        need(result[i][y*w+x]==rgba(i,x,y),"late source consumer lost its original color");
-    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
-        const auto z=raw(count-1,x,y),at=y*w+x;
-        need(result[count][at]==z && result[count+1][at]==std::bit_cast<unsigned>(z*depth_unit),
-             "late old color replay overwrote the latest shared depth");
-    }
+    check_consumers(0);
     need(last.direct_draws+colors.direct_draws==count,"all genuine color consumers must execute exactly their own draws");
     report("all-late-colors",colors);
 

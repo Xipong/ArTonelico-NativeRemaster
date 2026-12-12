@@ -19,7 +19,7 @@ template<Author SourceAuthor> Submission stage(const Cpu &cpu) {
     if (guest<0 || kernel::in_handler()) return {};
     const auto frame=frame_count();
     const auto stamp=renderer::authored_scene::source_stamp(frame);
-    if (!stamp.scene || !stamp.layout || renderer::queue::role()!=renderer::queue::Role::Emulation || !renderer::queue::active()) return {};
+    if (!stamp.scene || !stamp.layout || !renderer::queue::producing()) return {};
     // Logical projection chart supplied by this authenticated retail camera
     // call family. The painter applies the destination's real aperture and
     // raster dimensions independently. Never infer them from GS VRAM.

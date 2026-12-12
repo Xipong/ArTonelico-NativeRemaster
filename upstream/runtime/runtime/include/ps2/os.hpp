@@ -75,7 +75,7 @@ bool path_without_links(const std::filesystem::path &target);
 
 // Holds a lock file for as long as this object lives (in practice: the whole run), so that two runs of the program never use the
 // same memory card at the same time; each would write its own card over the other's saves. On Windows the file is opened with no
-// sharing; elsewhere it is an flock(). A Windows no-links lock is removed on normal release; a crash can leave its unlocked file.
+// sharing; elsewhere it is an flock(). Windows requests deletion on close once the lock path is verified.
 class FileLock {
 public:
     FileLock() = default;
@@ -89,9 +89,6 @@ public:
 
 private:
     std::intptr_t handle_ = -1;
-#ifdef _WIN32
-    bool remove_on_release_ = false;
-#endif
 };
 
 // Replaces the file `target` (a UTF-8 path) with `size` bytes from `data` so that the file is always whole, the old one or the

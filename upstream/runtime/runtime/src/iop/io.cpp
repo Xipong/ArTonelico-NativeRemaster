@@ -30,8 +30,7 @@ std::map<int, File> g_files;
 
 // The drivers that games' modules add with AddDrv (ioman 1.4, the iomanX layout: an iop_device_t with the name at +0 and the ops table
 // at +16, whose first two entries are init and deinit; 16 places, ps2sdk iomanX.c, AFL-2.0). Only AddDrv and DelDrv use it so far:
-// file calls on such a device are not passed to the driver yet (open says so). Not in save states, whose layout stays: after a state is
-// loaded, a DelDrv of a driver added before it fails, as it did before this table.
+// driver registrations and their guest addresses share the lifetime of IOP RAM.
 struct Device {
     std::string name;
     std::uint32_t address;
@@ -148,11 +147,6 @@ void reset() {
 
 }
 
-namespace ps2::iop {
-// libs.cpp: a guest size that reaches past the end of memory is said (rate-limited), and a fill stays inside the IOP's memory.
-void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
-}
-
 namespace ps2::iop::kernel {
 
 namespace {
@@ -222,10 +216,7 @@ void install_io() {
 
 }
 
-// The return stubs of AddDrv and DelDrv. The boot hands out the kernel area's stubs one after the other, and a saved state keeps
-// their addresses and the words in them in its memory image, so a stub that comes before the others moves all of them: a state
-// saved before these two existed then loaded with the RPC loop's stubs at other addresses and the IOP's sound and disc calls
-// never finished. These come last (after install_sif), so every older address stays where it was.
+// Install driver return addresses once during IOP boot.
 void install_io_stubs() {
     g_added_back = hle_stub([](Cpu &c) {
         std::uint32_t device = 0;
@@ -253,6 +244,13 @@ namespace ps2::iop::io {
 
 void state(ps2::state::Stream &s) {
     s.tag("files");
+    const auto count = s.count(g_devices.size(), kMaxDevices);
+    std::vector<Device> devices;
+    if (s.loading()) devices.resize(count);
+    for (auto &device : s.loading() ? devices : g_devices) {
+        s.str(device.name, 256);
+        s.pod(device.address);
+    }
     s.keyed_map(g_files, [&s](int fd, File &f) {
         if (fd < kFirstFile || fd >= kFileLimit) throw std::runtime_error("invalid file descriptor");
         s.str(f.name, max_path);
@@ -267,6 +265,7 @@ void state(ps2::state::Stream &s) {
             f.source = std::move(source);
         }
     }, kFileLimit - kFirstFile);
+    if (s.loading()) g_devices.swap(devices);
 }
 
 }

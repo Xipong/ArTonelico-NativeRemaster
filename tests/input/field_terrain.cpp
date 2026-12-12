@@ -109,7 +109,7 @@ void queries() {
 
 int main(int argc, char** argv) {
     check(argc == 3, "expected oracle and retail ELF");
-    ee_fixture::load_retail_payload(argv[2], g_ram, 9974324);
+    ee_fixture::load_retail_payload(argv[2], g_ram);
     const std::string_view probe = argv[1];
     if (probe == "decoder") footprint::run();
     else if (probe == "queries") terrain::queries();

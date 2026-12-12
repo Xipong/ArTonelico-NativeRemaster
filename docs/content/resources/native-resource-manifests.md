@@ -17,14 +17,14 @@ python tools/build_native_resources.py --elf /input/boot.elf --rpk /input/RPK.BI
 
 ## Отредактировать и перепривязать
 
-1. Сохраните baseline `fonts.at1res` и его полную индексированную квитанцию. Если есть только штатный blob без такой квитанции, восстановите её из точного default и соответствующего ELF (RPK не нужен):
+1. Сохраните исходный `fonts.at1res`. Для штатного пакета индекс TIM2 уже есть в профиле. Укажите соответствующий ELF при замене (RPK не нужен):
 
    ```sh
    python tools/edit_native_resources.py --blob fonts.at1res --profile config/native-resource-profile.json \
-     --recover-default-elf boot.elf --output recovered-baseline
+     --default-elf boot.elf --replace 0=changed.tm2 --output edited-package
    ```
 
-   Используйте `recovered-baseline/recovered-baseline.json` как **вход редактирования**, не как выбранную конфигурацию сборки. Для произвольного изменённого blob восстановление недоступно.
+   Для собственного пакета вместо `--default-elf` укажите полную индексированную квитанцию от его производителя.
 2. Узнайте ordinal по квитанции. Подготовьте подходящий TIM2 или [отредактируйте индексы и RGB палитры в PNG](../textures/indexed-tim2-editing.md), затем задайте замену явно:
 
    ```sh

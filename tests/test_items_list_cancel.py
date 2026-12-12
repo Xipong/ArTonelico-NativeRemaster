@@ -1,12 +1,12 @@
 """Source draw/ACK -> original list selector, active-state update and Items exit branch."""
 from pathlib import Path
-from items_kernel_sources import desktop_items_source, desktop_list_bodies, run_items_kernel
+from items_kernel_sources import desktop_items_source, desktop_list_bodies
 import os, hashlib
 import items_list_sources as src
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def test_items_list_cancel(raw_aot):
+def test_items_list_cancel(raw_aot, desktop_kernel):
  elf=Path(os.environ['AT1_ELF'])
  raw=raw_aot
  bodies=desktop_list_bodies(elf, raw, cancel=True)
@@ -25,13 +25,13 @@ def test_items_list_cancel(raw_aot):
  endpoints=endpoints.replace('if(e!=73&&e!=76)', 'if(e==114){c.pc=c.r[31].w[0];return;}if(e!=73&&e!=76)')
  endpoints+='namespace ps2 {void breakpoint(Cpu&,unsigned){throw std::runtime_error("unexpected breakpoint");}}\n'
  endpoints+='\nvoid unit_0086(Cpu&c,unsigned e,unsigned d){check(e==319,"list input wrapper");items_list_input(c,0,d);}\nvoid unit_0071(Cpu&c,unsigned e,unsigned){check(e==54||e==236,"category/preview animation boundary");c.pc=c.r[31].w[0];}\n'
- f=(ROOT/'tests/items_desktop_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')
- support=f[1].split('int main(')[0]
+ f=(ROOT/'tests/items_desktop_fixture.cpp').read_text()
+ support=f.split('int main(')[0]
  support+='''
 unsigned consume(){g_cpu={};g_cpu.budget=100000;g_cpu.r[4].w[0]=R;g_cpu.r[29].w[0]=R-48;g_cpu.r[31].w[0]=0x13ccf8;items_tick(g_cpu,0,0);check(g_cpu.pc==0x13ccf8,"tick return");return ld32(R+29428);}
 void request(){auto p=transport.click(tick,20000,20000,true);check(p.buttons==0,"cancel global buttons");run_mapping();}
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int mode:{3,4})for(int scroll:{0,4}){birth_items(mode,scroll);present_items();auto before=dispatch_count;const auto selected=ld16(G+1088);request();check(before==dispatch_count&&selected==ld16(G+1088),"cancel moved focus");check(consume()==2&&!(ld16(G+1094)&0x100),"original cancel and widget deactivation");
  g_cpu.r[17].w[0]=R;g_cpu.r[29].w[0]=R-96;st32(R-64,0x13cd18);exit_branch(g_cpu,0,0);check(g_cpu.r[2].w[0]==1&&g_cpu.pc==0x13cd18,"original Items phase exit");check(!ld32(0xadea30),"global pad mutation");}
@@ -44,4 +44,4 @@ int main(int argc,char**argv){try{
  std::cout<<"Items populated and empty selector cancel/exit PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- run_items_kernel(desktop_items_source(f[0], support, bodies, endpoints=endpoints), elf)
+ desktop_kernel(desktop_items_source(support, bodies, endpoints=endpoints), elf)

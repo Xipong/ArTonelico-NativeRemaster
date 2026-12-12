@@ -8,6 +8,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include "ps2/vu_ops.hpp"
+#include "vu0_arithmetic.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -256,10 +257,27 @@ void control() {
 }
 }
 
+static void arithmetic() {
+    for (const auto &c : tc::cases()) {
+        check(c.pairs.size() <= sizeof g_vu0_code / 8, "program too large");
+        std::memset(g_vu0_code, 0, sizeof g_vu0_code);
+        for (unsigned i = 0; i < c.pairs.size(); ++i)
+            std::memcpy(g_vu0_code + 8 * i, c.pairs[i].data(), 8);
+        vu::code_changed();
+        std::memset(g_vu0_mem, 0, sizeof g_vu0_mem);
+        auto &r = vu::regs();
+        tc::init(r, c.vi1);
+        vu::run(0);
+        check(r.vi[c.check] == c.want && (c.mac == tc::kAny || r.mac == c.mac) &&
+              (c.status == tc::kAny || r.status == c.status), c.name);
+    }
+}
+
 int main(int argc, char **argv) {
     try {
         check(argc == 2, "scenario required"); const std::string_view scenario = argv[1];
-        if (scenario == "q") q_results();
+        if (scenario == "arithmetic") arithmetic();
+        else if (scenario == "q") q_results();
         else if (scenario == "branch") branches();
         else if (scenario == "replacement") replacement();
         else if (scenario == "unpack") unpack_results();

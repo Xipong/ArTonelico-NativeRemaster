@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(ps2-native-recomp CXX)
 
 # Only clang builds the project (Clang, AppleClang, llvm-mingw): the vector units use clang builtins such as
-# __builtin_elementwise_min and __builtin_reduce_or (ps2/vu_ops.hpp) that GCC and MSVC lack. Stop here with a clear message
+# __builtin_elementwise_min and __builtin_reduce_or (ps2/vu.hpp) that GCC and MSVC lack. Stop here with a clear message
 # instead of hundreds of compile errors later. The source-build driver selects clang++.
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "ps2-native-recomp needs clang++ (Clang, AppleClang, llvm-mingw), but the C++ compiler "
@@ -30,14 +30,9 @@ add_executable(eerecomp
     recomp/r5900.cpp
     recomp/elf.cpp
     recomp/analysis.cpp
-    recomp/codegen.cpp
-    recomp/eerecomp_gen.cpp)
+    recomp/codegen.cpp)
 target_include_directories(eerecomp PRIVATE runtime/include)
 target_compile_options(eerecomp PRIVATE -Wall -Wextra)
-
-add_executable(vurecomp recomp/vurecomp.cpp recomp/vurecomp_gen.cpp)
-target_include_directories(vurecomp PRIVATE runtime/include)
-target_compile_options(vurecomp PRIVATE -Wall -Wextra)
 
 if(PS2_TRANSLATOR_ONLY)
     return()
@@ -230,8 +225,7 @@ add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
 target_include_directories(ps2drawsetuptest PRIVATE runtime/include runtime/src)
 
 # invalid native data mounts, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
-at1_runtime_test(ps2discinputtest tests/disc_input.cpp recomp/elf.cpp)
-target_include_directories(ps2discinputtest PRIVATE recomp)
+at1_runtime_test(ps2discinputtest tests/disc_input.cpp)
 # bad guest pointers and sizes at the IOP's libraries and the SIF cut or refused, no game needed: ninja ps2iopboundstest
 at1_runtime_test(ps2iopboundstest tests/iop_bounds.cpp)
 # the IOP interpreter's decode table against the interpreter before it, and code that changes under it (no game needed): ninja ps2iopdecodetest

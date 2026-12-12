@@ -1,5 +1,6 @@
 // Focused boundary smoke: production HLE/job bodies; controlled disc, scheduler,
 // SIF completion and write8 routing. No interpreter, real MMIO, game or benchmark.
+#include "../fixtures/ram_probe.hpp"
 #include "iop/io.hpp"
 #include "iop/kernel.hpp"
 #include "iop/read_publication.hpp"
@@ -241,6 +242,23 @@ void disc_clock_reply() {
     rtc=0;
 }
 
+void stream_checkpoint() {
+    clear();k::install_cdvdfsv();
+    const auto command=[](unsigned op,unsigned sectors=0,unsigned banks=0) {
+        const unsigned args[]{sectors,banks,0,op};
+        std::memcpy(ps2::g_ram+0x100,args,sizeof args);
+        check(servers.at(0x80000595u)(9,0x100,sizeof args,0x200,4),"stream command");
+        return ps2::load<std::uint32_t>(ps2::g_ram+0x200);
+    };
+    command(5,128,4);command(1,42);
+    const auto bytes=saved(true);
+    command(5,64,2);
+    check(command(6)==32,"changed stream buffer");
+    ps2::state::Reader restore(bytes.data(),bytes.size());
+    k::cdvdfsv_state(restore);restore.require_end();
+    check(command(6)==96,"restored stream capacity and banks");
+}
+
 void file_search_observation() {
     clear();k::install_cdvdfsv();
     constexpr auto mask=ps2::kRamSize-1;
@@ -249,7 +267,7 @@ void file_search_observation() {
     constexpr unsigned start=(args+0x24)&mask,tail=(start+sizeof path)&mask;
     for(unsigned i=0;i<sizeof path;++i)ps2::g_ram[(start+i)&mask]=path[i];
     bool joined=false;
-    ps2::defer_ram_write(tail,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
+    ps2::publish_ram_probe(tail,1,[&](std::uint8_t *dst){*dst=123;joined=true;});
     check(servers.at(0x80000597u)(0,args,0x12cu,result,4),"wrapped path RPC resolves");
     const auto word=[](unsigned at) {
         unsigned value;
@@ -605,7 +623,7 @@ void named_movie_io() {
     bind(1);
     const auto stale=issue(101,1,dst,request);
     movie::discard(slot);
-    check(movie::busy(),"canceled IOP completion retains v61 identity");
+    check(movie::busy(),"canceled IOP completion retains its identity");
     bind(1);
     check(issue(101,1,dst,request)!=stale,"reused slot and descriptor get a distinct command");
     state::Writer canceled;movie::state(canceled);
@@ -638,7 +656,7 @@ void named_movie_io() {
 int main(int argc, char **argv) {
     try {
         fixture::boundaries(); fixture::ioman(); fixture::asynchronous(false); fixture::asynchronous(true);
-        fixture::disc_clock_reply(); fixture::file_search_observation();
+        fixture::disc_clock_reply(); fixture::stream_checkpoint(); fixture::file_search_observation();
         fixture::ee_cache_publication();
         fixture::overlapping_jobs();
         fixture::host_overlap(argc>1 && std::string_view(argv[1])=="remount",argc>2?argv[2]:"cdvd");

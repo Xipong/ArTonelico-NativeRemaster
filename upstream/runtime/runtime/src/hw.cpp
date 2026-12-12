@@ -135,7 +135,7 @@ void reset() {
 void vblank_start() {
     intc_raise(2);
     graphics_sync::vblank();
-    renderer::vblank(true);
+    renderer::vblank();
     schedule(kEventVblankEnd, now() + hblank_cycles() * 22u, [] { intc_raise(3); });
 }
 

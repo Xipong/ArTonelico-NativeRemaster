@@ -14,7 +14,7 @@
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kProfileBoundary, kWorldEpoch, kTypeCount };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kProfileBoundary, kWorldEpoch, kTypeCount };
 
 enum class Role { Emulation, Render };
 
@@ -271,8 +271,7 @@ private:
 Ring &render();
 Role &role();
 bool active();
-void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen);
-void notify(std::atomic<std::uint32_t> &value);
+inline bool producing() { return active() && role()==Role::Emulation; }
 
 }
 

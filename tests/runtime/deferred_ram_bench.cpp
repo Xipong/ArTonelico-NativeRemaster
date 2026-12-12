@@ -52,8 +52,8 @@ double nanoseconds() {
 
 int main(int argc,char **argv) {
     if(argc!=2) {
-        std::fprintf(stderr,"usage: %s empty|outside|between|same-page|callback|"
-            "callback-gap|two-gaps|two-callback-gaps|tile-republish|dual-republish|tile-overwrite|tile-hit|bank-hit\n",argv[0]);
+        std::fprintf(stderr,"usage: %s empty|outside|between|same-page|"
+            "two-gaps|tile-republish|dual-republish|tile-overwrite|tile-hit|bank-hit\n",argv[0]);
         return 1;
     }
     const std::string_view mode=argv[1];
@@ -98,19 +98,10 @@ int main(int argc,char **argv) {
         publish_device_ram(first+512,128,pixels);
         origin=(first&~4095u)+1024;
         mask=0xc0;
-    } else if(mode=="callback-gap" || mode=="two-gaps" || mode=="two-callback-gaps") {
-        // Separate small pending writes with independently CPU-owned spans.
-        // Alternation prevents a single last-gap cache from flattering the test.
-        const unsigned count=mode=="callback-gap" ? 2:4;
-        for(unsigned k=0;k<count;++k) {
-            const auto at=first+k*0x30000;
-            if(mode=="two-gaps")publish_device_ram(at,128,pixels);
-            else defer_ram_write(at,128,[](auto *){std::abort();});
-        }
+    } else if(mode=="two-gaps") {
+        for(unsigned k=0;k<4;++k)publish_device_ram(first+k*0x30000,128,pixels);
         origin=first+4096;
-        if(count==4)alternate=origin+0x30000;
-    } else if(mode=="callback") {
-        defer_ram_write(first,b::rgb_bytes,[](auto *) {std::abort();});
+        alternate=origin+0x30000;
     } else if(mode=="outside" || mode=="between") {
         publish_device_ram(first,b::rgb_bytes,pixels);
         if(mode=="between") {

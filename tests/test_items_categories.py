@@ -9,8 +9,7 @@ def source_parts():
  bodies=old.original_list_bodies(Path(os.environ['AT1_ELF']), Path(os.environ['AT1_SYSTEM_MENU_GENERATED']))
  src={n:(raw/f'unit_{n}.cpp').read_text() for n in ('0006','0007','000F','0071')}
  assert hashlib.sha256(src['000F'].encode()).hexdigest()=='6edc870493707d333cb6143b134bea1d11e897c286b476794983327f43e1a60b'
- prefix=(ROOT/'tests/items_pointer_fixture.cpp').read_text().split('int main(')[0]
- prefix=prefix.replace('#include "at1_items_pointer.hpp"','#include "at1_items_pointer.hpp"\n#include "at1_items_categories.hpp"')
+ prefix='#include "input/items_list_state.hpp"\n#include "at1_items_categories.hpp"\n'
  prefix+='\nnamespace cats=ps2::at1_items_categories;cats::Bridge tabs(rp::retail_sha256);cats::Snapshot captured;\n'
  endpoints=(ROOT/'tests/items_source_endpoints.hpp').read_text()
  endpoints=endpoints.replace('void unit_0006(Cpu &c,unsigned e,unsigned d) {', 'void category_pixels(Cpu&,unsigned,unsigned);\nvoid unit_0006(Cpu &c,unsigned e,unsigned d) {if(e==77){category_pixels(c,0,d);return;}')
@@ -45,7 +44,7 @@ def test_items_categories(raw_aot):
  elf=Path(os.environ['AT1_ELF'])
  end='''
 int main(int argc,char**argv){try{
- std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
+ ee_fixture::load_retail_payload(argv[1],g_ram);
  for(unsigned render_mode:{0u,1u})for(unsigned selected=0;selected<8;++selected){
   fixture();const auto C=R+1524,V=C+1048,S=C+4;
   st32(R+29432,selected);st16(C+1032,selected);st16(S+1024,1);st16(S+1026,8);st16(S+1030,0);st16(S+1036,0x2100);
@@ -59,4 +58,4 @@ int main(int argc,char**argv){try{
  std::cout<<"category actual render frames+8 tabs PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- run_items_kernel(prefix+endpoints+bodies+end, elf, optimization='-O1', owners=(ROOT/'native/at1_items_categories.cpp', ROOT/'native/at1_items_pointer.cpp'))
+ run_items_kernel('#include "fixtures/ee_slice.hpp"\n'+prefix+endpoints+bodies+end, elf, optimization='-O1', owners=(ROOT/'native/at1_items_categories.cpp', ROOT/'native/at1_items_pointer.cpp'))

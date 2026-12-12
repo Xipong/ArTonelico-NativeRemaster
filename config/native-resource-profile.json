@@ -44,7 +44,7 @@
     "minimum_allocation": 13794410
   },
   "default_package": {
-    "format": "at1-native-font-resources-v1",
+    "format": "at1-native-resources-v1",
     "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
     "pack_sha256": "7f3c4a8d316ee10c0524a220a26594274c54286eb8ae95bf1b37f67d77630017",
     "blob_sha256": "b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071",
@@ -55,7 +55,162 @@
     "root_sector": 633430,
     "root_size": 43008,
     "root_table_offset": 3076888,
-    "inner_elf_offset": 3143968
+    "inner_elf_offset": 3143968,
+    "assets": [
+      {
+        "ordinal": 0,
+        "source_ordinal": 0,
+        "asset_id": "at1:ded78611446b0e9abde03500aad8af9f080f8155f66170fc8085fbf467957d07",
+        "original": "res/TIM/font/A6_FONT.tm2.lzr",
+        "logical": "res/TIM/font/A6_FONT.tm2",
+        "sector": 0,
+        "compressed_size": 5491,
+        "decoded_size": 16512,
+        "payload_offset": 2144,
+        "compressed_sha256": "bb0607845b05b7caddacc6cd9eb50ddb2fed53e1eb8e5d14481303271026cf6d",
+        "sha256": "a103e431e9edafbe4d2ad24fc0307892884befa3a03ccab5ea8d92ad975b5bb3",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      },
+      {
+        "ordinal": 1,
+        "source_ordinal": 1,
+        "asset_id": "at1:17ae83918552537d9b8a87748ab3333e1a430f6ae650d3185346924ad6110b24",
+        "original": "res/TIM/font/AT_FONT.tm2.lzr",
+        "logical": "res/TIM/font/AT_FONT.tm2",
+        "sector": 3,
+        "compressed_size": 3197,
+        "decoded_size": 8320,
+        "payload_offset": 18656,
+        "compressed_sha256": "14e775ef0e2f5ceb58b8d1b595b3ab581a71a4067be1de0046ad643b7d299883",
+        "sha256": "aba9bbcebb0eccaf65df71abe3b65ab5e6f25e5d9cb5bad13d023c83869270d6",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      },
+      {
+        "ordinal": 2,
+        "source_ordinal": 2,
+        "asset_id": "at1:7e6042f6ddfb283360fcc64443686049f3de302cf34d4a8bed55730bcb942803",
+        "original": "res/TIM/font/AT_FONT2.tm2.lzr",
+        "logical": "res/TIM/font/AT_FONT2.tm2",
+        "sector": 5,
+        "compressed_size": 2178,
+        "decoded_size": 8320,
+        "payload_offset": 26976,
+        "compressed_sha256": "f30ec84a989317773fb1c51d92c77a81ecdb71bebcbe71d34ca97ff3b56f448e",
+        "sha256": "f4e42b2f21004afdd98ae2eb2bf578709e81ed976ca77854926ba36397581314",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      },
+      {
+        "ordinal": 3,
+        "source_ordinal": 3,
+        "asset_id": "at1:64c88f337bcfe295e50511deb2f432e0ab58073fad690f6176e52db45715b31d",
+        "original": "res/TIM/font/AT_FONT3.tm2.lzr",
+        "logical": "res/TIM/font/AT_FONT3.tm2",
+        "sector": 7,
+        "compressed_size": 2909,
+        "decoded_size": 16576,
+        "payload_offset": 35296,
+        "compressed_sha256": "942f684457cd0dda09f548379b968fb4748ac81ea11c1ebc0b9b796f53d26793",
+        "sha256": "c0ced4fc0bd9938cb1317ff4c405e45725096c626c5031832d1ecbb6baadc85a",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      },
+      {
+        "ordinal": 4,
+        "source_ordinal": 4,
+        "asset_id": "at1:3488a65380fb4dfb39613379eee13f19ae5ffb29dfe77501791b82a40cbfe8c4",
+        "original": "res/TIM/font/AT_FONT4.tm2.lzr",
+        "logical": "res/TIM/font/AT_FONT4.tm2",
+        "sector": 9,
+        "compressed_size": 4025,
+        "decoded_size": 16512,
+        "payload_offset": 51872,
+        "compressed_sha256": "40f77ddae606911da35993f5e0ff317292fbd224fe8c613f3e4c19a0710b84a1",
+        "sha256": "fee05948829f7a9addd304b850363e2b80a5320a3a6c2bbcaa9beb24e898bbef",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      },
+      {
+        "ordinal": 5,
+        "source_ordinal": 5,
+        "asset_id": "at1:c22113da029230e07a4c956383eec03d20d50eeae615b3c0433a9f1e0bd84439",
+        "original": "res/TIM/font/AT_FONT5.tm2.lzr",
+        "logical": "res/TIM/font/AT_FONT5.tm2",
+        "sector": 11,
+        "compressed_size": 1505,
+        "decoded_size": 8320,
+        "payload_offset": 68384,
+        "compressed_sha256": "f05232bfdfb3f216f983e0f2880b08655f39ce25e43295aa161fabf95495a8fb",
+        "sha256": "f6532fe5b9f75e0c77ac58c5bfb1e70bdcb75e888b478a4248d0927054e384f3",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      },
+      {
+        "ordinal": 6,
+        "source_ordinal": 6,
+        "asset_id": "at1:f29cb843eb87128ec5d5be3219039bba5457fd83f7b52fdbcd5be39fe8d7d94e",
+        "original": "res/TIM/font/FO_HGGBP.tm2.lzr",
+        "logical": "res/TIM/font/FO_HGGBP.tm2",
+        "sector": 12,
+        "compressed_size": 6028,
+        "decoded_size": 16512,
+        "payload_offset": 76704,
+        "compressed_sha256": "b64ab59b13101a42f80c1db7caaa842bface757aad874194a3860ff696b759ed",
+        "sha256": "585ea822206e9362010be3319b9424c6045fe8930f6c31e1bae426c29bb67fa1",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      },
+      {
+        "ordinal": 7,
+        "source_ordinal": 7,
+        "asset_id": "at1:b12ec32b356c604005aa1acd273ee7a0dcacdb3ace2471d8c7a3848c3bd8e2ca",
+        "original": "res/TIM/font/HYM_L.tm2.lzr",
+        "logical": "res/TIM/font/HYM_L.tm2",
+        "sector": 15,
+        "compressed_size": 4230,
+        "decoded_size": 32896,
+        "payload_offset": 93216,
+        "compressed_sha256": "f6ee17546c5a9112f4af9c82ac0cadfc6d1257ffada4aabade111e7a4b064dc7",
+        "sha256": "37bac337c160f4bce934ffe8bb3eb3c1cc02c3fa6ccb3a586cf7a2ad1084076d",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      },
+      {
+        "ordinal": 8,
+        "source_ordinal": 8,
+        "asset_id": "at1:b606e0518721492f02a8ba1f90835103254b3ae492cfcbd77ef3fdcaaba407c5",
+        "original": "res/TIM/font/HYM_U.tm2.lzr",
+        "logical": "res/TIM/font/HYM_U.tm2",
+        "sector": 18,
+        "compressed_size": 5435,
+        "decoded_size": 32896,
+        "payload_offset": 126112,
+        "compressed_sha256": "74dc823eeec35de483a3edbf527d3c6ac7c43ad499166e22f08009042193780b",
+        "sha256": "ae0b5916edc8822f35ff4dd5d868c24b869ac4c6ae66edcee15183bcee23a734",
+        "gpu": {
+          "status": "unresolved",
+          "keys": []
+        }
+      }
+    ]
   },
   "evidence": [
     "Original v16.4-dev5 build_native_resources.py exact ELF/FP/blob bindings",

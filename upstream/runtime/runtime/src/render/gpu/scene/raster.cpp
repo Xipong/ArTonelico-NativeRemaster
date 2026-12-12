@@ -632,10 +632,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
 }
 
 At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDescriptorSetLayoutEntry> entries) {
-    At1VkDescriptorSetLayoutDescriptor d = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
-    d.entryCount = entries.size();
-    d.entries = entries.begin();
-    return at1VkDeviceCreateDescriptorSetLayout(c.device, &d);
+    return descriptors::layout(c.device,entries);
 }
 
 At1VkDescriptorSet make_group(At1VkDevice device,At1VkDescriptorSetLayout layout,
@@ -661,19 +658,17 @@ bool prepare_field_inputs(FixedRasterInputs &inputs,bool interlock) {
         l.maxStorageBufferBindingSize<field_sample_bytes || l.maxBufferSize<field_sample_bytes ||
         l.maxStorageBuffersPerShaderStage<3) return false;
     g.field_storage_alignment=l.minStorageBufferOffsetAlignment;
-    auto meta=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, samples=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    samples.visibility=At1VkShaderStage_Fragment;
-    meta.visibility=samples.visibility|At1VkShaderStage_Vertex;
     g.field_dynamic_meta=l.maxDynamicStorageBuffersPerPipelineLayout>=1;
-    meta.type=g.field_dynamic_meta ? At1VkDescriptor_DynamicStorageBuffer : At1VkDescriptor_StorageBuffer;
-    samples.binding=1; samples.type=At1VkDescriptor_StorageBuffer;
-    g.field_layout=make_layout(c,{meta,samples});
-    auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, raw=color, raster=color;
-    color.visibility=raw.visibility=raster.visibility=At1VkShaderStage_Fragment;
-    color.binding=9; raw.binding=10; raster.binding=11;
-    color.type=raw.type=At1VkDescriptor_StorageImage;
-    raster.type=At1VkDescriptor_SampledImage;
-    g.field_inputs_layout=make_layout(c,{color,raw,raster});
+    const auto meta=g.field_dynamic_meta ? At1VkDescriptor_DynamicStorageBuffer : At1VkDescriptor_StorageBuffer;
+    g.field_layout=make_layout(c,{
+        {0,At1VkShaderStage_Fragment|At1VkShaderStage_Vertex,meta},
+        {1,At1VkShaderStage_Fragment,At1VkDescriptor_StorageBuffer},
+    });
+    g.field_inputs_layout=make_layout(c,{
+        {9,At1VkShaderStage_Fragment,At1VkDescriptor_StorageImage},
+        {10,At1VkShaderStage_Fragment,At1VkDescriptor_StorageImage},
+        {11,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
+    });
     if (!g.field_layout || !g.field_inputs_layout)return false;
     g.field_pl=make_raster_layout(c,{g.render_layout,g.field_layout,g.field_inputs_layout});
     if (!g.field_pl)return false;
@@ -712,30 +707,20 @@ At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture raw,At1Vk
 
 bool build_layouts(Context &c) {
     Gpu &G = g_gpu;
-    // layouts and pipelines
-    At1VkDescriptorSetLayoutEntry rl[9];
-    for (int i = 0; i < 9; ++i) {
-        rl[i] = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        rl[i].binding = static_cast<std::uint32_t>(i);
-    }
-    rl[0].visibility = At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
-    rl[1].visibility = At1VkShaderStage_Vertex; // resident World geometry
-    rl[0].type = rl[1].type = At1VkDescriptor_StorageBuffer;
-    rl[2].visibility = static_cast<At1VkShaderStage>(At1VkShaderStage_Vertex | At1VkShaderStage_Fragment);  // the fragment stage reads view.z (the depth load)
-    rl[2].type = At1VkDescriptor_UniformBuffer;
-    rl[4].visibility=rl[5].visibility=At1VkShaderStage_Fragment;
-    rl[4].type=At1VkDescriptor_SampledImage;
-    rl[5].type=At1VkDescriptor_Sampler;
-    rl[6].visibility = At1VkShaderStage_Fragment;  // the picture of another target, sampled directly
-    rl[6].type = At1VkDescriptor_SampledImage;
-    rl[7]=rl[6];rl[7].binding=7;
-    rl[8]=rl[6];rl[8].binding=8;
-    G.render_layout = make_layout(c, {rl[0], rl[1], rl[2], rl[4], rl[5], rl[6], rl[7], rl[8]});
+    constexpr auto vertex=At1VkShaderStage_Vertex,fragment=At1VkShaderStage_Fragment,compute=At1VkShaderStage_Compute;
+    constexpr auto both=vertex|fragment;
+    constexpr At1VkDescriptorSetLayoutEntry setup{0,both,At1VkDescriptor_StorageBuffer};
+    constexpr At1VkDescriptorSetLayoutEntry geometry{1,vertex,At1VkDescriptor_StorageBuffer};
+    constexpr At1VkDescriptorSetLayoutEntry image{4,fragment,At1VkDescriptor_SampledImage};
+    constexpr At1VkDescriptorSetLayoutEntry sampler{5,fragment,At1VkDescriptor_Sampler};
+    constexpr At1VkDescriptorSetLayoutEntry source{6,fragment,At1VkDescriptor_SampledImage};
+    constexpr At1VkDescriptorSetLayoutEntry destination{7,fragment,At1VkDescriptor_SampledImage};
+    constexpr At1VkDescriptorSetLayoutEntry depth{8,fragment,At1VkDescriptor_SampledImage};
+    G.render_layout=make_layout(c,{setup,geometry,{2,both,At1VkDescriptor_UniformBuffer},
+                                   image,sampler,source,destination,depth});
     G.render_pl = make_raster_layout(c,{G.render_layout});
     if (g_native_color_state && at1VkDeviceHasFeature(c.device,At1VkFeatureName_OrderedColorAttachmentRead)) {
-        auto input=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        input.binding=6;input.visibility=At1VkShaderStage_Fragment;input.type=At1VkDescriptor_InputAttachment;
-        G.local_color_layout=make_layout(c,{input});
+        G.local_color_layout=make_layout(c,{{6,fragment,At1VkDescriptor_InputAttachment}});
         if (!G.local_color_layout) return false;
         G.local_color_pl=make_raster_layout(c,{G.render_layout,G.local_color_layout});
         if (!G.local_color_pl) return false;
@@ -743,46 +728,43 @@ bool build_layouts(Context &c) {
     // The full CT24 raster needs only its flat setup, view and retained
     // alpha. Do not expand the general Screen layout or bind unused images,
     // a sampler, geometry arena or destination-depth snapshot.
-    auto fork_setup=rl[0],fork_view=rl[2];
-    fork_setup.visibility=fork_view.visibility=At1VkShaderStage_Vertex;
-    G.fork_alpha_layout=make_layout(c,{fork_setup,fork_view,rl[7]});
+    G.fork_alpha_layout=make_layout(c,{
+        {0,vertex,At1VkDescriptor_StorageBuffer},
+        {2,vertex,At1VkDescriptor_UniformBuffer},
+        destination,
+    });
     if (!G.fork_alpha_layout) return false;
     G.fork_alpha_pl=make_raster_layout(c,{G.fork_alpha_layout});
     if (!G.fork_alpha_pl) {
         at1VkDescriptorSetLayoutRelease(std::exchange(G.fork_alpha_layout,nullptr));
         return false;
     }
-    rl[2].type=At1VkDescriptor_DynamicUniformBuffer;
-    auto model=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    model.binding=9;model.visibility=At1VkShaderStage_Vertex;
-    model.type=At1VkDescriptor_DynamicUniformBuffer;
-    auto uv_left=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    uv_left.binding=10;uv_left.visibility=At1VkShaderStage_Vertex;
-    uv_left.type=At1VkDescriptor_StorageBuffer;
-    auto uv_right=uv_left;uv_right.binding=11;
-    G.world_layout=make_layout(c,{rl[0],rl[1],rl[2],rl[4],rl[5],rl[6],rl[7],rl[8],model,uv_left,uv_right});
-    auto camera=model;camera.binding=2;
-    G.world_camera_layout=make_layout(c,{camera});
+    G.world_layout=make_layout(c,{
+        setup,geometry,{2,both,At1VkDescriptor_DynamicUniformBuffer},
+        image,sampler,source,destination,depth,
+        {9,vertex,At1VkDescriptor_DynamicUniformBuffer},
+        {10,vertex,At1VkDescriptor_StorageBuffer},
+        {11,vertex,At1VkDescriptor_StorageBuffer},
+    });
+    G.world_camera_layout=make_layout(c,{{2,vertex,At1VkDescriptor_DynamicUniformBuffer}});
     G.world_pl=make_raster_layout(c,{G.world_layout,G.world_camera_layout});
     if (G.local_color_layout && at1VkDeviceHasFeature(c.device,At1VkFeatureName_IndependentBlend)) {
         G.covered_field_pl=make_raster_layout(c,{G.world_layout,G.world_camera_layout,G.local_color_layout});
         if (!G.covered_field_pl)return false;
     }
     if (G.world_indirect) {
-        auto candidates=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        candidates.binding=3; candidates.visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Compute;
-        candidates.type=At1VkDescriptor_DynamicStorageBuffer;
-        auto poses=candidates;poses.binding=4;poses.type=At1VkDescriptor_StorageBuffer;
-        auto cameras=poses;cameras.binding=5;
-        G.world_indirect_input=make_layout(c,{candidates,poses,cameras});
-        auto commands=poses;commands.binding=12;commands.visibility=At1VkShaderStage_Compute;
-        G.world_indirect_output=make_layout(c,{commands});
+        G.world_indirect_input=make_layout(c,{
+            {3,vertex|compute,At1VkDescriptor_DynamicStorageBuffer},
+            {4,vertex|compute,At1VkDescriptor_StorageBuffer},
+            {5,vertex|compute,At1VkDescriptor_StorageBuffer},
+        });
+        G.world_indirect_output=make_layout(c,{{12,compute,At1VkDescriptor_StorageBuffer}});
         G.world_indirect_pl=make_raster_layout(c,{G.world_layout,G.world_indirect_input});
         if(G.covered_field_pl) {
-            auto first=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-            first.visibility=At1VkShaderStage_Fragment; first.type=At1VkDescriptor_InputAttachment;
-            auto second=first;second.binding=1;
-            G.paired_roster_inputs=make_layout(c,{first,second});
+            G.paired_roster_inputs=make_layout(c,{
+                {0,fragment,At1VkDescriptor_InputAttachment},
+                {1,fragment,At1VkDescriptor_InputAttachment},
+            });
             if(G.paired_roster_inputs) {
                 G.paired_roster_layout=make_raster_layout(c,{G.world_layout,G.world_indirect_input,G.paired_roster_inputs});
                 G.paired_vertex_layout=make_raster_layout(c,{G.world_layout,G.world_camera_layout,G.paired_roster_inputs});
@@ -792,14 +774,17 @@ bool build_layouts(Context &c) {
         if (!G.world_indirect_input || !G.world_indirect_output || !G.world_indirect_pl || !G.world_indirect_compute_pl)
             return false;
     }
-    auto local=rl[1],pose=rl[2];
-    local.visibility=pose.visibility=model.visibility=uv_left.visibility=uv_right.visibility=At1VkShaderStage_Compute;
-    G.world_uv_inputs=make_layout(c,{local,pose,model,uv_left,uv_right});
-    auto output=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    output.binding=0;output.visibility=At1VkShaderStage_Compute;output.type=At1VkDescriptor_StorageBuffer;
-    auto operation=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    operation.binding=1;operation.visibility=At1VkShaderStage_Compute;operation.type=At1VkDescriptor_DynamicUniformBuffer;
-    G.world_uv_outputs=make_layout(c,{output,operation});
+    G.world_uv_inputs=make_layout(c,{
+        {1,compute,At1VkDescriptor_StorageBuffer},
+        {2,compute,At1VkDescriptor_DynamicUniformBuffer},
+        {9,compute,At1VkDescriptor_DynamicUniformBuffer},
+        {10,compute,At1VkDescriptor_StorageBuffer},
+        {11,compute,At1VkDescriptor_StorageBuffer},
+    });
+    G.world_uv_outputs=make_layout(c,{
+        {0,compute,At1VkDescriptor_StorageBuffer},
+        {1,compute,At1VkDescriptor_DynamicUniformBuffer},
+    });
     G.world_uv_pl=make_raster_layout(c,{G.world_uv_inputs,G.world_uv_outputs});
 
     G.pc_color_entry = G.pc_dual_source ? "fs_pc_dual_color_only" : "fs_pc_color_only";

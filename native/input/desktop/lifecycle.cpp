@@ -6,7 +6,6 @@
 #include "at1_battle_initiative.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_camera_projection.hpp"
-#include "at1_source_menu_registry.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_hud_source.hpp"
 #include <algorithm>
@@ -18,7 +17,6 @@ Coordinator &session() {
     return coordinator;
 }
 
-using ::at1::source_ui::native_menu_spec;
 
 Coordinator::Coordinator(desktop_input::PointerBridge &t, at1_dialogue_pointer::Bridge &d)
     : transport_(t), dialogue_(d) {}
@@ -53,11 +51,8 @@ void Coordinator::revoke_presented(bool end_collection) {
     at1_system_menu::navigation_revoke();
     at1_system_menu::pointer_revoke();
     pc_presented_generation_=0;
-    title_navigation_={}; extra_navigation_={}; music_.navigation={}; movie_.navigation={};
-    items_navigation_={}; main_navigation_={}; choice_navigation_={}; recipe_navigation_={};
-    battle_navigation_={}; save_navigation_={}; equipment_navigation_={};
-    grathnode_navigation_={}; reyvateil_navigation_={}; gallery_navigation_={};
-    main_cancel_pending_=false; main_cancel_image_={}; menu_.cancel(); presented_valid_=false;
+    navigation_={};
+    main_cancel_pending_=false; main_cancel_image_={}; presented_valid_=false;
     item_target_presented_valid_=item_confirm_presented_valid_=item_tabs_presented_valid_=false;
     item_target_pending_=item_confirm_pending_=-1; items_deferred_={};
     shop_confirm_presented_valid_=quantity_presented_valid_=shop_presented_valid_=false;
@@ -66,7 +61,7 @@ void Coordinator::revoke_presented(bool end_collection) {
     recipe_update_sp_=0;
     hovered_command_=-1;
     battle_presented_valid_=battle_pending_=false; battle_acked_.clear();
-    choice_bridge_.cancel(); choice_presented_valid_=false;
+    choice_presented_valid_=false;
 
     if (!end_collection) {
         dialogue_.revoke_presented();
@@ -89,7 +84,7 @@ void Coordinator::revoke() {
     revoke_presented(true);
     title_evidence_.revoke(); extra_evidence_.revoke(); music_.evidence.revoke();
     movie_.evidence.revoke(); save_evidence_.revoke();
-    equipment_collected_={}; equipment_collected_frame_=0; equipment_draw_scope_=0; equipment_draw_binding_={};
+    equipment_collected_={}; equipment_collected_frame_=0; equipment_draw_binding_={};
     presentation_.clear_pending();
     grathnode_evidence_.clear_candidate();
     reyvateil_draw_={}; reyvateil_image_entered_=reyvateil_image_complete_=false;
@@ -164,6 +159,7 @@ void Coordinator::begin_collection(std::uint64_t token) {
     grathnode_evidence_.clear_collected();
 }
 void Coordinator::refresh(SourceRam ram, bool start_collection) {
+    live_navigation_={};
     if (!enabled_)return;
     const auto env=transport_.source_environment();
     // Losing the host publication also retires a click already taken from
@@ -197,52 +193,55 @@ void Coordinator::refresh(SourceRam ram, bool start_collection) {
          std::uint32_t(at1_battle_initiative::encounter.acting(b.owner))!=battle_turn_)))) {
         revoke(); serial(epoch_); battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
     }
-    KeyboardMenuBinding title{},extra{},music{},movie{},save{},equipment{};
-    GalleryBinding gallery{};
-    GrathnodeBinding grathnode{};
-    ReyvateilBinding reyvateil{};
+    const auto select=[&](Owner owner,const auto &binding) {
+        next=owner;
+        live_navigation_=binding;
+    };
+    const auto page=[&](Owner owner,const auto &binding) {
+        if constexpr (requires { binding.source; }) {
+            if (!binding.source.object) return;
+        } else if (!binding.object) return;
+        select(owner,binding);
+    };
+    KeyboardMenuBinding equipment{};
     const bool equipment_ready=equipment_object_ && equipment_ready_;
     const bool blocks_parent=(keyboard_menu_owner_==Owner::help && equipment_entry_stack_) ||
         ((keyboard_menu_owner_==Owner::shop || keyboard_menu_owner_==Owner::cards ||
           keyboard_menu_owner_==Owner::formation || keyboard_menu_owner_==Owner::song_magic ||
           keyboard_menu_owner_==Owner::help || keyboard_menu_owner_==Owner::install) && equipment_object_);
-    at1_pointer::Binding choice{};
     if (at1_system_menu::pointer_live()) next=Owner::pc_page;
     else if(items.active) {
         // An allocated Items frame blocks its hidden parent even during a
         // category transition or nested target dialog. Only proven main phase
         // can collect pointer geometry; other phases fail closed.
         const auto target=item_target_.binding();
-        if(target.generation && target.parent==items) {
-            if(at1_items_target::active(ram,target))next=Owner::items_target;
-            // Allocated target and nested error phases block the hidden parent.
-        } else if(at1_items_confirmation::active(ram,items))next=Owner::items_confirmation;
-        else if(items_.active(ram)||at1_items_categories::active(ram,items)) next=Owner::items;
-    }
-    else if(save_entry_stack_) {
+        if (target.generation && target.parent==items) {
+            if (at1_items_target::active(ram,target)) select(Owner::items_target,items);
+        } else if (at1_items_confirmation::active(ram,items)) select(Owner::items_confirmation,items);
+        else if (items_.active(ram)||at1_items_categories::active(ram,items)) select(Owner::items,items);
+    } else if (save_entry_stack_) {
         // A hidden parent must not inherit keys during Save prompts/progress.
-        if(save_ready_ && (save=save_binding(ram)).object)next=Owner::save_slots;
-    }
-    else if(extra_session_.object()) {
-        if(cards_extra_scope_ && keyboard_menu_owner_==Owner::cards && equipment_ready &&
-           (equipment=keyboard_menu_binding(ram)).object)next=Owner::cards;
-        else if(music_.frame.ready && (music=media_binding(ram,music_)).object)next=Owner::music_hall;
-        else if(movie_.frame.ready && (movie=media_binding(ram,movie_)).object)next=Owner::movie_theater;
-        else if(gallery_frame_.ready && (gallery=gallery_binding(ram)).source.object)next=Owner::gallery;
-        else if(grathnode_frame_.ready && (grathnode=grathnode_binding(ram)).source.object)next=Owner::grathnode;
-        else if(reyvateil_frame_.ready && (reyvateil=reyvateil_binding(ram)).source.object)next=Owner::reyvateil;
-        else if(extra_session_.ready() && (extra=extra_binding(ram)).object)next=Owner::title_extra;
-    }
-    else if(title_session_.object()) {
-        if(title_session_.ready() && (title=title_binding(ram)).object)next=Owner::title;
-    }
-    else if (equipment_ready && (equipment=keyboard_menu_binding(ram)).object) next=keyboard_menu_owner_;
+        if (save_ready_) page(Owner::save_slots,save_binding(ram));
+    } else if (extra_session_.object()) {
+        // Only the first live child can own input. Avoid reading hidden pages.
+        if (cards_extra_scope_ && keyboard_menu_owner_==Owner::cards && equipment_ready)
+            page(Owner::cards,equipment=keyboard_menu_binding(ram));
+        if (next==Owner::none && music_.frame.ready) page(Owner::music_hall,media_binding(ram,music_));
+        if (next==Owner::none && movie_.frame.ready) page(Owner::movie_theater,media_binding(ram,movie_));
+        if (next==Owner::none && gallery_frame_.ready) page(Owner::gallery,gallery_binding(ram));
+        if (next==Owner::none && grathnode_frame_.ready) page(Owner::grathnode,grathnode_binding(ram));
+        if (next==Owner::none && reyvateil_frame_.ready) page(Owner::reyvateil,reyvateil_binding(ram));
+        if (next==Owner::none && extra_session_.ready()) page(Owner::title_extra,extra_binding(ram));
+    } else if (title_session_.object()) {
+        if (title_session_.ready()) page(Owner::title,title_binding(ram));
+    } else if (equipment_ready && (equipment=keyboard_menu_binding(ram)).object)
+        select(keyboard_menu_owner_,equipment);
     else if (blocks_parent) {
         // A pending constructor or unsupported child phase keeps the parent hidden.
     }
-    else if (recipe.active) next=Owner::recipe;
+    else if (recipe.active) select(Owner::recipe,recipe);
     else if (menu_depth_) {
-        if (main_menu_binding().active) next=Owner::main_menu;
+        if (const auto menu=main_menu_binding();menu.active) select(Owner::main_menu,menu);
         // Native dispatcher/recursion/open/close blocks lower surfaces, including
         // unsupported recipes. A hidden parent menu is never an input owner.
     } else if (in_battle) {
@@ -250,11 +249,11 @@ void Coordinator::refresh(SourceRam ram, bool start_collection) {
         // block story/EVD instead of falling through to a background surface.
         if (battle_identity_.active && (battle_identity_.stage==at1_battle_pointer::Stage::command ||
             battle_identity_.stage==at1_battle_pointer::Stage::target))
-            next=Owner::battle;
+            select(Owner::battle,battle_identity_);
     } else {
-        choice=choice_.binding();
+        const auto choice=choice_.binding();
         if (choice.generation && choice.group>=0 && ram.range(choice.descriptor,1111) &&
-            ram[choice.descriptor+1110]==1) next=Owner::choice;
+            ram[choice.descriptor+1110]==1) select(Owner::choice,choice);
         else {
             constexpr auto b=at1_dialogue_pointer::base;
             const auto index=ram.u16(b+2400);
@@ -274,30 +273,18 @@ void Coordinator::refresh(SourceRam ram, bool start_collection) {
     if(shop!=shop_identity_) {revoke();serial(epoch_);shop_identity_=shop;}
     shop_.bind(shop);
     auto &keyboard=desktop_input::keyboard_navigation();
-    const auto renew=[&](auto &published,const auto &live) {
-        if (published==live && keyboard.active(frame_,env)) keyboard.publish(frame_,environment_.revision());
-        else {published={};keyboard.revoke();}
-    };
-    if (next==Owner::music_hall && music_.navigation.generation) renew(music_.navigation,music);
-    if (next==Owner::grathnode && grathnode_navigation_.source.generation) renew(grathnode_navigation_,grathnode);
-    if (next==Owner::reyvateil && reyvateil_navigation_.source.generation) renew(reyvateil_navigation_,reyvateil);
-    if (next==Owner::gallery && gallery_navigation_.source.generation) renew(gallery_navigation_,gallery);
-    if (next==Owner::movie_theater && movie_.navigation.generation) renew(movie_.navigation,movie);
-    if (next==Owner::title_extra && extra_navigation_.generation) renew(extra_navigation_,extra);
-    if(next==Owner::title && title_navigation_.generation) {
-        if(title_navigation_!=title) {
-            title_navigation_={};desktop_input::keyboard_navigation().revoke();
-            transport_.clear();visible_geometry_.reset();
-        } else if(desktop_input::keyboard_navigation().active(frame_,env))
-            desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
+    if (!std::holds_alternative<std::monostate>(navigation_)) {
+        const bool current=navigation_==live_navigation_;
+        if (current && keyboard.active(frame_,env)) keyboard.publish(frame_,environment_.revision());
+        else if (!current || next!=Owner::title) {
+            navigation_={};
+            keyboard.revoke();
+            if (next==Owner::title) {
+                transport_.clear();
+                visible_geometry_.reset();
+            }
+        }
     }
-    if (next==Owner::save_slots && save_navigation_.generation) renew(save_navigation_,save);
-    if (next==Owner::main_menu && main_navigation_.generation) renew(main_navigation_,main_menu_binding());
-    if (next==Owner::choice && choice_navigation_.generation) renew(choice_navigation_,choice);
-    if ((next==Owner::items||next==Owner::items_confirmation||next==Owner::items_target) && items_navigation_.generation) renew(items_navigation_,items);
-    if (next==Owner::recipe && recipe_navigation_.generation) renew(recipe_navigation_,recipe);
-    if (next==Owner::battle && battle_navigation_.generation) renew(battle_navigation_,battle_identity_);
-    if ((native_menu_spec(next)!=nullptr) && equipment_navigation_.generation) renew(equipment_navigation_,equipment);
     if (next==Owner::dialogue) {
         if (slot!=dialogue_slot_ || generation!=dialogue_generation_) {
             revoke(); serial(epoch_);

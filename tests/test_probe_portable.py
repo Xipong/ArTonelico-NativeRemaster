@@ -15,6 +15,14 @@ BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1
 NATIVE='[gpu] graphics API: Vulkan 1.4\n[window] presenting through the native Vulkan renderer\n'
 
 
+def test_only_current_component_mount_counts_as_player_evidence():
+    current = '[disc] C:/data/disc.at1layout: 118 installed files'
+    old = current + ', 240 compatibility sectors'
+    assert module.mounted_from(current + '\r\n', 'C:/data')
+    assert not module.mounted_from(old, 'C:/data')
+    assert not module.mounted_from(current + '\n' + old, 'C:/data')
+
+
 @pytest.mark.parametrize('stdout,stderr,retried', [
     ('', '<3>WSL ERROR: UtilAcceptVsock:273: accept4 failed 110\n', True),
     ('{"ok":false}', '<3>WSL ERROR: UtilAcceptVsock:273: accept4 failed 110\n', False),

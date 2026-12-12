@@ -1,3 +1,4 @@
+#include "fixtures/ram_probe.hpp"
 #include "at1_battle_particle_binding.hpp"
 #include "at1_battle_particle_ingress.hpp"
 #include "at1_field_camera.hpp"
@@ -171,7 +172,7 @@ int main(int argc,char **argv){try {
         constexpr unsigned capture=0x1d00000;
         const bool probe=poses==1;
         bool joined=false;
-        if(probe)defer_ram_write(capture,1,[&](std::uint8_t *dst){*dst=217;joined=true;});
+        if(probe)publish_ram_probe(capture,1,[&](std::uint8_t *dst){*dst=217;joined=true;});
         const auto value=native_draw(poses%5==0);
         if(probe) {
             check(!joined);

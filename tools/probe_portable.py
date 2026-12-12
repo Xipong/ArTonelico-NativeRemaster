@@ -83,8 +83,11 @@ def planned_files_match(plan: dict, source: str) -> bool:
 
 
 def mounted_from(text: str, source: str) -> bool:
-    mounted = re.findall(r'^\[disc\] ([^\r\n]+): [1-9][0-9]* installed files(?:, [0-9]+ compatibility sectors)?\r?$', text, re.M)
-    return bool(mounted) and all(_windows_path(p) == _windows_path(ntpath.join(source, 'disc.at1layout')) for p in mounted)
+    mounted = [line for line in text.splitlines() if line.startswith('[disc] ') and ' installed files' in line]
+    expected = _windows_path(ntpath.join(source, 'disc.at1layout'))
+    return bool(mounted) and all(
+        (match := re.fullmatch(r'\[disc\] (.+): [1-9][0-9]* installed files', line))
+        and _windows_path(match[1]) == expected for line in mounted)
 
 
 def first_save_ready(card: Path, windows_name: str, text: str) -> bool:

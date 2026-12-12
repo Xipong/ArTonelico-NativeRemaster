@@ -61,7 +61,6 @@ BOUNDARIES = r'''
 void register_generated_code();
 namespace fixture {
 std::vector<ps2::UnitInfo> units;
-std::vector<ps2::ModuleInfo> modules;
 ps2::Cpu *active{};
 std::uint32_t last_breakpoint{};
 std::uint64_t hash=1469598103934665603ull;
@@ -75,7 +74,7 @@ void vector_state(const ps2::Vu0Regs &v) {
 void cpu_state(const ps2::Cpu &c) {
     for(const auto &r:c.r)for(auto word:r.w)mix(word);
     for(auto word:c.hi.w)mix(word);for(auto word:c.lo.w)mix(word);
-    mix(c.sa);mix(c.pc);mix(c.budget);mix(c.base);
+    mix(c.sa);mix(c.pc);mix(c.budget);
     for(auto word:c.f)mix(word);mix(c.facc);mix(c.fcr31);
     vector_state(c.vu0);
     for(auto word:c.cop0)mix(word);for(auto word:c.pcr)mix(word);mix(c.pcr_at);
@@ -101,9 +100,6 @@ alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 void register_units(const UnitInfo *units,std::uint32_t count) {
     fixture::units.insert(fixture::units.end(),units,units+count);
-}
-void register_modules(const ModuleInfo *modules,std::uint32_t count) {
-    fixture::modules.insert(fixture::modules.end(),modules,modules+count);
 }
 void dispatch(Cpu &c,std::uint32_t,unsigned depth) {
     if(!fixture::invoke(c,c.pc,depth)){fixture::mix(c.pc);}

@@ -59,19 +59,16 @@ namespace live {
 bool motion_write(const LOp &op,bool depth) noexcept {
     auto &g=*op.g;
     if (op.motion_epoch!=LV.motion_epoch || !g.depth_owner) {
-        if (g.motion) g.motion_refusal=!g.depth_owner ? "unowned-motion-depth" : "motion-epoch-changed";
         g.motion.reset();
         return false;
     }
     auto &owner=*g.depth_owner;
     auto &revision=owner.motion_revision;
     if (g.motion && (g.motion->epoch!=op.motion_epoch || g.motion->depth_revision!=revision)) {
-        g.motion_refusal=g.motion->epoch!=op.motion_epoch ? "motion-epoch-changed" : "shared-depth-intervening-write";
         g.motion.reset();
     }
     if (depth && revision<UINT64_MAX) ++revision;
     if (revision==UINT64_MAX) {
-        g.motion_refusal="motion-depth-revision-exhausted";
         g.motion.reset();
         return false;
     }
@@ -91,8 +88,6 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     // A new tape invalidates its predecessor's draws. A fresh, untouched
     // physical clear belongs to the output planes, independently of the tape.
     if (LV.applied_raster.scene || LV.applied_raster.surface!=&g) LV.applied_raster={};
-    if (g.motion && g.motion->native && g.motion->native->has_parts())
-        ++g.motion_reseeded;
     const auto rgba=draw.motion_clear.value_or(std::array<std::uint8_t,4>{});
     motion_begin(g,draw.picture_layout);
     auto &native=g.motion->native;
@@ -113,7 +108,6 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->logical_w=g.logical_w; native->logical_h=g.logical_h;
     native->scale=g.scale; native->projection=g.x_scale;
     native->clear=rgba;
-    g.motion_refusal=g.motion_reseeded ? "prefix-overwrote-marked-draws" : "no-trackable-draw";
 }
 
 void copy_seed_plane(At1VkEncoder enc,At1VkTexture src,At1VkTexture dst,At1VkExtent3D extent,
@@ -293,22 +287,19 @@ void publish_visual_scene(const LOp &op) {
         physical_paint ? surface.source_paint.content : 0,physical_paint ? surface.source_paint.recording : nullptr});
 }
 
-void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
-    if (!motion_write(op,op.surface_layout.depth)) return;
+void record_motion_authored(const LOp &op,const SceneWork::Effect &work,const ::at1::effect_author::Group &group) {
+    if (!motion_write(op,op.surface_layout.depth) || !work.layout) return;
     auto &g=*op.g;
-    const auto &group=work.motion;
-    if (!group || !work.motion_layout || group->surfaces.empty() || group->passes.empty()) return;
     motion_mark_written(op);
-    if (const auto *clear=std::get_if<::at1::effect_author::Clear>(&group->passes.front());
+    if (const auto *clear=std::get_if<::at1::effect_author::Clear>(&group.passes.front());
         clear && !clear->target && op.surface_layout.depth) {
         auto begin=op;begin.motion_clear=clear->rgba;
         motion_begin_native(g,begin);
     }
-    if (!g.motion || !g.motion->native || g.motion->layout!=work.motion_layout) return;
+    if (!g.motion || !g.motion->native || g.motion->layout!=work.layout) return;
     auto &scene=*g.motion->native;
     scene.authored_depth_actions=true;
-    scene.actions.emplace_back(OwnedScene::Authored{group,work.resident});scene.actions_changed();
-
+    scene.actions.emplace_back(work.resident);scene.actions_changed();
 }
 } // namespace live
 } // namespace ps2::renderer::gpu::hw

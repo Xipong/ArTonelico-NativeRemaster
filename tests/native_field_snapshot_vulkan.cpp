@@ -379,7 +379,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     opening.g=&source;opening.after=1;opening.picture=1;opening.picture_layout=700;
     opening.motion_epoch=live::LV.motion_epoch;
     source.motion_clean_color=source.depth_owner->motion_clean_z={opening.motion_epoch,opening.picture_layout};
-    live::motion_prefix_before_draw(enc,opening,true);
+    live::motion_prefix_before_draw(enc,opening);
     need(source.motion && source.motion->native && source.motion->native->seed,"capture field prefix before its first draw");
     for(auto &op:live::LV.ops)if(op.after>1) {
         op.picture=opening.picture;op.picture_layout=opening.picture_layout;op.motion_epoch=opening.motion_epoch;

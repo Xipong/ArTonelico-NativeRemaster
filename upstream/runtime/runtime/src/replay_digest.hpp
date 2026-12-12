@@ -13,6 +13,8 @@
 
 namespace ps2::quick {
 
+constexpr unsigned kCheckEvery = 15;
+constexpr unsigned kSlices = 64;
 constexpr std::uint64_t kMul = 0x9E3779B97F4A7C15ull;
 
 inline std::uint64_t mix(std::uint64_t h, std::uint64_t v) {
@@ -61,9 +63,9 @@ struct FrameDigest {
 
 // Only the EE captures live RAM and registers. The returned observation
 // owns every source byte needed by a later digest or spool writer.
-inline FrameDigest capture_frame_digest(std::uint64_t frame,unsigned slices) {
-    const auto size = kRamSize / slices;
-    const auto address = static_cast<std::uint32_t>((frame % slices) * size);
+inline FrameDigest capture_frame_digest(std::uint64_t frame) {
+    constexpr auto size = kRamSize / kSlices;
+    const auto address = static_cast<std::uint32_t>((frame % kSlices) * size);
     auto snapshot = snapshot_deferred_ram_region(address, size);
     const auto ram_hash = snapshot ? 0 : hash_bytes(ram_access_range(address, size), size);
     return FrameDigest{frame, {
@@ -128,9 +130,8 @@ public:
         if(!pending_.empty())drain(false,emit);
         append_sample(std::move(sample),emit);
     }
-    void sample(std::uint64_t frame,unsigned slices,auto emit) {
-        if(!pending_.empty())drain(false,emit);
-        append_sample(capture_frame_digest(frame,slices),emit);
+    void sample(std::uint64_t frame,auto emit) {
+        accept(capture_frame_digest(frame),emit);
     }
     void reset() {
         pending_.clear();

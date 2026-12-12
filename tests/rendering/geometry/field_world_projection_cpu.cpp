@@ -1,3 +1,5 @@
+#include "../../fixtures/ram_probe.hpp"
+#include "state_checkpoint.hpp"
 #include "at1_guest_source_ram.hpp"
 #include "at1_qmap_atlas.hpp"
 #include "at1_field_pointer.hpp"
@@ -216,13 +218,11 @@ void exercise_stage_environment(unsigned context) {
     assert(after_event->front()->tint==0x80607080);
     test_stage_callbacks=false;
 
-    state::Writer checkpoint;
-    env::source_state(checkpoint);
+    const geometry_fixture::Checkpoint checkpoint(env::source_state);
     env::stage_lists.retire(stage);
     Cpu after{};set32(after.r[4],context);
     assert(!env::submit(after,panorama,env::Role::panorama) && (*first)[0]->geometry->count==4);
-    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-    env::source_state(restored);
+    checkpoint.restore();
     const auto restored_layer=draw_list(panorama,decor,0x1ddaac);
     assert(restored_layer->size()==2 &&
            restored_layer->back()->panorama_edge==scene_source::PanoramaEdge::right);
@@ -375,12 +375,10 @@ void exercise_battle_decor(unsigned context,std::span<const std::uint8_t> elf) {
     env::stage_lists.publish(stage);
 #endif
     render(retail_count);
-    state::Writer checkpoint;
-    env::source_state(checkpoint);
+    const geometry_fixture::Checkpoint checkpoint(env::source_state);
     env::stage_lists.retire(stage);
     assert(!env::roster_end(decor_base));
-    state::Reader restored(checkpoint.out.data(),checkpoint.out.size());
-    env::source_state(restored);
+    checkpoint.restore();
     render(retail_count);
     constexpr unsigned battle=stage-2480;
     st32(battle-4,0x1b3c40|1);
@@ -497,7 +495,7 @@ int main(int argc,char **argv){
     field_camera::load_floor_basis(floor);
     constexpr unsigned unrelated=0x1b02000;
     bool materialized=false;
-    defer_ram_write(unrelated,1,[&](std::uint8_t *out) { *out=0x63;materialized=true; });
+    publish_ram_probe(unrelated,1,[&](std::uint8_t *out) { *out=0x63;materialized=true; });
     at1_scene_lists::detail::begin_floor_draw(floor,record,address);
     const auto first=at1_scene_lists::detail::floor_draw(floor,record);
     assert(!materialized);

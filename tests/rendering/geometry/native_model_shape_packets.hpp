@@ -192,13 +192,13 @@ void check_culled_shape_registration() {
     const auto unused=common_source+8;
     const auto unused_word=ld32(unused);
     bool unused_read=false;
-    defer_ram_write(unused,4,[&](std::uint8_t *out) {
+    publish_ram_probe(unused,4,[&](std::uint8_t *out) {
         std::memcpy(out,&unused_word,sizeof(unused_word));unused_read=true;
     });
     bool vertex_read=false,material_read=false,matrix_read=false;
-    defer_ram_write(record+16,4,[&](std::uint8_t *out){std::memcpy(out,&matrix_word,4);matrix_read=true;});
-    defer_ram_write(vertex,4,[&](std::uint8_t *out){std::memcpy(out,&vertex_word,4);vertex_read=true;});
-    defer_ram_write(texture+16,4,[&](std::uint8_t *out){std::memcpy(out,&material_word,4);material_read=true;});
+    publish_ram_probe(record+16,4,[&](std::uint8_t *out){std::memcpy(out,&matrix_word,4);matrix_read=true;});
+    publish_ram_probe(vertex,4,[&](std::uint8_t *out){std::memcpy(out,&vertex_word,4);vertex_read=true;});
+    publish_ram_probe(texture+16,4,[&](std::uint8_t *out){std::memcpy(out,&material_word,4);material_read=true;});
     st32(shape_packet_ids,0);st32(shape_state+60,1);st32(record+8,1);
     Cpu c{};c.r[4].w[0]=shape_state;c.r[31].w[0]=0x337d68;c.budget=1000000;
     hip_scene::author_part(c);hip_scene::cached_prepare(c);
@@ -222,7 +222,7 @@ void check_culled_shape_registration() {
     const auto coefficient=authored_section+64;
     const auto held_word=ld32(coefficient);
     bool coefficient_read=false;
-    defer_ram_write(coefficient,4,[&](std::uint8_t *out) {
+    publish_ram_probe(coefficient,4,[&](std::uint8_t *out) {
         std::memcpy(out,&held_word,sizeof(held_word));coefficient_read=true;
     });
     const auto part=hip_scene::prepare_part(shape_state,0);
@@ -371,9 +371,9 @@ void retained_parameters() {
             check(bool(hip_scene::binding.uv.sample(28+phase,1)->source_snapshot()),"UV continuation address was refused");
     };
     verify();
-    state::Writer saved;hip_scene::source_state(saved);
+    const geometry_fixture::Checkpoint saved(hip_scene::source_state);
     scene_source::world_epoch.fetch_add(1);hip_scene::reset_source(false);
-    state::Reader restored(saved.out.data(),saved.out.size());hip_scene::source_state(restored);
+    saved.restore();
     check(hip_scene::binding.epoch==scene_source::world_epoch.load(),"source state retained an old epoch");
     verify();
     // Split the live basis, retain the right column, then publish another
@@ -602,9 +602,9 @@ void resident_models() {
     hip_scene::submission(c);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&!resident_draws.empty(),"native source publication did not complete");
     const auto saved_draws=resident_draws;
-    state::Writer snapshot;hip_scene::source_state(snapshot);
+    const geometry_fixture::Checkpoint snapshot(hip_scene::source_state);
     scene_source::world_epoch.fetch_add(1);hip_scene::reset_source(false);
-    state::Reader resume(snapshot.out.data(),snapshot.out.size());hip_scene::source_state(resume);
+    snapshot.restore();
     resident_draws.clear();c.r[4].w[0]=shape_state;hip_scene::submission(c);
     check(c.pc==0x14f410&&c.r[29].w[0]==sp&&resident_draws.size()==saved_draws.size(),"persistent source draw after state load");
     for(unsigned i=0;i<resident_draws.size();++i) {

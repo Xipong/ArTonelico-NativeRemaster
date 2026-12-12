@@ -5,10 +5,6 @@
 namespace ps2::renderer::gpu::hw {
 
 namespace live {
-// Separate from scene admission/selection: this observer runs only after an
-// actual native sampler draw is encoded. Multiple compatible strips can share
-// one source binding and yield one line. No output outside the scene QA range.
-
 // Reuse complete descriptors within one encoding invocation. No pointer key
 // outlives the bind group holding its buffers/views, or the current layout.
 struct SceneBindingKey {
@@ -159,9 +155,6 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encode
 // resolve once per run; color and conditional depth finish in authored order per shape.
 struct RasterPipelines {
     At1VkRenderPipeline color{},depth{};
-    bool complete(const Look &look) const {
-        return color && (!look.two_pass || depth);
-    }
 };
 
 RasterPipelines prepare_raster_pipelines(const Look &look,WorldPath path=WorldPath::none);

@@ -1,4 +1,5 @@
 #pragma once
+#include "vulkan_descriptors.hpp"
 #include "native_parameter_arena.hpp"
 #include "scene_snapshot_batch.hpp"
 #include <cstdint>
@@ -30,7 +31,7 @@ public:
 private:
     NativeParameterArena<8,At1VkBufferUsage_Uniform> regions_{"depth export regions"};
     At1VkDevice device_{};
-    At1VkDescriptorSetLayout depth_sync_layout_[2]{};
+    At1VkDescriptorSetLayout depth_sync_layout_{};
     At1VkComputePipeline depth_sync_pipeline_[2]{};
     At1VkDescriptorSetLayout depth_import_layout_{};
     At1VkRenderPipeline depth_import_pipeline_{};
@@ -41,71 +42,63 @@ public:
     ~NativeDepthSync() {reset();}
     void reset() {
         for(auto &pipeline:depth_sync_pipeline_)if(pipeline)at1VkComputePipelineRelease(std::exchange(pipeline,nullptr));
-        for(auto &layout:depth_sync_layout_)if(layout)at1VkDescriptorSetLayoutRelease(std::exchange(layout,nullptr));
+        if(depth_sync_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(depth_sync_layout_,nullptr));
         if(depth_import_pipeline_)at1VkRenderPipelineRelease(std::exchange(depth_import_pipeline_,nullptr));
         if(depth_import_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(depth_import_layout_,nullptr));
         regions_.reset();device_=nullptr;
     }
     bool initialize(At1VkDevice device) {
-        if(device_!=device) {reset();device_=device;}
-        if(device_ && build_depth_sync(false) && build_depth_sync(true))return true;
-        reset();return false;
+        if(device_==device && depth_sync_pipeline_[0] && depth_sync_pipeline_[1])return true;
+        reset();
+        device_=device;
+        if(device_ && build_depth_sync())return true;
+        reset();
+        return false;
     }
 private:
-    bool build_depth_sync(bool derive) {
-        const unsigned mode=unsigned(derive);
-        if (depth_sync_pipeline_[mode]) return true;
-        At1VkDescriptorSetLayoutEntry e[3]={AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,
-                                           AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-        e[0].visibility=e[1].visibility=e[2].visibility=At1VkShaderStage_Compute;
-        e[0].type=At1VkDescriptor_SampledImage;
-        e[1].binding=1;e[1].type=At1VkDescriptor_DynamicUniformBuffer;
-        e[2].binding=2;e[2].type=At1VkDescriptor_StorageImage;
-        auto ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=std::size(e);ld.entries=e;
-        auto &binding=depth_sync_layout_[mode];
-        binding=at1VkDeviceCreateDescriptorSetLayout(device_,&ld);
-        if(!binding) return false;
-        auto pd=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.descriptorSetLayoutCount=1;pd.descriptorSetLayouts=&binding;
-        const auto layout=at1VkDeviceCreatePipelineLayout(device_,&pd);
-        const auto module=at1VkLoadShaderProgram(device_,derive ? At1VkShaderProgram_DepthExport
-                                                               : At1VkShaderProgram_DepthPreserve);
-        if(layout && module) {
-            auto cd=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;cd.layout=layout;cd.compute.module=module;cd.compute.entryPoint={"main",4};
-            cd.label=derive?At1VkStringView{"native depth export",AT1_VK_STRLEN}:
-                            At1VkStringView{"native authored depth",AT1_VK_STRLEN};
-            depth_sync_pipeline_[mode]=at1VkDeviceCreateComputePipeline(device_,&cd);
+    bool build_depth_sync() {
+        // Both shaders use the same three descriptors. Switching between
+        // preserving and deriving depth does not invalidate a cached group.
+        depth_sync_layout_=descriptors::layout(device_,{
+            {0,At1VkShaderStage_Compute,At1VkDescriptor_SampledImage},
+            {1,At1VkShaderStage_Compute,At1VkDescriptor_DynamicUniformBuffer},
+            {2,At1VkShaderStage_Compute,At1VkDescriptor_StorageImage},
+        });
+        if(!depth_sync_layout_)return false;
+        const auto layout=descriptors::single_set(device_,depth_sync_layout_);
+        if(!layout)return false;
+        for(bool derive:{false,true}) {
+            const auto program=derive ? At1VkShaderProgram_DepthExport : At1VkShaderProgram_DepthPreserve;
+            descriptors::Shader module(at1VkLoadShaderProgram(device_,program),at1VkShaderModuleRelease);
+            if(!module)return false;
+            auto &pipeline=depth_sync_pipeline_[unsigned(derive)];
+            pipeline=descriptors::compute(device_,layout.get(),module.get(),{"main",4},
+                {derive ? "native depth export" : "native authored depth",AT1_VK_STRLEN});
+            if(!pipeline)return false;
         }
-        if(module) at1VkShaderModuleRelease(module);
-        if(layout) at1VkPipelineLayoutRelease(layout);
-        return depth_sync_pipeline_[mode]!=nullptr;
+        return true;
     }
     bool build_depth_import() {
         if(depth_import_pipeline_)return true;
-        auto entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        entry.visibility=At1VkShaderStage_Fragment;entry.type=At1VkDescriptor_SampledImage;
-        auto ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=1;ld.entries=&entry;
-        if(!depth_import_layout_)depth_import_layout_=at1VkDeviceCreateDescriptorSetLayout(device_,&ld);
+        if(!depth_import_layout_)depth_import_layout_=descriptors::layout(device_,{
+            {0,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage}});
         if(!depth_import_layout_)return false;
-        auto pd=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        pd.descriptorSetLayoutCount=1;pd.descriptorSetLayouts=&depth_import_layout_;
-        const auto layout=at1VkDeviceCreatePipelineLayout(device_,&pd);
-        const auto module=at1VkLoadShaderProgram(device_,At1VkShaderProgram_DepthImport);
+        const auto layout=descriptors::single_set(device_,depth_import_layout_);
+        descriptors::Shader module(at1VkLoadShaderProgram(device_,At1VkShaderProgram_DepthImport),at1VkShaderModuleRelease);
         if(layout && module) {
             auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
             depth.format=At1VkTextureFormat_Depth32Float;
             depth.depthWriteEnabled=AT1_VK_TRUE;depth.depthCompare=At1VkCompareFunction_Always;
             auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-            fragment.module=module;fragment.entryPoint={"fs_depth_import",AT1_VK_STRLEN};
+            fragment.module=module.get();fragment.entryPoint={"fs_depth_import",AT1_VK_STRLEN};
             auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
             desc.label={"native interlock depth publication",AT1_VK_STRLEN};
-            desc.layout=layout;desc.vertex.module=module;desc.vertex.entryPoint={"vs_depth_import",AT1_VK_STRLEN};
+            desc.layout=layout.get();desc.vertex.module=module.get();desc.vertex.entryPoint={"vs_depth_import",AT1_VK_STRLEN};
             desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
             desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
             desc.fragment=&fragment;desc.depthStencil=&depth;
             depth_import_pipeline_=at1VkDeviceTryCreateRenderPipeline(device_,&desc);
         }
-        if(module)at1VkShaderModuleRelease(module);
-        if(layout)at1VkPipelineLayoutRelease(layout);
         return depth_import_pipeline_!=nullptr;
     }
 public:
@@ -163,7 +156,7 @@ public:
                              scene_snapshot_batch::Rect box,bool derive,CachedGroup &cache,bool preserve_float=false) {
         const unsigned mode=unsigned(derive);
         if(!depth_sync_pipeline_[mode]) throw std::runtime_error("Native depth export unavailable");
-        const auto layout=depth_sync_layout_[mode];
+        const auto layout=depth_sync_layout_;
         const auto region=regions_.upload(device_,{box.x,box.y,box.w,box.h,unsigned(preserve_float)});
         regions_.flush();
         if(!cache.group || cache.layout!=layout || cache.source!=source || cache.target!=target || cache.regions!=region.buffer) {

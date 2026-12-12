@@ -1,3 +1,4 @@
+#include "../fixtures/ram_probe.hpp"
 #include "at1_archive_io.hpp"
 #include "iop/read_deadline.hpp"
 #include "ps2/disc.hpp"
@@ -134,7 +135,7 @@ int main(int argc, char **argv) try {
     check(bool(segment.read(reinterpret_cast<char *>(g_ram + base), size)), "retail segment read");
     constexpr unsigned pending_pixel = 0x1700000;
     bool materialized = false;
-    defer_ram_write(pending_pixel, 1, [&](std::uint8_t *bytes) {
+    publish_ram_probe(pending_pixel, 1, [&](std::uint8_t *bytes) {
         bytes[0] = 0x53;
         materialized = true;
     });
