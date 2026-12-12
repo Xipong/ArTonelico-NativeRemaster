@@ -303,6 +303,17 @@ void shared_vertex_windows() {
     require(!prior.same_group(weights,0),"changed appearance weight reused an obsolete prefix");
 }
 
+void append_weights(scene_source::WorldNormalPrefixPlan &plan,unsigned count,auto generate) {
+    using View=scene_source::WorldVertexView;
+    auto vertices=std::make_shared<View::Table>(count);
+    for(unsigned i=0;i<count;++i) {
+        const auto w=generate(i);
+        auto &v=(*vertices)[i];
+        v.local[3]=w[0];v.normal[3]=w[1];v.q=w[2];v.uv_w=w[3];
+    }
+    plan.append_view(std::make_shared<const View>(vertices,true,0,count));
+}
+
 void uniform_ordered_weights() {
     using namespace scene_source;
     hip_scene::OrderedSection section;
@@ -336,7 +347,7 @@ void uniform_ordered_weights() {
     require(first_view.expired() && first_order.expired(),
         "a constant normal group retained obsolete geometry or its deferred order");
     const WorldNormalPrefixPlan::Weight expected{.125f,.25f,.0625f,-0.f};
-    oracle.append(9,[&](unsigned){return expected;});oracle.seal();
+    append_weights(oracle,9,[&](unsigned){return expected;});oracle.seal();
     const auto original=oracle.resolve(0),reused=before.resolve(0),current=after.resolve(0);
     require(original.size_bytes()==reused.size_bytes() && original.size_bytes()==current.size_bytes() &&
         !std::memcmp(original.data(),reused.data(),original.size_bytes()) &&
@@ -369,7 +380,7 @@ void uniform_ordered_weights() {
     const auto a=changed.resolve(0);
     require(mixed.stable_weights() && !mixed.frozen_order->ready(),
         "authored slot weights evaluated a camera order");
-    changed_oracle.append(9,[&](unsigned i) {
+    append_weights(changed_oracle,9,[&](unsigned i) {
         const auto vertex=mixed_view->vertex(i);
         return WorldNormalPrefixPlan::Weight{vertex.local[3],vertex.normal[3],vertex.q,vertex.uv_w};
     });changed_oracle.seal();
@@ -713,8 +724,8 @@ int main() try {
         scene_source::WorldNormalPrefixPlan plan;
         constexpr std::array<scene_source::WorldNormalPrefixPlan::Weight,4> weights{{
             {.5f,0.f,.125f,.125f},{.25f,.125f,.0625f,0.f},{.125f,.25f,.5f,0.f},{0.f,.125f,.25f,.5f}}};
-        plan.append(3,[&](unsigned i){return weights[i];});
-        plan.append(1,[&](unsigned){return weights[3];});
+        append_weights(plan,3,[&](unsigned i){return weights[i];});
+        append_weights(plan,1,[&](unsigned){return weights[3];});
         plan.seal();
         // Simulate a stopped first builder with a second independent reader.
         const scene_source::WorldNormalPrefix *winner=nullptr;

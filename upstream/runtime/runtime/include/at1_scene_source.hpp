@@ -14,11 +14,10 @@
 #include <vector>
 #include <type_traits>
 #include "ps2/ram_address.hpp"
-#include "at1_world_vertex_view.hpp"
+#include "at1_world_normal_prefix.hpp"
 #include "at1_independent_uv.hpp"
 
 namespace ps2::scene_source {
-using Vector = std::array<float,4>;
 using Matrix = std::array<Vector,4>;
 using Basis = std::array<Vector,3>;
 
@@ -158,24 +157,13 @@ inline std::atomic<WorldWriteObserver> world_write_observer{};
 inline std::atomic<std::uint64_t> world_epoch{1};
 inline constexpr unsigned world_ram_bytes=ram_address::kSize;
 inline constexpr unsigned world_page_shift=12,world_page_count=world_ram_bytes>>world_page_shift;
-struct WorldVertex {
-    Vector local{};
-    std::array<float,2> uv{}; // texels for fixed UV, normalized ST otherwise
-    std::uint32_t rgba{};
-    float fog{255.f};
-    float q{1.f};
-    float uv_w{};
-    Vector normal{};
-    Vector extra{};
-    bool operator==(const WorldVertex &) const = default;
-};
 inline bool valid_vertex(const WorldVertex &vertex) noexcept {
     return finite(vertex.local) && std::isfinite(vertex.uv[0]) && std::isfinite(vertex.uv[1]) &&
         std::isfinite(vertex.q) && std::isfinite(vertex.uv_w) && finite(vertex.normal) &&
         finite(vertex.extra) && std::isfinite(vertex.fog) && vertex.fog>=0 && vertex.fog<=255;
 }
 struct WorldGeometry {
-    using VertexView=WorldVertexView<WorldVertex>;
+    using VertexView=WorldVertexView;
     std::uint64_t revision{};
     std::uint64_t variant{}; // preparation inputs, independent of source-byte revision
     std::uint32_t count{};
