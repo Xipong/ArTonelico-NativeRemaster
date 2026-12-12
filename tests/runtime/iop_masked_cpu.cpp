@@ -64,6 +64,22 @@ int main(int argc, char **) {
     }
     if (argc > 1) return 0;
 
+    // A module may resolve a missing import after its stub was installed.
+    // Switching tracing or replacing the binding must preserve that stub ID.
+    Cpu probe{};
+    const auto import = kernel::def("fixture", 8, nullptr, nullptr);
+    probe.r[2] = 123;
+    call_hle(probe, import);
+    assert(probe.r[2] == 0);
+    set_trace(false, true);
+    assert(kernel::def("fixture", 8, "answer", fixed_result<17>) == import);
+    call_hle(probe, import);
+    assert(probe.r[2] == 17);
+    set_trace(false, false);
+    assert(kernel::def("fixture", 8, "answer", fixed_result<23>) == import);
+    call_hle(probe, import);
+    assert(probe.r[2] == 23);
+
     // The executing instruction itself can introduce an earlier deadline.
     // DMA still advances under the mask, without consuming a pending switch.
     static std::uint64_t dma_at;

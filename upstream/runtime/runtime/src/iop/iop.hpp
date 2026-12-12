@@ -6,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ps2::state {
@@ -104,6 +105,8 @@ struct Binding {
     const char *name;
     HleFunction target;
 };
+// An ordinary guest call only needs invoke. A null slot selects the
+// diagnostic path for a missing import or a traced function.
 struct Handler {
     HleFunction invoke;
     const std::pair<const Import, Binding> *binding;
