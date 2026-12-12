@@ -84,44 +84,40 @@ typedef enum At1VkDeviceType {
 
 } At1VkDeviceType;
 
+/* Pipeline and sampler state use Vulkan enum values. Initializers spell out
+ * nonzero defaults such as triangle lists and clamp-to-edge addressing. */
 typedef enum At1VkAddressMode {
-    At1VkAddressMode_Undefined = 0x00000000,
-    At1VkAddressMode_ClampToEdge = 0x00000001,
-    At1VkAddressMode_Repeat = 0x00000002,
-    At1VkAddressMode_MirrorRepeat = 0x00000003,
-
+    At1VkAddressMode_Repeat = 0,
+    At1VkAddressMode_MirrorRepeat = 1,
+    At1VkAddressMode_ClampToEdge = 2,
 } At1VkAddressMode;
 
 typedef enum At1VkBlendFactor {
-    At1VkBlendFactor_Undefined = 0x00000000,
-    At1VkBlendFactor_Zero = 0x00000001,
-    At1VkBlendFactor_One = 0x00000002,
-    At1VkBlendFactor_Src = 0x00000003,
-    At1VkBlendFactor_OneMinusSrc = 0x00000004,
-    At1VkBlendFactor_SrcAlpha = 0x00000005,
-    At1VkBlendFactor_OneMinusSrcAlpha = 0x00000006,
-    At1VkBlendFactor_Dst = 0x00000007,
-    At1VkBlendFactor_OneMinusDst = 0x00000008,
-    At1VkBlendFactor_DstAlpha = 0x00000009,
-    At1VkBlendFactor_OneMinusDstAlpha = 0x0000000A,
-    At1VkBlendFactor_SrcAlphaSaturated = 0x0000000B,
-    At1VkBlendFactor_Constant = 0x0000000C,
-    At1VkBlendFactor_OneMinusConstant = 0x0000000D,
-    At1VkBlendFactor_Src1 = 0x0000000E,
-    At1VkBlendFactor_OneMinusSrc1 = 0x0000000F,
-    At1VkBlendFactor_Src1Alpha = 0x00000010,
-    At1VkBlendFactor_OneMinusSrc1Alpha = 0x00000011,
-
+    At1VkBlendFactor_Zero = 0,
+    At1VkBlendFactor_One = 1,
+    At1VkBlendFactor_Src = 2,
+    At1VkBlendFactor_OneMinusSrc = 3,
+    At1VkBlendFactor_Dst = 4,
+    At1VkBlendFactor_OneMinusDst = 5,
+    At1VkBlendFactor_SrcAlpha = 6,
+    At1VkBlendFactor_OneMinusSrcAlpha = 7,
+    At1VkBlendFactor_DstAlpha = 8,
+    At1VkBlendFactor_OneMinusDstAlpha = 9,
+    At1VkBlendFactor_Constant = 10,
+    At1VkBlendFactor_OneMinusConstant = 11,
+    At1VkBlendFactor_SrcAlphaSaturated = 14,
+    At1VkBlendFactor_Src1 = 15,
+    At1VkBlendFactor_OneMinusSrc1 = 16,
+    At1VkBlendFactor_Src1Alpha = 17,
+    At1VkBlendFactor_OneMinusSrc1Alpha = 18,
 } At1VkBlendFactor;
 
 typedef enum At1VkBlendOperation {
-    At1VkBlendOperation_Undefined = 0x00000000,
-    At1VkBlendOperation_Add = 0x00000001,
-    At1VkBlendOperation_Subtract = 0x00000002,
-    At1VkBlendOperation_ReverseSubtract = 0x00000003,
-    At1VkBlendOperation_Min = 0x00000004,
-    At1VkBlendOperation_Max = 0x00000005,
-
+    At1VkBlendOperation_Add = 0,
+    At1VkBlendOperation_Subtract = 1,
+    At1VkBlendOperation_ReverseSubtract = 2,
+    At1VkBlendOperation_Min = 3,
+    At1VkBlendOperation_Max = 4,
 } At1VkBlendOperation;
 
 /* VkDescriptorType values accepted by the game's shader layouts. */
@@ -137,16 +133,15 @@ typedef enum At1VkDescriptorType {
 } At1VkDescriptorType;
 
 typedef enum At1VkCompareFunction {
-    At1VkCompareFunction_Undefined = 0x00000000,
-    At1VkCompareFunction_Never = 0x00000001,
-    At1VkCompareFunction_Less = 0x00000002,
-    At1VkCompareFunction_Equal = 0x00000003,
-    At1VkCompareFunction_LessEqual = 0x00000004,
-    At1VkCompareFunction_Greater = 0x00000005,
-    At1VkCompareFunction_NotEqual = 0x00000006,
-    At1VkCompareFunction_GreaterEqual = 0x00000007,
-    At1VkCompareFunction_Always = 0x00000008,
-
+    At1VkCompareFunction_Never = 0,
+    At1VkCompareFunction_Less = 1,
+    At1VkCompareFunction_Equal = 2,
+    At1VkCompareFunction_LessEqual = 3,
+    At1VkCompareFunction_Greater = 4,
+    At1VkCompareFunction_NotEqual = 5,
+    At1VkCompareFunction_GreaterEqual = 6,
+    At1VkCompareFunction_Always = 7,
+    At1VkCompareFunction_Undefined = 0x7fffffff, /* disabled */
 } At1VkCompareFunction;
 
 typedef enum At1VkCompositeAlphaMode {
@@ -159,11 +154,9 @@ typedef enum At1VkCompositeAlphaMode {
 } At1VkCompositeAlphaMode;
 
 typedef enum At1VkCullMode {
-    At1VkCullMode_Undefined = 0x00000000,
-    At1VkCullMode_None = 0x00000001,
-    At1VkCullMode_Front = 0x00000002,
-    At1VkCullMode_Back = 0x00000003,
-
+    At1VkCullMode_None = 0,
+    At1VkCullMode_Front = 1,
+    At1VkCullMode_Back = 2,
 } At1VkCullMode;
 
 typedef enum At1VkErrorType {
@@ -187,17 +180,13 @@ typedef enum At1VkFeatureName {
 } At1VkFeatureName;
 
 typedef enum At1VkFilterMode {
-    At1VkFilterMode_Undefined = 0x00000000,
-    At1VkFilterMode_Nearest = 0x00000001,
-    At1VkFilterMode_Linear = 0x00000002,
-
+    At1VkFilterMode_Nearest = 0,
+    At1VkFilterMode_Linear = 1,
 } At1VkFilterMode;
 
 typedef enum At1VkFrontFace {
-    At1VkFrontFace_Undefined = 0x00000000,
-    At1VkFrontFace_CCW = 0x00000001,
-    At1VkFrontFace_CW = 0x00000002,
-
+    At1VkFrontFace_CCW = 0,
+    At1VkFrontFace_CW = 1,
 } At1VkFrontFace;
 
 typedef enum At1VkLoadOp {
@@ -208,9 +197,8 @@ typedef enum At1VkLoadOp {
 } At1VkLoadOp;
 
 typedef enum At1VkMipmapFilterMode {
-    At1VkMipmapFilterMode_Undefined = 0x00000000,
-    At1VkMipmapFilterMode_Linear = 0x00000002,
-
+    At1VkMipmapFilterMode_Nearest = 0,
+    At1VkMipmapFilterMode_Linear = 1,
 } At1VkMipmapFilterMode;
 
 typedef enum At1VkDevicePreference {
@@ -229,13 +217,11 @@ typedef enum At1VkPresentMode {
 } At1VkPresentMode;
 
 typedef enum At1VkPrimitiveTopology {
-    At1VkPrimitiveTopology_Undefined = 0x00000000,
-    At1VkPrimitiveTopology_PointList = 0x00000001,
-    At1VkPrimitiveTopology_LineList = 0x00000002,
-    At1VkPrimitiveTopology_LineStrip = 0x00000003,
-    At1VkPrimitiveTopology_TriangleList = 0x00000004,
-    At1VkPrimitiveTopology_TriangleStrip = 0x00000005,
-
+    At1VkPrimitiveTopology_PointList = 0,
+    At1VkPrimitiveTopology_LineList = 1,
+    At1VkPrimitiveTopology_LineStrip = 2,
+    At1VkPrimitiveTopology_TriangleList = 3,
+    At1VkPrimitiveTopology_TriangleStrip = 4,
 } At1VkPrimitiveTopology;
 
 
@@ -257,16 +243,14 @@ typedef enum At1VkStatus {
 } At1VkStatus;
 
 typedef enum At1VkStencilOperation {
-    At1VkStencilOperation_Undefined = 0x00000000,
-    At1VkStencilOperation_Keep = 0x00000001,
-    At1VkStencilOperation_Zero = 0x00000002,
-    At1VkStencilOperation_Replace = 0x00000003,
-    At1VkStencilOperation_Invert = 0x00000004,
-    At1VkStencilOperation_IncrementClamp = 0x00000005,
-    At1VkStencilOperation_DecrementClamp = 0x00000006,
-    At1VkStencilOperation_IncrementWrap = 0x00000007,
-    At1VkStencilOperation_DecrementWrap = 0x00000008,
-
+    At1VkStencilOperation_Keep = 0,
+    At1VkStencilOperation_Zero = 1,
+    At1VkStencilOperation_Replace = 2,
+    At1VkStencilOperation_IncrementClamp = 3,
+    At1VkStencilOperation_DecrementClamp = 4,
+    At1VkStencilOperation_Invert = 5,
+    At1VkStencilOperation_IncrementWrap = 6,
+    At1VkStencilOperation_DecrementWrap = 7,
 } At1VkStencilOperation;
 
 
@@ -327,10 +311,8 @@ typedef enum At1VkTextureFormat {
 } At1VkTextureFormat;
 
 typedef enum At1VkVertexStepMode {
-    At1VkVertexStepMode_Undefined = 0x00000000,
-    At1VkVertexStepMode_Vertex = 0x00000001,
-    At1VkVertexStepMode_Instance = 0x00000002,
-
+    At1VkVertexStepMode_Vertex = 0,
+    At1VkVertexStepMode_Instance = 1,
 } At1VkVertexStepMode;
 
 /* Vulkan buffer usage, shader stage and image usage bits cross this boundary directly. */
@@ -437,7 +419,8 @@ typedef struct At1VkBlendComponent {
     At1VkBlendFactor dstFactor;
 } At1VkBlendComponent;
 
-#define AT1_VK_BLEND_COMPONENT_INIT AT1_VK_ZERO(At1VkBlendComponent)
+#define AT1_VK_BLEND_COMPONENT_INIT \
+    AT1_VK_VALUE(At1VkBlendComponent, At1VkBlendOperation_Add, At1VkBlendFactor_One, At1VkBlendFactor_Zero)
 
 /* Placement is an owner decision, independent of Vulkan usage flags. Host
  * pointers stay mapped for the resource lifetime. Synchronize before reusing a
@@ -500,7 +483,8 @@ typedef struct At1VkPrimitiveState {
     At1VkCullMode cullMode;
 } At1VkPrimitiveState;
 
-#define AT1_VK_PRIMITIVE_STATE_INIT AT1_VK_ZERO(At1VkPrimitiveState)
+#define AT1_VK_PRIMITIVE_STATE_INIT \
+    AT1_VK_VALUE(At1VkPrimitiveState, At1VkPrimitiveTopology_TriangleList, At1VkFrontFace_CCW, At1VkCullMode_None)
 
 typedef struct At1VkRenderPassDepthStencilAttachment {
     At1VkTexture view;
@@ -532,8 +516,8 @@ typedef struct At1VkSamplerDescriptor {
 
 #define AT1_VK_SAMPLER_DESCRIPTOR_INIT \
     AT1_VK_VALUE(At1VkSamplerDescriptor, AT1_VK_STRING_VIEW_INIT, \
-        At1VkAddressMode_Undefined, At1VkAddressMode_Undefined, At1VkAddressMode_Undefined, \
-        At1VkFilterMode_Undefined, At1VkFilterMode_Undefined, At1VkMipmapFilterMode_Undefined, \
+        At1VkAddressMode_ClampToEdge, At1VkAddressMode_ClampToEdge, At1VkAddressMode_ClampToEdge, \
+        At1VkFilterMode_Nearest, At1VkFilterMode_Nearest, At1VkMipmapFilterMode_Nearest, \
         0.f, 32.f, At1VkCompareFunction_Undefined, 1)
 
 typedef struct At1VkStencilFaceState {
@@ -543,7 +527,9 @@ typedef struct At1VkStencilFaceState {
     At1VkStencilOperation passOp;
 } At1VkStencilFaceState;
 
-#define AT1_VK_STENCIL_FACE_STATE_INIT AT1_VK_ZERO(At1VkStencilFaceState)
+#define AT1_VK_STENCIL_FACE_STATE_INIT \
+    AT1_VK_VALUE(At1VkStencilFaceState, At1VkCompareFunction_Always, At1VkStencilOperation_Keep, \
+        At1VkStencilOperation_Keep, At1VkStencilOperation_Keep)
 
 typedef struct At1VkSurfaceCapabilities {
     At1VkTextureUsage usages;
@@ -621,7 +607,8 @@ typedef struct At1VkBlendState {
     At1VkBlendComponent alpha;
 } At1VkBlendState;
 
-#define AT1_VK_BLEND_STATE_INIT AT1_VK_ZERO(At1VkBlendState)
+#define AT1_VK_BLEND_STATE_INIT \
+    AT1_VK_VALUE(At1VkBlendState, AT1_VK_BLEND_COMPONENT_INIT, AT1_VK_BLEND_COMPONENT_INIT)
 
 typedef struct At1VkComputeState {
     At1VkShaderModule module;

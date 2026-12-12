@@ -1539,6 +1539,9 @@ mod tests {
         };
         let graphics_desc = At1VkRenderPipelineDescriptor {
             layout: graphics_layout,
+            primitive: At1VkPrimitiveState {
+                topology: At1VkPrimitiveTopology_TriangleList, ..Default::default()
+            },
             vertex: At1VkVertexState {
                 module: shader,
                 entryPoint: message_view("vs"),

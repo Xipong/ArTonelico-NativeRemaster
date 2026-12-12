@@ -727,6 +727,10 @@ unsafe fn create_sampler(
     desc: *const At1VkSamplerDescriptor,
 ) -> Result<Arc<Sampler>, String> {
     let default = At1VkSamplerDescriptor {
+        addressModeU: At1VkAddressMode_ClampToEdge,
+        addressModeV: At1VkAddressMode_ClampToEdge,
+        addressModeW: At1VkAddressMode_ClampToEdge,
+        compare: At1VkCompareFunction_Undefined,
         lodMaxClamp: 32.0,
         maxAnisotropy: 1,
         ..Default::default()
@@ -746,29 +750,13 @@ unsafe fn create_sampler(
     {
         return Err("requested sampler anisotropy is unsupported".into());
     }
-    let address = |v| match v {
-        At1VkAddressMode_Repeat => vk::SamplerAddressMode::REPEAT,
-        At1VkAddressMode_MirrorRepeat => vk::SamplerAddressMode::MIRRORED_REPEAT,
-        _ => vk::SamplerAddressMode::CLAMP_TO_EDGE,
-    };
-    let filter = |v| {
-        if v == At1VkFilterMode_Linear {
-            vk::Filter::LINEAR
-        } else {
-            vk::Filter::NEAREST
-        }
-    };
     let info = vk::SamplerCreateInfo::default()
-        .mag_filter(filter(d.magFilter))
-        .min_filter(filter(d.minFilter))
-        .mipmap_mode(if d.mipmapFilter == At1VkMipmapFilterMode_Linear {
-            vk::SamplerMipmapMode::LINEAR
-        } else {
-            vk::SamplerMipmapMode::NEAREST
-        })
-        .address_mode_u(address(d.addressModeU))
-        .address_mode_v(address(d.addressModeV))
-        .address_mode_w(address(d.addressModeW))
+        .mag_filter(vk::Filter::from_raw(d.magFilter as i32))
+        .min_filter(vk::Filter::from_raw(d.minFilter as i32))
+        .mipmap_mode(vk::SamplerMipmapMode::from_raw(d.mipmapFilter as i32))
+        .address_mode_u(vk::SamplerAddressMode::from_raw(d.addressModeU as i32))
+        .address_mode_v(vk::SamplerAddressMode::from_raw(d.addressModeV as i32))
+        .address_mode_w(vk::SamplerAddressMode::from_raw(d.addressModeW as i32))
         .min_lod(d.lodMinClamp)
         .max_lod(d.lodMaxClamp)
         .anisotropy_enable(anisotropy > 1.0)

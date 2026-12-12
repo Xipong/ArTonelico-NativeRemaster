@@ -948,11 +948,7 @@ unsafe fn create_render_pipeline(
                 vertex_bindings.push(vk::VertexInputBindingDescription {
                     binding: slot as u32,
                     stride,
-                    input_rate: if source.stepMode == At1VkVertexStepMode_Instance {
-                        vk::VertexInputRate::INSTANCE
-                    } else {
-                        vk::VertexInputRate::VERTEX
-                    },
+                    input_rate: vk::VertexInputRate::from_raw(source.stepMode as i32),
                 });
                 used_vertex_slots |= 1 << slot;
                 for attribute in slice(source.attributes, source.attributeCount) {
@@ -989,23 +985,14 @@ unsafe fn create_render_pipeline(
                 .vertex_binding_descriptions(&vertex_bindings)
                 .vertex_attribute_descriptions(&attributes);
             let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-                .topology(convert::topology(desc.primitive.topology));
+                .topology(vk::PrimitiveTopology::from_raw(desc.primitive.topology as i32));
             let viewport = vk::PipelineViewportStateCreateInfo::default()
                 .viewport_count(1)
                 .scissor_count(1);
-            let cull = match desc.primitive.cullMode {
-                At1VkCullMode_Front => vk::CullModeFlags::FRONT,
-                At1VkCullMode_Back => vk::CullModeFlags::BACK,
-                _ => vk::CullModeFlags::NONE,
-            };
             let raster = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
-                .cull_mode(cull)
-                .front_face(if desc.primitive.frontFace == At1VkFrontFace_CW {
-                    vk::FrontFace::CLOCKWISE
-                } else {
-                    vk::FrontFace::COUNTER_CLOCKWISE
-                })
+                .cull_mode(vk::CullModeFlags::from_raw(desc.primitive.cullMode))
+                .front_face(vk::FrontFace::from_raw(desc.primitive.frontFace as i32))
                 .line_width(1.0);
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(vk::SampleCountFlags::TYPE_1);
