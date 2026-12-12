@@ -158,7 +158,17 @@ constexpr std::uint32_t kSifDmaIntO = 0x4u;
 // Guest endpoints live only in g_guest_servers. A SID selects the first
 // remaining endpoint in registration order. A copied "active" Server would
 // outlive its removal and direct new binds to a retired address.
-std::map<std::uint32_t, HleServer> g_hle_servers;
+// Guest registration can retire a boot endpoint. Keep its callback available
+// for a checkpoint taken before that registration, including a failed load's rollback.
+struct HostEndpoint {
+    HleServer invoke;
+    bool active = true;
+};
+std::map<std::uint32_t, HostEndpoint> g_hle_servers;
+HostEndpoint *active_host(std::uint32_t id) {
+    auto it = g_hle_servers.find(id);
+    return it != g_hle_servers.end() && it->second.active ? &it->second : nullptr;
+}
 std::map<std::uint32_t, Server> g_guest_servers;
 std::map<std::uint32_t, std::vector<std::uint32_t>> g_server_order;
 std::map<std::uint32_t, PendingBind> g_binds;
@@ -405,7 +415,7 @@ void remove_endpoint(std::uint32_t sd) {
 // (0x2CACACAF is 0x80000003, the IOP heap). 0 when no server of ours has it. A log that shows the endpoint only has to be decoded by hand.
 std::uint32_t server_id_of_endpoint(std::uint32_t endpoint) {
     if (const auto guest = g_guest_servers.find(endpoint); guest != g_guest_servers.end()) return guest->second.sid;
-    if (const auto hle = g_hle_servers.find(endpoint ^ kServerXor); hle != g_hle_servers.end()) return hle->first;
+    if (active_host(endpoint ^ kServerXor)) return endpoint ^ kServerXor;
     return 0;
 }
 
@@ -416,8 +426,7 @@ bool fill_bind_endpoint(Rend &reply, std::uint32_t sid) {
         reply.cbuffer = server->cbuf;
         return true;
     }
-    const auto server = g_hle_servers.find(sid);
-    if (server != g_hle_servers.end()) {
+    if (active_host(sid)) {
         reply.server_data = sid ^ kServerXor;
         reply.buffer = kRpcRecvAddr;
         reply.cbuffer = 0xDEADCAFEu;
@@ -444,8 +453,8 @@ void call(const Call &c) {
     const auto guest = g_guest_servers.find(c.server_data);
     if (guest == g_guest_servers.end()) {
         const std::uint32_t sid = c.server_data ^ kServerXor;
-        const auto it = g_hle_servers.find(sid);
-        if (it == g_hle_servers.end()) {
+        auto *host = active_host(sid);
+        if (!host) {
             std::fprintf(stderr, "[sif] call %u to unknown endpoint 0x%08X\n", c.rpc_number, c.server_data);
             reply_call(c);
             return;
@@ -454,7 +463,7 @@ void call(const Call &c) {
         // latency counts from the moment of the call.
         sync_iop();
         g_held_calls[sid] = c;
-        if (it->second(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size)) {
+        if (host->invoke(c.rpc_number, g_data_addr, c.send_size, c.recv & (kRamSize - 1), c.recv_size)) {
             g_held_calls.erase(sid);
             g_hle_replies.push_back(c);
             iop::kernel::schedule(iop::kernel::now() + iop::kernel::usec_to_cycles(kHleReplyUsec), iop::kernel::Job{iop::kernel::kJobSifReply});
@@ -920,7 +929,7 @@ void install_iop_side() {
         g_guest_servers[sd] = s;
         auto &registered = g_server_order[id];
         if (std::find(registered.begin(), registered.end(), sd) == registered.end()) registered.push_back(sd);
-        g_hle_servers.erase(id);
+        if (auto *host = active_host(id)) host->active = false;
         if (iop::kernel::g_trace_modules) std::fprintf(stderr, "[sif] server 0x%08X registered (func 0x%08X buf 0x%08X)\n", id, s.func, s.buf);
         complete_pending_bind(id);
         if (id == kCinematicAudioServer)
@@ -1223,7 +1232,7 @@ void pump() {
 }
 
 void register_hle_server(std::uint32_t id, HleServer server) {
-    g_hle_servers[id] = std::move(server);
+    g_hle_servers[id] = {std::move(server)};
     complete_pending_bind(id);
 }
 
@@ -1268,13 +1277,14 @@ void state(ps2::state::Stream &s) {
     s.map(g_iop_binds, [&s](IopBind &bind) { s.fields(bind.server, bind.deadline, bind.reported); });
     s.fields(g_ee_recv, g_data_addr, g_processed);
     s.deque(g_outgoing, [&s](std::vector<std::uint8_t> &packet) { s.vec(packet); });
-    // Host endpoints are boot callbacks. Only their active IDs belong to the guest timeline.
-    s.keyed_map(g_hle_servers, [&](std::uint32_t id, HleServer &server) {
-        if (s.saving()) return;
-        const auto it = g_hle_servers.find(id);
-        if (it == g_hle_servers.end()) throw std::runtime_error("an HLE RPC server is missing");
-        server = it->second;
-    });
+    if (s.count(g_hle_servers.size()) != g_hle_servers.size())
+        throw std::runtime_error("HLE RPC server count mismatch");
+    for (auto &[id, host] : g_hle_servers) {
+        auto saved_id = id;
+        s.pod(saved_id);
+        if (saved_id != id) throw std::runtime_error("HLE RPC server mismatch");
+        s.pod(host.active);
+    }
     s.keyed_map(g_guest_servers, [&s](std::uint32_t sd, Server &server) {
         if (s.loading()) server.sd = sd;
         s.fields(server.sid, server.func, server.buf, server.queue, server.cfunc, server.cbuf);

@@ -24,7 +24,7 @@ int main() {
 
     // Restore both kinds of endpoint and the original pending deadlines.
     using namespace ps2::sif;
-    g_hle_servers[17]=[](auto...){return true;};
+    g_hle_servers[17]={[](auto...){return true;}};
     auto &guest=g_guest_servers[123];
     guest.sd=123;guest.sid=19;guest.buf=77;
     g_server_order[19]={123};
@@ -32,12 +32,14 @@ int main() {
     g_boot_end=80;g_ee_dma_done=90;
     state::Writer saved;
     sif::state(saved);
+    active_host(17)->active=false;
+    assert(!active_host(17));
     g_guest_servers.clear();g_server_order.clear();g_iop_binds.clear();
     g_boot_end=g_ee_dma_done=0;
     state::Reader restored(saved.out.data(),saved.out.size());
     sif::state(restored);
     restored.require_end();
-    assert(g_hle_servers.at(17)(0,0,0,0,0));
+    assert(active_host(17) && active_host(17)->invoke(0,0,0,0,0));
     const auto *endpoint=first_guest_server(19);
     assert(endpoint && endpoint->sd==123 && endpoint->buf==77);
     assert(g_iop_binds.at(42).deadline==567 && g_iop_binds.at(42).reported);
