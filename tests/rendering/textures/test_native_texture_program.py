@@ -11,6 +11,6 @@ texture_program = NativeProgram(
 ).fixture()
 
 
-@pytest.mark.parametrize("case", ["formats", "atlas", "lifetime", "allocation-retry", "palette-programs"])
+@pytest.mark.parametrize("case", ["formats", "atlas", "lifetime", "allocation-retry", "palette-programs", "palette-coverage"])
 def test_native_texture_program(texture_program, case):
     run_native(texture_program, case, expect=(f'PASS {case}',), timeout=60)

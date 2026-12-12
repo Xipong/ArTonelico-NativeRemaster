@@ -24,11 +24,24 @@ void prune_expired(Map &entries,typename Map::key_type &cursor,Retire retire) {
 // a material. Recoloring a TIM does not change its crop or texel arrangement.
 struct IndexSet {
     std::array<std::uint64_t,4> words{};
+    static IndexSet bank(std::bitset<512> valid,unsigned first) noexcept {
+        // A bank can start at any CLUT entry. Shifting zero-fills the tail.
+        valid>>=first;
+        IndexSet result;
+        for(auto &word:result.words) {
+            word=(valid&std::bitset<512>{UINT64_MAX}).to_ullong();
+            valid>>=64;
+        }
+        return result;
+    }
     void add(unsigned index) noexcept {words[index/64]|=std::uint64_t(1)<<(index%64);}
     bool contains(unsigned index) const noexcept {return (words[index/64]>>(index%64))&1u;}
     bool includes(const IndexSet &other) const noexcept {
         for(unsigned i=0;i<words.size();++i)if(other.words[i]&~words[i])return false;
         return true;
+    }
+    bool full() const noexcept {
+        return std::ranges::all_of(words,[](auto word){return word==UINT64_MAX;});
     }
     template<class Visitor> void each(Visitor visit) const {
         for(unsigned i=0;i<words.size();++i)
@@ -43,13 +56,51 @@ inline std::uint32_t expand16(std::uint32_t value,unsigned alpha0,unsigned alpha
     return ((value&31u)<<3)|(((value>>5)&31u)<<11)|(((value>>10)&31u)<<19)|(alpha<<24);
 }
 
+struct Summary {
+    pc_material::AlphaRange alpha;
+    std::optional<std::uint32_t> uniform_rgb_texel;
+    bool binary{};
+};
+
 struct PaletteColors {
+    struct Coverage {
+        std::uint8_t minimum,maximum;
+        bool binary,uniform_rgb;
+    };
     std::array<std::uint32_t,256> rgba{};
     IndexSet valid;
     unsigned available{};
+    Coverage coverage{};
     // Keep an interned value reusable without holding the separate logical
     // CLUT publication whose expiry permits sampled storage retirement.
     std::shared_ptr<const native_image::Palette> contents;
+
+    static Coverage analyze(const IndexSet &indices,auto color_at) noexcept {
+        unsigned low=255,high=0,all_bits=UINT32_MAX,any_bits=0;
+        const auto include=[&](unsigned i) {
+            const auto color=color_at(i),alpha=color>>24;
+            low=std::min(low,alpha);
+            high=std::max(high,alpha);
+            all_bits&=color;
+            any_bits|=color;
+        };
+        if(indices.full()) {
+            for(unsigned i=0;i<256;++i)include(i);
+        } else indices.each(include);
+        const bool binary=((any_bits>>24)&127u)==0;
+        const bool uniform_rgb=((any_bits^all_bits)&0xffffffu)==0;
+        return {std::uint8_t(low),std::uint8_t(high),binary,uniform_rgb};
+    }
+
+    Summary classify(const IndexSet &used,unsigned first) const {
+        if(!valid.includes(used))throw std::runtime_error("Incomplete native image palette");
+        // A shared palette proves all crops using its entire set of valid colors.
+        // Even when RGB is uniform the first texel's alpha belongs to the crop.
+        const auto facts=used==valid ? coverage : analyze(used,[&](unsigned i){return rgba[i];});
+        Summary result{{facts.minimum,facts.maximum,true},{},facts.binary};
+        if(facts.uniform_rgb)result.uniform_rgb_texel=rgba[first];
+        return result;
+    }
 };
 
 // A publication retains resolved colors, not the logical CLUT publication.
@@ -68,15 +119,16 @@ inline Mapping mapping(const native_image::Palette *palette,unsigned format,unsi
         throw std::runtime_error("Invalid native palette mapping");
     auto colors=std::make_shared<PaletteColors>();
     colors->contents=std::move(contents);
-    const auto count=std::min(256u,512u-first);
-    colors->available=count;
-    for(unsigned i=0;i<count;++i) {
-        if(!palette->valid[first+i])continue;
-        colors->valid.add(i);
-        const auto color=palette->entries[first+i];
-        colors->rgba[i]=(format==2 || format==0x0a) ?
-            expand16(color,result.alpha0,result.alpha1,aem) : color;
-    }
+    colors->available=std::min(256u,512u-first);
+    colors->valid=IndexSet::bank(palette->valid,first);
+    const auto *entries=palette->entries.data()+first;
+    auto *rgba=colors->rgba.data();
+    const bool narrow=format==2 || format==0x0a;
+    colors->coverage=PaletteColors::analyze(colors->valid,[=,alpha0=result.alpha0,alpha1=result.alpha1](unsigned i) {
+        const auto color=narrow ? expand16(entries[i],alpha0,alpha1,aem) : entries[i];
+        rgba[i]=color;
+        return color;
+    });
     result.palette=std::move(colors);
     return result;
 }
@@ -166,12 +218,6 @@ public:
         retained_bytes_+=entry.charge;last_=&entry;
         return result;
     }
-};
-
-struct Summary {
-    pc_material::AlphaRange alpha;
-    std::optional<std::uint32_t> uniform_rgb_texel;
-    bool binary{};
 };
 
 // The program retains only immutable pixel storage. It never keeps an Image
@@ -268,43 +314,26 @@ public:
     }
 
     Summary classify(const Mapping &map) const {
-        Summary result;
         if(indexed()) {
             const auto count=native_image::bits_per_sample(source_.format)==4 ? 16u : 256u;
-            if(!map.palette || map.palette->available<count || !map.palette->valid.includes(used_))
+            if(!map.palette || map.palette->available<count)
                 throw std::runtime_error("Incomplete native image palette");
-            result.alpha={255,0,true};
-            const auto first=map.palette->rgba[first_];
-            unsigned bits=0,difference=0;
-            const auto include=[&](unsigned i) {
-                const auto value=map.palette->rgba[i],alpha=value>>24;
-                result.alpha.minimum=std::min(result.alpha.minimum,alpha);
-                result.alpha.maximum=std::max(result.alpha.maximum,alpha);
-                bits|=alpha;
-                difference|=value^first;
-            };
-            // Consecutive colors need no bit scan when the image uses every
-            // index. Sparse crops still inspect only their own palette entries.
-            if(count==256 && std::ranges::all_of(used_.words,[](auto word){return word==UINT64_MAX;})) {
-                for(unsigned i=0;i<256;++i)include(i);
-            } else used_.each(include);
-            if(!(difference&0xffffffu))result.uniform_rgb_texel=first;
-            result.binary=(bits&127u)==0;
-        } else {
-            result.alpha=direct_alpha_;
-            auto bits=alpha_bits_;
-            if(alpha_classes_) {
-                result.alpha={255,0,true};bits=0;
-                const unsigned values[]{map.aem ? 0u : map.alpha0,map.alpha0,map.alpha1};
-                for(unsigned i=0;i<3;++i)if(alpha_classes_&(1u<<i)) {
-                    result.alpha.minimum=std::min(result.alpha.minimum,values[i]);
-                    result.alpha.maximum=std::max(result.alpha.maximum,values[i]);
-                    bits|=values[i];
-                }
-            }
-            result.binary=(bits&127u)==0;
-            if(uniform_rgb_)result.uniform_rgb_texel=color(first_,map);
+            return map.palette->classify(used_,first_);
         }
+        Summary result;
+        result.alpha=direct_alpha_;
+        auto bits=alpha_bits_;
+        if(alpha_classes_) {
+            result.alpha={255,0,true};bits=0;
+            const unsigned values[]{map.aem ? 0u : map.alpha0,map.alpha0,map.alpha1};
+            for(unsigned i=0;i<3;++i)if(alpha_classes_&(1u<<i)) {
+                result.alpha.minimum=std::min(result.alpha.minimum,values[i]);
+                result.alpha.maximum=std::max(result.alpha.maximum,values[i]);
+                bits|=values[i];
+            }
+        }
+        result.binary=(bits&127u)==0;
+        if(uniform_rgb_)result.uniform_rgb_texel=color(first_,map);
         return result;
     }
 

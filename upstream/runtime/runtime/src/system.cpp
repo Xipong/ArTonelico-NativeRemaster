@@ -222,7 +222,6 @@ void dump_frame(const renderer::DisplayPicture &picture, std::uint32_t source_fr
 std::mutex g_pad_lock;
 PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
 at1::input::Timeline<> g_input_events;
-at1::input::Frame g_input_frame;
 // Only the EE owner reads quick::Replay. Host producers consult this flag
 // under g_pad_lock, never the replay object's unsynchronized mutable fields.
 bool g_input_replaying = false;
@@ -273,8 +272,7 @@ void clear_native_input_locked() {
     // These owners are independently locked and never call a pad setter.
     desktop_input::keyboard_navigation().revoke_context();
     desktop_input::pointer_bridge().clear();
-    g_input_events.reset_all();
-    g_input_frame = {};
+    g_input_events.reset_session();
     for (auto &buttons : g_replay_buttons) buttons = 0;
     for (auto &pad : g_pad_in) {
         pad.buttons = 0;
@@ -295,9 +293,9 @@ void latch_pads() {
             g_input_replaying = replay;
         }
         if (!replay) {
-            g_input_frame = g_input_events.latch();
+            const auto &frame = g_input_events.latch();
             for (unsigned port=0;port<2;++port) {
-                const auto buttons=g_input_frame.buttons(port);
+                const auto buttons=frame.buttons(port);
                 if(g_pad_in[port].buttons!=buttons) g_pad_dirty|=1u<<port;
                 g_pad_in[port].buttons=buttons;
             }
@@ -319,7 +317,7 @@ void latch_pads() {
             g_input_events.replace(at1::input::Source::automation, port,
                 at1::input::native_actions(g_replay_buttons[port]));
         }
-        g_input_frame = g_input_events.latch();
+        g_input_events.latch();
     }
     for (int p = 0; p < 2; ++p) {
         if (!(apply & (1u << p))) continue;
@@ -1221,7 +1219,7 @@ void revoke_native_input(at1::input::Source source, int port) {
     if (g_input_replaying) return;
     g_input_events.revoke(source,unsigned(port));
     if(source==at1::input::Source::desktop && port==0)
-        g_input_frame.pressed[0]&=~at1::input::bit(at1::input::Action::skip_movie);
+        g_input_events.take_press(at1::input::Action::skip_movie, 0);
 }
 void reset_native_input() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
@@ -1233,14 +1231,11 @@ bool native_input_replaying() {
 }
 at1::input::Frame native_input_frame() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
-    return g_input_frame;
+    return g_input_events.current();
 }
 bool take_native_movie_skip() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
-    constexpr auto semantic=at1::input::bit(at1::input::Action::skip_movie);
-    if(g_input_replaying || !(g_input_frame.pressed[0]&semantic))return false;
-    g_input_frame.pressed[0]&=~semantic;
-    return true;
+    return !g_input_replaying && g_input_events.take_press(at1::input::Action::skip_movie, 0);
 }
 // Explicit state-based automation is adapted to edges at its producer boundary.
 

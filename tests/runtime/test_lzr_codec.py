@@ -19,6 +19,26 @@ def encoded(modes, payload, size):
 
 class CodecTests(unittest.TestCase):
 
+    def test_partial_control_ignores_unused_pairs_after_literal_groups(self):
+        for tail in range(1, 4):
+            expected = b"abcdefgh" + b"XYZ"[:tail]
+            modes = [0] * len(expected)
+            stream = bytearray(encoded(modes, expected, len(expected)))
+            # Padding can contain apparent references with no payload.
+            stream[18] |= (1 << (2 * (4 - tail))) - 1
+            with self.subTest(tail=tail):
+                self.assertEqual(codec.decompress_lzr(bytes(stream)), expected)
+                self.assertEqual(codec.decompress_lzr(encoded(modes, expected, len(expected))), expected)
+
+    def test_reference_copies_a_prefix_or_repeats_a_partial_period(self):
+        for length in range(16):
+            expected = b"xyz" + (b"xyz" * 5)[:length]
+            stream = encoded([1, 3], b"\x03xyz\x00" + bytes([0x30 | length]), len(expected))
+            with self.subTest(length=length):
+                self.assertEqual(codec.decompress_lzr(stream), expected)
+                with self.assertRaises(resource.FormatError):
+                    resource.decompress_lzr(stream, maximum_size=len(expected) - 1)
+
     def test_generated_token_streams_decode_to_independently_authored_bytes(self):
         rng = random.Random(20261117)
         for trial in range(500):

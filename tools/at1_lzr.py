@@ -4,6 +4,9 @@ import struct
 
 
 _literal_groups = re.compile(b"\x00+")
+# Each control byte describes up to four tokens, most significant pair first.
+_modes = tuple(tuple((control >> shift) & 3 for shift in (6, 4, 2, 0))
+               for control in range(256))
 
 
 def decompress_lzr(data: bytes, maximum_size: int = 128 * 1024 * 1024, *, error_type=ValueError) -> bytes:
@@ -32,33 +35,37 @@ def decompress_lzr(data: bytes, maximum_size: int = 128 * 1024 * 1024, *, error_
                 tokens -= count
                 continue
             flags += 1
-            group = min(tokens, 4)
-            tokens -= group
-            for i in range(group):
-                mode = (control >> (6 - 2 * i)) & 3
+            modes = _modes[control]
+            if tokens < 4:
+                modes = modes[:tokens]
+            tokens -= len(modes)
+            for mode in modes:
                 first = data[cursor]
                 cursor += 1
                 if mode == 0:
                     output.append(first)
                 elif mode == 1:
-                    if first > len(data) - cursor:
+                    end = cursor + first
+                    if end > len(data):
                         raise error_type("Truncated LZR literal run")
-                    output.extend(data[cursor:cursor + first])
-                    cursor += first
+                    output.extend(data[cursor:end])
+                    cursor = end
+                elif mode == 2:
+                    output.extend(bytes((data[cursor],)) * first)
+                    cursor += 1
                 else:
                     second = data[cursor]
                     cursor += 1
-                    if mode == 2:
-                        output.extend(bytes([second]) * first)
-                    else:
-                        distance, count = (first << 4) | (second >> 4), second & 15
-                        if not distance or distance > len(output):
-                            raise error_type("Invalid LZR back-reference")
-                        start = len(output) - distance
-                        seed = output[start:start + min(distance, count)]
-                        if count > distance:
-                            seed = (seed * ((count + distance - 1) // distance))[:count]
-                        output.extend(seed)
+                    distance, count = (first << 4) | (second >> 4), second & 15
+                    start = len(output) - distance
+                    if not distance or start < 0:
+                        raise error_type("Invalid LZR back-reference")
+                    # Slicing stops at the current end. An overlapping copy
+                    # repeats that suffix, including a possible partial period.
+                    chunk = output[start:start + count]
+                    if count > distance:
+                        chunk = (chunk * ((count + distance - 1) // distance))[:count]
+                    output.extend(chunk)
                 if len(output) > output_size:
                     raise error_type("LZR output overrun")
     except IndexError:

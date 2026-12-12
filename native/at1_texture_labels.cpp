@@ -117,19 +117,8 @@ const DenseGlyph *glyph(const Face &face, char32_t c) {
     const int index = glyph_index(c);
     return index >= 0 && std::size_t(index) < face.glyphs.size() ? &face.glyphs[std::size_t(index)] : nullptr;
 }
-using Mask = std::vector<std::uint8_t>;
-Mask dilate(const Mask &ink, int w, int h, int radius) {
-    Mask out(ink.size());
-    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
-        unsigned a = 0;
-        for (int dy = -radius; dy <= radius; ++dy) for (int dx = -radius; dx <= radius; ++dx) {
-            if (dx*dx+dy*dy > radius*radius || x+dx < 0 || x+dx >= w || y+dy < 0 || y+dy >= h) continue;
-            a = std::max(a, unsigned(ink[std::size_t(y+dy)*w+x+dx]));
-        }
-        out[std::size_t(y)*w+x] = std::uint8_t(a);
-    }
-    return out;
-}
+using at1::caption_outline::Mask;
+using at1::caption_outline::dilate;
 Mask shadow(const Mask &rim, int w, int h) {
     // Gaussian sigma=1 dense sample = .25 source px; bounded support +/-3.
     std::array<double, 7> kernel{}; double sum = 0;
