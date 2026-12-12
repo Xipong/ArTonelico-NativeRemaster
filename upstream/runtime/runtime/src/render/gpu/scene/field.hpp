@@ -15,7 +15,7 @@ inline bool field_capture_family(const std::uint32_t *s) {
 bool field_capture_material(const Look &look,const std::uint32_t *s);
 
 inline bool field_capture_material(const Run &run,const std::uint32_t *s) {
-    return run.snapshot_afail==1 && s[41]==0u && s[6]==PSMZ16S && field_capture_material(run.look,s);
+    return run.snapshot_afail==1 && s[raster_word::source_flags]==0u && s[6]==PSMZ16S && field_capture_material(run.look,s);
 }
 
 // World gather/fold pairs can reuse gate words from an earlier pair without

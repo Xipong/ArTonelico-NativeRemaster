@@ -189,20 +189,6 @@ void Batch::finish_material() try {
     g_hd.refuse();
 }
 
-// A material's raster and policy are final when admitted. HD replacement
-// can change the image later, but never changes sampler selection.
-bool needs_mip_selection(const hw::SceneMaterial &material) {
-    const auto mip=material.mip_policy;
-    if (!mip || !material.raster.textured()) return false;
-    const auto mag=(mip>>4)&1u;
-    if (mag!=material.raster.magnifies_linearly()) return true;
-    const auto k=(mip>>16)&0xfffu; // signed 7.4
-    if ((mip&1u) && (!k || (k&0x800u))) return false;
-    const auto max_level=(mip>>1)&7u;
-    const auto min=(mip>>5)&7u;
-    return (max_level && min>=2) || mag!=(min==1 || min>=4);
-}
-
 void reset_batch() {
     Batch &b = g_batch;
     b.primitives.clear();
@@ -643,7 +629,7 @@ void draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         material.raster.words=cache.setup;
         material.mip_policy=cache.mip_policy;
         static_cast<hw::SceneTextureBinding &>(material)=source_image;
-        b.mip_selection|=needs_mip_selection(material);
+        b.mip_selection|=cache.selects_mip();
         if (!wide_only && cache.mip_policy) ++(cache.mip_top ? source_recording_stats.mip_setups : source_recording_stats.filter_setups);
     }
     if (!wide_only && cache.mip_policy) ++(cache.mip_top ? source_recording_stats.mip_shapes : source_recording_stats.filter_shapes);

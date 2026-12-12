@@ -268,7 +268,7 @@ bool screen_writes_zero_depth(const Run &run,const std::uint32_t *setup) noexcep
 inline std::uint32_t screen_depth_upper_bound(const std::uint32_t *setup) noexcept {
     // A flat Screen primitive writes its clamped integer origin. A wide
     // Z format alone does not invalidate a previously certified Z16 plane.
-    return setup[49] ? setup[23] : std::min(setup[48],setup[23]);
+    return setup[raster_word::sloped_depth] ? setup[23] : std::min(setup[raster_word::depth],setup[23]);
 }
 
 template<unsigned Ways,unsigned Sets> class DescriptorBindings;

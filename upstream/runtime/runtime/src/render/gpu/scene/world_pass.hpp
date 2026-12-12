@@ -462,8 +462,8 @@ struct VisualWorldUploads {
         if (!can_project || !emitted || !vertices.fits_page(emitted*sizeof(PairedWorldVertex)) ||
             !vertices.fits_page(std::uint64_t(geometry.count)*sizeof(SourceCorner))) return {};
         const auto program=model.info[0];
-        std::uint32_t size=setup[15]&65535u,texel=setup[54];
-        bool solid=setup[53]==3u;
+        std::uint32_t size=setup[15]&65535u,texel=setup[raster_word::uniform_texel];
+        bool solid=setup[raster_word::uniform_mode]==3u;
         if (uniform_texel) {
             const auto &image=*node.material->texture;
             solid=image.alpha.known && image.alpha.minimum==image.alpha.maximum;
@@ -475,7 +475,7 @@ struct VisualWorldUploads {
         if (program==9 || program==10) key.color=model.color;
         key.revision=geometry.revision;key.variant=geometry.variant;
         key.program=program;key.size=size;key.texel=texel;key.smooth=setup[0]&1u;
-        key.si=0x20000000u|setup_words|((setup[41]&1048576u) ? 0x80000000u : 0u);
+        key.si=0x20000000u|setup_words|((setup[raster_word::source_flags]&1048576u) ? 0x80000000u : 0u);
         key.flags=unsigned(program==6 || program==9)*4u |
             unsigned((setup[0]&(64u|1u))==(64u|1u) && (setup[7]&7u)>1u)*16u |
             unsigned(program==7 || program==10)*256u |

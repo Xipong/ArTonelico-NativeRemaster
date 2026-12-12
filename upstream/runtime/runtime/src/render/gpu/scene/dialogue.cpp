@@ -85,7 +85,7 @@ bool scene_portrait_commit(const PortraitGroup &g,const at1::ui_coordinates::Dis
         if (h.phase != kNoPortraitField) {
             valid &= h.phase < LV.setups.size() && LV.setups[h.phase] == 1u;
             for (unsigned k = 0; k < h.x.size(); ++k)
-                valid &= std::size_t(LV.vertices[h.vertex+k].si&0x3fffffffu)*kHwSetup + 47 == h.phase;
+                valid &= std::size_t(LV.vertices[h.vertex+k].si&0x3fffffffu)*kHwSetup+raster_word::chart+5 == h.phase;
         }
         if (h.copy != kNoPortraitField) {
             if (h.copy < last_draw || h.copy + 1 != h.draw) { valid=false; break; }
@@ -248,11 +248,11 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
             const int shift=has_tip ? ticket.tip_dx : dx;
             if (std::size_t(si)*kHwSetup+kHwSetup>LV.setups.size())return {};
             const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
-            const bool phase=(setup[41]&64u)!=0;
+            const bool phase=(setup[raster_word::source_flags]&64u)!=0;
             if (phase) {
-                const auto field=std::size_t(si)*kHwSetup+47;
-                if (setup[47]!=1u || setup[46]!=SC.chart().width ||
-                    setup[50]!=scene_x_projection(ticket.x_scale) ||
+                const auto field=std::size_t(si)*kHwSetup+raster_word::chart+5;
+                if (setup[raster_word::chart+5]!=1u || setup[raster_word::chart+4]!=SC.chart().width ||
+                    setup[raster_word::projection]!=scene_x_projection(ticket.x_scale) ||
                     (phase_count && phases[phase_count-1].first>=field))return {};
                 phases[phase_count++]={field,shift};
             }

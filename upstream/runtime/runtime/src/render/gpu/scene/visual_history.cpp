@@ -12,13 +12,13 @@ static bool held_field_material(const OwnedScene::Draw &draw,std::span<const Vtx
     if(!g_gpu.field_ordered && !g_gpu.field_gather)return false;
     const auto &words=tape.setup_for(draw);
     if (!draw.destination || draw.self_source || draw.source || draw.material || ((words[0]&2u) && !draw.texture) || draw.run.shapes!=1 ||
-        words[51] || !std::ranges::all_of(vertices,[](const Vtx &v) {
+        words[raster_word::attachment] || !std::ranges::all_of(vertices,[](const Vtx &v) {
             return std::isfinite(v.x) && std::isfinite(v.y);
         })) return false;
     // Held source actions sample the exact material. Only
     // plain materials enter the shared field gather; special charts keep
     // their ordinary ordered painter path.
-    if(words[41])return false;
+    if(words[raster_word::source_flags])return false;
     if (!field_capture_material(draw.run,words.data())) return false;
     if (vertices.size()==3) return true;
     if (vertices.size()!=6) return false;
@@ -378,7 +378,7 @@ static void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_sn
         if (look.ct24_sprite && !draw->self_source) {
             if (const auto rect=screen_sprite_rect(scene,*draw)) {
                 if (opaque && opaque->covers(*rect)) area={};
-                else if (look.direct_color && setup[51]==2) opaque=rect;
+                else if (look.direct_color && setup[raster_word::attachment]==2) opaque=rect;
             }
             next=nullptr;
             continue;
@@ -393,8 +393,8 @@ static void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_sn
         }
         const auto same_coverage=[&] {
             if (!next || run.vertices!=next->run.vertices) return false;
-            const auto next_z=scene.setup_for(*next)[48];
-            if (setup[48]>next_z || (setup[48]==next_z && next->run.look.ztest!=1)) return false;
+            const auto next_z=scene.setup_for(*next)[raster_word::depth];
+            if (setup[raster_word::depth]>next_z || (setup[raster_word::depth]==next_z && next->run.look.ztest!=1)) return false;
             for (unsigned axis=0;axis<2;++axis) {
                 const auto *later=next->run.scissor;
                 if (later[axis]>run.scissor[axis] ||
@@ -422,7 +422,7 @@ static bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const V
     const bool over=setup[0]==0xaa08u && setup[7]==0x44100u;
     if ((!opaque && !over) || !look.zwrite || look.ztest || look.two_pass || look.mask!=7 ||
         look.reads_fork_alpha || draw.texture || draw.self_source || setup[3]!=PSMCT24 || setup[4] ||
-        setup[6]!=PSMZ16S || setup[23]!=0xffffu || setup[51]>1 ||
+        setup[6]!=PSMZ16S || setup[23]!=0xffffu || setup[raster_word::attachment]>1 ||
         vertices.size()!=6 || !screen_writes_zero_depth(draw.run,setup.data())) return false;
     return std::ranges::all_of(vertices,[](const Vtx &v) {
         return v.z==0.f && v.r==0.f && v.g==0.f && v.b==0.f && v.a==128.f;
@@ -438,7 +438,7 @@ static std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedS
     const auto &look=run.look;
     if (!look.native_compose || look.mask!=7 || look.ztest || look.zwrite || look.two_pass ||
         draw.texture || draw.self_source || draw.destination || run.shapes!=1 || vertices.size()!=6 ||
-        setup[3]!=PSMCT24 || setup[4] || setup[51]!=1 || setup[7]!=0x44100u ||
+        setup[3]!=PSMCT24 || setup[4] || setup[raster_word::attachment]!=1 || setup[7]!=0x44100u ||
         (setup[0]&(2u|4u|64u|128u|1024u)) || !(setup[0]&2048u) ||
         look.src!=kOne || look.dst!=kZero || look.op || look.reads_fork_alpha || look.solid_screen || look.ct24_sprite ||
         run.scissor[0] || run.scissor[1] || run.scissor[2]!=width || run.scissor[3]!=height) return {};
@@ -636,7 +636,7 @@ void OwnedScene::prepare_source() const {
         // Leading sprites may leave cleared depth at exactly +0. Continued
         // physical recordings and seeds still need their authored Z writes.
         if (i==candidate->zero_depth_sprite_end && !draw->run.effect && !draw->self_source && draw->texture &&
-            (look.ct24_sprite || (look.ct24_depth_sprite && setup_for(*draw)[48]==0 &&
+            (look.ct24_sprite || (look.ct24_depth_sprite && setup_for(*draw)[raster_word::depth]==0 &&
                 std::ranges::all_of(vertices,[](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;}))))
             ++candidate->zero_depth_sprite_end;
         candidate->bounds.push_back(box);
@@ -700,10 +700,10 @@ void OwnedScene::prepare_source() const {
                 for (;i<screen_end;++i,++n) {
                     const auto *draw=std::get_if<Draw>(&actions[i]);
                     if (!draw || draw->run.effect || !(draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) || draw->self_source || !draw->texture ||
-                        (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
+                        (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[raster_word::attachment]))) break;
                     if (storage) {
                         const auto &look=draw->run.look;
-                        const auto mode=setup_for(*draw)[51];
+                        const auto mode=setup_for(*draw)[raster_word::attachment];
                         if (!look.ct24_sprite || look.ct24_depth_sprite || look.zwrite || look.ztest || look.two_pass ||
                             look.sloped_depth || look.hardware_z || look.live_exact_depth || look.reads_fork_alpha ||
                             !look.native_compose || look.mask!=7) break;

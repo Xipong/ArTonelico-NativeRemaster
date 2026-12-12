@@ -592,7 +592,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // We proved the selected single triangle above. Reapply the
             // exact material-family proof to this draw, including FB_ONLY.
             if(!draw.destination || draw.self_source || draw.source || draw.material ||
-               ((words[0]&2u) && !draw.texture) || words[41] || words[51] || words[6]!=PSMZ16S ||
+               ((words[0]&2u) && !draw.texture) || words[raster_word::source_flags] || words[raster_word::attachment] || words[6]!=PSMZ16S ||
                !internal::field_capture_material(draw.run.look,words.data()))continue;
             if(admission.empty())admission=geometry->field_admission;
             admission[input.raster]=1;
@@ -943,7 +943,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const bool complete=complete_depth_write(draw,run,bounds);
             // Z32 uses the raw/sloped program even for a flat rectangle.
             // This complete-rectangle proof also owns its constant origin.
-            const auto upper_bound=complete ? std::min(setup[48],setup[23]) : screen_depth_upper_bound(setup);
+            const auto upper_bound=complete ? std::min(setup[raster_word::depth],setup[23]) : screen_depth_upper_bound(setup);
             replay_depth.native_write(look.sloped_depth || screen_writes_zero_depth(run,setup),
                 upper_bound,complete);
         }
@@ -1282,7 +1282,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z && !look.live_exact_depth;
         const bool local=!under && ((color_readable && sprites) || local_screen(draw,run,look) || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
-            (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[51]));
+            (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[raster_word::attachment]));
         const bool snapshots=(draw.destination && !local && !ordered && !under) || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) {
@@ -1452,7 +1452,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                            (replay_depth.integer_pending() && range.look.zwrite) ||
                            bind_for(*next,false,false,nullptr,projectors)!=bind)break;
                     } else if((omit_depth && i+1>=zero_sprite_end) ||
-                              (sprites ? i+1>=sprites->end : local && (range.vertices!=6 || setup_for(*next)[51])))break;
+                              (sprites ? i+1>=sprites->end : local && (range.vertices!=6 || setup_for(*next)[raster_word::attachment])))break;
                     if(stats && stats->snapshot)stats->snapshot(i+1,0,look.live_exact_depth ? 3u : 0u);
                     after_draw_depth(look,*next,range,sampled[n]);
                     raw_depth_write(range,sampled[n]);
@@ -1470,7 +1470,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 // IIP chooses vertex colors upstream. FST, TEX1 filtering and
                 // TEXA have no effect with the texture unit disabled.
                 constexpr unsigned irrelevant=1u|16u|32u|8192u|16384u|32768u;
-                shader.ct24_sprite=w[3]==PSMCT24 && !w[4] && !w[40] && !w[51] &&
+                shader.ct24_sprite=w[3]==PSMCT24 && !w[4] && !w[raster_word::attachment] &&
                     (w[0]&~irrelevant)==(8u|512u|2048u) && (w[7]&0xf0ffffffu)==0x44100u;
             }
         }

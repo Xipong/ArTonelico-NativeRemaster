@@ -389,7 +389,7 @@ struct SceneWork {
         std::uint64_t resource{};
         std::shared_ptr<const WorldProgram> program;
         std::shared_ptr<WorldMaterial> material;
-        std::array<std::uint32_t,kSetupWords> material_setup{};
+        std::array<std::uint32_t,kSceneRasterWords> material_setup{};
         std::uint32_t material_mip_policy{};
         std::optional<std::array<std::int32_t,4>> material_atlas_cell;
         std::shared_ptr<const scene_source::WorldGeometry> material_geometry;

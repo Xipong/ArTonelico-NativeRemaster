@@ -193,7 +193,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // integer Z. Source and sampled frames use that same material contract.
     if (!native && look.native_compose && look.ztest && exact_attachment_compare)
         look.hardware_z=true;
-    const bool destination=!native && look.native_compose && !node.material->setup[51];
+    const bool destination=!native && look.native_compose && !node.material->setup[raster_word::attachment];
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
     look.live_exact_depth=exact && !look.zwrite && !look.two_pass;
     const auto *setup=node.material->setup.data();
@@ -202,7 +202,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
         !look.scene_rgba8 && raster.depth_test==2 && depth_mask==0xffffu &&
         (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
-        (setup[41]&~1048576u)==0 && color && depth_view;
+        (setup[raster_word::source_flags]&~1048576u)==0 && color && depth_view;
     const bool feedback_material=feedback_triangle && look.sloped_depth && look.two_pass &&
         (raster.color_format==0 ? look.mask==15 : raster.color_format==1 && look.mask==7) &&
         (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
@@ -322,8 +322,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if (uniform_texel && !material.uniform_texel_buffer) {
         auto words=material.setup;
         const auto alpha=material.texture->alpha;
-        words[53]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
-        words[54]=*material.texture->uniform_rgb_texel;
+        words[raster_word::uniform_mode]=alpha.known && alpha.minimum==alpha.maximum ? 3u : 1u;
+        words[raster_word::uniform_texel]=*material.texture->uniform_rgb_texel;
         std::tie(material.uniform_texel_buffer,material.uniform_texel_words)=resident_world_material(words);
     } else if (!uniform_texel && !material.buffer)
         std::tie(material.buffer,material.setup_words)=resident_world_material(material.setup);
@@ -682,7 +682,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         // outcomes as the interlock path. The model's byte color and fog
         // inputs must remain in range through the extra source modulation.
         const bool foldable=g_gpu.world_feedback_gather && map_feedback_material && !node.sampled_surface &&
-            (setup[7]&0xf00fffffu)==0x00044215u && !setup[4] && !setup[40] && (setup[0]&2048u) && !(setup[0]&4096u) &&
+            (setup[7]&0xf00fffffu)==0x00044215u && !setup[4] && (setup[0]&2048u) && !(setup[0]&4096u) &&
             (at1VkTextureGetUsage(color)&At1VkTextureUsage_StorageBinding) &&
             state.parameters[0]>=0.f && state.parameters[0]<=1.f &&
             std::ranges::all_of(state.tint,[](float tint){return tint>=0.f && tint<=1.f;});

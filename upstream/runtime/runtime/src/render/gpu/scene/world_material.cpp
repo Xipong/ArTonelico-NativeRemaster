@@ -79,14 +79,14 @@ static pc_material::Proof world_pc_proof(const WorldInstance &node,
         // the sampled pose's full vertex/tint range before dropping a gate.
         constexpr unsigned point_bounds=4u|32u|262144u; // clamp UV or texel address, preserve the fetched value
         if (raster.tests_opacity() && texture && texture->binary_level_zero && !material.replacement && !node.sampled_surface &&
-            !(material.setup[41]&~point_bounds) && !material.setup[52] && !(raster.flags&16384u) &&
+            !(material.setup[raster_word::source_flags]&~point_bounds) && !material.setup[raster_word::mip_policy] && !(raster.flags&16384u) &&
             (raster.texture_opacity==pc_material::TextureOpacity::modulate ||
              raster.texture_opacity==pc_material::TextureOpacity::replace)) {
             const auto opaque=pc_material::shaded_alpha(raster,pc_material::AlphaRange::constant(128),vertices,tint);
             only_zero_can_fail=(raster.alpha_fail==1 || raster.alpha_fail==3) &&
                 !pc_material::passes_alpha(raster.alpha,0,raster.reference) &&
                 pc_material::coverage(raster.alpha,raster.reference,opaque)==1;
-            if(node.source.native_image && !material.setup[41])point_ink=opaque;
+            if(node.source.native_image && !material.setup[raster_word::source_flags])point_ink=opaque;
         }
         // The source chart already includes every addressed bilinear neighbor.
         // Use that same opacity interval for blending and coverage: unrelated
@@ -247,12 +247,13 @@ bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const Worl
 bool can_use_stock_level_zero(const WorldMaterial &material) {
     const auto &words=material.setup;
     if (!(words[0]&2u)) return true; // untextured color never enters the sampler
-    if (!material.native_image || material.replacement || words[52] || (words[41]&surface_sampling_charts)) return false;
+    if (!material.native_image || material.replacement || words[raster_word::mip_policy] ||
+        (words[raster_word::source_flags]&surface_sampling_charts)) return false;
     // The native anisotropic footprint is only enabled for direct color.
     // Indexed atlases retain their authored bilinear taps at every scale.
     const auto format=words[14];
     const bool direct=format==PSMCT32 || format==PSMCT24 || format==PSMCT16 || format==PSMCT16S;
-    return !direct || words[41]!=1048576u || !(words[0]&16384u);
+    return !direct || words[raster_word::source_flags]!=1048576u || !(words[0]&16384u);
 }
 
 At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &input) {
@@ -270,7 +271,7 @@ static bool decoded_repeat_modulate_texture(const WorldMaterial &owner) {
     const auto &w=owner.setup;
     const unsigned flags=16u|8192u|16384u; // ST/Q, TCC, linear
     if (!owner.native_image || owner.native_image->levels!=1 || (w[0]&flags)!=(8192u|16384u) ||
-        (w[7]&0x0f300000u) || (w[41]&~1048576u)) return false;
+        (w[7]&0x0f300000u) || (w[raster_word::source_flags]&~1048576u)) return false;
     return owner.native_image->width==(1u<<(w[15]&15u)) &&
            owner.native_image->height==(1u<<((w[15]>>8)&15u));
 }

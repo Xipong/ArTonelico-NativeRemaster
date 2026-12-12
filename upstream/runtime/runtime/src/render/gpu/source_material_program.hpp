@@ -9,6 +9,13 @@ namespace ps2::renderer::material_program {
 struct Program {
     std::array<std::uint32_t,gpu::hw::kSceneRasterWords> setup{};
     std::uint32_t mip_policy{},mip_top{};
+
+    // The compiler already discards policies with no levels or filter
+    // change. Fixed nonpositive LOD always uses the magnification filter.
+    bool selects_mip() const noexcept {
+        const auto bias=(mip_policy>>16)&0xfffu;
+        return mip_policy && (!(mip_policy&1u) || (bias && bias<0x800u));
+    }
 };
 
 inline std::uint32_t mip_top(std::uint32_t policy) noexcept {

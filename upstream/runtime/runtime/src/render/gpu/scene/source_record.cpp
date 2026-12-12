@@ -124,7 +124,7 @@ static std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
 static bool source_needs_decode(const std::uint32_t *setup) {
     // Surface views, including all self-feedback reads, sample the native
     // image directly. Only an owned guest image can require a decode.
-    return (setup[0]&2u) && !(setup[41]&(8u|4096u|4194304u));
+    return (setup[0]&2u) && !(setup[raster_word::source_flags]&(8u|4096u|4194304u));
 }
 namespace internal {
 
@@ -163,7 +163,8 @@ struct SnapshotCensus {
             (unsigned(draw.g->depth_owner->z16_range)<<13);
         const Key key{draw.surface_layout.color_resource,draw.surface_layout.depth_resource,
             draw.surface_layout.logical_w,draw.surface_layout.logical_h,s[3],s[6],s[23],s[4],s[0],s[7],s[8]&255u,s[9]&255u,
-            s[14],s[15],s[41],source,state,flat,copy.snapshot_probe&3u,unsigned(copy.snapshot_probe>>2),s[51],
+            s[14],s[15],s[raster_word::source_flags],source,state,flat,copy.snapshot_probe&3u,
+            unsigned(copy.snapshot_probe>>2),s[raster_word::attachment],
             unsigned(std::bit_width(w)),unsigned(std::bit_width(h)),planes};
         auto at=rows.lower_bound(key);
         if (at==rows.end() || at->first!=key) {
@@ -173,7 +174,7 @@ struct SnapshotCensus {
         }
         auto &row=at->second;
         ++row.count;
-        row.z_min=std::min(row.z_min,s[48]); row.z_max=std::max(row.z_max,s[48]);
+        row.z_min=std::min(row.z_min,s[raster_word::depth]); row.z_max=std::max(row.z_max,s[raster_word::depth]);
         row.width=std::max(row.width,w); row.height=std::max(row.height,h);
         row.rgb+=color_bytes; row.depth+=z_bytes;
     }
@@ -282,7 +283,7 @@ void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
                 const auto &run=LV.runs[*op.run];
                 const auto &v=LV.vertices[run.first_vertex];
                 const auto *setup=LV.setups.data()+std::size_t(v.si&0x3fffffffu)*kHwSetup;
-                if(!setup[48]) {
+                if(!setup[raster_word::depth]) {
                     op.motion_clear={{std::uint8_t(v.r),std::uint8_t(v.g),std::uint8_t(v.b),*alpha}};
                     op.overwrite_canvas_bank=ink;
                     // The proven full RGB overwrite consumes any previous canvas ink.
@@ -425,7 +426,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             !std::ranges::all_of(vertices,[si](const Vtx &v) { return (v.si&0x3fffffffu)==si; })))
             throw std::runtime_error("Native raster resource has no complete scene binding");
         auto texture=recorded ? recorded->texture : raster_texture(run,si,setup,nullptr);
-        const bool destination=run.look.native_compose && !setup[51];
+        const bool destination=run.look.native_compose && !setup[raster_word::attachment];
         draw.g->motion->hold_draw({run,0,std::move(texture),draw.src!=nullptr,destination},setup,vertices,
                                   draw.full_exact_depth_write);
     };
@@ -1063,7 +1064,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                                         : raster_texture(run,si,setup,enc);
                 const auto source=draw->sampled_color && !guest_band ? draw->sampled_color.raster->color :
                     draw->src ? (draw->src==draw->g ? draw->src->source_snapshot : draw->src->color) : nullptr;
-                OwnedScene::Draw command{run,si,std::move(texture),false,run.look.native_compose && !setup[51],false,source};
+                OwnedScene::Draw command{run,si,std::move(texture),false,run.look.native_compose && !setup[raster_word::attachment],false,source};
                 command.full_depth_overwrite=draw->full_exact_depth_write && !run.effect;
                 if (draw->reads_fork_alpha) {
                     command.run.look=fork_alpha_look();command.material=fork_alpha_group.get();
@@ -1118,8 +1119,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         const auto *s=texture_setup(run).second;
                         g.depth_owner->seed_depth_prefix={prefix,g.depth_owner->motion_revision,
                             full_z16s_seed(std::span(LV.vertices).subspan(run.first_vertex,run.vertices),
-                                run.scissor,g.w,g.h,g.logical_w,g.logical_h,s[6],s[23],s[48],
-                                s[49]!=0,seed_fragment_z)};
+                                run.scissor,g.w,g.h,g.logical_w,g.logical_h,s[6],s[23],s[raster_word::depth],
+                                s[raster_word::sloped_depth]!=0,seed_fragment_z)};
                     }
                 }
                 if (draw.src && draw.src!=&g && draw.src->motion_clean_color.epoch!=draw.motion_epoch) {

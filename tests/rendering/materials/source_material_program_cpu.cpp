@@ -77,7 +77,11 @@ static void mip_edges() {
             for(unsigned scale=0;scale<4;++scale)for(int bias:biases) {
                 state.ctx[0].tex1=fixed|(maximum<<2)|(mag<<5)|(mode<<6)|(scale<<19)|
                     (std::uint64_t(unsigned(bias)&4095u)<<32);
-                same(cache.acquire(state,16,state.ctx[0]),original(state,16));
+                const auto &program=cache.acquire(state,16,state.ctx[0]);
+                same(program,original(state,16));
+                const bool different_filter=mag!=unsigned(mode==1 || mode>=4);
+                const bool selects=(maximum && mode>=2) || different_filter;
+                require(program.selects_mip()==(selects && (!fixed || bias>0)), "incorrect LOD admission");
                 same(cache.acquire(state,0,state.ctx[0]),original(state,0));
             }
 }

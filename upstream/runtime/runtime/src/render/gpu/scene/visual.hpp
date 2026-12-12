@@ -532,8 +532,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         fixed_lifetimes=false;
     }
     static bool same_setup(std::span<const std::uint32_t,kHwSetup> stored,const std::uint32_t *words,unsigned source_mode) {
-        return stored[51]==source_mode && std::equal(stored.begin(),stored.begin()+51,words) &&
-            std::equal(stored.begin()+52,stored.end(),words+52);
+        return stored[raster_word::attachment]==source_mode && std::equal(stored.begin(),stored.begin()+raster_word::attachment,words) &&
+            std::equal(stored.begin()+raster_word::mip_policy,stored.end(),words+raster_word::mip_policy);
     }
     // Compare the sample independently of the blend alpha and the index
     // of an otherwise identical setup in the retained buffer.
@@ -555,17 +555,18 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const auto &look=draw.run.look;
         if (!look.zwrite || look.ztest || look.sloped_depth || !look.native_compose || look.scene_rgba8 ||
             !draw.destination || draw.self_source || !draw.texture || draw.run.shapes!=1 || vertices.size()!=6 ||
-            !g_native_color_state || look.mask!=7 || s[3]!=PSMCT24 || s[4] || s[40] || s[49] || s[51] || s[52]) return false;
+            !g_native_color_state || look.mask!=7 || s[3]!=PSMCT24 || s[4] ||
+            s[raster_word::sloped_depth] || s[raster_word::attachment] || s[raster_word::mip_policy]) return false;
         constexpr unsigned fixed_uv_over=2u|8u|16u|512u|2048u|8192u;
         constexpr unsigned charts=4u|32u|64u|1024u|8192u|16384u;
-        return (s[0]&~(16384u|32768u))==fixed_uv_over && (s[7]&0xf0ffffffu)==0x44100u && !(s[41]&~charts);
+        return (s[0]&~(16384u|32768u))==fixed_uv_over && (s[7]&0xf0ffffffu)==0x44100u && !(s[raster_word::source_flags]&~charts);
     }
     void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices,
                    bool full_depth_overwrite=false) {
         draw.full_depth_overwrite=(draw.full_depth_overwrite || full_depth_overwrite) && !draw.run.effect;
         unsigned source_mode=0;
         auto &look=draw.run.look;
-        const bool sprite=!draw.run.effect && look.ct24_sprite && !setup[51] &&
+        const bool sprite=!draw.run.effect && look.ct24_sprite && !setup[raster_word::attachment] &&
             draw.texture && !draw.self_source && draw.run.shapes==1;
         const auto *under=sprite ? opaque_predecessor(draw,setup,vertices) : nullptr;
         if (sprite && (setup[0]&2u) && !vertices.empty()) {
@@ -597,11 +598,11 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             look.direct_color=true;
             look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
         }
-        const unsigned effective_mode=source_mode ? source_mode : setup[51];
+        const unsigned effective_mode=source_mode ? source_mode : setup[raster_word::attachment];
         if (held_setups.empty() || !same_setup(held_setups.back(),setup,effective_mode)) {
             auto &row=held_setups.emplace_back();
             std::copy_n(setup,kHwSetup,row.begin());
-            row[51]=effective_mode;
+            row[raster_word::attachment]=effective_mode;
         }
         draw.setup_index=static_cast<std::uint32_t>(held_setups.size()-1);
         draw.run.first_vertex=static_cast<std::uint32_t>(held_vertices.size());

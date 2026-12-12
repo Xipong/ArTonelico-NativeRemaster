@@ -34,8 +34,7 @@ Split split_mb();
 }  // namespace memlog
 
 namespace internal {
-inline constexpr std::uint32_t kSetupWords = kSceneRasterWords, kHwSetup = 60;
-inline constexpr std::uint32_t kHwReplacement = 53;
+inline constexpr std::uint32_t kHwSetup = raster_word::count;
 
 inline float f(std::uint32_t u) {
     float v;
@@ -148,7 +147,7 @@ Look classify(const std::uint32_t *s, bool decodable);
 // the same byte at every covered sample. Select the existing ALWAYS/NEVER
 // material so color and depth writes use the ordinary single-pass masks.
 bool resolve_screen_alpha(const ScenePrimitive &r,const SceneRasterState &source,
-                         std::array<std::uint32_t,kSetupWords> &resolved);
+                         std::array<std::uint32_t,kSceneRasterWords> &resolved);
 
 struct Rect {
     int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;

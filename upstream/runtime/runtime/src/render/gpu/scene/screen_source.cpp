@@ -216,14 +216,14 @@ void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words) {
         const auto limits=words[18+axis],lo=limits&65535u,hi=limits>>16;
         const auto mask=mode==0 ? size-1 : mode==3 ? lo : 0xffffffffu;
         const auto bounds=mode==1 ? (size-1)<<16 : mode==2 ? limits : 0xffff0000u;
-        words[42+axis]=mask;
-        words[44+axis]=bounds;
+        words[raster_word::chart+axis]=mask;
+        words[raster_word::chart+2+axis]=bounds;
         if (mode==3) bits|=hi<<(16*axis);
         if (mode==2) regions|=2u<<axis;
         if (mode==3 || (mode==2 && (lo>hi || hi>=size))) eligible=0;
     }
-    words[46]=bits;
-    words[47]=eligible|regions;
+    words[raster_word::chart+4]=bits;
+    words[raster_word::chart+5]=eligible|regions;
 }
 
 bool scene_feedback_target_edges(std::size_t begin,const ScenePrimitive &r,bool viewport_space) {
@@ -460,7 +460,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // A proven non-writer needs no texture, depth attachment, pipeline or
         // replacement even when its effective material is supported.
         if (ordinary && !scene_attachment_writes(s).any()) continue;
-        std::array<std::uint32_t,kSetupWords> resolved;
+        std::array<std::uint32_t,kSceneRasterWords> resolved;
         const bool resolved_alpha=!r.effect && resolve_screen_alpha(r,material.raster,resolved);
         if (resolved_alpha) s=resolved.data();
         if (resolved_alpha || s != last_classified_setup) {
@@ -643,31 +643,30 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         if(replacement)LV.material_sources.back()=replacement.image;
         else if(owned_image)LV.material_sources.back()=owned_image;
         auto *w = LV.setups.data() + std::size_t(si) * kHwSetup;
-        std::memcpy(w, s, kSetupWords * 4);
-        w[40] = 0;
-        w[48]=r.depth;
-        w[49]=l.sloped_depth;
-        w[50]=authored_viewport ? 0u : scene_x_projection(SC.chart().x_scale);
-        w[51]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
-        w[52] = material.mip_policy;
-        if(replacement)std::ranges::copy(replacement.descriptor,w+kHwReplacement);
+        std::copy_n(s,kSceneRasterWords,w);
+        w[raster_word::depth]=r.depth;
+        w[raster_word::sloped_depth]=l.sloped_depth;
+        w[raster_word::projection]=authored_viewport ? 0u : scene_x_projection(SC.chart().x_scale);
+        w[raster_word::attachment]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
+        w[raster_word::mip_policy] = material.mip_policy;
+        if(replacement)std::ranges::copy(replacement.descriptor,w+raster_word::replacement);
         if (band && band.grid==::at1::display_resources::RasterGrid::physical) {
-            w[41]=4194304u;
-            w[44]=band.top;
-            w[45]=band.padding;
-            w[46]=scene_x_projection(band.raster->x_scale);
-            w[47]=band.raster->scale;
+            w[raster_word::source_flags]=4194304u;
+            w[raster_word::chart+2]=band.top;
+            w[raster_word::chart+3]=band.padding;
+            w[raster_word::chart+4]=scene_x_projection(band.raster->x_scale);
+            w[raster_word::chart+5]=band.raster->scale;
         } else if (charted_source && !physical_bank_copy) {
-            w[41]=4096u;
+            w[raster_word::source_flags]=4096u;
             if(surface_source && scene_surface_only_source(s,r,*native_source,mipmapped,
-                surface_cell_centers ? &surface_cells : nullptr, feedback ? LV.ops[first_snapshot].rect : nullptr))w[41]|=kSurfaceOnlySource;
-            w[44]=native_source->logical_w;
-            w[45]=native_source->logical_h;
-            w[46]=scene_x_projection(native_source->x_scale);
-            w[47]=native_source->surface_layout.color_format;
+                surface_cell_centers ? &surface_cells : nullptr, feedback ? LV.ops[first_snapshot].rect : nullptr))
+                w[raster_word::source_flags]|=kSurfaceOnlySource;
+            w[raster_word::chart+2]=native_source->logical_w;
+            w[raster_word::chart+3]=native_source->logical_h;
+            w[raster_word::chart+4]=scene_x_projection(native_source->x_scale);
+            w[raster_word::chart+5]=native_source->surface_layout.color_format;
         } else if (physical_bank_copy) {
-            w[41] = 8u; // exact physical sample from an ordered native color view
-            std::fill_n(w+44,4,0u);
+            w[raster_word::source_flags] = 8u; // exact physical sample from an ordered native color view
         } else if (material.sample_u) {
             using namespace native_sprite_sampling;
             const auto upper_center=(material.sample_u>>16)-1u;
@@ -706,6 +705,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                                        point_span(r.rectangle().origin[1],r.rectangle().extent[1],r.stq[0][1],r.stq[1][1])},Chart::replacement_samples};
             footprint.apply(w);
         }
+        const auto source_flags=w[raster_word::source_flags];
         // An unmodulated RGB copy between CT24 surfaces observes neither
         // alpha nor depth. The source chart has already excluded wrapping,
         // alternate mip levels and texture replacement.
@@ -714,7 +714,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             (s[0]&(2u|16u))==(2u|16u) && !(s[0]&~surface_sprite_flags) &&
             !l.zwrite && !l.ztest && !l.native_compose && !l.blend && l.mask==7u &&
             !((modes>>20)&3u) && (modes>>28)<2 && (r.rgba[1]&0xffffffu)==0x808080u &&
-            !w[52] && (physical_bank_copy || ((s[0]&16384u) && (w[41]&kSurfaceOnlySource)));
+            !material.mip_policy && (physical_bank_copy || ((s[0]&16384u) && (source_flags&kSurfaceOnlySource)));
         // CT24 fades and decoded HUD sprites share the same exact color
         // equation and flat Z. Only a textured sprite needs fixed UVs.
         constexpr unsigned blend_flags=8u|512u|2048u|8192u;
@@ -723,19 +723,19 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const auto sprite_modes=modes&0xf0ffffffu; // wrap modes stay material inputs
         const bool ct24_over_sprite=g_native_color_state && ordinary && primitive_kind==1 && plain_material &&
             l.native_compose && !l.sloped_depth && !l.ztest && l.mask==7 &&
-            s[3]==PSMCT24 && !s[4] && !w[40] && !(w[41]&~sprite_charts) && !w[52] &&
+            s[3]==PSMCT24 && !s[4] && !(source_flags&~sprite_charts) && !material.mip_policy &&
             (s[0]&~(32u|16384u|32768u))==(blend_flags|texture_flags) &&
-            ((sprite_modes==0x44100u && !w[51]) || (sprite_modes==0x48100u && w[51]==3u));
+            ((sprite_modes==0x44100u && !w[raster_word::attachment]) || (sprite_modes==0x48100u && w[raster_word::attachment]==3u));
         l.ct24_sprite=ct24_over_sprite && !l.zwrite;
         // A flat untextured fade still writes Z at zero opacity. Keep its
         // ordered destination read and export both depth representations.
-        l.ct24_depth_sprite=ct24_over_sprite && l.zwrite && !texture_flags && !w[51];
+        l.ct24_depth_sprite=ct24_over_sprite && l.zwrite && !texture_flags && !w[raster_word::attachment];
         const bool material_af=!feedback && scene_material_af(s,r,rgba8);
-        l.captured_band=g_native_color_state && bool(band) && w[41]==4194304u && !w[52];
+        l.captured_band=g_native_color_state && bool(band) && source_flags==4194304u && !material.mip_policy;
         l.stock_level_zero=screen_uses_decoded_level_zero(w,l.scene_rgba8,material_af);
         // These charts already select a native framebuffer sample, including
         // the GS addressing for taps outside its physical aperture.
-        if (!l.scene_rgba8 && !w[52] && (w[41]==8u || (w[41]&~kSurfaceOnlySource)==4096u)) {
+        if (!l.scene_rgba8 && !material.mip_policy && (source_flags==8u || (source_flags&~kSurfaceOnlySource)==4096u)) {
             // Fixed UV point samples cannot use either projective coordinates
             // or neighboring taps in the selected native-surface program.
             l.surface_sampling=(w[0]&(16u|16384u))==16u ?
@@ -959,8 +959,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             shifted.vertex = vertex_begin;
             shifted.run = LV.runs.size() - 1;
             shifted.draw = LV.ops.size(); // emit() appends this Draw, after the optional Copy
-            if (w[41]&64u) {
-                shifted.phase=std::size_t(si)*kHwSetup+47;
+            if (w[raster_word::source_flags]&64u) {
+                shifted.phase=std::size_t(si)*kHwSetup+raster_word::chart+5;
                 shifted.sampling_phase=portrait_sampling_phase(dx,SC.target().gen->x_scale);
             }
             for (unsigned k = 0; k < shifted.x.size(); ++k) shifted.x[k] = LV.vertices[vertex_begin+k].x + dx;
@@ -978,7 +978,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             const auto l=fixed(x), t=fixed(y), end_x=fixed(x+w), end_y=fixed(y+h);
             if (l && t && end_x && end_y && *l<*end_x && *t<*end_y) {
                 PartyPiece piece{{*l,*t,*end_x,*end_y},LV.ops.size(),LV.runs.size()-1,vertex_begin};
-                if (point_cells) piece.phase=std::size_t(si)*kHwSetup+47;
+                if (point_cells) piece.phase=std::size_t(si)*kHwSetup+raster_word::chart+5;
                 if (copy_destination) piece.copy=LV.ops.size()-1;
                 party.admit(piece);
             }
@@ -992,7 +992,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         wrote_depth|=run.look.zwrite;
         draw.src=native_source;
         draw.sampled_color=band;
-        draw.destination_snapshot=run.look.native_compose && (scene_copy_exact_depth(run.look) || !w[51]);
+        draw.destination_snapshot=run.look.native_compose && (scene_copy_exact_depth(run.look) || !w[raster_word::attachment]);
         draw.backdrop=backdrop_draw;
         if (backdrop_draw) {
             backdrop_at=LV.ops.size()-1;
@@ -1042,7 +1042,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool full_exact_depth_write=solid_depth && SC.chart().x_scale==1.f && LV.vertices.size()==vertex_begin+6 &&
             !sc[0] && !sc[1] && sc[2]==SC.chart().width && sc[3]==SC.chart().height;
         extendible_bank_end=external_triangles ? LV.ops.size() : 0;
-        if (feedback && (w[41]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1) {
+        if (feedback && (w[raster_word::source_flags]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1) {
             if (r.effect || l.native_compose) scene_sprite_destination(r,viewport_space,sc,draw.rect);
             else std::copy_n(feedback_bounds,4,draw.rect);
         }

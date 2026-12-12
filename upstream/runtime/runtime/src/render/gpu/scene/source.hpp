@@ -136,7 +136,7 @@ inline constexpr unsigned kSurfaceOnlySource=2097152u;
 bool scene_material_af(const std::uint32_t *s, const ScenePrimitive &r,
                        std::span<const std::uint32_t> replacement);
 
-// Texture charts occupy words 42..47 according to the material's source.
+// The source selects how to interpret the six texture chart words.
 // Native level-zero triangles have neither a framebuffer nor a sprite chart.
 // Compile WMS/WMT once alongside the resident setup shared by all its poses.
 void stock_triangle_address(std::array<std::uint32_t,kHwSetup> &words);
@@ -145,7 +145,8 @@ inline constexpr unsigned surface_sampling_charts=4194304u|4096u|8u|16u;
 inline bool screen_uses_decoded_level_zero(const std::uint32_t *words,bool replacement,bool anisotropic) {
     // Point/linear addressing, atlas bounds, modulation, fog and exact alpha
     // filtering are shared by both programs. Only their texture owners differ.
-    return !(words[0]&2u) || (!replacement && !anisotropic && !words[52] && !(words[41]&surface_sampling_charts));
+    return !(words[0]&2u) || (!replacement && !anisotropic && !words[raster_word::mip_policy] &&
+        !(words[raster_word::source_flags]&surface_sampling_charts));
 }
 
 // Native projection is applied only to owned PC vertices. Original GS

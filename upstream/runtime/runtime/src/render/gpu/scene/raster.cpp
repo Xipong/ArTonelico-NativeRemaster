@@ -134,7 +134,7 @@ Look classify(const std::uint32_t *s, bool decodable) {
 }
 
 bool resolve_screen_alpha(const ScenePrimitive &r,const SceneRasterState &source,
-                         std::array<std::uint32_t,kSetupWords> &resolved) {
+                         std::array<std::uint32_t,kSceneRasterWords> &resolved) {
     const auto *s=source.data();
     const auto primitive=unsigned(r.kind()), comparison=s[7]&7u;
     if ((s[0]&(64u|2u))!=64u || comparison<=1 || primitive>1) return false;

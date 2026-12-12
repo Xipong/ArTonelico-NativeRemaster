@@ -43,7 +43,7 @@ bool screen_writes_zero_depth(const Run &run,const std::uint32_t *setup) noexcep
     // One flat source origin supplies both the raw export and the fixed
     // raster Z at every corner. Positive zero is exact through viewport
     // mapping. A merged run may address more than one primitive setup.
-    return run.shapes==1 && !setup[48] && !setup[49];
+    return run.shapes==1 && !setup[raster_word::depth] && !setup[raster_word::sloped_depth];
 }
 
 void pointer_color_write(Gen &g,std::uint64_t source) {

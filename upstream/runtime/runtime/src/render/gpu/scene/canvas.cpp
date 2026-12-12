@@ -420,7 +420,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
             if (member.phase!=no_party_field) {
                 if (member.phase<6 || member.phase>=LV.setups.size() || LV.setups.size()-member.phase<=3 ||
                     LV.setups[member.phase]!=1 || LV.setups[member.phase+3]!=scene_x_projection(x_scale)) return;
-                for (unsigned k=0;k<6;++k) if (std::size_t(LV.vertices[member.vertex+k].si)*kHwSetup+47!=member.phase) return;
+                for (unsigned k=0;k<6;++k) if (std::size_t(LV.vertices[member.vertex+k].si)*kHwSetup+raster_word::chart+5!=member.phase) return;
             }
             if (member.copy!=no_party_field) {
                 // Destination-dependent labels and bars read only their
