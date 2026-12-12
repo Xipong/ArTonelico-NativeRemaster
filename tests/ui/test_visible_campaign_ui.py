@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import struct
 import sys
@@ -17,6 +18,7 @@ import pytest
 
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / 'tools'))
+from aot_stage import retail_image
 import compile_campaign_targets as campaign
 import compile_native_ui_text as ui
 
@@ -71,16 +73,59 @@ def retail():
         pytest.skip('requires the pinned Japanese retail ELF')
     data = path.read_bytes()
     assert hashlib.sha256(data).hexdigest() == ui.BINDING['elf_sha256']
-    segments = ui.load_segments(data)
+    image = retail_image(data)
 
     def read(address, fmt):
-        size = struct.calcsize(fmt)
-        offsets = [off + address - va for off, va, n, _ in segments
-                   if va <= address and address + size <= va + n]
-        assert len(offsets) == 1
-        return struct.unpack_from(fmt, data, offsets[0])
+        return struct.unpack(fmt, image.read(address, struct.calcsize(fmt)))
 
-    return data, segments, read
+    return data, ui.load_segments(data), read
+
+
+@pytest.fixture(scope='module')
+def skill_offsets():
+    runtime = (PROJECT / 'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
+    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
+    offsets = [int(value, 16) for value in re.findall(r'0x[0-9a-f]+', roster)]
+    assert len(offsets) == 35 and offsets == sorted(set(offsets))
+    assert 0x8a3600 in offsets and 0x8a35f0 not in offsets
+    return offsets
+
+
+def compiled_rows(authored, data, offsets):
+    """Match the entire serialized package, including unique ELF identities and lengths."""
+    selected = {key(off): authored['targets'][key(off)] for off in offsets}
+    catalog = campaign.ui_catalog(data, {**authored, 'targets': selected})
+    payload, report = ui.compile_package(data, catalog)
+    assert report['count'] == len(offsets)
+    pairs = ui.font_pairs(data)
+    rows = {}
+    wire = bytearray(ui.MAGIC + hashlib.sha256(data).digest() + struct.pack('<I', len(offsets)))
+    for row in catalog['records']:
+        off = int(row['offset_hex'], 16)
+        assert off in offsets and off not in rows
+        ja, ru = offsets[off][:2] if isinstance(offsets, dict) else (row['ja'], row['ru'])
+        source = ja.encode('cp932') + b'\0'
+        target = ui.lower(ru, pairs)
+        assert data[off:off+len(source)] == source
+        assert hashlib.sha256(source).hexdigest() == selected[key(off)]['source_sha256']
+        wire += ui.ROW.pack(off, len(source), len(target), 0) + source + target
+        rows[off] = source, target
+    assert rows.keys() == set(offsets)
+    assert payload == wire
+    return rows, report
+
+
+def assert_source_pointer(retail, off, size, upper, lower, *, same_destination=False):
+    _, segments, read = retail
+    high, = read(upper, '<I')
+    low, = read(lower, '<I')
+    assert high >> 26 == 15 and low >> 26 == 9  # LUI, ADDIU
+    register = (high >> 16) & 31
+    assert (low >> 21) & 31 == register
+    if same_destination:
+        assert (low >> 16) & 31 == register
+    pointer = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
+    assert pointer == ui.guest_address(segments, off, size)
 
 
 def test_visible_source_copies_have_their_own_translations(authored):
@@ -95,16 +140,13 @@ def test_visible_source_copies_have_their_own_translations(authored):
 def test_rest_message_uses_the_embedded_dialogue_source(authored, retail):
     data, segments, read = retail
     offset = 0x93a438
-    original = '『ＨＰ、ＭＰが全快した！』'.encode('cp932') + b'\0'
-    source = ui.guest_address(segments, offset, len(original))
+    original = '『ＨＰ、ＭＰが全快した！』'
+    source = ui.guest_address(segments, offset, len(original.encode('cp932')) + 1)
     # The message operand belongs to this retail rest script. An identical
     # spelling elsewhere in the image would be a different dialogue source.
     assert read(0x8949d0, '<3I') == (0x0001ffff, source, 0x7ffff02b)
-    selected = {**authored, 'targets': {key(offset): authored['targets'][key(offset)]}}
-    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
-    target = ui.lower('«HP и MP полностью восстановлены!»', ui.font_pairs(data))
-    assert report['count'] == 1
-    assert payload[44:] == ui.ROW.pack(offset, len(original), len(target), 0) + original + target
+    expected = {offset: (original, '«HP и MP полностью восстановлены!»')}
+    compiled_rows(authored, data, expected)
 
 
 def test_recorded_items_have_complete_source_bound_russian_bodies(authored):
@@ -130,14 +172,9 @@ def test_recorded_items_have_complete_source_bound_russian_bodies(authored):
         assert authored['targets'][key(offset)]['parts'] == [text]
 
 
-def test_skill_editorial_groups_are_short_and_mechanics_read_naturally(authored):
-    import re
+def test_skill_editorial_groups_are_short_and_mechanics_read_naturally(authored, skill_offsets):
     rows = authored['targets']
-    runtime = (PROJECT/'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
-    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
-    offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
-    assert len(offsets) == 35
-    for off in offsets:
+    for off in skill_offsets:
         for part in rows[key(off)]['parts']:
             # Keep narrow two-word damage terms and number groups. A long,
             # indivisible clause can force an unnecessarily tiny common font.
@@ -189,22 +226,7 @@ def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(author
     for off, field in names.items():
         assert read(field, '<I') == (ui.guest_address(segments, off, 7),)
         expected[off] = 'にょ？', 'Нё?'
-    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
-    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
-    assert report['count'] == len(expected)
-    pairs = ui.font_pairs(data)
-    cursor = 44
-    seen = set()
-    for _ in expected:
-        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
-        cursor += ui.ROW.size
-        source, target = expected[off]
-        assert flags == 0 and payload[cursor:cursor+ns] == source.encode('cp932') + b'\0'
-        cursor += ns
-        assert payload[cursor:cursor+nt] == ui.lower(target, pairs)
-        cursor += nt
-        seen.add(off)
-    assert seen == expected.keys() and cursor == len(payload)
+    compiled_rows(authored, data, expected)
 
 
 def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, retail):
@@ -226,29 +248,11 @@ def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, 
         0x960f28: ('新しいアイテム', 'Новый предмет', [(0x31fe48, 0x31fe4c)]),
         0x960f38: ('古いアイテム', 'Прежний предмет', [(0x31fe50, 0x31fe54)]),
     }
-    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
-    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
-    assert report['count'] == report['direct_candidates'] == len(expected)
-    pairs = ui.font_pairs(data)
-    cursor = 44
-    emitted = set()
-    for _ in expected:
-        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
-        cursor += ui.ROW.size
-        source, target, producers = expected[off]
-        assert flags == 0
-        assert payload[cursor:cursor+ns] == source.encode('cp932') + b'\0'
-        assert payload[cursor+ns:cursor+ns+nt] == ui.lower(target, pairs)
-        cursor += ns + nt
-        for hi_pc, lo_pc in producers:
-            high, = read(hi_pc, '<I')
-            low, = read(lo_pc, '<I')
-            assert high >> 26 == 15 and low >> 26 == 9  # LUI; ADDIU
-            assert (high >> 16) & 31 == (low >> 21) & 31
-            pointer = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
-            assert pointer == ui.guest_address(segments, off, ns)
-        emitted.add(off)
-    assert emitted == expected.keys() and cursor == len(payload)
+    rows, report = compiled_rows(authored, data, expected)
+    assert report['direct_candidates'] == len(expected)
+    for off, (source, _) in rows.items():
+        for hi_pc, lo_pc in expected[off][2]:
+            assert_source_pointer(retail, off, len(source), hi_pc, lo_pc)
 
     # Both effect labels reach one item-card slot. The comparison panel
     # switches the same descriptor between the new and previous item.
@@ -269,7 +273,7 @@ def test_cards_and_equipment_labels_keep_their_retail_source_identity(authored, 
         assert read(site, '<I') == (0x0c000000 | (callee >> 2),)
 
 
-def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
+def test_battle_skill_description_and_hp_label_source_rows(authored, retail, skill_offsets):
     expected = {
         0x8a3600: ('高速で剣を振り下ろし、衝撃波で対象に物理＋風属性の中ダメージ。',
                    'Резкий удар мечом сверху. Ударная волна: средний физический урон и урон ветром.'),
@@ -279,25 +283,9 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
         0x9622e0: ('消費ＨＰ', 'Цена HP'),
     }
     data, segments, read = retail
-    for offset, (original, translated) in expected.items():
-        source = original.encode('cp932') + b'\0'
-        row = authored['targets'][key(offset)]
-        assert data[offset:offset+len(source)] == source
-        assert row['source_sha256'] == hashlib.sha256(source).hexdigest()
-        assert row['parts'] == [translated]
-    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
-    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
-    assert report['count'] == len(expected)
-    pairs = ui.font_pairs(data)
-    cursor = 44
-    for _ in expected:
-        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
-        cursor += ui.ROW.size
-        source, target = payload[cursor:cursor+ns], payload[cursor+ns:cursor+ns+nt]
-        cursor += ns+nt
-        assert not flags and source == expected[off][0].encode('cp932')+b'\0'
-        assert target == ui.lower(expected[off][1], pairs)
-    assert cursor == len(payload)
+    compiled_rows(authored, data, expected)
+    for offset, (_, translated) in expected.items():
+        assert authored['targets'][key(offset)]['parts'] == [translated]
     # Three branches of the Skill-card constructor replace the descriptor's
     # source pointer before the list draw; the HP value lives in the next row.
     label_slot = 0x435f90 + 11 * 48 + 24
@@ -321,19 +309,13 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
     assert read(0x32a098, '<I') == (0xae020198,) and 0x435f90 + 0x198 == 0x436110 + 24
     assert read(0x329fc0, '<3I') == (0x3c0e0043, 0x240f0609, 0xadcf6120)
     assert read(0x436110 + 4, '<2h') == (13, 83)
-    import re
-    runtime = (PROJECT/'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
-    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
-    offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
-    assert len(offsets)==35 and offsets==sorted(set(offsets))
-    assert 0x8a3600 in offsets and 0x8a35f0 not in offsets
-    for off in offsets:
+    for off in skill_offsets:
         row=authored['targets'][key(off)]
         end=data.index(b'\0',off,off+4096)
         assert row['source_sha256']==hashlib.sha256(data[off:end+1]).hexdigest()
 
 
-def test_skill_semantic_groups(authored, retail, tmp_path):
+def test_skill_semantic_groups(authored, retail, tmp_path, skill_offsets):
     # Verify the actual bundled, source-bound text and the UI-only marker.
     # All visible text is still compiled by the common package builder.
     data, _, _ = retail
@@ -344,30 +326,17 @@ def test_skill_semantic_groups(authored, retail, tmp_path):
             ui.lower(bad, pairs)
     with pytest.raises(ValueError, match='collides'):
         ui.lower('А\u00a0Б', set(pairs) | {ui.JOIN_SPACE_PAIR})
-    import re
-    runtime = (PROJECT/'native/ui/text/catalog.cpp').read_text(encoding='utf-8')
-    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
-    offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
-    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in offsets}}
-    compiled, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
-    assert report['count'] == 35
-    cursor = 44
-    for _ in offsets:
-        off, ns, nt, flags = ui.ROW.unpack_from(compiled, cursor)
-        cursor += ui.ROW.size + ns
-        target = compiled[cursor:cursor+nt]
-        cursor += nt
-        assert flags == 0
+    rows, _ = compiled_rows(authored, data, skill_offsets)
+    for off, (_, target) in rows.items():
         assert target.count(ui.JOIN_SPACE_PAIR) == sum(
-            part.count('\u00a0') for part in selected['targets'][key(off)]['parts'])
-    assert cursor == len(compiled)
+            part.count('\u00a0') for part in authored['targets'][key(off)]['parts'])
     assert '\u00a0' not in authored['targets'][key(0x8a35f0)]['parts'][0]
     assert len(authored['targets'][key(0x8a3b30)]['parts']) == 2  # preserve stock CR/control partition
 
     # Measure the entire actual default-face corpus using the production
     # planner and integer per-glyph FreeType estimates. No screenshots or
     # hand-picked fake widths stand in for the installed catalogue.
-    import shlex
+    from native_fixture_build import NativeProgram
     import subprocess
     ImageFont = pytest.importorskip('PIL.ImageFont')
     profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_bytes())
@@ -378,10 +347,8 @@ def test_skill_semantic_groups(authored, retail, tmp_path):
     owned = {pair:ch for ch,pair in (ui.VIRTUAL_ASCII | ui.VIRTUAL_PUNCTUATION).items()}
     owned.update({ch.encode('cp932'):ch for ch in ui.RUSSIAN})
     owned[ui.JOIN_SPACE_PAIR]=' '
-    inputs = [str(len(offsets))]
-    for row in campaign.ui_catalog(data, selected)['records']:
-        off=int(row['offset_hex'],16)
-        raw=ui.lower(row['ru'],pairs)
+    inputs = [str(len(rows))]
+    for off, (_, raw) in rows.items():
         assert len(raw)%2==1 and len(raw)<=511
         inputs.extend((str(off),str((len(raw)-1)//2)))
         for at in range(0,len(raw)-1,2):
@@ -395,46 +362,23 @@ def test_skill_semantic_groups(authored, retail, tmp_path):
                 advance=max(1,math.floor(face.getlength(ch)+0.5))
                 ink=0 if ch==' ' else min(24,max(0,face.getbbox(ch,anchor='ls')[2]+1))
             inputs.extend(map(str,(int.from_bytes(pair,'big'),ord(ch) if ch else 0,advance,ink)))
-    binary=tmp_path/'skill-readability'
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2',
-                    str(PROJECT/'tests/ui/skill_readability_cpu.cpp'),'-o',str(binary)],check=True,timeout=90)
-    result=subprocess.run([str(binary)],input=' '.join(inputs),capture_output=True,text=True,timeout=20)
-    assert result.returncode==0, result.stdout+result.stderr
+    binary = NativeProgram(('tests/ui/skill_readability_cpu.cpp',), flags=('-O2',),
+                           compiler='g++', timeout=90).build(tmp_path / 'skill-readability')
+    result = subprocess.run([binary], input=' '.join(inputs), capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+    measured = re.findall(r'^([0-9a-f]+) cell16=\d+ rows=[1-4] relaxed=\d+$', result.stdout, re.M)
+    assert [int(identifier, 16) for identifier in measured] == list(rows)
 
 
 def test_retail_producers_and_package_keep_exact_sources_and_back_icon(authored, retail):
-    data, segments, read = retail
-    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in VISIBLE}}
-    catalog = campaign.ui_catalog(data, selected)
-    payload, report = ui.compile_package(data, catalog)
-    assert report['count'] == len(VISIBLE)
-    pairs = ui.font_pairs(data)
-    cursor = 44
-    emitted = set()
-    for _ in range(report['count']):
-        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
-        cursor += ui.ROW.size
-        original, target = payload[cursor:cursor + ns], payload[cursor + ns:cursor + ns + nt]
-        cursor += ns + nt
-        assert flags == 0
-        assert original == VISIBLE[off][0].encode('cp932') + b'\0'
-        translation = GUIDE + 'IM01' if off == 0x92e280 else VISIBLE[off][1][0]
-        assert target == ui.lower(translation, pairs)
-        if off == 0x92e280:
-            # 戻る belongs to this same guide, before its protected button token.
-            assert target.endswith(ui.lower('Назад', pairs)[:-1] + b'IM01\0')
-            assert target.count(b'IM01') == 1
-        upper_pc, lower_pc = PRODUCERS[off]
-        high, = read(upper_pc, '<I')
-        low, = read(lower_pc, '<I')
-        assert high >> 26 == 15 and low >> 26 == 9  # LUI; ADDIU
-        register = (high >> 16) & 31
-        assert (low >> 21) & 31 == register == (low >> 16) & 31
-        signed_low, = struct.unpack('<h', struct.pack('<H', low & 0xffff))
-        pointer = ((high & 0xffff) << 16) + signed_low
-        assert pointer == ui.guest_address(segments, off, ns)
-        emitted.add(off)
-    assert emitted == VISIBLE.keys() and cursor == len(payload)
+    expected = {off: (original, GUIDE + 'IM01' if off == 0x92e280 else parts[0])
+                for off, (original, parts) in VISIBLE.items()}
+    rows, _ = compiled_rows(authored, retail[0], expected)
+    for off, (source, _) in rows.items():
+        assert_source_pointer(retail, off, len(source), *PRODUCERS[off], same_destination=True)
+    target = rows[0x92e280][1]
+    assert target.endswith(ui.lower('Назад', ui.font_pairs(retail[0]))[:-1] + b'IM01\0')
+    assert target.count(b'IM01') == 1
 
 
 def test_element_labels_leave_room_for_three_digit_values(authored, retail):

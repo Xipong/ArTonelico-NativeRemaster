@@ -1,9 +1,4 @@
 #include "adx_differential_fixture.hpp"
-namespace ps2 {
-
-unsigned native_pairs=0;
-void pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++native_pairs;}
-}
 #include "native_adx_stereo_aot.inc"
 int main(int argc,char**argv) try {
  using namespace ps2;unsigned cases=0,checks=0;
@@ -14,7 +9,7 @@ int main(int argc,char**argv) try {
  auto state=[&](){auto c=fixture::randomized_cpu(random);c.r[15].d[0]=input;c.r[25].d[0]=left;c.r[8].d[0]=right;c.r[21].d[0]=65535;c.r[22].d[0]=32768;c.r[24].d[0]=32767;for(unsigned r:{20,23})c.r[r].d[0]=1+random()%32768;for(unsigned r:{10,13,14,16,18,19})c.r[r].sd[0]=std::int16_t(random());c.budget=int(random()%200)-100;c.pc=0x3c04e8;return c;};
  auto run=[&](Cpu original,bool loop){
   ++cases;for(unsigned i=0;i<64;++i){g_ram[left+i]=std::uint8_t(random());g_ram[right+i]=std::uint8_t(random());}
-  comparison.run(original,check,loop ? original_loop::run : original_pair::run,loop ? native_loop::run : pair);
+  comparison.run(original,check,loop ? original_loop::run : original_pair::run,loop ? native_loop::run : stereo_pair);
  };
  // Exercise both channel byte values, independent scales and histories,
  // clipping, predictor overflow and aliased PCM destinations.
@@ -40,5 +35,5 @@ int main(int argc,char**argv) try {
   c.r[25].w[0]=0xa736c8+4*i;
   run(c,false);
  }
- std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
+ std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<stereo_pairs<<",\"preemptions\":"<<polls<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

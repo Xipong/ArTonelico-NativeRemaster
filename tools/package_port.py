@@ -402,15 +402,6 @@ def add_runtime_payload(payload: Payload, root: Path, receipt: dict, runtime_fil
         payload.add(name, path, verified_binding=values[name])
 
 
-def validate_project_binding(project: Path, record: dict, relative: str):
-    # Producer paths are historical provenance, not a license to read siblings.
-    if not isinstance(record, dict) or not isinstance(record.get('path'), str):
-        fail('missing build source binding: ' + relative)
-    if Path(record.get('path', '')).name != Path(relative).name:
-        fail('build source path mismatch: ' + relative)
-    check_binding(contained(project, relative), {k: record.get(k) for k in ('size', 'sha256')}, relative)
-
-
 def validate_ru_options(args) -> bool:
     present = [getattr(args, key) is not None for key, *_ in RU_PACKAGES]
     if any(present) and not args.player:

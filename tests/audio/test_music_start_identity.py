@@ -1,50 +1,22 @@
 """Execute the original archive-0 stream start bridge, without audio playback."""
+import os
 from pathlib import Path
-import hashlib, os, struct, subprocess, tempfile, unittest
-ROOT = Path(__file__).resolve().parents[2]
-ELF_SHA = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"
-SOURCE_SHA = "58f8e3fe64a17406e365dd910c4091dc4a447a5b67474a435bed1bca00e59818"
+import struct
+import unittest
+
+from retail_audio_probe import original_span, probe, retail_image
+
 
 def run_bridge(raw, elf):
-    boot = Path(elf).read_bytes()
-    if hashlib.sha256(boot).hexdigest() != ELF_SHA:
-        raise ValueError("unsupported ELF")
-    text = (Path(raw) / "unit_0012.cpp").read_text()
-    body = text[text.index("L_00148298:"):text.index("L_00148348:")]
-    if hashlib.sha256(body.encode()).hexdigest() != SOURCE_SHA:
-        raise ValueError("original stream bridge drift")
-    def region(va, size):
-        ph = struct.unpack_from("<I", boot, 28)[0]
-        width, count = struct.unpack_from("<HH", boot, 42)
-        for i in range(count):
-            typ, off, addr, _, length, *_ = struct.unpack_from("<8I", boot, ph+i*width)
-            if typ == 1 and addr <= va and va+size <= addr+length:
-                return boot[off+va-addr:off+va-addr+size]
-        raise ValueError("missing original table")
-    channels = region(0x5910d0, 121*2)
-    hall = region(0x8963d0, 99*16)
+    image = retail_image(Path(elf).read_bytes())
+    body = original_span(raw, '0012', 0x148298, 0x148348,
+                         '58f8e3fe64a17406e365dd910c4091dc4a447a5b67474a435bed1bca00e59818')
+    channels = image.read(0x5910d0, 121 * 2)
+    hall = image.read(0x8963d0, 99 * 16)
     ids = [struct.unpack_from("<i", hall, i*16+4)[0] for i in range(99)]
     if len(set(ids)) != 99 or not all(0 <= i < 121 for i in ids):
         raise ValueError("Music Hall profile drift")
     code = r"""
-#include <cassert>
-#include <cstring>
-#include <fstream>
-#include <iostream>
-#include <vector>
-#include <stdexcept>
-#include "ps2/cpu.hpp"
-#include "ps2/mmi.hpp"
-namespace ps2 {
-std::vector<unsigned char> ram(32*1024*1024);
-void set32(Reg128&r,std::uint32_t x){r.sd[0]=static_cast<std::int32_t>(x);}
-bool preempt(Cpu&){throw std::runtime_error("unexpected preemption");}
-template<class T>T load(unsigned a){assert(a<=ram.size()&&sizeof(T)<=ram.size()-a);T v;std::memcpy(&v,&ram[a],sizeof v);return v;}
-template<class T>void store(unsigned a,T v){assert(a<=ram.size()&&sizeof(T)<=ram.size()-a);std::memcpy(&ram[a],&v,sizeof v);}
-auto ld16(unsigned a){return load<std::uint16_t>(a);}auto ld32(unsigned a){return load<std::uint32_t>(a);}auto ld64(unsigned a){return load<std::uint64_t>(a);}
-void st16(unsigned a,std::uint16_t v){store(a,v);}void st32(unsigned a,std::uint32_t v){store(a,v);}void st64(unsigned a,std::uint64_t v){store(a,v);}
-}
-namespace gen {using namespace ps2;constexpr unsigned kMaxDepth=192,kUnwind=1;
 unsigned starts,flushes,handle,archive,member;
 // Deliberate call-boundary observers, not an emulated audio device or scheduler.
 void unit_00AA(Cpu&c,unsigned e,unsigned){assert(e==325);++starts;handle=c.r[4].w[0];archive=c.r[5].w[0];member=c.r[6].w[0];c.pc=c.r[31].w[0];}
@@ -66,16 +38,9 @@ for(unsigned id=0;id<121;++id){
 std::cout<<"121 exact archive/member starts; no playback\n";
 }
 """
-    with tempfile.TemporaryDirectory() as folder:
-        folder = Path(folder)
-        source = folder / "original.cpp"
-        source.write_text(code)
-        data = folder / "private-channel-table.bin"
-        data.write_bytes(channels)
-        exe = folder / "bridge"
-        subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie", "-I"+str(ROOT/"upstream/runtime/runtime/include"), str(source), "-o", str(exe)], check=True, timeout=60)
-        subprocess.run([str(exe), str(data)], check=True, timeout=15)
+    assert probe(code, channels).strip() == '121 exact archive/member starts; no playback'
     return len(ids)
+
 
 class MusicStartIdentity(unittest.TestCase):
     def test_original_archive_member_bridge(self):

@@ -73,11 +73,6 @@ def fixture_repo(tmp_path):
     return repo
 
 
-def make_binding(repo, path):
-    path.write_text(json.dumps(module.source_tree_binding().capture(repo)))
-    return path
-
-
 @pytest.fixture
 def build_inputs(fixture_repo, tmp_path):
     runtime = fixture_repo

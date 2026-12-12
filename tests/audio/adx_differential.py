@@ -3,7 +3,6 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 
@@ -12,6 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 from aot_stage import sha
+from aot_slices import block as aot_block
+from native_fixture_build import NativeProgram, WARNINGS
 from native_compilation_fixture import compilation, assert_raw_mutations_rejected
 
 
@@ -38,28 +39,73 @@ STEREO = Channel('unit_00B0.cpp', '003C04E8', '003C0658', '003C0418', '003C06AC'
                  'eae380a0a21f55f5e3e6269566d7ea928d612cc6e1dd31355ae60f7c5069c947')
 
 
-def instrumented(work):
+def instrumented():
     raw = os.environ.get('AT1_GENERATED')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     if not raw or not elf.is_file():
         pytest.skip('requires retail ELF and generated EE units')
     raw = Path(raw)
-    output = work / 'instrumented'
-    compilation('audio', raw=raw, elf=elf).write(output)
-    return raw, elf, output
+    return raw, elf, compilation('audio', raw=raw, elf=elf)
+
+
+def decoder_binary(work, fixture, *, sanitize=True, warnings=True, lossless=False):
+    runtime = ROOT / 'upstream/runtime/runtime'
+    iop = runtime / 'src/iop'
+    sources = [Path(__file__).with_name(fixture + '_cpu.cpp'), 'native/at1_adx_decoder.cpp']
+    includes = [work, 'native']
+    flags = ['-O2']
+    if warnings:
+        flags.extend((*WARNINGS, '-Wno-unused-label'))
+    if sanitize:
+        flags.extend(('-fsanitize=undefined', '-fno-sanitize-recover=all'))
+    if lossless:
+        includes.append(iop)
+        sources.append(iop / 'native_lossless_music.cpp')
+    return NativeProgram(tuple(sources), includes=(*includes, runtime / 'include'), flags=tuple(flags),
+                         compiler='g++', timeout=90).build(work / fixture)
 
 
 def run_cpu(work, fixture, elf):
-    binary = work / fixture
-    cmd = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2', '-Wall', '-Wextra',
-           '-Werror', '-Wno-unused-label', '-I' + str(work), '-I' + str(ROOT / 'native'),
-           '-I' + str(ROOT / 'upstream/runtime/runtime/include'), Path(__file__).with_name(fixture + '_cpu.cpp'),
-           ROOT / 'native/at1_adx_decoder.cpp', '-o', binary]
-    if os.environ.get('AT1_ADX_SANITIZE') == '1':
-        cmd += ['-fsanitize=undefined', '-fno-sanitize-recover=all']
-    subprocess.run(cmd, check=True, timeout=90)
+    binary = decoder_binary(work, fixture, sanitize=os.environ.get('AT1_ADX_SANITIZE') == '1')
     result = subprocess.run([binary, elf], check=True, stdout=subprocess.PIPE, text=True, timeout=180)
     return json.loads(result.stdout)
+
+
+def count_calls(body):
+    for channel, counter in ((MONO, 'mono_pair'), (STEREO, 'stereo_pair')):
+        body = body.replace(f'ps2::at1_native_music::{channel.decoder}(c)', f'ps2::{counter}(c)')
+    return body
+
+
+def write_job_oracle(path, product, *, scheduler=False):
+    """Keep the caller fixed for the decode-job test; include slot dispatch for the scheduler."""
+    job_end, job_hash = ((0x3AC2E8, '84af2eb750f161cbd12970b66c38b4f92b41e82205752112d4cd7c07ff1dcb0a')
+                         if scheduler else
+                         (0x3AC278, 'b854dc266e0bc49f45a8c5621040c538d236e7e88d6f8cffcdde74d6ba84a9fc'))
+    entries = 'if(entry==12)goto L_003AC170; if(entry==13)goto L_003AC180;'
+    if scheduler:
+        entries += 'if(entry==18)goto L_003AC278;'
+    sections = (
+        ('unit_00AF', 0x3BFDE8, 0x3BFFC8, '385e7eaac4dd0c8d44bd614ef326fc2df2097c68600ca1dfd792fdc2dc4fe304',
+         'if(entry!=322)throw std::runtime_error("downmix not qualified");'),
+        ('unit_00B0', 0x3C0390, 0x3C0748, '0d36ce7dadf6f871a2d2fc04ae657c9c95780d34882a344354d75e57c61a557f',
+         'if(entry!=33)throw std::runtime_error("bad stereo entry"); goto L_003C06D8;'),
+        ('unit_00AB', 0x3AC170, job_end, job_hash, entries + 'throw std::runtime_error("bad job entry");'),
+    )
+    with path.open('w') as stream:
+        for name, units in [('original', product.original), ('native', product.files)]:
+            print(f'namespace {name} {{using namespace ps2; constexpr unsigned kMaxDepth=8;', file=stream)
+            for unit, *_ in sections:
+                print(f'void {unit}(Cpu&,unsigned,unsigned);', file=stream)
+            for unit, begin, end, digest, entry in sections:
+                source = product.original if unit == 'unit_00AB' and not scheduler else units
+                body = aot_block(source[unit + '.cpp'].decode(), begin, end)
+                if name == 'original':
+                    assert sha(body.encode()) == digest, unit
+                body = body.replace('[[clang::musttail]]', '')
+                print(f'void {unit}(Cpu &c,unsigned entry,[[maybe_unused]] unsigned depth){{',
+                      entry.replace(';', ';\n'), count_calls(body), '}', sep='\n', file=stream)
+            print('}', file=stream)
 
 
 def receipt(fixture, result):
@@ -68,9 +114,9 @@ def receipt(fixture, result):
 
 
 def leaf(work, fixture, channel, *, block=False):
-    raw, elf, output = instrumented(work)
-    original = (raw / channel.unit).read_text()
-    native = (output / channel.unit).read_text()
+    raw, elf, product = instrumented()
+    original = product.original[channel.unit].decode()
+    native = product.files[channel.unit].decode()
     start = 'L_' + (channel.block if block else channel.pair) + ':\n'
 
     def body(source):
@@ -87,8 +133,7 @@ def leaf(work, fixture, channel, *, block=False):
                   ('original_loop', loop), ('native_loop', body(native))]
     with (work / (fixture + '_aot.inc')).open('w') as stream:
         for name, instructions in bodies:
-            instructions = instructions.replace('ps2::at1_native_music::' + channel.decoder + '(c)', 'ps2::pair(c)')
-            stream.write('namespace ' + name + ' {using namespace ps2;void run(Cpu &c){' + instructions + '}}\n')
+            stream.write('namespace ' + name + ' {using namespace ps2;void run(Cpu &c){' + count_calls(instructions) + '}}\n')
     result = run_cpu(work, fixture, elf)
     stop = 'L_' + (channel.block_end if block else channel.pair_end) + ':\n'
     result['aot_sha256'] = sha(original[original.index(start):original.index(stop)].encode())
