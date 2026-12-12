@@ -48,7 +48,7 @@ struct Pad {
 
 struct Dma {
     bool armed = false;
-    std::uint32_t madr = 0, block_words = 0, blocks = 0;
+    std::uint32_t madr = 0, block_bytes = 0, blocks = 0;
 };
 
 constexpr auto kPageBytes=card::Image::page_bytes, kPages=card::Image::page_count, kBlockPages=card::Image::block_pages;
@@ -87,8 +87,10 @@ struct Card {
     }
 };
 
-std::uint32_t g_send3[16];
-std::uint32_t g_ctrl1[4], g_ctrl2[4];
+// Hardware order: 16 SEND3 descriptors, then one CTRL1/CTRL2 pair per port.
+constexpr std::uint32_t kConfigBase = 0x1F808200u;
+constexpr unsigned kDescriptors = 16;
+std::array<std::uint32_t, kDescriptors + 8> g_config{};
 std::uint32_t g_index = 0;
 std::uint32_t g_stat = 0;
 // Input belongs to one command. Only replies need FIFO consumption.
@@ -724,14 +726,14 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
 }
 
 void process() {
-    const std::uint32_t reg = g_send3[g_index & 15u];
+    const std::uint32_t reg = g_config[g_index % kDescriptors];
     const std::uint32_t in_size = (reg >> 8) & 0x1FFu, out_size = (reg >> 18) & 0x1FFu;
     if (g_in.size() < in_size) return;
     const int port = static_cast<int>(reg & 3u);
     const std::size_t at = g_out.size();
     g_out.resize(at + out_size, 0xFF);
     if (g_index == 0) g_stat = 0x1100u;
-    const std::uint32_t device = g_ctrl2[port];
+    const std::uint32_t device = g_config[kDescriptors + port * 2 + 1];
     if (port == 2) memory_card(at, out_size);
     else if (device == 0x5FFFFu || device == 0x00030064u || port >= 2) no_device();
     else controller(port, at, out_size);
@@ -748,17 +750,17 @@ void run_transfer() {
         g_index = 0;
         g_in.clear();
         for (std::uint32_t b = 0; b < in.blocks; ++b) {
-            for (std::uint32_t i = 0; i < in.block_words * 4; ++i) g_in.push_back(read8(in.madr + b * in.block_words * 4 + i));
+            for (std::uint32_t i = 0; i < in.block_bytes; ++i) g_in.push_back(read8(in.madr + b * in.block_bytes + i));
             process();
         }
         in.armed = false;
         hw::dma_done(11);
     }
     if (out.armed) {
-        for (std::uint32_t b = 0; b < out.blocks && b < 16; ++b) {
-            const std::uint32_t size = (g_send3[b] >> 18) & 0x1FFu;
+        for (std::uint32_t b = 0; b < out.blocks && b < kDescriptors; ++b) {
+            const std::uint32_t size = (g_config[b] >> 18) & 0x1FFu;
             for (std::uint32_t i = 0; i < size && !g_out.empty(); ++i) {
-                write8(out.madr + b * out.block_words * 4 + i, g_out.front());
+                write8(out.madr + b * out.block_bytes + i, g_out.front());
                 g_out.pop_front();
             }
         }
@@ -771,9 +773,7 @@ void run_transfer() {
 }
 
 void reset() {
-    std::memset(g_send3, 0, sizeof g_send3);
-    std::memset(g_ctrl1, 0, sizeof g_ctrl1);
-    std::memset(g_ctrl2, 0, sizeof g_ctrl2);
+    g_config.fill(0);
     g_index = 0;
     g_stat = 0;
     g_in.clear();
@@ -1106,11 +1106,8 @@ card::Status format_card(bool formatted) {
 }
 
 std::uint32_t read(std::uint32_t a) {
-    if (a >= 0x1F808200u && a < 0x1F808240u) return g_send3[(a - 0x1F808200u) / 4];
-    if (a >= 0x1F808240u && a < 0x1F808260u) {
-        const std::uint32_t port = (a - 0x1F808240u) / 8;
-        return (a & 4u) ? g_ctrl2[port] : g_ctrl1[port];
-    }
+    const auto index = (a - kConfigBase) / 4;
+    if (index < g_config.size()) return g_config[index];
     switch (a) {
     case 0x1F808264u: {
         if (g_out.empty()) return 0xFF;
@@ -1118,20 +1115,16 @@ std::uint32_t read(std::uint32_t a) {
         g_out.pop_front();
         return v;
     }
-    case 0x1F808268u: return 0;
     case 0x1F80826Cu: return g_stat;
     case 0x1F808270u: return 0xF;
-    case 0x1F808274u: return 0;
     default: return 0;
     }
 }
 
 void write(std::uint32_t a, std::uint32_t v) {
-    if (a >= 0x1F808200u && a < 0x1F808240u) { g_send3[(a - 0x1F808200u) / 4] = v; return; }
-    if (a >= 0x1F808240u && a < 0x1F808260u) {
-        const std::uint32_t port = (a - 0x1F808240u) / 8;
-        if (a & 4u) g_ctrl2[port] = v;
-        else g_ctrl1[port] = v;
+    const auto index = (a - kConfigBase) / 4;
+    if (index < g_config.size()) {
+        g_config[index] = v;
         return;
     }
     switch (a) {
@@ -1153,21 +1146,12 @@ void write(std::uint32_t a, std::uint32_t v) {
 }
 
 void arm_dma(int channel, std::uint32_t madr, std::uint32_t block_words, std::uint32_t blocks) {
-    Dma &d = g_dma[channel == 11 ? 0 : 1];
-    d.armed = true;
-    d.madr = madr;
-    d.block_words = block_words;
-    d.blocks = blocks;
+    g_dma[channel == 11 ? 0 : 1] = {true, madr, block_words * 4, blocks};
 }
-
-
-}
-
-namespace ps2::iop::sio2 {
 
 void state(ps2::state::Stream &s) {
     s.tag("sio2");
-    s.fields(g_send3, g_ctrl1, g_ctrl2, g_index, g_stat);
+    s.fields(g_config, g_index, g_stat);
     s.vec(g_in);
     s.deque(g_out);
     s.pod(g_pads);
