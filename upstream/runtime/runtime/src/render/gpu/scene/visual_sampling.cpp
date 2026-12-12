@@ -152,7 +152,7 @@ const WorldModelUniform &OwnedScene::Execution::model(const WorldValue &value) c
         // A retained observation must never borrow the overwriteable suffix.
         if(shared && work.last_program==program && (transient || last!=&work.transient_model) &&
            equal_raster_bytes(last->camera,inputs.camera ? work.model_camera.get(*inputs.camera) : program->camera) &&
-           (!compare_normal || equal_raster_bytes(last->normal,inputs.normal ? *inputs.normal : program->normal_matrix())) &&
+           equal_raster_bytes(last->normal,inputs.normal ? *inputs.normal : program->normal_matrix()) &&
            equal_raster_bytes(last->eye,inputs.camera && (program->program==3 || program->program==4) ?
                 inputs.camera->eye : program->eye)) {
             value.model=last;
