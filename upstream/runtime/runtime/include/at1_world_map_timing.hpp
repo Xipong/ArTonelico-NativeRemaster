@@ -5,6 +5,7 @@
 // do not change the EE clock, the controller timeline or other scenes.
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/os.hpp"
 
 namespace ps2::world_map_timing {
 
@@ -14,7 +15,16 @@ inline constexpr unsigned requested_fields = 72;
 inline constexpr unsigned stock_fields = 2;
 inline constexpr unsigned native_fields = 1;
 
-inline unsigned picture_period() noexcept { return native_fields; }
+inline unsigned picture_period(bool enabled) noexcept {
+    return enabled ? native_fields : stock_fields;
+}
+
+inline unsigned picture_period() {
+    // Opt in before entering the map. A loaded checkpoint already owns its
+    // period and must finish its in-flight camera move at that same rate.
+    static const auto fast=os::env("AT1_EXPERIMENTAL_MAP_60")=="1";
+    return picture_period(fast);
+}
 
 inline bool active() noexcept {
     return ld32(owner_slot) && ld32(graphics + requested_fields) == native_fields;

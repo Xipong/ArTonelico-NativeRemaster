@@ -220,9 +220,9 @@ void world_map_case() {
     reset();
     st32(owner_slot,game);
     st32(graphics+requested_fields,stock_fields);
-    check(picture_period()==1 && camera_steps()==20 && gradient_steps(19)==19,
+    check(picture_period(false)==2 && picture_period(true)==1 && camera_steps()==20 && gradient_steps(19)==19,
           "old map checkpoint must retain its authored 30 Hz steps");
-    st32(graphics+requested_fields,picture_period());
+    st32(graphics+requested_fields,picture_period(true));
     check(active() && camera_steps()==40,"fresh map did not convert its camera duration");
     check(gradient_steps(39)==19 && gradient_steps(38)==0 &&
           gradient_steps(37)==18 && gradient_steps(1)==0 && gradient_steps(0xffffffffu)==0xffffffffu,
