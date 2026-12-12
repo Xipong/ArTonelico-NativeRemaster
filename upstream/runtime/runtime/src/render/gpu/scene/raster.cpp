@@ -190,6 +190,8 @@ static const char *stock_fragment(std::string_view entry) {
     if(entry=="fs_pc_dual") return "fs_pc_dual_stock";
     if(entry=="fs_pc_dual_color_only") return "fs_pc_dual_color_only_stock";
     if(entry=="fs_screen_local") return "fs_screen_local_stock";
+    if(entry=="fs_screen_pair") return "fs_screen_pair_stock";
+    if(entry=="fs_screen_pair_d32") return "fs_screen_pair_d32_stock";
     if(entry=="fs_covered_field") return "fs_covered_field_stock";
     throw std::logic_error("unregistered stock raster fragment");
 }
@@ -430,9 +432,9 @@ At1VkRenderPipeline build_pipeline(const Look &l,bool depth_only,PipelineUse use
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
     auto d=raster_descriptor(layout,vertex,{world ? &world_stream : l.camera_effect ? &effect_camera_stream : l.perspective_effect ? &effect_perspective_stream : l.morphed_effect ? &effect_morph_stream : &screen_stream,1},fs,&ds);
     if(l.camera_effect)d.vertex.module=g_gpu.effect_projection_module;
-    const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
+    const bool stock=l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
-    if (stock && !paired) fs.entryPoint=sv(stock_fragment(fragment));
+    if (stock) fs.entryPoint=sv(stock_fragment(fragment));
     if (!world && fragment==raw_fragment) {
         if (l.surface_sampling==SurfaceSampling::fixed_point) {
             fs.entryPoint=sv(write_integer_depth ? (fragment_depth ? "fs_depth_surface_point" : "fs_surface_point") :

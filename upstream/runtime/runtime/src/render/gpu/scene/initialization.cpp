@@ -41,10 +41,11 @@ void make_scene_canvas_pipeline(Context &ctx) {
 
 void prepare_scene_pipelines() {
     raster_programs.reserve(40);
-    const auto collect_screen=[](Look look,bool depth) {
-        build_pipeline(look,depth,PipelineUse::Collect);
+    const auto collect_raster=[](Look look,bool depth,WorldPath path) {
+        build_pipeline(look,depth,PipelineUse::Collect,path);
         look.stock_level_zero=true;
-        build_pipeline(look,depth,PipelineUse::Collect);
+        build_pipeline(look,depth,PipelineUse::Collect,path);
+        if (path!=WorldPath::none) return;
         look.stock_level_zero=false;
         for(auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
             look.surface_sampling=sampling;
@@ -63,8 +64,7 @@ void prepare_scene_pipelines() {
         Look look;look.ok=true;look.native_compose=true;
         look.sloped_depth=sloped;look.hardware_z=hardware;
         look.live_exact_depth=exact;look.zwrite=write;look.mask=mask;
-        if (path==WorldPath::none) collect_screen(look,depth);
-        else build_pipeline(look,depth,PipelineUse::Collect,path);
+        collect_raster(look,depth,path);
     }
     // A selected effect program changes the vertex input signature. Register
     // these signatures before raster compilation, not at the first visual
@@ -78,7 +78,7 @@ void prepare_scene_pipelines() {
         effect.morphed_effect=mode==2;
         effect.perspective_effect=mode==3;
         effect.camera_effect=mode==4;
-        collect_screen(effect,false);
+        collect_raster(effect,false,WorldPath::none);
     }
     if (g_native_color_state) for (const bool write:{false,true}) {
         Look solid;

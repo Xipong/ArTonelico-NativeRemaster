@@ -280,6 +280,10 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         shader("fs_screen_pair", "raster_screen_pair.frag", RASTER_SCREEN_PAIR),
         shader("fs_screen_pair_d32", "raster_screen_pair_d32.frag", RASTER_SCREEN_PAIR)
             .from_source("raster_screen_pair.frag", &[D32]),
+        shader("fs_screen_pair_stock", "raster_screen_pair_stock.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", STOCK),
+        shader("fs_screen_pair_d32_stock", "raster_screen_pair_d32_stock.frag", RASTER_SCREEN_PAIR)
+            .from_source("raster_screen_pair.frag", &[D32, STOCK_LOD]),
     ]),
     ("RasterScreenLocal", &[
         shader("fs_screen_local", "raster_screen_local.frag", RASTER_SCREEN_INPUT),

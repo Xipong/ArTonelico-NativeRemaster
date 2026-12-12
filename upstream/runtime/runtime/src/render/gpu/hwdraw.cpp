@@ -25,7 +25,10 @@ bool scene_init(Context &ctx) {
         pair.mask=7;
         for (const bool sloped:{false,true}) {
             pair.sloped_depth=sloped;
-            build_pipeline(pair,false,PipelineUse::Collect,WorldPath::none,true);
+            for (const bool stock:{false,true}) {
+                pair.stock_level_zero=stock;
+                build_pipeline(pair,false,PipelineUse::Collect,WorldPath::none,true);
+            }
         }
     }
     // Field and ordered-map programs used to occupy a serial tail after
