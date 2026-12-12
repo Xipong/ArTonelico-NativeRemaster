@@ -33,6 +33,21 @@ static void canvas_overwrite_planning() {
         need(original.masked_canvas_ink==!physical && !fork.masked_canvas_ink,
              "the fork inherits the planned ink frontier independently of later parent state");
     }
+    // A drawless attachment clear survives a subsequent Z-only clear.
+    // The following raster must still consult its own channel mask.
+    Gen owner;
+    std::array<LOp,3> writes{};
+    for (auto &op:writes) op.g=&owner;
+    writes[0].clear_color=true;
+    writes[0].clear_rgba=0x9b3172a4u;
+    writes[1].clear_depth=true;
+    writes[2].after=1;
+    writes[2].run=first_run;
+    LV.runs[first_run].look.mask=15;
+    resolve_uniform_clears(writes,0,params);
+    need(owner.uniform_alpha==0x9b,"depth-only clear preserved the prior attachment alpha");
+    resolve_uniform_clears(std::span(writes).last(1),1,params);
+    need(!owner.uniform_alpha,"first alpha-writing raster consumed the uniform clear proof");
     LV.runs.resize(first_run);LV.vertices.resize(first_vertex);LV.setups.resize(first_setup);
 }
 
