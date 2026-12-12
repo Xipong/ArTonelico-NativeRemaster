@@ -76,7 +76,7 @@ public:
                                bool local_color=false) const noexcept;
     bool supports_local_color() const noexcept { return local_color_!=nullptr; }
     At1VkDescriptorSet bind_local_color(At1VkTexture) const;
-    At1VkDescriptorSet create_sprite(At1VkDevice,At1VkBuffer,std::uint64_t bytes) const;
+    At1VkDescriptorSet create_sprite(At1VkBuffer) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
     static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
         return (std::uint32_t(policy.rgb_weight) << 11u) |

@@ -32,8 +32,14 @@ struct SpriteState {
     std::array<std::array<float,4>,4> clip{}; // composed only on a dirty pose, never per vertex
     bool operator==(const SpriteState &) const=default;
 };
+// Only the composed clip matrix reaches the GPU. Keep the three source
+// matrices in the original CPU layout for motion sampling and content keys.
+inline constexpr std::size_t sprite_uniform_bytes =
+    offsetof(SpriteState,model) + sizeof(SpriteState) - offsetof(SpriteState,wave);
+static_assert(sprite_uniform_bytes==13*16);
+
 struct SpriteParameters {
-    At1VkBuffer vertices{},buffer{};
+    // The descriptor owns the page, including after the producer rolls over.
     At1VkDescriptorSet group{};
     std::uint32_t offset{};
     ~SpriteParameters();

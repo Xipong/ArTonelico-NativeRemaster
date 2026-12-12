@@ -139,7 +139,7 @@ private:
         std::uint64_t incarnation{};
     };
     std::map<SpriteKey,ResidentSprite> sprites_;
-    At1VkBuffer unit_quad_{},sprite_page_{};
+    At1VkBuffer sprite_page_{};
     At1VkDescriptorSet sprite_group_{};
     std::uint32_t sprite_tail_{};
     std::uint64_t sprite_epoch_{};

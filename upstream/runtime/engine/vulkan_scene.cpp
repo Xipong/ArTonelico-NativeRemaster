@@ -47,8 +47,6 @@ bool finite_atlas(const Vertex &v) noexcept {
 
 SpriteParameters::~SpriteParameters() {
     if(group)at1VkDescriptorSetRelease(group);
-    if(buffer)at1VkBufferRelease(buffer);
-    if(vertices)at1VkBufferRelease(vertices);
 }
 Painter::~Painter() = default;
 
@@ -106,8 +104,7 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
         for (const auto &draw:entry.draws) {
             const bool resident=bool(draw.sprite);
             has_draws|=!resident;
-            if(resident && (!draw.sprite->vertices || !draw.sprite->buffer || !draw.sprite->group ||
-               draw.first || draw.count!=6))return false;
+            if(resident && (!draw.sprite->group || draw.first || draw.count!=6))return false;
             if (!draw.material || !draw.count || draw.count%3 || (!resident && (draw.first>vertex_count ||
                 draw.count>vertex_count-draw.first)) || draw.paint>=Paint::count ||
                 !draw.policy.valid() ||
@@ -220,12 +217,6 @@ void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_
         return substitutions && draw.material==substitutions->source_material
             ? substitutions->sampled_material : draw.material;
     };
-    const auto bind=[&](At1VkBuffer buffer,std::uint64_t offset,std::uint64_t bytes) {
-        const DrawState::VertexRange range{buffer,offset,bytes};
-        if (state.stream==range) return;
-        at1VkRenderPassSetVertexBuffer(render,0,buffer,offset,bytes);
-        state.stream=range;
-    };
     // State is reset by the pass owner; never carry bindings across passes.
     // A streaming page alone is not identity: its immutable ranges differ.
     for (std::size_t i=0;i<ordered_draws.size();++i) {
@@ -235,8 +226,13 @@ void Painter::record_draws(At1VkRenderPass render, Streams streams, std::uint64_
             if (const auto &sample=substitutions->sprites[draw.sprite_index]) sprite=sample.get();
         }
         const bool resident=sprite!=nullptr;
-        if(resident)bind(sprite->vertices,0,6*sizeof(Vertex));
-        else bind(streams.vertices,streams.vertex_offset,size);
+        if (!resident) {
+            const DrawState::VertexRange range{streams.vertices,streams.vertex_offset,size};
+            if (state.stream!=range) {
+                at1VkRenderPassSetVertexBuffer(render,0,range.buffer,range.offset,range.size);
+                state.stream=range;
+            }
+        }
         const auto p = materials_.select(draw.paint,draw.policy,resident,paired_depth,local_input!=nullptr);
         if (state.pipeline != p) at1VkRenderPassSetPipeline(render, state.pipeline = p);
         const auto material=material_for(draw);

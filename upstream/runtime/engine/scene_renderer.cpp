@@ -144,13 +144,12 @@ SceneRenderer::SceneRenderer(At1VkDevice device) noexcept : device_(device) {
     at1VkDeviceGetLimits(device,&limits);
     upload_alignment_=std::max<std::uint64_t>(4,limits.nonCoherentAtomSize);
     const auto alignment=std::max<std::uint64_t>(upload_alignment_,limits.minUniformBufferOffsetAlignment);
-    sprite_stride_=static_cast<std::uint32_t>((sizeof(SpriteState)+alignment-1)&~(alignment-1));
+    sprite_stride_=static_cast<std::uint32_t>((sprite_uniform_bytes+alignment-1)&~(alignment-1));
 }
 
 SceneRenderer::~SceneRenderer() {
     for (auto &entry:vertex_cache) if (entry.buffer) at1VkBufferRelease(entry.buffer);
     if (vertex_page) at1VkBufferRelease(vertex_page);
-    if(unit_quad_)at1VkBufferRelease(unit_quad_);
     if(sprite_page_)at1VkBufferRelease(sprite_page_);
     if(sprite_group_)at1VkDescriptorSetRelease(sprite_group_);
 }
@@ -167,8 +166,11 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::SpriteBatch::prepare(cons
 void SceneRenderer::SpriteBatch::write(std::uint32_t offset,const SpriteState &state) {
     if (!bytes_) first_=offset;
     auto *mapped=static_cast<std::byte *>(at1VkBufferHostPointer(owner_.sprite_page_));
-    std::memcpy(mapped+offset,&state,sizeof state);
-    bytes_=offset-first_+sizeof state;
+    constexpr auto prefix=offsetof(SpriteState,model);
+    const auto *source=reinterpret_cast<const std::byte *>(&state);
+    std::memcpy(mapped+offset,source,prefix);
+    std::memcpy(mapped+offset+prefix,source+offsetof(SpriteState,wave),sprite_uniform_bytes-prefix);
+    bytes_=offset-first_+sprite_uniform_bytes;
 }
 
 void SceneRenderer::SpriteBatch::flush() {
@@ -202,24 +204,13 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
         else for(unsigned col=0;col<4;++col)model[col]=product(state.view,state.model[col]);
         for(unsigned col=0;col<4;++col)state.clip[col]=product(state.projection,model[col]);
     }
-    if(!unit_quad_) {
-        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;desc.size=6*sizeof(Vertex);
-        desc.usage=At1VkBufferUsage_Vertex;desc.memory=At1VkMemory_Upload;
-        unit_quad_=at1VkDeviceCreateBuffer(device_,&desc);if(!unit_quad_)return {};
-        auto *out=static_cast<Vertex *>(at1VkBufferHostPointer(unit_quad_));
-        for(unsigned i=0;i<6;++i) {
-            const auto n=triangles[i];out[i]={n&1 ? 1.f : -1.f,n&2 ? 1.f : -1.f,0,
-                n&1 ? 1.f : 0.f,n&2 ? 1.f : 0.f,1,1,1,1};
-        }
-        at1VkBufferFlush(unit_quad_,0,desc.size);
-    }
     // Each state occupies one immutable aligned range. Old recordings retain
     // the exact lease; advancing animation never overwrites an in-flight pose.
     if(!sprite_page_ || sprite_tail_>sprite_page_bytes-sprite_stride_) {
         auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;desc.size=sprite_page_bytes;
         desc.usage=At1VkBufferUsage_Uniform;desc.memory=At1VkMemory_Upload;
         const auto page=at1VkDeviceCreateBuffer(device_,&desc);if(!page)return {};
-        const auto group=materials.create_sprite(device_,page,sizeof(SpriteState));
+        const auto group=materials.create_sprite(page);
         if(!group){at1VkBufferRelease(page);return {};}
         batch.flush();
         if(sprite_page_)at1VkBufferRelease(sprite_page_);
@@ -227,8 +218,6 @@ std::shared_ptr<const SpriteParameters> SceneRenderer::sprite(const MaterialPipe
         sprite_page_=page;sprite_group_=group;sprite_tail_=0;
     }
     auto lease=std::make_shared<SpriteParameters>();
-    lease->vertices=unit_quad_;at1VkBufferAddRef(unit_quad_);
-    lease->buffer=sprite_page_;at1VkBufferAddRef(sprite_page_);
     lease->group=sprite_group_;at1VkDescriptorSetAddRef(sprite_group_);
     lease->offset=sprite_tail_;
     batch.write(lease->offset,state);

@@ -51,27 +51,21 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
     fragment.targetCount = paired_depth ? 2 : 1;
     fragment.targets = colors;
 
-    const std::array formats{At1VkTextureFormat_RGB32Float, At1VkTextureFormat_RG32Float,
-                             At1VkTextureFormat_RGBA32Float, At1VkTextureFormat_R32Float};
-    const std::array offsets{offsetof(Vertex,x), offsetof(Vertex,u), offsetof(Vertex,r), offsetof(Vertex,w)};
-    At1VkVertexAttribute attributes[4];
-    for (unsigned i = 0; i < formats.size(); ++i) {
-        attributes[i] = AT1_VK_VERTEX_ATTRIBUTE_INIT;
-        attributes[i].format = formats[i];
-        attributes[i].offset = offsets[i];
-        attributes[i].shaderLocation = i;
-    }
-    At1VkVertexBufferLayout vertices[]{AT1_VK_VERTEX_BUFFER_LAYOUT_INIT,AT1_VK_VERTEX_BUFFER_LAYOUT_INIT};
-    vertices[0].stepMode = At1VkVertexStepMode_Vertex;
-    vertices[0].arrayStride = sizeof(Vertex);
-    vertices[0].attributeCount = sprite ? 2 : formats.size();
-    vertices[0].attributes = attributes;
+    constexpr At1VkVertexAttribute attributes[]{
+        {At1VkTextureFormat_RGB32Float,offsetof(Vertex,x),0},
+        {At1VkTextureFormat_RG32Float,offsetof(Vertex,u),1},
+        {At1VkTextureFormat_RGBA32Float,offsetof(Vertex,r),2},
+        {At1VkTextureFormat_R32Float,offsetof(Vertex,w),3},
+    };
+    const At1VkVertexBufferLayout vertices{At1VkVertexStepMode_Vertex,sizeof(Vertex),std::size(attributes),attributes};
     auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
     desc.vertex.module = module;
     desc.vertex.entryPoint = name(sprite ? "vs_sprite" : "vs");
-    desc.vertex.bufferCount = 1;
-    desc.vertex.buffers = vertices;
+    if (!sprite) {
+        desc.vertex.bufferCount = 1;
+        desc.vertex.buffers = &vertices;
+    }
     desc.primitive.topology = At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode = At1VkCullMode_None;
     desc.depthStencil = &depth;
@@ -271,11 +265,11 @@ At1VkDescriptorSet MaterialPipeline::create_material(At1VkDevice device,At1VkTex
     return at1VkDeviceCreateDescriptorSet(device, &desc);
 }
 
-At1VkDescriptorSet MaterialPipeline::create_sprite(At1VkDevice device,At1VkBuffer buffer,std::uint64_t bytes) const {
-    if(!sprites_ || !device || !buffer || bytes!=sizeof(SpriteState))return nullptr;
-    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
+At1VkDescriptorSet MaterialPipeline::create_sprite(At1VkBuffer buffer) const {
+    if(!sprites_ || !buffer)return nullptr;
+    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=sprite_uniform_bytes;
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=sprites_;desc.entryCount=1;desc.entries=&entry;
-    return at1VkDeviceCreateDescriptorSet(device,&desc);
+    return at1VkDeviceCreateDescriptorSet(device_,&desc);
 }
 
 At1VkDescriptorSet MaterialPipeline::bind_local_color(At1VkTexture color) const {
