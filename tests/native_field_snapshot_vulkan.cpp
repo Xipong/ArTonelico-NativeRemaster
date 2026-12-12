@@ -330,10 +330,15 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         draw_state.prim=3u|64u; // untextured destination-dependent alpha blend
         c.alpha=0x64u | (64ull<<32);
         c.test=0x50000u;
-        for (unsigned i=0;i<4;++i) {
+        for (unsigned i=0;i<7;++i) {
             const unsigned x=i<2 ? 4u : 44u, y=4u, edge=8u;
-            const auto vertices=i&1 ? std::array{std::pair{x+edge,y+edge},std::pair{x,y+edge},std::pair{x+edge,y}}
+            auto vertices=i&1 ? std::array{std::pair{x+edge,y+edge},std::pair{x,y+edge},std::pair{x+edge,y}}
                                     : std::array{std::pair{x,y},std::pair{x+edge,y},std::pair{x,y+edge}};
+            // This slanted pair shares a diagonal through sample centers.
+            // Opposite winding must not change edge ownership. The last
+            // triangle covers the first again and must observe its blend.
+            if (i>=4) vertices={std::pair{15u,5u},std::pair{31u,21u},
+                i==5 ? std::pair{15u,18u} : std::pair{30u,4u}};
             std::array<Vertex,3> v{};
             for (unsigned j=0;j<v.size();++j) {
                 v[j].x=vertices[j].first*16; v[j].y=vertices[j].second*16;
@@ -442,7 +447,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             }
         }
     }
-    if(!sparse) {
+    {
         auto replay=live::make_gen(w,h,w,h);
         const auto target=::at1::vulkan_scene::VisualTarget::retain({700,w,h},701,replay->color,replay->depth,0xffffffu);
         need(bool(target),"retain field replay destination");
@@ -462,7 +467,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             const auto baseline=mixed->geometry;
             need(baseline && baseline->vertices && baseline->setups && baseline->view,
                  "mixed scene has immutable raster GPU operands");
-            if (route=="grouped" && !varied)
+            if (route=="grouped" && !sparse && !varied)
                 need(hw::g_gpu.field_ordered ? !baseline->metadata && !hw::g_gpu.field_samples : bool(baseline->metadata),
                      "only gathered terrain allocates Field records");
             for (unsigned count=1;count<=8;++count) {
@@ -479,10 +484,16 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 mixed=std::move(roster);
             }
         }
+        live::OwnedScene::RasterStats stats;
         const auto read_sample=[&](std::int64_t time,const live::OwnedScene *prior=nullptr) {
             auto sample=at1VkBeginEncoding(g_device);
-            need(prior ? mixed->record_over(*prior,time,sample,*target) :
-                         mixed->record_at(time,sample,*target),"record native field sample");
+            if (sparse) {
+                stats={};
+                need(mixed->record(time,sample,*target,nullptr,{},prior,nullptr,&stats),"record sparse Screen sample");
+            } else {
+                need(prior ? mixed->record_over(*prior,time,sample,*target) :
+                             mixed->record_at(time,sample,*target),"record native field sample");
+            }
             const vulkan_test::Readback buffer(g_device,sizeof actual);
             auto &depth=*live::visual_target_planes(*target)->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
@@ -507,6 +518,10 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             }
             need(read_sample(std::int64_t(quarter)*4'000'000)==actual,
                  "retained field changed exact RGBA8/R32Uint/Depth32Float");
+            if (sparse && route=="grouped" && stats.copies[1]) {
+                need(stats.snapshot_shapes==6,
+                     "the slanted pair shares a snapshot but its overlapping successor must split");
+            }
         }
         // Keep every draw and material, but replace the original off-grid
         // backdrop with a transparent clear. The uncovered corner observes
@@ -519,7 +534,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
              "changing the scene seed must invalidate the cached terrain");
         need(read_sample(16'000'000)==replaced && read_sample(20'000'000)==replaced,
              "replayed terrain must preserve both its footprint and the surrounding clear");
-        if (route=="grouped" && !varied) {
+        if (route=="grouped" && !sparse && !varied) {
             // The terrain is stationary on three different backgrounds. Verify
             // each complete image and compare actual Vulkan pass counts on cold
             // and repeated samples, even across a discarded capture.
