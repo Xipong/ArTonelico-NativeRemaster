@@ -166,15 +166,12 @@ class TextureDecoder {
         std::vector<std::weak_ptr<const native_image::Image>> lower_mips;
         std::optional<std::weak_ptr<const native_image::Palette>> palette_publication;
         std::weak_ptr<DecodedTexture> resident;
+        // Sampling releases the recipe before it can retain GPU storage.
+        // The entry can therefore occupy only one of the two queues.
         std::shared_ptr<DecodedTexture> retained;
-        // Prepared recipes never enter the sampled-storage LRU. Releasing a
-        // source frame must not discard solved CPU work for still-live inputs.
-        std::shared_ptr<DecodedTexture> prepared;
         std::uint64_t prepared_charge{};
-        OwnedEntry *prepared_previous{},*prepared_next{};
         StorageLayout layout;
         StorageIndex::iterator storage;
-        std::uint64_t bytes{};
         OwnedEntry *previous{},*next{};
         void observe(const std::weak_ptr<const void> &payload) {
             if(source.expired())source=payload;
@@ -203,27 +200,36 @@ class TextureDecoder {
     using HdImage=std::shared_ptr<const ::at1::image::Data>;
     std::map<ReplacementKey,OwnedEntry> replacements_;
     ReplacementKey replacement_cursor_{};
-    OwnedEntry *oldest_{},*newest_{};
-    OwnedEntry *oldest_prepared_{},*newest_prepared_{};
+    struct Recency {
+        OwnedEntry *oldest{},*newest{};
+        void unlink(OwnedEntry &entry) noexcept {
+            if(entry.previous)entry.previous->next=entry.next;
+            else oldest=entry.next;
+            if(entry.next)entry.next->previous=entry.previous;
+            else newest=entry.previous;
+            entry.previous=entry.next=nullptr;
+        }
+        void append(OwnedEntry &entry) noexcept {
+            entry.previous=newest;
+            if(newest)newest->next=&entry;
+            else oldest=&entry;
+            newest=&entry;
+        }
+        void touch(OwnedEntry &entry) noexcept {
+            if(newest==&entry)return;
+            unlink(entry);
+            append(entry);
+        }
+    };
+    Recency prepared_,sampled_;
     std::uint64_t prepared_bytes_{};
     static constexpr std::uint64_t prepared_budget=8ull<<20;
     std::uint64_t retained_bytes_{},budget_evictions_{};
     std::uint64_t budget_=96ull<<20;
-    void unlink_prepared(OwnedEntry &entry) noexcept {
-        if(entry.prepared_previous)entry.prepared_previous->prepared_next=entry.prepared_next;
-        else oldest_prepared_=entry.prepared_next;
-        if(entry.prepared_next)entry.prepared_next->prepared_previous=entry.prepared_previous;
-        else newest_prepared_=entry.prepared_previous;
-        entry.prepared_previous=entry.prepared_next=nullptr;
-    }
-    void append_prepared(OwnedEntry &entry) noexcept {
-        entry.prepared_previous=newest_prepared_;
-        if(newest_prepared_)newest_prepared_->prepared_next=&entry;else oldest_prepared_=&entry;
-        newest_prepared_=&entry;
-    }
     void release_prepared(OwnedEntry &entry) noexcept {
-        unlink_prepared(entry);prepared_bytes_-=entry.prepared_charge;
-        entry.prepared.reset();entry.prepared_charge=0;
+        prepared_.unlink(entry);
+        prepared_bytes_-=std::exchange(entry.prepared_charge,0);
+        entry.retained.reset();
     }
     static std::uint64_t preparation_charge(const OwnedEntry &entry,const DecodedTexture &value) noexcept {
         auto bytes=std::uint64_t(sizeof(OwnedEntry)+sizeof(native_image::Texture::Key)+4*sizeof(void *)+
@@ -245,10 +251,6 @@ class TextureDecoder {
         return bytes;
     }
     void retain_prepared(OwnedEntry &entry,const std::shared_ptr<DecodedTexture> &value) noexcept {
-        if(entry.prepared) {
-            if(newest_prepared_!=&entry) {unlink_prepared(entry);append_prepared(entry);}
-            return;
-        }
         if(value->texture || value->rgb_words || !value->upload || value->upload->sampling_started)return;
         // Native sources have a distinct logical publication. Replacement
         // keys currently observe their borrowed payload itself, so retaining
@@ -256,47 +258,34 @@ class TextureDecoder {
         if(!std::holds_alternative<native_image::Texture::Key>(value->upload->key))return;
         const auto charge=preparation_charge(entry,*value);
         if(charge>prepared_budget)return;
-        while(oldest_prepared_ && prepared_bytes_+charge>prepared_budget) {
-            release_prepared(*oldest_prepared_);++recipe_evictions_;
+        while(prepared_.oldest && prepared_bytes_+charge>prepared_budget) {
+            release_prepared(*prepared_.oldest);++recipe_evictions_;
         }
-        entry.prepared=value;entry.prepared_charge=charge;
-        prepared_bytes_+=charge;append_prepared(entry);
-    }
-    void unlink(OwnedEntry &entry) {
-        if(entry.previous)entry.previous->next=entry.next;
-        else oldest_=entry.next;
-        if(entry.next)entry.next->previous=entry.previous;
-        else newest_=entry.previous;
-        entry.previous=entry.next=nullptr;
-    }
-    void append(OwnedEntry &entry) {
-        entry.previous=newest_;entry.next=nullptr;
-        if(newest_)newest_->next=&entry;
-        else oldest_=&entry;
-        newest_=&entry;
+        entry.retained=value;entry.prepared_charge=charge;
+        prepared_bytes_+=charge;prepared_.append(entry);
     }
     void unretain(OwnedEntry &entry) {
         storage_.erase(entry.storage);
-        unlink(entry);
-        retained_bytes_-=entry.bytes;
+        sampled_.unlink(entry);
+        retained_bytes_-=entry.retained->bytes;
         entry.retained.reset();
     }
     void make_room(std::uint64_t incoming) {
         if(incoming>budget_)return; // required oversized leases do not replace the cache
-        while(oldest_ && retained_bytes_+incoming>budget_) {
-            auto &old=*oldest_;
+        while(sampled_.oldest && retained_bytes_+incoming>budget_) {
+            auto &old=*sampled_.oldest;
             unretain(old);
             ++budget_evictions_;
         }
     }
     void retain(OwnedEntry &entry,const std::shared_ptr<DecodedTexture> &value) {
         if(entry.retained) {
-            if(newest_!=&entry) {unlink(entry);append(entry);}
+            sampled_.touch(entry);
         } else if(value->bytes<=budget_) {
             make_room(value->bytes);
             entry.storage=storage_.emplace(entry.layout,&entry);
             entry.retained=value;
-            append(entry);
+            sampled_.append(entry);
             retained_bytes_+=value->bytes;
         }
     }
@@ -308,19 +297,18 @@ class TextureDecoder {
         auto &entry=found->second;
         // A retained result is already owned. Only a genuinely weak lease
         // needs the atomic promotion and expiry check.
-        if(auto value=entry.prepared ? entry.prepared : entry.retained ? entry.retained : entry.resident.lock()) {
+        if(auto value=entry.retained ? entry.retained : entry.resident.lock()) {
             // A history hit can republish identical bytes after their previous
             // logical lifetime ended, while the decoded allocation is still warm.
             entry.observe(source);
-            if(entry.prepared) {
+            if(entry.prepared_charge) {
                 ++recipe_hits_;
                 if(sample)release_prepared(entry);
-                else retain_prepared(entry,value);
-            } else if(!sample)retain_prepared(entry,value);
-            // A source recipe can touch an existing retention entry. Adding
-            // a new entry can evict images and therefore belongs to sampling.
-            if(entry.retained || (sample && (value->texture || value->rgb_words)))
-                retain(entry,value);
+                else prepared_.touch(entry);
+            } else if(entry.retained)sampled_.touch(entry);
+            // Preparing a frame may touch sampled storage but never evict it.
+            else if(!sample)retain_prepared(entry,value);
+            else if(value->texture || value->rgb_words)retain(entry,value);
             return value;
         }
         entries.erase(found);
@@ -331,7 +319,7 @@ class TextureDecoder {
                   const SourceOwner &source,StorageLayout layout,bool keep_recipe=true) {
         auto &entry=entries.try_emplace(key).first->second;
         entry.layout=layout;entry.observe(source);
-        entry.resident=value;entry.bytes=value->bytes;
+        entry.resident=value;
         if(value->texture || value->rgb_words)retain(entry,value);
         else if(keep_recipe)retain_prepared(entry,value);
     }
@@ -339,7 +327,7 @@ class TextureDecoder {
     void prune(Map &entries,typename Map::key_type &cursor,bool retire_unused_rgb=true) {
         // Bounded cold-admission cleanup also retires weak oversized entries.
         texture_program::prune_expired(entries,cursor,[&](OwnedEntry &entry) {
-            if(entry.prepared && !entry.has_live_source()) {release_prepared(entry);++recipe_retirements_;}
+            if(entry.prepared_charge && !entry.has_live_source()) {release_prepared(entry);++recipe_retirements_;}
             if(retire_unused_rgb && entry.retained && entry.retained->rgb_words && !entry.has_live_source())
                 unretain(entry);
             return entry.resident.expired();
@@ -391,7 +379,7 @@ public:
         const auto bytes=[](const auto &entries) {
             std::uint64_t sum=0;
             for(const auto &[key,entry]:entries)if(const auto value=entry.resident.lock())
-                if(value->texture || value->rgb_words)sum+=entry.bytes;
+                if(value->texture || value->rgb_words)sum+=value->bytes;
             return sum;
         };
         live=bytes(owned_)+bytes(replacements_);
@@ -403,8 +391,7 @@ public:
     TextureDecoder &operator=(const TextureDecoder &)=delete;
     ~TextureDecoder() {reset();}
     void reset() {
-        oldest_=newest_=nullptr;
-        oldest_prepared_=newest_prepared_=nullptr;prepared_bytes_=0;
+        prepared_={};sampled_={};prepared_bytes_=0;
         storage_.clear();owned_.clear();replacements_.clear();
         initialization_.reset();
         owned_cursor_={};replacement_cursor_={};
@@ -572,7 +559,7 @@ public:
         // Sampling, including a failed/cancelled upload, cannot leave GPU or
         // expanded mip storage pinned by the independent recipe cache.
         upload.sampling_started=true;
-        if(entry.prepared)release_prepared(entry);
+        if(entry.prepared_charge)release_prepared(entry);
         const auto [format,width,height,levels]=upload.layout;
         if(!replacement) {
             for(unsigned i=0;i<levels;++i) {
