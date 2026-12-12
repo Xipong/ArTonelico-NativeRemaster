@@ -269,10 +269,10 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         rp=at1VkEncoderBeginRenderPass(enc,&rd);
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
-        auto pipeline=g_blit;
+        auto pipeline=g_programs->blit;
         switch (params.pipeline()) {
-        case native_video::BlitPipeline::native_size: pipeline=g_native_size_blit; break;
-        case native_video::BlitPipeline::fractional_area: if (g_area_blit) pipeline=g_area_blit; break;
+        case native_video::BlitPipeline::native_size: pipeline=g_programs->native_size; break;
+        case native_video::BlitPipeline::fractional_area: if (g_programs->area) pipeline=g_programs->area; break;
         case native_video::BlitPipeline::general: break;
         }
         at1VkRenderPassSetPipeline(rp,pipeline);
@@ -301,7 +301,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         const std::uint32_t ow = std::min(g_overlay.width, drawable.width - ox), oh = std::min(g_overlay.height, drawable.height - oy);
         at1VkRenderPassSetScissorRect(rp, 0, 0, drawable.width, drawable.height); // independent of the HUD aperture
         at1VkRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
-        at1VkRenderPassSetPipeline(rp, g_overlay.pipeline);
+        at1VkRenderPassSetPipeline(rp, g_programs->overlay);
         at1VkRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
         at1VkRenderPassDraw(rp, 3, 1, 0, 0);
     }
@@ -337,7 +337,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
     bool known=true;
     plan.content=content.key();
     if((!window.visible_hud() && !window.layers[1]) ||
-       !g_window_pipeline || !window_fits_drawable(window.display,drawable) ||
+       !g_programs || !window_fits_drawable(window.display,drawable) ||
        !at1::window_ui::same_display(window.display,at1::window_ui::display()))return plan;
     const auto append=[&](const WindowLayer &layer,unsigned draws) {
         if (!draws || !layer.gpu || !layer.gpu->group) return false;
@@ -397,7 +397,7 @@ WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted
 void WindowPlan::record(At1VkEncoder encoder,At1VkRenderPass pass,WindowRect fitted,std::optional<WindowRect> clip) const {
     if (!count)return;
     at1VkRenderPassSetViewport(pass,0,0,float(drawable.width),float(drawable.height),0,1);
-    at1VkRenderPassSetPipeline(pass,g_window_pipeline);
+    at1VkRenderPassSetPipeline(pass,g_programs->window);
     std::optional<bool> previous_hud;
     At1VkDescriptorSet group{};
     for(unsigned i=0;i<count;++i) {
@@ -419,7 +419,7 @@ void WindowPlan::record(At1VkEncoder encoder,At1VkRenderPass pass,WindowRect fit
 
 bool stage_window_packet(at1::window_ui::Packet packet) {
     if(!initialized || !g_device || !has_surface() || g_device_lost.load(std::memory_order_acquire))return false;
-    if(!g_window_pipeline)return false;
+    if(!g_programs)return false;
     if(!g_window_pictures.can_stage(packet.layer,packet.frame))return false;
     const auto current=at1::window_ui::display();
     if(!at1::window_ui::same_display(packet.space.display,current) ||
@@ -463,19 +463,12 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
                 return std::size_t(std::min<std::uint64_t>(std::bit_ceil(std::max(bytes,floor)),limit));
             };
             gpu.draw_capacity=capacity(draw_bytes,256);gpu.atlas_capacity=capacity(atlas_bytes,1024);
-            const auto buffer=[&](std::size_t bytes,At1VkBufferUsage usage) {
-                At1VkBufferDescriptor desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;desc.size=bytes;desc.usage=usage|At1VkBufferUsage_CopyDst;
-                return at1VkDeviceCreateBuffer(g_device,&desc);
-            };
-            gpu.surface=buffer(16,At1VkBufferUsage_Uniform);
-            gpu.draws=buffer(gpu.draw_capacity,At1VkBufferUsage_Storage);
-            gpu.atlas=buffer(gpu.atlas_capacity,At1VkBufferUsage_Storage);
+            gpu.surface=make_ui_buffer(16,At1VkBufferUsage_Uniform);
+            gpu.draws=make_ui_buffer(gpu.draw_capacity,At1VkBufferUsage_Storage);
+            gpu.atlas=make_ui_buffer(gpu.atlas_capacity,At1VkBufferUsage_Storage);
             if(!gpu.surface || !gpu.draws || !gpu.atlas)return false;
-            At1VkDescriptorSetEntry entries[3]={AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-            const At1VkBuffer buffers[]{gpu.surface,gpu.draws,gpu.atlas};
-            for(unsigned i=0;i<3;++i){entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=AT1_VK_WHOLE_SIZE;}
-            At1VkDescriptorSetDescriptor desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
-            gpu.group=at1VkDeviceCreateDescriptorSet(g_device,&desc);
+            gpu.group=bind_group(g_window_layout,{buffer_binding(0,gpu.surface),buffer_binding(1,gpu.draws),
+                                                  buffer_binding(2,gpu.atlas)});
             if(!gpu.group)return false;
             if(pooled)g_window_payload_pool.remember(payload,completed);
         }
@@ -483,8 +476,7 @@ bool stage_window_packet(at1::window_ui::Packet packet) {
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
         layer->update_quad_revisions(layer->packet,shown.get(),++g_window_content_revision);
-        if(!g_window_pictures.stage(std::move(layer)))return false;
-        return true;
+        return g_window_pictures.stage(std::move(layer));
     } catch(const std::bad_alloc &) {return false;}
 }
 
@@ -499,28 +491,24 @@ struct OverlayAllocation {
     }
 };
 
-At1VkBuffer make_optional_overlay_buffer(std::uint64_t size,At1VkBufferUsage usage) {
+At1VkBuffer make_ui_buffer(std::uint64_t size,At1VkBufferUsage usage) {
     auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    desc.size=size;desc.usage=usage;
+    desc.size=size;
+    desc.usage=usage|At1VkBufferUsage_CopyDst;
     return at1VkDeviceCreateBuffer(g_device,&desc);
 }
 
 bool prepare_overlay_resources(std::uint64_t bytes) {
-    if (!g_device || !has_surface() || !g_overlay.pipeline || !bytes) return false;
+    if (!g_device || !has_surface() || !g_programs || !bytes) return false;
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     if (bytes>limit) return false;
     if (bytes>g_overlay.capacity || !g_overlay.group) {
         // Commit the replacement only when every native resource exists.
         OverlayAllocation pending;
         const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
-        pending.pixels=make_optional_overlay_buffer(capacity,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
+        pending.pixels=make_ui_buffer(capacity,At1VkBufferUsage_Storage);
         if (!pending.pixels) return false;
-        At1VkDescriptorSetEntry be[2] = {AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-        be[0].binding=0;be[0].buffer=pending.pixels;be[0].size=AT1_VK_WHOLE_SIZE;
-        be[1].binding=1;be[1].buffer=g_overlay.rect;be[1].size=16;
-        auto bd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        bd.layout=g_overlay.layout;bd.entryCount=2;bd.entries=be;
-        pending.group=at1VkDeviceCreateDescriptorSet(g_device,&bd);
+        pending.group=bind_group(g_overlay.layout,{buffer_binding(0,pending.pixels),buffer_binding(1,g_overlay.rect,16)});
         if (!pending.group) return false;
         std::swap(g_overlay.group,pending.group);
         std::swap(g_overlay.pixels,pending.pixels);

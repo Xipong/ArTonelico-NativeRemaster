@@ -173,21 +173,19 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     SampledCamera camera;
     TargetPaint *paint=nullptr;
     const bool capture_paint=!physical || source_paint;
-    // A source raster can draw an endpoint without uploading it. Its receipt
-    // includes those endpoints. A sampled output already has one entry per effect.
-    std::vector<EffectUpload::Entry> source_receipts;
     bool can_reuse=!trace && !trace_visual;
 #ifdef _WIN32
     can_reuse &= !at1_input_response::enabled();
 #endif
     struct EffectDrawSample {std::size_t action;Run run;At1VkBuffer buffer;std::uint32_t first_instance{};};
+    // Ordered source draws borrow the already sealed vertex upload. Only
+    // retained scenes have a sampler, effect ordinals and output receipts.
     const auto effect_actions=effect_ordinals.size();
-    const bool sample_effects=effect_actions && (!source_raster || capture_paint);
+    assert(!effect_actions || (execution && !source_raster));
     std::vector<EffectDrawSample> effect_draws;
-    if(sample_effects)effect_draws.reserve(effect_actions);
+    effect_draws.reserve(effect_actions);
     std::vector<EffectUpload::Entry> pending_effects;
-    if(sample_effects)pending_effects.reserve(effect_actions);
-    if(source_raster && sample_effects)source_receipts.reserve(effect_actions);
+    pending_effects.reserve(effect_actions);
     const auto direct_neighbors=[&](std::size_t a,std::size_t b) {
         const auto &x=std::get<Draw>(actions[a]),&y=std::get<Draw>(actions[b]);
         return a+1==b && !x.destination && !y.destination && !x.self_source && !y.self_source &&
@@ -196,7 +194,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     const auto direct_gpu=[&](const Draw &draw) {
         const auto &look=draw.run.look;
-        return g_native_color_state && !authored_samples && !source_raster && !draw.destination && !draw.self_source && !draw.source &&
+        return g_native_color_state && !authored_samples && !draw.destination && !draw.self_source && !draw.source &&
            !draw.material && !look.zwrite && !look.ztest && !look.two_pass && !look.hardware_z &&
            !look.live_exact_depth && !look.fused_afail && !look.reads_fork_alpha && !look.solid_screen &&
            !look.ct24_sprite && !look.ct24_depth_sprite && !look.surface_rgb && !look.captured_band;
@@ -282,21 +280,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         } else pending_effects.resize(start);
         return admitted;
     };
-    std::unordered_map<const screen_source::EffectGeometry *,screen_source::EffectCameraSample> effect_samples;
     const auto append_effect=[&](std::size_t ordinal) {
         const auto [i,raster]=effect_ordinals[ordinal];
         const auto *draw=&std::get<Draw>(actions[i]);
         const auto &effect=*draw->run.effect;
-        const screen_source::EffectCameraSample *observed;
-        if(execution)observed=&execution->effect(effect.geometry);
-        else {
-            auto [at,inserted]=effect_samples.try_emplace(effect.geometry.get());
-            if(inserted)at->second=screen_source::sample_effect_for_output(effect.geometry,game_time_ns,authored_samples);
-            observed=&at->second;
-        }
-        if(observed->camera)camera.observe(*observed->camera,projection);
-        const auto &sample=observed->geometry;
-        if(source_raster)content.add(effect.recipe());
+        const auto &observed=execution->effect(effect.geometry);
+        if(observed.camera)camera.observe(*observed.camera,projection);
+        const auto &sample=observed.geometry;
         content.add(i);content.add(sample.count);
         for(unsigned v=0;v<sample.count;++v) {
             const auto &p=sample.vertices[v];
@@ -304,13 +294,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             content.add(p.u);content.add(p.v);content.add(p.s);content.add(p.t);content.add(p.q);content.add(p.fog);
         }
         auto input=EffectUpload::Entry::select(i,raster,*draw,sample);
-        if(source_raster) {
-            if(capture_paint) {input.bounds=input.scissor;source_receipts.push_back(input);}
-            if(input.endpoint)return;
-        }
         const auto &look=draw->run.look;
         if(direct_gpu(*draw)) {
-            if(const auto morphed=effect.morph(sample,observed->interval,input.scissor)) {
+            if(const auto morphed=effect.morph(sample,observed.interval,input.scissor)) {
                 auto program=look;program.morphed_effect=!morphed->perspective;program.perspective_effect=bool(morphed->perspective);
                 if(pipeline_for(program,false)) {
                     input.morph=*morphed;
@@ -331,8 +317,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     // Keep source order while selecting each draw exactly once. A direct
     // group with different shifts must still be mergeable into one draw.
-    if(sample_effects)for(std::size_t first=0;first<effect_actions;) {
-        if(!g_native_color_state || authored_samples || source_raster) {
+    for(std::size_t first=0;first<effect_actions;) {
+        if(!g_native_color_state || authored_samples) {
             append_effect(first++);
             continue;
         }
@@ -369,8 +355,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(!camera_buffer)throw std::runtime_error("Cannot upload oversized effect camera table");
         }
     }
-    const bool retain_upload=!source_raster && sample_effects;
-    const auto previous_effects=retain_upload ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
+    const auto previous_effects=effect_actions ? (effect_upload ? effect_upload : geometry->sampled_effects.lock()) : nullptr;
     auto selected_effects=pending_effects.empty() ? nullptr : std::make_shared<EffectUpload>();
     std::uint64_t effect_upload_bytes=0,effect_upload_pages=0,effect_reused_pages=0,effect_culled=0,effect_translated_shapes=0,effect_morphed_shapes=0,effect_perspective_shapes=0,effect_camera_shapes=0;
     for(std::size_t first=0;first<pending_effects.size();) {
@@ -421,7 +406,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if(camera_page) {
                     // An invisible key still owns a receipt. Re-entry requires
                     // a complete page before the first raster consumer.
-                    if(!retain_upload || input.bounds.area())
+                    if(input.bounds.area())
                         append(camera_vertices,effect.camera_vertices(*input.camera,input.setup));
                     continue;
                 }
@@ -445,7 +430,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     input.bounds.area() && std::ranges::all_of(vertices,[](const Vtx &v) {
                         return std::isfinite(v.x) && std::isfinite(v.y);
                     });
-                if(retain_upload && !input.bounds.area()) {
+                if(!input.bounds.area()) {
                     // This sample has no raster consumer. It still owns a
                     // content/camera receipt and can become visible later.
                     effect_vertices.resize(input.first);
@@ -494,7 +479,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     }
     // A changed page gets its own allocation. Shared pages are immutable
     // and may be referenced by an earlier submission or another scene.
-    if(retain_upload && selected_effects) {
+    if(selected_effects) {
         effect_upload=selected_effects;
         geometry->sampled_effects=selected_effects;
     }
@@ -516,7 +501,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     std::vector<Box> sampled_storage;
     std::span<const Box> sampled=geometry->bounds;
     auto screen_writes=geometry->screen_writes;
-    if(retain_upload && selected_effects) {
+    if(selected_effects) {
         for(const auto &input:pending_effects) {
             if(sampled[input.raster]==input.bounds)continue;
             if(sampled_storage.empty())sampled_storage=geometry->bounds;
@@ -528,7 +513,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             for(const auto box:sampled)if(box.area())screen_writes=scene_snapshot_batch::unite(screen_writes,box);
         }
     }
-    auto &effect_receipts=source_raster ? source_receipts : pending_effects;
     if (!physical && !applied && !seed && !clear[0] && !clear[1] && !clear[2] &&
         geometry->bounded_writers && geometry->canvas_actions.empty() && world_actions<=64 &&
         screen_writes.area()<pixels-pixels/4)
@@ -538,7 +522,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         retained_depth && prior_paint->screen_depth_current &&
         device==prior->device && chart()==prior->chart() && clear==prior->clear &&
         geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
-        damage_regions=screen_damage(*prior,*prior_paint,sampled,effect_receipts,game_time_ns);
+        damage_regions=screen_damage(*prior,*prior_paint,sampled,pending_effects,game_time_ns);
         if (damage_regions.area()>=pixels/2)damage_regions={};
     }
     if(stats)stats->damage_pixels+=damage_regions.area();
@@ -638,7 +622,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // gather/fold path remains untouched: it has a distinct sample contract.
     std::vector<HeldFieldWave> sampled_fields;
     bool use_sampled_fields=false;
-    if(retain_upload && selected_effects && g_gpu.field_ordered && !damage.area() &&
+    if(selected_effects && g_gpu.field_ordered && !damage.area() &&
        geometry->field_admission.size()==sampled.size() &&
        (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_StorageBinding)) {
         std::vector<std::uint8_t> admission;
@@ -660,7 +644,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             sampled_fields=local::plan_held_fields(actions,sampled,admission,false,true,
                 geometry->field_prefix ? geometry->field_prefix : std::numeric_limits<std::size_t>::max());
     }
-    if(paint)paint->effects=std::move(effect_receipts);
+    if(paint)paint->effects=std::move(pending_effects);
     const auto &waves=use_sampled_fields ? sampled_fields : geometry->fields;
     const Seed *initial=seed.get();
     // Both physical and display outputs own their exact-depth history.
@@ -1571,9 +1555,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         raster.vertices(selected ? selected->buffer : vb);
         const auto recorded=raster.record({run,shader,bind,count,ordered ? &prepared : nullptr,color_group,
                                           std::span(regions).first(region_count),clipped,selected ? selected->first_instance : 0u});
-        if (!recorded.complete)
-            throw std::runtime_error("Cannot create sampled Screen pipeline");
-        if (stats) stats->draws+=recorded.draws;
+        if (stats) stats->draws+=recorded;
         raw_depth_write(run,draw_bounds);
         if (i+1==bounded_pass_end) finish_pass();
     } catch (const std::exception &error) {

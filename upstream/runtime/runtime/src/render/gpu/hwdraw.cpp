@@ -63,7 +63,6 @@ void scene_reset(bool source_replaced) {
     live::scene_party.discard();
     live::scene_portrait_discard(live::PortraitDiscard::All);
     for (auto &scene:std::views::values(live::native_targets))scene.invalidate();
-    live::SC.last_wide_source = 0;
     scene_reset_work();
 }
 
@@ -125,7 +124,6 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     scene_party.discard_unfinished_picture(true);
     scene_output=next;
     if(!SC.target().valid)SC.detach();
-    SC.last_wide_source=0;
 }
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,

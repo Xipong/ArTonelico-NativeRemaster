@@ -472,10 +472,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
             op.g->motion_clean_color=op.src->motion_clean_color;
             op.g->motion_alpha_from_mover=op.src->motion_alpha_from_mover;
-            op.g->motion_refusal=op.src->motion_refusal;
-            op.g->motion_reseeded=std::exchange(op.src->motion_reseeded,0u);
-            op.g->motion_no_history=std::exchange(op.src->motion_no_history,0u);
-            op.g->motion_prefix_audit=std::exchange(op.src->motion_prefix_audit,{});
             op.src->motion.reset();
             break;
         default: break;
@@ -483,7 +479,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         if (op.g && op.g->motion && op.g->depth_owner &&
             op.g->motion->depth_revision!=op.g->depth_owner->motion_revision &&
             (op.kind==LOp::World || op.kind==LOp::Authored || op.kind==LOp::Draw || op.kind==LOp::SceneCanvas)) {
-            op.g->motion_refusal="shared-depth-intervening-write";
             op.g->motion.reset();
         }
         if (op.snapshot_consumer_distance) {
@@ -602,7 +597,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 (depth.write==SceneAuthoredDepth::Write::none &&
                  world_pass.has_pass(enc,op.g->color,owner.integer,op.g->depth)));
             if (!share) close_world();
-            if (op.motion_marked) motion_prefix_before_draw(enc,op,true,close_world);
+            if (op.motion_marked) motion_prefix_before_draw(enc,op,close_world);
             check_world();
             // Prefix capture above can establish a receipt after the op's
             // entry check. This authored call now writes the actual planes.
@@ -834,7 +829,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 g.discard_deferred();
                 g.requires_visual_scene=false;
                 g.motion_clean_color={};
-                g.motion_refusal="native-rgb24-write";
             };
             // A recorded import is visible to later commands in its own prefix.
             // Another prefix can only reuse pixels actually handed to the queue.
@@ -938,7 +932,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 throw std::runtime_error("World material has no owned image");
             }
             {
-                motion_prefix_before_draw(enc,op,true,close_world);
+                motion_prefix_before_draw(enc,op,close_world);
                 check_world();
             }
             if (!g.motion) {
@@ -1103,7 +1097,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (std::ranges::any_of(std::span(ordered).first(op_count),uses_depth))
                     resolve_depth(&g);
             }
-            if (op.motion_marked) motion_prefix_before_draw(enc,op,true);
+            if (op.motion_marked) motion_prefix_before_draw(enc,op);
             // A newly captured seed is about to be consumed by this physical
             // draw, rather than left untouched for deferred materialization.
             LV.applied_raster={};
@@ -1240,17 +1234,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     const auto start=std::exchange(slot,slot+draw.run_count);
                     if (!motion_write(draw,draw.surface_layout.depth || draw.clear)) continue;
                     const ResourcePrefixStamp prefix{draw.motion_epoch,draw.picture_layout};
-                    if (LV.motion_audit) {
-                        auto &a=g.motion_prefix_audit;
-                        a.color_reset+=unsigned(draw.motion_reset_color);
-                        a.depth_reset+=unsigned(draw.motion_reset_z);
-                        if (draw.motion_full_solid && !a.frontier && draw.run_count) {
-                            ++a.full_solid;
-                            const auto *s=texture_setup(LV.runs[draw.run_first]).second;
-                            a.solid_flags=s[0]; a.solid_modes=s[7];
-                            a.solid_alpha=unsigned(LV.vertices[LV.runs[draw.run_first].first_vertex].a);
-                        }
-                    }
                     if (draw.motion_reset_color) {
                         if (draw.surface_layout.color_format==0) g.motion_alpha_from_mover=false;
                         g.motion_clean_color=g.motion_alpha_from_mover ? ResourcePrefixStamp{} : prefix;
@@ -1282,13 +1265,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         }
                         if (!g.motion || !g.motion->native || draw.clear || draw.clear_color || draw.clear_depth ||
                             draw.sampled_color || (draw.src && (draw.src!=draw.g || !draw.src_frozen))) {
-                            if (draw.motion_marked && !g.motion && g.motion_no_history!=UINT32_MAX) ++g.motion_no_history;
-                            if (g.motion) g.motion_refusal="unretained-draw-source-or-load";
                             g.motion.reset(); continue;
                         }
                         auto &t=*g.motion->native;
                         if (draw.src && !t.has_source_copy) {
-                            g.motion.reset(); g.motion_refusal="feedback-before-ordered-prefix"; continue;
+                            g.motion.reset(); continue;
                         }
                         for (auto j=start;j<slot;++j) {
                             const auto &item=std::get<OwnedScene::Draw>(program.actions[j]);

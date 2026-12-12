@@ -115,7 +115,6 @@ bool open_vulkan(const WindowTarget *target = nullptr) {
         at1VkInstanceRelease(g_instance);
         g_device = nullptr;
         g_surface = nullptr;
-        g_surface_target = {};
         g_instance = nullptr;
         return false;
     };
@@ -300,12 +299,7 @@ void shutdown_native(bool process_exit) noexcept {
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
-    for(auto &program:g_surface_programs)release_surface_programs(program);
-    for(auto *shader:{&g_blit_shader,&g_window_shader,&g_overlay_shader}) {
-        release(shader->layout,at1VkPipelineLayoutRelease);
-        release(shader->module,at1VkShaderModuleRelease);
-    }
-    g_surface_programs.clear();g_blit=g_native_size_blit=g_area_blit=g_window_pipeline=g_overlay.pipeline=nullptr;
+    reset_surface_programs();
     release(g_overlay.group,at1VkDescriptorSetRelease);
     release(g_overlay.layout,at1VkDescriptorSetLayoutRelease);
     release(g_overlay.pixels,at1VkBufferRelease);

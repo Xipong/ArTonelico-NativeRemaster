@@ -163,10 +163,9 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto *packed_chart=triangle_chart ? triangle_chart : field_chart;
     const auto instances=1u+unsigned(state.parameters[2]!=0.f && (!panel || panel->parameters[2]!=-3.f));
     if(prepared) {
-        if(state.parameters[2])preparation.prepared_native->instances=instances;
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
-            color,depth_view,sample_camera,uploads.precompose_camera,room_visible,physical,
+            color,depth_view,sample_camera,instances,uploads.precompose_camera,room_visible,physical,
             packed_chart,panel,field_chart!=nullptr,write_bounds,own_raster,initialize);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
@@ -325,7 +324,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if(!camera) throw std::runtime_error("Cannot acquire sampled World camera parameters");
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     auto &material=*node.material;
-    const bool uniform_texel=!node.sampled_surface && node.sampled_texture()==material.texture &&
+    const bool resident=node.resident_material();
+    const bool uniform_texel=resident &&
         material.texture && material.texture->uniform_rgb_texel && (material.setup[0]&2u) && material.routes.repeat_texture;
     if (uniform_texel && !material.uniform_texel_buffer) {
         auto words=material.setup;
@@ -339,7 +339,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // Classification and output reuse may inspect an image without painting
     // it. Materialize texels after the exact material and geometry have
     // admitted a consumer, preserving the selected publication's lease.
-    const auto &sampled_texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
+    const auto &sampled_texture=node.resolved_texture();
     // This selected program consumes a constant RGBA value from its setup.
     // Other programs and RGB-only constants can still read texture alpha.
     const bool constant_image=uniform_texel && material.texture->alpha.known &&
@@ -388,7 +388,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     using MaterialLease=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
     MaterialLease material_lease(nullptr,at1VkDescriptorSetRelease);
-    const bool resident=!node.sampled_surface && node.sampled_texture()==material.texture;
     const auto bind_material=[&](const SceneBindingKey &binding) {
         bool hit=false;
         const auto create=[&]{return create_scene_material_group(binding);};
@@ -459,7 +458,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(held && !sample.program && !clipped) {
             bind_direct();
             if(!preparation.prepared_native)preparation.prepared_native=std::make_shared<WorldPreparedNative>();
-            preparation.prepared_native->prepare(paint,pc,key,draw_count,instances);
+            preparation.prepared_native->prepare(paint,pc,key,draw_count);
         }
         // The room hierarchy already tested this member at the sampled
         // camera. Its one or two surviving triangles can use the hardware
@@ -513,11 +512,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             WorldSnapshotProjection::supports(state) && WorldSnapshotProjection::supports(state,program)) {
             if (!record_model_coverage(encoder,world_pass,attachments,paint,state,program,mesh))
                 throw std::runtime_error("Cannot record model coverage");
-        } else {
-            for(paint.instance=0;paint.instance<instances;++paint.instance)
-                for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
-                    if(!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
-        }
+        } else if (!world_pass.record_ranges(encoder,attachments,paint,draw_count,instances))
+            throw std::runtime_error("Cannot record World attachment or indirect batch");
         own_raster(paint);
         if(paint.writes&scene_snapshot_batch::depth) {
             if (paired_depth) depth.native_write(true,depth_mask);
@@ -610,33 +606,26 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         !state.parameters[2] && node.mesh->rectangle_pair && field_rectangle_chart(state,sample_camera);
     const auto step=split && !disjoint ? node.mesh->arity : draw_count;
     paint.count=step;
-    unsigned pipeline_count=0;
-    bool valid=true;
-    const auto prepare=[&](At1VkRenderPipeline pipeline,const Look &mode,bool depth_only,unsigned,unsigned) {
-        if (!pipeline) valid=false;
-        else paint.pipelines[pipeline_count++]=pipeline;
-        // Use the same attachment write masks as pipeline creation. Include
-        // every split alpha/Z pass, even if coverage may discard its pixels.
-        if (!depth_only && mode.mask) paint.writes|=scene_snapshot_batch::color;
-#ifdef _WIN32
-        observe_rgb |= node.player_qa_source && !depth_only && (mode.mask&7u)!=0;
-#endif
-        if (writes_depth(mode,depth_only)) paint.writes|=scene_snapshot_batch::depth;
-    };
-    Run run{};run.look=look;run.vertices=step;run.shapes=1;
     // A destination effect can preserve its incoming Z on FB_ONLY failure
     // in the same pass when the shared float attachment is certified.
+    auto mode=look;
     if (destination && exact && node.mesh->arity==3 &&
         z.exact_float_view && field_capture_material(look,setup)) {
-        auto mode=look;
         mode.fused_afail=true;
         mode.two_pass=false;
-        prepare(pipeline_for(mode,false,path),mode,false,0,step);
-    } else {
-        if (look.two_pass) record_split_shapes(run,look,0,prepare,path);
-        else prepare(pipeline_for(look,false,path),look,false,0,step);
     }
-    if (!valid) throw std::runtime_error("Cannot resolve World raster pipeline");
+    const auto [color_pass,depth_pass]=prepare_raster_pipelines(mode,path);
+    if (!color_pass || (mode.two_pass && !depth_pass))
+        throw std::runtime_error("Cannot resolve World raster pipeline");
+    paint.pipelines[0]=color_pass;
+    paint.pipelines[1]=depth_pass;
+    // Include both passes even if coverage may discard their pixels.
+    if (mode.mask) paint.writes|=scene_snapshot_batch::color;
+    if (writes_depth(mode,false) || (mode.two_pass && writes_depth(mode,true)))
+        paint.writes|=scene_snapshot_batch::depth;
+#ifdef _WIN32
+    observe_rgb=node.player_qa_source && (mode.mask&7u)!=0;
+#endif
     MaterialLease gather_material(nullptr,at1VkDescriptorSetRelease);
     const auto bind_snapshots=[&] {
         if (material_lease) return;
@@ -841,9 +830,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     } else {
         bind_snapshots();
         acquire_raw_depth();
-        for (paint.instance=0;paint.instance<instances;++paint.instance)
-        for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
-            if (!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
+        if (!world_pass.record_ranges(encoder,attachments,paint,draw_count,instances))
+            throw std::runtime_error("Cannot record World attachment or indirect batch");
     }
     own_raster(paint);
     if(paint.writes&scene_snapshot_batch::depth)

@@ -39,9 +39,8 @@ struct Batch {
     unsigned pointer_count=0;
     std::array<hw::ScenePartySprite,160> party;
     unsigned party_count = 0;
-    bool any_mip = false;
+    bool mip_selection = false;
     std::uint64_t setup_serial = 0; // the cache serial of the most recently admitted material
-    std::uint64_t key = ~0ull;
 };
 extern Batch g_batch;
 hw::SceneBatch scene_input(const Batch &);

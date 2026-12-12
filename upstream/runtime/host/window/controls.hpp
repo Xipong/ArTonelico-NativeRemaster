@@ -5,7 +5,7 @@ namespace host_window {
 bool window_overlay_visible();
 bool menu_holding();
 void wait_for_menu_close();
-int key_card_state();
+bool key_card_open();
 int configured_present_fps();
 void sync_present_mode(int mode);
 void release_window_cursor();

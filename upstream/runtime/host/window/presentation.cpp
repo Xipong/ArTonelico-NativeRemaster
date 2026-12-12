@@ -444,7 +444,7 @@ int run_window(const std::function<int()> &emulate,
     report_presentation_statistics();
     ps2::renderer::gpu::shutdown();
     release_window_cursor();
-    if (key_card_state() == 0) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
+    if (!key_card_open()) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
     ps2::tail_trace::finish_events(stderr);
     if (present_trace) present_trace->finish(stderr);
     if (input_trace) input_trace->finish(stderr);

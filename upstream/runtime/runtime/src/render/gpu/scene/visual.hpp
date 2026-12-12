@@ -617,7 +617,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     }
 
     bool has_source_copy{};
-    bool has_parts() const noexcept {return !actions.empty();}
     // Exact inputs actually painted, not a hash of the old source or a
     // resample of it. Live coefficient channels can write at the same time.
     struct CameraInputs {

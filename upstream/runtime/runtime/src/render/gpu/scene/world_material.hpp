@@ -19,8 +19,6 @@ const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
 bool world_uses_pc_material(const pc_material::Material &material,const SceneDepth &depth,
         std::uint32_t mask);
 
-bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera);
-
 const WorldParameters &world_source_parameters(const WorldInstance &node,WorldDrawPreparation &preparation,
         const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr,bool field_chart=false);
 
@@ -172,7 +170,7 @@ std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
-        const scene_source::Camera &sample_camera,bool share_charts,bool room_visible,bool physical,
+        const scene_source::Camera &sample_camera,unsigned instances,bool share_charts,bool room_visible,bool physical,
         const scene_source::Matrix *chart,const WorldUniform *panel,bool field_chart,
         const auto &write_bounds,const auto &own_raster,const WorldTargetInitialization *initialize) {
     auto paint=prepared.paint;
@@ -185,20 +183,18 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     }
     coverage->apply(paint);
     admit_world_geometry(node,encoder);
-    const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
-    if(texture && prepared.key.image==texture->texture)texture->use(encoder);
+    const auto &texture=node.resolved_texture();
+    if(texture && paint.indirect_key.image==texture->texture)texture->use(encoder);
     const auto &uniform=world_source_parameters(node,preparation,chart,panel,field_chart).slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;
-    if(paint.indirect || world_pass.audits_draws()) {
-        paint.indirect_key.view=uniform.buffer;
-    }
     bool hit=true;
-    if(uniform.buffer!=prepared.key.view) {
+    auto &key=paint.indirect_key;
+    if(uniform.buffer!=key.view) {
+        key.view=uniform.buffer;
         if(!prepared.sample_group || prepared.sample_pose_page!=uniform.buffer) {
-            auto key=prepared.key;key.view=uniform.buffer;
             const auto create=[&]{return create_scene_material_group(key);};
-            const auto group=node.sampled_surface || node.sampled_texture()!=node.material->texture ?
+            const auto group=!node.resident_material() ?
                 transient_bindings.get(key,create,hit) : world_scene_bindings().get(key,texture,create,hit);
             if(!group)return false;
             at1VkDescriptorSetAddRef(group);
@@ -227,17 +223,14 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         return alternate;
     };
     if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds,[]{},transient_bindings,coverage->regions,[]{},prepared_plan,initialize)) {
+            color,depth_view,prepared.vertices,instances,physical,write_bounds,[]{},transient_bindings,coverage->regions,[]{},prepared_plan,initialize)) {
         if(*folded)own_raster(paint);
         return *folded;
     }
-    world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
+    world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,instances,"prepared");
     if(initialize)(*initialize)(false);
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
-    const auto first=paint.first;
-    for(paint.instance=0;paint.instance<prepared.instances;++paint.instance)
-        for(paint.first=first;paint.first<first+prepared.vertices;paint.first+=paint.count)
-            if(!world_pass.record(encoder,attachments,paint))return false;
+    if(!world_pass.record_ranges(encoder,attachments,paint,prepared.vertices,instances))return false;
     own_raster(paint);
     if(paint.writes&scene_snapshot_batch::depth)
         mark_world_depth(*target.depth_owner,node,paint,write_bounds);

@@ -583,6 +583,7 @@ void OwnedScene::prepare_source() const {
     if (screen_end>source_admission.size()) held_admission.resize(screen_end);
     const auto admission=held_admission.empty() ? std::span(source_admission) : std::span(held_admission);
     std::size_t admitted=0;
+    bool raster_only=effect_ordinals.empty() && leading_actions==actions.size();
     candidate->bounds.reserve(draw_capacity);
     // Only the most recent source snapshot can supply a self-sampling draw.
     std::size_t source_copy=actions.size();
@@ -597,7 +598,7 @@ void OwnedScene::prepare_source() const {
             else candidate->bounded_writers=false;
             continue;
         }
-        if(source_raster && draw->run.effect)effect_ordinals.push_back({i,admitted});
+        if(source_raster && draw->run.effect)raster_only=false;
         if (draw->self_source && source_copy<actions.size()) {
             candidate->sampled_source_copies.push_back(source_copy);
             source_copy=actions.size();
@@ -605,7 +606,7 @@ void OwnedScene::prepare_source() const {
         const bool snapshots=draw->destination || scene_copy_exact_depth(draw->run.look);
         const auto vertices=std::span(input_vertices).subspan(draw->run.first_vertex,draw->run.vertices);
         const auto *sc=draw->run.scissor;
-        std::array box{sc[0],sc[1],sc[2],sc[3]};
+        scene_snapshot_batch::Rect box{sc[0],sc[1],sc[2],sc[3]};
         if (vertices.empty()) throw std::logic_error("Screen draw has no retained vertices");
         if (!source_raster && !draw->run.effect && !i)candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
         if (!source_raster && !draw->run.effect && i==candidate->black_clear_prefix && preserves_black_clear(*draw,vertices,setup_for(*draw)))
@@ -618,45 +619,24 @@ void OwnedScene::prepare_source() const {
             !draw->self_source && !look.reads_fork_alpha &&
             std::ranges::all_of(vertices,[](const Vtx &v) { return v.z>=0.f && v.z<=1.f; });
         if (sampled_bounds || pixel_local) {
-            const auto scissor=box;
-            const double logical[]{double(logical_w),double(logical_h)};
-            const double ratio[]{double(width)/logical[0],double(height)/logical[1]};
-            for(unsigned axis=0;axis<2;++axis) {
-                const auto at=[&](const Vtx &v){return double(axis ? v.y : v.x);};
-                auto lo=at(vertices.front()),hi=lo;
-                for(const auto &v:vertices) {
-                    const auto value=at(v);
-                    if(!std::isfinite(value))candidate->bounded_writers=false;
-                    lo=std::min(lo,value);hi=std::max(hi,value);
-                }
-                // Ordinary CT24 writes have the same unit-W Screen projection.
-                // Use raster coverage rather than the hardware scissor as their
-                // retained damage bound. Uncertain clip edges keep the scissor.
-                if (!sampled_bounds && (!candidate->bounded_writers || !logical[axis] || lo<0 || hi>logical[axis])) {
-                    box=scissor;
-                    break;
-                }
-                if(!std::isfinite(lo) || !std::isfinite(hi))continue;
-                const auto pad=scene_snapshot_batch::raster_pad;
-                const auto first=std::max(double(box[axis]),std::floor(lo*ratio[axis])-pad);
-                const auto end=std::min(double(box[axis])+box[axis+2],std::ceil(hi*ratio[axis])+pad);
-                if(end<=first) {box[axis+2]=0;break;}
-                box[axis]=static_cast<std::uint32_t>(first);box[axis+2]=static_cast<std::uint32_t>(end-first);
-            }
+            const ScreenExtent extent(vertices);
+            candidate->bounded_writers &= extent.finite;
+            // Keep the entire scissor for uncertain CT24 clip edges.
+            if (logical_w && logical_h &&
+                (sampled_bounds || (candidate->bounded_writers && extent.inside(logical_w,logical_h))))
+                box=extent.clip(box,{double(width)/logical_w,double(height)/logical_h});
         }
-        candidate->bounds.push_back({box[0],box[1],box[2],box[3]});
-        if(candidate->bounds.back().area())candidate->screen_writes=scene_snapshot_batch::unite(
-            candidate->screen_writes,candidate->bounds.back());
-        admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,candidate->bounds.back());
+        candidate->bounds.push_back(box);
+        if(box.area())candidate->screen_writes=scene_snapshot_batch::unite(candidate->screen_writes,box);
+        admission[admitted++]=!draw->run.effect && held_field_material(*draw,vertices,*this,box);
         if (!source_raster) {
-            bool ready=true;
-            const auto pipeline=[&](At1VkRenderPipeline p,const Look &,bool,std::uint32_t,std::uint32_t){ready &= p!=nullptr;};
-            if(draw->run.look.two_pass)record_split_shapes(draw->run,draw->run.look,0,pipeline);
-            else ready=pipeline_for(draw->run.look,false)!=nullptr;
-            if (!ready) throw std::runtime_error("Cannot prepare retained Screen raster pipeline");
+            // All shapes in a run share the same two pipeline variants.
+            const auto [color,depth]=prepare_raster_pipelines(look);
+            if (!color || (look.two_pass && !depth))
+                throw std::runtime_error("Cannot prepare retained Screen raster pipeline");
         }
     }
-    candidate->raster_only=effect_ordinals.empty() && leading_actions==actions.size();
+    candidate->raster_only=raster_only;
     if(!input_vertices.empty()) {
         if (!source_raster && effect_ordinals.empty()) cull_covered_screen_draws(*this,candidate->bounds);
         candidate->view_words={float(logical_w),float(logical_h),float(height),0};

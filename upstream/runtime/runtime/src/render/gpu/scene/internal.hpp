@@ -9,18 +9,6 @@ std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
 
 bool source_needs_decode(const std::uint32_t *setup,bool replacement);
 
-namespace internal {
-
-// Diagnostic only. Aggregate effective scene setups, not individual pixels,
-// packet payloads, UVs or vertex coordinates. Rect bytes are attributable
-// before unioning disjoint copy boxes; at1-tail retains physical copy totals.
-
-// Scene counters all span the enclosing encode. Attribute actual CPU work
-// separately without writing from the active draw loop. Each event's span
-// is its longest call, and b is the sum of all calls in this encode.
-
-} // namespace
-
 // A CT24 clear replaces RGB and Z while preserving the actual alpha byte
 // from its color bank. If that whole byte plane has one known value, the
 // complete result is an authored clear and needs no physical snapshot.

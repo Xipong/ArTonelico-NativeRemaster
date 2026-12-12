@@ -244,7 +244,7 @@ void report_threads(std::uint64_t frame, int stalled_seconds) {
     if (const char *loop = g_window_stage.load(std::memory_order_acquire))
         std::fprintf(stderr, "[watchdog] the window thread's loop has been in \"%s\" for %.1f s\n", loop,
                      static_cast<double>(ps2::hitch::now_ns() - g_window_stage_since_ns.load(std::memory_order_relaxed)) / 1e9);
-    if (key_card_state() == 1) std::fprintf(stderr, "[watchdog] the key card is open (its box runs on a thread of its own)\n");
+    if (key_card_open()) std::fprintf(stderr, "[watchdog] the key card is open (its box runs on a thread of its own)\n");
     std::fflush(stderr);
     const pid_t self = getpid();
     std::error_code error;

@@ -206,19 +206,18 @@ void plan_hd() try {
     g_hd.refuse();
 }
 
-bool scene_requires_mip_selection(std::span<const hw::SceneMaterial> materials) {
-    for (const auto &material : materials) {
-        const auto mip = material.mip_policy;
-        if (!material.raster.textured() || !mip) continue;
-        const auto mag = (mip >> 4) & 1u;
-        if (mag != material.raster.magnifies_linearly()) return true;
-        const auto k = (mip >> 16) & 0xfffu; // signed 7.4
-        if ((mip & 1u) && (k == 0 || (k & 0x800u))) continue;
-        const auto max_level = (mip >> 1) & 7u;
-        const auto min = (mip >> 5) & 7u;
-        if ((max_level != 0 && min >= 2) || mag != (min == 1 || min >= 4)) return true;
-    }
-    return false;
+// A material's raster and policy are final when admitted. HD replacement
+// can change the image later, but never changes sampler selection.
+bool needs_mip_selection(const hw::SceneMaterial &material) {
+    const auto mip=material.mip_policy;
+    if (!mip || !material.raster.textured()) return false;
+    const auto mag=(mip>>4)&1u;
+    if (mag!=material.raster.magnifies_linearly()) return true;
+    const auto k=(mip>>16)&0xfffu; // signed 7.4
+    if ((mip&1u) && (!k || (k&0x800u))) return false;
+    const auto max_level=(mip>>1)&7u;
+    const auto min=(mip>>5)&7u;
+    return (max_level && min>=2) || mag!=(min==1 || min>=4);
 }
 
 void reset_batch() {
@@ -227,14 +226,11 @@ void reset_batch() {
     b.portrait_count = 0;
     b.pointer_count=0;
     b.party_count = 0;
-    b.descriptor={};
+    b.descriptor={.minx=1<<30,.miny=1<<30,.maxx=-1,.maxy=-1};
     b.materials.clear();
     b.material_evidence.clear();
-    b.any_mip = false;
+    b.mip_selection = false;
     b.setup_serial = 0;
-    b.key = ~0ull;
-    b.descriptor.minx = b.descriptor.miny = 1 << 30;
-    b.descriptor.maxx = b.descriptor.maxy = -1;
 }
 
 hw::SceneBatch scene_input(const Batch &b) {
@@ -252,37 +248,19 @@ hw::SceneBatch scene_input(const Batch &b) {
 }
 
 void record_scene_input(const Batch &b,hw::SceneBatch batch) {
-    // The batch belongs to the interval in which the first draw was queued.
-    // A VBlank/flush may advance the renderer clock before this batch is
-    // recorded. Retagging it here discards every earlier sprite proof.
-    batch.input_source=b.descriptor.input_source;
     batch.audit_wide=batch.wide_only && scene_audit_includes(batch.frame);
-    const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.materials);
-    hw::scene_batch(batch,mip_selection);
+    hw::scene_batch(batch,b.mip_selection);
 }
 
 void flush_all() {
     Batch &b = g_batch;
-    if (b.primitives.empty()) {
-        b.key = ~0ull;
-        return;
-    }
+    if (b.primitives.empty()) return;
     if (!initialized) throw std::logic_error("Cannot record a scene batch before GPU initialization");
     plan_hd();
     record_scene_input(b,scene_input(b));
     // Retain the command frontier used by the ordered native scene and diagnostics.
     ++g_commands.draws;
     reset_batch();
-}
-
-At1VkDescriptorSet make_group(At1VkBuffer params, At1VkBuffer data) {
-    At1VkDescriptorSetEntry entries[3]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-    entries[0].binding=2;entries[0].buffer=params;entries[0].size=kParamStride;
-    entries[1].binding=3;entries[1].buffer=data;entries[1].size=AT1_VK_WHOLE_SIZE;
-    At1VkDescriptorSetDescriptor descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    entries[2].binding=6;entries[2].buffer=g_cache;entries[2].size=AT1_VK_WHOLE_SIZE;
-    descriptor.layout=g_layout;descriptor.entryCount=3;descriptor.entries=entries;
-    return at1VkDeviceCreateDescriptorSet(g_device,&descriptor);
 }
 
 void ensure_capacity() {
@@ -300,7 +278,8 @@ void ensure_capacity() {
     const bool data_changed=grow(g_data,g_data_size,data_bytes,At1VkBufferUsage_Storage);
     const bool params_changed=grow(g_params,g_params_size,param_bytes,At1VkBufferUsage_Uniform);
     if (!data_changed && !params_changed && g_group) return;
-    const auto next=make_group(g_params,g_data);
+    const auto next=bind_group(g_layout,{buffer_binding(2,g_params,kParamStride),
+                                         buffer_binding(3,g_data),buffer_binding(6,g_cache)});
     if (!next) initialization_failure("Cannot bind native canvas buffers");
     if (const auto previous=std::exchange(g_group,next)) at1VkDescriptorSetRelease(previous);
 }
@@ -332,8 +311,6 @@ bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ti
 } // namespace ps2::renderer::gpu
 
 namespace ps2::renderer::gpu::detail {
-
-bool draw_hud_caption(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &,const char **);
 
 // A glyph allocation is immutable once published. Use its owner identity, not
 // a repeated content scan. The existing GPU cache ring already pins entries
@@ -471,11 +448,6 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &target, const at1::
     return true;
 }
 
-} // namespace ps2::renderer::gpu
-
-namespace ps2::renderer::gpu {
-using namespace detail;
-
 // Material provenance is a property of the real primitive and its
 // effective setup, not whether the canonical tile raster has any samples.
 // Call after prior conflicting uploads/draws have been ordered in either route.
@@ -498,7 +470,7 @@ void append_scene_material(Batch &batch, const std::uint32_t *raster,
     std::copy_n(raster, kSetupWords, material.raster.data());
     material.mip_policy = mipmaps[0];
     static_cast<hw::SceneTextureBinding &>(material) = source;
-    batch.any_mip |= material.mip_policy != 0;
+    if (!batch.mip_selection) batch.mip_selection=needs_mip_selection(material);
 }
 
 void record_sprite_proof(Batch &batch,const Vertex *vertices,bool pointer_only=false) {
@@ -530,35 +502,55 @@ void record_sprite_proof(Batch &batch,const Vertex *vertices,bool pointer_only=f
     }
 }
 
+// A batch keeps the input token of its first draw, even across a VBlank.
+// Both recording paths use the actual target fields as their batching key.
+Batch &begin_primitive(const Context &target,const std::uint32_t *setup) {
+    auto &b=g_batch;
+    auto &d=b.descriptor;
+    const auto source=ps2::renderer::input_source_frame();
+    if (!b.primitives.empty() && (d.color_resource!=target.native_color || d.depth_resource!=target.native_depth ||
+        d.input_source!=source || d.width!=target.native_width || d.height!=target.native_height ||
+        d.color_format!=setup[3] || d.depth_format!=setup[6]))
+        flush_all();
+    if (b.primitives.empty()) {
+        d.input_source=source;
+        d.color_resource=target.native_color;
+        d.depth_resource=target.native_depth;
+        d.width=target.native_width;
+        d.height=target.native_height;
+        d.color_format=setup[3];
+        d.depth_format=setup[6];
+    }
+    if (setup[0]&512u) {
+        d.zte=true;
+        d.zwrite|=!(setup[0]&32u);
+    }
+    return b;
+}
+
 // Preserve real source geometry before the fixed GS scissor discards it.
 // It shares the material resolver and immutable command ordering, retaining
 // source-owned images and explicit surface identities throughout the draw.
 
 bool draw_native_unclipped(const State &st, std::uint64_t attr, const material_program::Program &cache,
                            hw::ScenePrimitive &record,
-                           const std::uint32_t *s,const Vertex *vertices,int vertex_count,
+                           const Vertex *vertices,int vertex_count,
                            const hw::SceneTextureBinding &source_image) {
+    const auto *s=cache.setup.data();
+    const auto &target=st.ctx[(attr>>9)&1u];
     const char *refusal = nullptr;
     if (!hw::scene_unclipped_visible(s,record,0,&refusal)) {
         const auto frame = render_source_frame();
         if (scene_audit_includes(frame))
             hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,
                 static_cast<std::uint32_t>(g_commands.size()),
-                {st.ctx[(attr>>9)&1u].native_color,st.ctx[(attr>>9)&1u].native_depth,
-                 s[3],s[6],st.ctx[(attr>>9)&1u].native_width,st.ctx[(attr>>9)&1u].native_height});
+                {target.native_color,target.native_depth,s[3],s[6],target.native_width,target.native_height});
         return false;
     }
-    auto &b=g_batch;
     flush_all();
-
-    const auto &target=st.ctx[(attr>>9)&1u];
-    b.descriptor.width=target.native_width;b.descriptor.height=target.native_height;
-    b.descriptor.color_format=s[3];b.descriptor.depth_format=s[6];
-    b.descriptor.color_resource=target.native_color;b.descriptor.depth_resource=target.native_depth;
-    b.descriptor.zte=(s[0]&512u)!=0; b.descriptor.zwrite=b.descriptor.zte && !(s[0]&32u);
+    auto &b=begin_primitive(target,s);
     // Material hazards conservatively cover the source target. These bounds
     // are planner metadata only; native vertex/scissor selection uses raw XY.
-    b.descriptor.input_source=ps2::renderer::input_source_frame();
     b.descriptor.minx=b.descriptor.miny=0; b.descriptor.maxx=int(b.descriptor.width)-1; b.descriptor.maxy=int(b.descriptor.height)-1;
     append_scene_material(b,s,cache.mip.data(),source_image);
     if (hd_material_tracking()) {
@@ -692,34 +684,10 @@ bool draw_impl(const State &st, const Vertex *v, int count, const at1::hud_sourc
         minx=std::max(scax0,0);miny=std::max(scay0,0);
         maxx=std::min(scax1,2047);maxy=std::min(scay1,2047);
     }
-    if (minx > maxx || miny > maxy) {
-        const bool admitted=draw_native_unclipped(st,attr,cache,rec,setup,v,count,source_image);
-        return admitted;
-    }
+    if (minx > maxx || miny > maxy)
+        return draw_native_unclipped(st,attr,cache,rec,v,count,source_image);
 
-    Batch &b = g_batch;
-    const bool zte = flags & 512u;
-    const std::uint64_t key=std::uint64_t(c.native_width)|(std::uint64_t(c.native_height)<<16)|
-        (std::uint64_t(setup[3])<<32)|(std::uint64_t(setup[6])<<40);
-    const auto input_source=ps2::renderer::input_source_frame();
-    if (b.key != ~0ull && (b.key != key || b.descriptor.color_resource!=c.native_color ||
-            b.descriptor.depth_resource!=c.native_depth || b.descriptor.input_source!=input_source)) {
-        flush_all();
-    }
-
-    if (b.primitives.empty()) {
-        b.descriptor.input_source=input_source;
-        b.descriptor.color_resource=c.native_color;b.descriptor.depth_resource=c.native_depth;
-
-        b.key = key;
-        b.descriptor.width=c.native_width;b.descriptor.height=c.native_height;
-        b.descriptor.color_format=setup[3];b.descriptor.depth_format=setup[6];
-        b.descriptor.zte = false;
-        b.descriptor.zwrite = false;
-
-    }
-    b.descriptor.zte = b.descriptor.zte || zte;
-    b.descriptor.zwrite = b.descriptor.zwrite || (zte && !(flags & 32u));
+    auto &b=begin_primitive(c,setup);
     const auto materials = b.materials.size();
     const bool track_texture = hd_material_tracking();
     if (track_texture && b.material_evidence.empty()) b.material_evidence.resize(materials);

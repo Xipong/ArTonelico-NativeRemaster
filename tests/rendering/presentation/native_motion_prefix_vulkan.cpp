@@ -2800,7 +2800,7 @@ void seed_pool_fixture() {
         op.g=&g; op.after=1; op.picture=token; op.picture_layout=layout;
         op.motion_epoch=live::LV.motion_epoch;
         g.motion_clean_color=g.depth_owner->motion_clean_z={op.motion_epoch,layout};
-        live::motion_prefix_before_draw(encoder,op,true);
+        live::motion_prefix_before_draw(encoder,op);
         const bool captured=g.motion && g.motion->native && g.motion->native->seed;
         need(captured==admitted,"bounded production prefix");
         // The retained seed itself is the complete, drawable composition.

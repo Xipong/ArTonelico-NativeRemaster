@@ -49,43 +49,18 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role=SeedRole::attach
 void motion_mark_written(const LOp &op) noexcept;
 
 template<class BeforeCopy=decltype([] {})>
-void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op,bool spare,BeforeCopy before_copy={}) {
+void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op,BeforeCopy before_copy={}) {
     auto &g=*op.g;
+    if (!op.picture_layout || op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
+        op.clear || op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear ||
+        owns_motion_prefix(op)) return;
+    // Never seed over an unsupported suffix or an already-drawn mover.
     const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
-    const bool clean_color=g.motion_clean_color==prefix;
-    const bool clean_z=g.depth_owner && g.depth_owner->motion_clean_z==prefix;
-    auto &audit=g.motion_prefix_audit;
-    const bool trace=LV.motion_audit && !audit.frontier;
-    const auto note=[&](const char *why) { if (trace) audit.frontier=why; };
-    if (trace) {
-        audit.previous_refusal=g.motion_refusal;
-        audit.command=op.after;
-        const auto &l=op.surface_layout;
-        audit.color_resource=l.color_resource;audit.depth_resource=l.depth_resource;
-        audit.color_format=l.color_format;audit.depth_format=l.depth_format;
-        audit.flags=unsigned(clean_color)|(unsigned(clean_z)<<1)|(unsigned(g.motion_alpha_from_mover)<<2)|
-            (unsigned(bool(g.motion))<<3)|(unsigned(spare)<<4);
-    }
-    if (op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
-        op.clear || op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear) return note("unowned-or-clear-draw");
-    if (owns_motion_prefix(op)) return note("existing-tape");
-    // An unsupported suffix must stay a refusal; never hide it or an
-    // already-drawn mover in a newly seeded raster prefix.
-    if (!clean_color || !clean_z) {
-        const char *reason=!clean_color ? "missing-clean-color-prefix" : "missing-clean-depth-prefix";
-        if (g.motion_refusal==std::string_view("no-trackable-draw") ||
-            g.motion_refusal==std::string_view("no-complete-clear")) g.motion_refusal=reason;
-        return note(reason);
-    }
-    if (!spare || !op.picture_layout || !g.color || !g.depth || !g.depth_owner->integer ||
-        g.depth_owner->motion_revision==UINT64_MAX) {
-        g.motion_refusal="ordered-prefix-unavailable";
-        return note(g.motion_refusal);
-    }
+    if (g.motion_clean_color!=prefix || g.depth_owner->motion_clean_z!=prefix ||
+        !g.color || !g.depth || !g.depth_owner->integer || g.depth_owner->motion_revision==UINT64_MAX) return;
     motion_begin_native(g,op);
     before_copy();
     if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native feedback resource prefix");
-    note(g.motion ? "copied-before-first-owner" : g.motion_refusal);
 }
 
 bool motion_draw_identity(const auto &draw) noexcept {

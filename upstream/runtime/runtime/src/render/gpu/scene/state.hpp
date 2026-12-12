@@ -163,15 +163,6 @@ struct Gen {
     std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
     ResourcePrefixStamp motion_clean_color; // follows the actual native color bank, including COW
     bool motion_alpha_from_mover{};
-    const char *motion_refusal="no-complete-clear";
-    unsigned motion_reseeded{}, motion_no_history{};
-    struct PrefixAudit {
-        const char *frontier{}, *previous_refusal{};
-        std::uint64_t color_resource{},depth_resource{};
-        unsigned command{},color_format{},depth_format{},flags{};
-        unsigned color_reset{}, depth_reset{}, host_import{}, other_import{};
-        unsigned full_solid{}, solid_alpha{}, solid_flags{}, solid_modes{};
-    } motion_prefix_audit;
     int w = 0, h = 0;
     std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     bool widescreen = false;
@@ -295,7 +286,7 @@ struct LOp {
     bool motion_seed = false;
     bool motion_reset_color = false, motion_reset_z = false; // complete original solid coverage
     bool full_exact_depth_write = false; // paired native raster replaces the entire plane unconditionally
-    bool motion_full_solid = false; // bounded audit of ABE/coverage, not overwrite authority
+    bool motion_full_solid = false; // Full coverage alone does not grant overwrite authority.
     std::uint64_t canvas_content_key{};
     bool canvas_preserve_alpha{};
     at1::native_ui::VisualOwner canvas_owner{};
@@ -306,7 +297,6 @@ struct LOp {
     bool destination_snapshot = false;
     std::uint8_t snapshot_consumer_distance{}; // Copy/SourceCopy to its owning Draw
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
-    bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
     std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
     std::uint16_t snapshot_probe = 0;
@@ -734,7 +724,6 @@ struct Scene {
     }
     const char *reason = "no full clear";
     std::uint32_t culprit[6] = {};
-    std::uint64_t last_wide_source = 0;
     bool selection_allows_motion = false;
     bool selection_allows_pointer = false;
     bool selection_live=false;
