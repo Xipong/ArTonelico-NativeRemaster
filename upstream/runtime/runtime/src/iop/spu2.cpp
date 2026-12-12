@@ -47,21 +47,25 @@ using audio::voice_dsp::Envelope;
 using audio::voice_dsp::Phase;
 using enum audio::voice_dsp::Phase;
 
-struct Voice {
+struct VoiceState {
     std::uint16_t voll = 0, volr = 0, pitch = 0, adsr1 = 0, adsr2 = 0;
     Envelope vol[2];
     std::uint32_t ssa = 0, lsax = 0, next = 0, block[2] = {};
     bool lsax_written = false, key_on = false, end = false;
     Phase phase = kOff;
     Envelope env;
-    std::int16_t buffer[56] = {};
-    std::int32_t s1 = 0, s2 = 0;
+    audio::native_adpcm::Samples buffer[2]{};
+    audio::native_adpcm::History predictor{};
     std::uint32_t position = 0;
 };
 
-// Existing QA/save states serialize this POD verbatim. Interpolation history
-// lives outside it; do not grow/repack it or repurpose its decoded lookahead.
-static_assert(sizeof(Voice) == 188 && offsetof(Voice, position) == 184);
+// v64 stores interpolation history separately and reconstructs the flags
+// from SPU RAM. Keep the serialized part of each voice byte-compatible.
+static_assert(sizeof(VoiceState) == 188 && offsetof(VoiceState, position) == 184);
+struct Voice : VoiceState {
+    std::int16_t history[3]{};
+    bool block_end[2]{};
+};
 
 struct Transfer {
     std::uint32_t madr = 0, bytes = 0;
@@ -92,8 +96,6 @@ struct Core {
 
 std::vector<std::uint16_t> g_ram(kRamWords);
 Core g_cores[2];
-bool g_block_end[2][24][2];
-std::int16_t g_history[2][24][3] = {}; // last three samples of the preceding decoded block
 std::int32_t g_reverb_history[2][2] = {}; // previous 24 kHz wet output, interpolated at 48 kHz
 struct CinematicReverb {
     bool saved{}, studio_large{};
@@ -101,15 +103,6 @@ struct CinematicReverb {
 };
 CinematicReverb g_cinematic_reverb;
 
-std::int16_t *history(const Voice &v) {
-    const int c = &v >= g_cores[1].voices ? 1 : 0;
-    return g_history[c][&v - g_cores[c].voices];
-}
-
-bool *block_end(const Voice &v) {
-    const int c = &v >= g_cores[1].voices ? 1 : 0;
-    return g_block_end[c][&v - g_cores[c].voices];
-}
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
 NativeStreamInput g_native_stream_input;
@@ -136,19 +129,17 @@ void check_irq(std::uint32_t address, std::uint32_t words) {
     }
 }
 
-void decode_block(Voice &v, std::int16_t *out) {
+void decode_block(Voice &v, unsigned half) {
     const std::uint32_t at = v.next & kRamMask;
     // Publish one complete compressed block to the native codec. The codec
     // sees PCM/predictors only; all guest loop, address and interrupt ownership
     // stays here. Snapshotting also makes a wrapped block a bounded host span.
     audio::native_adpcm::Block block;
     for (unsigned i = 0; i < block.size(); ++i) block[i] = g_ram[(at + i) & kRamMask];
-    audio::native_adpcm::History predictor{v.s1, v.s2};
-    audio::native_adpcm::decode(block, predictor, std::span<std::int16_t, audio::native_adpcm::block_samples>(out, 28));
-    v.s1 = predictor.recent; v.s2 = predictor.older;
+    audio::native_adpcm::decode(block, v.predictor, v.buffer[half]);
     const unsigned flags = block[0] >> 8;
-    v.block[out == v.buffer ? 0 : 1] = at;
-    block_end(v)[out == v.buffer ? 0 : 1] = (flags & 1u) != 0;
+    v.block[half] = at;
+    v.block_end[half] = (flags & 1u) != 0;
     if ((flags & 4u) && !v.lsax_written) v.lsax = at;
     v.next = (flags & 1u) ? v.lsax : ((at + 8) & kRamMask);
 }
@@ -158,13 +149,13 @@ void key_on(Voice &v) {
     v.lsax_written = false;
     v.end = false;
     v.next = v.ssa;
-    v.s1 = v.s2 = 0;
-    std::fill_n(history(v), 3, 0);
+    v.predictor = {};
+    std::ranges::fill(v.history, 0);
     v.position = 0;
     v.phase = kAttack;
     v.env = Envelope{};
-    decode_block(v, v.buffer);
-    decode_block(v, v.buffer + 28);
+    decode_block(v, 0);
+    decode_block(v, 1);
     check_irq(v.block[0], 8);
 }
 
@@ -256,7 +247,6 @@ void run_noise(Core &k, std::int16_t *out) {
 
 void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2], std::int16_t *raw, const std::int16_t *noise) {
     if (v.key_on) key_on(v);
-    std::int16_t *const previous = history(v);
     const std::uint32_t bit = 1u << voice;
     const std::uint32_t step = std::min<std::uint32_t>(v.pitch, 0x3FFFu);
     const bool sweep_l = v.voll & 0x8000u, sweep_r = v.volr & 0x8000u;
@@ -264,13 +254,13 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
     std::uint32_t position = v.position;
     for (unsigned n = 0; n < kBatch; ++n) {
         if (v.phase == kOff) break;
-        const std::int32_t sample = noise ? noise[n] : audio::voice_dsp::gaussian_sample(v.buffer, previous, position);
+        const std::int32_t sample = noise ? noise[n] : audio::voice_dsp::gaussian_sample(v.buffer[0].data(), v.history, position);
         position += step;
         while ((position >> 12) >= 28) {
             position -= 28u << 12;
-            std::copy_n(v.buffer + 25, 3, previous);
-            std::memmove(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
-            if (block_end(v)[0]) {
+            std::copy_n(v.buffer[0].end() - 3, 3, v.history);
+            v.buffer[0] = v.buffer[1];
+            if (v.block_end[0]) {
                 v.end = true;
                 if (!((g_ram[v.block[0] & kRamMask] >> 8) & 2u)) {
                     v.phase = kRelease;
@@ -278,10 +268,10 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
                 }
             }
             v.block[0] = v.block[1];
-            block_end(v)[0] = block_end(v)[1];
+            v.block_end[0] = v.block_end[1];
             v.position = position;
             check_irq(v.block[0], 8);
-            decode_block(v, v.buffer + 28);
+            decode_block(v, 1);
         }
         audio::voice_dsp::update_envelope(v.env, v.phase, v.adsr1, v.adsr2);
         const std::int32_t out = sample * v.env.level >> 15;
@@ -871,8 +861,6 @@ void reset() {
     kernel::register_job(kernel::kJobSpuTick, [](const kernel::Job &) { tick(); });
     std::fill(g_ram.begin(), g_ram.end(), 0);
     for (Core &k : g_cores) k = Core{};
-    std::memset(g_block_end, 0, sizeof g_block_end);
-    std::memset(g_history, 0, sizeof g_history);
     std::memset(g_reverb_history, 0, sizeof g_reverb_history);
     g_cinematic_reverb = {};
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
@@ -1114,15 +1102,17 @@ void state(ps2::state::Stream &s) {
     }
     s.tag("spu2");
     s.bytes(g_ram.data(), kRamWords * sizeof(std::uint16_t));
-    s.fields(g_history, g_reverb_history);
+    for (Core &k : g_cores)
+        for (Voice &v : k.voices) s.pod(v.history);
+    s.pod(g_reverb_history);
     for (Core &k : g_cores) {
-        s.pod(k.voices);
+        for (Voice &v : k.voices) s.pod(static_cast<VoiceState &>(v));
         if (s.loading()) {
             k.active_voices = 0;
             for (unsigned index = 0; index < std::size(k.voices); ++index) {
-                const Voice &v = k.voices[index];
+                Voice &v = k.voices[index];
                 if (v.key_on || v.phase != kOff) k.active_voices |= 1u << index;
-                for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
+                for (int i = 0; i < 2; ++i) v.block_end[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
             }
         }
         s.fields(k.attr, k.admas, k.irqa, k.tsa, k.statx_settling);
