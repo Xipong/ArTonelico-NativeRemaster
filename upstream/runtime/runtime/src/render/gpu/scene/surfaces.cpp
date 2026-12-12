@@ -278,58 +278,40 @@ void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned hei
     const auto dirty=dirty_integer_.area() ? dirty_integer_ : scene_snapshot_batch::Rect{0,0,width,height};
     const auto box=requested.area() ? scene_snapshot_batch::intersection(dirty,requested) : dirty;
     if (!box.area())return;
-    if (authority==DepthAuthority::raster && (box!=dirty || !raster_export_regions.empty())) {
-        const auto prior=raster_export_regions.empty() ? std::span(&dirty,1) :
-            std::span<const scene_snapshot_batch::Rect>(raster_export_regions);
+    const bool raster=authority==DepthAuthority::raster;
+    std::uint64_t pixels=0;
+    const auto publish=[&](auto part) {
+        native_depth_sync.sync_authored_depth(encoder,floating,integer,part,raster,export_binding);
+        pixels+=part.area();
+    };
+    if (!dirty_regions.empty() || (raster && box!=dirty)) {
+        const auto prior=dirty_regions.empty() ? std::span(&dirty,1) :
+            std::span<const scene_snapshot_batch::Rect>(dirty_regions);
         std::vector<scene_snapshot_batch::Rect> exported,remaining;
         for (const auto region:prior) {
             const auto part=scene_snapshot_batch::intersection(region,box);
-            if (part.area()) exported.push_back(part);
+            if (part.area()) {
+                // Only disjoint D32-derived regions may be coalesced. Independent
+                // writes can overlap, and each must preserve the untouched gaps.
+                if (raster) exported.push_back(part);
+                else publish(part);
+            }
             scene_snapshot_batch::outside(region,part,[&](auto rest){remaining.push_back(rest);});
         }
-        std::uint64_t pixels=0;
-        scene_snapshot_batch::emit_copy_regions(exported,[&](auto part) {
-            native_depth_sync.sync_authored_depth(encoder,floating,integer,part,true,export_binding);
-            pixels+=part.area();
-        });
-        raster_export_regions=std::move(remaining);
+        if (raster) scene_snapshot_batch::emit_copy_regions(exported,publish);
+        dirty_regions=std::move(remaining);
         dirty_integer_={};
-        for (const auto rest:raster_export_regions) dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,rest);
-        if (!dirty_integer_.area()) authority=DepthAuthority::paired_from_raster;
-        if (raster_export_regions.size()>raster_export_region_limit) raster_export_regions.clear();
-        if (trace && pixels) tail_trace::event("scene-depth-export",frame,true,pixels,begin,tail_trace::Clock::now());
-        return;
-    }
-    if (!independent_writes.empty()) {
-        std::vector<scene_snapshot_batch::Rect> remaining;
-        std::uint64_t exported=0;
-        for (const auto write:independent_writes) {
-            const auto part=scene_snapshot_batch::intersection(write,box);
-            if (!part.area()) { remaining.push_back(write);continue; }
-            exported+=part.area();
-            native_depth_sync.sync_authored_depth(encoder,floating,integer,part,false,export_binding);
-            scene_snapshot_batch::outside(write,part,[&](auto rest){remaining.push_back(rest);});
-        }
-        independent_writes=std::move(remaining);
-        dirty_integer_={};
-        for (const auto rest:independent_writes) dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,rest);
-        if (independent_writes.empty()) authority=DepthAuthority::paired;
-        if (trace && exported) tail_trace::event("scene-depth-export",frame,false,exported,begin,tail_trace::Clock::now());
-        return;
-    }
-    native_depth_sync.sync_authored_depth(encoder,floating,integer,box,authority==DepthAuthority::raster,export_binding);
-    if(trace)tail_trace::event("scene-depth-export",frame,authority==DepthAuthority::raster,box.area(),
-        begin,tail_trace::Clock::now());
-    if (box==dirty) {
-        if (authority==DepthAuthority::raster) authority=DepthAuthority::paired_from_raster;
-        else authority=DepthAuthority::paired;
-        dirty_integer_={};
+        for (const auto rest:dirty_regions) dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,rest);
+        if (raster && dirty_regions.size()>raster_export_region_limit) dirty_regions.clear();
     } else {
+        publish(box);
         dirty_integer_={};
-        scene_snapshot_batch::outside(dirty,box,[&](auto remaining) {
-            dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,remaining);
+        if(box!=dirty)scene_snapshot_batch::outside(dirty,box,[&](auto rest) {
+            dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,rest);
         });
     }
+    if (!dirty_integer_.area())authority=raster ? DepthAuthority::paired_from_raster : DepthAuthority::paired;
+    if (trace && pixels) tail_trace::event("scene-depth-export",frame,raster,pixels,begin,tail_trace::Clock::now());
 }
 
 void publish_shared_depth() {

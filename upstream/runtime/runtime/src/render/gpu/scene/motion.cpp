@@ -144,7 +144,7 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role) {
     materialize_visual_surface(enc,g);
     auto &replay=*g.motion;
     auto &z=*g.depth_owner;
-    if (!z.independent_writes.empty()) z.ensure_integer(enc,g.w,g.h,g.depth);
+    if (z.has_independent_writes()) z.ensure_integer(enc,g.w,g.h,g.depth);
     const auto known=z.integer_pending() ? std::optional<SeedDepthValue>{} :
         z.seed_depth_prefix.at({g.motion->continuity,g.motion->layout_generation},z.motion_revision);
     const bool derive=!known && z.raster_supplies_integer();

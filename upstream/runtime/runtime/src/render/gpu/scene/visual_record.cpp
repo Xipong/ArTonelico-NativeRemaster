@@ -1149,7 +1149,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if(planes.prepare(device,extent,{{},derive})) {
                     if(!derive && !replay_depth.integer)
                         replay_depth.ensure_integer(encoder,width,height,actual.depth);
-                    if (!replay_depth.independent_writes.empty())
+                    if (replay_depth.has_independent_writes())
                         replay_depth.ensure_integer(encoder,width,height,actual.depth);
                     capture->description=geometry->describe_prefix();
                     capture->speculative=!cached_prefix;

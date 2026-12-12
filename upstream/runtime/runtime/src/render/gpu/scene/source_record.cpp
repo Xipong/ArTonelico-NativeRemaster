@@ -749,7 +749,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto chart=[](const Gen &g) {
                 return SurfaceResampler::Chart{std::uint32_t(g.w),std::uint32_t(g.h),g.x_scale};
             };
-            if (source && !source->depth_owner->independent_writes.empty())
+            if (source && source->depth_owner->has_independent_writes())
                 source->depth_owner->ensure_integer(enc,source->w,source->h,source->depth);
             surface_resampler.draw(LV.ctx.device,enc,
                 {color ? color->color : nullptr,source ? source->depth_owner->integer : nullptr,source ? source->depth : nullptr},
