@@ -156,7 +156,7 @@ gpu::SourceProgress consume_picture(const queue::Header &h, bool surface, const 
     tail_trace::source_frame = h.arg0;
     const tail_trace::Scope seal_trace("render-seal",h.arg0);
     auto *seal = static_cast<SealedPicture *>(queue::render().front_picture());
-    if (!seal || h.bytes || seal->value.source.token != h.arg0)
+    if (!seal || seal->value.source.token != h.arg0)
         throw std::runtime_error("native source marker lost its owner");
     auto &picture = seal->value;
     const scene_trace::Scope source_scope(picture.source.token,picture.source.epoch);

@@ -120,7 +120,7 @@ issue_native_capture(const ::at1::display_resources::CaptureSpan &source) {
 }
 
 gpu::SourceProgress consume_native_capture(const queue::Header &header,SourceDeadline deadline) {
-    if(header.bytes || header.arg1)throw std::logic_error("invalid native capture marker");
+    if(header.arg1)throw std::logic_error("invalid native capture marker");
     auto &slot=queue::render().front_operand<std::shared_ptr<NativeCaptureRequest>>();
     auto request=slot;
     if(!request)throw std::logic_error("missing native capture owner");

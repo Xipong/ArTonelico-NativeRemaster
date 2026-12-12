@@ -18,7 +18,7 @@
 
 namespace ps2::renderer {
 extern std::uint64_t g_render_frame;
-void serve_state(const void *payload);
+void serve_state();
 
 namespace source {
 using authored_scene::transport::Delivery;
@@ -52,9 +52,9 @@ void start_ui_storage();
 void print_ui_storage_stats();
 std::uint64_t graphics_world_epoch();
 void consume_world_epoch();
-void consume_world_retire(const queue::Header &, const std::uint8_t *);
+void consume_world_retire(const queue::Header &);
 void consume_authored_scene(const queue::Header &);
-Delivery consume_world_geometry(const queue::Header &, const std::uint8_t *, SourceDeadline);
+Delivery consume_world_geometry(const queue::Header &, SourceDeadline);
 void consume_screen_primitive(const queue::Header &);
 void consume_native_ui(const queue::Header &);
 bool render_dialogue(at1::dialogue_scene::Edge, const at1::dialogue_scene::Ticket &, bool);

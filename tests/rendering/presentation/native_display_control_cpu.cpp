@@ -570,9 +570,8 @@ void queued_capture() {
     unsigned worker_waits{},gpu_waits{},owned_markers{};
     while(!finished.load(std::memory_order_acquire)) {
         queue::Header header{};
-        const std::uint8_t *payload{};
-        if(queue::render().peek(header,payload) && header.type==queue::kNativeCapture) {
-            assert(!header.bytes && !header.arg0 && !header.arg1);
+        if(queue::render().peek(header) && header.type==queue::kNativeCapture) {
+            assert(!header.arg0 && !header.arg1);
             ++owned_markers;
         }
         const auto status=ps2::renderer::render_pending(true,{},1000);
@@ -1293,8 +1292,10 @@ void saturated_source_edges() {
         // return to the EE. The GPU must still see these retirements first.
         queue::role() = queue::Role::Emulation;
         ring.hold();
-        for (std::uint64_t i = 0; i < ring.capacity(); ++i)
-            ring.post({queue::kImageRetire, 0, 0, i});
+        for (std::uint64_t i = 0; i < ring.capacity(); ++i) {
+            ring.prepare_operand<queue::ImageRetirements>()={{i},1};
+            ring.post({queue::kImageRetire, 0, 0});
+        }
         assert(!ring.try_post({queue::kReset, 0, 0}));
         ps2::post_present();
         ps2::renderer::vblank();
@@ -1372,7 +1373,8 @@ void stalled_presentation() {
     }
     ps2::renderer::profile_frame_boundary(first,fixture_frame);
     assert(gpu::idle_waits==1 && ps2::renderer::profile_report_pending());
-    ring.post({queue::kImageRetire,0,0,std::uint64_t(771)});
+    ring.prepare_operand<queue::ImageRetirements>()={{771},1};
+    ring.post({queue::kImageRetire,0,0});
     assert(kernel::pictures==turns && submitted_pointer_frames.size()==turns);
     assert(gpu::publications==1 && !gpu::presented_source.token);
     assert(!ring.try_post({queue::kReset,0,0}));

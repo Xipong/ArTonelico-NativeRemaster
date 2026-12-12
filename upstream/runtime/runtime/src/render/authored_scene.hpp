@@ -68,7 +68,7 @@ std::shared_ptr<Receipt> publish(queue::Ring &ring,transport::Stamp stamp,::at1:
         request->group=std::move(group);
         // The graph already owns its payload. Ordinary FIFO pressure cannot
         // select the fallback writer before the renderer examines the graph.
-        const queue::Message message{queue::kAuthoredScene,0,0};
+        const queue::Header message{queue::kAuthoredScene,0,0};
         request->world=world;
         request->close_source=close;
         request->certified=!close;

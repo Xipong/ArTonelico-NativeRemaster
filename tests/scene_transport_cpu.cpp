@@ -49,11 +49,10 @@ void bus_order() {
     std::thread consumer([&] {
         bus::role() = bus::Role::Render;
         bus::Header h;
-        const std::uint8_t *bytes;
         const auto receive = [&](bus::Type type, unsigned id) {
             for (;;) {
                 const auto wake = render.wake_ticket();
-                if (render.peek(h, bytes)) break;
+                if (render.peek(h)) break;
                 render.wait_for_work(1,wake);
             }
             assert(h.type == type && h.arg0 == id);
@@ -101,20 +100,20 @@ void held_boundaries() {
     auto &render = bus::render();
     for (const auto boundary : {bus::kReset, bus::kSoftReset, bus::kVblank, bus::kState, bus::kProfileBoundary, bus::kPresent}) {
         // The producer can reuse its source as soon as the marker is posted.
-        std::uint8_t owned[16];
-        std::memset(owned, 0x7d, sizeof owned);
+        std::array<std::uint8_t,16> owned;
+        owned.fill(0x7d);
         render.hold();
-        bus::render().post({bus::kWorldScene, 41, 0, owned});
+        bus::render().prepare_operand<decltype(owned)>()=owned;
+        bus::render().post({bus::kWorldScene, 41, 0});
         assert(render.empty());
-        std::memset(owned, 0, sizeof owned);
+        owned.fill(0);
         bus::render().post_boundary({boundary, 42, 0});
 
         bus::Header h;
-        const std::uint8_t *bytes;
-        assert(render.peek(h, bytes) && h.type == bus::kWorldScene && h.arg0 == 41 && h.bytes == sizeof owned);
-        for (std::size_t i = 0; i < sizeof owned; ++i) assert(bytes[i] == 0x7d);
+        assert(render.peek(h) && h.type == bus::kWorldScene && h.arg0 == 41);
+        for (auto byte : render.front_operand<decltype(owned)>()) assert(byte==0x7d);
         render.pop();
-        assert(render.peek(h, bytes) && h.type == boundary && h.arg0 == 42);
+        assert(render.peek(h) && h.type == boundary && h.arg0 == 42);
         render.pop();
         assert(render.empty());
     }
@@ -146,9 +145,8 @@ void cutover_admission() {
     std::thread consumer([&] {
         bus::role()=bus::Role::Render;
         bus::Header h;
-        const std::uint8_t *bytes;
         for(unsigned i=1;i<=receipts.size();++i) {
-            assert(render.peek(h,bytes) && h.type==bus::kAuthoredScene && !h.bytes);
+            assert(render.peek(h) && h.type==bus::kAuthoredScene);
             auto &slot=render.front_operand<Payload>();
             try {
                 const auto result=live::receive(slot,i==3 ? Stamp{} : stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial,live::Target destination) {
@@ -204,12 +202,11 @@ void cutover_after_saturated_prefix() {
     assert(receipt);
     bus::role()=bus::Role::Render;
     bus::Header h;
-    const std::uint8_t *bytes;
     for(unsigned i=0;i<count;++i) {
-        assert(render.peek(h,bytes) && h.type==bus::kWorldScene && h.arg0==i);
+        assert(render.peek(h) && h.type==bus::kWorldScene && h.arg0==i);
         render.pop();
     }
-    assert(render.peek(h,bytes) && h.type==bus::kAuthoredScene && !h.bytes);
+    assert(render.peek(h) && h.type==bus::kAuthoredScene);
     auto &slot=render.front_operand<Payload>();
     assert(live::receive(slot,stamp,[&](std::shared_ptr<const effect::Group> group,std::uint64_t scene,std::uint64_t serial,live::Target) {
         assert(scene==stamp.scene && serial==receipt->serial);
@@ -228,7 +225,7 @@ void cutover_after_saturated_prefix() {
     assert(!live::publish<Payload>(bounded,stamp,std::move(refused)));
     check(refused,13);
     for(unsigned i=0;i<2;++i) {
-        assert(bounded.peek(h,bytes) && h.type==bus::kWorldScene && h.arg0==i);
+        assert(bounded.peek(h) && h.type==bus::kWorldScene && h.arg0==i);
         bounded.pop();
     }
     assert(bounded.empty());
@@ -286,8 +283,7 @@ void wake_aware_deadline() {
         assert(Clock::now()-begin<1s); // notification, not the two-second timer
         if (held) {
             bus::Header h;
-            const std::uint8_t *bytes;
-            assert(ring.peek(h,bytes) && h.type==bus::kPresent && h.arg0==71 && h.arg1==3);
+            assert(ring.peek(h) && h.type==bus::kPresent && h.arg0==71 && h.arg1==3);
             ring.pop();
         }
     }
@@ -297,8 +293,7 @@ void wake_aware_deadline() {
     assert(ring.wait_for_deadline(begin+2s,ring.wake_ticket(),false));
     assert(Clock::now()-begin<1s);
     bus::Header h;
-    const std::uint8_t *bytes;
-    assert(ring.peek(h,bytes) && h.arg0==90);
+    assert(ring.peek(h) && h.arg0==90);
     ring.pop();
     const auto due=Clock::now()+2ms;
     assert(ring.wait_for_deadline(due,ring.wake_ticket(),false));

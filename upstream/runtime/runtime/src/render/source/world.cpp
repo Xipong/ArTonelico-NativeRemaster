@@ -563,7 +563,7 @@ QueuedMaterial *pending_material(authored_scene::transport::Stamp stamp) {
 template<class T>
 std::pair<T *,std::uint64_t> defer_world_operand(unsigned marker,T draw) {
     auto &ring=queue::render();
-    const queue::Message message{queue::kWorldScene,0,marker};
+    const queue::Header message{queue::kWorldScene,0,marker};
     if(const auto *prefix=pending_material(draw.stamp)) {
         const auto join=[&]<class Values>(const Values &values) {
             WithMaterial<T,Values> joined{std::move(draw),values};
@@ -675,7 +675,7 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
 
 template<class T>
 void submit_screen_operand(T &&value,bool replace_prefix,queue::Type type=queue::kScreenPrimitive) {
-    const queue::Message message{type,0,0};
+    const queue::Header message{type,0,0};
     if(!replace_prefix)return post_fifo_payload(message,std::forward<T>(value));
     auto &ring=queue::render();
     if(!ring.replace_deferred_operand(pending_material_receipt,message,std::forward<T>(value)))
@@ -704,7 +704,7 @@ bool submit_screen_resource(T &owned,scene_source::WorldMaterialValues &values) 
 void submit_movie_column(QueuedPrimitive column,bool replace_prefix,bool last) {
     static std::uint64_t receipt;
     auto &ring=queue::render();
-    const queue::Message message{queue::kScreenPrimitive,0,0};
+    const queue::Header message{queue::kScreenPrimitive,0,0};
     if(replace_prefix) {
         if(!ring.replace_deferred_operand(pending_material_receipt,message,std::move(column)))
             throw std::logic_error("unpublished movie material lost its ordered marker");
@@ -813,11 +813,10 @@ void retire_source_images(Cpu &,std::uint64_t object) {
     // releases occupy the payload of one ordinary FIFO message.
     static std::uint64_t receipt{};
     auto &ring=queue::render();
-    if (!ring.append_image_retirement(receipt,object)) {
-        ring.finish_deferred(receipt);
-        finish_field_placements();
-        receipt=ring.defer_post({queue::kImageRetire,0,0,object});
-    }
+    if (ring.can_extend(receipt) && ring.deferred_operand<queue::ImageRetirements>(receipt).append(object)) return;
+    ring.finish_deferred(receipt);
+    finish_field_placements();
+    receipt=reserve_fifo_payload({queue::kImageRetire,0,0},queue::ImageRetirements{{object},1});
 }
 
 void render_backdrop_band(const ::at1::display_resources::BandImage &image) {
@@ -911,8 +910,8 @@ Delivery consume_preparation(unsigned marker,SourceDeadline deadline) {
 
 // The FIFO owns each cell, including its cursor, until the render loop pops
 // it. An expired layout still contributes material state in original order.
-Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *,SourceDeadline deadline) {
-    if(header.bytes || header.arg0)throw std::logic_error("invalid world marker");
+Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadline) {
+    if(header.arg0)throw std::logic_error("invalid world marker");
     const auto marker=header.arg1;
     if(marker && marker<field_placements_marker)return consume_preparation(marker,deadline);
     auto &ring=queue::render();
@@ -1021,12 +1020,12 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
     finish_field_placements();
     g_field_schedules.retire(begin,bytes);
     g_source_room={};
-    queue::render().post({queue::kWorldRetire,begin,bytes,visual_time()});
+    post_fifo_payload({queue::kWorldRetire,begin,bytes},visual_time());
 }
 
 void consume_screen_primitive(const queue::Header &header) {
     auto &ring=queue::render();
-    if (header.bytes || header.arg0) throw std::logic_error("invalid native screen primitive marker");
+    if (header.arg0) throw std::logic_error("invalid native screen primitive marker");
     const auto stamp=graphics_world_stamp();
     if(const auto *setter=ring.front_operand_if<QueuedMaterial>()) {
         if(setter->stamp.scene==stamp.scene)apply_world_material(setter->material);
@@ -1115,17 +1114,14 @@ void consume_world_epoch() {
     render_generation = std::move(queue::render().front_operand<GenerationLease>());
 }
 
-void consume_world_retire(const queue::Header &h, const std::uint8_t *payload) {
-    scene_source::VisualTime retired;
-    if(h.bytes!=sizeof retired)throw std::runtime_error("invalid world retirement event");
-    std::memcpy(&retired,payload,sizeof retired);
+void consume_world_retire(const queue::Header &h) {
+    const auto &retired=queue::render().front_operand<scene_source::VisualTime>();
     g_visual_owners.retire(h.arg0,h.arg1);
     g_render_room={};
     gpu::retire_world_geometry(h.arg0,h.arg1,retired);
 }
 
 void consume_authored_scene(const queue::Header &h) {
-    if(h.bytes)throw std::logic_error("invalid authored scene marker");
     auto &slot=queue::render().front_operand<AuthoredOperand>();
     const auto stamp=!h.arg0 ? authored_scene::source_stamp(g_render_frame) : authored_scene::transport::Stamp{};
     const auto &request=*std::get<authored_scene::Marker>(slot).request;
@@ -1162,7 +1158,7 @@ std::shared_ptr<authored_scene::Receipt> authored_scene::publish_for_cutover(
             unsigned display_contexts=0;
             std::array<bool,2> on_display{true,true};
             const auto belongs=[&](const queue::Header &h,const queue::Ring::Operand &operand) {
-                if(h.bytes || h.arg0)return false;
+                if(h.arg0)return false;
                 if(h.type==queue::kScreenPrimitive)return operand.get<QueuedMaterial>()!=nullptr;
                 if(h.type!=queue::kWorldScene)return false;
                 if(!h.arg1) {

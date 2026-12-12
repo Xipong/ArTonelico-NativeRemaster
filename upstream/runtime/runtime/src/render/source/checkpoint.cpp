@@ -133,11 +133,9 @@ void render_state(const CheckpointRequest &request) {
 
 }
 
-void serve_state(const void *payload) {
-    std::uintptr_t target;
-    std::memcpy(&target, payload, sizeof target);
+void serve_state() {
     try {
-        render_state(*reinterpret_cast<const CheckpointRequest *>(target));
+        render_state(*queue::render().front_operand<const CheckpointRequest *>());
     } catch (...) {
         g_state_error = std::current_exception();
     }
@@ -151,9 +149,9 @@ void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts) {
     if(!queue::producing())throw std::logic_error("renderer checkpoint requires the EE producer");
     g_state_error = {};
     const auto seen = g_state_done.load(std::memory_order_acquire);
-    const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&request);
+    queue::render().prepare_operand<const CheckpointRequest *>()=&request;
     const hitch_history::Scope wait("render-state-transfer","ee",frame_count(),seen);
-    queue::render().post_boundary({queue::kState, 0, 0, target});
+    queue::render().post_boundary({queue::kState, 0, 0});
     g_state_done.wait(seen,std::memory_order_acquire);
     if (g_state_error) std::rethrow_exception(g_state_error);
 }
