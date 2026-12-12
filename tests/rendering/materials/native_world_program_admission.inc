@@ -409,6 +409,36 @@ void observed_model_prefix() {
         surface->surface_layout.color_format=PSMCT32;surface->surface_layout.depth_format=0x31u;
         const auto target=visual::VisualTarget::retain({0x50524740,width,height},surface->id,
             surface->color,surface->depth,0xffffffu);
+        if(!physical && author==Author::animation) {
+            // A stable opening followed by one moving model and a long offscreen
+            // roster. Count real sample requests, not allocated key capacity.
+            OwnedScene large;
+            large.device=g_device;large.continuity=scene->continuity;
+            large.width=large.logical_w=width;large.height=large.logical_h=height;
+            large.projection=1.f;large.clear=scene->clear;
+            for(const auto &action:scene->actions)
+                large.actions.emplace_back(OwnedScene::World{std::get<OwnedScene::World>(action).object});
+            const auto tail=std::get<OwnedScene::World>(large.actions.back()).object;
+            while(large.actions.size()<4096)large.actions.emplace_back(OwnedScene::World{tail});
+            PhysicalPrefixCache probe,other;
+            unsigned visits{};
+            const auto observe=[&](auto time) {
+                visits=0;
+                OwnedScene::Execution execution(large,time);
+                return probe.select(large,*surface,execution,[&](const auto &,const auto &) {
+                    return ++visits>prefix_size+1;
+                },true,other);
+            };
+            const auto trial=observe(100);
+            const auto cold_visits=visits;
+            const auto selected=observe(101);
+            std::printf("World long prefix: trial=%u repeated=%u models=%zu\n",
+                        cold_visits,visits,large.actions.size());
+            need(!trial.capture && cold_visits<large.actions.size()/2,
+                 "unproven prefix does not sample the distant model tail");
+            need(selected.capture && selected.key && selected.key->end()==prefix_size &&
+                 visits==prefix_size+1,"the first moving model ends the recurring prefix proof");
+        }
         auto &cache=physical ? physical_prefix : visual_model_prefix;
         const auto record=[&](std::int64_t time,float shift,const OwnedScene::Execution *pinned=nullptr) {
             std::vector<Layer> expected=layers;

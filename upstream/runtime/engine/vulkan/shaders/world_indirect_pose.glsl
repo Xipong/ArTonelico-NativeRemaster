@@ -23,7 +23,7 @@ mat4 indirect_camera_matrix(uint i) {
 void indirect_load_pose(uvec4 offsets) {
     uint i=offsets.x/4u;
 #ifdef AT1_UNLIT_TRIANGLE_ENTRY
-    // Rigid HiP stores its sampled camera × model in the unused billboard slot.
+    // An object-specific sampled chart uses the spare billboard slot.
     world_view.rect=indirect_pose4(i);
     world_view.billboard=indirect_pose_matrix(i+5u);
     world_view.xy_kind=indirect_pose4(i+9u);
@@ -37,7 +37,7 @@ void indirect_load_pose(uvec4 offsets) {
         indirect_pose4(i+9u),indirect_pose4(i+10u),indirect_pose4(i+11u),
         indirect_pose4(i+12u).xyz,indirect_poses[i+12u].w,
         floatBitsToUint(indirect_pose4(i+13u)));
-    if(world_has_field_chart()) return;
+    if(world_has_packed_chart()) return;
     uint j=offsets.y/4u;
     world_camera.chart_flags=indirect_cameras[j+15u];
     if(world_shared_model_axes()) world_camera.identity_chart=indirect_camera_matrix(j+8u);

@@ -459,26 +459,23 @@ void resolve_world_texture(const WorldInstance &node) {
 }
 
 const WorldParameters &world_source_parameters(const WorldInstance &node,WorldDrawPreparation &preparation,
-        const scene_source::Matrix *chart,const WorldUniform *panel,bool field_chart) {
-    if(panel) {chart=&panel->billboard;field_chart=false;}
+        const scene_source::Matrix *chart,const WorldUniform *panel) {
+    if(panel)chart=&panel->billboard;
     if(chart) {
         const auto edge=panel ? panel->parameters[2] : 0.f;
         if(!preparation.uniform || !preparation.uploaded_chart || preparation.uploaded_edge!=edge ||
-           preparation.uploaded_field_chart!=field_chart ||
            std::memcmp(&*preparation.uploaded_chart,chart,sizeof(*chart))) {
             WorldUniform packed=bind_world_geometry(preparation.state,node);
             packed.billboard=*chart;
             packed.parameters[2]=edge;
-            if(field_chart)packed.xy_kind[2]+=float(world_field_chart_bit);
+            if(!panel)packed.xy_kind[2]+=float(world_packed_chart_bit);
             preparation.uniform=upload_world_parameters(packed);
             preparation.uploaded_chart=*chart;
             preparation.uploaded_edge=edge;
-            preparation.uploaded_field_chart=field_chart;
         }
     } else if(!preparation.uniform || preparation.uploaded_chart) {
         preparation.uniform=upload_world_parameters(bind_world_geometry(preparation.state,node));
         preparation.uploaded_chart.reset();
-        preparation.uploaded_field_chart=false;
     }
     return preparation.uniform;
 }

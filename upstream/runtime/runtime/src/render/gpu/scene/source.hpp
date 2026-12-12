@@ -265,6 +265,21 @@ inline scene_source::Matrix world_matrix_product(const scene_source::Matrix &a,c
     return {world_matrix_vector(a,b[0]),world_matrix_vector(a,b[1]),world_matrix_vector(a,b[2]),world_matrix_vector(a,b[3])};
 }
 
+// Position inputs shared by the HiP visibility proof and the complete
+// raster pose. No material, tint, UV, floor or billboard data is read here.
+inline void world_position_uniform(live::WorldUniform &state,const SceneWorldDraw &draw,
+        const scene_source::WorldPose &pose,const live::Gen &target) {
+    using Topology=scene_source::WorldTopology;
+    const auto topology=draw.object.geometry->topology;
+    state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
+    state.model=pose.model;
+    state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),0,
+        topology==Topology::rectangle ? 1.f :
+        topology==Topology::lines || topology==Topology::line_strip ? 2.f :
+        topology==Topology::points ? 3.f : 0.f};
+    state.parameters[1]=float(target.w);
+}
+
 live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::SampledWorld &sample,
         const live::Gen &target,const live::WorldMesh &mesh,
         const live::WorldSkinPrefix *prefix=nullptr);

@@ -76,6 +76,23 @@ struct VisualOwners {
         visual_state::ObjectOwner owner;
         std::shared_ptr<const scene_source::VisualWorldState> state;
     };
+    // A HiP batch authors only a model matrix, never per-mesh particle,
+    // tint, UV, fog or clipping curves. A mesh still owns its lifetime and
+    // discrete material, but rows with an identical motion history can
+    // advance the same immutable matrix/camera publication together.
+    struct Model {
+        visual_state::PoseOwner<scene_source::Matrix> owner;
+        scene_source::Matrix matrix;
+        CameraView state;
+    };
+    using ModelLease=std::shared_ptr<const Model>;
+    struct ModelRow {
+        std::uint64_t resource{};
+        ModelLease motion;
+    };
+    struct ModelRun {
+        ModelLease previous,current;
+    };
     struct Actor {
         visual_state::ActorOwner owner;
         std::uint64_t frame{};
@@ -85,10 +102,11 @@ struct VisualOwners {
     std::uint64_t epoch{},world{};
     std::unordered_map<Key,Object,Hash> objects;
     std::unordered_map<Key,Actor,Hash> actors;
+    std::unordered_map<Key,ModelRow,Hash> models;
     void current(scene_source::VisualTime time,std::uint64_t scene) {
         if(epoch==time.epoch && world==scene)return;
         epoch=time.epoch;world=scene;
-        objects.clear();actors.clear();
+        objects.clear();actors.clear();models.clear();
     }
     static unsigned missing_fields(const scene_source::WorldDraw &source) {
         return source.visual && source.visual->object ?
@@ -98,7 +116,8 @@ struct VisualOwners {
         if(source.actor_local_revision || missing_fields(source))
             source.placement_visual=source_camera_view(source.source.camera);
     }
-    void publish(scene_source::WorldDraw &source,scene_source::VisualTime time,std::uint64_t scene) {
+    void publish(scene_source::WorldDraw &source,scene_source::VisualTime time,std::uint64_t scene,
+                 ModelRun *run=nullptr) {
         current(time,scene);
         if(source.actor_local_revision) {
             // Serialized and batched HSE parts share the same parent owner.
@@ -110,6 +129,15 @@ struct VisualOwners {
         const auto fields=missing_fields(source);
         if(!fields)return;
         auto captured=render_camera_view(source.source.camera,std::move(source.placement_visual));
+        // Part::draw_block and hip_scene::draw reserve the top resource
+        // bit for HiP meshes. Route a serialized mesh through its same
+        // owner; a batch of ordinary draws retains the full object curve.
+        constexpr std::uint64_t hip_mesh_resource=std::uint64_t{1}<<63;
+        if((source.resource&hip_mesh_resource) && !source.visual) {
+            ModelRun single;
+            publish_model(source,run ? *run : single,captured,time);
+            return;
+        }
         auto &entry=objects[{source.lifetime,source.instance}];
         entry.resource=source.resource;
         const auto curve=entry.owner.publish(source,time,false,source.frame+1,fields);
@@ -132,11 +160,37 @@ struct VisualOwners {
         }
         return entry.state;
     }
+    void publish_model(scene_source::WorldDraw &draw,ModelRun &run,const CameraView &view,
+                       scene_source::VisualTime time) {
+        auto &row=models[{draw.lifetime,draw.instance}];
+        // Never join across a missing, retired or separately edited row.
+        // Match resolved matrices (not joint IDs); a span can name a
+        // different immutable joint. The batch owns one frame and camera.
+        if(!run.current || run.previous!=row.motion || run.current->state->camera!=view->camera ||
+           run.current->state->camera_updates!=view->camera_updates ||
+           std::memcmp(&run.current->matrix,&draw.model,sizeof(draw.model))) {
+            run.previous=row.motion;
+            auto next=std::make_shared<Model>();
+            if(row.motion)next->owner=row.motion->owner;
+            next->matrix=draw.model;
+            const auto &curve=next->owner.publish(draw.model,time,false,draw.frame+1);
+            if(row.motion && row.motion->state->object==curve && row.motion->state->camera==view->camera &&
+               row.motion->state->camera_updates==view->camera_updates)
+                next->state=row.motion->state;
+            else next->state=std::make_shared<const scene_source::VisualWorldState>(
+                scene_source::VisualWorldState{time,curve,{},view->camera,view->camera_updates});
+            run.current=std::move(next);
+        }
+        row={draw.resource,run.current};
+        draw.visual=run.current->state;
+    }
     void retire(std::uint32_t begin,unsigned bytes) {
-        std::erase_if(objects,[=](const auto &entry) {
+        const auto retired=[=](const auto &entry) {
             const auto address=std::uint32_t(entry.second.resource);
             return address>=begin && std::uint64_t(address)-begin<bytes;
-        });
+        };
+        std::erase_if(objects,retired);
+        std::erase_if(models,retired);
         // Actor registration changes create a new identity. Its shared
         // current state is tiny, but old registrations must not accumulate.
         if(!bytes)return;
@@ -488,6 +542,7 @@ struct QueuedModelBatch {
     QueuedWorldCamera camera;
     at1_geometry::WorldModelBatch draws;
     scene_source::VisualTime time;
+    VisualOwners::ModelRun run{};
     std::size_t next{};
 };
 constexpr unsigned model_batch_marker=0xfffffffdu;
@@ -903,8 +958,8 @@ Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadl
                         scene_source::Camera{},scene_source::Camera{},true)});
                 draw.placement_visual=empty;
             } else draw.placement_visual=visual;
-            g_visual_owners.publish(draw,item.time,stamp.scene);
-            draw_world(draw,raster);
+            g_visual_owners.publish(draw,item.time,stamp.scene,&item.run);
+            draw_world(std::move(draw),raster);
         });
     });
     if(marker==retained_batch_marker)return deliver(world_operand<QueuedRetainedBatch>(ring,stamp),[&](QueuedRetainedBatch &item,bool raster) {
@@ -914,7 +969,7 @@ Delivery consume_world_geometry(const queue::Header &header,SourceDeadline deadl
     });
     if(auto *world=ring.front_operand_if<WorldDrawSubmission>())return deliver(*world,[&](WorldDrawSubmission &item,bool raster) {
         g_visual_owners.publish(item.draw,item.time,stamp.scene);
-        draw_world(item.draw,raster);
+        draw_world(std::move(item.draw),raster);
         return Delivery::delivered;
     });
     if(auto *screen=ring.front_operand_if<QueuedScreenDraw>())return deliver(*screen,[&](QueuedScreenDraw &item,bool raster) {

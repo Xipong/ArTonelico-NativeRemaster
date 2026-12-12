@@ -116,8 +116,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
     const auto &camera=sample.camera;
     const bool uses_prefix=prefix && prefix->present();
     live::WorldDrawParameters state;
-    state.rect={float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
-    state.model=pose.model;
+    world_position_uniform(state,draw,pose,target);
     for (unsigned i=0;i<3;++i) state.billboard[i]=pose.billboard[i];
     state.billboard[3]=pose.anchor;
     if(object.space==scene_source::WorldSpace::particle) {
@@ -126,21 +125,17 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::S
         state.particle_camera={pose.particle.camera_transform==live::world_chart_identity ? camera.view :
             world_matrix_product(camera.view,pose.particle.camera_transform),camera.projection};
     }
-    state.xy_kind={float(draw.xy_offset[0]),float(draw.xy_offset[1]),
-        float((mesh.remapped_triangles ? 256u : 0u) |
-              (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
-              (object.space==scene_source::WorldSpace::particle ? 4u :
-               object.space==scene_source::WorldSpace::world ? 1u : 0u)),
-        object.geometry->topology==scene_source::WorldTopology::rectangle ? 1.f :
-        object.geometry->topology==scene_source::WorldTopology::lines ||
-        object.geometry->topology==scene_source::WorldTopology::line_strip ? 2.f :
-        object.geometry->topology==scene_source::WorldTopology::points ? 3.f : 0.f};
+    state.xy_kind[2]=float((mesh.remapped_triangles ? 256u : 0u) |
+        (unsigned(object.geometry->topology)<<5) | (uses_prefix ? 2u : 0u) |
+        (object.space==scene_source::WorldSpace::particle ? 4u :
+         object.space==scene_source::WorldSpace::world ? 1u : 0u));
     for (unsigned i=0;i<4;++i) state.tint[i]=float((pose.tint>>(8*i))&255u)/128.f;
     state.uv_transform=pose.uv_transform;
     const bool extend=sample.author.panorama_edge!=scene_source::PanoramaEdge::none && target.widescreen && target.x_scale<1.f &&
         target.logical_w==640 && draw.setup[2]==640 && draw.setup[10]==(639u<<16) &&
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
-    state.parameters={pose.fog/255.f,float(target.w),extend ? float(sample.author.panorama_edge) : 0.f};
+    state.parameters[0]=pose.fog/255.f;
+    state.parameters[2]=extend ? float(sample.author.panorama_edge) : 0.f;
     state.source_count=mesh.source_count;
     // GPU addresses are bound only when this state is uploaded. CPU proofs
     // and pose caches must not depend on whether another frame admitted it.
@@ -627,7 +622,14 @@ void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_sour
         const auto address=std::uint32_t(key.resource);
         return address>=begin && std::uint64_t(address)<end;
     });
-    std::erase_if(live::LV.world_states,[=](const auto &entry) {
+    live::LV.world_states.retire_range(begin,end);
+}
+
+void live::SceneWork::WorldPublications::retire_range(std::uint32_t begin,std::uint64_t end) {
+    // Rehash preserves references, erasure does not. Drop all successor
+    // links in the same walk that retires pooled instances.
+    last=nullptr;
+    std::erase_if(entries,[=](const auto &entry) {
         const auto address=std::uint32_t(entry.second.resource);
         const auto instance=std::uint32_t(entry.first.second);
         return (address>=begin && std::uint64_t(address)<end) ||
@@ -635,8 +637,10 @@ void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_sour
     });
     // Drop retired idle resources and reject later returns from the old
     // lifetime. Captured readers keep their independent immutable leases.
-    for(auto &[key,state]:live::LV.world_states)
+    for(auto &[key,state]:entries) {
+        state.following=nullptr;
         if(state.instances)state.instances->retire_range(begin,end);
+    }
 }
 
 void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
@@ -707,11 +711,10 @@ void scene_world_draw(SceneWorldDraw draw) {
     // adapting its material. Admission must not rescan every matrix here.
     assert(scene_source::valid(object));
     const auto *setup=draw.setup.data();
-    const decltype(LV.world_states)::key_type instance_key{object.lifetime,object.instance};
-    const auto previous=LV.world_states.find(instance_key);
-    const bool known=previous!=LV.world_states.end();
+    const SceneWork::WorldKey instance_key{object.lifetime,object.instance};
+    auto *previous=LV.world_states.find(instance_key);
     const auto &material_setup=draw.setup; // Attachment identity is separate from the source program.
-    const bool known_setup=known && previous->second.material &&
+    const bool known_setup=previous && previous->second.material &&
         previous->second.material_setup==material_setup;
     const auto admission=known_setup ? previous->second.admission_look : classify(setup,decodable_of(setup));
     if (!admission.ok) throw std::runtime_error(std::string("World material: ")+admission.why);
@@ -752,10 +755,10 @@ void scene_world_draw(SceneWorldDraw draw) {
         throw std::runtime_error("World target lease allocation failed");
     SC.target().gen->requires_visual_scene=true;
     SC.target().gen->surface_layout.color=access.color; SC.target().gen->surface_layout.depth=access.depth;
+    auto &parameters=LV.world_states.admit(instance_key,previous);
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); },
-        [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);});
-    auto &parameters=(known ? previous : LV.world_states.try_emplace(instance_key).first)->second;
+        [](const auto &prior,const auto &next){return prior.equivalent_ordered_vertices(next);},&parameters.mesh);
     parameters.resource=object.resource;
     const bool same_image=[&] {
         if(!parameters.material)return false;

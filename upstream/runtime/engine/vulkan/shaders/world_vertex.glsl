@@ -399,7 +399,7 @@ RasterVertex unlit_model_triangle(uint vertex,uint setup,bool repeat_material,bo
     uint base=topology==3u ? triangle*3u : triangle;
     uvec3 indices=uvec3(topology==5u ? 0u : base,base+1u,base+2u);
     uint source_index=indices[corner];
-    precise mat4 chart=world_view.billboard;
+    precise mat4 chart=world_unlit_chart(world_model.camera);
     precise vec4 a=model_product(chart,vec4(world_local_vec4(indices.x*4u).xyz,1.0));
     precise vec4 b=model_product(chart,vec4(world_local_vec4(indices.y*4u).xyz,1.0));
     precise vec4 c=model_product(chart,vec4(world_local_vec4(indices.z*4u).xyz,1.0));

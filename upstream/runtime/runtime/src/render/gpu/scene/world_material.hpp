@@ -16,7 +16,7 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         std::uint32_t mask);
 
 const WorldParameters &world_source_parameters(const WorldInstance &node,WorldDrawPreparation &preparation,
-        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr,bool field_chart=false);
+        const scene_source::Matrix *chart=nullptr,const WorldUniform *panel=nullptr);
 
 // Start with the authored scissor even on a previously cropped, prepared
 // draw. Empty support stops admission before any GPU resource is acquired.
@@ -166,7 +166,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
         const scene_source::Camera &sample_camera,unsigned instances,bool share_charts,bool room_visible,bool physical,
-        const scene_source::Matrix *chart,const WorldUniform *panel,bool field_chart,
+        const scene_source::Matrix *chart,const WorldUniform *panel,
         const auto &write_bounds,const auto &own_raster,const WorldTargetInitialization *initialize) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
@@ -179,7 +179,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     admit_world_geometry(node,encoder);
     const auto &texture=node.resolved_texture();
     if(texture && paint.indirect_key.image==texture->texture)texture->use(encoder);
-    const auto &uniform=world_source_parameters(node,preparation,chart,panel,field_chart).slice;
+    const auto &uniform=world_source_parameters(node,preparation,chart,panel).slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;
     bool hit=true;

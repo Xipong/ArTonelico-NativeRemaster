@@ -22,14 +22,19 @@ struct WorldCamera {
 };
 WorldView world_view;
 WorldCamera world_camera;
-const uint WORLD_FIELD_CHART_BIT=512u;
+const uint WORLD_PACKED_CHART_BIT=512u;
 const uint WORLD_MODEL_AXES_BIT=1024u;
 const uint WORLD_MODEL_IDENTITY_BIT=2048u;
 const uint WORLD_BILLBOARD_AXES_BIT=4096u;
 const uint CAMERA_WORLD_CHART_BIT=1u;
 const uint CAMERA_BILLBOARD_CHART_BIT=2u;
 const uint CAMERA_ALTERNATE_AXES_BIT=4u;
-bool world_has_field_chart() { return (uint(world_view.xy_kind.z)&WORLD_FIELD_CHART_BIT)!=0u; }
+bool world_has_packed_chart() { return (uint(world_view.xy_kind.z)&WORLD_PACKED_CHART_BIT)!=0u; }
+// Both unlit entries use the exact sampled chart. Rigid parts with no
+// object-specific product already have it in their shared model block.
+mat4 world_unlit_chart(mat4 camera) {
+    return world_has_packed_chart() ? world_view.billboard : camera;
+}
 bool world_shared_model_axes() {
     return (world_camera.chart_flags.x&CAMERA_WORLD_CHART_BIT)!=0u &&
         (uint(world_view.xy_kind.z)&WORLD_MODEL_AXES_BIT)!=0u && world_view.floor_info.y==0u;
@@ -73,7 +78,7 @@ mat4 model_compose(mat4 a, mat4 b) {
 // Both the direct/indirect vertices and indirect culler consume the same
 // rounded coefficients. Partial charts retain the exact two anchor products.
 mat4 world_billboard_chart() {
-    if(world_has_field_chart()) return world_view.billboard;
+    if(world_has_packed_chart()) return world_view.billboard;
     precise vec4 camera_anchor=model_product(world_camera.view,world_view.billboard[3]);
     if(world_shared_billboard_axes())
         return mat4(world_camera.projected_axes[0],world_camera.projected_axes[1],world_camera.projected_axes[2],
@@ -82,7 +87,7 @@ mat4 world_billboard_chart() {
     return model_compose(world_camera.projection,basis);
 }
 mat4 world_field_projection() {
-    if(world_has_field_chart()) return world_view.billboard;
+    if(world_has_packed_chart()) return world_view.billboard;
     if((uint(world_view.xy_kind.z)&1u)==0u) return world_billboard_chart();
     if(world_view.floor_info.y!=0u) return model_compose(world_camera.projection,world_camera.view);
     if(world_shared_model_axes()) {

@@ -2103,6 +2103,67 @@ void field_snapshot_cancellation() {
     need(!world_sample_bounds(node,pose,camera).area(),"separated Field quad should still cull");
 }
 
+// Compare shared camera and object-specific charts in the same recording
+// route. A camera move must not invalidate an otherwise immutable local pose.
+void unlit_camera_planes() {
+    initialize(PSMCT32,width,height,PSMZ16);
+    auto item=recipe(Layer{},PSMCT32,0x43414d,PSMZ16);
+    auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+    for (unsigned i=0;i<mesh->count;++i) mesh->vertices[i].extra={78,93,156,124};
+    item.source.geometry=mesh;
+    auto model=std::make_shared<scene_source::WorldModelState>();
+    model->program=6;model->camera=model->normal=identity;model->clip={0,0,0,1000000};
+    item.source.program=std::move(model);
+    const auto node=queue(item);
+    const auto initial=read_exact_planes(encode(),*SC.target().gen);
+    auto &target=*SC.target().gen;
+    const auto &source=node->source.object;
+    const auto paint=[&](const scene_source::WorldPose &pose,const WorldModelUniform &program) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        clear(encoder,target);
+        SceneRenderPass pass;
+        SceneBindings bindings;
+        VisualWorldUploads uploads(g_device,encoder,0);
+        const SampledWorld sample(source,pose,source.source.camera);
+        need(record_world_instance(encoder,pass,bindings,*node,sample,target,
+                target.color,target.depth,false,program,uploads,nullptr,false,nullptr,false) &&
+             pass.finish() && uploads.finish(),"record sampled HiP chart");
+        return read_exact_planes(encoder,target);
+    };
+    const auto &program=node->program_state();
+    need(same_planes(initial,paint(source,program)),"sampled and authored HiP camera agree");
+    const auto resident=node->preparation(false).uniform.slice;
+    auto changed=program;
+    changed.camera[3][0]=5.f;
+    changed.camera[3][2]=23.f;
+    const auto moved=paint(source,changed);
+    const auto current=node->preparation(false).uniform.slice;
+    need(resident.buffer && current.buffer==resident.buffer && current.offset==resident.offset,
+         "HiP camera motion keeps the resident local pose");
+    auto translated=static_cast<const scene_source::WorldPose &>(source);
+    translated.model=changed.camera;
+    need(initial.color!=moved.color && initial.exact!=moved.exact &&
+         same_planes(moved,paint(translated,program)) && same_planes(initial,paint(source,program)),
+         "shared and per-object HiP charts agree in RGBA8/R32/D32 and return to the original camera");
+
+    // Neither a camera rejection nor a later offscreen local pose has a
+    // raster reader. Crossing back to the inclusive W edge must consume the
+    // current sample, not the last visible pose or the one rejected here.
+    auto &preparation=node->preparation(false);
+    preparation.republish(WorldDrawPreparation::pose_inputs);
+    auto clipped=program;
+    clipped.clip={0,0,10,8};
+    auto offscreen=translated;
+    offscreen.model[3][0]=200;
+    need(matches_clip_visibility(paint(source,clipped),false) &&
+         matches_clip_visibility(paint(offscreen,program),false) && preparation.pending_source_pose,
+         "invisible HiP samples leave the source pose unprepared");
+    clipped.clip[2]=9;
+    need(same_planes(moved,paint(translated,clipped)) && !preparation.pending_source_pose &&
+         same_planes(initial,paint(source,program)),
+         "HiP reentry consumes the current pose and restores all three planes");
+}
+
 void unlit_triangle_planes() {
     field_snapshot_cancellation();
     // The native chart preserves each GPU multiply/add rounding, even on
@@ -2134,6 +2195,7 @@ void unlit_triangle_planes() {
     for (bool indirect:{false,true}) {
         if (indirect && !supports_indirect) continue;
         g_gpu.world_indirect=indirect;
+        if(!reference_unlit_triangles)unlit_camera_planes();
         for (unsigned program:{6u,7u,9u,10u}) for (auto topology:{Topology::triangles,Topology::strip,Topology::fan}) {
             initialize(PSMCT32,width,height,PSMZ16);
             Layer layer;
@@ -3151,7 +3213,7 @@ void precomposed_field_planes() {
                 need(pass.finish() && uploads.finish(),"seal Field chart fixture");
                 if(check_held) {
                     const auto &preparation=node->preparation(physical);
-                    need(preparation.uploaded_field_chart==(object_chart && admitted),
+                    need(preparation.uploaded_chart.has_value()==(object_chart && admitted),
                          "held Field pose selected the expected packed or raw uniform");
                     if(!object_chart) {
                         const auto *lease=world_camera_parameters(sample_camera,preparation.state,precompose);
