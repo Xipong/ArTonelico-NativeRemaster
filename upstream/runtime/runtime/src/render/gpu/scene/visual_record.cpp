@@ -177,7 +177,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
 #ifdef _WIN32
     can_reuse &= !at1_input_response::enabled();
 #endif
-    struct EffectDrawSample {std::size_t action;Run run;At1VkBuffer buffer;std::uint32_t first_instance{};};
+    struct EffectDrawSample {Run run;At1VkBuffer buffer;std::uint32_t first_instance{};};
     // Ordered source draws borrow the already sealed vertex upload. Only
     // retained scenes have a sampler, effect ordinals and output receipts.
     const auto effect_actions=effect_ordinals.size();
@@ -457,7 +457,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             input.first=stored.first;input.vertices=stored.vertices;
             if(!input.gpu_mode())input.bounds=stored.bounds;
             input.field_triangle=stored.field_triangle;
-            auto &changed=effect_draws.emplace_back(input.action,std::get<Draw>(actions[input.action]).run,page->buffer.get(),
+            auto &changed=effect_draws.emplace_back(std::get<Draw>(actions[input.action]).run,page->buffer.get(),
                 input.parameter());
             changed.run.look.translated_effect=bool(input.translation);
             changed.run.look.morphed_effect=input.gpu_mode()==2;
@@ -545,14 +545,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         paint->canvases.clear();paint->worlds.clear();
         if(can_reuse)paint->worlds.entries.reserve(world_actions);
     }
-    const auto effect_at=[&](std::size_t i)->const EffectDrawSample * {
-        const auto at=std::lower_bound(effect_draws.begin(),effect_draws.end(),i,
-            [](const EffectDrawSample &sample,std::size_t ordinal){return sample.action<ordinal;});
-        return at!=effect_draws.end() && at->action==i ? &*at : nullptr;
-    };
-    const auto selected_run=[&](const Draw &draw,std::size_t i)->const Run & {
-        if(draw.run.effect)if(const auto *effect=effect_at(i))return effect->run;
-        return draw.run;
+    const auto effect_at=[&](const Draw &draw)->const EffectDrawSample * {
+        return draw.run.effect && !source_raster ? &effect_draws[draw.effect_slot] : nullptr;
     };
     // Each segment's hierarchy is evaluated once per sampled camera and
     // logical target origin. Both material contexts can share a mask when
@@ -728,7 +722,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
         }
     }
-    std::size_t next_effect_draw=0;
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
     unsigned authored_depth_deferred=0;
     const auto vb=source_raster ? source_raster->vertex_buffer : geometry->vertices ? geometry->vertices.get() : LV.dummy_buf;
@@ -1056,7 +1049,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!draw) break;
             if (field_batch(wave_index,batch_index,j)) break;
             if (count && color_ordered && !sprite_spans.empty() && j>=sprite_spans.front().first) break;
-            const auto &run=selected_run(*draw,j);
+            const auto *selected=effect_at(*draw);
+            const auto &run=selected ? selected->run : draw->run;
             if (count && (first.self_source || draw->self_source || local_screen(*draw,run,run.look))) break;
             const bool color=draw->destination;
             const bool depth=!run.look.live_exact_depth && scene_copy_exact_depth(run.look) &&
@@ -1322,9 +1316,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
         }
         const auto &draw=std::get<Draw>(actions[i]);
-        while(next_effect_draw<effect_draws.size() && effect_draws[next_effect_draw].action<i)++next_effect_draw;
-        const bool changed_effect=next_effect_draw<effect_draws.size() && effect_draws[next_effect_draw].action==i;
-        const auto *selected=changed_effect ? &effect_draws[next_effect_draw++] : nullptr;
+        const auto *selected=effect_at(draw);
         const auto &run=selected ? selected->run : draw.run;
         if(!run.vertices) {++n;continue;}
         auto look=run.look;
@@ -1403,7 +1395,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 const auto material=bind_for(item,false,false);
                 if(!material)throw std::runtime_error("Cannot bind retained field source");
                 if(item.run.effect) {
-                    const auto *effect=effect_at(action);
+                    const auto *effect=effect_at(item);
                     if(!effect || !effect->buffer)throw std::runtime_error("Missing sampled Field triangle");
                     return OrderedFieldDraw{effect->run.scissor,effect->run.vertices,effect->run.first_vertex,material,effect->buffer};
                 }
@@ -1510,13 +1502,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                !local && !ordered && !draw.destination && !draw.self_source &&
                !look.hardware_z && !look.live_exact_depth && !look.reads_fork_alpha &&
                !look.fused_afail && !omit_depth) {
-                for(;i+1<actions.size() && next_effect_draw<effect_draws.size();) {
-                    const auto &next_sample=effect_draws[next_effect_draw];
-                    if(next_sample.action!=i+1 || next_sample.buffer!=selected->buffer || next_sample.first_instance!=selected->first_instance ||
-                       (bounded_pass_end && i+1>=bounded_pass_end) || !sampled[n].area())break;
+                while(i+1<actions.size() && (!bounded_pass_end || i+1<bounded_pass_end)) {
                     const auto *next=std::get_if<Draw>(&actions[i+1]);
+                    if(!next || !next->run.effect || !sampled[n].area())break;
+                    const auto &next_sample=*effect_at(*next);
                     const auto &next_run=next_sample.run;
-                    if(!next || next->destination || next->self_source || next->texture!=draw.texture ||
+                    if(next_sample.buffer!=selected->buffer || next_sample.first_instance!=selected->first_instance ||
+                       next->destination || next->self_source || next->texture!=draw.texture ||
                        next->source!=draw.source || next->material!=draw.material ||
                        !(next_run.look==look) || next_run.look.fused_afail || next_run.look.live_exact_depth ||
                        next_run.look.reads_fork_alpha || next_run.look.hardware_z ||
@@ -1529,7 +1521,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     after_draw_depth(look,*next,next_run,sampled[n]);
                     raw_depth_write(next_run,sampled[n]);
                     count+=next_run.vertices;
-                    ++i;++n;++joined;++next_effect_draw;
+                    ++i;++n;++joined;
                 }
             }
             // Screen vertices already carry the interpolated source color. An

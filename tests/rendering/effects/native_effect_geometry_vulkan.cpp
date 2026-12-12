@@ -144,6 +144,8 @@ void changing_attributes_and_static_buffers() {
     auto first=source(1,8,0x99),last=source(2,32,0x99);
     const auto a=admit(first,true,false,true);a->prepare_source();
     const auto b=admit(last,true,true,true);b->prepare_source();
+    need(a->held_vertices.size()==3 && a->geometry->source_vertices.size()==3 && a->geometry->vertices,
+        "only the background triangle occupies static storage in a mixed scene");
     need(a->geometry==b->geometry,"effect motion shares the complete static geometry and setup plan across source frames");
     need(a->geometry->vertices==b->geometry->vertices && a->geometry->setups==b->geometry->setups,
         "no static vertex/setup upload for a changed effect endpoint");
@@ -699,9 +701,11 @@ void effect_recipe_identity() {
     const auto a=admit(first,true);a->prepare_source();
     const auto b=admit(first,true,true,false,0,16);b->prepare_source();
     need(a->geometry!=b->geometry && a->static_content_key!=b->static_content_key,
-        "effect compiler origin remains a content operand after masking dynamic vertex slots");
-    need(a->geometry->vertices==b->geometry->vertices,
-        "a changed effect compiler recipe still shares the unchanged static vertex allocation");
+        "effect compiler origin remains a content operand without static vertices");
+    for (const auto &scene:{a,b})
+        need(scene->held_vertices.empty() && scene->geometry->source_vertices.empty() &&
+            !scene->geometry->vertices && scene->geometry->setups && scene->geometry->view,
+            "effect-only scenes keep setup and view without a static vertex allocation");
     const auto left=render(a,tick/2),right=render(b,tick/2);
     need(left.pixels!=right.pixels,"different effect coordinate origins produce different pixels");
     const auto left_key=a->recorded_sample(*left.target,tick/2).content;

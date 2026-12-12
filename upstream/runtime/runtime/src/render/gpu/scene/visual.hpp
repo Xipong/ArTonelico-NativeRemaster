@@ -62,6 +62,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         // Admission proved one constant rectangle replacing both depth planes
         // over this scene's complete chart. Keep it with the immutable draw.
         bool full_depth_overwrite{};
+        // Assigned with effect_ordinals during preparation, before any cache hit.
+        mutable std::uint32_t effect_slot{};
     };
     struct Copy {
         scene_snapshot_batch::Rect source;
@@ -528,7 +530,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // unchanged, including when As is greater than one. No Z or alpha is writable.
     bool repeats_opaque_sprite(const Draw &draw,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
         const auto *last=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
-        if (!last || !last->run.look.ct24_sprite || !last->run.look.direct_color ||
+        if (!last || last->run.effect || !last->run.look.ct24_sprite || !last->run.look.direct_color ||
             last->texture!=draw.texture || last->run.vertices!=vertices.size() ||
             !std::ranges::equal(last->run.scissor,draw.run.scissor)) return false;
         const auto &prior=setup_for(*last);
@@ -553,7 +555,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     }
     bool blends_previous_sprite(const Draw &over,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
         const auto *under=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
-        if (!under || !under->run.look.ct24_sprite || !under->run.look.direct_color ||
+        if (!under || under->run.effect || !under->run.look.ct24_sprite || !under->run.look.direct_color ||
             under->self_source || !under->texture || under->run.shapes!=1 || under->run.vertices!=6 ||
             vertices.size()!=6 || (setup[0]&16384u) || !same_setup(setup_for(*under),setup,2) ||
             !std::ranges::equal(under->run.scissor,over.run.scissor))return false;
@@ -608,9 +610,13 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         }
         draw.setup_index=static_cast<std::uint32_t>(held_setups.size()-1);
         draw.run.first_vertex=static_cast<std::uint32_t>(held_vertices.size());
-        const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
-        for (auto v=first;v!=held_vertices.end();++v)
-            v->si=(v->si&0xc0000000u)|draw.setup_index;
+        // A retained effect already owns its authored vertices. Its selected
+        // range comes from the effect page, never the static Screen buffer.
+        if (!draw.run.effect) {
+            const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
+            for (auto v=first;v!=held_vertices.end();++v)
+                v->si=(v->si&0xc0000000u)|draw.setup_index;
+        }
         authored_depth_actions |= look.ztest || look.zwrite || look.two_pass ||
             look.sloped_depth || look.live_exact_depth || look.ct24_depth_sprite;
         actions.emplace_back(std::move(draw));actions_changed();

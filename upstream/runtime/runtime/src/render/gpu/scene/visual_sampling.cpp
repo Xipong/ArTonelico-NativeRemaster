@@ -453,26 +453,17 @@ scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &
     // The old displayed time is not a receipt: a live channel may have
     // published a covering interval since that image was actually recorded.
     // Compare the values and bounds that reached that particular target.
-    const auto effect_at=[](std::span<const EffectUpload::Entry> inputs,std::size_t raster) -> const EffectUpload::Entry * {
-        const auto at=std::lower_bound(inputs.begin(),inputs.end(),raster,
-            [](const EffectUpload::Entry &input,std::size_t n){return input.raster<n;});
-        return at!=inputs.end() && at->raster==raster ? &*at : nullptr;
-    };
     if(effects.size()!=effect_ordinals.size() || paint.effects.size()!=prior.effect_ordinals.size() ||
        paint.canvases.size()!=prior.geometry->canvas_actions.size()) {
         damage.include({0,0,width,height});
         return damage;
     }
-    const auto prior_bounds=[&](std::size_t n) {
-        if(const auto *effect=effect_at(paint.effects,n))return effect->bounds;
-        return prior.geometry->bounds[n];
+    const auto prior_bounds=[&](const Draw &draw,std::size_t n) {
+        return draw.run.effect ? paint.effects[draw.effect_slot].bounds : prior.geometry->bounds[n];
     };
-    const auto matches=[&](const Draw &a,const Draw &b,std::size_t n,std::size_t m) {
+    const auto matches=[&](const Draw &a,const Draw &b) {
         if (!same_raster_state(a,b) || !std::ranges::equal(setup_for(a),prior.setup_for(b))) return false;
-        if (a.run.effect || b.run.effect) {
-            const auto *left=effect_at(effects,n),*right=effect_at(paint.effects,m);
-            return left && right && left->matches(*right);
-        }
+        if (a.run.effect) return effects[a.effect_slot].matches(paint.effects[b.effect_slot]);
         const auto left=std::span(raster_vertices()).subspan(a.run.first_vertex,a.run.vertices);
         const auto right=std::span(prior.raster_vertices()).subspan(b.run.first_vertex,b.run.vertices);
         return std::ranges::equal(left,right,[](const Vtx &x,const Vtx &y) {
@@ -483,7 +474,7 @@ scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &
     // If neither frame interleaves a canvas, a proven identical tail did not
     // change just because a glyph shifted its position in the draw list.
     if (actions.size()==end && prior.actions.size()==old_end && end!=old_end)
-        while (end && old_end && matches(std::get<Draw>(actions[end-1]),std::get<Draw>(prior.actions[old_end-1]),end-1,old_end-1)) {
+        while (end && old_end && matches(std::get<Draw>(actions[end-1]),std::get<Draw>(prior.actions[old_end-1]))) {
             --end;--old_end;
         }
     const auto next_draw=[](std::span<const Action> &remaining) -> const Draw * {
@@ -498,11 +489,11 @@ scene_snapshot_batch::DisjointRects OwnedScene::screen_damage(const OwnedScene &
     const auto shared=std::min(end,old_end);
     for(std::size_t n=0;n<shared;++n) {
         const auto &a=*next_draw(now), &b=*next_draw(old);
-        if (matches(a,b,n,n))continue;
-        damage.include(selected_bounds[n]);damage.include(prior_bounds(n));
+        if (matches(a,b))continue;
+        damage.include(selected_bounds[n]);damage.include(prior_bounds(b,n));
     }
     for (const auto box:selected_bounds.subspan(shared,end-shared))damage.include(box);
-    for (auto n=shared;n<old_end;++n)damage.include(prior_bounds(n));
+    for (auto n=shared;n<old_end;++n)damage.include(prior_bounds(*next_draw(old),n));
     const auto &canvases=geometry->canvas_actions, &old_canvases=prior.geometry->canvas_actions;
     if (canvases.empty() && old_canvases.empty())return damage;
     const auto event_at=[&](std::size_t i) {
