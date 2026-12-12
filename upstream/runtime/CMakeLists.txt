@@ -115,13 +115,6 @@ add_library(ps2runtime STATIC
     runtime/src/ipu/idct.cpp
     runtime/src/ipu/ipu.cpp
     runtime/src/render/renderer.cpp
-    runtime/src/render/source/world.cpp
-    runtime/src/render/source/ui.cpp
-    runtime/src/render/source/screen.cpp
-    runtime/src/render/source/material.cpp
-    runtime/src/render/source/capture.cpp
-    runtime/src/render/source/presentation.cpp
-    runtime/src/render/source/checkpoint.cpp
     runtime/src/render/authored_effect_ingress.cpp
     runtime/src/render/battle_particle_ingress.cpp
     runtime/src/graphics_sync.cpp
@@ -143,12 +136,21 @@ add_library(ps2runtime STATIC
     runtime/src/iop/cdvd.cpp
     runtime/src/iop/sif.cpp
     runtime/src/iop/cdvdfsv.cpp)
-target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
-at1_apply_player_optimization(ps2runtime)
-target_include_directories(ps2runtime PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine/include"
-    "${AT1_NATIVE_SOURCE_DIR}")
+# Common compile contract for the runtime and its renderer object groups.
+function(at1_runtime_compile target)
+    target_compile_definitions(${target} PUBLIC AT1_LINKED_RAM)
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+    at1_apply_player_optimization(${target})
+    target_include_directories(${target} PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engine/include"
+        "${AT1_NATIVE_SOURCE_DIR}")
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
+    target_link_libraries(${target} PUBLIC at1_vulkan)
+    set_property(TARGET ${target} PROPERTY PCH_INSTANTIATE_TEMPLATES OFF)
+endfunction()
+
 if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
     set(authored_effect_receipt "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${authored_effect_receipt}")
@@ -158,8 +160,6 @@ if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentatio
         message(FATAL_ERROR "Unknown authored effects slice: ${authored_effect_slice}")
     endif()
 endif()
-target_include_directories(ps2runtime PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
 if(WIN32)
     target_link_libraries(ps2runtime PUBLIC gdi32 bcrypt)
 endif()
@@ -185,7 +185,31 @@ target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
 include(engine/vulkan.cmake)
 
 # Native hardware drawing and target caches used by the desktop renderer.
-set(PS2_DISPLAY_SOURCES
+at1_runtime_compile(ps2runtime)
+# Keep project headers out of the general PCH. Editing a renderer or game
+# header must not cause unrelated audio, filesystem and UI rebuilds.
+set(AT1_STANDARD_HEADERS
+    <algorithm> <array> <atomic> <bit> <chrono> <cmath> <cstdint> <cstring>
+    <memory> <mutex> <optional> <span> <string> <string_view> <utility> <vector>)
+target_precompile_headers(ps2runtime PRIVATE ${AT1_STANDARD_HEADERS})
+
+# Each group already includes this private header in every translation unit.
+# Parse it once per group, without merging sources or changing internal linkage.
+function(at1_render_objects target header)
+    add_library(${target} OBJECT ${ARGN})
+    at1_runtime_compile(${target})
+    target_precompile_headers(${target} PRIVATE "${header}")
+    target_sources(ps2runtime PRIVATE $<TARGET_OBJECTS:${target}>)
+endfunction()
+at1_render_objects(at1_source_objects runtime/src/render/source/internal.hpp
+    runtime/src/render/source/world.cpp
+    runtime/src/render/source/ui.cpp
+    runtime/src/render/source/screen.cpp
+    runtime/src/render/source/material.cpp
+    runtime/src/render/source/capture.cpp
+    runtime/src/render/source/presentation.cpp
+    runtime/src/render/source/checkpoint.cpp)
+at1_render_objects(at1_display_objects runtime/src/render/gpu/display/state.hpp
     runtime/src/render/gpu/display/capture.cpp
     runtime/src/render/gpu/display/device.cpp
     runtime/src/render/gpu/display/hud.cpp
@@ -199,12 +223,14 @@ set(PS2_DISPLAY_SOURCES
     runtime/src/render/gpu/display/window_ui.cpp
 )
 
-set(PS2_HW_SOURCES runtime/src/render/gpu/hwdraw.cpp)
 file(GLOB PS2_SCENE_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/render/gpu/scene/*.cpp")
-list(APPEND PS2_HW_SOURCES ${PS2_SCENE_SOURCES} engine/visual_scene.cpp)
-target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp ${PS2_DISPLAY_SOURCES} ${PS2_HW_SOURCES})
-target_link_libraries(ps2runtime PUBLIC at1_vulkan)
+at1_render_objects(at1_scene_objects runtime/src/render/gpu/scene/raster.hpp ${PS2_SCENE_SOURCES})
+target_sources(ps2runtime PRIVATE
+    engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp
+    engine/scene_renderer.cpp engine/vulkan_effect.cpp engine/visual_scene.cpp
+    runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp
+    runtime/src/render/gpu/hwdraw.cpp)
 
 # the four-lane VU0 macro helpers the recompiler calls against the one-lane ones, and the flag liveness that goes with
 # them (headers and the decoder only, no game needed): ninja ps2vu0inlinetest && ./ps2vu0inlinetest [rounds]
@@ -269,7 +295,11 @@ if(PS2_GENERATED)
     # All generated units compile the same EE/VU definitions. Share only the
     # stable runtime header, not generated declarations or per-unit adapters,
     # so editing one translated unit doesn't invalidate unrelated objects.
-    target_precompile_headers(ps2game PRIVATE <ps2/generated.hpp>)
+    # Scene and resource adapters pull in the same expensive libc++ headers
+    # across dozens of units. Share those headers without putting adapters
+    # themselves into the dependency set of every translated unit.
+    target_precompile_headers(ps2game PRIVATE <ps2/generated.hpp>
+        <deque> <map> <set> <unordered_set> <ranges> <sstream> <filesystem>)
     # Reuse parsed definitions, but let each unit instantiate its own templates.
     set_property(TARGET ps2game PROPERTY PCH_INSTANTIATE_TEMPLATES OFF)
 
@@ -277,6 +307,7 @@ if(PS2_GENERATED)
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(ps2run PRIVATE -Wl,--build-id)
     endif()
+    target_precompile_headers(ps2run PRIVATE ${AT1_STANDARD_HEADERS})
     at1_apply_player_optimization(ps2run)
     target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
     if(NOT WIN32)

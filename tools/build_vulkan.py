@@ -7,6 +7,7 @@ library and declarations as PLAYER; it never downloads a graphics implementation
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
@@ -61,6 +62,22 @@ def cache_lock(target_dir):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
         yield
+
+
+@contextmanager
+def prepare_player(*, jobs, **options):
+    """Overlap Cargo with the single native generator. Join before CMake or workspace cleanup."""
+    def compile_archive():
+        start = time.monotonic()
+        library = build(target=WINDOWS_TARGET, jobs=max(1, jobs - 1), **options)
+        return library, round(time.monotonic() - start, 3)
+
+    if jobs == 1:
+        result = compile_archive()
+        yield lambda: result
+    else:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            yield pool.submit(compile_archive).result
 
 
 def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None,

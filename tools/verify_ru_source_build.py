@@ -128,10 +128,14 @@ def compile_contract(native, runtime, generated):
     native_prefixes = {win(native).replace('\\', '/').casefold().rstrip('/') + '/'}
     if cache_dir:
         native_prefixes.add(cache_dir[1].replace('\\', '/').casefold().rstrip('/') + '/')
-    # CMake emits shader/header translation units into its mapped binary root.
-    # Their actual basenames and bytes, not a guessed prefix list, define this
-    # exception. A matching basename in a foreign directory is still rejected.
+    # Admit only the exact CMake outputs inside this mapped build tree.
+    # Clang compiles a separate CMake-generated source for each private PCH.
+    runtime_targets = ('ps2runtime', 'at1_source_objects', 'at1_display_objects', 'at1_scene_objects')
     embedded = {p.name.casefold(): bound(p) for p in native.glob('*.cpp')}
+    for target in (*runtime_targets, 'ps2game', 'ps2run'):
+        stub = native / 'CMakeFiles' / (target + '.dir') / 'cmake_pch.hxx.cxx'
+        if stub.is_file():
+            embedded[stub.relative_to(native).as_posix().casefold()] = bound(stub)
     game_sources = runtime.parents[1] / 'native'
     project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.rglob('*.cpp')}
     entry = win(game_sources / 'port_launcher.cpp').replace('\\', '/').casefold()
@@ -159,7 +163,8 @@ def compile_contract(native, runtime, generated):
     if units != expected or not expected:
         raise ValueError('generated compile source set mismatch')
     game_objects = list((native / 'CMakeFiles/ps2game.dir').rglob('*.obj'))
-    runtime_objects = list((native / 'CMakeFiles/ps2runtime.dir').rglob('*.obj'))
+    runtime_objects = [p for target in runtime_targets
+                       for p in (native / 'CMakeFiles' / (target + '.dir')).rglob('*.obj')]
     if len(game_objects) != len(expected) or not runtime_objects:
         raise ValueError('fresh object count mismatch')
     # Both archives are new products in our initially empty build directory.

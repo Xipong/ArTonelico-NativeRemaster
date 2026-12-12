@@ -15,6 +15,35 @@ CLI = ROOT / 'tools/ci_vulkan_runtime.py'
 
 
 class VulkanArchiveTests(unittest.TestCase):
+    def test_player_renderer_budget_and_failure(self):
+        import threading
+        from unittest.mock import patch
+
+        caller = threading.get_ident()
+        started = threading.Event()
+        release = threading.Event()
+
+        def compile_archive(*, target, jobs):
+            self.assertEqual(target, build_vulkan.WINDOWS_TARGET)
+            if threading.get_ident() == caller:
+                self.assertEqual(jobs, 1)
+                return Path('archive.a')
+            self.assertEqual(jobs, 3)
+            started.set()
+            self.assertTrue(release.wait(10))
+            raise RuntimeError('renderer failed')
+
+        with patch.object(sys, 'path', [str(ROOT / 'tools'), *sys.path]):
+            import build_vulkan
+            with patch.object(build_vulkan, 'build', compile_archive):
+                with build_vulkan.prepare_player(jobs=1) as finish:
+                    self.assertEqual(finish()[0], Path('archive.a'))
+                with build_vulkan.prepare_player(jobs=4) as finish:
+                    self.assertTrue(started.wait(10))
+                    release.set()
+                    with self.assertRaisesRegex(RuntimeError, 'renderer failed'):
+                        finish()
+
     def test_only_player_needs_a_cache_snapshot(self):
         from unittest.mock import patch
 

@@ -592,12 +592,6 @@ def main() -> int:
     project = Path(__file__).resolve().parents[1]
     vulkan = load_tool(Path(__file__).with_name('build_vulkan.py'))
     vulkan_cache = vulkan.shared_cache_dir(sdk / 'at1-vulkan-target')
-    vulkan_library = vulkan.build(project=project, target=vulkan.WINDOWS_TARGET,
-                             target_dir=vulkan_cache, linker=compiler, jobs=args.jobs)
-    receipt['graphics'] = {'implementation': 'at1-vulkan',
-                           'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
-                           'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
-                           'sources': vulkan.source_binding(project)}
     font_tools = font_profile_tools()
     entrypoint_files = (*EMBEDDED_ENTRY_SOURCES, font_tools.READER, font_tools.TOOL)
     receipt['entrypoint'] = EMBEDDED_PLAYER_ENTRY
@@ -679,6 +673,8 @@ def main() -> int:
                     'compile_policy': 'Release;C++20;-ffp-contract=off;at1-native-pc-v1',
                     **optimization.cache_identity(),
                 }))
+        finish_renderer = workspace_stack.enter_context(vulkan.prepare_player(
+            project=project, target_dir=vulkan_cache, linker=compiler, jobs=args.jobs))
         generation_started = time.monotonic()
         receipt['translation_cache'] = workspace_tools.translate_raw(
             translator, elf, entries, retail_aot_args(source_hash), raw, run,
@@ -719,6 +715,13 @@ def main() -> int:
             print(f'[build-cache] {workspace.root} ({"warm" if workspace.reused else "cold"}), jobs={args.jobs}', flush=True)
         else:
             receipt['build_workspace'] = {'mode': 'disabled'}
+        wait_started = time.monotonic()
+        vulkan_library, receipt['timings']['vulkan_seconds'] = finish_renderer()
+        receipt['timings']['vulkan_wait_seconds'] = round(time.monotonic() - wait_started, 3)
+        receipt['graphics'] = {'implementation': 'at1-vulkan',
+                               'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
+                               'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
+                               'sources': vulkan.source_binding(project)}
         profile_snapshot = optimization.stage_profile(build.parent / 'pgo-inputs')
         profile_windows = winpath(profile_snapshot) if profile_snapshot else None
         if optimization.generate is not None:

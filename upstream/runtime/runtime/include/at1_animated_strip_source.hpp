@@ -5,6 +5,7 @@
 #include "at1_strip_math.hpp"
 #include "at1_effect_geometry.hpp"
 #include "at1_field_camera.hpp"
+#include <map>
 
 namespace ps2::animated_strip_source {
 // Animation and event order remain in the source author. Native value kernels

@@ -5,7 +5,6 @@
 // fields never contain pointers or positions reconstructed from screen XY.
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <cmath>
 #include <memory>
@@ -14,6 +13,7 @@
 #include <vector>
 #include <type_traits>
 #include "at1_image_source.hpp"
+#include "at1_world_memory.hpp"
 #include "at1_world_normal_prefix.hpp"
 #include "at1_independent_uv.hpp"
 
@@ -149,14 +149,6 @@ enum class WorldTopology : std::uint32_t { points=0, lines=1, line_strip=2, tria
 enum class WorldSpace : std::uint32_t { billboard, world, particle };
 enum class PanoramaEdge : std::uint8_t { none, left, right };
 inline constexpr unsigned world_vertex_capacity=16;
-// Source memory already has a single write-notification boundary. Native
-// resources subscribe there so unchanged geometry is neither decoded nor
-// copied on a camera update. This callback belongs to the emulation owner.
-using WorldWriteObserver=void (*)(std::uint32_t,unsigned);
-inline std::atomic<WorldWriteObserver> world_write_observer{};
-inline std::atomic<std::uint64_t> world_epoch{1};
-inline constexpr unsigned world_ram_bytes=ram_address::kSize;
-inline constexpr unsigned world_page_shift=12,world_page_count=world_ram_bytes>>world_page_shift;
 inline bool valid_vertex(const WorldVertex &vertex) noexcept {
     return finite(vertex.local) && std::isfinite(vertex.uv[0]) && std::isfinite(vertex.uv[1]) &&
         std::isfinite(vertex.q) && std::isfinite(vertex.uv_w) && finite(vertex.normal) &&
